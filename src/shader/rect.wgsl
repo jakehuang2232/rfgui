@@ -51,9 +51,12 @@ fn sd_axis_aligned_rect(p: vec2<f32>, rect: vec4<f32>) -> f32 {
     let c = (minp + maxp) * 0.5;
     let h = (maxp - minp) * 0.5;
     let d = abs(p - c) - h;
-    let outside = length(max(d, vec2<f32>(0.0)));
-    let inside = min(max(d.x, d.y), 0.0);
-    return outside + inside;
+    let dx = max(d.x, 0.0);
+    let dy = max(d.y, 0.0);
+    if dx > 0.0 && dy > 0.0 {
+        return length(vec2<f32>(dx, dy));
+    }
+    return max(d.x, d.y);
 }
 
 fn sd_ellipse(local_p: vec2<f32>, r: vec2<f32>) -> f32 {
@@ -183,12 +186,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let cov_outer = coverageRRect(p, u.outer_rect, outer_r);
 
     let has_inner = u.flags.x > 0.5;
-    let cov_inner = select(0.0, coverageRRect(p, u.inner_rect, inner_r), has_inner);
+    var cov_inner = 0.0;
+    if has_inner {
+        cov_inner = coverageRRect(p, u.inner_rect, inner_r);
+    }
 
     let border_mask = clamp(cov_outer - cov_inner, 0.0, 1.0);
     let fill_mask = cov_inner;
 
-    let border_pm = premul(pickBorderColor(p)) * border_mask;
+    var border_pm = vec4<f32>(0.0);
+    if border_mask > 1e-5 {
+        border_pm = premul(pickBorderColor(p)) * border_mask;
+    }
     let fill_pm = premul(u.fill_color) * fill_mask;
 
     return border_pm + fill_pm;
