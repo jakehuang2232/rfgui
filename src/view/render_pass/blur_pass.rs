@@ -3,12 +3,14 @@ use crate::view::frame_graph::slot::OutSlot;
 use crate::view::frame_graph::{BufferDesc, BufferReadUsage, BufferResource};
 use crate::view::frame_graph::{
     FrameResourceContext, GraphicsColorAttachmentDescriptor, GraphicsPassBuilder,
-    GraphicsPassMergePolicy, GraphicsRecordContext, PrepareContext,
+    GraphicsPassMergePolicy, PrepareContext, SampleCountPolicy,
 };
 use crate::view::render_pass::composite_layer_pass::LayerIn;
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
-use crate::view::render_pass::render_target::{render_target_size, render_target_view};
-use crate::view::render_pass::{GraphicsEncodeScope, GraphicsPass};
+use crate::view::render_pass::render_target::{
+    render_target_format, render_target_size, render_target_view,
+};
+use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use std::sync::{Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
@@ -91,6 +93,7 @@ impl BlurPass {
 impl GraphicsPass for BlurPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        builder.set_sample_count(SampleCountPolicy::Fixed(1));
         self.upload_buffer = builder.create_buffer(BufferDesc {
             size: 64 * 1024,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
@@ -131,41 +134,40 @@ impl GraphicsPass for BlurPass {
         }
     }
 
-    fn encode(
-        &mut self,
-        ctx: &mut GraphicsRecordContext<'_, '_>,
-        scope: GraphicsEncodeScope<'_, '_>,
-    ) {
-        let GraphicsEncodeScope::Render(pass) = scope else {
-            unreachable!("BlurPass requires render scope");
-        };
+    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
         let Some(layer_handle) = self.input.layer.handle() else {
             return;
         };
-        let Some(layer_view) = render_target_view(ctx, layer_handle) else {
+        let Some(layer_view) = render_target_view(ctx.frame_resources(), layer_handle) else {
             return;
         };
-        let surface_size = ctx.viewport.surface_size();
+        let surface_size = ctx.viewport().surface_size();
         let (target_w, target_h) = match self.output.render_target.handle() {
-            Some(handle) => render_target_size(ctx, handle).unwrap_or(surface_size),
+            Some(handle) => render_target_size(ctx.frame_resources(), handle).unwrap_or(surface_size),
             None => surface_size,
         };
-        let (layer_w, layer_h) = render_target_size(ctx, layer_handle).unwrap_or(surface_size);
+        let (layer_w, layer_h) = render_target_size(ctx.frame_resources(), layer_handle)
+            .unwrap_or(surface_size);
         if layer_w == 0 || layer_h == 0 {
             return;
         }
         let Some(params_handle) = self.upload_buffer.handle() else {
             return;
         };
-        let Some(params_buffer) = ctx.acquire_buffer(params_handle) else {
+        let Some(params_buffer) = ctx.frame_resources().acquire_buffer(params_handle) else {
             return;
         };
 
-        let device = match ctx.viewport.device() {
+        let device = match ctx.viewport().device() {
             Some(device) => device,
             None => return,
         };
-        let format = ctx.viewport.surface_format();
+        let format = match self.output.render_target.handle() {
+            Some(handle) => {
+                render_target_format(ctx.frame_resources(), handle).unwrap_or(ctx.viewport().surface_format())
+            }
+            None => ctx.viewport().surface_format(),
+        };
         let cache = blur_resources_cache();
         let mut cache = cache.lock().unwrap();
         let resources =
@@ -194,18 +196,18 @@ impl GraphicsPass for BlurPass {
         });
 
         let scissor_rect_physical = self.params.scissor_rect.and_then(|scissor_rect| {
-            ctx.viewport
+            ctx.viewport()
                 .logical_scissor_to_physical(scissor_rect, (target_w, target_h))
         });
 
         if let Some([x, y, width, height]) = scissor_rect_physical {
-            pass.set_scissor_rect(x, y, width, height);
+            ctx.set_scissor_rect(x, y, width, height);
         }
-        pass.set_pipeline(&resources.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_vertex_buffer(0, resources.vertex_buffer.slice(..));
-        pass.set_index_buffer(resources.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..resources.index_count, 0, 0..1);
+        ctx.set_pipeline(&resources.pipeline);
+        ctx.set_bind_group(0, &bind_group, &[]);
+        ctx.set_vertex_buffer(0, resources.vertex_buffer.slice(..));
+        ctx.set_index_buffer(resources.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+        ctx.draw_indexed(0..resources.index_count, 0, 0..1);
     }
 }
 
