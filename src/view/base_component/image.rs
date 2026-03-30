@@ -457,6 +457,7 @@ impl Renderable for Image {
         graph.add_graphics_pass(TextureCompositePass::new(
             TextureCompositeParams {
                 bounds: draw_bounds,
+                quad_positions: None,
                 uv_bounds: Some(uv_bounds),
                 mask_uv_bounds: None,
                 use_mask: false,
@@ -500,7 +501,7 @@ impl Renderable for Image {
     }
 }
 
-fn compute_image_mapping(
+pub(crate) fn compute_image_mapping(
     fit: ImageFit,
     source_w: f32,
     source_h: f32,
