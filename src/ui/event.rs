@@ -12,7 +12,6 @@ use crate::view::base_component::TextAreaRenderString;
 use smol_str::SmolStr;
 use std::cell::RefCell;
 use std::fmt;
-use std::ptr::NonNull;
 use std::rc::Rc;
 
 /// Canonical pointer button type. Aliased from
@@ -196,7 +195,7 @@ struct EventMetaState {
     event_id: u64,
     // Target / current_target / related_target are kept flat (id + bounds)
     // instead of as owned `EventTarget`s so the stored state has no
-    // lifetime. The viewport reference lives in `viewport_ptr` below; each
+    // lifetime. The dispatch scene lives on the `EventMeta` handle; each
     // getter re-assembles a lifetime-bound `EventTarget<'_>` on demand.
     target_id: NodeId,
     target_bounds: Rect,
@@ -215,16 +214,6 @@ struct EventMetaState {
     related_target_id: Option<NodeId>,
     related_target_bounds: Rect,
     related_target_local_bounds: Rect,
-    /// Raw pointer to the dispatching viewport. Set by the dispatch layer
-    /// on entry and cleared on exit as a second line of defence against
-    /// `meta.clone()` leaks. Used for per-node state accessors
-    /// (hovered / focused).
-    ///
-    /// SAFETY: dereferenced only in `EventTarget` getters, which rebind
-    /// the reference to the borrow lifetime of `&self` on `EventMeta`.
-    /// The target cannot outlive that borrow, so the pointer's pointee
-    /// stays valid for the full lifetime of the returned reference.
-    viewport_ptr: Option<NonNull<crate::view::viewport::Viewport>>,
     /// Ancestor chain from `target` up to the containing root (inclusive of
     /// both ends). Populated by the viewport dispatch layer when it has the
     /// tree available; empty for synthetic events where no path was computed.
@@ -267,7 +256,6 @@ impl Default for EventMetaState {
             related_target_id: None,
             related_target_bounds: Rect::default(),
             related_target_local_bounds: Rect::default(),
-            viewport_ptr: None,
             path: Rc::new(Vec::new()),
             phase: EventPhase::default(),
             source: EventSource::default(),
@@ -295,12 +283,22 @@ fn next_event_id() -> u64 {
     })
 }
 
+/// Shared, mutable dispatch state of one event (target, phase,
+/// propagation flags, queued commands).
+///
+/// `'d` is the lifetime of the dispatch delivering the event. A meta handed
+/// to handlers carries the dispatch scene for `'d`, so the [`EventTarget`]s
+/// it returns can walk the live tree; since every clone carries `'d` in its
+/// type, nothing derived from it can outlive the dispatch. A meta built with
+/// [`EventMeta::new`] is `EventMeta<'static>` and has no scene: its targets
+/// answer lazy queries with safe defaults.
 #[derive(Clone)]
-pub struct EventMeta {
+pub struct EventMeta<'d> {
     state: Rc<RefCell<EventMetaState>>,
+    scene: Option<&'d crate::view::viewport::DispatchScene>,
 }
 
-impl fmt::Debug for EventMeta {
+impl fmt::Debug for EventMeta<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.state.borrow();
         f.debug_struct("EventMeta")
@@ -316,7 +314,7 @@ impl fmt::Debug for EventMeta {
     }
 }
 
-impl EventMeta {
+impl EventMeta<'static> {
     pub fn new(target_id: NodeId) -> Self {
         Self {
             state: Rc::new(RefCell::new(EventMetaState {
@@ -324,6 +322,7 @@ impl EventMeta {
                 current_target_id: target_id,
                 ..EventMetaState::default()
             })),
+            scene: None,
         }
     }
 
@@ -341,13 +340,16 @@ impl EventMeta {
                 current_target_local_bounds: target.local_bounds,
                 ..EventMetaState::default()
             })),
+            scene: None,
         }
     }
+}
 
+impl<'d> EventMeta<'d> {
     /// Node the event is dispatched to (the hit-test result or focused
     /// node). Stable for the duration of the dispatch. The returned
-    /// `EventTarget<'_>`'s lifetime is bound to `&self`, so callers cannot
-    /// leak it beyond the current handler call.
+    /// `EventTarget<'_>`'s lifetime is bound to `&self`, and through it to
+    /// the dispatch, so callers cannot keep it past the dispatch.
     pub fn target(&self) -> EventTarget<'_> {
         let (id, bounds, local_bounds) = {
             let s = self.state.borrow();
@@ -415,37 +417,25 @@ impl EventMeta {
         state.current_target_local_bounds = current_target.local_bounds;
     }
 
-    /// Internal: rebind an `EventTarget` to this meta's stored viewport
-    /// pointer, producing one whose lifetime is the borrow of `&self`.
-    ///
-    /// SAFETY: `viewport_ptr` is set by the dispatch layer on entry to a
-    /// dispatch call and cleared on exit. While set, the pointee is live
-    /// for the full duration of `&self`'s borrow. Returned reference
-    /// therefore cannot outlive the pointee.
+    /// Internal: attach this meta's dispatch scene to an `EventTarget`
+    /// snapshot. Outside a dispatch the target keeps no scene and its
+    /// accessors return safe defaults.
     fn rebind<'a>(&'a self, mut target: EventTarget<'a>) -> EventTarget<'a> {
-        if let Some(ptr) = self.state.borrow().viewport_ptr {
-            // SAFETY: see method doc. Raw ptr is only consumed here.
-            target.viewport = Some(unsafe { ptr.as_ref() });
-        }
+        target.scene = self.scene;
         target
     }
 
-    /// Install the dispatching viewport on this meta so lazy
-    /// `EventTarget` accessors can walk the tree / read per-node state.
-    /// Arena access goes through `viewport.node_arena()` — single source
-    /// of truth under Approach C.
-    #[allow(dead_code)]
-    pub(crate) fn attach_dispatch_ctx(&mut self, viewport: &crate::view::viewport::Viewport) {
-        self.state.borrow_mut().viewport_ptr = Some(NonNull::from(viewport));
-    }
-
-    /// Second line of defence: the dispatch layer calls this on exit so
-    /// even if a handler clones the meta out of scope, `EventTarget`
-    /// accessors return safe defaults afterwards instead of dereferencing
-    /// a possibly-invalidated pointer.
-    #[allow(dead_code)]
-    pub(crate) fn detach_dispatch_ctx(&mut self) {
-        self.state.borrow_mut().viewport_ptr = None;
+    /// A handle to the same event state that reads `scene` for the
+    /// dispatch lifetime `'s`. Used by the viewport to hand the event to
+    /// handlers inside a dispatch scope.
+    pub(crate) fn in_scene<'s>(
+        &self,
+        scene: &'s crate::view::viewport::DispatchScene,
+    ) -> EventMeta<'s> {
+        EventMeta {
+            state: Rc::clone(&self.state),
+            scene: Some(scene),
+        }
     }
 
     /// Monotonic identifier assigned at construction. Stable for the
@@ -829,22 +819,22 @@ impl KeyEventData {
 }
 
 #[derive(Debug, Clone)]
-pub struct PointerDownEvent {
-    pub meta: EventMeta,
+pub struct PointerDownEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub viewport: EventViewport,
 }
 
 #[derive(Debug, Clone)]
-pub struct PointerUpEvent {
-    pub meta: EventMeta,
+pub struct PointerUpEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub viewport: EventViewport,
 }
 
 #[derive(Debug, Clone)]
-pub struct PointerMoveEvent {
-    pub meta: EventMeta,
+pub struct PointerMoveEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub viewport: EventViewport,
 }
@@ -855,8 +845,8 @@ pub struct PointerMoveEvent {
 ///
 /// For a bubbling variant use [`PointerOverEvent`] (coming in a later phase).
 #[derive(Debug, Clone)]
-pub struct PointerEnterEvent {
-    pub meta: EventMeta,
+pub struct PointerEnterEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
 }
 
@@ -864,14 +854,14 @@ pub struct PointerEnterEvent {
 /// [`PointerEnterEvent`]; `meta.related_target()` holds the node the pointer
 /// moved into (if any).
 #[derive(Debug, Clone)]
-pub struct PointerLeaveEvent {
-    pub meta: EventMeta,
+pub struct PointerLeaveEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
 }
 
 #[derive(Debug, Clone)]
-pub struct ClickEvent {
-    pub meta: EventMeta,
+pub struct ClickEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     /// Consecutive-click counter. `1` for a single click, `2` for a
     /// double-click, `3` for a triple-click, etc. Resets to `1` when the
@@ -887,8 +877,8 @@ pub struct ClickEvent {
 /// routing (useful for custom scroll containers or for trapping ctrl+wheel
 /// as zoom).
 #[derive(Debug, Clone)]
-pub struct WheelEvent {
-    pub meta: EventMeta,
+pub struct WheelEvent<'d> {
+    pub meta: EventMeta<'d>,
     /// Pointer position (viewport-space logical pixels) at the time the
     /// wheel event was produced.
     pub viewport_x: f32,
@@ -910,20 +900,20 @@ pub struct WheelEvent {
 /// keyboards that expose one. Bubbles. Cancel via `meta.prevent_default()`
 /// to suppress the platform's native menu and show a custom one instead.
 #[derive(Debug, Clone)]
-pub struct ContextMenuEvent {
-    pub meta: EventMeta,
+pub struct ContextMenuEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
 }
 
 #[derive(Debug, Clone)]
-pub struct KeyDownEvent {
-    pub meta: EventMeta,
+pub struct KeyDownEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub key: KeyEventData,
 }
 
 #[derive(Debug, Clone)]
-pub struct KeyUpEvent {
-    pub meta: EventMeta,
+pub struct KeyUpEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub key: KeyEventData,
 }
 
@@ -952,8 +942,8 @@ pub enum InputType {
 }
 
 #[derive(Debug, Clone)]
-pub struct TextInputEvent {
-    pub meta: EventMeta,
+pub struct TextInputEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub text: String,
     /// Origin of the inserted text. See [`InputType`] for semantics.
     pub input_type: InputType,
@@ -964,8 +954,8 @@ pub struct TextInputEvent {
 }
 
 #[derive(Debug, Clone)]
-pub struct TextChangeEvent {
-    pub meta: EventMeta,
+pub struct TextChangeEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub value: String,
 }
 
@@ -994,8 +984,8 @@ pub struct PreeditAttribute {
 }
 
 #[derive(Debug, Clone)]
-pub struct ImePreeditEvent {
-    pub meta: EventMeta,
+pub struct ImePreeditEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub text: String,
     /// Caret position inside `text`, as a `(start, end)` byte range. When
     /// `start == end` it's a caret; when different it's a selection.
@@ -1017,8 +1007,8 @@ pub struct ImePreeditEvent {
 /// that want lifecycle observability can see the commit without
 /// post-filtering `TextInputEvent`.
 #[derive(Debug, Clone)]
-pub struct ImeCommitEvent {
-    pub meta: EventMeta,
+pub struct ImeCommitEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub text: String,
 }
 
@@ -1026,15 +1016,15 @@ pub struct ImeCommitEvent {
 /// to open a visual candidate window hint or suppress global shortcuts
 /// during composition.
 #[derive(Debug, Clone)]
-pub struct ImeEnabledEvent {
-    pub meta: EventMeta,
+pub struct ImeEnabledEvent<'d> {
+    pub meta: EventMeta<'d>,
 }
 
 /// Fired once when an IME composition ends (either committed or
 /// cancelled). Pairs with [`ImeEnabledEvent`].
 #[derive(Debug, Clone)]
-pub struct ImeDisabledEvent {
-    pub meta: EventMeta,
+pub struct ImeDisabledEvent<'d> {
+    pub meta: EventMeta<'d>,
 }
 
 /// Why focus changed. Lets handlers style the focus ring differently
@@ -1057,8 +1047,8 @@ pub enum FocusReason {
 }
 
 #[derive(Debug, Clone)]
-pub struct FocusEvent {
-    pub meta: EventMeta,
+pub struct FocusEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub reason: FocusReason,
 }
 
@@ -1097,14 +1087,14 @@ impl TextSelectionTarget {
 }
 
 #[derive(Debug, Clone)]
-pub struct TextAreaFocusEvent {
-    pub meta: EventMeta,
+pub struct TextAreaFocusEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub target: TextSelectionTarget,
 }
 
 #[derive(Debug, Clone)]
-pub struct BlurEvent {
-    pub meta: EventMeta,
+pub struct BlurEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub reason: FocusReason,
 }
 
@@ -1235,8 +1225,8 @@ impl Default for DataTransfer {
 /// `effect_allowed`. Calling `meta.prevent_default()` cancels the drag
 /// before it leaves the source.
 #[derive(Debug, Clone)]
-pub struct DragStartEvent {
-    pub meta: EventMeta,
+pub struct DragStartEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub data: DataTransfer,
 }
@@ -1246,8 +1236,8 @@ pub struct DragStartEvent {
 /// the engine to keep the cursor targeted here; otherwise the default
 /// is to refuse (and move on to the ancestor).
 #[derive(Debug, Clone)]
-pub struct DragOverEvent {
-    pub meta: EventMeta,
+pub struct DragOverEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub data: DataTransfer,
     /// Set to the chosen [`DragEffect`] when the handler wants to
@@ -1255,7 +1245,7 @@ pub struct DragOverEvent {
     pub drop_effect: Option<DragEffect>,
 }
 
-impl DragOverEvent {
+impl DragOverEvent<'_> {
     /// Accept the drop with the given effect, preventing the engine
     /// from falling through to the ancestor and setting the cursor
     /// hint.
@@ -1268,16 +1258,16 @@ impl DragOverEvent {
 /// Fired when the drag pointer leaves a node that previously saw
 /// `dragover`. Non-bubbling.
 #[derive(Debug, Clone)]
-pub struct DragLeaveEvent {
-    pub meta: EventMeta,
+pub struct DragLeaveEvent<'d> {
+    pub meta: EventMeta<'d>,
 }
 
 /// Fired when the drag is released over a node that accepted it in
 /// `dragover`. `data` holds what was dragged; handlers should read
 /// from it before returning.
 #[derive(Debug, Clone)]
-pub struct DropEvent {
-    pub meta: EventMeta,
+pub struct DropEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub data: DataTransfer,
     pub effect: DragEffect,
@@ -1287,8 +1277,8 @@ pub struct DropEvent {
 /// whether a drop succeeded. `effect` holds what the target actually
 /// applied (or `None` for a cancelled drag).
 #[derive(Debug, Clone)]
-pub struct DragEndEvent {
-    pub meta: EventMeta,
+pub struct DragEndEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub effect: Option<DragEffect>,
 }
@@ -1302,16 +1292,16 @@ pub struct DragEndEvent {
 /// to place on the clipboard. Calling `meta.prevent_default()` stops
 /// the engine's default copy (selected text).
 #[derive(Debug, Clone)]
-pub struct CopyEvent {
-    pub meta: EventMeta,
+pub struct CopyEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub data: DataTransfer,
 }
 
 /// Like [`CopyEvent`] but handlers are expected to also delete the
 /// selected region after filling `data`.
 #[derive(Debug, Clone)]
-pub struct CutEvent {
-    pub meta: EventMeta,
+pub struct CutEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub data: DataTransfer,
 }
 
@@ -1319,8 +1309,8 @@ pub struct CutEvent {
 /// carries what the OS clipboard held at the time. Call
 /// `meta.prevent_default()` to stop the engine's default insertion.
 #[derive(Debug, Clone)]
-pub struct PasteEvent {
-    pub meta: EventMeta,
+pub struct PasteEvent<'d> {
+    pub meta: EventMeta<'d>,
     pub data: DataTransfer,
 }
 
@@ -1438,11 +1428,12 @@ pub trait IntoEventHandlerProp<T> {
 /// `Option<HandlerProp>`. Used by `rsx!` to anchor closure argument inference
 /// without the macro knowing any event names: the macro passes the field
 /// reference to `__rsx_ev_to_handler`, which constrains the closure arg type
-/// via `F: FnMut(&mut O::Event)` and converts straight into `H` via `From<F>`
+/// via `F: FnMut(&mut O::Event<'_>)` and converts straight into `H` via `From<F>`
 /// — one generic call instead of two.
 #[doc(hidden)]
 pub trait __RsxHandlerField {
-    type Event;
+    /// The event for a dispatch of lifetime `'d`.
+    type Event<'d>;
 }
 
 #[doc(hidden)]
@@ -1450,7 +1441,7 @@ pub trait __RsxHandlerField {
 pub fn __rsx_ev_to_handler<O, F, H>(_field: &O, f: F) -> H
 where
     O: __RsxHandlerField,
-    F: FnMut(&mut O::Event) + 'static,
+    F: for<'a, 'd> FnMut(&'a mut O::Event<'d>) + 'static,
     H: From<F>,
 {
     H::from(f)
@@ -1471,7 +1462,7 @@ where
 pub fn __rsx_ev_closure<O, F>(_field: &O, f: F) -> F
 where
     O: __RsxHandlerField,
-    F: FnMut(&mut O::Event) + 'static,
+    F: for<'a, 'd> FnMut(&'a mut O::Event<'d>) + 'static,
 {
     f
 }
@@ -1486,7 +1477,7 @@ where
 }
 
 macro_rules! impl_handler_prop {
-    ($ty:ty, $event_ty:ty) => {
+    (@impl $ty:ty, $event_ty:ty, $($event_gat:tt)+) => {
         impl $ty {
             pub fn new<F>(handler: F) -> Self
             where
@@ -1525,8 +1516,14 @@ macro_rules! impl_handler_prop {
         }
 
         impl __RsxHandlerField for ::core::option::Option<$ty> {
-            type Event = $event_ty;
+            type Event<'d> = $($event_gat)+;
         }
+    };
+    ($ty:ty, $event:ident) => {
+        impl_handler_prop!(@impl $ty, $event, $event<'d>);
+    };
+    ($ty:ty, $event:ident, no_dispatch_lifetime) => {
+        impl_handler_prop!(@impl $ty, $event, $event);
     };
 }
 
@@ -1593,7 +1590,11 @@ impl_handler_prop!(CutHandlerProp, CutEvent);
 impl_handler_prop!(PasteHandlerProp, PasteEvent);
 impl_handler_prop!(TextAreaFocusHandlerProp, TextAreaFocusEvent);
 impl_handler_prop!(TextChangeHandlerProp, TextChangeEvent);
-impl_handler_prop!(TextAreaRenderHandlerProp, TextAreaRenderString);
+impl_handler_prop!(
+    TextAreaRenderHandlerProp,
+    TextAreaRenderString,
+    no_dispatch_lifetime
+);
 
 impl_into_event_handler_prop!(
     PointerDownHandlerProp,

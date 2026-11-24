@@ -1,7 +1,7 @@
 use super::*;
 use crate::platform::input::Key;
 
-fn new_meta() -> EventMeta {
+fn new_meta() -> EventMeta<'static> {
     EventMeta::new(NodeId::default())
 }
 
