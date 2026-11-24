@@ -90,7 +90,7 @@ pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
     //   2. `#[component] impl RsxTag for Foo { ... }`
     //      — user authored `struct Foo` + `impl RsxComponent<FooProps>`
     //        themselves. We augment the RsxTag impl with the vtable override
-    //        and emit the shims + `impl ComponentTag`. Enables lazy render
+    //        and emit the props comparator + `impl ComponentTag`. Enables lazy render
     //        for hand-written components without rewriting them as a fn.
     let item2: proc_macro2::TokenStream = item.clone().into();
     if let Ok(input_impl) = syn::parse2::<syn::ItemImpl>(item2) {
@@ -944,8 +944,8 @@ fn expand_component_impl(mut input_impl: syn::ItemImpl, memo: bool) -> proc_macr
         .to_compile_error();
     }
 
-    // Locate `type StrictProps = <X>;` so we know what concrete type the
-    // vtable shims cast into.
+    // Locate `type StrictProps = <X>;` so we know which props type the
+    // vtable is typed by.
     let mut strict_props_ty: Option<syn::Type> = None;
     for item in &input_impl.items {
         if let syn::ImplItem::Type(ty_item) = item
@@ -965,7 +965,7 @@ fn expand_component_impl(mut input_impl: syn::ItemImpl, memo: bool) -> proc_macr
     };
 
     // Self type that the impl is for, plus generics for re-emission on the
-    // sibling `impl $Self { shims }` / `impl ComponentTag for $Self` blocks.
+    // sibling `impl $Self { comparator }` / `impl ComponentTag for $Self` blocks.
     let self_ty = input_impl.self_ty.clone();
     let generics = input_impl.generics.clone();
     let (impl_generics, _ty_generics, where_clause) = generics.split_for_impl();
@@ -983,7 +983,9 @@ fn expand_component_impl(mut input_impl: syn::ItemImpl, memo: bool) -> proc_macr
     }
     if !has_vtable_fn {
         let vtable_fn: syn::ImplItemFn = parse_quote! {
-            fn component_vtable() -> ::core::option::Option<&'static #rfgui::ui::ComponentVTable> {
+            fn component_vtable() -> ::core::option::Option<
+                &'static #rfgui::ui::ComponentVTable<<Self as #rfgui::ui::RsxTag>::StrictProps>,
+            > {
                 ::core::option::Option::Some(
                     <Self as #rfgui::ui::ComponentTag>::VTABLE,
                 )
@@ -1006,39 +1008,19 @@ fn expand_component_impl(mut input_impl: syn::ItemImpl, memo: bool) -> proc_macr
     quote! {
         #input_impl
 
-        // P2/P5: compile-time type-erased dispatch shims. Mono per T.
         #[allow(non_snake_case, dead_code)]
         impl #impl_generics #self_ty #where_clause {
             #[doc(hidden)]
-            unsafe fn __rsx_vtable_props_eq_shim(a: ::core::ptr::NonNull<()>, b: ::core::ptr::NonNull<()>) -> bool {
-                let a: &#strict_props_ty = unsafe { &*a.as_ptr().cast() };
-                let b: &#strict_props_ty = unsafe { &*b.as_ptr().cast() };
+            fn __rsx_vtable_props_eq_shim(a: &#strict_props_ty, b: &#strict_props_ty) -> bool {
                 use #rfgui::ui::MemoCompareValue as _;
                 (&&#rfgui::ui::MemoCompare(a)).memo_eq(b)
             }
-            #[doc(hidden)]
-            unsafe fn __rsx_vtable_render_shim(
-                props: ::core::ptr::NonNull<()>,
-                children: ::std::vec::Vec<#rfgui::ui::RsxNode>,
-            ) -> #rfgui::ui::RsxNode {
-                let props: &#strict_props_ty = unsafe { &*props.as_ptr().cast() };
-                <#self_ty as #rfgui::ui::RsxComponent<#strict_props_ty>>::render(props, children)
-            }
-
-            #[doc(hidden)]
-            unsafe fn __rsx_vtable_drop_props_shim(props: ::core::ptr::NonNull<()>) {
-                drop(unsafe {
-                    ::std::boxed::Box::from_raw(props.as_ptr().cast::<#strict_props_ty>())
-                });
-            }
-
         }
 
         impl #impl_generics #rfgui::ui::ComponentTag for #self_ty #where_clause {
-            const VTABLE: &'static #rfgui::ui::ComponentVTable =
+            const VTABLE: &'static #rfgui::ui::ComponentVTable<#strict_props_ty> =
                 &#rfgui::ui::ComponentVTable {
-                    render: <#self_ty>::__rsx_vtable_render_shim,
-                    drop_props: <#self_ty>::__rsx_vtable_drop_props_shim,
+                    render: <#self_ty as #rfgui::ui::RsxComponent<#strict_props_ty>>::render,
                     props_eq: #props_eq,
                     type_name: #type_name_str,
                 };
@@ -1287,52 +1269,30 @@ fn expand_component_with_memo(input_fn: ItemFn, memo: bool) -> proc_macro2::Toke
                 <#comp_name #ty_generics as #rfgui::ui::RsxComponent<#props_name #ty_generics>>::render(&props, children)
             }
 
-            fn component_vtable() -> ::core::option::Option<&'static #rfgui::ui::ComponentVTable> {
+            fn component_vtable() -> ::core::option::Option<
+                &'static #rfgui::ui::ComponentVTable<#props_name #ty_generics>,
+            > {
                 ::core::option::Option::Some(
                     <Self as #rfgui::ui::ComponentTag>::VTABLE,
                 )
             }
         }
 
-        // React parity P0: compile-time type-erased dispatch shims.
-        // Dead code until P2 wires the `RsxNode::Component` deferred path.
-        // Each shim is monomorphized per concrete component type, so the
-        // unsafe cast back to `#props_name` is always well-typed.
         #[allow(non_snake_case, dead_code)]
         impl #impl_generics #comp_name #ty_generics #where_clause {
             #[doc(hidden)]
-            unsafe fn __rsx_vtable_props_eq_shim(a: ::core::ptr::NonNull<()>, b: ::core::ptr::NonNull<()>) -> bool {
-                #[allow(unused_variables)]
-                let a: &#props_name #ty_generics = unsafe { &*a.as_ptr().cast() };
-                #[allow(unused_variables)]
-                let b: &#props_name #ty_generics = unsafe { &*b.as_ptr().cast() };
+            #[allow(unused_variables)]
+            fn __rsx_vtable_props_eq_shim(a: &#props_name #ty_generics, b: &#props_name #ty_generics) -> bool {
                 #[allow(unused_imports)]
                 use #rfgui::ui::MemoCompareValue as _;
                 true #(&& #prop_comparisons)*
             }
-            #[doc(hidden)]
-            unsafe fn __rsx_vtable_render_shim(
-                props: ::core::ptr::NonNull<()>,
-                children: ::std::vec::Vec<#rfgui::ui::RsxNode>,
-            ) -> #rfgui::ui::RsxNode {
-                let props: &#props_name #ty_generics = unsafe { &*props.as_ptr().cast() };
-                <#comp_name #ty_generics as #rfgui::ui::RsxComponent<#props_name #ty_generics>>::render(props, children)
-            }
-
-            #[doc(hidden)]
-            unsafe fn __rsx_vtable_drop_props_shim(props: ::core::ptr::NonNull<()>) {
-                drop(unsafe {
-                    ::std::boxed::Box::from_raw(props.as_ptr().cast::<#props_name #ty_generics>())
-                });
-            }
-
         }
 
         impl #impl_generics #rfgui::ui::ComponentTag for #comp_name #ty_generics #where_clause {
-            const VTABLE: &'static #rfgui::ui::ComponentVTable =
+            const VTABLE: &'static #rfgui::ui::ComponentVTable<#props_name #ty_generics> =
                 &#rfgui::ui::ComponentVTable {
-                    render: <Self>::__rsx_vtable_render_shim,
-                    drop_props: <Self>::__rsx_vtable_drop_props_shim,
+                    render: <#comp_name #ty_generics as #rfgui::ui::RsxComponent<#props_name #ty_generics>>::render,
                     props_eq: #props_eq,
                     type_name: ::core::stringify!(#comp_name),
                 };

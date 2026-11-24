@@ -527,56 +527,152 @@ where
     children.extend(value.into_rsx_children());
 }
 
-// ---------- React parity P0: compile-time type-erased component dispatch ----------
+// ---------- Type-erased component dispatch ----------
 //
-// Infrastructure for the eventual React-style lazy top-down render pipeline
-// (see memory: project_react_parity_lazy_render.md). Dead code in P0 —
-// no runtime path produces or consumes these yet. P2 wires `rsx-macro` to
-// emit `RsxNode::Component(ComponentNodeInner)` for user components and an
-// `unwrap_components` walker to invoke `vtable.render` top-down.
+// A deferred component node stores its props without naming their type, so
+// a tree can hold nodes of any component. The public part of the dispatch
+// table, [`ComponentVTable<P>`], is typed by the props it serves and has only
+// safe entries: nothing outside this module ever handles an erased pointer.
 //
-// Manual vtable avoids `dyn Trait` / `Any` / downcast: the `#[component]`
-// macro emits shims that `unsafe` cast the erased `NonNull<()>` back to the
-// concrete props type (always valid — the shim is monomorphized per T).
+// Erasure happens in `create_element`, the only place a node is built. It
+// boxes the props together with their typed table in a `PropsCell<P>` and
+// pairs the box with `ErasedOps::of::<P>()`, the casts monomorphized for the
+// same `P`. The node's fields that carry this pairing are private, so the
+// casts below can rely on it.
 
-/// Per-component-type static dispatch table. One `const` lives per `T` that
-/// implements `ComponentTag`, emitted by the `#[component]` macro.
-pub struct ComponentVTable {
-    /// Invoke `T::render(&*props, children)`. Borrows props; the node
-    /// keeps them.
-    pub render: unsafe fn(NonNull<()>, Vec<RsxNode>) -> RsxNode,
-    /// Drop `Box<T::Props>` when the containing `ComponentNodeInner` is
-    /// dropped.
-    pub drop_props: unsafe fn(NonNull<()>),
-    /// Structural equality of two boxed `T::Props`. `None` opts out of
+/// Per-component dispatch table, typed by the component's strict props.
+/// One `const` lives per `T` that implements [`ComponentTag`], emitted by the
+/// `#[component]` macro.
+pub struct ComponentVTable<P: 'static> {
+    /// Render the component. Borrows props; the node keeps them.
+    pub render: fn(&P, Vec<RsxNode>) -> RsxNode,
+    /// Structural equality of two props values. `None` opts out of
     /// memoization (each render re-invokes `render`). Generated comparators
     /// compare supported fields and conservatively miss for unknown types.
-    pub props_eq: Option<unsafe fn(NonNull<()>, NonNull<()>) -> bool>,
+    pub props_eq: Option<fn(&P, &P) -> bool>,
     pub type_name: &'static str,
 }
 
-/// Deferred component description. Carries type-erased boxed props + a
-/// vtable pointer; the concrete `T::Props` is recovered by the vtable's
-/// shims. `children` is always `Vec<RsxNode>` — typed children is not
-/// supported (see design memo).
+/// Heap cell behind a node's erased props pointer. Keeps the props and the
+/// table that serves them in one allocation, so they cannot be separated.
+struct PropsCell<P: 'static> {
+    vtable: &'static ComponentVTable<P>,
+    props: P,
+}
+
+/// Casts from a node's erased pointer back to its `PropsCell<P>`.
+///
+/// Each entry requires that every pointer passed to it came from
+/// `Box::into_raw(Box<PropsCell<P>>)` for the `P` the table was built for,
+/// and that the cell is still alive. Only `create_element` builds a node, and
+/// it pairs the cell with `ErasedOps::of::<P>()` for the same `P`.
+struct ErasedOps {
+    render: unsafe fn(NonNull<()>, Vec<RsxNode>) -> RsxNode,
+    props_eq: unsafe fn(NonNull<()>, NonNull<()>) -> bool,
+    drop: unsafe fn(NonNull<()>),
+}
+
+struct ErasedOpsFor<P>(std::marker::PhantomData<P>);
+
+impl<P: 'static> ErasedOpsFor<P> {
+    const OPS: &'static ErasedOps = &ErasedOps {
+        render: erased_render::<P>,
+        props_eq: erased_props_eq::<P>,
+        drop: erased_drop::<P>,
+    };
+}
+
+impl ErasedOps {
+    fn of<P: 'static>() -> &'static Self {
+        ErasedOpsFor::<P>::OPS
+    }
+}
+
+/// # Safety
+/// See [`ErasedOps`].
+unsafe fn erased_render<P: 'static>(cell: NonNull<()>, children: Vec<RsxNode>) -> RsxNode {
+    let cell = unsafe { cell.cast::<PropsCell<P>>().as_ref() };
+    (cell.vtable.render)(&cell.props, children)
+}
+
+/// # Safety
+/// See [`ErasedOps`]; applies to both pointers.
+unsafe fn erased_props_eq<P: 'static>(a: NonNull<()>, b: NonNull<()>) -> bool {
+    let a = unsafe { a.cast::<PropsCell<P>>().as_ref() };
+    let b = unsafe { b.cast::<PropsCell<P>>().as_ref() };
+    std::ptr::eq(a.vtable, b.vtable) && a.vtable.props_eq.is_some_and(|eq| eq(&a.props, &b.props))
+}
+
+/// # Safety
+/// See [`ErasedOps`]; the cell must not be used afterwards.
+unsafe fn erased_drop<P: 'static>(cell: NonNull<()>) {
+    drop(unsafe { Box::from_raw(cell.cast::<PropsCell<P>>().as_ptr()) });
+}
+
+/// Deferred component description. Carries type-erased boxed props; the
+/// concrete props type is recovered only inside this module. `children` is
+/// always `Vec<RsxNode>` — typed children is not supported (see design memo).
 ///
 /// Wrapped in `Rc<ComponentNodeInner>` as the `RsxNode::Component` variant.
-/// Owns the boxed props — drops via `vtable.drop_props` on `Drop`.
+/// Built only by [`create_element`]; owns the boxed props and drops them on
+/// `Drop`.
 pub struct ComponentNodeInner {
     pub identity: RsxNodeIdentity,
-    pub type_id: TypeId,
-    pub props: NonNull<()>,
     pub children: Vec<RsxNode>,
     pub key: Option<RsxKey>,
-    pub vtable: &'static ComponentVTable,
+    /// `TypeId::of::<T>()` for the tag `T` whose `T::StrictProps` sit in
+    /// `props`. Private: equal ids are what lets `props_eq` treat two nodes'
+    /// props as the same type.
+    type_id: TypeId,
+    type_name: &'static str,
+    memoized: bool,
+    /// `Box<PropsCell<T::StrictProps>>` from `create_element`.
+    props: NonNull<()>,
+    /// `ErasedOps::of::<T::StrictProps>()` for the same `T`.
+    ops: &'static ErasedOps,
+}
+
+impl ComponentNodeInner {
+    /// `TypeId` of the component tag that built this node. Not named
+    /// `type_id`, which would lose to `Any::type_id` on an `Rc` receiver.
+    pub fn tag_type_id(&self) -> TypeId {
+        self.type_id
+    }
+
+    /// The component's name from its [`ComponentVTable`].
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// Whether the component's table has a props comparator.
+    pub(crate) fn is_memoized(&self) -> bool {
+        self.memoized
+    }
+
+    /// Whether two nodes of the same component carry equal props.
+    pub(crate) fn props_eq(&self, other: &Self) -> bool {
+        if self.type_id != other.type_id {
+            return false;
+        }
+        // Safety: both nodes were built by `create_element` for the same tag,
+        // so both pointers are live `PropsCell<T::StrictProps>` boxes for the
+        // `T` whose ops `self.ops` holds.
+        unsafe { (self.ops.props_eq)(self.props, other.props) }
+    }
+
+    /// Run the component's render. Borrows the props; `self` keeps them alive,
+    /// including on unwind.
+    pub(crate) fn render(&self, children: Vec<RsxNode>) -> RsxNode {
+        // Safety: `props` and `ops` were paired by `create_element`.
+        unsafe { (self.ops.render)(self.props, children) }
+    }
 }
 
 impl Drop for ComponentNodeInner {
     fn drop(&mut self) {
-        // Safety: `props` was produced by `Box::into_raw(Box::new(T::Props))`
-        // at construction, and the vtable's `drop_props` shim is the
-        // monomorphized `Box<T::Props>` dropper for exactly that T.
-        unsafe { (self.vtable.drop_props)(self.props) };
+        // Safety: `props` and `ops` were paired by `create_element`, and
+        // nothing uses `props` after the node drops.
+        unsafe { (self.ops.drop)(self.props) };
     }
 }
 
@@ -679,21 +775,20 @@ pub fn unwrap_components(node: RsxNode) -> RsxNode {
 impl std::fmt::Debug for ComponentNodeInner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ComponentNodeInner")
-            .field("type_name", &self.vtable.type_name)
+            .field("type_name", &self.type_name)
             .field("key", &self.key)
             .field("children_len", &self.children.len())
             .finish()
     }
 }
 
-// Component nodes compare by type/vtable identity, raw prop-pointer identity,
-// key, and children equality. Rendered components are unwrapped before host
+// Component nodes compare by type identity, raw prop-pointer identity, key,
+// and children equality. Rendered components are unwrapped before host
 // conversion, so equality remains tied to the authored component allocation
 // rather than deep prop-value comparison.
 impl PartialEq for ComponentNodeInner {
     fn eq(&self, other: &Self) -> bool {
         self.type_id == other.type_id
-            && std::ptr::eq(self.vtable, other.vtable)
             && self.props == other.props
             && self.key == other.key
             && self.children == other.children
@@ -723,16 +818,18 @@ pub(crate) trait HostStyleTag: HostTag {
 /// [`ComponentVTable`] emitted by the `#[component]` macro (either the
 /// fn-style authoring form or the `impl RsxTag` block form).
 ///
-/// Not sealed — `#[component]` generates impls in downstream crates.
+/// Not sealed — `#[component]` generates impls in downstream crates. The
+/// table is typed by `Self::StrictProps`, so an impl cannot pair these props
+/// with another props type's table.
 pub trait ComponentTag: RsxTag {
-    const VTABLE: &'static ComponentVTable;
+    const VTABLE: &'static ComponentVTable<Self::StrictProps>;
 }
 
 // ---------- React-style shared createElement ----------
 
 pub trait RsxTag: 'static {
     type Props: Default;
-    type StrictProps;
+    type StrictProps: 'static;
     const ACCEPTS_CHILDREN: bool;
     /// 軌 1 #13: host tag（Element/Text/TextArea/Image/Svg）skip
     /// `render_component` 的 frame push / live_keys 登記 / prune 旗標。
@@ -756,7 +853,7 @@ pub trait RsxTag: 'static {
     /// React parity P2: user-component implementations return
     /// `Some(&VTABLE)`; host implementations return `None`.
     /// `#[component]` macro auto-emits the override.
-    fn component_vtable() -> Option<&'static ComponentVTable> {
+    fn component_vtable() -> Option<&'static ComponentVTable<Self::StrictProps>> {
         None
     }
 }
@@ -823,16 +920,20 @@ pub fn create_element<T: RsxTag>(
                 name = std::any::type_name::<T>()
             )
         });
-        let strict = T::into_strict(init);
-        let props_raw = Box::into_raw(Box::new(strict));
+        let cell = Box::new(PropsCell {
+            vtable,
+            props: T::into_strict(init),
+        });
         let identity = RsxNodeIdentity::new(std::any::type_name::<T>(), key);
         RsxNode::Component(std::rc::Rc::new(ComponentNodeInner {
             identity,
-            type_id: std::any::TypeId::of::<T>(),
-            props: NonNull::new(props_raw.cast()).expect("Box::into_raw returns non-null"),
             children,
             key,
-            vtable,
+            type_id: std::any::TypeId::of::<T>(),
+            type_name: vtable.type_name,
+            memoized: vtable.props_eq.is_some(),
+            props: NonNull::from(Box::leak(cell)).cast(),
+            ops: ErasedOps::of::<T::StrictProps>(),
         }))
     }
 }

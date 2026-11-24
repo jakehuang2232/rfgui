@@ -115,7 +115,7 @@ impl RsxTag for ToggleButtonGroup {
 
 fn is_toggle_button(node: &RsxNode) -> bool {
     if let RsxNode::Component(inner) = node {
-        inner.type_id == TypeId::of::<ToggleButton>()
+        inner.tag_type_id() == TypeId::of::<ToggleButton>()
     } else {
         false
     }

@@ -1,46 +1,55 @@
-use super::{ComponentNodeInner, ComponentVTable, RsxNode, unwrap_components};
-use crate::ui::{RsxNodeIdentity, build_scope};
-use std::any::TypeId;
+use super::{ComponentVTable, RsxNode, RsxTag, create_element, unwrap_components};
+use crate::ui::{RsxKey, build_scope};
 use std::cell::Cell;
-use std::ptr::NonNull;
 
 thread_local! {
     static RENDER_CALLS: Cell<u32> = const { Cell::new(0) };
     static RENDER_SUM: Cell<u32> = const { Cell::new(0) };
 }
 
+#[derive(Default)]
 struct TestProps {
     value: u32,
 }
 
-unsafe fn test_render_shim(props: NonNull<()>, _children: Vec<RsxNode>) -> RsxNode {
-    let props: &TestProps = unsafe { &*props.as_ptr().cast() };
+struct TestComp;
+
+fn test_render(props: &TestProps, _children: Vec<RsxNode>) -> RsxNode {
     RENDER_CALLS.with(|c| c.set(c.get() + 1));
     RENDER_SUM.with(|c| c.set(c.get() + props.value));
     RsxNode::text(format!("r:{}", props.value))
 }
 
-unsafe fn test_drop_shim(props: NonNull<()>) {
-    drop(unsafe { Box::from_raw(props.as_ptr().cast::<TestProps>()) });
-}
-
-static TEST_VTABLE: ComponentVTable = ComponentVTable {
-    render: test_render_shim,
-    drop_props: test_drop_shim,
+static TEST_VTABLE: ComponentVTable<TestProps> = ComponentVTable {
+    render: test_render,
     props_eq: None,
     type_name: "TestComp",
 };
 
+impl RsxTag for TestComp {
+    type Props = TestProps;
+    type StrictProps = TestProps;
+    const ACCEPTS_CHILDREN: bool = false;
+
+    fn into_strict(props: Self::Props) -> Self::StrictProps {
+        props
+    }
+
+    fn create_node(
+        props: Self::StrictProps,
+        children: Vec<RsxNode>,
+        _key: Option<RsxKey>,
+    ) -> RsxNode {
+        test_render(&props, children)
+    }
+
+    fn component_vtable() -> Option<&'static ComponentVTable<TestProps>> {
+        Some(&TEST_VTABLE)
+    }
+}
+
 fn make_component_node(value: u32) -> RsxNode {
-    let props = Box::into_raw(Box::new(TestProps { value }));
-    RsxNode::Component(std::rc::Rc::new(ComponentNodeInner {
-        identity: RsxNodeIdentity::new("TestComp", None),
-        type_id: TypeId::of::<TestProps>(),
-        props: NonNull::new(props.cast()).unwrap(),
-        children: Vec::new(),
-        key: None,
-        vtable: &TEST_VTABLE,
-    }))
+    create_element::<TestComp>(TestProps { value }, Vec::new(), None)
 }
 
 #[test]
@@ -80,12 +89,11 @@ fn walker_recurses_component_inside_element_children() {
 }
 
 #[test]
-fn walker_unconstructed_component_drops_props_via_vtable() {
-    // Node is dropped without walking — Drop impl must fire drop_props
-    // exactly once to free the boxed TestProps.
+fn walker_unconstructed_component_drops_props() {
+    // Node is dropped without walking — Drop must free the boxed props
+    // exactly once.
     let node = make_component_node(99);
     drop(node);
     // No assertion beyond "this does not leak or double-free"; Miri
-    // would catch either. RENDER_CALLS stays at its prior value —
-    // drop_props does not increment render counters.
+    // would catch either. Dropping does not render.
 }
