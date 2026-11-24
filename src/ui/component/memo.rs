@@ -27,7 +27,6 @@ impl PartialEq for MemoInput {
     fn eq(&self, other: &Self) -> bool {
         let (a, b) = (&self.0, &other.0);
         if a.type_id != b.type_id
-            || !std::ptr::eq(a.vtable, b.vtable)
             || a.identity != b.identity
             || a.key != b.key
             || a.children.len() != b.children.len()
@@ -42,19 +41,15 @@ impl PartialEq for MemoInput {
         }) {
             return false;
         }
-        // Both pointers have the same concrete type and vtable. Owners stay
-        // alive for the entire comparison; neither pointer is consumed here.
-        a.vtable
-            .props_eq
-            .is_some_and(|eq| unsafe { eq(a.props, b.props) })
+        a.props_eq(b)
     }
 }
 
 pub(super) fn render_deferred(inner: Rc<ComponentNodeInner>) -> RsxNode {
     with_component_key(inner.key, || {
-        if inner.vtable.props_eq.is_some() {
+        if inner.is_memoized() {
             crate::ui::state::render_memoized_component_by_type_id(
-                inner.type_id,
+                inner.tag_type_id(),
                 MemoInput(inner),
                 |input| render_resolved(input.0.clone()),
             )
@@ -62,7 +57,7 @@ pub(super) fn render_deferred(inner: Rc<ComponentNodeInner>) -> RsxNode {
             // An explicitly volatile descendant must not be hidden by an
             // otherwise reusable ancestor's resolved output cache.
             crate::ui::state::record_volatile_render();
-            crate::ui::render_component_by_type_id(inner.type_id, || render_resolved(inner))
+            crate::ui::render_component_by_type_id(inner.tag_type_id(), || render_resolved(inner))
         }
     })
 }
@@ -75,15 +70,13 @@ fn render_resolved(mut inner: Rc<ComponentNodeInner>) -> RsxNode {
         Some(unique) => std::mem::take(&mut unique.children),
         None => inner.children.clone(),
     };
-    // Safety: the vtable's render shim reads `props` as the props type it was
-    // emitted for, and `inner` keeps them alive, including on unwind.
-    let rendered = unsafe { (inner.vtable.render)(inner.props, children) };
+    let rendered = inner.render(children);
     let mut walked = unwrap_components(rendered);
     walked.set_identity(inner.identity);
     if let RsxNode::Element(el) = &mut walked {
         let inner_builder = el.tag_descriptor.and_then(|d| d.host_builder);
         Rc::make_mut(el).tag_descriptor = Some(RsxTagDescriptor {
-            type_id: inner.type_id,
+            type_id: inner.tag_type_id(),
             type_name: inner.identity.invocation_type,
             host_builder: inner_builder,
         });

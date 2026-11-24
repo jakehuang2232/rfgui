@@ -1105,7 +1105,7 @@ fn holds_host_tags_only(node: &RsxNode) -> bool {
         RsxNode::Fragment(fragment) => fragment.children.iter().all(holds_host_tags_only),
         RsxNode::Provider(provider) => holds_host_tags_only(&provider.child),
         RsxNode::Component(component) => {
-            warn_unrendered_projection(component.vtable.type_name);
+            warn_unrendered_projection(component.type_name());
             false
         }
         RsxNode::ErrorBoundary(_) => {
