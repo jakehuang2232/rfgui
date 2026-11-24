@@ -13,6 +13,7 @@ use std::ops::Deref;
 
 use crate::view::base_component::ElementTrait;
 use crate::view::node_arena::NodeGuard;
+use crate::view::viewport::DispatchScene;
 
 /// Opaque id assigned by the viewport to each element in the retained tree.
 ///
@@ -94,14 +95,12 @@ pub enum AriaRole {
 /// Stable view of a node as an event target.
 ///
 /// Carries id + bounds eagerly (hot-path reads stay cheap) plus an optional
-/// `&Viewport` for lazy tree / state queries (`parent`, `ancestors`,
-/// `closest`, `contains`, `tag`, `state`, …). The viewport reference is
-/// populated by the dispatch layer on entry and its lifetime is bound to
-/// the borrow that returned the `EventTarget` — handlers cannot leak a
-/// target beyond the current `&mut Event` call, so the borrow checker
-/// alone enforces scope; no `unsafe` lifetime extension on the public
-/// surface. Accessors fall back to safe defaults when no viewport is
-/// attached (synthetic events, test fixtures).
+/// dispatch scene for lazy tree / state queries (`parent`, `ancestors`,
+/// `closest`, `contains`, `tag`, `state`, …). The scene comes from the
+/// [`crate::ui::EventMeta`] that returned the target, so `'a` is bounded by
+/// both the borrow of that meta and its dispatch lifetime: a target cannot
+/// outlive the dispatch. Accessors fall back to safe defaults when no scene
+/// is attached (synthetic events, test fixtures).
 #[derive(Clone, Copy, Default)]
 pub struct EventTarget<'a> {
     pub id: NodeId,
@@ -110,17 +109,15 @@ pub struct EventTarget<'a> {
     /// Bounds in the node's local space (origin at node's own top-left).
     /// `x` / `y` are typically zero; `width` / `height` match `bounds`.
     pub local_bounds: Rect,
-    /// Viewport reference used by lazy tree / state accessors. `None`
-    /// for synthetic events / test fixtures — accessors return safe
-    /// defaults in that case. Arena access goes through
-    /// `viewport.node_arena()` (single source of truth, no separate
-    /// arena pointer needed under Approach C).
-    pub(crate) viewport: Option<&'a crate::view::viewport::Viewport>,
+    /// Node arena and hover / focus state of the running dispatch, used by
+    /// lazy tree / state accessors. `None` for synthetic events / test
+    /// fixtures — accessors return safe defaults in that case.
+    pub(crate) scene: Option<&'a DispatchScene>,
 }
 
 impl<'a> EventTarget<'a> {
     /// Construct an `EventTarget` with id only; bounds default to zero and
-    /// no viewport is attached. Use when the dispatch site does not have
+    /// no dispatch scene is attached. Use when the dispatch site does not have
     /// box-model info yet (e.g. synthetic focus events).
     #[inline]
     pub const fn bare(id: NodeId) -> Self {
@@ -128,44 +125,44 @@ impl<'a> EventTarget<'a> {
             id,
             bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
             local_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
-            viewport: None,
+            scene: None,
         }
     }
 
-    /// Construct an `EventTarget` snapshot with id + bounds, no viewport
-    /// attached. Bubble / hit-test code builds these and passes them to
+    /// Construct an `EventTarget` snapshot with id + bounds, no dispatch
+    /// scene attached. Bubble / hit-test code builds these and passes them to
     /// `EventMeta::set_current_target`; the meta layer re-attaches the
-    /// viewport on every getter call from its stored pointer.
+    /// dispatch scene on every getter call.
     #[inline]
     pub const fn snapshot(id: NodeId, bounds: Rect, local_bounds: Rect) -> Self {
         Self {
             id,
             bounds,
             local_bounds,
-            viewport: None,
+            scene: None,
         }
     }
 
     // ---- Lazy accessors ----------------------------------------------------
     //
-    // All of these return a safe default when `viewport` is `None` (synthetic
+    // All of these return a safe default when `scene` is `None` (synthetic
     // / test-fixture path) or when the node is no longer in the arena.
 
-    /// Parent node, or `None` for the root / detached / no-viewport case.
+    /// Parent node, or `None` for the root / detached / no-scene case.
     pub fn parent(&self) -> Option<EventTarget<'a>> {
-        let vp = self.viewport?;
-        let parent_key = vp.node_arena().parent_of(self.id)?;
-        Some(target_from_viewport(vp, parent_key))
+        let scene = self.scene?;
+        let parent_key = scene.arena().parent_of(self.id)?;
+        Some(target_from_scene(scene, parent_key))
     }
 
     /// Iterator over ancestors, starting with this target's direct parent
-    /// and walking up to the root. Empty when no viewport / no parents.
+    /// and walking up to the root. Empty when no scene / no parents.
     pub fn ancestors(&self) -> AncestorIter<'a> {
         AncestorIter {
-            viewport: self.viewport,
+            scene: self.scene,
             next: self
-                .viewport
-                .and_then(|vp| vp.node_arena().parent_of(self.id)),
+                .scene
+                .and_then(|scene| scene.arena().parent_of(self.id)),
         }
     }
 
@@ -186,13 +183,13 @@ impl<'a> EventTarget<'a> {
 
     /// `true` if `other` is a descendant of (or equal to) this target.
     pub fn contains(&self, other: NodeId) -> bool {
-        let Some(vp) = self.viewport else {
+        let Some(scene) = self.scene else {
             return false;
         };
         if self.id == other {
             return true;
         }
-        let arena = vp.node_arena();
+        let arena = scene.arena();
         let mut cur = arena.parent_of(other);
         while let Some(key) = cur {
             if key == self.id {
@@ -208,11 +205,11 @@ impl<'a> EventTarget<'a> {
     /// [`Self::is`] / delegation patterns like
     /// `target.closest(|t| t.is::<Button>())`.
     ///
-    /// Returns `None` for synthetic / detached targets (no viewport attached
+    /// Returns `None` for synthetic / detached targets (no scene attached
     /// or key no longer in arena).
     pub fn tag(&self) -> Option<TypeId> {
-        let vp = self.viewport?;
-        let node = vp.node_arena().get(self.id)?;
+        let scene = self.scene?;
+        let node = scene.arena().get(self.id)?;
         Some((*node.element).as_any().type_id())
     }
 
@@ -221,8 +218,8 @@ impl<'a> EventTarget<'a> {
     /// only — do **not** pattern-match on it (format is not stable across
     /// rustc versions). Prefer [`Self::tag`] / [`Self::is`] for comparisons.
     pub fn tag_name(&self) -> Option<&'static str> {
-        let vp = self.viewport?;
-        let node = vp.node_arena().get(self.id)?;
+        let scene = self.scene?;
+        let node = scene.arena().get(self.id)?;
         // Dispatches through the `ElementTypeName` vtable slot so we get
         // the concrete element type's name, not `"dyn ElementTrait"`.
         Some((*node.element).element_type_name())
@@ -254,8 +251,8 @@ impl<'a> EventTarget<'a> {
     /// or store it — dropping it releases the borrow so other code can
     /// mutate the arena.
     pub fn downcast<T: ElementTrait>(&self) -> Option<ElementRef<'a, T>> {
-        let vp = self.viewport?;
-        let guard = vp.node_arena().get(self.id)?;
+        let scene = self.scene?;
+        let guard = scene.arena().get(self.id)?;
         if (*guard.element).as_any().type_id() != TypeId::of::<T>() {
             return None;
         }
@@ -269,8 +266,8 @@ impl<'a> EventTarget<'a> {
     /// when the specific type is not known but trait methods suffice.
     /// Returns `None` for synthetic / detached targets.
     pub fn element(&self) -> Option<ElementRef<'a, dyn ElementTrait>> {
-        let vp = self.viewport?;
-        let guard = vp.node_arena().get(self.id)?;
+        let scene = self.scene?;
+        let guard = scene.arena().get(self.id)?;
         Some(ElementRef {
             guard,
             _phantom: PhantomData,
@@ -287,10 +284,10 @@ impl<'a> EventTarget<'a> {
     /// / visibility state at the time of this call.
     pub fn state(&self) -> NodeState {
         let mut s = NodeState::default();
-        if let Some(vp) = self.viewport {
-            s.hovered = vp.hovered_node_id() == Some(self.id);
-            s.focused = vp.focused_node_id() == Some(self.id);
-            s.visible = vp.node_arena().contains_key(self.id);
+        if let Some(scene) = self.scene {
+            s.hovered = scene.hovered_node_id() == Some(self.id);
+            s.focused = scene.focused_node_id() == Some(self.id);
+            s.visible = scene.arena().contains_key(self.id);
         }
         s
     }
@@ -325,7 +322,7 @@ impl fmt::Debug for EventTarget<'_> {
             .field("id", &self.id)
             .field("bounds", &self.bounds)
             .field("local_bounds", &self.local_bounds)
-            .field("viewport", &self.viewport.map(|_| "&Viewport"))
+            .field("scene", &self.scene.map(|_| "&DispatchScene"))
             .finish()
     }
 }
@@ -333,7 +330,7 @@ impl fmt::Debug for EventTarget<'_> {
 impl PartialEq for EventTarget<'_> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        // Ignore `viewport` — it is scratch state for lazy lookups, not
+        // Ignore `scene` — it is scratch state for lazy lookups, not
         // part of a target's identity. Two targets pointing at the same
         // node with the same bounds are equal regardless of whether they
         // were taken from a live dispatch or a synthetic fixture.
@@ -390,7 +387,7 @@ impl<'a, T: ?Sized> fmt::Debug for ElementRef<'a, T> {
 /// Iterator over an [`EventTarget`]'s ancestor chain. See
 /// [`EventTarget::ancestors`].
 pub struct AncestorIter<'a> {
-    viewport: Option<&'a crate::view::viewport::Viewport>,
+    scene: Option<&'a DispatchScene>,
     next: Option<NodeId>,
 }
 
@@ -398,19 +395,16 @@ impl<'a> Iterator for AncestorIter<'a> {
     type Item = EventTarget<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let vp = self.viewport?;
+        let scene = self.scene?;
         let key = self.next?;
-        let target = target_from_viewport(vp, key);
-        self.next = vp.node_arena().parent_of(key);
+        let target = target_from_scene(scene, key);
+        self.next = scene.arena().parent_of(key);
         Some(target)
     }
 }
 
-fn target_from_viewport<'a>(
-    vp: &'a crate::view::viewport::Viewport,
-    key: NodeId,
-) -> EventTarget<'a> {
-    let arena = vp.node_arena();
+fn target_from_scene(scene: &DispatchScene, key: NodeId) -> EventTarget<'_> {
+    let arena = scene.arena();
     let (bounds, local_bounds) = arena
         .get(key)
         .map(|node_ref| {
@@ -425,7 +419,7 @@ fn target_from_viewport<'a>(
         id: key,
         bounds,
         local_bounds,
-        viewport: Some(vp),
+        scene: Some(scene),
     }
 }
 

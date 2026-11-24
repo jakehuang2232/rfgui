@@ -5,7 +5,7 @@ fn bare_target_has_zero_bounds_and_no_ctx() {
     let t = EventTarget::bare(NodeId::default());
     assert_eq!(t.bounds, Rect::default());
     assert_eq!(t.local_bounds, Rect::default());
-    assert!(t.viewport.is_none());
+    assert!(t.scene.is_none());
 }
 
 #[test]
@@ -15,12 +15,12 @@ fn snapshot_target_carries_bounds_but_no_ctx() {
     let t = EventTarget::snapshot(NodeId::default(), b, lb);
     assert_eq!(t.bounds, b);
     assert_eq!(t.local_bounds, lb);
-    assert!(t.viewport.is_none());
+    assert!(t.scene.is_none());
 }
 
 #[test]
 fn accessors_safe_default_without_ctx() {
-    // With no arena / viewport attached (synthetic / test fixture
+    // With no dispatch scene attached (synthetic / test fixture
     // path), every lazy accessor returns a safe default rather than
     // panicking. This is the contract the dispatch layer relies on
     // when events are constructed without a live context.
@@ -54,7 +54,7 @@ fn closest_self_match_does_not_need_ctx() {
 #[test]
 fn partial_eq_ignores_ctx_fields() {
     // Two targets with the same id / bounds but different ctx slots
-    // must compare equal — the viewport / arena refs are scratch.
+    // must compare equal — the scene ref is scratch.
     let a = EventTarget::bare(NodeId::default());
     let b = EventTarget::bare(NodeId::default());
     assert_eq!(a, b);
@@ -74,7 +74,8 @@ mod live {
     //! Tests that exercise `tag` / `is` / `downcast` against a live
     //! arena. Render a minimal rsx tree into a `Viewport`, pick the
     //! resulting root `NodeKey`, hand-build an `EventTarget` pointing
-    //! at it, then verify the accessors report the concrete type.
+    //! at it through a dispatch scene, then verify the accessors report
+    //! the concrete type.
     use super::*;
     use crate::style::Length;
     use crate::ui::{RsxNode, rsx};
@@ -103,48 +104,51 @@ mod live {
         (vp, key)
     }
 
-    fn target_for<'a>(vp: &'a Viewport, key: NodeId) -> EventTarget<'a> {
-        super::super::target_from_viewport(vp, key)
+    /// Run `f` with a target for the root, attached to the scene a
+    /// dispatch would expose.
+    fn with_root_target(f: impl FnOnce(EventTarget<'_>, NodeId)) {
+        let (mut vp, key) = viewport_with_root();
+        vp.dispatch_scope(|scene, _| f(super::super::target_from_scene(scene, key), key));
     }
 
     #[test]
     fn tag_returns_concrete_type_id() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        assert_eq!(t.tag(), Some(std::any::TypeId::of::<RuntimeElement>()));
+        with_root_target(|t, _| {
+            assert_eq!(t.tag(), Some(std::any::TypeId::of::<RuntimeElement>()));
+        });
     }
 
     #[test]
     fn tag_name_contains_element() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        let name = t.tag_name().expect("live target has a type name");
-        assert!(name.contains("Element"), "unexpected tag_name: {name}");
+        with_root_target(|t, _| {
+            let name = t.tag_name().expect("live target has a type name");
+            assert!(name.contains("Element"), "unexpected tag_name: {name}");
+        });
     }
 
     #[test]
     fn is_reports_correct_type() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        assert!(t.is::<RuntimeElement>());
+        with_root_target(|t, _| {
+            assert!(t.is::<RuntimeElement>());
+        });
     }
 
     #[test]
     fn downcast_hits_on_matching_type() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        let el = t.downcast::<RuntimeElement>().expect("type matches");
-        // Deref lets us read fields through the `ElementRef` guard.
-        let _id: u64 = el.stable_id();
+        with_root_target(|t, _| {
+            let el = t.downcast::<RuntimeElement>().expect("type matches");
+            // Deref lets us read fields through the `ElementRef` guard.
+            let _id: u64 = el.stable_id();
+        });
     }
 
     #[test]
     fn element_returns_trait_object() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        let el = t.element().expect("live target has an element");
-        // `dyn ElementTrait` exposes trait methods directly.
-        let _ = el.box_model_snapshot();
+        with_root_target(|t, _| {
+            let el = t.element().expect("live target has an element");
+            // `dyn ElementTrait` exposes trait methods directly.
+            let _ = el.box_model_snapshot();
+        });
     }
 
     // Sentinel element type used purely as a `TypeId` for the
@@ -155,24 +159,24 @@ mod live {
 
     #[test]
     fn downcast_mismatched_type_returns_none() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        // `NotAnElement` does not implement `ElementTrait`, so the
-        // bound on `downcast::<T>` rejects it at compile time —
-        // instead verify via `is::<T>` that the type ids differ.
-        assert_ne!(t.tag(), Some(std::any::TypeId::of::<NotAnElement>()));
-        assert!(!t.is::<crate::view::base_component::TextArea>());
-        assert!(
-            t.downcast::<crate::view::base_component::TextArea>()
-                .is_none()
-        );
+        with_root_target(|t, _| {
+            // `NotAnElement` does not implement `ElementTrait`, so the
+            // bound on `downcast::<T>` rejects it at compile time —
+            // instead verify via `is::<T>` that the type ids differ.
+            assert_ne!(t.tag(), Some(std::any::TypeId::of::<NotAnElement>()));
+            assert!(!t.is::<crate::view::base_component::TextArea>());
+            assert!(
+                t.downcast::<crate::view::base_component::TextArea>()
+                    .is_none()
+            );
+        });
     }
 
     #[test]
     fn closest_with_type_predicate() {
-        let (vp, key) = viewport_with_root();
-        let t = target_for(&vp, key);
-        let hit = t.closest(|c| c.is::<RuntimeElement>());
-        assert_eq!(hit.map(|h| h.id), Some(key));
+        with_root_target(|t, key| {
+            let hit = t.closest(|c| c.is::<RuntimeElement>());
+            assert_eq!(hit.map(|h| h.id), Some(key));
+        });
     }
 }

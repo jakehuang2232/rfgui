@@ -28,7 +28,7 @@ impl Viewport {
         let focus_before = self.focused_node_id();
         let buttons = self.current_ui_pointer_buttons();
         let meta = EventMeta::new(NodeId::default());
-        let mut event = PointerDownEvent {
+        let event = PointerDownEvent {
             meta: meta.clone(),
             pointer: PointerEventData {
                 viewport_x: x,
@@ -54,26 +54,26 @@ impl Viewport {
             y,
         );
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        let dispatched_pointer = self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = PointerDownEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             if let Some((root_key, target_key)) = hit_target {
                 if crate::view::viewport::dispatch::dispatch_pointer_down_to_target(
-                    &arena,
-                    root_key,
-                    target_key,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_key, &mut event, control,
                 ) {
                     handled = true;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
+            event.pointer
+        });
         if handled {
             // Promote the popup that absorbed the click to the top of the
             // stack so subsequent renders + hit-tests treat it as topmost.
-            let target_id = event.meta.target_id();
+            let target_id = event_meta.target_id();
             if let Some(sid) = crate::view::viewport::dispatch::nearest_viewport_clip_ancestor_id(
                 &self.scene.node_arena,
                 target_id,
@@ -87,18 +87,18 @@ impl Viewport {
                 viewport_y: y,
             });
         }
-        if let Some(capture_target_id) = event.meta.pointer_capture_target_id() {
+        if let Some(capture_target_id) = event_meta.pointer_capture_target_id() {
             self.input_state.pointer_capture_node_id = Some(capture_target_id);
         }
-        self.apply_viewport_listener_actions(event.meta.take_viewport_listener_actions());
+        self.apply_viewport_listener_actions(event_meta.take_viewport_listener_actions());
         crate::ui::dispatch_viewport_pointer_down_hook(crate::ui::ViewportPointerDownEvent {
-            meta: event.meta.snapshot(),
-            pointer: event.pointer,
+            meta: event_meta.snapshot(),
+            pointer: dispatched_pointer,
         });
         self.sync_focus_dispatch();
         if handled {
-            let clicked_target = event.meta.target_id();
-            let keep_focus_requested = event.meta.focus_change_suppressed();
+            let clicked_target = event_meta.target_id();
+            let keep_focus_requested = event_meta.focus_change_suppressed();
             let focus_after = self.focused_node_id();
             let focus_changed_by_handler = focus_after != focus_before;
             let clicked_within_focused_subtree = focus_before.is_some_and(|focus_id| {
@@ -154,7 +154,7 @@ impl Viewport {
         }
         let buttons = self.current_ui_pointer_buttons();
         let meta = EventMeta::new(NodeId::default());
-        let mut event = PointerUpEvent {
+        let event = PointerUpEvent {
             meta: meta.clone(),
             pointer: PointerEventData {
                 viewport_x: x,
@@ -180,17 +180,17 @@ impl Viewport {
             y,
         );
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        let dispatched_pointer = self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = PointerUpEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             if let Some(target_id) = control.viewport.pointer_capture_node_id() {
                 for &root_key in root_keys.iter().rev() {
                     if crate::view::viewport::dispatch::dispatch_pointer_up_to_target(
-                        &arena,
-                        root_key,
-                        target_id,
-                        &mut event,
-                        &mut control,
+                        arena, root_key, target_id, &mut event, control,
                     ) {
                         handled = true;
                         break;
@@ -200,23 +200,19 @@ impl Viewport {
             } else {
                 if let Some((root_key, target_key)) = hit_target {
                     if crate::view::viewport::dispatch::dispatch_pointer_up_to_target(
-                        &arena,
-                        root_key,
-                        target_key,
-                        &mut event,
-                        &mut control,
+                        arena, root_key, target_key, &mut event, control,
                     ) {
                         handled = true;
                     }
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+            event.pointer
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         crate::ui::dispatch_viewport_pointer_up_hook(crate::ui::ViewportPointerUpEvent {
-            meta: event.meta.snapshot(),
-            pointer: event.pointer,
+            meta: event_meta.snapshot(),
+            pointer: dispatched_pointer,
         });
         self.sync_focus_dispatch();
         if handled {
@@ -270,23 +266,23 @@ impl Viewport {
         );
         self.recascade_hover_text();
         let meta = EventMeta::new(NodeId::default());
-        let mut event = PointerMoveEvent {
+        let event = PointerMoveEvent {
             meta: meta.clone(),
             pointer: pointer_data,
             viewport: meta.viewport(),
         };
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        let dispatched_pointer = self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = PointerMoveEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             if let Some(target_id) = control.viewport.pointer_capture_node_id() {
                 for &root_key in root_keys.iter().rev() {
                     if crate::view::viewport::dispatch::dispatch_pointer_move_to_target(
-                        &arena,
-                        root_key,
-                        target_id,
-                        &mut event,
-                        &mut control,
+                        arena, root_key, target_id, &mut event, control,
                     ) {
                         handled = true;
                         break;
@@ -298,23 +294,19 @@ impl Viewport {
             } else {
                 if let Some((root_key, target_key)) = hit_target {
                     if crate::view::viewport::dispatch::dispatch_pointer_move_to_target(
-                        &arena,
-                        root_key,
-                        target_key,
-                        &mut event,
-                        &mut control,
+                        arena, root_key, target_key, &mut event, control,
                     ) {
                         handled = true;
                     }
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+            event.pointer
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         crate::ui::dispatch_viewport_pointer_move_hook(crate::ui::ViewportPointerMoveEvent {
-            meta: event.meta.snapshot(),
-            pointer: event.pointer,
+            meta: event_meta.snapshot(),
+            pointer: dispatched_pointer,
         });
         self.sync_focus_dispatch();
         let redraw_requested_during_event = !redraw_requested_before && self.redraw_requested;
@@ -391,52 +383,58 @@ impl Viewport {
         let is_context_menu = matches!(button, PointerButton::Right);
         let mut handled = false;
         let pending_actions = if is_context_menu {
-            let mut event = crate::ui::ContextMenuEvent {
+            let event = crate::ui::ContextMenuEvent {
                 meta: EventMeta::new(NodeId::default()),
                 pointer,
             };
-            {
-                event.meta.attach_dispatch_ctx(&*self);
-                let (arena, mut control) = self.borrow_for_dispatch();
+            let mut event_meta = event.meta.clone();
+            self.dispatch_scope(|scene, control| {
+                let arena = scene.arena();
+                let mut event = crate::ui::ContextMenuEvent {
+                    meta: event.meta.in_scene(scene),
+                    ..event
+                };
                 for &root_key in root_keys.iter().rev() {
                     if crate::view::viewport::dispatch::dispatch_context_menu_to_target(
-                        &arena,
+                        arena,
                         root_key,
                         pending_click.target_id,
                         &mut event,
-                        &mut control,
+                        control,
                     ) {
                         handled = true;
                         break;
                     }
                 }
-            }
-            event.meta.detach_dispatch_ctx();
-            event.meta.take_viewport_listener_actions()
+            });
+            event_meta.take_viewport_listener_actions()
         } else {
-            let mut event = ClickEvent {
+            let event = ClickEvent {
                 meta: EventMeta::new(NodeId::default()),
                 pointer,
                 click_count,
             };
-            {
-                event.meta.attach_dispatch_ctx(&*self);
-                let (arena, mut control) = self.borrow_for_dispatch();
+            let mut event_meta = event.meta.clone();
+            self.dispatch_scope(|scene, control| {
+                let arena = scene.arena();
+                let mut event = ClickEvent {
+                    meta: event.meta.in_scene(scene),
+                    ..event
+                };
                 for &root_key in root_keys.iter().rev() {
                     if crate::view::viewport::dispatch::dispatch_click_to_target(
-                        &arena,
+                        arena,
                         root_key,
                         pending_click.target_id,
                         &mut event,
-                        &mut control,
+                        control,
                     ) {
                         handled = true;
                         break;
                     }
                 }
-            }
-            event.meta.detach_dispatch_ctx();
-            event.meta.take_viewport_listener_actions()
+            });
+            event_meta.take_viewport_listener_actions()
         };
         self.apply_viewport_listener_actions(pending_actions);
         if handled {
@@ -474,7 +472,7 @@ impl Viewport {
         let modifiers = self.current_key_modifiers();
         let now = crate::time::Instant::now();
         let wheel_root_keys = self.scene.ui_root_keys.clone();
-        let mut wheel_event = crate::ui::WheelEvent {
+        let wheel_event = crate::ui::WheelEvent {
             meta: EventMeta::new(NodeId::default()),
             viewport_x: x,
             viewport_y: y,
@@ -495,25 +493,28 @@ impl Viewport {
             y,
         );
         let mut wheel_user_handled = false;
-        {
-            wheel_event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut wheel_event_meta = wheel_event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut wheel_event = crate::ui::WheelEvent {
+                meta: wheel_event.meta.in_scene(scene),
+                ..wheel_event
+            };
             if let Some((root_key, target_key)) = wheel_hit {
                 if crate::view::viewport::dispatch::dispatch_wheel_to_target(
                     arena,
                     root_key,
                     target_key,
                     &mut wheel_event,
-                    &mut control,
+                    control,
                 ) {
                     wheel_user_handled = true;
                 }
             }
-        }
-        wheel_event.meta.detach_dispatch_ctx();
-        let wheel_actions = wheel_event.meta.take_viewport_listener_actions();
+        });
+        let wheel_actions = wheel_event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(wheel_actions);
-        if wheel_event.meta.default_prevented() {
+        if wheel_event_meta.default_prevented() {
             if wheel_user_handled {
                 self.request_redraw();
             }
@@ -649,30 +650,29 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = KeyDownEvent {
+        let event = KeyDownEvent {
             meta: EventMeta::new(target_id),
             key: data,
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = KeyDownEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_key_down_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         if handled {
             self.request_redraw();
@@ -686,30 +686,29 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = KeyUpEvent {
+        let event = KeyUpEvent {
             meta: EventMeta::new(target_id),
             key: data,
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = KeyUpEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_key_up_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         self.sync_focus_dispatch();
         if handled {
@@ -737,7 +736,7 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = TextInputEvent {
+        let event = TextInputEvent {
             meta: EventMeta::new(target_id),
             text,
             input_type,
@@ -745,24 +744,23 @@ impl Viewport {
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = TextInputEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_text_input_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         self.sync_focus_dispatch();
         if handled {
@@ -792,7 +790,7 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = ImePreeditEvent {
+        let event = ImePreeditEvent {
             meta: EventMeta::new(target_id),
             text,
             cursor,
@@ -801,24 +799,23 @@ impl Viewport {
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = ImePreeditEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_ime_preedit_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         self.sync_focus_dispatch();
         if handled {
@@ -837,30 +834,29 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = crate::ui::ImeCommitEvent {
+        let event = crate::ui::ImeCommitEvent {
             meta: EventMeta::new(target_id),
             text,
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::ImeCommitEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_ime_commit_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         if handled {
             self.request_redraw();
@@ -875,29 +871,27 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = crate::ui::ImeEnabledEvent {
+        let event = crate::ui::ImeEnabledEvent {
             meta: EventMeta::new(target_id),
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::ImeEnabledEvent {
+                meta: event.meta.in_scene(scene),
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_ime_enabled_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         if handled {
             self.request_redraw();
@@ -913,29 +907,27 @@ impl Viewport {
         let Some(target_id) = self.keyboard_dispatch_target() else {
             return false;
         };
-        let mut event = crate::ui::ImeDisabledEvent {
+        let event = crate::ui::ImeDisabledEvent {
             meta: EventMeta::new(target_id),
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::ImeDisabledEvent {
+                meta: event.meta.in_scene(scene),
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_ime_disabled_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         if handled {
             self.request_redraw();
@@ -953,36 +945,35 @@ impl Viewport {
             return false;
         };
         let data = crate::ui::DataTransfer::new();
-        let mut event = crate::ui::CopyEvent {
+        let event = crate::ui::CopyEvent {
             meta: EventMeta::new(target_id),
             data: data.clone(),
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::CopyEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_copy_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         // Default action: when a handler ran and did not `prevent_default`,
         // take the first text item from `data` and queue it to the host
         // clipboard. Future: fall back to "copy current selection" when
         // `data` is empty.
-        if handled && !event.meta.default_prevented() {
+        if handled && !event_meta.default_prevented() {
             if let Some(text) = data.text() {
                 self.set_clipboard_text(text);
             }
@@ -1002,32 +993,31 @@ impl Viewport {
             return false;
         };
         let data = crate::ui::DataTransfer::new();
-        let mut event = crate::ui::CutEvent {
+        let event = crate::ui::CutEvent {
             meta: EventMeta::new(target_id),
             data: data.clone(),
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::CutEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_cut_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
-        if handled && !event.meta.default_prevented() {
+        if handled && !event_meta.default_prevented() {
             if let Some(text) = data.text() {
                 self.set_clipboard_text(text);
             }
@@ -1048,30 +1038,29 @@ impl Viewport {
         };
         let mut data = crate::ui::DataTransfer::new();
         data.set_text(text);
-        let mut event = crate::ui::PasteEvent {
+        let event = crate::ui::PasteEvent {
             meta: EventMeta::new(target_id),
             data,
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::PasteEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_paste_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         if handled {
             self.request_redraw();
@@ -1091,31 +1080,30 @@ impl Viewport {
         pointer: PointerEventData,
         data: crate::ui::DataTransfer,
     ) -> bool {
-        let mut event = crate::ui::DragStartEvent {
+        let event = crate::ui::DragStartEvent {
             meta: EventMeta::new(source_id),
             pointer,
             data,
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::DragStartEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_drag_start_bubble(
-                    &arena,
-                    root_key,
-                    source_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, source_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         handled
     }
@@ -1128,38 +1116,43 @@ impl Viewport {
         pointer: PointerEventData,
         data: crate::ui::DataTransfer,
     ) -> Option<crate::ui::DragEffect> {
-        let mut event = crate::ui::DragOverEvent {
+        let event = crate::ui::DragOverEvent {
             meta: EventMeta::new(target_id),
             pointer,
             data,
             drop_effect: None,
         };
         let root_keys = self.scene.ui_root_keys.clone();
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        let dispatched_drop_effect = self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::DragOverEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_drag_over_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+            event.drop_effect
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
-        event.drop_effect
+        dispatched_drop_effect
     }
 
     /// Fire [`crate::ui::DragLeaveEvent`] at `target_id`. Non-bubbling.
     fn dispatch_drag_leave_event(&mut self, target_id: NodeId) -> bool {
-        let (arena, mut control) = self.borrow_for_dispatch();
-        crate::view::viewport::dispatch::dispatch_drag_leave_to_key(&arena, target_id, &mut control)
+        self.dispatch_scope(|scene, control| {
+            crate::view::viewport::dispatch::dispatch_drag_leave_to_key(
+                scene.arena(),
+                target_id,
+                control,
+            )
+        })
     }
 
     /// Fire [`crate::ui::DropEvent`] at `target_id` with the resolved
@@ -1171,7 +1164,7 @@ impl Viewport {
         data: crate::ui::DataTransfer,
         effect: crate::ui::DragEffect,
     ) -> bool {
-        let mut event = crate::ui::DropEvent {
+        let event = crate::ui::DropEvent {
             meta: EventMeta::new(target_id),
             pointer,
             data,
@@ -1179,24 +1172,23 @@ impl Viewport {
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::DropEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_drop_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         handled
     }
@@ -1208,31 +1200,30 @@ impl Viewport {
         pointer: PointerEventData,
         effect: Option<crate::ui::DragEffect>,
     ) -> bool {
-        let mut event = crate::ui::DragEndEvent {
+        let event = crate::ui::DragEndEvent {
             meta: EventMeta::new(source_id),
             pointer,
             effect,
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = crate::ui::DragEndEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_drag_end_bubble(
-                    &arena,
-                    root_key,
-                    source_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, source_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         handled
     }
@@ -1347,27 +1338,26 @@ impl Viewport {
         let mut meta = EventMeta::new(target_id);
         meta.set_related_target(related.map(crate::ui::EventTarget::bare));
         meta.set_source(crate::ui::EventSource::Synthetic);
-        let mut event = FocusEvent { meta, reason };
+        let event = FocusEvent { meta, reason };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = FocusEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_focus_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         self.sync_focus_dispatch();
         if handled {
@@ -1392,27 +1382,26 @@ impl Viewport {
         let mut meta = EventMeta::new(target_id);
         meta.set_related_target(related.map(crate::ui::EventTarget::bare));
         meta.set_source(crate::ui::EventSource::Synthetic);
-        let mut event = BlurEvent { meta, reason };
+        let event = BlurEvent { meta, reason };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
-        {
-            event.meta.attach_dispatch_ctx(&*self);
-            let (arena, mut control) = self.borrow_for_dispatch();
+        let mut event_meta = event.meta.clone();
+        self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = BlurEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::dispatch::dispatch_blur_bubble(
-                    &arena,
-                    root_key,
-                    target_id,
-                    &mut event,
-                    &mut control,
+                    arena, root_key, target_id, &mut event, control,
                 ) {
                     handled = true;
                     break;
                 }
             }
-        }
-        event.meta.detach_dispatch_ctx();
-        let pending_actions = event.meta.take_viewport_listener_actions();
+        });
+        let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         self.sync_focus_dispatch();
         if handled {
