@@ -2785,8 +2785,9 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     }
 
     /// Return the immutable output description frozen by paint preparation.
-    /// This is a pure read. The engine compares the full bytes across metadata
-    /// and recording, validates the live owner and owns every scene property.
+    /// This is a pure read. The engine compares sources by id and revision
+    /// (see [`crate::view::gpu_paint::GpuPaintSource`]) across metadata and
+    /// recording, validates the live owner and owns every scene property.
     fn prepared_gpu_paint_source(&self) -> Option<&crate::view::gpu_paint::GpuPaintSource> {
         None
     }

@@ -838,7 +838,10 @@ fn emit_prepared_artifact_surface_frame(
         })
         .collect::<Vec<_>>();
 
-    graph.set_transient_gpu_paint_sources(plan.transient_gpu_sources().clone());
+    graph.set_gpu_paint_source_plan(
+        plan.gpu_sources().clone(),
+        plan.transient_gpu_sources().clone(),
+    );
     let parent_target = ctx.current_target().unwrap_or_else(|| {
         let target = ctx.allocate_target(graph);
         ctx.set_current_target(target);
@@ -937,13 +940,14 @@ fn surface_diagnostics(
                 if !seen.insert(id) {
                     continue;
                 }
+                let source = plan.gpu_sources().get(&id).unwrap_or(&op.source);
                 let retain = !plan.transient_gpu_sources().contains(&id);
                 diagnostics.push(crate::view::viewport::SurfaceDiagnostic {
                     owner: chunk.source().owner,
                     kind: DebugSurfaceKind::GpuSource,
-                    action: viewport.planned_gpu_paint_source_action(&op.source, retain),
-                    key: op.source.key(),
-                    desc: op.source.descriptor(viewport.max_texture_dimension_2d()),
+                    action: viewport.planned_gpu_paint_source_action(source, retain),
+                    key: source.key(),
+                    desc: source.descriptor(viewport.max_texture_dimension_2d()),
                     scale_factor: viewport.scale_factor(),
                 });
             }

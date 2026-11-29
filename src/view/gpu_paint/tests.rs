@@ -73,11 +73,16 @@ fn source_packets_validate_dimensions_and_preserve_exact_payload() {
     assert_eq!(first, make(1, [20, 16], 1., u.clone(), v.clone()).unwrap());
     let mut changed = u.to_vec();
     changed[0] = 1;
+    assert_eq!(
+        first,
+        make(1, [20, 16], 1., changed.clone().into(), v.clone()).unwrap(),
+        "the same revision means the same content; bytes are not compared"
+    );
     assert_ne!(
         first,
-        make(1, [20, 16], 1., changed.into(), v.clone()).unwrap(),
-        "same revision cannot hide changed bytes"
+        make(2, [20, 16], 1., changed.into(), v.clone()).unwrap()
     );
+    assert_ne!(first, make(1, [24, 16], 1., u.clone(), v.clone()).unwrap());
     for (revision, extent, scale) in [
         (0, [20, 16], 1.),
         (1, [0, 16], 1.),

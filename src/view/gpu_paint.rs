@@ -195,10 +195,24 @@ pub struct GpuPaintObservation {
     pub valid_resident: bool,
 }
 
-/// Frozen input, including exact bytes. Revision is not used as a substitute
-/// for payload equality. Cloning keeps immutable input alive until graph work
-/// finishes; no user callback can mutate it during recording or execution.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Frozen input for one GPU paint output.
+///
+/// `revision` is the change signal, managed by the caller: the same
+/// (id, revision) must describe the same uniforms and vertices. The engine
+/// trusts it and never compares payload bytes, so a caller that changes the
+/// payload without bumping the revision keeps seeing the old picture until
+/// the next bump. Equality compares the id, the revision and the fixed-size
+/// facts (extent, scale, program, draw counts), so a texture of the wrong
+/// size is never reused.
+///
+/// Several nodes may hold sources with the same id. In one frame every
+/// consumer of an id shows a single source: the one with the highest
+/// revision, and among equal revisions that still differ, the first in
+/// paint order.
+///
+/// Cloning keeps immutable input alive until graph work finishes; no user
+/// callback can mutate it during recording or execution.
+#[derive(Clone, Debug)]
 pub struct GpuPaintSource {
     pub(crate) id: GpuPaintSourceId,
     pub(crate) revision: u64,
@@ -210,7 +224,24 @@ pub struct GpuPaintSource {
     pub(crate) vertex_count: u32,
     pub(crate) instance_count: u32,
 }
+impl PartialEq for GpuPaintSource {
+    fn eq(&self, other: &Self) -> bool {
+        // Payload lengths are fixed by the program and the draw counts.
+        self.id == other.id
+            && self.revision == other.revision
+            && self.extent == other.extent
+            && self.scale_bits == other.scale_bits
+            && self.vertex_count == other.vertex_count
+            && self.instance_count == other.instance_count
+            && self.program == other.program
+    }
+}
+impl Eq for GpuPaintSource {}
+
 impl GpuPaintSource {
+    /// Freeze a source. `revision` must change whenever `uniforms` or
+    /// `vertices` change; see [`GpuPaintSource`] for what happens when the
+    /// same (id, revision) is reused for different content.
     pub fn new(
         id: GpuPaintSourceId,
         revision: u64,
@@ -253,6 +284,12 @@ impl GpuPaintSource {
     }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    /// Whether `self` should replace `current` as the frame's source for
+    /// their shared id: a higher revision wins, and an earlier source keeps
+    /// its place on a tie.
+    pub(crate) fn supersedes(&self, current: &Self) -> bool {
+        self.revision > current.revision
     }
     pub fn extent(&self) -> [u32; 2] {
         self.extent

@@ -1127,6 +1127,8 @@ pub(crate) struct PreparedArtifactSurfaceRasterPlan {
     context: ArtifactSurfaceRasterContext,
     roots: Vec<PreparedArtifactSurfaceRasterRoot>,
     nodes: Vec<PreparedArtifactSurfaceRasterNode>,
+    /// The source every consumer of a GPU source id shows this frame.
+    gpu_sources: FxHashMap<u64, crate::view::gpu_paint::GpuPaintSource>,
     /// GPU sources past the cache budget, produced into frame-local targets.
     transient_gpu_sources: FxHashSet<u64>,
     #[cfg(test)]
@@ -1140,6 +1142,10 @@ impl PreparedArtifactSurfaceRasterPlan {
 
     pub(crate) fn nodes(&self) -> &[PreparedArtifactSurfaceRasterNode] {
         &self.nodes
+    }
+
+    pub(crate) fn gpu_sources(&self) -> &FxHashMap<u64, crate::view::gpu_paint::GpuPaintSource> {
+        &self.gpu_sources
     }
 
     pub(crate) fn transient_gpu_sources(&self) -> &FxHashSet<u64> {
@@ -3104,7 +3110,10 @@ fn prepare_artifact_surface_raster_plan_from_program(
     // kept across frames; the rest are drawn every frame into frame-local
     // targets. Sources claim it first, then surfaces, children before parents.
     // Shader/pipeline driver allocations and sampled assets are not counted.
-    let mut gpu_sources = FxHashSet::default();
+    // Nodes that share a source id may disagree on its source; one source
+    // per id wins (see `GpuPaintSource::supersedes`), and budget, the frame
+    // graph's texture and the viewport cache entry all use it.
+    let mut gpu_sources = FxHashMap::<u64, crate::view::gpu_paint::GpuPaintSource>::default();
     let mut transient_gpu_sources = FxHashSet::default();
     let mut total_texture_bytes = 0_u64;
     let mut claim_budget = |bytes: u64| {
@@ -3116,14 +3125,26 @@ fn prepare_artifact_surface_raster_plan_from_program(
         }
         total.is_some()
     };
+    let mut gpu_source_order = Vec::new();
     for op in &program.artifact.ops {
         if let PaintOp::PreparedGpu(op) = op {
             let source = &op.source;
-            if gpu_sources.insert(source.id)
-                && !claim_budget(source.allocated_bytes(context.max_texture_dimension_2d))
-            {
-                transient_gpu_sources.insert(source.id.get());
+            match gpu_sources.entry(source.id.get()) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    gpu_source_order.push(source.id.get());
+                    entry.insert(source.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if source.supersedes(entry.get()) {
+                        entry.insert(source.clone());
+                    }
+                }
             }
+        }
+    }
+    for id in gpu_source_order {
+        if !claim_budget(gpu_sources[&id].allocated_bytes(context.max_texture_dimension_2d)) {
+            transient_gpu_sources.insert(id);
         }
     }
 
@@ -3583,6 +3604,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
         context,
         roots,
         nodes,
+        gpu_sources,
         transient_gpu_sources,
         #[cfg(test)]
         materialization_decisions: program.execution_order.decisions().to_vec(),

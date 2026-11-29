@@ -1038,8 +1038,11 @@ enum ExecuteStep {
 }
 
 pub struct FrameGraph {
-    pub(crate) gpu_paint_sources:
-        FxHashMap<u64, (crate::view::gpu_paint::GpuPaintSource, TextureHandle)>,
+    /// The output texture declared for each GPU source id this frame.
+    pub(crate) gpu_paint_sources: FxHashMap<u64, TextureHandle>,
+    /// The source the plan chose for each id, which every consumer of the id
+    /// shows.
+    planned_gpu_paint_sources: FxHashMap<u64, crate::view::gpu_paint::GpuPaintSource>,
     /// GPU sources the cache does not keep this frame: their output lives in
     /// a frame-local texture and is produced again next frame.
     transient_gpu_paint_sources: FxHashSet<u64>,
@@ -1192,6 +1195,7 @@ impl FrameGraph {
     pub fn new() -> Self {
         Self {
             gpu_paint_sources: FxHashMap::default(),
+            planned_gpu_paint_sources: FxHashMap::default(),
             transient_gpu_paint_sources: FxHashSet::default(),
             shadow_templates: Default::default(),
             max_texture_dimension_2d: wgpu::Limits::default().max_texture_dimension_2d,
@@ -1222,8 +1226,20 @@ impl FrameGraph {
         self.transient_gpu_paint_sources.contains(&id)
     }
 
-    pub(crate) fn set_transient_gpu_paint_sources(&mut self, ids: FxHashSet<u64>) {
-        self.transient_gpu_paint_sources = ids;
+    pub(crate) fn planned_gpu_paint_source(
+        &self,
+        id: u64,
+    ) -> Option<&crate::view::gpu_paint::GpuPaintSource> {
+        self.planned_gpu_paint_sources.get(&id)
+    }
+
+    pub(crate) fn set_gpu_paint_source_plan(
+        &mut self,
+        sources: FxHashMap<u64, crate::view::gpu_paint::GpuPaintSource>,
+        transient: FxHashSet<u64>,
+    ) {
+        self.planned_gpu_paint_sources = sources;
+        self.transient_gpu_paint_sources = transient;
     }
 
     /// Shadow templates this frame may read without producing them: written
