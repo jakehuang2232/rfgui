@@ -1789,6 +1789,9 @@ impl Viewport {
                 self.request_redraw();
             }
         }
+        // Both commit paths are done; only now can a ref carried by two
+        // elements be told apart from one moving between them.
+        self.scene.node_arena.report_node_ref_conflicts();
         self.fix_up_input_targets(input_targets);
         self.sync_focus_dispatch();
         let animation_changed = {

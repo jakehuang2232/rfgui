@@ -14,6 +14,7 @@ fn structural_slot_failure_after_root_create_cold_rebuilds_without_orphans() {
         ImageTag::host_node(
             ImagePropSchema {
                 source,
+                node_ref: None,
                 style: None,
                 fit: None,
                 sampling: None,
@@ -160,6 +161,7 @@ fn viewport_structural_slot_failure_automatically_falls_back_to_cold_rebuild() {
         ImageTag::host_node(
             ImagePropSchema {
                 source,
+                node_ref: None,
                 style: None,
                 fit: None,
                 sampling: None,

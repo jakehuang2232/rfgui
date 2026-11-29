@@ -27,6 +27,8 @@ impl Viewport {
                             .iter()
                             .map(|(name, _)| *name)
                             .chain(removed.iter().copied())
+                            // The engine binds `node_ref`; the host never sees it.
+                            .filter(|name| *name != crate::view::node_arena::NODE_REF_PROP)
                             .any(|name| !node.element.prop_preserves_child_identity(name))
                     }) {
                         roots.push(*key);

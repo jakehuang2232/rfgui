@@ -44,6 +44,7 @@ fn text_area_with_run(
             ))
                 as Box<dyn ElementTrait>)],
             side_slots: Vec::new(),
+            node_ref: None,
         },
     );
     arena.push_root(root);

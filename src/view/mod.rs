@@ -40,7 +40,7 @@ pub use host_element::{
     BuildCtx, HostBuilder, HostElementDescBox, erased_host_builder, host_builder_descriptor,
     host_builder_node, host_builder_of,
 };
-pub use node_arena::{NodeArena, NodeKey, NodeRef, ViewportRef};
+pub use node_arena::{NodeArena, NodeKey};
 pub use renderer_adapter::{
     ElementDescriptor, commit_descriptor_tree, rsx_to_descriptors_with_context,
 };

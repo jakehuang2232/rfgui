@@ -226,6 +226,11 @@ fn diff_and_apply_props(
             changed.push((*k, nv.clone()));
         }
     }
+    // The engine owns `node_ref`; a diff that only rebinds it leaves the
+    // element untouched.
+    arena
+        .apply_node_ref_update(anchor, &mut changed, &mut removed)
+        .map_err(|_| "node_ref decode failed")?;
     if changed.is_empty() && removed.is_empty() {
         return Ok(());
     }

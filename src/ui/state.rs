@@ -1444,6 +1444,16 @@ pub fn use_state_with_dirty_state<T: Clone + PartialEq + 'static>(
     })
 }
 
+/// A [`NodeRef`](crate::ui::NodeRef) that stays the same across renders.
+///
+/// Pass it to a host element as `node_ref`. Reading or binding it never
+/// triggers a render, so it adds no state dependency.
+pub fn use_node_ref() -> crate::ui::NodeRef {
+    // The slot is never set; it only keeps the handle alive with the
+    // component. `State::get` would record a dependency, the snapshot does not.
+    (*use_state(crate::ui::NodeRef::new).snapshot).clone()
+}
+
 fn use_timer<F>(mode: TimerMode, enabled: bool, duration: Duration, callback: F)
 where
     F: FnMut() + 'static,

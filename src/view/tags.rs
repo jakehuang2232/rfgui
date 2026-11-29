@@ -76,6 +76,8 @@ pub enum SvgSource {
 
 #[props]
 pub struct ElementPropSchema {
+    /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
+    pub node_ref: Option<crate::ui::NodeRef>,
     pub anchor: Option<String>,
     pub debug_type: Option<crate::view::debug::DebugType>,
     pub style: Option<ElementStylePropSchema>,
@@ -629,6 +631,8 @@ pub struct SelectionStylePropSchema {
 /// Props of the `<Text>` host tag.
 #[props]
 pub struct TextPropSchema {
+    /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
+    pub node_ref: Option<crate::ui::NodeRef>,
     /// The text's style; see [`TextStylePropSchema`].
     pub style: Option<TextStylePropSchema>,
 }
@@ -641,6 +645,8 @@ pub struct TextAreaProjectionSegmentPropSchema {
 
 #[props]
 pub struct TextAreaPropSchema {
+    /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
+    pub node_ref: Option<crate::ui::NodeRef>,
     pub content: Option<String>,
     pub binding: Option<crate::ui::Binding<String>>,
     pub style: Option<ElementStylePropSchema>,
@@ -662,6 +668,8 @@ pub struct TextAreaPropSchema {
 #[props]
 pub struct ImagePropSchema {
     pub source: ImageSource,
+    /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
+    pub node_ref: Option<crate::ui::NodeRef>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -672,11 +680,25 @@ pub struct ImagePropSchema {
 #[props]
 pub struct SvgPropSchema {
     pub source: SvgSource,
+    /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
+    pub node_ref: Option<crate::ui::NodeRef>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
     pub loading: Option<RsxNode>,
     pub error: Option<RsxNode>,
+}
+
+/// Every host tag carries `node_ref` under the same prop name; the engine
+/// binds it, the host never sees it.
+fn with_node_ref(node: RsxNode, node_ref: Option<crate::ui::NodeRef>) -> RsxNode {
+    match node_ref {
+        Some(node_ref) => node.with_prop(
+            crate::view::node_arena::NODE_REF_PROP,
+            crate::ui::IntoPropValue::into_prop_value(node_ref),
+        ),
+        None => node,
+    }
 }
 
 impl Element {
@@ -685,6 +707,7 @@ impl Element {
     pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
+        node = with_node_ref(node, props.node_ref);
         if let Some(anchor) = props.anchor {
             node = node.with_prop("anchor", anchor);
         }
@@ -754,6 +777,7 @@ impl Text {
     /// components, so nothing keeps the props for a later render.
     pub(crate) fn host_node(props: TextPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node = RsxNode::tagged("Text", crate::ui::RsxTagDescriptor::for_tag::<Text>());
+        node = with_node_ref(node, props.node_ref);
         if let Some(style) = props.style {
             node = node.with_prop("style", style);
         }
@@ -810,6 +834,7 @@ impl TextArea {
             "TextArea",
             crate::ui::RsxTagDescriptor::for_tag::<TextArea>(),
         );
+        node = with_node_ref(node, props.node_ref);
         if let Some(content) = resolved_content
             && !content.is_empty()
         {
@@ -881,6 +906,7 @@ impl Image {
                 "source",
                 crate::ui::IntoPropValue::into_prop_value(props.source),
             );
+        node = with_node_ref(node, props.node_ref);
         if let Some(style) = props.style {
             node = node.with_prop("style", style);
         }
@@ -915,6 +941,7 @@ impl Svg {
                 "source",
                 crate::ui::IntoPropValue::into_prop_value(props.source),
             );
+        node = with_node_ref(node, props.node_ref);
         if let Some(style) = props.style {
             node = node.with_prop("style", style);
         }
@@ -1055,6 +1082,7 @@ impl_host_builder_via_adapter!(Svg, crate::view::renderer_adapter::convert_svg_e
 #[doc(hidden)]
 pub struct __ImagePropsInit {
     pub source: Option<ImageSource>,
+    pub node_ref: Option<crate::ui::NodeRef>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -1066,6 +1094,7 @@ impl Default for __ImagePropsInit {
     fn default() -> Self {
         Self {
             source: None,
+            node_ref: None,
             style: None,
             fit: None,
             sampling: None,
@@ -1079,6 +1108,7 @@ impl From<__ImagePropsInit> for ImagePropSchema {
     fn from(i: __ImagePropsInit) -> Self {
         Self {
             source: i.source.expect("missing required prop `source` on <Image>"),
+            node_ref: i.node_ref,
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,
@@ -1118,6 +1148,7 @@ impl crate::ui::HostStyleTag for Image {
 #[doc(hidden)]
 pub struct __SvgPropsInit {
     pub source: Option<SvgSource>,
+    pub node_ref: Option<crate::ui::NodeRef>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -1129,6 +1160,7 @@ impl Default for __SvgPropsInit {
     fn default() -> Self {
         Self {
             source: None,
+            node_ref: None,
             style: None,
             fit: None,
             sampling: None,
@@ -1142,6 +1174,7 @@ impl From<__SvgPropsInit> for SvgPropSchema {
     fn from(i: __SvgPropsInit) -> Self {
         Self {
             source: i.source.expect("missing required prop `source` on <Svg>"),
+            node_ref: i.node_ref,
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,
