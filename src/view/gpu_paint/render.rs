@@ -18,25 +18,23 @@ impl GpuPaintSource {
         ctx: &mut UiBuildContext,
         params: TextureCompositeParams,
     ) {
-        let output = if let Some((source, handle)) = graph.gpu_paint_sources.get(&self.id.get()) {
-            assert_eq!(
-                source, self,
-                "a source identity cannot describe two payloads in one graph"
-            );
+        let id = self.id.get();
+        let output = if let Some(handle) = graph.gpu_paint_sources.get(&id) {
             OutSlot::with_handle(*handle)
         } else {
-            let descriptor = self.descriptor(graph.max_texture_dimension_2d());
-            let transient = graph.gpu_paint_source_is_transient(self.id.get());
+            // Every consumer of an id shows the source the plan chose for it.
+            // Without a plan, the first source emitted for the id stands.
+            let source = graph.planned_gpu_paint_source(id).unwrap_or(self).clone();
+            let descriptor = source.descriptor(graph.max_texture_dimension_2d());
+            let transient = graph.gpu_paint_source_is_transient(id);
             let output = if transient {
                 graph.declare_texture(descriptor.with_exact_extent())
             } else {
-                graph.declare_persistent_texture_internal(descriptor, self.key())
+                graph.declare_persistent_texture_internal(descriptor, source.key())
             };
-            graph
-                .gpu_paint_sources
-                .insert(self.id.get(), (self.clone(), output.handle().unwrap()));
+            graph.gpu_paint_sources.insert(id, output.handle().unwrap());
             graph.add_graphics_pass(SourcePass {
-                source: self.clone(),
+                source,
                 output,
                 transient,
                 uniform: Default::default(),

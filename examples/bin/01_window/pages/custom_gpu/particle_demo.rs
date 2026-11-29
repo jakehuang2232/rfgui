@@ -575,8 +575,8 @@ impl EventTarget for ParticleCanvas {
 
 impl ElementTrait for ParticleCanvas {
     fn supports_retained_command_replay(&self) -> bool {
-        // PreparedGpuIdentity includes the frozen source revision and exact
-        // immutable payload. A new simulation frame therefore misses replay.
+        // PreparedGpuIdentity includes the frozen source revision, which each
+        // simulation frame bumps, so a new frame misses replay.
         true
     }
 

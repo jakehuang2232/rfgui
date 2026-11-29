@@ -161,6 +161,7 @@ fn stage_c_retained_native_pixel_and_reuse_gate_names_are_a_closed_set() {
         "native_asymmetric_child_mask_keeps_large_corner_geometry",
         "native_gpu_source_updates_preserve_independent_native_raster",
         "native_gpu_source_residency_and_shared_consumers",
+        "native_gpu_source_consumers_out_of_step_show_highest_revision",
         "native_gpu_sources_update_independently_and_recover_from_execution_failure",
         "native_gpu_source_visibility_resize_and_opacity_use_current_pixels",
         "native_particle_canvas_changes_pixels_while_native_raster_reuses",
