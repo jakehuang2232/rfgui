@@ -1429,11 +1429,19 @@ fn apply_update_work(
     arena: &mut NodeArena,
     ctx: ApplyContext<'_>,
     key: NodeKey,
-    changed: Vec<(&'static str, PropValue)>,
-    removed: Vec<&'static str>,
+    mut changed: Vec<(&'static str, PropValue)>,
+    mut removed: Vec<&'static str>,
 ) -> Result<(), UpdateFailure> {
     if arena.get(key).is_none() {
         return Err(UpdateFailure::MissingTarget);
+    }
+    // The engine owns `node_ref`; a diff that only rebinds it leaves the
+    // element untouched.
+    if let Err(err) = arena.apply_node_ref_update(key, &mut changed, &mut removed) {
+        eprintln!("[fiber_work] Update skipped {err}");
+    }
+    if changed.is_empty() && removed.is_empty() {
+        return Ok(());
     }
 
     // 軌 A #7: decide whether this update will change an ancestor's

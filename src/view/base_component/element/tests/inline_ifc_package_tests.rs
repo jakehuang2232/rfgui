@@ -370,8 +370,10 @@ fn text_area_projection_segment_wraps_when_first_fragment_cannot_fit_residue() {
                     Box::new(Text::from_content("{{API_HOST}}")),
                 )],
                 side_slots: vec![],
+                node_ref: None,
             }],
             side_slots: vec![],
+            node_ref: None,
         },
     );
 

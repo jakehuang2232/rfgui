@@ -378,6 +378,7 @@ pub(crate) fn convert_text_area_element_desc(
         element: Box::new(text_area) as Box<dyn ElementTrait>,
         children: child_descriptors,
         side_slots: Vec::new(),
+        node_ref: None,
     })
 }
 
@@ -426,6 +427,7 @@ pub(crate) fn convert_text_area_projection_segment_element_desc(
         element: Box::new(segment) as Box<dyn ElementTrait>,
         children: child_descriptors,
         side_slots: Vec::new(),
+        node_ref: None,
     })
 }
 
@@ -479,6 +481,7 @@ pub(crate) fn convert_image_slot_desc(
         element: Box::new(wrapper) as Box<dyn ElementTrait>,
         children: wrapper_children,
         side_slots: Vec::new(),
+        node_ref: None,
     }])
 }
 
@@ -553,6 +556,7 @@ pub(crate) fn convert_image_element_desc(
         element: Box::new(image) as Box<dyn ElementTrait>,
         children,
         side_slots,
+        node_ref: None,
     })
 }
 
@@ -627,6 +631,7 @@ pub(crate) fn convert_svg_element_desc(
         element: Box::new(svg) as Box<dyn ElementTrait>,
         children,
         side_slots,
+        node_ref: None,
     })
 }
 
@@ -686,6 +691,9 @@ pub struct ElementDescriptor {
     /// receives the freshly allocated keys via
     /// [`ElementTrait::attach_side_slot`].
     pub side_slots: Vec<SideSlot>,
+    /// The element's `node_ref` prop, taken out before the host built it.
+    /// [`commit_descriptor_tree`] binds it to the committed node.
+    pub node_ref: Option<crate::ui::NodeRef>,
 }
 
 /// Named side-channel subtree on an [`ElementDescriptor`].
@@ -701,6 +709,7 @@ impl ElementDescriptor {
             element,
             children: Vec::new(),
             side_slots: Vec::new(),
+            node_ref: None,
         }
     }
 }
@@ -724,8 +733,12 @@ pub fn commit_descriptor_tree(
         element,
         children,
         side_slots,
+        node_ref,
     } = desc;
     let key = arena.insert(Node::with_parent(element, parent));
+    if node_ref.is_some() {
+        arena.bind_node_ref(key, node_ref);
+    }
     let mut child_keys = Vec::with_capacity(children.len());
     for child in children {
         let child_key = commit_descriptor_tree(arena, Some(key), child);
@@ -1021,7 +1034,11 @@ fn convert_node_desc(
                 global_path,
                 inherited: style_cascade.clone(),
             };
-            let any = builder(el, path, &ctx as &dyn std::any::Any)?;
+            // The engine owns `node_ref`: hosts reject props they do not
+            // know, so they build from a copy without it.
+            let (node_ref, stripped) = split_node_ref_prop(el)?;
+            let host_node = stripped.as_ref().unwrap_or(el);
+            let any = builder(host_node, path, &ctx as &dyn std::any::Any)?;
             let boxed: Box<crate::view::host_element::HostElementDescBox> =
                 any.downcast().map_err(|_| {
                     format!(
@@ -1029,9 +1046,36 @@ fn convert_node_desc(
                         descriptor.type_name
                     )
                 })?;
-            Ok(boxed.0)
+            let mut desc = boxed.0;
+            desc.node_ref = node_ref;
+            Ok(desc)
         }
     }
+}
+
+/// Split `node_ref` off a host element's props. The copy is made only when
+/// the prop is present.
+fn split_node_ref_prop(
+    el: &RsxElementNode,
+) -> Result<(Option<crate::ui::NodeRef>, Option<RsxElementNode>), String> {
+    use crate::view::node_arena::{NODE_REF_PROP, node_ref_from_prop};
+    let Some(value) = el
+        .props
+        .iter()
+        .find_map(|(name, value)| (*name == NODE_REF_PROP).then_some(value))
+    else {
+        return Ok((None, None));
+    };
+    let node_ref = node_ref_from_prop(value)?;
+    let mut stripped = el.clone();
+    stripped.props = std::rc::Rc::new(
+        el.props
+            .iter()
+            .filter(|(name, _)| *name != NODE_REF_PROP)
+            .cloned()
+            .collect(),
+    );
+    Ok((Some(node_ref), Some(stripped)))
 }
 
 pub(crate) fn convert_container_element_desc(
@@ -1048,6 +1092,7 @@ pub(crate) fn convert_container_element_desc(
         element: Box::new(element) as Box<dyn ElementTrait>,
         children,
         side_slots: Vec::new(),
+        node_ref: None,
     })
 }
 

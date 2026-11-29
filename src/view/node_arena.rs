@@ -22,8 +22,11 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 mod mutation_history;
+mod node_ref_binding;
 mod render_changes;
 mod viewport_space;
+
+pub(crate) use node_ref_binding::{NODE_REF_PROP, node_ref_from_prop};
 
 use crate::view::base_component::{DirtyFlags, ElementTrait, PlacementSkipFailureReason};
 
@@ -142,6 +145,8 @@ pub struct Node {
     /// Whether any node of this subtree may act on an animation hook,
     /// refreshed with `cached_subtree_dirty`.
     cached_subtree_animates: Cell<bool>,
+    /// The `node_ref` prop of this node's host element, if any.
+    node_ref: Option<crate::ui::NodeRef>,
 }
 
 impl Node {
@@ -163,6 +168,7 @@ impl Node {
             cached_subtree_dirty: Cell::new(crate::view::base_component::DirtyFlags::ALL),
             cached_placement_eligibility: Cell::new(PlacementEligibilityMetadata::unknown()),
             cached_subtree_animates: Cell::new(true),
+            node_ref: None,
         }
     }
 
@@ -184,6 +190,7 @@ impl Node {
             cached_subtree_dirty: Cell::new(crate::view::base_component::DirtyFlags::ALL),
             cached_placement_eligibility: Cell::new(PlacementEligibilityMetadata::unknown()),
             cached_subtree_animates: Cell::new(true),
+            node_ref: None,
         }
     }
 
@@ -421,6 +428,11 @@ pub struct NodeArena {
     /// Physical pixels per logical pixel of the viewport laying the nodes
     /// out; `None` until one does.
     device_scale: Option<f32>,
+    /// Refs rebound away from a node during the current commit batch, checked
+    /// by [`Self::report_node_ref_conflicts`] once the batch is applied.
+    pending_node_ref_moves: Vec<(crate::ui::NodeRef, NodeKey)>,
+    #[cfg(test)]
+    node_ref_conflict_reports: usize,
 }
 
 /// Mutation-scoped handle for recording arena-owned invalidation.
@@ -1518,111 +1530,6 @@ impl std::fmt::Debug for NodeArena {
 
 #[cfg(test)]
 mod tests;
-
-// -----------------------------------------------------------------------------
-// Read-only view exposed to event handlers.
-
-/// Read-only view of the arena handed to handlers via [`EventTarget`].
-///
-/// Shares the arena borrow without granting mutation — handlers can walk
-/// ancestors, query state, and look up sibling nodes without fighting the
-/// dispatcher for a mutable borrow.
-#[derive(Clone, Copy)]
-pub struct ViewportRef<'a> {
-    arena: &'a NodeArena,
-}
-
-impl<'a> ViewportRef<'a> {
-    pub fn new(arena: &'a NodeArena) -> Self {
-        Self { arena }
-    }
-
-    pub fn arena(&self) -> &'a NodeArena {
-        self.arena
-    }
-
-    pub fn node(&self, key: NodeKey) -> Option<NodeRef<'a>> {
-        self.arena.get(key).map(|guard| NodeRef {
-            key,
-            guard,
-            viewport: *self,
-        })
-    }
-}
-
-/// Transient handle to a node for the duration of a handler call.
-///
-/// Wraps a `Ref` into the arena slot; parent / ancestor / sibling lookups
-/// are handled by re-borrowing through `viewport`, so `NodeRef` does not
-/// keep the arena globally pinned beyond its own lifetime.
-///
-/// Phase A1 carries key + guard only. Full accessors (`parent`,
-/// `ancestors`, `tag`, `role`, `state`, `closest`, `data`) land with
-/// Phase C once element behaviour exposes the required queries.
-pub struct NodeRef<'a> {
-    key: NodeKey,
-    guard: NodeGuard<'a>,
-    viewport: ViewportRef<'a>,
-}
-
-impl<'a> NodeRef<'a> {
-    pub fn key(&self) -> NodeKey {
-        self.key
-    }
-
-    /// Viewport handle this `NodeRef` was obtained from — handy for
-    /// traversing to other nodes without plumbing the ref separately.
-    pub fn viewport(&self) -> ViewportRef<'a> {
-        self.viewport
-    }
-
-    /// Parent node, if any.
-    pub fn parent(&self) -> Option<NodeRef<'a>> {
-        self.guard.parent.and_then(|p| self.viewport.node(p))
-    }
-
-    /// Walk the parent chain lazily, starting from `self.parent()`.
-    pub fn ancestors(&self) -> Ancestors<'a> {
-        Ancestors {
-            next: self.guard.parent,
-            viewport: self.viewport,
-        }
-    }
-
-    /// Child keys as a slice — zero-copy.
-    pub fn children(&self) -> &[NodeKey] {
-        &self.guard.children
-    }
-
-    /// Borrow the underlying element trait object.
-    pub fn element(&self) -> &dyn ElementTrait {
-        self.guard.element.as_ref()
-    }
-}
-
-impl std::fmt::Debug for NodeRef<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeRef").field("key", &self.key).finish()
-    }
-}
-
-/// Iterator returned by [`NodeRef::ancestors`]. Walks parent links until
-/// either a root (no parent) or a stale/missing slot is reached.
-pub struct Ancestors<'a> {
-    next: Option<NodeKey>,
-    viewport: ViewportRef<'a>,
-}
-
-impl<'a> Iterator for Ancestors<'a> {
-    type Item = NodeRef<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let key = self.next?;
-        let node = self.viewport.node(key)?;
-        self.next = node.guard.parent;
-        Some(node)
-    }
-}
 
 #[cfg(test)]
 mod stable_id_index_revision_tests;

@@ -1192,6 +1192,7 @@ fn wrap_projection_children(
         element: Box::new(wrapper) as Box<dyn ElementTrait>,
         children,
         side_slots: Vec::new(),
+        node_ref: None,
     }
 }
 

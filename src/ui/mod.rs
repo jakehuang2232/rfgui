@@ -5,6 +5,7 @@ mod context;
 mod error_boundary;
 mod event;
 mod node_id;
+mod node_ref;
 pub(crate) mod work_profile;
 pub use work_profile::{UiWorkProfile, profile_ui_work};
 mod provider;
@@ -24,6 +25,7 @@ pub use error_boundary::{
 };
 pub use event::*;
 pub use node_id::{EventTarget, NodeId, Rect};
+pub use node_ref::NodeRef;
 pub use provider::{Provider, ProviderProps};
 pub use reconciler::*;
 pub use render_backend::*;
