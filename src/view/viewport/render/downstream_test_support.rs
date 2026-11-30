@@ -77,6 +77,54 @@ impl Viewport {
         Ok(target.texture)
     }
 
+    /// Compile and execute a caller-built frame graph once on an offscreen
+    /// target of `size` physical pixels, then submit and return that target.
+    /// Passes reach the target by writing the surface. A failed frame is
+    /// discarded, not submitted.
+    #[doc(hidden)]
+    pub fn execute_frame_graph_offscreen_for_test(
+        &mut self,
+        graph: &mut crate::view::frame_graph::FrameGraph,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        size: [u32; 2],
+    ) -> Result<wgpu::Texture, String> {
+        if size.contains(&0) {
+            return Err("invalid test viewport".into());
+        }
+        self.begin_offscreen_test_frame(
+            device,
+            queue,
+            size[0],
+            size[1],
+            wgpu::TextureFormat::Rgba8Unorm,
+        )?;
+        let texture = self
+            .frame
+            .frame_state
+            .as_ref()
+            .and_then(|frame| frame.offscreen_texture.clone())
+            .ok_or("missing offscreen target")?;
+        let result = graph
+            .compile_with_upload(self)
+            .map_err(|error| format!("graph compile failed: {error:?}"))
+            .and_then(|_| {
+                graph
+                    .execute_profiled(self, false)
+                    .map_err(|error| format!("graph execute failed: {error:?}"))
+            });
+        match result {
+            Ok(_) => {
+                let _ = self.submit_and_present_frame();
+                Ok(texture)
+            }
+            Err(error) => {
+                self.abort_frame();
+                Err(error)
+            }
+        }
+    }
+
     /// Fail the next offscreen surface acquisition at the production pass boundary.
     pub fn fail_next_surface_acquisition_for_test(&mut self) {
         self.frame.fail_next_surface_acquisition = true;

@@ -16,7 +16,8 @@ use super::builder::PassBuilderState;
 use super::texture_resource::{TextureDesc, TextureHandle};
 use crate::view::render_pass::draw_rect_pass::{DrawRectPass, OpaqueRectPass};
 use crate::view::render_pass::render_target::{
-    render_target_attachment_view, render_target_msaa_view, render_target_view,
+    TextureRef, render_target_attachment_view, render_target_msaa_view, render_target_ref,
+    render_target_view,
 };
 use crate::view::render_pass::{
     ComputeCtx, ComputePass, ComputePassWrapper, GraphicsCtx, GraphicsPass, GraphicsPassWrapper,
@@ -5026,6 +5027,35 @@ pub trait FrameResourceContext {
         let desc = self.buffer_desc(handle)?;
         let allocation_id = self.buffer_allocation_id(handle)?;
         self.viewport().acquire_frame_buffer(allocation_id, desc)
+    }
+
+    /// The description `handle` was declared with: its format, sample count
+    /// and content size.
+    fn texture_desc(&self, handle: TextureHandle) -> Option<TextureDesc> {
+        self.textures().get(handle.0 as usize).cloned()
+    }
+
+    /// A view of the texture this frame allocated for `handle`, for binding a
+    /// declared input to a shader. For a multisampled texture this is the
+    /// resolved, single-sample view.
+    fn texture_view(&mut self, handle: TextureHandle) -> Option<wgpu::TextureView>
+    where
+        Self: Sized,
+    {
+        render_target_view(self, handle)
+    }
+
+    /// The content and allocated sizes of the texture this frame allocated
+    /// for `handle`.
+    ///
+    /// A transient texture may be allocated larger than its content: the
+    /// content fills the top-left corner. Sample it at
+    /// `uv * (uv_scale_x(), uv_scale_y())`, `uv` running 0..1 over the content.
+    fn texture_ref(&mut self, handle: TextureHandle) -> Option<TextureRef>
+    where
+        Self: Sized,
+    {
+        render_target_ref(self, handle)
     }
 }
 

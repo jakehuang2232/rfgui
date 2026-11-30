@@ -63,9 +63,13 @@ impl TextureDesc {
         self.raster_scale_bits.map(f32::from_bits)
     }
 
-    /// Attachments paired with an exact persistent color cannot be enlarged
-    /// by the transient allocator. Included in descriptor/cache equality.
-    pub(crate) fn with_exact_extent(mut self) -> Self {
+    /// Allocates this texture at exactly its size, never rounded up.
+    ///
+    /// A transient texture is otherwise allocated at the next power of two in
+    /// each dimension, and a pass drawing in clip space would cover the whole
+    /// allocation instead of the content. Exact textures share fewer pool
+    /// entries. Included in descriptor and cache equality.
+    pub fn with_exact_extent(mut self) -> Self {
         self.exact_extent = true;
         self
     }
