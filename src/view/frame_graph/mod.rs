@@ -6,7 +6,7 @@ pub mod slot;
 pub mod texture_resource;
 
 pub(crate) use crate::view::render_pass::ClearPass;
-pub(crate) use buffer_resource::{BufferDesc, BufferResource};
+pub use buffer_resource::{BufferDesc, BufferHandle, BufferResource};
 pub(crate) use builder::PassBuilderState;
 pub use builder::{BufferReadUsage, ComputePassBuilder, GraphicsPassBuilder, TransferPassBuilder};
 pub(crate) use frame_graph::{TopologyCacheKey, FrameGraphError};
