@@ -256,6 +256,7 @@ impl Viewport {
     }
 
     pub(super) fn run_pre_layout_transitions(&mut self, dt: f32, now_seconds: f64) -> bool {
+        let _runtime = self.runtime.enter();
         let mut arena = std::mem::take(&mut self.scene.node_arena);
         let root_keys = self.scene.ui_root_keys.clone();
         let mut layout_requests = Vec::new();
@@ -332,6 +333,7 @@ impl Viewport {
         dt: f32,
         now_seconds: f64,
     ) -> PostLayoutTransitionResult {
+        let _runtime = self.runtime.enter();
         let mut arena = std::mem::take(&mut self.scene.node_arena);
         let root_keys = self.scene.ui_root_keys.clone();
         // Building the live-id set is a whole-tree walk; only needed when

@@ -2009,6 +2009,22 @@ pub fn clear_redraw_callback() {
     WAKE_REQUESTED.set(false);
 }
 
+/// True when any element queued a transition/animation request since the
+/// last [`take_transition_requests_pending`]. The per-frame request
+/// collection walks visit the whole tree; this flag lets idle frames skip
+/// them entirely.
+pub(crate) fn transition_requests_pending() -> bool {
+    TRANSITION_REQUESTS_PENDING.with(|cell| cell.get())
+}
+
+pub(crate) fn take_transition_requests_pending() -> bool {
+    TRANSITION_REQUESTS_PENDING.with(|cell| cell.replace(false))
+}
+
+pub(crate) fn mark_transition_requests_pending() {
+    TRANSITION_REQUESTS_PENDING.with(|cell| cell.set(true));
+}
+
 pub fn peek_state_dirty() -> UiDirtyState {
     PENDING_STATE.with(|queue| {
         queue.borrow().iter().fold(

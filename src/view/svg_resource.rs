@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const SVG_RASTER_BUCKET_SMALL: u32 = 32;
@@ -110,6 +110,7 @@ enum SvgDocumentOrigin {
 
 #[derive(Debug)]
 struct SvgDocumentEntry {
+    readers: super::resource_redraw::Readers,
     state: SvgDocumentState,
     origin: SvgDocumentOrigin,
     estimated_bytes: usize,
@@ -159,6 +160,7 @@ enum SvgRasterState {
 
 #[derive(Debug)]
 struct SvgRasterEntry {
+    readers: super::resource_redraw::Readers,
     asset_id: SvgRasterAssetId,
     state: SvgRasterState,
     ref_count: usize,
@@ -232,19 +234,6 @@ fn next_raster_asset_id() -> SvgRasterAssetId {
 fn next_access_tick() -> u64 {
     static ACCESS_TICK: AtomicU64 = AtomicU64::new(1);
     ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
-}
-
-fn redraw_dirty_flag() -> &'static AtomicBool {
-    static SVG_REDRAW_DIRTY: AtomicBool = AtomicBool::new(false);
-    &SVG_REDRAW_DIRTY
-}
-
-fn mark_redraw_dirty() {
-    redraw_dirty_flag().store(true, Ordering::Release);
-}
-
-pub fn take_svg_redraw_dirty() -> bool {
-    redraw_dirty_flag().swap(false, Ordering::AcqRel)
 }
 
 fn absolute_normalized_path(path: &Path) -> PathBuf {
@@ -540,6 +529,7 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
             documents.entries.insert(
                 key,
                 SvgDocumentEntry {
+                    readers: Default::default(),
                     state: SvgDocumentState::Loading,
                     origin,
                     estimated_bytes,
@@ -579,12 +569,14 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
                     SvgDocumentState::Error { message }
                 }
             };
+            let readers = std::mem::take(&mut entry.readers);
             evict_svg_documents_under_pressure(&mut documents);
-            mark_redraw_dirty();
+            drop(documents);
+            readers.notify();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::thread::spawn(move || {
+            super::resource_redraw::spawn_loader(move || {
                 let loaded = load_svg_source(&source);
                 let mut documents = svg_documents().lock().unwrap();
                 let Some(entry) = documents.entries.get_mut(&key) else {
@@ -608,8 +600,10 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
                         SvgDocumentState::Error { message }
                     }
                 };
+                let readers = std::mem::take(&mut entry.readers);
                 evict_svg_documents_under_pressure(&mut documents);
-                mark_redraw_dirty();
+                drop(documents);
+                readers.notify();
             });
         }
     }
@@ -654,7 +648,10 @@ pub fn snapshot_svg_document(key: u64) -> Option<SvgDocumentSnapshot> {
         } => *last_access_tick = next_access_tick(),
     }
     match &entry.state {
-        SvgDocumentState::Loading => Some(SvgDocumentSnapshot::Loading),
+        SvgDocumentState::Loading => {
+            entry.readers.subscribe();
+            Some(SvgDocumentSnapshot::Loading)
+        }
         SvgDocumentState::Ready {
             intrinsic_width,
             intrinsic_height,
@@ -689,13 +686,26 @@ pub(crate) fn acquire_svg_raster(document_key: u64, request: SvgRasterRequest) -
                 .expect("raster request index must point at an entry");
             entry.ref_count += 1;
             entry.last_access_tick = tick;
+            // The new key is frozen as Loading until the next pre-layout sync,
+            // even on a cache hit. A completed entry has no worker left to wake us.
+            if matches!(entry.state, SvgRasterState::Loading) {
+                entry.readers.subscribe();
+            } else {
+                drop(rasters);
+                let mut reader = super::resource_redraw::Readers::default();
+                reader.subscribe();
+                reader.notify();
+            }
             return key;
         }
         key = next_raster_key();
         rasters.request_ids.insert(lookup_key, key);
+        let mut readers = super::resource_redraw::Readers::default();
+        readers.subscribe();
         rasters.entries.insert(
             key,
             SvgRasterEntry {
+                readers,
                 asset_id: next_raster_asset_id(),
                 state: SvgRasterState::Loading,
                 ref_count: 1,
@@ -738,12 +748,14 @@ pub(crate) fn acquire_svg_raster(document_key: u64, request: SvgRasterRequest) -
                 Err(message) => SvgRasterState::Error { message },
             };
             entry.last_access_tick = next_access_tick();
+            let readers = std::mem::take(&mut entry.readers);
             evict_svg_rasters_under_pressure(&mut rasters);
-            mark_redraw_dirty();
+            drop(rasters);
+            readers.notify();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::thread::spawn(move || {
+            super::resource_redraw::spawn_loader(move || {
                 let rasterized = rasterize_svg(tree.as_ref(), request);
                 let mut rasters = svg_rasters().lock().unwrap();
                 let Some(entry) = rasters.entries.get_mut(&key) else {
@@ -763,8 +775,10 @@ pub(crate) fn acquire_svg_raster(document_key: u64, request: SvgRasterRequest) -
                     Err(message) => SvgRasterState::Error { message },
                 };
                 entry.last_access_tick = next_access_tick();
+                let readers = std::mem::take(&mut entry.readers);
                 evict_svg_rasters_under_pressure(&mut rasters);
-                mark_redraw_dirty();
+                drop(rasters);
+                readers.notify();
             });
         }
     }
@@ -790,7 +804,10 @@ pub fn snapshot_svg_raster(key: u64) -> Option<ImageSnapshot> {
     let entry = rasters.entries.get_mut(&key)?;
     entry.last_access_tick = next_access_tick();
     match &entry.state {
-        SvgRasterState::Loading => Some(ImageSnapshot::Loading),
+        SvgRasterState::Loading => {
+            entry.readers.subscribe();
+            Some(ImageSnapshot::Loading)
+        }
         SvgRasterState::Ready {
             width,
             height,
@@ -915,6 +932,7 @@ pub(crate) fn prime_svg_document_ready_for_test(
     documents.entries.insert(
         key,
         SvgDocumentEntry {
+            readers: Default::default(),
             state: SvgDocumentState::Ready {
                 tree,
                 intrinsic_width,
@@ -982,6 +1000,7 @@ pub(crate) fn prime_svg_raster_ready_for_test(
     rasters.entries.insert(
         key,
         SvgRasterEntry {
+            readers: Default::default(),
             asset_id: next_raster_asset_id(),
             state: SvgRasterState::Ready {
                 width: request.physical_width,

@@ -164,8 +164,17 @@ impl Viewport {
         self.redraw_requested = true;
     }
 
+    /// Wake a sleeping host when a resource this viewport is waiting for completes.
+    /// May run on a loader thread. The callback should schedule a redraw on the
+    /// host event loop. Capture a weak window reference to avoid extending its life.
+    pub fn set_resource_redraw_callback(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.resource_redraw.set_callback(wake);
+    }
+
     pub fn redraw_requested(&self) -> bool {
-        self.redraw_requested || self.animation_redraw_pending.get()
+        self.redraw_requested
+            || self.animation_redraw_pending.get()
+            || self.resource_redraw.requested()
     }
 
     /// Returns true when the most recent render reported that one or
@@ -178,7 +187,8 @@ impl Viewport {
 
     pub fn take_redraw_request(&mut self) -> bool {
         let animation = self.animation_redraw_pending.replace(false);
-        std::mem::take(&mut self.redraw_requested) || animation
+        let resource = self.resource_redraw.take_request();
+        std::mem::take(&mut self.redraw_requested) || animation || resource
     }
 
     pub async fn create_surface(&mut self) {

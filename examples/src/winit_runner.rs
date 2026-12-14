@@ -1,15 +1,5 @@
-//! Minimal winit runner for the rfgui `App` trait.
-//!
-//! Native-only (the wasm examples still roll their own DOM glue). This is
-//! intentionally small: it stands up a winit `EventLoop` + window, attaches
-//! a `Viewport`, translates a core subset of `WindowEvent`s into
-//! `Platform*Event`, drives `App::build`, and drains the viewport's
-//! pending platform requests after each batch.
-//!
-//! Existing examples still use their hand-written `ApplicationHandler`
-//! impls for features the runner doesn't cover yet (IME, theme sync,
-//! custom mouse button mapping, …). Once the runner gains parity, those
-//! examples can migrate incrementally.
+//! Native winit host. Each window owns a separate App, viewport and input state.
+//! The event loop routes by window ID and services all timer queues together.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -38,15 +28,22 @@ use winit::window::{Window, WindowId};
 #[cfg(feature = "renderer-perf")]
 mod performance;
 mod pointer_moves;
+mod windows;
+pub use windows::WindowGroup;
 
 /// Run an `App` until the user closes the window.
 ///
 /// Blocks the calling thread. Returns on `WindowEvent::CloseRequested`
 /// after calling `App::on_shutdown`.
 pub fn run<A: App + 'static>(app: A, config: AppConfig) {
+    run_windows([(Box::new(app) as Box<dyn App>, config)]);
+}
+
+/// Run all windows on one event loop until the last one closes.
+pub fn run_windows(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) {
+    let mut handler = WindowGroup::new(apps);
     let event_loop = EventLoop::new().expect("failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut handler = Runner::new(Box::new(app), config);
     event_loop
         .run_app(&mut handler)
         .expect("winit event loop exited with error");
@@ -90,6 +87,7 @@ struct Runner {
     /// the flag clears, the OS swallows the redraw, and on un-occlude
     /// nothing repaints.
     occluded: bool,
+    closing: bool,
 }
 
 impl Runner {
@@ -122,6 +120,7 @@ impl Runner {
             ime_composing: false,
             last_ime_rect: None,
             occluded: false,
+            closing: false,
         }
     }
 
@@ -131,6 +130,12 @@ impl Runner {
         }
         let Some(window) = &self.window else { return };
         let mut viewport = Viewport::new();
+        let resource_window = Arc::downgrade(window);
+        viewport.set_resource_redraw_callback(move || {
+            if let Some(window) = resource_window.upgrade() {
+                window.request_redraw();
+            }
+        });
         let state_redraw = Arc::downgrade(&self.redraw_flag);
         viewport.with_ui_runtime(|| {
             rfgui::ui::set_redraw_callback(move || {
@@ -512,7 +517,10 @@ impl Runner {
                 }
             }
             for cmd in &requests.window_commands {
-                apply_window_command(window, cmd);
+                if apply_window_command(window, cmd) {
+                    self.closing = true;
+                    break;
+                }
             }
             for cmd in &requests.ime_commands {
                 apply_ime_command(window, cmd);
@@ -536,15 +544,11 @@ impl Runner {
     }
 }
 
-fn apply_window_command(window: &Window, cmd: &rfgui::platform::WindowCommand) {
+/// Returns true if the event loop should retire this window.
+fn apply_window_command(window: &Window, cmd: &rfgui::platform::WindowCommand) -> bool {
     use rfgui::platform::WindowCommand;
     match cmd {
-        WindowCommand::Close => {
-            // winit 0.30 has no explicit close method on `Window`; the
-            // runner needs an `ActiveEventLoop` to call `exit()`. Caller
-            // should send a close via an app channel instead. We swallow
-            // for now so handlers can at least express intent.
-        }
+        WindowCommand::Close => return true,
         WindowCommand::Minimize => {
             window.set_minimized(true);
         }
@@ -567,6 +571,7 @@ fn apply_window_command(window: &Window, cmd: &rfgui::platform::WindowCommand) {
             window.set_title(title);
         }
     }
+    false
 }
 
 fn apply_ime_command(window: &Window, cmd: &rfgui::platform::ImeCommand) {
@@ -586,7 +591,9 @@ fn apply_ime_command(window: &Window, cmd: &rfgui::platform::ImeCommand) {
             // Chromium call `discardMarkedText` on the input context for
             // exactly this reason; do the same here.
             #[cfg(target_os = "macos")]
-            macos_discard_marked_text();
+            if window.has_focus() {
+                macos_discard_marked_text();
+            }
         }
         ImeCommand::SetCursorRect(x, y, w, h) => {
             use winit::dpi::LogicalPosition;
@@ -611,8 +618,8 @@ fn macos_discard_marked_text() {
     }
 }
 
-impl ApplicationHandler for Runner {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+impl Runner {
+    fn open(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
@@ -637,28 +644,12 @@ impl ApplicationHandler for Runner {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn handle_window_event(&mut self, event: WindowEvent) {
         self.ensure_ready();
         self.flush_pointer_move_before(&event);
         match event {
-            WindowEvent::CloseRequested => {
-                if let Some(viewport) = self.viewport.as_mut() {
-                    let close = AppEvent::CloseRequested;
-                    viewport.dispatch_app_event(
-                        &close,
-                        PlatformServices {
-                            clipboard: self.clipboard.as_mut(),
-                            cursor: &mut self.cursor,
-                            redraw: &self.redraw,
-                        },
-                    );
-                    viewport.app_on_shutdown(PlatformServices {
-                        clipboard: self.clipboard.as_mut(),
-                        cursor: &mut self.cursor,
-                        redraw: &self.redraw,
-                    });
-                }
-                event_loop.exit();
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                self.closing = true;
             }
             WindowEvent::Resized(size) => {
                 if let Some(viewport) = self.viewport.as_mut() {
@@ -941,7 +932,7 @@ impl ApplicationHandler for Runner {
         self.drain_and_apply();
     }
 
-    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+    fn handle_device_event(&mut self, event: DeviceEvent) {
         // Device events are the only drag channel that keeps firing after
         // the cursor leaves the window. We only consume them during an
         // active in-progress drag — indicated by an existing viewport
@@ -1006,36 +997,23 @@ impl ApplicationHandler for Runner {
         self.drain_and_apply();
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(feature = "renderer-perf")]
-        if self
-            .performance
-            .as_ref()
-            .is_some_and(|performance| performance.complete())
-        {
-            if let Some(viewport) = self.viewport.as_mut() {
-                viewport.app_on_shutdown(PlatformServices {
-                    clipboard: self.clipboard.as_mut(),
-                    cursor: &mut self.cursor,
-                    redraw: &self.redraw,
-                });
+    fn shutdown(&mut self) {
+        if let Some(viewport) = self.viewport.as_mut() {
+            if self.closing {
+                viewport.dispatch_app_event(
+                    &AppEvent::CloseRequested,
+                    PlatformServices {
+                        clipboard: self.clipboard.as_mut(),
+                        cursor: &mut self.cursor,
+                        redraw: &self.redraw,
+                    },
+                );
             }
-            event_loop.exit();
-            return;
-        }
-        // Drive component timers and retained animation deadlines. Viewport
-        // transition/animation plugins tick inside render_rsx and request
-        // their next redraw at the end of that frame.
-        let now = Instant::now();
-        run_due_timers(now);
-        // This also retains pending redraws while the window is occluded.
-        self.drain_and_apply();
-        // request_redraw wakes the host for continuous animation; Poll would
-        // also spin between display updates. Timed animations retain their
-        // deadline, while other work sleeps until an event or queued redraw.
-        match next_timer_deadline() {
-            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
+            viewport.app_on_shutdown(PlatformServices {
+                clipboard: self.clipboard.as_mut(),
+                cursor: &mut self.cursor,
+                redraw: &self.redraw,
+            });
         }
     }
 }

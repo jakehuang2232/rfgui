@@ -201,6 +201,7 @@ runtime_fields! {
     COMPONENT_KEY_STACK => component_key_stack: RefCell<Vec<Option<RsxKey>>>,
     REDRAW_CALLBACK => redraw_callback: RefCell<Option<Rc<dyn Fn()>>>,
     STATE_DIRTY => state_dirty: Cell<UiDirtyState>,
+    TRANSITION_REQUESTS_PENDING => transition_requests_pending: Cell<bool>,
     /// A build asked for another, after the frame that ran it took its dirty
     /// state; the next build consumes it.
     PENDING_REBUILD => pending_rebuild: Cell<bool>,

@@ -17,6 +17,10 @@ pub(crate) mod paint;
 pub mod popup_stack;
 pub(crate) mod raster_cost;
 pub mod render_pass;
+mod resource_redraw;
+#[cfg(all(feature = "renderer-test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub use resource_redraw::hold_next_resource_load_for_test;
 mod renderer_adapter;
 #[cfg(test)]
 mod renderer_adapter_tests;

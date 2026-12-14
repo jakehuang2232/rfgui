@@ -196,34 +196,76 @@ fn caret_deadline_survives_skipped_redraws() -> Result<(), String> {
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn asynchronous_resource_completion_wakes_a_clean_scene() -> Result<(), String> {
+    use rfgui::view::{Image, ImageSource, Svg, SvgSource, hold_next_resource_load_for_test};
     let gpu = gpu::Gpu::new()?;
-    let root = rsx! { <Element style={{width: Length::px(40.), height: Length::px(40.)}} /> };
-    let mut viewport = Viewport::new();
     let now = Instant::now();
-    let first = redraw(&gpu, &mut viewport, &root, [64, 64], 1., now)?.unwrap();
-    assert!(redraw(&gpu, &mut viewport, &root, [64, 64], 1., now)?.is_none());
-    // Start a real loader after the scene is clean. Completion must render
-    // even without an RSX patch or an element-local dirty notification.
     let path =
         std::env::temp_dir().join(format!("rfgui-demand-resource-{}.png", std::process::id()));
-    image::RgbaImage::from_pixel(32, 32, image::Rgba([255_u8, 0, 0, 255]))
+    image::RgbaImage::from_pixel(32, 32, image::Rgba(RED))
         .save(&path)
         .unwrap();
-    let resource = rfgui::view::base_component::Image::new_with_id(
-        900_000,
-        rfgui::view::ImageSource::Path(path.clone()),
-    );
-    let mut completed = None;
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(5));
-        completed = redraw(&gpu, &mut viewport, &root, [64, 64], 1., now)?;
-        if completed.is_some() {
-            break;
+    let image = rsx! { <Image source={ImageSource::Path(path.clone())}
+    style={{ width: Length::px(32.), height: Length::px(32.) }} /> };
+    let svg = rsx! { <Svg source={SvgSource::Content(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>"#.into()
+    )} style={{ width: Length::px(32.), height: Length::px(32.) }} /> };
+    let idle = rsx! { <Element style={{width: Length::px(40.), height: Length::px(40.)}} /> };
+    let mut unrelated = Viewport::new();
+    let draw = |v: &mut Viewport, tree: &RsxNode| redraw(&gpu, v, tree, [64, 64], 1., now);
+    draw(&mut unrelated, &idle)?.unwrap();
+    for (tree, is_svg) in [(&image, false), (&svg, true)] {
+        let mut views = [Viewport::new(), Viewport::new()];
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hold = hold_next_resource_load_for_test();
+        for (id, view) in views.iter_mut().enumerate() {
+            let tx = tx.clone();
+            view.set_resource_redraw_callback(move || {
+                let _ = tx.send(id);
+            });
+            let before = draw(view, tree)?.unwrap();
+            assert_ne!(pixel_at(&before, [64, 64], 1, [12, 12]), RED);
+            assert!(draw(view, tree)?.is_none());
+            view.drain_platform_requests();
+        }
+        let wait_for_both = || {
+            let mut ids = [
+                rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            ];
+            ids.sort();
+            assert_eq!(ids, [0, 1]);
+            assert!(rx.try_recv().is_err());
+        };
+        drop(hold);
+        wait_for_both();
+        if is_svg {
+            // Document and raster completion are distinct notifications.
+            let hold_raster = hold_next_resource_load_for_test();
+            for v in views.iter_mut().rev() {
+                assert!(v.drain_platform_requests().request_redraw);
+                draw(v, tree)?.unwrap();
+                assert!(draw(v, tree)?.is_none());
+            }
+            drop(hold_raster);
+            wait_for_both();
+        }
+        assert!(draw(&mut unrelated, &idle)?.is_none());
+        for view in &mut views {
+            assert!(view.drain_platform_requests().request_redraw);
+            let ready = draw(view, tree)?.expect("reader lost its completion");
+            assert_eq!(pixel_at(&ready, [64, 64], 1, [12, 12]), RED);
+            assert!(draw(view, tree)?.is_none());
+        }
+        if is_svg {
+            // A third viewport adopts an already-ready raster after its freeze.
+            let mut late = Viewport::new();
+            draw(&mut late, tree)?.unwrap();
+            assert!(late.drain_platform_requests().request_redraw);
+            let ready = draw(&mut late, tree)?.unwrap();
+            assert_eq!(pixel_at(&ready, [64, 64], 1, [12, 12]), RED);
+            assert!(draw(&mut late, tree)?.is_none());
         }
     }
-    assert_eq!(completed.as_ref(), Some(&first));
-    assert!(redraw(&gpu, &mut viewport, &root, [64, 64], 1., now)?.is_none());
-    drop(resource);
     std::fs::remove_file(path).unwrap();
     Ok(())
 }
@@ -446,6 +488,77 @@ fn presentation_binding_reuses_uniforms_and_preserves_resize_pixels() -> Result<
         }
         // Resizing back to the first size restores its frame exactly.
         assert_eq!(frames[0], frames[3], "DPR {dpr}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires two independent native GPU devices"]
+fn clicking_one_viewport_only_submits_its_pixels_and_the_survivor_keeps_rendering()
+-> Result<(), String> {
+    use rfgui::ui::{ClickEvent, global_state, render_root};
+    use rfgui::view::viewport::PointerButton;
+
+    fn build(view: &Viewport) -> RsxNode {
+        view.with_ui_runtime(|| {
+            render_root(|| {
+                let selected = global_state(|| false);
+                let color = if selected.get() { "#0000ff" } else { "#ff0000" };
+                let toggle = move |_: &mut ClickEvent| selected.update(|flag| *flag = !*flag);
+                rsx! {
+                    <Element key={42_u32} on_click={toggle} style={{
+                        width: Length::px(40.), height: Length::px(40.),
+                        background_color: Color::hex(color),
+                    }} />
+                }
+            })
+        })
+    }
+
+    fn click(view: &mut Viewport) {
+        view.set_pointer_position_viewport(10., 10.);
+        view.dispatch_pointer_move_event();
+        view.set_pointer_button_pressed(PointerButton::Left, true);
+        view.dispatch_pointer_down_event(PointerButton::Left);
+        view.set_pointer_button_pressed(PointerButton::Left, false);
+        view.dispatch_pointer_up_event(PointerButton::Left);
+        assert!(view.dispatch_click_event(PointerButton::Left));
+    }
+
+    let gpu_a = gpu::Gpu::new()?;
+    let gpu_b = gpu::Gpu::new()?;
+    for dpr in [1, 2] {
+        let size = [64 * dpr, 64 * dpr];
+        let mut a = Viewport::new();
+        let mut b = Viewport::new();
+        let mut root_a = build(&a);
+        let mut root_b = build(&b);
+        let draw = |gpu: &gpu::Gpu, view: &mut Viewport, root: &mut RsxNode| {
+            // Match render_frame: idle draws must reuse the existing handler props.
+            if view
+                .with_ui_runtime(rfgui::ui::peek_state_dirty)
+                .needs_rebuild()
+            {
+                *root = build(view);
+            }
+            let frame = redraw(gpu, view, root, size, dpr as f32, Instant::now())?;
+            Ok::<_, String>(frame.map(|pixels| pixel_at(&pixels, size, dpr, [10, 10])))
+        };
+        assert_eq!(draw(&gpu_a, &mut a, &mut root_a)?, Some(RED));
+        assert_eq!(draw(&gpu_b, &mut b, &mut root_b)?, Some(RED));
+        assert_eq!(draw(&gpu_a, &mut a, &mut root_a)?, None);
+        assert_eq!(draw(&gpu_b, &mut b, &mut root_b)?, None);
+        let before = b.renderer_performance_sample().2;
+        click(&mut a);
+        assert_eq!(draw(&gpu_b, &mut b, &mut root_b)?, None);
+        assert_eq!(draw(&gpu_a, &mut a, &mut root_a)?, Some(BLUE));
+        assert_eq!(b.renderer_performance_sample().2, before);
+        drop(root_a);
+        drop(a);
+        click(&mut b);
+        assert_eq!(draw(&gpu_b, &mut b, &mut root_b)?, Some(BLUE));
+        assert_eq!(b.renderer_performance_sample().2.0, before.0 + 1);
+        assert_eq!(draw(&gpu_b, &mut b, &mut root_b)?, None);
     }
     Ok(())
 }
