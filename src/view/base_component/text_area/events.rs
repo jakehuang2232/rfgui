@@ -380,7 +380,7 @@ impl EventTarget for TextArea {
         if event.pointer.button != Some(PointerButton::Left) {
             return;
         }
-        control.set_focus(Some(self_key));
+        control.set_pointer_focus(self_key);
         self.set_focused(true);
         // Every click commits any in-flight preedit first, then places
         // caret in the *post-commit* content. The hit-test runs against
@@ -657,6 +657,7 @@ impl EventTarget for TextArea {
             self.notify_change_handlers();
         }
         if handled {
+            event.meta.mark_handled();
             self.mark_caret_scroll_pending();
             self.scroll_caret_into_view(arena);
             set_platform_ime_cursor_rect(self, &event.meta, arena);

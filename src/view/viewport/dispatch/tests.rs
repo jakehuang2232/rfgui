@@ -279,3 +279,31 @@ fn mouse_down_on_scrollbar_requests_focus_keep() {
     assert!(handled);
     assert!(down.meta.focus_change_suppressed());
 }
+
+#[test]
+fn drag_leave_applies_focus_commands_after_the_scene_is_restored() {
+    use crate::ui::{DragLeaveEvent, FocusEvent, NodeRef, rsx};
+    use crate::view::Element as Host;
+    let target = NodeRef::new();
+    let requested = target.clone();
+    let count = Rc::new(Cell::new(0));
+    let notified = count.clone();
+    let mut viewport = Viewport::new();
+    viewport
+        .render_rsx(&rsx! {
+            <Host on_drag_leave={move |e: &mut DragLeaveEvent| {
+                e.meta.viewport().request_focus(&requested);
+            }}>
+                <Host node_ref={target.clone()} on_focus={move |_: &mut FocusEvent| {
+                    notified.set(notified.get() + 1);
+                }} />
+            </Host>
+        })
+        .unwrap();
+    assert!(viewport.dispatch_drag_leave_event(viewport.scene.ui_root_keys[0]));
+    assert_eq!(count.get(), 1);
+    assert_eq!(
+        viewport.focused_node_id(),
+        viewport.node_arena().resolve_node_ref(&target)
+    );
+}

@@ -52,13 +52,8 @@ impl ViewportDebugOptions {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct InputState {
-    pub focused_node_id: Option<crate::view::node_arena::NodeKey>,
     pub selects: Vec<u64>,
     pub pointer_capture_node_id: Option<crate::view::node_arena::NodeKey>,
-    /// Node currently holding keyboard capture (modal overlays, tooltips
-    /// absorbing Esc). When `Some`, key events route to this node
-    /// regardless of focus. `None` = no active capture.
-    pub keyboard_capture_node_id: Option<crate::view::node_arena::NodeKey>,
     pub hovered_node_id: Option<crate::view::node_arena::NodeKey>,
     pub pointer_position_viewport: Option<(f32, f32)>,
     pub pending_click: Option<PendingClick>,
@@ -69,11 +64,6 @@ pub(super) struct InputState {
     pub pressed_pointer_buttons: FxHashSet<PointerButton>,
     pub pressed_keys: FxHashSet<String>,
     pub modifiers: crate::platform::Modifiers,
-    /// Reason tagged on the next [`FocusEvent`] / [`BlurEvent`] flushed
-    /// by `sync_focus_dispatch`. Callers that mutate focus (pointer
-    /// click, Tab key, programmatic `set_focus`) set this before
-    /// triggering the sync. Defaults to `Programmatic`.
-    pub pending_focus_reason: crate::ui::FocusReason,
     /// Whether the last IME command enabled composition, so a focus target
     /// that is removed without a blur can still turn it off.
     pub ime_enabled: bool,

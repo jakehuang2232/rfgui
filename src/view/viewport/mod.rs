@@ -11,7 +11,11 @@ mod compositor_sync;
 mod debug;
 pub(crate) mod dispatch;
 mod dispatch_scope;
+mod focus;
+mod keyboard;
 pub(crate) use dispatch_scope::DispatchScene;
+#[cfg(test)]
+mod focus_tests;
 mod frame;
 mod gpu_resources;
 #[cfg(test)]
@@ -112,39 +116,26 @@ impl Default for SurfaceFormatPreference {
 
 pub struct ViewportControl<'a> {
     viewport: &'a mut Viewport,
-    /// Focus value of the enclosing dispatch scene, kept equal to the
-    /// viewport's so handlers that run after [`Self::set_focus`] see the
-    /// new focus. `None` outside a dispatch.
-    dispatch_focus: Option<&'a std::cell::Cell<Option<crate::view::node_arena::NodeKey>>>,
+    dispatch_scene: Option<&'a DispatchScene>,
 }
 
 impl<'a> ViewportControl<'a> {
     pub fn new(viewport: &'a mut Viewport) -> Self {
         Self {
             viewport,
-            dispatch_focus: None,
+            dispatch_scene: None,
         }
     }
 
-    fn for_dispatch(
-        viewport: &'a mut Viewport,
-        dispatch_focus: &'a std::cell::Cell<Option<crate::view::node_arena::NodeKey>>,
-    ) -> Self {
+    fn for_dispatch(viewport: &'a mut Viewport, scene: &'a DispatchScene) -> Self {
         Self {
             viewport,
-            dispatch_focus: Some(dispatch_focus),
+            dispatch_scene: Some(scene),
         }
     }
 
     pub fn request_redraw(&mut self) {
         self.viewport.request_redraw();
-    }
-
-    pub fn set_focus(&mut self, node_id: Option<crate::view::node_arena::NodeKey>) {
-        self.viewport.set_focused_node_id(node_id);
-        if let Some(dispatch_focus) = self.dispatch_focus {
-            dispatch_focus.set(node_id);
-        }
     }
 
     pub fn set_scroll_transition(&mut self, transition: ScrollTransition) {
@@ -223,7 +214,7 @@ pub struct Viewport {
     compositor: CompositorState,
     input_state: InputState,
     clipboard_fallback: Option<String>,
-    dispatched_focus_node_id: Option<crate::view::node_arena::NodeKey>,
+    focus: focus::FocusManager,
     scene: SceneState,
     transitions: TransitionRuntime,
     cursor_override: Option<Cursor>,
@@ -733,7 +724,7 @@ impl Viewport {
             compositor: CompositorState::new(),
             input_state: InputState::default(),
             clipboard_fallback: None,
-            dispatched_focus_node_id: None,
+            focus: focus::FocusManager::default(),
             scene: SceneState::new(),
             transitions: TransitionRuntime::new(),
             cursor_override: None,
@@ -944,21 +935,6 @@ impl Viewport {
         self.compositor.box_model_refresh_stats.get()
     }
 
-    pub fn set_focused_node_id(&mut self, node_id: Option<crate::view::node_arena::NodeKey>) {
-        self.input_state.focused_node_id = node_id;
-    }
-
-    pub fn focused_node_id(&self) -> Option<crate::view::node_arena::NodeKey> {
-        self.input_state.focused_node_id
-    }
-
-    /// Node currently holding keyboard capture, if any. Returns `None`
-    /// when no handler has requested capture via
-    /// [`crate::ui::EventViewport::acquire_keyboard_capture`].
-    pub fn keyboard_capture_node_id(&self) -> Option<crate::view::node_arena::NodeKey> {
-        self.input_state.keyboard_capture_node_id
-    }
-
     /// Target for key / text / IME dispatch: keyboard capture takes
     /// precedence over focus. With neither, the first root takes key
     /// events, as the body does in a web page. Used by all
@@ -967,10 +943,9 @@ impl Viewport {
     pub fn keyboard_dispatch_target(&self) -> Option<crate::view::node_arena::NodeKey> {
         let arena = &self.scene.node_arena;
         let live = |key: &crate::view::node_arena::NodeKey| arena.contains_key(*key);
-        self.input_state
-            .keyboard_capture_node_id
+        self.keyboard_capture_node_id()
             .filter(live)
-            .or(self.input_state.focused_node_id.filter(live))
+            .or(self.focused_node_id().filter(live))
             .or(self.scene.ui_root_keys.first().copied())
     }
 

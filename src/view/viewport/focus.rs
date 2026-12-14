@@ -1,0 +1,279 @@
+//! The viewport owns the focus transaction. Element callbacks see the requested
+//! target immediately, but notifications run only after the arena is restored.
+use super::*;
+use crate::ui::{FocusReason, NodeRef};
+use crate::view::NodeArena;
+use std::any::TypeId;
+
+#[derive(Clone, Copy)]
+struct Request {
+    target: Option<NodeId>,
+    reason: FocusReason,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Dispatching,
+    Resetting,
+}
+
+#[derive(Default)]
+pub(super) struct FocusManager {
+    notified: Option<NodeId>,
+    // Coalesce commands before the next notification. A request with no target means blur.
+    pending: Option<Request>,
+    phase: Phase,
+    capture: Option<NodeId>,
+}
+
+impl FocusManager {
+    fn target(&self) -> Option<NodeId> {
+        self.pending.map_or(self.notified, |request| request.target)
+    }
+
+    fn request(&mut self, arena: &NodeArena, target: Option<NodeId>, reason: FocusReason) {
+        if self.phase == Phase::Resetting || target.is_some_and(|id| !arena.contains_key(id)) {
+            return;
+        }
+        if self.target() != target {
+            self.pending = Some(Request { target, reason });
+        }
+    }
+}
+
+impl ViewportControl<'_> {
+    /// Raw IDs are local to the current viewport.
+    pub fn set_focus(&mut self, node_id: Option<NodeId>) {
+        self.set_focus_with_reason(node_id, FocusReason::Programmatic);
+    }
+
+    pub(crate) fn set_pointer_focus(&mut self, node_id: NodeId) {
+        self.set_focus_with_reason(Some(node_id), FocusReason::Pointer);
+    }
+
+    fn set_focus_with_reason(&mut self, target: Option<NodeId>, reason: FocusReason) {
+        if let Some(scene) = self.dispatch_scene {
+            self.viewport.focus.request(scene.arena(), target, reason);
+            scene.set_focus(self.viewport.focus.target());
+        } else {
+            self.viewport.change_focus(target, reason);
+        }
+    }
+}
+
+enum Notification {
+    Focus,
+    Blur,
+}
+
+impl Viewport {
+    #[doc(hidden)]
+    pub fn dispatch_focus_event(&mut self, target_id: NodeId) -> bool {
+        self.notify_focus(
+            Notification::Focus,
+            target_id,
+            None,
+            FocusReason::Programmatic,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn dispatch_blur_event(&mut self, target_id: NodeId) -> bool {
+        self.notify_focus(
+            Notification::Blur,
+            target_id,
+            None,
+            FocusReason::Programmatic,
+        )
+    }
+
+    fn notify_focus(
+        &mut self,
+        kind: Notification,
+        target: NodeId,
+        related: Option<NodeId>,
+        reason: FocusReason,
+    ) -> bool {
+        let _batch = self.runtime.begin_batch();
+        if !self.scene.node_arena.contains_key(target) {
+            return false;
+        }
+        let mut meta = EventMeta::new(target);
+        meta.set_related_target(related.map(crate::ui::EventTarget::bare));
+        meta.set_source(crate::ui::EventSource::Synthetic);
+        let dispatched = self.dispatch_scope(|scene, control| {
+            let meta = meta.in_scene(scene);
+            match kind {
+                Notification::Focus => dispatch::dispatch_focus_bubble(
+                    scene.arena(),
+                    target,
+                    &mut FocusEvent { meta, reason },
+                    control,
+                ),
+                Notification::Blur => dispatch::dispatch_blur_bubble(
+                    scene.arena(),
+                    target,
+                    &mut BlurEvent { meta, reason },
+                    control,
+                ),
+            }
+        });
+        self.apply_viewport_listener_actions(meta.take_viewport_listener_actions());
+        if dispatched {
+            self.request_redraw();
+        }
+        dispatched
+    }
+
+    /// Focus a host bound to this viewport. Returns false for an unbound,
+    /// stale or foreign ref. A listener may redirect an accepted request.
+    pub fn request_focus(&mut self, target: &NodeRef) -> bool {
+        let Some(key) = self.scene.node_arena.resolve_node_ref(target) else {
+            return false;
+        };
+        self.set_focused_node_id(Some(key));
+        true
+    }
+
+    /// Compatibility API for live local IDs. Use request_focus for stored refs.
+    pub fn set_focused_node_id(&mut self, target: Option<NodeId>) {
+        self.change_focus(target, FocusReason::Programmatic);
+    }
+
+    pub fn focused_node_id(&self) -> Option<NodeId> {
+        self.focus.target()
+    }
+
+    pub fn keyboard_capture_node_id(&self) -> Option<NodeId> {
+        self.focus.capture
+    }
+
+    pub(super) fn set_keyboard_capture(&mut self, target: Option<NodeId>) {
+        if self.focus.phase != Phase::Resetting
+            && target.is_none_or(|key| self.scene.node_arena.contains_key(key))
+        {
+            self.focus.capture = target;
+        }
+    }
+
+    pub(super) fn queue_focus(&mut self, target: Option<NodeId>, reason: FocusReason) {
+        self.focus.request(&self.scene.node_arena, target, reason);
+    }
+
+    pub(super) fn change_focus(&mut self, target: Option<NodeId>, reason: FocusReason) {
+        self.queue_focus(target, reason);
+        self.sync_focus_dispatch();
+    }
+
+    pub(super) fn reset_focus(&mut self) {
+        self.focus.phase = Phase::Resetting;
+        self.focus.capture = None;
+        self.focus.pending = Some(Request {
+            target: None,
+            reason: FocusReason::Programmatic,
+        });
+        if let Some(old) = self.focus.notified.take() {
+            self.notify_focus(Notification::Blur, old, None, FocusReason::Programmatic);
+        }
+        self.focus = FocusManager::default();
+    }
+
+    pub(super) fn sync_focus_dispatch(&mut self) {
+        if self.focus.pending.is_none() || self.focus.phase != Phase::Idle {
+            return;
+        }
+        let _batch = self.runtime.begin_batch();
+        self.focus.phase = Phase::Dispatching;
+        // The normal case requires no allocation. Only redirects can cycle.
+        let mut redirects = FxHashSet::default();
+        while let Some(request) = self.focus.pending {
+            let old = self.focus.notified;
+            if old == request.target {
+                self.focus.pending = None;
+                break;
+            }
+            if let Some(previous) = old {
+                // A blur handler can replace the pending destination. Do not
+                // notify that destination until the handler has returned.
+                self.notify_focus(Notification::Blur, previous, request.target, request.reason);
+            }
+            let next = self.focus.pending.take().expect("pending focus transition");
+            self.focus.notified = next.target;
+            if let Some(target) = next.target {
+                self.notify_focus(Notification::Focus, target, old, next.reason);
+            }
+            if let Some(pending) = self.focus.pending
+                && !redirects.insert((self.focus.notified, pending.target))
+            {
+                self.focus.pending = None;
+                eprintln!(
+                    "[focus] stopped a cyclic focus redirect at {:?}",
+                    self.focus.notified
+                );
+                break;
+            }
+        }
+        self.focus.phase = Phase::Idle;
+    }
+}
+
+/// A removed node can only be restored to an unambiguous successor of the
+/// same host type. A binding, when present, is stronger than a structural ID.
+pub(super) struct FocusIdentity {
+    host: TypeId,
+    stable_id: u64,
+    binding: Option<NodeRef>,
+}
+
+impl Viewport {
+    pub(super) fn input_target_ids(&self) -> Option<FocusIdentity> {
+        let arena = &self.scene.node_arena;
+        let key = self.focus.target()?;
+        let node = arena.get(key)?;
+        let stable_id = node.element.stable_id();
+        let binding = arena.node_ref(key).cloned();
+        if let Some(handle) = &binding {
+            if arena.resolve_node_ref(handle) != Some(key) {
+                return None;
+            }
+        } else if arena.unique_stable_target(stable_id) != Some(key) {
+            return None;
+        }
+        Some(FocusIdentity {
+            host: node.element.as_any().type_id(),
+            stable_id,
+            binding,
+        })
+    }
+
+    pub(super) fn fix_up_input_targets(&mut self, before: Option<FocusIdentity>) {
+        let arena = &self.scene.node_arena;
+        let live = |key: &NodeId| arena.contains_key(*key);
+        if self.focus.target().is_some_and(|key| !live(&key)) {
+            let restored = before.and_then(|identity| {
+                let key = match identity.binding {
+                    Some(handle) => arena.resolve_node_ref(&handle)?,
+                    None => arena.unique_stable_target(identity.stable_id)?,
+                };
+                let node = arena.get(key)?;
+                (node.element.as_any().type_id() == identity.host
+                    && node.element.stable_id() == identity.stable_id)
+                    .then_some(key)
+            });
+            self.focus.pending = None;
+            self.focus.notified = None;
+            self.focus
+                .request(arena, restored, FocusReason::Programmatic);
+            if restored.is_none() && std::mem::take(&mut self.input_state.ime_enabled) {
+                self.pending_platform_requests
+                    .ime_commands
+                    .push(crate::platform::ImeCommand::Disable);
+            }
+        }
+        self.focus.capture = self.focus.capture.filter(live);
+        let input = &mut self.input_state;
+        input.pointer_capture_node_id = input.pointer_capture_node_id.filter(live);
+    }
+}

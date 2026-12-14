@@ -2,9 +2,10 @@
 
 use crate::ui::{FromPropValue, IntoPropValue, PropValue, SharedPropValue};
 use crate::view::NodeKey;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Points at the node of the host element that carries it as `node_ref`.
 ///
@@ -32,7 +33,8 @@ pub struct NodeRef {
 }
 
 struct NodeRefInner {
-    key: Cell<Option<NodeKey>>,
+    // Retain only the arena identity token, never the arena or viewport.
+    binding: RefCell<Option<(Arc<()>, NodeKey)>>,
     conflict_reported: Cell<bool>,
 }
 
@@ -40,20 +42,20 @@ impl NodeRef {
     pub(crate) fn new() -> Self {
         Self {
             inner: Rc::new(NodeRefInner {
-                key: Cell::new(None),
+                binding: RefCell::new(None),
                 conflict_reported: Cell::new(false),
             }),
         }
     }
 
-    /// The node this ref was last bound to. It may no longer be live; resolve
-    /// it against the arena before use.
-    pub(crate) fn key(&self) -> Option<NodeKey> {
-        self.inner.key.get()
+    pub(crate) fn key_in(&self, owner: &Arc<()>) -> Option<NodeKey> {
+        let binding = self.inner.binding.borrow();
+        let (arena, key) = binding.as_ref()?;
+        Arc::ptr_eq(arena, owner).then_some(*key)
     }
 
-    pub(crate) fn set_key(&self, key: Option<NodeKey>) {
-        self.inner.key.set(key);
+    pub(crate) fn set_key_in(&self, owner: &Arc<()>, key: Option<NodeKey>) {
+        *self.inner.binding.borrow_mut() = key.map(|key| (owner.clone(), key));
     }
 
     /// Returns true the first time it is called for this handle.
@@ -74,7 +76,10 @@ impl fmt::Debug for NodeRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NodeRef")
             .field("ptr", &Rc::as_ptr(&self.inner))
-            .field("key", &self.key())
+            .field(
+                "key",
+                &self.inner.binding.borrow().as_ref().map(|(_, key)| key),
+            )
             .finish()
     }
 }
