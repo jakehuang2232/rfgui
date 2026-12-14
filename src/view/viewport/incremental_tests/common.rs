@@ -685,6 +685,8 @@ pub(super) fn test_apply_ctx() -> crate::view::fiber_work::ApplyContext<'static>
 /// layout state. Tests that need real bounds run measure+place
 /// explicitly via the test_support helper.
 pub(super) fn run_layout_for_test(viewport: &mut Viewport, viewport_w: f32, viewport_h: f32) {
+    // This helper calls measure/place directly, including transition producers.
+    let _runtime = viewport.runtime.enter();
     let constraints = crate::view::base_component::LayoutConstraints {
         max_width: viewport_w,
         max_height: viewport_h,
@@ -721,6 +723,8 @@ pub(super) fn run_layout_for_test_with_gate_profile(
     crate::view::base_component::LayoutGateCandidateProfile,
     crate::view::base_component::LayoutPlaceProfile,
 ) {
+    // This helper calls measure/place directly, including transition producers.
+    let _runtime = viewport.runtime.enter();
     let constraints = crate::view::base_component::LayoutConstraints {
         max_width: viewport_w,
         max_height: viewport_h,

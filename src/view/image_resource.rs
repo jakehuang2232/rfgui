@@ -9,7 +9,7 @@ use std::path::Component;
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
@@ -58,6 +58,7 @@ enum ImageState {
 
 #[derive(Debug)]
 struct ImageEntry {
+    readers: super::resource_redraw::Readers,
     asset_id: ImageAssetId,
     source_hash: u64,
     source_identity: ImageSourceIdentity,
@@ -219,19 +220,6 @@ fn next_access_tick() -> u64 {
     ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
 }
 
-fn redraw_dirty_flag() -> &'static AtomicBool {
-    static IMAGE_REDRAW_DIRTY: AtomicBool = AtomicBool::new(false);
-    &IMAGE_REDRAW_DIRTY
-}
-
-fn mark_redraw_dirty() {
-    redraw_dirty_flag().store(true, Ordering::Release);
-}
-
-pub fn take_image_redraw_dirty() -> bool {
-    redraw_dirty_flag().swap(false, Ordering::AcqRel)
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn absolute_normalized_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
@@ -319,6 +307,7 @@ fn insert_source_entry(
     registry.entries.insert(
         asset_id,
         ImageEntry {
+            readers: Default::default(),
             asset_id,
             source_hash,
             source_identity,
@@ -448,13 +437,15 @@ pub fn acquire_image_resource(source: &ImageSource) -> ImageHandle {
                                 entry.state = ImageState::Error { message };
                             }
                         }
+                        let readers = std::mem::take(&mut entry.readers);
                         evict_image_entries_under_pressure(&mut registry);
-                        mark_redraw_dirty();
+                        drop(registry);
+                        readers.notify();
                     });
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    std::thread::spawn(move || {
+                    super::resource_redraw::spawn_loader(move || {
                         let decoded = decode_path_image(path_key.as_path());
                         let mut registry = image_registry().lock().unwrap();
                         let Some(entry) = registry.entries.get_mut(&asset_id) else {
@@ -478,8 +469,10 @@ pub fn acquire_image_resource(source: &ImageSource) -> ImageHandle {
                                 entry.state = ImageState::Error { message };
                             }
                         }
+                        let readers = std::mem::take(&mut entry.readers);
                         evict_image_entries_under_pressure(&mut registry);
-                        mark_redraw_dirty();
+                        drop(registry);
+                        readers.notify();
                     });
                 }
             }
@@ -541,7 +534,10 @@ pub fn snapshot_image(asset_id: ImageAssetId) -> Option<ImageSnapshot> {
     let entry = registry.entries.get_mut(&asset_id)?;
     entry.last_access_tick = next_access_tick();
     match &entry.state {
-        ImageState::Loading => Some(ImageSnapshot::Loading),
+        ImageState::Loading => {
+            entry.readers.subscribe();
+            Some(ImageSnapshot::Loading)
+        }
         ImageState::Ready {
             width,
             height,

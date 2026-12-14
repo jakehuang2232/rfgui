@@ -64,6 +64,7 @@ fn image_cache_evicts_unreferenced_entries_but_keeps_live_entries() {
         registry.entries.insert(
             asset_id,
             ImageEntry {
+                readers: Default::default(),
                 asset_id,
                 source_hash: key,
                 source_identity: ImageSourceIdentity::InlineRgba {

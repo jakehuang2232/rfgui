@@ -130,6 +130,12 @@ impl Runner {
             }
 
             let mut viewport = Viewport::new();
+            let resource_window = Arc::downgrade(&window);
+            viewport.set_resource_redraw_callback(move || {
+                if let Some(window) = resource_window.upgrade() {
+                    window.request_redraw();
+                }
+            });
             viewport.with_ui_runtime(|| {
                 rfgui::ui::set_redraw_callback(move || {
                     if let Some(flag) = state_redraw.upgrade() {

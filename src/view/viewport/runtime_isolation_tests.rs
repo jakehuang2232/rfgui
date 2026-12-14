@@ -283,3 +283,19 @@ fn explicit_redraw_in_a_batch_wakes_only_the_selected_window() {
     assert_eq!(a.with_ui_runtime(ui::drain_viewport_actions).len(), 2);
     assert!(b.with_ui_runtime(ui::drain_viewport_actions).is_empty());
 }
+
+#[test]
+fn collecting_one_windows_transition_requests_keeps_the_other_pending() {
+    use crate::view::base_component::{
+        mark_transition_requests_pending, take_transition_requests_pending,
+        transition_requests_pending,
+    };
+    let a = Viewport::new();
+    let b = Viewport::new();
+    a.with_ui_runtime(mark_transition_requests_pending);
+    assert!(!b.with_ui_runtime(transition_requests_pending));
+    b.with_ui_runtime(mark_transition_requests_pending);
+    assert!(b.with_ui_runtime(take_transition_requests_pending));
+    assert!(a.with_ui_runtime(take_transition_requests_pending));
+    assert!(!a.with_ui_runtime(transition_requests_pending));
+}

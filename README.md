@@ -57,7 +57,18 @@ It is closer in spirit to **🏗 retained UI frameworks combined with 🎮 engin
 ```bash
 cargo run -r -p examples --bin 01_window
 cargo run -r -p examples --bin 00_hello_world
+cargo run -r -p examples --example multi_window
 ```
+
+The native `multi_window` demo uses `examples::winit_runner::run_windows` with two independent counters. Click the top of a window to increment it. Closing either window leaves the other running. The existing `run(app, config)` entry point uses the same event loop with a single window.
+
+To check the native event loop on a visible desktop, run the following command.
+
+```bash
+cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
+```
+
+The check injects winit pointer events, verifies independent state and presentation counts, closes the first window from its click handler and updates the second window again. `--verify-routing` runs just the event and lifetime checks when the desktop is locked. It permits zero presented frames.
 
 `01_window` is the feature showcase: a sidebar of pages for layout, appearance, text, images and SVG, inputs, feedback, containers, transforms and 3D, animation, component state, custom GPU paint and error boundaries. The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
 
@@ -234,6 +245,8 @@ viewport.render_rsx(&tree)?;
 ```
 
 Register `ui::set_redraw_callback` inside `viewport.with_ui_runtime(...)` for each window. Create a `Binding` there too if updates can precede the first build. Standalone calls outside a viewport have a separate thread-local runtime. The host can call `ui::next_timer_deadline()` and `ui::run_due_timers(now)` outside a scope to service all windows on its thread.
+
+When embedding the renderer, register `viewport.set_resource_redraw_callback(...)` to wake a sleeping host after asynchronous image or SVG work. The callback may run on a loader thread. The example runners request a redraw through a weak window reference. Each viewport tracks its own pending resources. Draining host requests preserves the pending frame until the renderer processes the completion.
 
 ## Key Semantics
 

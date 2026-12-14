@@ -386,6 +386,7 @@ impl Viewport {
     /// Returns profiling data for the pass.
     #[cfg(test)]
     pub(super) fn run_layout_pass(&mut self) -> LayoutPassResult {
+        let _runtime = self.runtime.enter();
         self.run_layout_pass_with_registered_sync(true)
     }
 
@@ -951,6 +952,7 @@ impl Viewport {
     ) -> bool {
         // Registered hosts may hold deferred arena edits. Observe them before
         // proving the tree clean, and do not sync them again during layout.
+        let (_reader, resource_dirty) = self.resource_redraw.begin_frame();
         self.scene.node_arena.sync_registered_elements();
         let dirty = self.scene.ui_root_keys.iter().any(|&key| {
             !self
@@ -970,6 +972,7 @@ impl Viewport {
             AnimationFrameRequest::At(at) => at <= semantic_now,
         };
         if !frontend_changed
+            && !resource_dirty
             && !dirty
             && !animation_due
             && !self.frame.render_required
@@ -1571,8 +1574,6 @@ impl Viewport {
         // Reset the animation flag — transition plugins below will set
         // it back to true if any of them still want more frames.
         let was_animating = std::mem::replace(&mut self.is_animating, false);
-        let resource_dirty = crate::view::image_resource::take_image_redraw_dirty()
-            | crate::view::svg_resource::take_svg_redraw_dirty();
         // Pointer equality certifies an unchanged tree. Otherwise reconcile
         // once, without an earlier structural equality walk. Placement and the
         // general translator consume the same root-relative patch schedule.
@@ -1842,7 +1843,6 @@ impl Viewport {
             semantic_now,
             state_dirty.has_any()
                 || root_changed
-                || resource_dirty
                 || animation_changed
                 || transition_changed_before_render
                 || was_animating

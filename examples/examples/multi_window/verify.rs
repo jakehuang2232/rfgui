@@ -1,0 +1,161 @@
+//! Main-thread native regression. Real surfaces and redraws, scripted winit inputs.
+use super::*;
+use examples::winit_runner::WindowGroup;
+use rfgui::time::{Duration, Instant};
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalPosition,
+    event::{DeviceId, ElementState, MouseButton, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    window::WindowId,
+};
+
+pub(super) fn run(
+    apps: [(Box<dyn App>, AppConfig); 2],
+    shutdowns: [Rc<Cell<usize>>; 2],
+    routing_only: bool,
+) {
+    let mut check = Check {
+        windows: WindowGroup::new(apps),
+        shutdowns,
+        deadline: Instant::now() + Duration::from_secs(8),
+        phase: 0,
+        routing_only,
+        before: [0; 2],
+    };
+    EventLoop::new().unwrap().run_app(&mut check).unwrap();
+    assert_eq!(check.phase, 4, "incomplete two-window run");
+    assert!(check.shutdowns.iter().all(|n| n.get() == 1));
+    println!(
+        "two-window verification passed ({})",
+        if routing_only {
+            "routing only"
+        } else {
+            "routing and presentation"
+        }
+    );
+}
+
+struct Check {
+    windows: WindowGroup,
+    shutdowns: [Rc<Cell<usize>>; 2],
+    deadline: Instant,
+    phase: u8,
+    routing_only: bool,
+    before: [u64; 2],
+}
+
+impl Check {
+    fn click(&mut self, loop_: &ActiveEventLoop, id: WindowId, index: usize) {
+        let (window, v) = self.windows.windows().find(|(w, _)| w.id() == id).unwrap();
+        let arena = v.node_arena();
+        let target = arena.children_of(arena.roots()[0])[index];
+        let bounds = arena.get(target).unwrap().element.box_model_snapshot();
+        let position =
+            LogicalPosition::new(bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+        assert!(position.y > 0. && position.y < v.logical_size().1);
+        let position = position.to_physical::<f64>(window.scale_factor());
+        let device_id = DeviceId::dummy();
+        self.windows.window_event(
+            loop_,
+            id,
+            WindowEvent::CursorMoved {
+                device_id,
+                position,
+            },
+        );
+        for state in [ElementState::Pressed, ElementState::Released] {
+            self.windows.window_event(
+                loop_,
+                id,
+                WindowEvent::MouseInput {
+                    device_id,
+                    state,
+                    button: MouseButton::Left,
+                },
+            );
+        }
+    }
+
+    fn advance(&mut self, loop_: &ActiveEventLoop) {
+        let mut views = Vec::new();
+        for (window, v) in self.windows.windows() {
+            let (submits, presents, aborts) = v.renderer_performance_sample().2;
+            if presents == 0 && (!self.routing_only || aborts == 0) {
+                return;
+            }
+            assert_eq!(submits, presents);
+            let value = v.with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get());
+            views.push((value, window.id(), window.scale_factor(), presents));
+        }
+        views.sort_by_key(|view| view.0);
+        let counts: Vec<_> = views.iter().map(|v| v.0).collect();
+        match self.phase {
+            0 => {
+                assert_eq!(counts, [0, 100]);
+                self.before = [views[0].3, views[1].3];
+                self.click(loop_, views[0].1, 0);
+            }
+            1 => {
+                assert_eq!(counts, [1, 100]);
+                if !self.routing_only && views[0].3 <= self.before[0] {
+                    return;
+                }
+                assert_eq!(views[1].3, self.before[1], "idle B submitted for A");
+                self.click(loop_, views[0].1, 1);
+            }
+            2 => {
+                assert_eq!(counts, [100]);
+                assert_eq!(self.shutdowns[0].get(), 1);
+                assert_eq!(self.shutdowns[1].get(), 0);
+                self.before[1] = views[0].3;
+                self.click(loop_, views[0].1, 0);
+            }
+            3 => {
+                assert_eq!(counts, [101]);
+                if !self.routing_only && views[0].3 <= self.before[1] {
+                    return;
+                }
+                self.windows
+                    .window_event(loop_, views[0].1, WindowEvent::CloseRequested);
+            }
+            _ => return,
+        }
+        println!("phase={} windows={views:?}", self.phase);
+        self.phase += 1;
+    }
+}
+
+impl ApplicationHandler for Check {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.windows.resumed(event_loop);
+        for (i, (window, _)) in self.windows.windows().enumerate() {
+            window.set_outer_position(LogicalPosition::new(80. + 340. * i as f64, 110.));
+        }
+    }
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.windows.window_event(event_loop, id, event);
+    }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.windows.about_to_wait(event_loop);
+        if Instant::now() >= self.deadline {
+            for (window, view) in self.windows.windows() {
+                eprintln!(
+                    "phase={} window={:?} (submits, presents, aborts)={:?}",
+                    self.phase,
+                    window.id(),
+                    view.renderer_performance_sample().2
+                );
+            }
+            event_loop.exit();
+            return;
+        }
+        self.advance(event_loop);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_millis(15),
+        ));
+    }
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.windows.exiting(event_loop);
+    }
+}

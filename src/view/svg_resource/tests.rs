@@ -107,6 +107,7 @@ fn svg_document_cache_evicts_unreferenced_entries() {
         registry.entries.insert(
             key,
             SvgDocumentEntry {
+                readers: Default::default(),
                 state: SvgDocumentState::Loading,
                 origin: SvgDocumentOrigin::Content {
                     ref_count: usize::from(key == 0),
@@ -131,6 +132,7 @@ fn svg_raster_cache_caps_zero_byte_entries() {
         registry.entries.insert(
             key,
             SvgRasterEntry {
+                readers: Default::default(),
                 asset_id: super::next_raster_asset_id(),
                 state: SvgRasterState::Loading,
                 ref_count: usize::from(key == 0),

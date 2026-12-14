@@ -208,6 +208,7 @@ pub enum RenderFrameResult {
 
 pub struct Viewport {
     runtime: crate::ui::ViewportRuntime,
+    resource_redraw: super::resource_redraw::ResourceRedraw,
     style: Style,
     clear_color: Box<dyn ColorLike>,
     scale_factor: f32,
@@ -686,6 +687,7 @@ impl Viewport {
         let debug_options = ViewportDebugOptions::from_env();
         Viewport {
             runtime: crate::ui::ViewportRuntime::new(),
+            resource_redraw: Default::default(),
             style: Style::new(),
             clear_color: Box::new(HexColor::new("#000000")),
             scale_factor: 1.0,
