@@ -124,7 +124,7 @@ impl RsxComponent<SliderProps> for Slider {
                 width: Length::percent(100.0),
                 gap: Length::px(4.0),
             }}>
-                <Element style={{
+                <Element focusable disabled={disabled} style={{
                     border_radius: slider_theme.frame_radius.clone(),
                     border: theme.component.input.border.clone(),
                     flex: flex().grow(3.0).shrink(1.0),

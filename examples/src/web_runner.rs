@@ -44,7 +44,7 @@ use winit::event::{
     ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
+use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys, WindowExtWebSys};
 use winit::window::{Window, WindowId};
 
 /// Spawn the rfgui `App` on the browser event loop.
@@ -66,13 +66,28 @@ pub fn run<A: App + 'static>(app: A, mut config: AppConfig) {
 /// completes.
 type SharedViewport = Rc<RefCell<Option<Viewport>>>;
 
+// Tab is decided synchronously in the DOM capture phase. Its AppEvent and
+// the ordinary winit path must see the same host clipboard.
+#[derive(Clone, Default)]
+struct SharedClipboard(Rc<RefCell<InMemoryClipboard>>);
+
+impl Clipboard for SharedClipboard {
+    fn get(&mut self) -> Option<String> {
+        self.0.borrow_mut().get()
+    }
+
+    fn set(&mut self, text: &str) {
+        self.0.borrow_mut().set(text);
+    }
+}
+
 struct Runner {
     /// Holds the App until the Viewport is created, then `None`.
     pending_app: Rc<RefCell<Option<Box<dyn App>>>>,
     config: AppConfig,
     window: Option<Arc<Window>>,
     viewport: SharedViewport,
-    clipboard: InMemoryClipboard,
+    clipboard: SharedClipboard,
     cursor_sink: Option<CanvasCursorSink>,
     redraw: WebRedrawRequester,
     last_mouse_logical: Option<(f32, f32)>,
@@ -95,7 +110,7 @@ impl Runner {
             config,
             window: None,
             viewport: Rc::new(RefCell::new(None)),
-            clipboard: InMemoryClipboard::default(),
+            clipboard: SharedClipboard::default(),
             cursor_sink: None,
             redraw,
             last_mouse_logical: None,
@@ -130,6 +145,7 @@ impl Runner {
             }
 
             let mut viewport = Viewport::new();
+            viewport.set_focus_boundary(rfgui::view::FocusBoundary::Release);
             let resource_window = Arc::downgrade(&window);
             viewport.set_resource_redraw_callback(move || {
                 if let Some(window) = resource_window.upgrade() {
@@ -189,10 +205,82 @@ impl Runner {
             return;
         }
 
+        self.install_tab_listener(canvas, &window);
         self.install_clipboard_listener(canvas, &window, "copy");
         self.install_clipboard_listener(canvas, &window, "cut");
         self.install_paste_listener(canvas, &window);
         self.install_composition_listeners(canvas, &window);
+    }
+
+    // Winit cancels every keydown before handing the key to the runner.
+    // Route Tab once, before that listener, and leave browser traversal
+    // available at either end of the viewport.
+    fn install_tab_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
+        use rfgui::platform::{Key, Modifiers};
+        let slot = self.viewport.clone();
+        let composing = self.ime_composing.clone();
+        let mut clipboard = self.clipboard.clone();
+        let mut cursor = CanvasCursorSink::new(canvas.clone());
+        let redraw = WebRedrawRequester {
+            flag: self.redraw.flag.clone(),
+        };
+        let window = window.clone();
+        let listener =
+            wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
+                let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
+                    return;
+                };
+                if key.key() != "Tab" {
+                    return;
+                }
+                event.stop_immediate_propagation();
+                if event.default_prevented() {
+                    return;
+                }
+                let Ok(mut borrowed) = slot.try_borrow_mut() else {
+                    return;
+                };
+                let Some(viewport) = borrowed.as_mut() else {
+                    return;
+                };
+                let mut modifiers = Modifiers::empty();
+                modifiers.set(Modifiers::SHIFT, key.shift_key());
+                modifiers.set(Modifiers::CTRL, key.ctrl_key());
+                modifiers.set(Modifiers::ALT, key.alt_key());
+                modifiers.set(Modifiers::META, key.meta_key());
+                viewport.set_modifiers(modifiers);
+                let input = PlatformKeyEvent {
+                    key: Key::Tab,
+                    characters: None,
+                    modifiers,
+                    repeat: key.repeat(),
+                    is_composing: composing.get() || key.is_composing(),
+                    pressed: true,
+                    timestamp: rfgui::time::Instant::now(),
+                };
+                viewport.dispatch_app_event(
+                    &AppEvent::Key(input.clone()),
+                    PlatformServices {
+                        clipboard: &mut clipboard,
+                        cursor: &mut cursor,
+                        redraw: &redraw,
+                    },
+                );
+                let outcome = viewport.dispatch_platform_key_event_outcome(&input);
+                if input.is_composing || !outcome.allows_default() {
+                    event.prevent_default();
+                }
+                drop(borrowed);
+                window.request_redraw();
+            }) as Box<dyn FnMut(web_sys::Event)>);
+        canvas
+            .add_event_listener_with_callback_and_bool(
+                "keydown",
+                listener.as_ref().unchecked_ref(),
+                true,
+            )
+            .expect("install canvas Tab handler");
+        self.dom_input_listeners.push(listener);
     }
 
     fn install_clipboard_listener(
@@ -709,7 +797,7 @@ impl ApplicationHandler for Runner {
                 .expect("failed to create winit window"),
         );
         window.set_ime_allowed(true);
-        if let Some(canvas) = canvas {
+        if let Some(canvas) = canvas.or_else(|| window.canvas()) {
             self.install_dom_input_listeners(&canvas, window.clone());
             self.cursor_sink = Some(CanvasCursorSink::new(canvas));
         }
@@ -1018,6 +1106,9 @@ async fn load_declared_font_urls() -> usize {
     let Ok(value) = js_sys::Reflect::get(&window, &"__RFGUI_FONT_URLS__".into()) else {
         return 0;
     };
+    if value.is_null() || value.is_undefined() {
+        return 0;
+    }
     let urls = js_sys::Array::from(&value);
     let mut loaded = 0usize;
     for url in urls.iter() {

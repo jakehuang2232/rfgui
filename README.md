@@ -58,7 +58,10 @@ It is closer in spirit to **🏗 retained UI frameworks combined with 🎮 engin
 cargo run -r -p examples --bin 01_window
 cargo run -r -p examples --bin 00_hello_world
 cargo run -r -p examples --example multi_window
+cargo run -r -p examples --example focus_navigation
 ```
+
+The `focus_navigation` demo uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](src/view/viewport/FOCUS.md) for editor settings, custom navigation and the Chrome check.
 
 The native `multi_window` demo uses `examples::winit_runner::run_windows` with two independent counters. Click the top of a window to increment it. Closing either window leaves the other running. The existing `run(app, config)` entry point uses the same event loop with a single window.
 

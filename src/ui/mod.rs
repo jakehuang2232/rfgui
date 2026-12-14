@@ -24,7 +24,7 @@ pub use error_boundary::{
     catch_render_node,
 };
 pub use event::*;
-pub use node_id::{EventTarget, NodeId, Rect};
+pub use node_id::{EventTarget, NodeId, NodeState, Rect};
 pub use node_ref::NodeRef;
 pub use provider::{Provider, ProviderProps};
 pub use reconciler::*;

@@ -1435,9 +1435,8 @@ fn apply_update_work(
     if arena.get(key).is_none() {
         return Err(UpdateFailure::MissingTarget);
     }
-    // The engine owns `node_ref`; a diff that only rebinds it leaves the
-    // element untouched.
-    if let Err(err) = arena.apply_node_ref_update(key, &mut changed, &mut removed) {
+    // Arena-only changes leave the host and its layout untouched.
+    if let Err(err) = arena.apply_engine_props(key, &mut changed, &mut removed) {
         eprintln!("[fiber_work] Update skipped {err}");
     }
     if changed.is_empty() && removed.is_empty() {

@@ -508,7 +508,7 @@ fn ButtonView(
     };
 
     rsx! {
-        <Element
+        <Element focusable disabled={disabled}
             style={{
                 width: width,
                 layout: Layout::flow()

@@ -36,7 +36,7 @@ fn focus_and_blur_bubble_once_with_related_targets() {
             on_focus={move |e: &mut FocusEvent| gain.borrow_mut().push((true, e.meta.target_id(), e.meta.related_target().map(|t| t.id), e.reason))}
             on_blur={move |e: &mut BlurEvent| lose.borrow_mut().push((false, e.meta.target_id(), e.meta.related_target().map(|t| t.id), e.reason))}
         >
-            <Host /><Host />
+            <Host focusable /><Host focusable />
         </Host>
     });
     let root = view.scene.ui_root_keys[0];
@@ -63,7 +63,7 @@ fn key_down_focus_is_delivered_before_return() {
     let notified = Rc::new(Cell::new(false));
     let gain = notified.clone();
     let mut view = render(rsx! {
-        <Host
+        <Host focusable
             on_key_down={|e: &mut KeyDownEvent| e.meta.viewport().set_focus(Some(e.meta.target_id()))}
             on_focus={move |_: &mut FocusEvent| gain.set(true)}
         />
@@ -86,7 +86,7 @@ fn redirect_during_blur_skips_the_superseded_target() {
                 e.meta.viewport().set_focus(redirect.get());
             }}
         >
-            <Host /><Host /><Host />
+            <Host focusable /><Host focusable /><Host focusable />
         </Host>
     });
     let children = view.node_arena().children_of(view.scene.ui_root_keys[0]);
@@ -104,7 +104,7 @@ fn redirect_during_blur_skips_the_superseded_target() {
 #[test]
 fn a_ref_from_another_viewport_cannot_alias_the_same_slot() {
     let handle = NodeRef::new();
-    let a = render(rsx! { <Host node_ref={handle.clone()} /> });
+    let a = render(rsx! { <Host focusable node_ref={handle.clone()} /> });
     let b = render(rsx! { <Host /> });
     assert_eq!(a.scene.ui_root_keys, b.scene.ui_root_keys);
     assert_eq!(
@@ -119,7 +119,7 @@ fn keyboard_capture_and_focus_are_local_and_reset_together() {
     let build = || {
         render(rsx! {
             <Host on_key_down={|e: &mut KeyDownEvent| e.meta.viewport().acquire_keyboard_capture(e.meta.current_target_id())}>
-                <Host />
+                <Host focusable />
             </Host>
         })
     };
@@ -182,7 +182,7 @@ fn textarea_claims_tab_and_edits_only_once() {
 #[test]
 fn a_ref_rebound_in_another_arena_survives_the_old_owners_unbind() {
     let target = NodeRef::new();
-    let build = || render(rsx! { <Host node_ref={target.clone()} /> });
+    let build = || render(rsx! { <Host focusable node_ref={target.clone()} /> });
     let (mut a, mut b) = (build(), build());
     assert!(!a.request_focus(&target));
     assert_eq!(a.focused_node_id(), None);
@@ -197,21 +197,21 @@ fn queued_refs_follow_the_current_binding_and_stale_requests_do_not_blur() {
     let requested = target.clone();
     let mut view = render(rsx! {
         <Host on_key_up={move |e: &mut KeyUpEvent| e.meta.viewport().request_focus(&requested)}>
-            <Host node_ref={target.clone()} />
+            <Host focusable node_ref={target.clone()} />
         </Host>
     });
     let first = view.node_arena().children_of(view.scene.ui_root_keys[0])[0];
     view.dispatch_platform_key_event(&key(false));
     assert_eq!(view.focused_node_id(), Some(first));
     view.set_use_incremental_commit(false);
-    view.render_rsx(&rsx! {<Host><Host node_ref={target.clone()} /></Host>})
+    view.render_rsx(&rsx! {<Host><Host focusable node_ref={target.clone()} /></Host>})
         .unwrap();
     let rebuilt = view.node_arena().children_of(view.scene.ui_root_keys[0])[0];
     assert_ne!(first, rebuilt);
     assert_eq!(view.focused_node_id(), Some(rebuilt));
     view.set_focused_node_id(Some(first));
     assert_eq!(view.focused_node_id(), Some(rebuilt));
-    view.render_rsx(&rsx! { <Host /> }).unwrap();
+    view.render_rsx(&rsx! { <Host focusable /> }).unwrap();
     let root = view.scene.ui_root_keys[0];
     view.set_focused_node_id(Some(root));
     assert!(!view.request_focus(&target));
@@ -227,8 +227,8 @@ fn focus_redirect_cycle_terminates_and_later_requests_work() {
     let log = count.clone();
     let mut view = render(rsx! {
         <Host on_focus={move |_: &mut FocusEvent| log.set(log.get()+1)}>
-            <Host node_ref={left.clone()} on_focus={move |e: &mut FocusEvent| e.meta.viewport().request_focus(&to_right)} />
-            <Host node_ref={right.clone()} on_focus={move |e: &mut FocusEvent| e.meta.viewport().request_focus(&to_left)} />
+            <Host focusable node_ref={left.clone()} on_focus={move |e: &mut FocusEvent| e.meta.viewport().request_focus(&to_right)} />
+            <Host focusable node_ref={right.clone()} on_focus={move |e: &mut FocusEvent| e.meta.viewport().request_focus(&to_left)} />
         </Host>
     });
     assert!(view.request_focus(&left));
@@ -243,7 +243,7 @@ fn full_reset_cannot_be_undone_by_a_blur_handler() {
     let count = Rc::new(Cell::new(0));
     let log = count.clone();
     let mut view = render(rsx! {
-        <Host on_focus={move |_: &mut FocusEvent| log.set(log.get()+1)}
+        <Host focusable on_focus={move |_: &mut FocusEvent| log.set(log.get()+1)}
               on_blur={|e: &mut BlurEvent| {
                   e.meta.viewport().set_focus(Some(e.meta.target_id()));
                   e.meta.viewport().acquire_keyboard_capture(e.meta.target_id());
@@ -260,13 +260,18 @@ fn full_reset_cannot_be_undone_by_a_blur_handler() {
 fn stable_id_collisions_do_not_transfer_focus_across_remounts() {
     use crate::view::base_component::Element;
     use crate::view::node_arena::Node;
-    let node = || Node::new(Box::new(Element::new_with_id(42, 0., 0., 20., 20.)));
+    let node = || {
+        let mut node = Node::new(Box::new(Element::new_with_id(42, 0., 0., 20., 20.)));
+        node.interaction.focusable = Some(true);
+        node
+    };
     for collision_before in [false, true] {
         let mut view = Viewport::new();
         let alias = collision_before.then(|| view.scene.node_arena.insert(node()));
         let old = view.scene.node_arena.insert_with_key(|_| node());
         view.scene.ui_root_keys = vec![old];
         view.set_focused_node_id(Some(old));
+        assert_eq!(view.focused_node_id(), Some(old));
         let snapshot = view.input_target_ids();
         view.scene.node_arena.remove(old);
         if let Some(alias) = alias {
@@ -298,8 +303,8 @@ fn focus_request_batch_uses_last_valid_target_and_skips_intermediate_notificatio
             viewport.request_focus(&last);
             viewport.request_focus(&missing);
         }} on_focus={move |e: &mut FocusEvent| notified.borrow_mut().push(e.meta.target_id())}>
-            <Host node_ref={left} />
-            <Host node_ref={right.clone()} />
+            <Host focusable node_ref={left} />
+            <Host focusable node_ref={right.clone()} />
         </Host>
     });
     view.dispatch_platform_key_event(&key(true));
@@ -313,7 +318,7 @@ fn remount_rejects_a_different_host_and_releases_both_captures() {
     use crate::view::TextArea;
     let handle = NodeRef::new();
     let mut view = render(rsx! {
-        <Host node_ref={handle.clone()} on_key_down={|e: &mut KeyDownEvent| {
+        <Host focusable node_ref={handle.clone()} on_key_down={|e: &mut KeyDownEvent| {
             e.meta.viewport().acquire_keyboard_capture(e.meta.target_id());
         }}/>
     });

@@ -1,6 +1,6 @@
 # RFGUI 焦點與鍵盤互動
 
-基準版本為 `7d19a363`。F0、F1 先固定既有行為並整合焦點管理。後續階段列為設計目標，各自驗收。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
+基準版本為 `7d19a363`。F0、F1 固定既有行為並整合焦點管理，F2 建立節點互動規則，F3 加入鍵盤導覽。後續階段列為設計目標，各自驗收。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
 
 ## F0 既有契約
 
@@ -39,7 +39,7 @@ rsx! {
 }
 ```
 
-- Host 直接呼叫 `viewport.request_focus(&editor)` 會回報目標是否解析成功。若回呼重新導向，以 `focused_node_id()` 查詢最終結果。
+- Host 直接呼叫 `viewport.request_focus(&editor)` 會回報目標是否解析成功且符合焦點資格。若回呼重新導向，以 `focused_node_id()` 查詢最終結果。
 - 既有 `set_focused_node_id` 仍接受本地 ID。直接呼叫會在返回前同步通知。事件回呼則在該事件冒泡後一起處理命令。
 - 公開的 `EventCommand` 新增 `FocusRef(NodeRef)`。下游若逐一比對所有變體，需補上此分支。引用只在 UI 執行緒使用。
 - Host 若要依據鍵盤事件決定是否產生後續輸入，請用 `dispatch_platform_key_event_outcome` 和 `allows_default()`。既有 `dispatch_platform_key_event` 回傳事件是否送達。
@@ -63,12 +63,64 @@ rsx! {
 
 Native 與 Web runner 對已承接或取消的按鍵略過自身衍生的文字與剪貼簿操作。獨立的 DOM 事件與平台 IME 訊息仍按各自流程處理。Web 原生事件取消與鍵盤出入 canvas 須在 F3 以瀏覽器驗證。
 
+## F2 節點互動
+
+`Element`、`Text`、`TextArea`、`Image`、`Svg` 共用以下屬性。Arena 在建樹與增量更新時取出這些引擎屬性。自訂 host 可透過 `ElementTrait::focusable_by_default` 宣告預設值。
+
+| 屬性 | 規則 |
+| --- | --- |
+| `focusable` | TextArea 預設可聚焦，包含唯讀欄位。一般容器和裝飾節點預設不可聚焦。明確指定 false 優先於 tab_index。 |
+| `tab_index` | 指定整數即宣告可聚焦。負值只允許直接聚焦，零與正值可參與順序導覽。未指定時，可聚焦節點的有效值為零。 |
+| `disabled` | 停用控制項及其內容。子節點無法自行解除祖先的停用狀態。 |
+| `inert` | 停止整個子樹的互動，保留原有排版。與 disabled 分別反映在 NodeState。 |
+| `auto_focus` | 首次掛載有此需求的節點時，按 root 與子節點順序選擇第一個合格目標。每個 Viewport 只處理一次。已有鍵盤、按下指標或明確焦點請求時不搶焦點。 |
+
+```rust
+rsx! {
+    <Element>
+        <TextArea auto_focus multiline={false} />
+        <Element focusable disabled={saving} on_click={save}>"儲存"</Element>
+        <Element tab_index={-1}>"詳細說明"</Element>
+    </Element>
+}
+```
+
+- 點擊以原命中節點派送，預設聚焦最近的合格祖先，沒有候選者時清除焦點。明確焦點請求、`suppress_focus_change()` 與 `prevent_default()` 優先。停用區域不會穿透到後方控制項，也不會清除既有焦點。
+- 透過 `viewport.node_state(id)` 或 `event.meta.target().state()` 讀取有效狀態。`visible` 表示參與目前邏輯樹且未被背面剔除。未啟用的資源插槽排除於互動，捲動區外的節點仍能聚焦。判定過程只走訪祖先。
+- 節點仍在樹上但失去焦點資格時，派送一次 Blur。子樹停止互動時，同時取消無效的擷取和待處理的點擊。恢復資格後不會自動取回焦點。
+- 遷移時，原先直接聚焦的普通容器需加 `focusable` 或 `tab_index={-1}`。直接撰寫 ElementDescriptor 結構字面值的測試需填入 `interaction: Default::default()`。新欄位對應的屬性名稱由引擎保留。
+- `NodeState::tab_stop()` 提供順序導覽資格查詢。
+
+## F3 鍵盤導覽
+
+按下 Tab 後，先將事件交給目前的鍵盤目標並處理事件命令。若元件沒有取消、承接、指定焦點或持有鍵盤擷取，Viewport 才會執行預設導覽。單獨呼叫 `stop_propagation()` 仍允許預設動作。Shift+Tab 反向走訪。放開按鍵、組字中及 Ctrl、Meta、Alt 組合鍵不啟動導覽。每個 keydown 含 repeat 最多前進一次。
+
+- 正數 tab_index 依數值由小到大，其餘依多個 root 與子節點的邏輯順序。相同正數維持樹序。負值可作為點擊後的走訪起點，不能成為 Tab 的目的地。
+- 索引在首次使用時建立，結構、root 順序、焦點資格或索引值改變後才重建。背景色、hover、捲動及一般焦點切換沿用原有順序。導覽當下重新確認候選節點的有效狀態。
+- 呼叫 `focus_next()`、`focus_previous()` 會使用同一個導覽策略。透過 `set_focus_navigator` 安裝自訂策略，從 `FocusNavigationContext::stops()` 選擇當前視窗內的候選者。回傳值由 Viewport 再驗證。可用 `TreeOrderNavigator` 還原預設策略。
+- Native 預設使用 `FocusBoundary::Wrap`。嵌入式 host 可指定 `FocusBoundary::Release`，在邊界用未處理的結果交回上層。Web Runner 採 Release，透過 Canvas 的 DOM capture listener 在 winit 取消預設行為前派送一次 Tab。瀏覽器負責在邊界移往前後的 DOM 元素。
+- 文字輸入框可指定 `tab_behavior={TabBehavior::Navigate}` 或 `tab_behavior={TabBehavior::Indent}`。單行欄位預設導覽，唯讀欄位一律導覽。多行預設由 Tab 插入四個空白，Shift+Tab 移除游標所在行或選取範圍內各行的一層縮排。按 Escape 後接 Tab 或 Shift+Tab 可離開編輯器。
+
+### 驗證
+
+```sh
+cargo test --locked -p rfgui --lib viewport::navigation
+cargo test --locked -p rfgui-components --test focus_navigation
+cargo run --locked -p examples --example focus_navigation
+```
+
+Chrome 驗收需使用支援 WebSocket 的 Node.js、與 Cargo.lock 同版的 wasm-bindgen CLI，以及可用的 WebGPU 環境。可用 CHROME_BIN 指定瀏覽器。測試在暫存設定檔啟動無頭 Chrome，透過迴環位址載入正式 Web Runner。檢查網頁按鈕、Canvas、兩個可編輯欄位、停用欄位及反向退出，結果寫入 target/browser-focus/browser-result.json。
+
+```sh
+cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation
+wasm-bindgen target/wasm32-unknown-unknown/debug/examples/focus_navigation.wasm --target web --out-dir target/browser-focus --out-name rfgui
+node scripts/test-browser-focus.mjs
+```
+
 ## 後續階段與驗收
 
 | 階段 | 交付與驗收條件 |
 | --- | --- |
-| F2 節點互動 | 統一 focusable、tab_index、disabled、inert、auto_focus 和 NodeState。滑鼠尋找合格祖先，保留 suppress_focus_change。唯讀輸入框與捲動區外節點仍可聚焦。 |
-| F3 導覽 | 依已提交的多 root 邏輯順序走訪。正數優先、零依樹序、負數跳過。接入可替換的 FocusNavigator，僅在資格與結構改變時重建索引。測試 Tab、Shift+Tab、組字保護、縮排退出、Select、Native 循環及 Web 交還焦點。 |
 | F4 視窗與 IME | 分離 host、logical、active focus。驗證視窗恢復、selection、組字 owner、延遲 commit、擷取釋放與 cursor rect。 |
 | F5 顯示 | 驗證 focus-visible、focus-within、輸入方式與巢狀自動捲動。Legacy 與 RetainMode 在 DPR 1、2 比對像素、失效範圍與閒置提交次數。 |
 | F6 Scope | 限制 Modal 背景的鍵盤、滑鼠及程式焦點。測試空與巢狀對話框、跨 root popup、關閉後恢復以及原目標已刪除。 |

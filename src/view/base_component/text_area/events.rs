@@ -380,8 +380,11 @@ impl EventTarget for TextArea {
         if event.pointer.button != Some(PointerButton::Left) {
             return;
         }
+        if !arena.interaction_state(self_key).focusable || event.meta.focus_change_suppressed() {
+            return;
+        }
+        self.navigate_next_tab = false;
         control.set_pointer_focus(self_key);
-        self.set_focused(true);
         // Every click commits any in-flight preedit first, then places
         // caret in the *post-commit* content. The hit-test runs against
         // the Run's still-shaped (effective_text) buffer — that buffer
@@ -502,6 +505,7 @@ impl EventTarget for TextArea {
         // which dropped it) so the user's composing text isn't lost when
         // focus leaves. Selection clears + drag-select ends as in v1;
         // `set_focused(false)` already resets `pointer_selecting`.
+        self.navigate_next_tab = false;
         self.set_focused(false);
         self.clear_selection();
         if self.commit_preedit() {
@@ -525,13 +529,22 @@ impl EventTarget for TextArea {
         // Decision A7 / P4.1: keep keydown inert while the IME is composing.
         // Otherwise Enter / Backspace / arrows would mutate committed text
         // before the platform either commits or cancels the preedit.
-        if !self.ime_preedit.is_empty() {
+        use crate::platform::input::Key;
+        if event.key.is_composing || !self.ime_preedit.is_empty() {
+            if event.key.key == Key::Tab {
+                event.meta.mark_handled();
+                event.meta.stop_propagation();
+            }
             return;
         }
-        use crate::platform::input::Key;
         let key = event.key.key;
         let modifiers = event.key.modifiers;
         let shift = modifiers.shift();
+        let indent = !self.read_only && self.indent_on_tab.unwrap_or(self.multiline);
+        let escape_tab = self.navigate_next_tab;
+        if !matches!(key, Key::ShiftLeft | Key::ShiftRight) {
+            self.navigate_next_tab = false;
+        }
         let shortcut = modifiers.ctrl() || modifiers.meta();
         // Word-grain modifier: Alt on macOS, Ctrl on Win/Linux. Ctrl on
         // macOS is reserved for system gestures (Mission Control / Spaces),
@@ -641,8 +654,15 @@ impl EventTarget for TextArea {
             Key::Enter | Key::NumberPadEnter if !self.read_only && self.multiline => {
                 self.insert_text("\n");
             }
-            Key::Tab if !self.read_only => {
-                self.insert_text("    ");
+            Key::Escape if indent && modifiers.none() => {
+                self.navigate_next_tab = true;
+            }
+            Key::Tab if indent && !escape_tab && !shortcut && !modifiers.alt() => {
+                if shift {
+                    self.outdent_lines();
+                } else {
+                    self.insert_text("    ");
+                }
             }
             Key::KeyA if shortcut => {
                 self.select_all();

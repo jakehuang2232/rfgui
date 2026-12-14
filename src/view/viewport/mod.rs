@@ -13,6 +13,8 @@ pub(crate) mod dispatch;
 mod dispatch_scope;
 mod focus;
 mod keyboard;
+mod navigation;
+pub use navigation::{FocusBoundary, FocusDirection, FocusNavigationContext, FocusNavigator, TreeOrderNavigator};
 pub(crate) use dispatch_scope::DispatchScene;
 #[cfg(test)]
 mod focus_tests;
@@ -21,6 +23,8 @@ mod gpu_resources;
 #[cfg(test)]
 mod incremental_tests;
 mod input;
+#[cfg(test)]
+mod interaction_tests;
 mod lifecycle;
 mod frame_streams;
 mod rect_instances;
@@ -161,7 +165,13 @@ impl<'a> ViewportControl<'a> {
     }
 
     pub fn set_pointer_capture(&mut self, node_id: crate::view::node_arena::NodeKey) {
-        self.viewport.set_pointer_capture_node_id(Some(node_id));
+        if let Some(scene) = self.dispatch_scene {
+            if scene.arena().interactive(node_id) {
+                self.viewport.input_state.pointer_capture_node_id = Some(node_id);
+            }
+        } else {
+            self.viewport.set_pointer_capture_node_id(Some(node_id));
+        }
     }
 
     pub fn release_pointer_capture(&mut self, node_id: crate::view::node_arena::NodeKey) {
@@ -936,24 +946,32 @@ impl Viewport {
     }
 
     /// Target for key / text / IME dispatch: keyboard capture takes
-    /// precedence over focus. With neither, the first root takes key
+    /// precedence over focus. With neither, the first eligible root takes key
     /// events, as the body does in a web page. Used by all
     /// `dispatch_key_*` / `dispatch_text_input_*` / `dispatch_ime_*` entry
     /// points.
     pub fn keyboard_dispatch_target(&self) -> Option<crate::view::node_arena::NodeKey> {
         let arena = &self.scene.node_arena;
-        let live = |key: &crate::view::node_arena::NodeKey| arena.contains_key(*key);
+        let live = |key: &crate::view::node_arena::NodeKey| arena.interactive(*key);
         self.keyboard_capture_node_id()
             .filter(live)
             .or(self.focused_node_id().filter(live))
-            .or(self.scene.ui_root_keys.first().copied())
+            .or_else(|| {
+                self.scene
+                    .ui_root_keys
+                    .iter()
+                    .copied()
+                    .find(|&key| arena.keyboard_fallback(key))
+            })
     }
 
     pub fn set_pointer_capture_node_id(
         &mut self,
         node_id: Option<crate::view::node_arena::NodeKey>,
     ) {
-        self.input_state.pointer_capture_node_id = node_id;
+        if node_id.is_none_or(|key| self.scene.node_arena.interactive(key)) {
+            self.input_state.pointer_capture_node_id = node_id;
+        }
     }
 
     pub fn pointer_capture_node_id(&self) -> Option<crate::view::node_arena::NodeKey> {

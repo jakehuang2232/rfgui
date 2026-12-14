@@ -21,7 +21,10 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::ops::Deref;
 use std::sync::Arc;
 
+mod interaction;
 mod mutation_history;
+pub use interaction::InteractionProperties;
+pub(crate) use interaction::is_interaction_prop;
 mod node_ref_binding;
 mod render_changes;
 mod viewport_space;
@@ -147,33 +150,22 @@ pub struct Node {
     cached_subtree_animates: Cell<bool>,
     /// The `node_ref` prop of this node's host element, if any.
     node_ref: Option<crate::ui::NodeRef>,
+    pub(crate) interaction: InteractionProperties,
+    default_focusable: bool,
+    // Ownership includes inactive resource slots. Track active child edges
+    // here so input queries never scan siblings on their way to a root.
+    active_in_parent: bool,
 }
 
 impl Node {
     pub fn new(element: Box<dyn ElementTrait>) -> Self {
-        Self {
-            element: RefCell::new(element),
-            mutation_revision: Cell::new(0),
-            subtree_mutation_revision: Cell::new(0),
-            translation_revision: Cell::new(0),
-            subtree_translation_revision: Cell::new(0),
-            dirty_observation_revision: Cell::new(None),
-            hover_observation: Cell::new(None),
-            native_dirty_clear_subtree: Cell::new(false),
-            pending_render_changes: Cell::new(DirtyFlags::ALL),
-            render_change_versions: Cell::new([0; 8]),
-            parent: None,
-            children: Vec::new(),
-            arena_local_dirty: Cell::new(DirtyFlags::NONE),
-            cached_subtree_dirty: Cell::new(crate::view::base_component::DirtyFlags::ALL),
-            cached_placement_eligibility: Cell::new(PlacementEligibilityMetadata::unknown()),
-            cached_subtree_animates: Cell::new(true),
-            node_ref: None,
-        }
+        Self::with_parent(element, None)
     }
 
     pub fn with_parent(element: Box<dyn ElementTrait>, parent: Option<NodeKey>) -> Self {
         Self {
+            default_focusable: element.focusable_by_default(),
+            interaction: InteractionProperties::default(),
             element: RefCell::new(element),
             mutation_revision: Cell::new(0),
             subtree_mutation_revision: Cell::new(0),
@@ -185,6 +177,7 @@ impl Node {
             pending_render_changes: Cell::new(DirtyFlags::ALL),
             render_change_versions: Cell::new([0; 8]),
             parent,
+            active_in_parent: parent.is_none(),
             children: Vec::new(),
             arena_local_dirty: Cell::new(DirtyFlags::NONE),
             cached_subtree_dirty: Cell::new(crate::view::base_component::DirtyFlags::ALL),
@@ -392,10 +385,12 @@ impl std::fmt::Debug for Node {
 #[derive(Default)]
 pub struct NodeArena {
     slots: SlotMap<NodeKey, Node>,
+    pub(crate) auto_focus_pending: bool,
     mutation_clock: Cell<u64>,
     translation_clock: Cell<u64>,
     /// Advances whenever a parent or child edge changes or a node is removed.
     topology_clock: Cell<u64>,
+    navigation_revision: u64,
     mutation_history: RefCell<mutation_history::MutationHistory>,
     render_change_observation: RefCell<Option<render_changes::RenderChangeObservation>>,
     mutation_identity: Arc<()>,
@@ -511,14 +506,19 @@ impl NodeArena {
     }
 
     pub fn set_roots(&mut self, roots: Vec<NodeKey>) {
-        self.roots = roots;
+        if self.roots != roots {
+            self.navigation_revision = self.navigation_revision.wrapping_add(1);
+            self.roots = roots;
+        }
     }
 
     pub fn push_root(&mut self, key: NodeKey) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         self.roots.push(key);
     }
 
     pub fn clear_roots(&mut self) {
+        self.navigation_revision = self.navigation_revision.wrapping_add(1);
         self.roots.clear();
     }
 
@@ -528,6 +528,7 @@ impl NodeArena {
         let sid = node.element.get_mut().stable_id();
         let requires_arena_sync = node.element.get_mut().requires_arena_sync()
             || node.element.get_mut().requires_paint_resource_preparation();
+        self.auto_focus_pending |= node.interaction.auto_focus;
         let key = self.slots.insert(node);
         self.render_change_observation.get_mut().take();
         if sid != 0 {
@@ -550,6 +551,7 @@ impl NodeArena {
         F: FnOnce(NodeKey) -> Node,
     {
         let key = self.slots.insert_with_key(f);
+        self.auto_focus_pending |= self.slots[key].interaction.auto_focus;
         self.render_change_observation.get_mut().take();
         if let Some(node) = self.slots.get(key) {
             let element = node.element.borrow();
@@ -871,8 +873,14 @@ impl NodeArena {
 
     pub fn set_parent(&mut self, key: NodeKey, parent: Option<NodeKey>) {
         self.note_topology_change(key);
+        let active = parent.is_none_or(|owner| {
+            self.slots
+                .get(owner)
+                .is_some_and(|n| n.children.contains(&key))
+        });
         if let Some(node) = self.slots.get_mut(key) {
             node.parent = parent;
+            node.active_in_parent = active;
         }
         // Both old and new ancestor chains must lose their subtree proof.
         self.note_topology_change(key);
@@ -880,10 +888,27 @@ impl NodeArena {
 
     pub fn set_children(&mut self, key: NodeKey, children: Vec<NodeKey>) {
         self.note_topology_change(key);
-        if let Some(node) = self.slots.get_mut(key) {
-            node.children = children.clone();
-            node.element.get_mut().sync_children_mirror(&children);
+        let Some(node) = self.slots.get_mut(key) else {
+            return;
+        };
+        let previous = std::mem::take(&mut node.children);
+        for old in previous {
+            if let Some(child) = self.slots.get_mut(old)
+                && child.parent == Some(key)
+            {
+                child.active_in_parent = false;
+            }
         }
+        for &next in &children {
+            if let Some(child) = self.slots.get_mut(next)
+                && child.parent == Some(key)
+            {
+                child.active_in_parent = true;
+            }
+        }
+        let node = &mut self.slots[key];
+        node.element.get_mut().sync_children_mirror(&children);
+        node.children = children;
     }
 
     pub fn push_child(&mut self, parent: NodeKey, child: NodeKey) {
@@ -891,6 +916,11 @@ impl NodeArena {
         if let Some(node) = self.slots.get_mut(parent) {
             node.children.push(child);
             node.element.get_mut().sync_children_mirror(&node.children);
+            if let Some(child) = self.slots.get_mut(child)
+                && child.parent == Some(parent)
+            {
+                child.active_in_parent = true;
+            }
         }
     }
 

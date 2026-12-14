@@ -78,6 +78,11 @@ pub enum SvgSource {
 pub struct ElementPropSchema {
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     pub anchor: Option<String>,
     pub debug_type: Option<crate::view::debug::DebugType>,
     pub style: Option<ElementStylePropSchema>,
@@ -633,6 +638,11 @@ pub struct SelectionStylePropSchema {
 pub struct TextPropSchema {
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     /// The text's style; see [`TextStylePropSchema`].
     pub style: Option<TextStylePropSchema>,
 }
@@ -643,10 +653,26 @@ pub struct TextAreaProjectionSegmentPropSchema {
     pub char_range_end: Option<i64>,
 }
 
+/// Tab handling for an editable TextArea. Defaults to navigation on a
+/// single line and indentation on multiple lines. Read-only fields navigate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabBehavior {
+    /// Leave Tab and Shift+Tab for the viewport.
+    Navigate,
+    /// Insert four spaces or remove indentation with Shift+Tab.
+    /// Escape followed by Tab or Shift+Tab leaves the editor.
+    Indent,
+}
+
 #[props]
 pub struct TextAreaPropSchema {
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     pub content: Option<String>,
     pub binding: Option<crate::ui::Binding<String>>,
     pub style: Option<ElementStylePropSchema>,
@@ -658,6 +684,7 @@ pub struct TextAreaPropSchema {
     pub on_change: Option<TextChangeHandlerProp>,
     pub placeholder: Option<String>,
     pub multiline: Option<bool>,
+    pub tab_behavior: Option<TabBehavior>,
     pub auto_wrap: Option<bool>,
     pub read_only: Option<bool>,
     /// Most characters the content may hold: longer content is cut, and
@@ -670,6 +697,11 @@ pub struct ImagePropSchema {
     pub source: ImageSource,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -682,6 +714,11 @@ pub struct SvgPropSchema {
     pub source: SvgSource,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -689,16 +726,32 @@ pub struct SvgPropSchema {
     pub error: Option<RsxNode>,
 }
 
-/// Every host tag carries `node_ref` under the same prop name; the engine
-/// binds it, the host never sees it.
-fn with_node_ref(node: RsxNode, node_ref: Option<crate::ui::NodeRef>) -> RsxNode {
-    match node_ref {
-        Some(node_ref) => node.with_prop(
-            crate::view::node_arena::NODE_REF_PROP,
-            crate::ui::IntoPropValue::into_prop_value(node_ref),
-        ),
-        None => node,
-    }
+// Use the same prop encoding on every built-in host, including the
+// required-source image and SVG tags. Only consume the shared fields.
+macro_rules! with_engine_props {
+    ($node:ident, $props:ident) => {{
+        if let Some(node_ref) = $props.node_ref {
+            $node = $node.with_prop(
+                crate::view::node_arena::NODE_REF_PROP,
+                crate::ui::IntoPropValue::into_prop_value(node_ref),
+            );
+        }
+        if let Some(focusable) = $props.focusable {
+            $node = $node.with_prop("focusable", focusable);
+        }
+        if let Some(index) = $props.tab_index {
+            $node = $node.with_prop("tab_index", index);
+        }
+        for (name, flag) in [
+            ("disabled", $props.disabled),
+            ("inert", $props.inert),
+            ("auto_focus", $props.auto_focus),
+        ] {
+            if flag == Some(true) {
+                $node = $node.with_prop(name, true);
+            }
+        }
+    }};
 }
 
 impl Element {
@@ -707,7 +760,7 @@ impl Element {
     pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
-        node = with_node_ref(node, props.node_ref);
+        with_engine_props!(node, props);
         if let Some(anchor) = props.anchor {
             node = node.with_prop("anchor", anchor);
         }
@@ -777,7 +830,7 @@ impl Text {
     /// components, so nothing keeps the props for a later render.
     pub(crate) fn host_node(props: TextPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node = RsxNode::tagged("Text", crate::ui::RsxTagDescriptor::for_tag::<Text>());
-        node = with_node_ref(node, props.node_ref);
+        with_engine_props!(node, props);
         if let Some(style) = props.style {
             node = node.with_prop("style", style);
         }
@@ -834,7 +887,7 @@ impl TextArea {
             "TextArea",
             crate::ui::RsxTagDescriptor::for_tag::<TextArea>(),
         );
-        node = with_node_ref(node, props.node_ref);
+        with_engine_props!(node, props);
         if let Some(content) = resolved_content
             && !content.is_empty()
         {
@@ -862,6 +915,9 @@ impl TextArea {
             && !placeholder.is_empty()
         {
             node = node.with_prop("placeholder", placeholder);
+        }
+        if let Some(behavior) = props.tab_behavior {
+            node = node.with_prop("tab_behavior", behavior == TabBehavior::Indent);
         }
         if let Some(multiline) = props.multiline {
             node = node.with_prop("multiline", multiline);
@@ -906,7 +962,7 @@ impl Image {
                 "source",
                 crate::ui::IntoPropValue::into_prop_value(props.source),
             );
-        node = with_node_ref(node, props.node_ref);
+        with_engine_props!(node, props);
         if let Some(style) = props.style {
             node = node.with_prop("style", style);
         }
@@ -941,7 +997,7 @@ impl Svg {
                 "source",
                 crate::ui::IntoPropValue::into_prop_value(props.source),
             );
-        node = with_node_ref(node, props.node_ref);
+        with_engine_props!(node, props);
         if let Some(style) = props.style {
             node = node.with_prop("style", style);
         }
@@ -1083,6 +1139,11 @@ impl_host_builder_via_adapter!(Svg, crate::view::renderer_adapter::convert_svg_e
 pub struct __ImagePropsInit {
     pub source: Option<ImageSource>,
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -1095,6 +1156,11 @@ impl Default for __ImagePropsInit {
         Self {
             source: None,
             node_ref: None,
+            focusable: None,
+            tab_index: None,
+            disabled: None,
+            inert: None,
+            auto_focus: None,
             style: None,
             fit: None,
             sampling: None,
@@ -1109,6 +1175,11 @@ impl From<__ImagePropsInit> for ImagePropSchema {
         Self {
             source: i.source.expect("missing required prop `source` on <Image>"),
             node_ref: i.node_ref,
+            focusable: i.focusable,
+            tab_index: i.tab_index,
+            disabled: i.disabled,
+            inert: i.inert,
+            auto_focus: i.auto_focus,
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,
@@ -1149,6 +1220,11 @@ impl crate::ui::HostStyleTag for Image {
 pub struct __SvgPropsInit {
     pub source: Option<SvgSource>,
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub focusable: Option<bool>,
+    pub tab_index: Option<i32>,
+    pub disabled: Option<bool>,
+    pub inert: Option<bool>,
+    pub auto_focus: Option<bool>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -1161,6 +1237,11 @@ impl Default for __SvgPropsInit {
         Self {
             source: None,
             node_ref: None,
+            focusable: None,
+            tab_index: None,
+            disabled: None,
+            inert: None,
+            auto_focus: None,
             style: None,
             fit: None,
             sampling: None,
@@ -1175,6 +1256,11 @@ impl From<__SvgPropsInit> for SvgPropSchema {
         Self {
             source: i.source.expect("missing required prop `source` on <Svg>"),
             node_ref: i.node_ref,
+            focusable: i.focusable,
+            tab_index: i.tab_index,
+            disabled: i.disabled,
+            inert: i.inert,
+            auto_focus: i.auto_focus,
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,

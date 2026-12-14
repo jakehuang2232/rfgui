@@ -27,8 +27,11 @@ impl Viewport {
                             .iter()
                             .map(|(name, _)| *name)
                             .chain(removed.iter().copied())
-                            // The engine binds `node_ref`; the host never sees it.
-                            .filter(|name| *name != crate::view::node_arena::NODE_REF_PROP)
+                            // Arena metadata cannot replace children.
+                            .filter(|name| {
+                                *name != crate::view::node_arena::NODE_REF_PROP
+                                    && !crate::view::node_arena::is_interaction_prop(name)
+                            })
                             .any(|name| !node.element.prop_preserves_child_identity(name))
                     }) {
                         roots.push(*key);

@@ -954,6 +954,7 @@ impl Viewport {
         // proving the tree clean, and do not sync them again during layout.
         let (_reader, resource_dirty) = self.resource_redraw.begin_frame();
         self.scene.node_arena.sync_registered_elements();
+        self.sync_interaction();
         let dirty = self.scene.ui_root_keys.iter().any(|&key| {
             !self
                 .scene
@@ -1053,6 +1054,8 @@ impl Viewport {
             timings.relayout_place_profile = relayout_result.place_profile;
         }
         timings.relayout_ms = relayout_started_at.elapsed().as_secs_f64() * 1000.0;
+        // Placement may have hidden a previously focused or captured subtree.
+        self.sync_interaction();
 
         timings.layout_total_ms = phase_clock.checkpoint_ms();
         // Layout-affecting transitions (scroll, layout) can move elements

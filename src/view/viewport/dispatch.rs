@@ -15,6 +15,7 @@ impl Viewport {
         crate::view::node_arena::NodeKey,
     )> {
         crate::view::base_component::hit_test_pointer_target(arena, popup_stack, root_keys, x, y)
+            .filter(|target| arena.interactive(target.target_key))
             .map(|target| (target.root_key, target.target_key))
     }
 
@@ -24,8 +25,8 @@ impl Viewport {
         let Some((x, y)) = self.pointer_position_viewport() else {
             return false;
         };
+        self.close_initial_focus();
         self.input_state.pending_click = None;
-        let focus_before = self.focused_node_id();
         let buttons = self.current_ui_pointer_buttons();
         let meta = EventMeta::new(NodeId::default());
         let event = PointerDownEvent {
@@ -46,17 +47,24 @@ impl Viewport {
             viewport: meta.viewport(),
         };
         let root_keys = self.scene.ui_root_keys.clone();
-        let hit_target = Self::hit_test_pointer_target(
+        // A blocked hit must neither click through nor act like a background
+        // click that would blur the current editor.
+        let hit_target = crate::view::base_component::hit_test_pointer_target(
             &self.scene.node_arena,
             &self.scene.popup_stack,
             &root_keys,
             x,
             y,
         );
+        if hit_target.is_some_and(|target| !self.scene.node_arena.interactive(target.target_key)) {
+            return false;
+        }
+        let hit_target = hit_target.map(|target| (target.root_key, target.target_key));
         let mut handled = false;
         let mut event_meta = event.meta.clone();
         let dispatched_pointer = self.dispatch_scope(|scene, control| {
             let arena = scene.arena();
+            scene.set_pressed(hit_target.map(|(_, key)| key));
             let mut event = PointerDownEvent {
                 meta: event.meta.in_scene(scene),
                 ..event
@@ -98,33 +106,15 @@ impl Viewport {
             meta: event_meta.snapshot(),
             pointer: dispatched_pointer,
         });
+        if !self.has_focus_request()
+            && !event_meta.focus_change_suppressed()
+            && !event_meta.default_prevented()
+        {
+            let target = hit_target.and_then(|(_, key)| self.scene.node_arena.focus_target(key));
+            self.queue_focus(target, crate::ui::FocusReason::Pointer);
+        }
         self.sync_focus_dispatch();
         if handled {
-            let clicked_target = event_meta.target_id();
-            let keep_focus_requested = event_meta.focus_change_suppressed();
-            let focus_after = self.focused_node_id();
-            let focus_changed_by_handler = focus_after != focus_before;
-            let clicked_within_focused_subtree = focus_before.is_some_and(|focus_id| {
-                let arena = &self.scene.node_arena;
-                self.scene.ui_root_keys.iter().rev().any(|&root_key| {
-                    crate::view::base_component::subtree_contains_node(
-                        arena,
-                        root_key,
-                        focus_id,
-                        clicked_target,
-                    )
-                })
-            });
-            if !focus_changed_by_handler {
-                if keep_focus_requested || clicked_within_focused_subtree {
-                    // Keep existing focus during controlled interactions or subtree clicks.
-                } else if Some(clicked_target) != focus_before {
-                    self.change_focus(Some(clicked_target), crate::ui::FocusReason::Pointer);
-                }
-            }
-            self.request_redraw();
-        } else if self.focused_node_id().is_some() {
-            self.change_focus(None, crate::ui::FocusReason::Pointer);
             self.request_redraw();
         }
         handled
@@ -180,6 +170,7 @@ impl Viewport {
         let mut event_meta = event.meta.clone();
         let dispatched_pointer = self.dispatch_scope(|scene, control| {
             let arena = scene.arena();
+            scene.set_pressed(None);
             let mut event = PointerUpEvent {
                 meta: event.meta.in_scene(scene),
                 ..event
@@ -1415,7 +1406,7 @@ impl Viewport {
         self.sync_focus_dispatch();
     }
 
-    fn queue_listener_actions(
+    pub(super) fn queue_listener_actions(
         &mut self,
         actions: Vec<EventCommand>,
         reason: crate::ui::FocusReason,

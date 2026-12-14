@@ -126,7 +126,7 @@ fn IconButtonView(
     };
 
     rsx! {
-        <Element
+        <Element focusable disabled={disabled}
             style={{
                 width: spec.icon_button_size,
                 height: spec.icon_button_size,
