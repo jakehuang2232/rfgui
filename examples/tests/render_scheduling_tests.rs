@@ -313,17 +313,25 @@ fn explicit_redraw_and_geometry_overlay_submit_once_on_a_clean_scene() -> Result
         assert_eq!(pixel_at(&first, size, dpr, [20, 20]), RED, "DPR {dpr}");
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
         let before = viewport.renderer_performance_sample().2;
-        rfgui::ui::ViewportHandle.request_redraw();
+        viewport
+            .with_ui_runtime(rfgui::ui::use_viewport)
+            .request_redraw();
         let explicit = redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.unwrap();
         assert_eq!(first, explicit);
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
-        rfgui::ui::ViewportHandle.set_debug_geometry_overlay(true);
+        viewport
+            .with_ui_runtime(rfgui::ui::use_viewport)
+            .set_debug_geometry_overlay(true);
         let overlay = redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.unwrap();
         assert_ne!(first, overlay);
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
-        rfgui::ui::ViewportHandle.set_debug_geometry_overlay(true);
+        viewport
+            .with_ui_runtime(rfgui::ui::use_viewport)
+            .set_debug_geometry_overlay(true);
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
-        rfgui::ui::ViewportHandle.set_debug_geometry_overlay(false);
+        viewport
+            .with_ui_runtime(rfgui::ui::use_viewport)
+            .set_debug_geometry_overlay(false);
         let restored = redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.unwrap();
         assert_eq!(first, restored);
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
@@ -377,7 +385,9 @@ fn presentation_binding_reuses_uniforms_and_preserves_resize_pixels() -> Result<
             let size = [side * dpr, side * dpr];
             let mut stable = None;
             for frame in 0..6 {
-                rfgui::ui::ViewportHandle.request_redraw();
+                viewport
+                    .with_ui_runtime(rfgui::ui::use_viewport)
+                    .request_redraw();
                 let (pixels, work) = rfgui::ui::profile_ui_work(|| {
                     redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)
                 });

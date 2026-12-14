@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) trait PendingState {
+    fn target(&self) -> StateTargetId;
     fn dirty(&self) -> UiDirtyState;
     // Detach all queues before running any user updater. Writes made by an
     // updater belong to the next batch, even when they target another slot.
@@ -8,6 +9,9 @@ pub(super) trait PendingState {
 }
 
 impl<T: Clone + PartialEq + 'static> PendingState for BindingPropPayload<T> {
+    fn target(&self) -> StateTargetId {
+        self.target
+    }
     fn dirty(&self) -> UiDirtyState {
         if self.alive.get() {
             self.dirty_state
@@ -139,7 +143,7 @@ impl Drop for StateBatch {
         BATCH_DEPTH.set(BATCH_DEPTH.with(Cell::get) - 1);
         if BATCH_DEPTH.with(Cell::get) == 0 && !std::thread::panicking() {
             flush_state_updates();
-            if peek_state_dirty().has_any() {
+            if peek_state_dirty().has_any() || has_redraw_action() {
                 request_state_wakeup();
             }
         }
@@ -161,7 +165,7 @@ impl Drop for StateFrame {
         FRAME_DEPTH.set(FRAME_DEPTH.with(Cell::get) - 1);
         if FRAME_DEPTH.with(Cell::get) == 0
             && !std::thread::panicking()
-            && peek_state_dirty().has_any()
+            && (peek_state_dirty().has_any() || has_redraw_action())
         {
             request_state_wakeup();
         }

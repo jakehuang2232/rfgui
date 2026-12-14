@@ -2,6 +2,17 @@
 
 `State<T>`、獨立或衍生的 `Binding<T>`、`GlobalState<T>` 共用同一套更新機制。
 
+## Viewport 與狀態歸屬
+
+每個 `Viewport` 都有自己的元件狀態、Memo、Context、事件與排程佇列。同一執行緒上的兩個視窗可以使用相同的元件、key 和 `global_state::<T>`。兩邊各自初始化，更新與卸載只影響所屬視窗。跨視窗資料由 App 明確提供，並由 App 通知需要更新的視窗。
+
+- `render_frame`、App 生命週期與輸入事件會自動進入對應的 Runtime。手動建立 UI 樹時，使用 `viewport.with_ui_runtime(|| render_root(build))`，再呼叫 `viewport.render_rsx(&tree)`。這個作用域只涵蓋同步工作。
+- 在該作用域內註冊 `set_redraw_callback`。State setter 和 `use_viewport()` 取得的 handle 都會回到原本的視窗。視窗銷毀後，舊 handle 的寫入會被忽略。
+- 視窗外建立的獨立 `Binding` 在第一次由視窗 build 讀取時綁定。尚未提交的更新會移到該視窗的下一個批次。若首幀就要讀到更新，請先用 `viewport.with_ui_runtime(|| Binding::new(value))` 建立。單純在低階 `render_rsx` 傳入外部 Binding 不會改變它的歸屬。
+- 在作用域外直接使用 UI 函式時，沿用執行緒的獨立狀態。事件迴圈可在作用域外呼叫 `next_timer_deadline()` 和 `run_due_timers(now)` 管理整個執行緒。若在視窗作用域內呼叫，只會處理該視窗的計時器。
+
+## 快照與更新
+
 - `get()` 讀取建立該 handle 時的快照。`clone()`、舊 callback 與 `State::binding()` 保留同一份快照。
 - `set(value)` 排入替換；`update(move |value| ...)` 排入更新函式。更新函式依序接收前一筆結果，必須保持純粹，不在其中發通知、呼叫其他 setter 或讀寫外部資源。
 - 每個 target 只加入排程一次；一批更新完成後比較最終值。沒有變化便保留原本的 `Rc<T>`，不產生新的 dirty 訊號。

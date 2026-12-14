@@ -194,11 +194,17 @@ fn native_showcase_page_frames() -> Result<(), String> {
             let mut build_ms = 0.0;
             let mut run = || {
                 rfgui::ui::batch_state_updates(|| {
-                    if root.is_none() || rfgui::ui::peek_state_dirty().needs_rebuild() {
+                    if root.is_none()
+                        || viewport
+                            .with_ui_runtime(rfgui::ui::peek_state_dirty)
+                            .needs_rebuild()
+                    {
                         let build_started = Instant::now();
-                        root = Some(rfgui::ui::render_root(
-                            || rsx! { <MainScene key={case} initial_page={Some(page)} /> },
-                        ));
+                        root = Some(viewport.with_ui_runtime(|| {
+                            rfgui::ui::render_root(
+                                || rsx! { <MainScene key={case} initial_page={Some(page)} /> },
+                            )
+                        }));
                         build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
                     }
                     viewport.render_rsx_offscreen_for_test(

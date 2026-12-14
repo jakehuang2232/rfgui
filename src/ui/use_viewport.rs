@@ -12,16 +12,11 @@
 //! on_click(move |_| viewport.set_debug_trace_render_time(true))
 //! ```
 //!
-//! The handle is zero-sized and cheap to clone. Calls enqueue
-//! `ViewportAction`s into a thread-local buffer; the viewport drains and
-//! applies the buffer at the top of each render pass.
+//! A handle targets the runtime that issued it, even when called from another
+//! window. It does not keep the viewport alive.
 
+use super::state::RuntimeId;
 use crate::style::{Color, Cursor};
-use std::cell::RefCell;
-
-thread_local! {
-    static VIEWPORT_ACTIONS: RefCell<Vec<ViewportAction>> = const { RefCell::new(Vec::new()) };
-}
 
 /// Queued mutation to be applied to the live `Viewport` on the next
 /// render pass. Variants map 1:1 to `ViewportControl` setters so the
@@ -44,66 +39,79 @@ pub enum ViewportAction {
 }
 
 /// Handle returned by [`use_viewport`]. Methods do not touch the live
-/// viewport directly — they push an action onto the thread-local queue
+/// viewport directly — they push an action onto the owning runtime queue
 /// which the engine drains before the next render.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ViewportHandle;
+#[derive(Debug, Clone, Copy)]
+pub struct ViewportHandle {
+    owner: RuntimeId,
+}
+
+impl Default for ViewportHandle {
+    fn default() -> Self {
+        use_viewport()
+    }
+}
 
 impl ViewportHandle {
-    fn push(action: ViewportAction) {
-        VIEWPORT_ACTIONS.with(|q| q.borrow_mut().push(action));
-    }
-
     pub fn set_debug_trace_fps(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugTraceFps(enabled));
+        self.owner.push(ViewportAction::SetDebugTraceFps(enabled));
     }
 
     pub fn set_debug_trace_render_time(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugTraceRenderTime(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugTraceRenderTime(enabled));
     }
 
     pub fn set_debug_trace_layout_detail(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugTraceLayoutDetail(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugTraceLayoutDetail(enabled));
     }
 
     pub fn set_debug_trace_compile_detail(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugTraceCompileDetail(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugTraceCompileDetail(enabled));
     }
 
     pub fn set_debug_trace_execute_detail(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugTraceExecuteDetail(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugTraceExecuteDetail(enabled));
     }
 
     pub fn set_debug_geometry_overlay(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugGeometryOverlay(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugGeometryOverlay(enabled));
     }
 
     pub fn set_debug_retained_auto_overlay(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugRetainedAutoOverlay(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugRetainedAutoOverlay(enabled));
     }
 
     pub fn set_debug_retained_auto_show_reuse(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugRetainedAutoShowReuse(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugRetainedAutoShowReuse(enabled));
     }
 
     pub fn set_debug_retained_auto_show_reraster(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugRetainedAutoShowReraster(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugRetainedAutoShowReraster(enabled));
     }
 
     pub fn set_debug_retained_auto_show_transient(&self, enabled: bool) {
-        Self::push(ViewportAction::SetDebugRetainedAutoShowTransient(enabled));
+        self.owner
+            .push(ViewportAction::SetDebugRetainedAutoShowTransient(enabled));
     }
 
     pub fn set_clear_color(&self, color: Color) {
-        Self::push(ViewportAction::SetClearColor(color));
+        self.owner.push(ViewportAction::SetClearColor(color));
     }
 
     pub fn set_cursor(&self, cursor: Option<Cursor>) {
-        Self::push(ViewportAction::SetCursor(cursor));
+        self.owner.push(ViewportAction::SetCursor(cursor));
     }
 
     pub fn request_redraw(&self) {
-        Self::push(ViewportAction::RequestRedraw);
+        self.owner.push(ViewportAction::RequestRedraw);
     }
 }
 
@@ -111,15 +119,17 @@ impl ViewportHandle {
 /// `#[component]` render function or any callback that needs to mutate
 /// the viewport without owning a reference to it.
 pub fn use_viewport() -> ViewportHandle {
-    ViewportHandle
+    ViewportHandle {
+        owner: RuntimeId::current(),
+    }
 }
 
-/// Drain every pending `ViewportAction` from the thread-local queue.
+/// Drain every pending `ViewportAction` from the owning runtime queue.
 /// Intended solely for the viewport render path — normal user code
 /// should go through [`use_viewport`].
 #[doc(hidden)]
 pub fn drain_viewport_actions() -> Vec<ViewportAction> {
-    VIEWPORT_ACTIONS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+    super::state::drain_actions()
 }
 
 #[cfg(test)]

@@ -26,16 +26,12 @@ fn projection_caret_probe_at(cursor_char: usize) {
     use crate::view::TextArea as HostTextArea;
     use crate::view::base_component::TextArea as TextAreaHost;
 
-    let content = global_state(|| {
+    let mut viewport = Viewport::new();
+    let content = viewport.with_ui_runtime(|| global_state(|| {
         String::from(
             "First line with a long value that can wrap when auto wrap is enabled.{{API_HOST}}/v1/users/{{USER_ID}}/activity/with/a/very/long/path\nTail line",
         )
-    });
-    // global_state persists across probe invocations in one process;
-    // reset so every cursor position starts from the pristine fixture.
-    content.binding().set(String::from(
-        "First line with a long value that can wrap when auto wrap is enabled.{{API_HOST}}/v1/users/{{USER_ID}}/activity/with/a/very/long/path\nTail line",
-    ));
+    }));
     let projection_renderer = crate::ui::on_text_area_render(move |render| {
         let chars: Vec<char> = render.content().chars().collect();
         let mut ranges = Vec::new();
@@ -102,7 +98,6 @@ fn projection_caret_probe_at(cursor_char: usize) {
         }
     };
 
-    let mut viewport = Viewport::new();
     viewport.set_size(360, 200);
     viewport.render_rsx(&tree()).expect("render TextArea");
     run_layout_for_test(&mut viewport, 360.0, 200.0);
@@ -171,8 +166,8 @@ fn projection_caret_probe_at(cursor_char: usize) {
                         .cursor_char
                 })
                 .expect("root");
-            let fresh_state = global_state(|| post_content.clone());
-            fresh_state.binding().set(post_content.clone());
+            let mut fresh = Viewport::new();
+            let fresh_state = fresh.with_ui_runtime(|| global_state(|| post_content));
             let fresh_renderer = projection_renderer.clone();
             let fresh_tree = {
                 let binding = fresh_state.binding();
@@ -185,7 +180,6 @@ fn projection_caret_probe_at(cursor_char: usize) {
                     />
                 }
             };
-            let mut fresh = Viewport::new();
             fresh.set_size(360, 200);
             fresh.render_rsx(&fresh_tree).expect("render oracle");
             run_layout_for_test(&mut fresh, 360.0, 200.0);

@@ -1497,7 +1497,7 @@ impl Viewport {
     fn schedule_animation_wake(&mut self, at: Instant) {
         let pending = self.animation_redraw_pending.clone();
         let timer = self.animation_timer.get_or_insert_with(|| {
-            crate::time::timers::Timer::new(move || {
+            self.runtime.timer(move || {
                 pending.set(true);
                 crate::ui::request_timer_redraw();
             })
@@ -1520,7 +1520,7 @@ impl Viewport {
     }
 
     /// Commits and renders a resolved tree. Trees holding user components
-    /// must come from [`crate::ui::render_root`]; `rsx!` alone defers them.
+    /// must come from `viewport.with_ui_runtime(|| ui::render_root(build))`.
     pub fn render_rsx(&mut self, root: &RsxNode) -> Result<(), String> {
         // The sole semantic engine-time sample for this viewport frame. Every
         // retained animation tick and paint-resource freeze observes this
@@ -1534,6 +1534,7 @@ impl Viewport {
         semantic_now: crate::time::Instant,
         app_profile: Option<(FrontendProfile, crate::ui::UiWorkProfile, Instant)>,
     ) -> Result<(), String> {
+        let _runtime = self.runtime.enter();
         #[cfg(any(test, feature = "renderer-test-support"))]
         {
             self.frame.last_cpu_phases = [0.; 10];
@@ -1909,6 +1910,7 @@ impl Viewport {
         &mut self,
         services: crate::platform::PlatformServices<'_>,
     ) -> super::RenderFrameResult {
+        let _runtime = self.runtime.enter();
         let _capture = crate::ui::work_profile::capture(
             self.debug_options.trace_render_time
                 || cfg!(any(test, feature = "renderer-test-support")),
@@ -1982,6 +1984,7 @@ impl Viewport {
         event: &crate::app::AppEvent,
         services: crate::platform::PlatformServices<'_>,
     ) {
+        let _runtime = self.runtime.enter();
         let _batch = crate::ui::begin_state_batch();
         self.with_app(services, |app, ctx| {
             crate::ui::run_callback("App::on_event", || app.on_event(event, ctx))
@@ -1990,6 +1993,7 @@ impl Viewport {
 
     /// Call `App::on_ready` exactly once (subsequent calls are no-ops).
     pub fn app_on_ready(&mut self, services: crate::platform::PlatformServices<'_>) {
+        let _runtime = self.runtime.enter();
         if self.ready_dispatched {
             return;
         }
@@ -1999,6 +2003,7 @@ impl Viewport {
 
     /// Call `App::on_shutdown`.
     pub fn app_on_shutdown(&mut self, services: crate::platform::PlatformServices<'_>) {
+        let _runtime = self.runtime.enter();
         if self.app.is_none() {
             return;
         }
@@ -2034,7 +2039,7 @@ impl Viewport {
         result
     }
 
-    /// Drain the thread-local queue populated by `ui::use_viewport()` and
+    /// Drain the runtime queue populated by `ui::use_viewport()` and
     /// apply each action to this viewport. Called at the top of
     /// `render_rsx` so event handlers from the prior frame land
     /// before dirty flags are read.

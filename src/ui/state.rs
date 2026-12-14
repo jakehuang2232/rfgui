@@ -10,13 +10,16 @@ use crate::ui::{
     ViewportPointerUpEvent,
 };
 use std::any::{Any, TypeId};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
+mod viewport_runtime;
+use viewport_runtime::*;
+pub(crate) use viewport_runtime::{RuntimeId, ViewportRuntime, drain_actions, providers};
 mod dependencies;
 use dependencies::{ChangedState, StateTargetId};
 mod scheduler;
@@ -62,6 +65,7 @@ impl UiDirtyState {
 /// A shared update target. Handles share this allocation, while each render
 /// retains its own immutable `Rc<T>` snapshot.
 struct BindingPropPayload<T: 'static> {
+    runtime: OnceCell<Weak<RuntimeData>>,
     target: StateTargetId,
     value: RefCell<Rc<T>>,
     legacy_cell: Option<Rc<RefCell<T>>>,
@@ -84,6 +88,26 @@ enum StateUpdate<T> {
 }
 
 impl<T> BindingPropPayload<T> {
+    // A host may construct a Binding before the viewport exists. Its first
+    // viewport build becomes its owner. Ad hoc reads in an event or low-level
+    // render_rsx must not capture a standalone host's binding.
+    fn attach(&self) {
+        if self.runtime.get().is_none()
+            && let Some(owner) = active_owner()
+            && current_build_depth() != 0
+        {
+            let _ = self.runtime.set(owner);
+            if self.scheduled.get() {
+                adopt_pending(self.target);
+            }
+        }
+    }
+
+    fn track(&self) {
+        self.attach();
+        record_state_dependency(self.target);
+    }
+
     fn new(
         value: T,
         dirty_state: UiDirtyState,
@@ -91,6 +115,7 @@ impl<T> BindingPropPayload<T> {
         alive: Rc<Cell<bool>>,
     ) -> Self {
         Self {
+            runtime: active_owner().map(OnceCell::from).unwrap_or_default(),
             target: StateTargetId::new(),
             value: RefCell::new(Rc::new(value)),
             legacy_cell: None,
@@ -109,6 +134,15 @@ impl<T: Clone + PartialEq + 'static> BindingPropPayload<T> {
         if !self.alive.get() {
             return;
         }
+        // A callback can fire outside dispatch or while another viewport is active.
+        let _owner = if let Some(owner) = self.runtime.get() {
+            let Some(runtime) = owner.upgrade().filter(|rt| !rt.closed.get()) else {
+                return;
+            };
+            Some(runtime.enter())
+        } else {
+            None
+        };
         // A replacement equal to committed state is only a no-op when no
         // earlier action is queued. set(1); set(0) must preserve the latter.
         if !FLUSHING_STATE.with(Cell::get)
@@ -149,7 +183,7 @@ impl<T: 'static> Binding<T> {
     }
 
     fn from_payload(prop_payload: Rc<BindingPropPayload<T>>) -> Self {
-        record_state_dependency(prop_payload.target);
+        prop_payload.track();
         let snapshot = prop_payload.value.borrow().clone();
         Self {
             prop_payload,
@@ -177,14 +211,14 @@ impl<T: Clone + PartialEq + 'static> Binding<T> {
     }
 
     pub fn get(&self) -> T {
-        record_state_dependency(self.prop_payload.target);
+        self.prop_payload.track();
         (*self.snapshot).clone()
     }
 
     /// Imperative host bridge: read the last committed value, never pending
     /// actions. Use for native input sessions; render code should use `get`.
     pub fn get_committed(&self) -> T {
-        record_state_dependency(self.prop_payload.target);
+        self.prop_payload.track();
         (**self.prop_payload.value.borrow()).clone()
     }
 
@@ -492,42 +526,6 @@ impl Hash for ViewportPointerHookKey {
 type ViewportPointerDownCallback = Rc<RefCell<dyn FnMut(&ViewportPointerDownEvent)>>;
 type ViewportPointerMoveCallback = Rc<RefCell<dyn FnMut(&ViewportPointerMoveEvent)>>;
 type ViewportPointerUpCallback = Rc<RefCell<dyn FnMut(&ViewportPointerUpEvent)>>;
-
-thread_local! {
-    static PENDING_STATE: RefCell<Vec<Rc<dyn PendingState>>> = const { RefCell::new(Vec::new()) };
-    static BATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
-    static FRAME_DEPTH: Cell<usize> = const { Cell::new(0) };
-    static FLUSHING_STATE: Cell<bool> = const { Cell::new(false) };
-    static WAKE_REQUESTED: Cell<bool> = const { Cell::new(false) };
-    static NOTIFYING_STATE: Cell<bool> = const { Cell::new(false) };
-    static STORE: RefCell<StateStore> = RefCell::new(StateStore::default());
-    static GLOBAL_STORE: RefCell<FxHashMap<TypeId, Box<dyn Any>>> = RefCell::new(FxHashMap::default());
-    static CONTEXT: RefCell<RenderContext> = RefCell::new(RenderContext::default());
-    static COMPONENT_KEY_STACK: RefCell<Vec<Option<RsxKey>>> = const { RefCell::new(Vec::new()) };
-    static REDRAW_CALLBACK: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
-    static STATE_DIRTY: Cell<UiDirtyState> = const { Cell::new(UiDirtyState::NONE) };
-    /// A build asked for another, after the frame that ran it took its dirty
-    /// state; the next build consumes it.
-    static PENDING_REBUILD: Cell<bool> = const { Cell::new(false) };
-    static TIMER_STORE: RefCell<FxHashMap<TimerHookKey, TimerEntry>> = RefCell::new(FxHashMap::default());
-    static LIVE_TIMER_HOOKS: RefCell<FxHashSet<TimerHookKey>> = RefCell::new(FxHashSet::default());
-    static MOUNT_STORE: RefCell<FxHashMap<MountHookKey, MountEntry>> = RefCell::new(FxHashMap::default());
-    static LIVE_MOUNT_HOOKS: RefCell<FxHashSet<MountHookKey>> = RefCell::new(FxHashSet::default());
-    static VIEWPORT_POINTER_DOWN_HOOKS: RefCell<FxHashMap<ViewportPointerHookKey, ViewportPointerDownCallback>> = RefCell::new(FxHashMap::default());
-    static VIEWPORT_POINTER_MOVE_HOOKS: RefCell<FxHashMap<ViewportPointerHookKey, ViewportPointerMoveCallback>> = RefCell::new(FxHashMap::default());
-    static VIEWPORT_POINTER_UP_HOOKS: RefCell<FxHashMap<ViewportPointerHookKey, ViewportPointerUpCallback>> = RefCell::new(FxHashMap::default());
-    static VIEWPORT_POINTER_STATE_HOOKS: RefCell<FxHashSet<ViewportPointerHookKey>> = RefCell::new(FxHashSet::default());
-    static LIVE_VIEWPORT_POINTER_HOOKS: RefCell<FxHashSet<ViewportPointerHookKey>> = RefCell::new(FxHashSet::default());
-    static VIEWPORT_POINTER_STATE: RefCell<ViewportPointerState> = RefCell::new(ViewportPointerState::default());
-    static PENDING_MOUNTS: RefCell<Vec<PendingMount>> = const { RefCell::new(Vec::new()) };
-    /// Error boundaries around the walk in progress, innermost last.
-    static BOUNDARY_STACK: RefCell<Vec<Rc<BoundaryScope>>> = const { RefCell::new(Vec::new()) };
-    /// Stack of in-progress memoized-component renders. Every registration of
-    /// a `ComponentKey`, `GlobalKey`, or timer hook while this stack is
-    /// non-empty is also recorded on the innermost frame so it can be
-    /// reattached on a future memo hit.
-    static MEMO_STACK: RefCell<Vec<MemoFrame>> = const { RefCell::new(Vec::new()) };
-}
 
 /// Reads inside a provider created by a memo belong to that memo's output,
 /// not its external inputs. Record absence as well as present publications.
@@ -1499,7 +1497,7 @@ where
             None => {
                 let callback = Rc::new(RefCell::new(callback));
                 let callback_for_timer = callback.clone();
-                let timer = crate::time::timers::Timer::new(move || {
+                let timer = active().timers.register(move || {
                     let callback = callback_for_timer.borrow().clone();
                     let _batch = begin_state_batch();
                     crate::ui::run_callback("a timer", || (callback.borrow_mut())());
@@ -1903,15 +1901,19 @@ fn retire_subtree(subtree: &MemoFrame) {
 }
 
 /// Earliest component timer or retained viewport animation deadline on this
-/// thread. Hosts can use it as their event-loop wake-up time.
+/// thread. Inside a viewport scope this only considers its own deadlines.
 pub fn next_timer_deadline() -> Option<Instant> {
-    crate::time::timers::next_deadline()
+    let mut earliest = None;
+    for_timer_owners(|timers| {
+        earliest = earliest.into_iter().chain(timers.next_deadline()).min();
+    });
+    earliest
 }
 
-/// Dispatch due work once, then let the host drain normal redraw requests.
+/// Drive the active viewport, or all runtimes on this thread from a host loop.
 /// Timers whose owners have unmounted or been dropped are canceled.
 pub fn run_due_timers(now: Instant) {
-    crate::time::timers::run_due(now);
+    for_timer_owners(|timers| timers.run_due(now));
 }
 
 pub(crate) fn request_timer_redraw() {
@@ -1958,6 +1960,9 @@ fn global_payload<T: Clone + PartialEq + 'static>() -> Option<Rc<BindingPropPayl
     })
 }
 
+/// Shared by components in the current viewport, keyed by type. Calls outside
+/// a viewport use the standalone runtime. Hosts can select an owner with
+/// [`Viewport::with_ui_runtime`](crate::view::Viewport::with_ui_runtime).
 pub fn global_state<T: Clone + PartialEq + 'static>(init: impl FnOnce() -> T) -> GlobalState<T> {
     GlobalState::from_payload(global_payload_with_init(init))
 }
@@ -1982,6 +1987,8 @@ mod queue_tests;
 #[cfg(test)]
 mod tests;
 
+/// Register the wakeup for the current UI runtime. Hosts should call this
+/// inside [`Viewport::with_ui_runtime`](crate::view::Viewport::with_ui_runtime).
 pub fn set_redraw_callback<F>(callback: F)
 where
     F: Fn() + 'static,
@@ -1990,7 +1997,7 @@ where
         *slot.borrow_mut() = Some(Rc::new(callback));
     });
     WAKE_REQUESTED.set(false);
-    if peek_state_dirty().has_any() {
+    if peek_state_dirty().has_any() || has_redraw_action() {
         request_state_wakeup();
     }
 }
@@ -2026,7 +2033,7 @@ fn with_pending_rebuild(dirty: UiDirtyState) -> UiDirtyState {
 
 impl<T: Clone + PartialEq + 'static> IntoPropValue for Binding<T> {
     fn into_prop_value(self) -> PropValue {
-        record_state_dependency(self.prop_payload.target);
+        self.prop_payload.track();
         let cached = self.prop_payload.prop_view.borrow().upgrade();
         let view = cached
             .filter(|view| Rc::ptr_eq(&view.snapshot, &self.snapshot))
@@ -2048,7 +2055,7 @@ impl<T: Clone + PartialEq + 'static> FromPropValue for Binding<T> {
             PropValue::Shared(shared) => {
                 let erased = shared.value();
                 if let Ok(view) = Rc::downcast::<BindingPropView<T>>(erased.clone()) {
-                    record_state_dependency(view.payload.target);
+                    view.payload.track();
                     return Ok(Self {
                         prop_payload: view.payload.clone(),
                         snapshot: view.snapshot.clone(),

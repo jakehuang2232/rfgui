@@ -100,12 +100,6 @@ impl Runner {
         };
         let cursor = CallbackCursorSink::new(|_| {});
         let redraw_flag = Arc::new(Mutex::new(false));
-        let state_redraw = Arc::downgrade(&redraw_flag);
-        rfgui::ui::set_redraw_callback(move || {
-            if let Some(flag) = state_redraw.upgrade() {
-                *flag.lock().unwrap() = true;
-            }
-        });
         let redraw_flag_write = redraw_flag.clone();
         let redraw = CallbackRedrawRequester::new(move || {
             *redraw_flag_write.lock().unwrap() = true;
@@ -137,6 +131,14 @@ impl Runner {
         }
         let Some(window) = &self.window else { return };
         let mut viewport = Viewport::new();
+        let state_redraw = Arc::downgrade(&self.redraw_flag);
+        viewport.with_ui_runtime(|| {
+            rfgui::ui::set_redraw_callback(move || {
+                if let Some(flag) = state_redraw.upgrade() {
+                    *flag.lock().unwrap() = true;
+                }
+            });
+        });
         if let Some(app) = self.pending_app.take() {
             viewport.set_app(app);
         }

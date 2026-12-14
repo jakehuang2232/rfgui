@@ -2,32 +2,39 @@ use super::*;
 
 #[test]
 fn select_trigger_click_does_not_change_binding_value() {
-    let selected = global_state(|| String::from("Option A"));
-    let tree = render_root(|| {
-        rsx! {
-            <Select::<String, String>
-                data={vec![
-                    String::from("Option A"),
-                    String::from("Option B"),
-                    String::from("Option C"),
-                ]}
-                to_label={select_label as fn(&String, usize) -> String}
-                value={selected.binding()}
-            />
-        }
+    let mut viewport = rfgui::view::Viewport::new();
+    let selected = viewport.with_ui_runtime(|| global_state(|| String::from("Option A")));
+    let tree = viewport.with_ui_runtime(|| {
+        render_root(|| {
+            rsx! {
+                <Select::<String, String>
+                    data={vec![
+                        String::from("Option A"),
+                        String::from("Option B"),
+                        String::from("Option C"),
+                    ]}
+                    to_label={select_label as fn(&String, usize) -> String}
+                    value={selected.binding()}
+                />
+            }
+        })
     });
 
     let mut arena = NodeArena::new();
     let roots = commit_rsx_tree_into(&mut arena, &tree);
-    let mut viewport = rfgui::view::Viewport::new();
     click_once(&mut arena, roots[0], &mut viewport, 10.0, 10.0);
     assert_eq!(selected.get(), "Option A");
-    assert_ne!(take_state_dirty(), UiDirtyState::NONE);
+    assert_ne!(
+        viewport.with_ui_runtime(take_state_dirty),
+        UiDirtyState::NONE
+    );
+    assert_eq!(take_state_dirty(), UiDirtyState::NONE);
 }
 
 #[test]
 fn select_open_state_persists_across_rerender() {
-    let selected = global_state(|| String::from("Option A"));
+    let mut viewport = rfgui::view::Viewport::new();
+    let selected = viewport.with_ui_runtime(|| global_state(|| String::from("Option A")));
 
     let build_tree = || {
         render_root(|| {
@@ -45,14 +52,17 @@ fn select_open_state_persists_across_rerender() {
         })
     };
 
-    let first_tree = build_tree();
+    let first_tree = viewport.with_ui_runtime(build_tree);
     let mut arena = NodeArena::new();
     let roots = commit_rsx_tree_into(&mut arena, &first_tree);
-    let mut viewport = rfgui::view::Viewport::new();
     click_once(&mut arena, roots[0], &mut viewport, 10.0, 10.0);
-    assert_ne!(take_state_dirty(), UiDirtyState::NONE);
+    assert_ne!(
+        viewport.with_ui_runtime(take_state_dirty),
+        UiDirtyState::NONE
+    );
+    assert_eq!(take_state_dirty(), UiDirtyState::NONE);
 
-    let second_tree = build_tree();
+    let second_tree = viewport.with_ui_runtime(build_tree);
     let RsxNode::Element(root) = second_tree else {
         panic!("select should render element root");
     };
@@ -65,7 +75,8 @@ fn select_open_state_persists_across_rerender() {
 
 #[test]
 fn select_menu_option_row_keeps_content_height() {
-    let selected = global_state(|| String::from("Option A"));
+    let mut viewport = rfgui::view::Viewport::new();
+    let selected = viewport.with_ui_runtime(|| global_state(|| String::from("Option A")));
 
     let build_tree = || {
         render_root(|| {
@@ -83,14 +94,17 @@ fn select_menu_option_row_keeps_content_height() {
         })
     };
 
-    let first_tree = build_tree();
+    let first_tree = viewport.with_ui_runtime(build_tree);
     let mut arena = NodeArena::new();
     let roots = commit_rsx_tree_into(&mut arena, &first_tree);
-    let mut viewport = rfgui::view::Viewport::new();
     click_once(&mut arena, roots[0], &mut viewport, 10.0, 10.0);
-    assert_ne!(take_state_dirty(), UiDirtyState::NONE);
+    assert_ne!(
+        viewport.with_ui_runtime(take_state_dirty),
+        UiDirtyState::NONE
+    );
+    assert_eq!(take_state_dirty(), UiDirtyState::NONE);
 
-    let second_tree = build_tree();
+    let second_tree = viewport.with_ui_runtime(build_tree);
     let mut arena = NodeArena::new();
     let roots = commit_rsx_tree_into(&mut arena, &second_tree);
     let root_key = *roots.first().expect("has root");

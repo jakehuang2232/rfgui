@@ -30,6 +30,8 @@ pub(crate) mod scene_helpers;
 mod scroll_transfer;
 #[cfg(test)]
 mod state_queue_tests;
+#[cfg(test)]
+mod runtime_isolation_tests;
 #[cfg(any())]
 mod tests;
 pub(crate) mod transitions_tick;
@@ -205,6 +207,7 @@ pub enum RenderFrameResult {
 }
 
 pub struct Viewport {
+    runtime: crate::ui::ViewportRuntime,
     style: Style,
     clear_color: Box<dyn ColorLike>,
     scale_factor: f32,
@@ -682,6 +685,7 @@ impl Viewport {
     pub fn new() -> Self {
         let debug_options = ViewportDebugOptions::from_env();
         Viewport {
+            runtime: crate::ui::ViewportRuntime::new(),
             style: Style::new(),
             clear_color: Box::new(HexColor::new("#000000")),
             scale_factor: 1.0,
@@ -756,6 +760,14 @@ impl Viewport {
     /// [`Self::set_use_incremental_commit`].
     pub fn use_incremental_commit(&self) -> bool {
         self.scene.use_incremental_commit
+    }
+
+    /// Run synchronous host work in this viewport's UI runtime. App callbacks,
+    /// input dispatch and frame rendering enter it automatically. For manual
+    /// trees use `viewport.with_ui_runtime(|| ui::render_root(build))`.
+    pub fn with_ui_runtime<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _scope = self.runtime.enter();
+        f()
     }
 
     pub fn set_app(&mut self, app: Box<dyn App>) {

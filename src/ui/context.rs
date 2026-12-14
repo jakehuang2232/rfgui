@@ -3,7 +3,7 @@
 //! Context is published exclusively via `RsxNode::Provider` nodes built
 //! by [`provide_context_node`] (typically surfaced as `<Provider<T>>` in
 //! rsx). The `unwrap_components` walker pushes `(TypeId, value)` onto a
-//! TypeId-keyed thread-local stack for the duration of the provider's
+//! TypeId-keyed runtime stack for the duration of the provider's
 //! subtree walk; descendants call [`use_context`] to read the innermost
 //! value currently in scope.
 //!
@@ -25,10 +25,14 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-thread_local! {
-    static CONTEXT_STACK: RefCell<FxHashMap<TypeId, Vec<Publication>>> =
-        RefCell::new(FxHashMap::default());
-    static EPOCH: Cell<u64> = const { Cell::new(0) };
+#[derive(Default)]
+pub(crate) struct Providers {
+    stack: RefCell<FxHashMap<TypeId, Vec<Publication>>>,
+    epoch: Cell<u64>,
+}
+
+fn with_stack<R>(f: impl FnOnce(&RefCell<FxHashMap<TypeId, Vec<Publication>>>) -> R) -> R {
+    f(&super::state::providers().stack)
 }
 
 #[derive(Clone)]
@@ -38,7 +42,7 @@ struct Publication {
 }
 
 fn current(type_id: TypeId) -> Option<Publication> {
-    CONTEXT_STACK.with(|s| {
+    with_stack(|s| {
         s.borrow()
             .get(&type_id)
             .and_then(|stack| stack.last().cloned())
@@ -46,7 +50,7 @@ fn current(type_id: TypeId) -> Option<Publication> {
 }
 
 pub(crate) fn current_epoch() -> u64 {
-    EPOCH.get()
+    super::state::providers().epoch.get()
 }
 
 /// Only providers outside the memo's render boundary are inputs to that memo.
@@ -98,7 +102,7 @@ pub fn use_context_expect<T: Clone + 'static>() -> T {
     })
 }
 
-/// Push a raw, type-erased value onto `CONTEXT_STACK` for the duration
+/// Push a raw, type-erased value onto the active provider stack for the duration
 /// of `f`, then pop. Walker-ancestry helper: used by `unwrap_components`
 /// when it encounters [`crate::ui::RsxNode::Provider`] so child subtree
 /// renders see the provided value via `use_context::<T>()`. Pairs with
@@ -107,12 +111,14 @@ pub fn use_context_expect<T: Clone + 'static>() -> T {
 /// The `value: Rc<dyn Any>` must point to an allocation whose concrete
 /// type matches `type_id`; `use_context::<T>()` downcasts back to `T`.
 pub fn with_pushed_context_raw<R>(type_id: TypeId, value: Rc<dyn Any>, f: impl FnOnce() -> R) -> R {
-    let epoch = EPOCH.with(|epoch| {
+    let epoch = {
+        let providers = super::state::providers();
+        let epoch = &providers.epoch;
         let next = epoch.get().checked_add(1).expect("context epoch exhausted");
         epoch.set(next);
         next
-    });
-    CONTEXT_STACK.with(|s| {
+    };
+    with_stack(|s| {
         s.borrow_mut()
             .entry(type_id)
             .or_default()
@@ -122,7 +128,7 @@ pub fn with_pushed_context_raw<R>(type_id: TypeId, value: Rc<dyn Any>, f: impl F
     struct Guard(TypeId);
     impl Drop for Guard {
         fn drop(&mut self) {
-            CONTEXT_STACK.with(|s| {
+            with_stack(|s| {
                 let mut map = s.borrow_mut();
                 let retired = map.get_mut(&self.0).and_then(Vec::pop);
                 if map.get(&self.0).is_some_and(Vec::is_empty) {
