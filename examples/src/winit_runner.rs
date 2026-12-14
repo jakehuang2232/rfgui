@@ -206,7 +206,10 @@ impl Runner {
                     redraw: &self.redraw,
                 },
             );
-            let _ = viewport.dispatch_platform_key_event(&platform_event);
+            let outcome = viewport.dispatch_platform_key_event_outcome(&platform_event);
+            if !outcome.allows_default() {
+                return;
+            }
         }
         // Clipboard shortcuts: Cmd/Ctrl+C/X/V on key-down. Translate the
         // raw key into the matching semantic event so apps can handle

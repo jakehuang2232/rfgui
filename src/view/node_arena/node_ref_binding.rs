@@ -16,12 +16,13 @@ pub(crate) fn node_ref_from_prop(value: &PropValue) -> Result<NodeRef, String> {
 
 impl NodeArena {
     /// The node `node_ref` names, if that node is still in this arena.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the render texture lookup, not yet built")
-    )]
     pub(crate) fn resolve_node_ref(&self, node_ref: &NodeRef) -> Option<NodeKey> {
-        node_ref.key().filter(|key| self.slots.contains_key(*key))
+        let key = node_ref.key_in(&self.mutation_identity)?;
+        (self.node_ref(key) == Some(node_ref)).then_some(key)
+    }
+
+    pub(crate) fn node_ref(&self, key: NodeKey) -> Option<&NodeRef> {
+        self.slots.get(key)?.node_ref.as_ref()
     }
 
     /// Make `node_ref` the ref carried by `key`, replacing any earlier one.
@@ -35,17 +36,17 @@ impl NodeArena {
         let previous = std::mem::replace(&mut node.node_ref, node_ref.clone());
         if let Some(previous) = previous
             && Some(&previous) != node_ref.as_ref()
-            && previous.key() == Some(key)
+            && previous.key_in(&self.mutation_identity) == Some(key)
         {
-            previous.set_key(None);
+            previous.set_key_in(&self.mutation_identity, None);
         }
         if let Some(node_ref) = node_ref {
-            if let Some(bound) = node_ref.key()
+            if let Some(bound) = node_ref.key_in(&self.mutation_identity)
                 && bound != key
             {
                 self.pending_node_ref_moves.push((node_ref.clone(), bound));
             }
-            node_ref.set_key(Some(key));
+            node_ref.set_key_in(&self.mutation_identity, Some(key));
         }
     }
 
@@ -85,7 +86,10 @@ impl NodeArena {
                 .slots
                 .get(left)
                 .is_some_and(|node| node.node_ref.as_ref() == Some(&node_ref));
-            if !still_carried || node_ref.key() == Some(left) || !node_ref.take_conflict_report() {
+            if !still_carried
+                || node_ref.key_in(&self.mutation_identity) == Some(left)
+                || !node_ref.take_conflict_report()
+            {
                 continue;
             }
             #[cfg(test)]

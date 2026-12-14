@@ -90,7 +90,10 @@ impl Viewport {
         if let Some(capture_target_id) = event_meta.pointer_capture_target_id() {
             self.input_state.pointer_capture_node_id = Some(capture_target_id);
         }
-        self.apply_viewport_listener_actions(event_meta.take_viewport_listener_actions());
+        self.queue_listener_actions(
+            event_meta.take_viewport_listener_actions(),
+            crate::ui::FocusReason::Pointer,
+        );
         crate::ui::dispatch_viewport_pointer_down_hook(crate::ui::ViewportPointerDownEvent {
             meta: event_meta.snapshot(),
             pointer: dispatched_pointer,
@@ -116,18 +119,12 @@ impl Viewport {
                 if keep_focus_requested || clicked_within_focused_subtree {
                     // Keep existing focus during controlled interactions or subtree clicks.
                 } else if Some(clicked_target) != focus_before {
-                    self.input_state.pending_focus_reason = crate::ui::FocusReason::Pointer;
-                    self.set_focused_node_id(Some(clicked_target));
-                    self.sync_focus_dispatch();
-                    self.input_state.pending_focus_reason = crate::ui::FocusReason::Programmatic;
+                    self.change_focus(Some(clicked_target), crate::ui::FocusReason::Pointer);
                 }
             }
             self.request_redraw();
         } else if self.focused_node_id().is_some() {
-            self.input_state.pending_focus_reason = crate::ui::FocusReason::Pointer;
-            self.set_focused_node_id(None);
-            self.sync_focus_dispatch();
-            self.input_state.pending_focus_reason = crate::ui::FocusReason::Programmatic;
+            self.change_focus(None, crate::ui::FocusReason::Pointer);
             self.request_redraw();
         }
         handled
@@ -209,7 +206,7 @@ impl Viewport {
             event.pointer
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
-        self.apply_viewport_listener_actions(pending_actions);
+        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
         crate::ui::dispatch_viewport_pointer_up_hook(crate::ui::ViewportPointerUpEvent {
             meta: event_meta.snapshot(),
             pointer: dispatched_pointer,
@@ -303,7 +300,7 @@ impl Viewport {
             event.pointer
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
-        self.apply_viewport_listener_actions(pending_actions);
+        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
         crate::ui::dispatch_viewport_pointer_move_hook(crate::ui::ViewportPointerMoveEvent {
             meta: event_meta.snapshot(),
             pointer: dispatched_pointer,
@@ -436,7 +433,8 @@ impl Viewport {
             });
             event_meta.take_viewport_listener_actions()
         };
-        self.apply_viewport_listener_actions(pending_actions);
+        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
+        self.sync_focus_dispatch();
         if handled {
             self.request_redraw();
         }
@@ -645,79 +643,6 @@ impl Viewport {
     }
 
     #[doc(hidden)]
-    pub fn dispatch_key_down_event(&mut self, data: KeyEventData) -> bool {
-        let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
-            return false;
-        };
-        let event = KeyDownEvent {
-            meta: EventMeta::new(target_id),
-            key: data,
-        };
-        let root_keys = self.scene.ui_root_keys.clone();
-        let mut handled = false;
-        let mut event_meta = event.meta.clone();
-        self.dispatch_scope(|scene, control| {
-            let arena = scene.arena();
-            let mut event = KeyDownEvent {
-                meta: event.meta.in_scene(scene),
-                ..event
-            };
-            for &root_key in root_keys.iter().rev() {
-                if crate::view::viewport::dispatch::dispatch_key_down_bubble(
-                    arena, root_key, target_id, &mut event, control,
-                ) {
-                    handled = true;
-                    break;
-                }
-            }
-        });
-        let pending_actions = event_meta.take_viewport_listener_actions();
-        self.apply_viewport_listener_actions(pending_actions);
-        if handled {
-            self.request_redraw();
-        }
-        handled
-    }
-
-    #[doc(hidden)]
-    pub fn dispatch_key_up_event(&mut self, data: KeyEventData) -> bool {
-        let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
-            return false;
-        };
-        let event = KeyUpEvent {
-            meta: EventMeta::new(target_id),
-            key: data,
-        };
-        let root_keys = self.scene.ui_root_keys.clone();
-        let mut handled = false;
-        let mut event_meta = event.meta.clone();
-        self.dispatch_scope(|scene, control| {
-            let arena = scene.arena();
-            let mut event = KeyUpEvent {
-                meta: event.meta.in_scene(scene),
-                ..event
-            };
-            for &root_key in root_keys.iter().rev() {
-                if crate::view::viewport::dispatch::dispatch_key_up_bubble(
-                    arena, root_key, target_id, &mut event, control,
-                ) {
-                    handled = true;
-                    break;
-                }
-            }
-        });
-        let pending_actions = event_meta.take_viewport_listener_actions();
-        self.apply_viewport_listener_actions(pending_actions);
-        self.sync_focus_dispatch();
-        if handled {
-            self.request_redraw();
-        }
-        handled
-    }
-
-    #[doc(hidden)]
     pub fn dispatch_text_input_event(&mut self, text: String) -> bool {
         let _batch = self.runtime.begin_batch();
         self.dispatch_text_input_event_full(text, crate::ui::InputType::Typing, false)
@@ -762,7 +687,6 @@ impl Viewport {
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
-        self.sync_focus_dispatch();
         if handled {
             self.request_redraw();
         }
@@ -817,7 +741,6 @@ impl Viewport {
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
-        self.sync_focus_dispatch();
         if handled {
             self.request_redraw();
         }
@@ -1146,13 +1069,28 @@ impl Viewport {
 
     /// Fire [`crate::ui::DragLeaveEvent`] at `target_id`. Non-bubbling.
     fn dispatch_drag_leave_event(&mut self, target_id: NodeId) -> bool {
-        self.dispatch_scope(|scene, control| {
-            crate::view::viewport::dispatch::dispatch_drag_leave_to_key(
-                scene.arena(),
-                target_id,
-                control,
-            )
-        })
+        let _batch = self.runtime.begin_batch();
+        let actions = self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            arena.mutate_element_ref_with_invalidation(target_id, |element, cx| {
+                let snapshot = element.box_model_snapshot();
+                let target = crate::ui::EventTarget::snapshot(
+                    target_id,
+                    event_bounds(cx.arena(), target_id, &snapshot),
+                    crate::ui::Rect::new(0.0, 0.0, snapshot.width, snapshot.height),
+                );
+                let mut meta = EventMeta::with_target(target).in_scene(scene);
+                meta.set_bubbles(false);
+                meta.set_source(crate::ui::EventSource::Synthetic);
+                let mut event = crate::ui::DragLeaveEvent { meta };
+                element.dispatch_drag_leave(&mut event, control, cx.arena(), target_id);
+                cx.invalidate(element.local_dirty_flags());
+                event.meta.take_viewport_listener_actions()
+            })
+        });
+        let Some(actions) = actions else { return false };
+        self.apply_viewport_listener_actions(actions);
+        true
     }
 
     /// Fire [`crate::ui::DropEvent`] at `target_id` with the resolved
@@ -1322,94 +1260,6 @@ impl Viewport {
         true
     }
 
-    #[doc(hidden)]
-    pub fn dispatch_focus_event(&mut self, target_id: NodeId) -> bool {
-        let _batch = self.runtime.begin_batch();
-        self.dispatch_focus_event_with_related(target_id, None)
-    }
-
-    pub(super) fn dispatch_focus_event_with_related(
-        &mut self,
-        target_id: NodeId,
-        related: Option<NodeId>,
-    ) -> bool {
-        let _batch = self.runtime.begin_batch();
-        let reason = self.input_state.pending_focus_reason;
-        let mut meta = EventMeta::new(target_id);
-        meta.set_related_target(related.map(crate::ui::EventTarget::bare));
-        meta.set_source(crate::ui::EventSource::Synthetic);
-        let event = FocusEvent { meta, reason };
-        let root_keys = self.scene.ui_root_keys.clone();
-        let mut handled = false;
-        let mut event_meta = event.meta.clone();
-        self.dispatch_scope(|scene, control| {
-            let arena = scene.arena();
-            let mut event = FocusEvent {
-                meta: event.meta.in_scene(scene),
-                ..event
-            };
-            for &root_key in root_keys.iter().rev() {
-                if crate::view::viewport::dispatch::dispatch_focus_bubble(
-                    arena, root_key, target_id, &mut event, control,
-                ) {
-                    handled = true;
-                    break;
-                }
-            }
-        });
-        let pending_actions = event_meta.take_viewport_listener_actions();
-        self.apply_viewport_listener_actions(pending_actions);
-        self.sync_focus_dispatch();
-        if handled {
-            self.request_redraw();
-        }
-        handled
-    }
-
-    #[doc(hidden)]
-    pub fn dispatch_blur_event(&mut self, target_id: NodeId) -> bool {
-        let _batch = self.runtime.begin_batch();
-        self.dispatch_blur_event_with_related(target_id, None)
-    }
-
-    pub(super) fn dispatch_blur_event_with_related(
-        &mut self,
-        target_id: NodeId,
-        related: Option<NodeId>,
-    ) -> bool {
-        let _batch = self.runtime.begin_batch();
-        let reason = self.input_state.pending_focus_reason;
-        let mut meta = EventMeta::new(target_id);
-        meta.set_related_target(related.map(crate::ui::EventTarget::bare));
-        meta.set_source(crate::ui::EventSource::Synthetic);
-        let event = BlurEvent { meta, reason };
-        let root_keys = self.scene.ui_root_keys.clone();
-        let mut handled = false;
-        let mut event_meta = event.meta.clone();
-        self.dispatch_scope(|scene, control| {
-            let arena = scene.arena();
-            let mut event = BlurEvent {
-                meta: event.meta.in_scene(scene),
-                ..event
-            };
-            for &root_key in root_keys.iter().rev() {
-                if crate::view::viewport::dispatch::dispatch_blur_bubble(
-                    arena, root_key, target_id, &mut event, control,
-                ) {
-                    handled = true;
-                    break;
-                }
-            }
-        });
-        let pending_actions = event_meta.take_viewport_listener_actions();
-        self.apply_viewport_listener_actions(pending_actions);
-        self.sync_focus_dispatch();
-        if handled {
-            self.request_redraw();
-        }
-        handled
-    }
-
     /// Dispatch a platform-neutral pointer event.
     ///
     /// Canonical entry point for backends (winit, web, headless). Internally
@@ -1437,24 +1287,6 @@ impl Viewport {
             event.delta_mode,
             event.phase,
         )
-    }
-
-    pub fn dispatch_platform_key_event(&mut self, event: &PlatformKeyEvent) -> bool {
-        let _batch = self.runtime.begin_batch();
-        let data = KeyEventData {
-            key: event.key,
-            characters: event.characters.clone(),
-            modifiers: event.modifiers,
-            repeat: event.repeat,
-            is_composing: event.is_composing,
-            location: crate::ui::KeyLocation::from_key(event.key),
-            timestamp: event.timestamp,
-        };
-        if event.pressed {
-            self.dispatch_key_down_event(data)
-        } else {
-            self.dispatch_key_up_event(data)
-        }
     }
 
     pub fn dispatch_platform_text_input(&mut self, event: &PlatformTextInput) -> bool {
@@ -1545,76 +1377,6 @@ impl Viewport {
         self.input_state.modifiers
     }
 
-    /// The stable ids of the nodes input is aimed at, taken before a commit
-    /// so [`Self::fix_up_input_targets`] can find the same elements after it.
-    pub(super) fn input_target_ids(&self) -> InputTargetIds {
-        let arena = &self.scene.node_arena;
-        let stable_id = |key: Option<crate::view::node_arena::NodeKey>| {
-            key.and_then(|key| arena.get(key))
-                .map(|node| node.element.stable_id())
-        };
-        InputTargetIds {
-            focused: stable_id(self.input_state.focused_node_id),
-        }
-    }
-
-    /// Keeps input aimed at the elements it was aimed at before a commit.
-    /// A focused element the commit rebuilt keeps focus under its new key,
-    /// and the new instance gets a focus event, since it starts unfocused.
-    /// One the commit removed loses it, as in the HTML focus fixup rule:
-    /// nothing is focused, key events go to the first root, and no blur
-    /// reaches the removed node. Capture on a node that is gone ends.
-    pub(super) fn fix_up_input_targets(&mut self, before: InputTargetIds) {
-        let arena = &self.scene.node_arena;
-        let live = |key: &crate::view::node_arena::NodeKey| arena.contains_key(*key);
-        if self
-            .input_state
-            .focused_node_id
-            .is_some_and(|key| !live(&key))
-        {
-            let rebuilt = before.focused.and_then(|id| arena.find_by_stable_id(id));
-            self.input_state.focused_node_id = rebuilt;
-            if rebuilt.is_none() && std::mem::take(&mut self.input_state.ime_enabled) {
-                self.pending_platform_requests
-                    .ime_commands
-                    .push(crate::platform::ImeCommand::Disable);
-            }
-        }
-        if self.dispatched_focus_node_id.is_some_and(|key| !live(&key)) {
-            self.dispatched_focus_node_id = None;
-        }
-        let input = &mut self.input_state;
-        input.keyboard_capture_node_id = input.keyboard_capture_node_id.filter(live);
-        input.pointer_capture_node_id = input.pointer_capture_node_id.filter(live);
-    }
-
-    pub(super) fn sync_focus_dispatch(&mut self) {
-        if self.scene.ui_root_keys.is_empty() {
-            return;
-        }
-
-        loop {
-            let desired = self.input_state.focused_node_id;
-            let dispatched = self.dispatched_focus_node_id;
-            if desired == dispatched {
-                break;
-            }
-
-            // Mark the in-flight target first so reentrant redraws triggered
-            // by focus/blur handlers do not redispatch the same focus change.
-            self.dispatched_focus_node_id = desired;
-
-            if let Some(prev_id) = dispatched {
-                // Blur's related_target = where focus is going next.
-                let _ = self.dispatch_blur_event_with_related(prev_id, desired);
-            }
-            if let Some(next_id) = desired {
-                // Focus's related_target = where focus came from.
-                let _ = self.dispatch_focus_event_with_related(next_id, dispatched);
-            }
-        }
-    }
-
     pub(super) fn resolve_cursor(&self) -> Cursor {
         if let Some(cursor) = self.cursor_override {
             return cursor;
@@ -1642,23 +1404,32 @@ impl Viewport {
     }
 }
 
-/// See [`Viewport::input_target_ids`].
-pub(super) struct InputTargetIds {
-    focused: Option<u64>,
-}
-
 impl Viewport {
     pub fn has_viewport_pointer_listeners(&self) -> bool {
         self.with_ui_runtime(crate::ui::has_viewport_pointer_hooks)
             && !self.input_state.pressed_pointer_buttons.is_empty()
     }
 
-    fn apply_viewport_listener_actions(&mut self, actions: Vec<EventCommand>) {
+    pub(super) fn apply_viewport_listener_actions(&mut self, actions: Vec<EventCommand>) {
+        self.queue_listener_actions(actions, crate::ui::FocusReason::Programmatic);
+        self.sync_focus_dispatch();
+    }
+
+    fn queue_listener_actions(
+        &mut self,
+        actions: Vec<EventCommand>,
+        reason: crate::ui::FocusReason,
+    ) {
         let mut selection_changed = false;
         for action in actions {
             match action {
                 EventCommand::SetFocus(node_id) => {
-                    self.set_focused_node_id(node_id);
+                    self.queue_focus(node_id, reason);
+                }
+                EventCommand::FocusRef(handle) => {
+                    if let Some(key) = self.scene.node_arena.resolve_node_ref(&handle) {
+                        self.queue_focus(Some(key), reason);
+                    }
                 }
                 EventCommand::SetCursor(cursor) => {
                     self.set_cursor(cursor);
@@ -1726,7 +1497,7 @@ impl Viewport {
                     }
                 }
                 EventCommand::KeyboardCapture(node_id) => {
-                    self.input_state.keyboard_capture_node_id = node_id;
+                    self.set_keyboard_capture(node_id);
                 }
                 EventCommand::Window(command) => {
                     self.pending_platform_requests.window_commands.push(command);
@@ -1868,12 +1639,10 @@ impl Viewport {
 
     pub fn clear_input_state(&mut self) {
         let _batch = self.runtime.begin_batch();
-        self.set_focused_node_id(None);
-        self.sync_focus_dispatch();
+        self.reset_focus();
         let previous_hovered_node_id = self.input_state.hovered_node_id;
         self.input_state = InputState::default();
         self.input_state.hovered_node_id = previous_hovered_node_id;
-        self.dispatched_focus_node_id = None;
         let root_keys = self.scene.ui_root_keys.clone();
         let pointer_data = synthetic_pointer_data(
             self.input_state
@@ -2418,34 +2187,6 @@ pub fn set_scroll_offset_by_id(
     walk(arena, root_key, stable_id, offset)
 }
 
-pub(crate) fn dispatch_key_down_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    _root_key: crate::view::node_arena::NodeKey,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut KeyDownEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let _batch = control.viewport.runtime.begin_batch();
-    if !arena.contains_key(target_key) {
-        return false;
-    }
-    dispatch_key_down_impl(arena, target_key, event, control)
-}
-
-pub(crate) fn dispatch_key_up_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    _root_key: crate::view::node_arena::NodeKey,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut KeyUpEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let _batch = control.viewport.runtime.begin_batch();
-    if !arena.contains_key(target_key) {
-        return false;
-    }
-    dispatch_key_up_impl(arena, target_key, event, control)
-}
-
 pub(crate) fn dispatch_text_input_bubble(
     arena: &crate::view::node_arena::NodeArena,
     _root_key: crate::view::node_arena::NodeKey,
@@ -2472,34 +2213,6 @@ pub(crate) fn dispatch_ime_preedit_bubble(
         return false;
     }
     dispatch_ime_preedit_impl(arena, target_key, event, control)
-}
-
-pub(crate) fn dispatch_focus_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    _root_key: crate::view::node_arena::NodeKey,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut FocusEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let _batch = control.viewport.runtime.begin_batch();
-    if !arena.contains_key(target_key) {
-        return false;
-    }
-    dispatch_focus_impl(arena, target_key, event, control)
-}
-
-pub(crate) fn dispatch_blur_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    _root_key: crate::view::node_arena::NodeKey,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut BlurEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let _batch = control.viewport.runtime.begin_batch();
-    if !arena.contains_key(target_key) {
-        return false;
-    }
-    dispatch_blur_impl(arena, target_key, event, control)
 }
 
 /// A viewport point relative to `key`'s box, `snapshot`.
@@ -2943,7 +2656,7 @@ fn find_scroll_handler_bubble(
     None
 }
 
-fn dispatch_key_down_impl(
+pub(super) fn dispatch_key_down_bubble(
     arena: &crate::view::node_arena::NodeArena,
     target_key: crate::view::node_arena::NodeKey,
     event: &mut KeyDownEvent,
@@ -2981,7 +2694,7 @@ fn dispatch_key_down_impl(
     dispatched
 }
 
-fn dispatch_key_up_impl(
+pub(super) fn dispatch_key_up_bubble(
     arena: &crate::view::node_arena::NodeArena,
     target_key: crate::view::node_arena::NodeKey,
     event: &mut KeyUpEvent,
@@ -3019,7 +2732,7 @@ fn dispatch_key_up_impl(
     dispatched
 }
 
-fn dispatch_focus_impl(
+pub(super) fn dispatch_focus_bubble(
     arena: &crate::view::node_arena::NodeArena,
     target_key: crate::view::node_arena::NodeKey,
     event: &mut FocusEvent,
@@ -3133,7 +2846,7 @@ fn dispatch_ime_preedit_impl(
     dispatched
 }
 
-fn dispatch_blur_impl(
+pub(super) fn dispatch_blur_bubble(
     arena: &crate::view::node_arena::NodeArena,
     target_key: crate::view::node_arena::NodeKey,
     event: &mut BlurEvent,
@@ -3449,34 +3162,6 @@ pub(crate) fn dispatch_drag_end_bubble(
         return false;
     }
     dispatch_drag_end_impl(arena, target_key, event, control)
-}
-
-/// Fire [`DragLeaveEvent`] at a specific node. Non-bubbling (no-bubble
-/// counterpart of `DragOver`), so no ancestor walk — matches
-/// `PointerLeaveEvent` shape.
-pub(crate) fn dispatch_drag_leave_to_key(
-    arena: &crate::view::node_arena::NodeArena,
-    key: crate::view::node_arena::NodeKey,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let _batch = control.viewport.runtime.begin_batch();
-    arena
-        .mutate_element_ref_with_invalidation(key, |element, cx| {
-            let snapshot = element.box_model_snapshot();
-            let target = crate::ui::EventTarget::snapshot(
-                key,
-                event_bounds(cx.arena(), key, &snapshot),
-                crate::ui::Rect::new(0.0, 0.0, snapshot.width, snapshot.height),
-            );
-            let mut meta = crate::ui::EventMeta::with_target(target);
-            meta.set_bubbles(false);
-            meta.set_source(crate::ui::EventSource::Synthetic);
-            let mut event = crate::ui::DragLeaveEvent { meta };
-            element.dispatch_drag_leave(&mut event, control, cx.arena(), key);
-            cx.invalidate(element.local_dirty_flags());
-            true
-        })
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

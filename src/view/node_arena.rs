@@ -416,6 +416,9 @@ pub struct NodeArena {
     /// - Callers that rebuild an element's identity in place should
     ///   refresh via [`Self::refresh_stable_id_index`].
     stable_id_index: FxHashMap<u64, NodeKey>,
+    // Keep the original last-write-wins index for reconciliation. Focus
+    // restoration also needs to know whether any displaced slots still live.
+    shadowed_stable_ids: FxHashMap<u64, Vec<NodeKey>>,
     stable_id_index_revision: u64,
     /// Deterministic insertion-order list of hosts that explicitly opted into
     /// pre-layout sync or post-layout paint preparation. Each dispatch checks
@@ -528,7 +531,9 @@ impl NodeArena {
         let key = self.slots.insert(node);
         self.render_change_observation.get_mut().take();
         if sid != 0 {
-            self.stable_id_index.insert(sid, key);
+            if let Some(old) = self.stable_id_index.insert(sid, key) {
+                self.shadowed_stable_ids.entry(sid).or_default().push(old);
+            }
             self.stable_id_index_revision = self.stable_id_index_revision.saturating_add(1);
         }
         if requires_arena_sync {
@@ -550,7 +555,9 @@ impl NodeArena {
             let element = node.element.borrow();
             let sid = element.stable_id();
             if sid != 0 {
-                self.stable_id_index.insert(sid, key);
+                if let Some(old) = self.stable_id_index.insert(sid, key) {
+                    self.shadowed_stable_ids.entry(sid).or_default().push(old);
+                }
                 self.stable_id_index_revision = self.stable_id_index_revision.saturating_add(1);
             }
             if element.requires_arena_sync() || element.requires_paint_resource_preparation() {
@@ -573,6 +580,7 @@ impl NodeArena {
         if self.stable_id_index.len() != index_len {
             self.stable_id_index_revision = self.stable_id_index_revision.saturating_add(1);
         }
+        self.prune_shadowed_ids();
         Some(node)
     }
 
@@ -622,6 +630,7 @@ impl NodeArena {
         }
         self.arena_sync_nodes
             .retain(|candidate| self.slots.contains_key(*candidate));
+        self.prune_shadowed_ids();
         removed
     }
 
@@ -651,6 +660,22 @@ impl NodeArena {
         (actual_id == 0 && self.taken_depths.borrow().contains_key(&key)).then_some(key)
     }
 
+    fn prune_shadowed_ids(&mut self) {
+        // A host can be temporarily replaced with a placeholder while removing
+        // resource slots. Inspect slot generations only, never re-index hosts.
+        self.shadowed_stable_ids.retain(|_, keys| {
+            keys.retain(|key| self.slots.contains_key(*key));
+            !keys.is_empty()
+        });
+    }
+
+    pub(crate) fn unique_stable_target(&self, id: u64) -> Option<NodeKey> {
+        if self.shadowed_stable_ids.contains_key(&id) {
+            return None;
+        }
+        self.find_by_stable_id(id)
+    }
+
     /// Borrow the full stable-id → NodeKey index. Used by the Phase A
     /// incremental commit path (`fiber_work`) which wants a
     /// `&FxHashMap<u64, NodeKey>` to pass into
@@ -667,12 +692,15 @@ impl NodeArena {
     /// Non-zero stable ids win by last-write order; duplicates produce a
     /// single index entry pointing at whichever slot is visited last.
     pub fn refresh_stable_id_index(&mut self) {
+        self.shadowed_stable_ids.clear();
         let mut rebuilt =
             FxHashMap::with_capacity_and_hasher(self.stable_id_index.len(), Default::default());
         for (key, node) in self.slots.iter() {
             let sid = node.element.borrow().stable_id();
-            if sid != 0 {
-                rebuilt.insert(sid, key);
+            if sid != 0
+                && let Some(old) = rebuilt.insert(sid, key)
+            {
+                self.shadowed_stable_ids.entry(sid).or_default().push(old);
             }
         }
         if rebuilt != self.stable_id_index {

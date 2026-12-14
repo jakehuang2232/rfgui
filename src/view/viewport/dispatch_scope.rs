@@ -42,6 +42,10 @@ impl DispatchScene {
         self.hovered
     }
 
+    pub(super) fn set_focus(&self, target: Option<NodeKey>) {
+        self.focused.set(target);
+    }
+
     pub(crate) fn focused_node_id(&self) -> Option<NodeKey> {
         self.focused.get()
     }
@@ -74,7 +78,7 @@ impl Viewport {
         let scene = DispatchScene {
             arena: std::mem::take(&mut self.scene.node_arena),
             hovered: self.input_state.hovered_node_id,
-            focused: Cell::new(self.input_state.focused_node_id),
+            focused: Cell::new(self.focused_node_id()),
         };
         let mut restore = ArenaRestore {
             viewport: self,
@@ -82,7 +86,7 @@ impl Viewport {
         };
         let ArenaRestore { viewport, scene } = &mut restore;
         let scene: &DispatchScene = scene;
-        let mut control = ViewportControl::for_dispatch(viewport, &scene.focused);
+        let mut control = ViewportControl::for_dispatch(viewport, scene);
         // `control` and the borrows of `scene` end here; dropping `restore`
         // then puts the arena back.
         f(scene, &mut control)

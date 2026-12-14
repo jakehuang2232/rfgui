@@ -143,12 +143,34 @@ pub struct ScrollIntoViewOptions {
     pub smooth: bool,
 }
 
+/// Independent delivery and listener decisions from one event dispatch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchOutcome {
+    /// The event reached a live target, even if it had no listeners.
+    pub dispatched: bool,
+    /// A listener explicitly claimed the operation.
+    pub handled: bool,
+    /// A listener cancelled the default action.
+    pub default_prevented: bool,
+    /// A listener stopped the event from bubbling further.
+    pub propagation_stopped: bool,
+}
+
+impl DispatchOutcome {
+    /// Whether the host may derive another action from this input.
+    pub fn allows_default(self) -> bool {
+        !self.handled && !self.default_prevented
+    }
+}
+
 /// Commands a handler can push onto the dispatch queue to request a
 /// viewport- or host-level side effect. Applied by the viewport after the
 /// event finishes bubbling.
 #[derive(Clone, Debug)]
 pub enum EventCommand {
     SetFocus(Option<NodeId>),
+    /// Resolve the binding against the receiving viewport after bubbling.
+    FocusRef(crate::ui::NodeRef),
     SetCursor(Option<Cursor>),
     SelectTextRangeAll(NodeId),
     SelectTextRange {
@@ -665,6 +687,15 @@ impl EventViewport {
             .push(EventCommand::SetCursor(cursor));
     }
 
+    /// Request focus for a bound host in this viewport. Invalid refs are ignored.
+    pub fn request_focus(&mut self, target: &crate::ui::NodeRef) {
+        self.state
+            .borrow_mut()
+            .viewport_listener_actions
+            .push(EventCommand::FocusRef(target.clone()));
+    }
+
+    /// The raw ID must come from this event's viewport. Use a ref across callbacks.
     pub fn set_focus(&mut self, node_id: Option<NodeId>) {
         self.state
             .borrow_mut()
