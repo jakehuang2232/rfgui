@@ -112,8 +112,10 @@ fn native_demo_window_drag() -> Result<(), String> {
         }
         let input_done = Instant::now();
         // Production render_frame rebuilds App only when state is dirty.
-        let root = rfgui::ui::render_root(|| {
-            rsx! { <MainScene initial_page={Some(Page::Containers)} /> }
+        let root = viewport.with_ui_runtime(|| {
+            rfgui::ui::render_root(|| {
+                rsx! { <MainScene initial_page={Some(Page::Containers)} /> }
+            })
         });
         let build_done = Instant::now();
         let observation = viewport.render_rsx_offscreen_for_test(

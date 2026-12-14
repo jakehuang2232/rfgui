@@ -95,8 +95,12 @@ fn inspector_labels_survive_enabling_scroll_in_complete_demo() -> Result<(), Str
             }
             // Match App::render_frame: preserve the root until state
             // requests a rebuild.
-            if root.is_none() || rfgui::ui::peek_state_dirty().needs_rebuild() {
-                root = Some(scene(case, Page::Welcome));
+            if root.is_none()
+                || viewport
+                    .with_ui_runtime(rfgui::ui::peek_state_dirty)
+                    .needs_rebuild()
+            {
+                root = Some(viewport.with_ui_runtime(|| scene(case, Page::Welcome)));
             }
             let output = viewport
                 .render_rsx_offscreen_for_test(

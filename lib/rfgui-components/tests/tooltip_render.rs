@@ -167,7 +167,7 @@ fn tooltip_glyphs_survive_nested_clips_and_hover_remounts() -> Result<(), String
                     }
                     let output = viewport
                         .render_rsx_offscreen_for_test(
-                            &scene(placement, rich),
+                            &viewport.with_ui_runtime(|| scene(placement, rich)),
                             gpu.device.clone(),
                             gpu.queue.clone(),
                             SIZE.map(|s| s * dpr),

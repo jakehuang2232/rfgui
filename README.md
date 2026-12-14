@@ -222,14 +222,18 @@ Prefer composing built-in elements when they can express the content.
 
 `rsx!` only describes a tree, like React's `createElement`: a `#[component]` in it stays a deferred description until a root render resolves it. The viewport runs `App::build` through `rfgui::ui::render_root`, so an app needs nothing more. A tree built anywhere else, such as in an event handler, renders once a later `App::build` places it in the tree.
 
-Code that drives a `Viewport` directly resolves the tree itself; `render_rsx` rejects a tree that still holds user components:
+Each `Viewport` owns its component state, globals, context, timers, event hooks and redraw queue. The same `global_state::<T>` in two windows creates two values. Pass application data explicitly when windows need to share it.
+
+The engine enters the viewport runtime for App callbacks, input dispatch and rendering. A host driving a viewport directly should resolve its tree in the same runtime before calling `render_rsx`.
 
 ```rust
 use rfgui::ui::{render_root, rsx};
 
-let tree = render_root(|| rsx! { <Card /> });
+let tree = viewport.with_ui_runtime(|| render_root(|| rsx! { <Card /> }));
 viewport.render_rsx(&tree)?;
 ```
+
+Register `ui::set_redraw_callback` inside `viewport.with_ui_runtime(...)` for each window. Create a `Binding` there too if updates can precede the first build. Standalone calls outside a viewport have a separate thread-local runtime. The host can call `ui::next_timer_deadline()` and `ui::run_due_timers(now)` outside a scope to service all windows on its thread.
 
 ## Key Semantics
 

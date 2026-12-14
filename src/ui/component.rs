@@ -686,7 +686,8 @@ mod p2a_walker_tests;
 ///
 /// `rsx!` only describes trees, so this is the sole place component render
 /// bodies run from the root. The viewport wraps `App::build` in it; code
-/// that drives a viewport directly calls it before `render_rsx`. A
+/// that drives a viewport directly calls it inside `Viewport::with_ui_runtime`
+/// before `render_rsx`. A
 /// description built anywhere else, such as in an event handler, stays
 /// deferred until a later root render places it in the tree.
 ///

@@ -261,8 +261,8 @@ fn native_controls_record_and_reuse_real_component_trees() -> Result<(), String>
     let gpu = gpu::Gpu::new()?;
     for case in CASES {
         for dpr in [1_u32, 2] {
-            let m = Model::new();
             let mut v = Viewport::new();
+            let m = v.with_ui_runtime(Model::new);
             let now = rfgui::time::Instant::now();
             let mut previous = None;
             let mut baseline: Option<Vec<u8>> = None;
@@ -274,7 +274,7 @@ fn native_controls_record_and_reuse_real_component_trees() -> Result<(), String>
                     state_rasters = 0;
                     interact(case, &m, &mut v, frame == 6);
                 }
-                let tree = scene(case, &m);
+                let tree = v.with_ui_runtime(|| scene(case, &m));
                 let o = v
                     .render_rsx_offscreen_for_test(
                         &tree,

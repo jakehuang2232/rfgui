@@ -145,24 +145,29 @@ fn viewport_drop_and_hook_unmount_cancel_only_their_own_timers() {
 
 #[test]
 fn animation_deadline_uses_existing_wakeup_without_dirtying_component_state() {
-    let _ = crate::ui::take_state_dirty();
+    let mut viewport = Viewport::new();
     let count = std::rc::Rc::new(std::cell::Cell::new(0));
     let notified = count.clone();
-    crate::ui::set_redraw_callback(move || notified.set(notified.get() + 1));
+    viewport.with_ui_runtime(|| {
+        crate::ui::set_redraw_callback(move || notified.set(notified.get() + 1))
+    });
     let now = Instant::now();
-    let mut viewport = Viewport::new();
     let root = commit_element(&mut viewport.scene.node_arena, Box::new(caret(now)));
     viewport.scene.ui_root_keys = vec![root];
     viewport.take_redraw_request();
     viewport.update_animation_frame_schedule(now);
     run_due_timers(now + Duration::from_millis(530));
     assert_eq!(count.get(), 1);
-    assert!(!crate::ui::peek_state_dirty().has_any());
+    assert!(
+        !viewport
+            .with_ui_runtime(crate::ui::peek_state_dirty)
+            .has_any()
+    );
     assert!(viewport.drain_platform_requests().request_redraw);
     assert_eq!(next_timer_deadline(), None);
     run_due_timers(now + Duration::from_secs(1));
     assert_eq!(count.get(), 1);
-    crate::ui::clear_redraw_callback();
+    viewport.with_ui_runtime(crate::ui::clear_redraw_callback);
 }
 
 #[test]

@@ -1,0 +1,249 @@
+//! Each viewport owns its UI state. The thread only selects the current owner
+//! while executing a synchronous callback. No TLS borrow spans user code.
+use super::*;
+use crate::time::timers::Timers;
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+
+thread_local! {
+    // Standalone ui::render_root and hooks keep working without a host.
+    static STANDALONE: Rc<RuntimeData> = Rc::default();
+    static ACTIVE: RefCell<Rc<RuntimeData>> = RefCell::new(STANDALONE.with(Rc::clone));
+    static NEXT_ID: Cell<u64> = const { Cell::new(0) };
+    // Non-owning index for Copy handles and hosts that pump all timers at once.
+    static LIVE: RefCell<BTreeMap<u64, Weak<RuntimeData>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+pub(crate) struct ViewportRuntime(Rc<RuntimeData>);
+
+/// IDs are thread-local and never reused. A handle cannot move to another thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RuntimeId(u64, PhantomData<Rc<()>>);
+
+impl RuntimeId {
+    pub(crate) fn current() -> Self {
+        ACTIVE.with(|slot| slot.borrow().id)
+    }
+
+    pub(crate) fn push(self, action: crate::ui::ViewportAction) {
+        let current = active();
+        let target = if current.id.0 == self.0 {
+            current
+        } else if self.0 == 0 {
+            STANDALONE.with(Rc::clone)
+        } else {
+            let Some(owner) = LIVE.with(|live| live.borrow().get(&self.0)?.upgrade()) else {
+                return;
+            };
+            owner
+        };
+        if !target.closed.get() {
+            target.actions.borrow_mut().push(action);
+            if matches!(action, crate::ui::ViewportAction::RequestRedraw) {
+                let _scope = target.enter();
+                request_state_wakeup();
+            }
+        }
+    }
+}
+
+pub(super) fn has_redraw_action() -> bool {
+    active()
+        .actions
+        .borrow()
+        .contains(&crate::ui::ViewportAction::RequestRedraw)
+}
+
+pub(crate) fn drain_actions() -> Vec<crate::ui::ViewportAction> {
+    active().actions.take()
+}
+
+pub(super) fn active() -> Rc<RuntimeData> {
+    ACTIVE.with(|slot| slot.borrow().clone())
+}
+
+#[must_use]
+pub(crate) struct RuntimeScope(Option<Rc<RuntimeData>>);
+
+impl Drop for RuntimeScope {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0.take() {
+            ACTIVE.with(|slot| slot.replace(previous));
+        }
+    }
+}
+
+impl RuntimeData {
+    pub(super) fn enter(self: &Rc<Self>) -> RuntimeScope {
+        ACTIVE.with(|slot| {
+            if Rc::ptr_eq(&slot.borrow(), self) {
+                RuntimeScope(None)
+            } else {
+                RuntimeScope(Some(slot.replace(self.clone())))
+            }
+        })
+    }
+}
+
+impl ViewportRuntime {
+    pub(crate) fn new() -> Self {
+        let id = NEXT_ID.with(|next| {
+            let id = next
+                .get()
+                .checked_add(1)
+                .expect("viewport runtime id exhausted");
+            next.set(id);
+            RuntimeId(id, PhantomData)
+        });
+        let data = Rc::new(RuntimeData {
+            id,
+            ..Default::default()
+        });
+        LIVE.with(|live| live.borrow_mut().insert(id.0, Rc::downgrade(&data)));
+        Self(data)
+    }
+
+    pub(crate) fn enter(&self) -> RuntimeScope {
+        self.0.enter()
+    }
+
+    pub(crate) fn begin_batch(&self) -> (scheduler::StateBatch, RuntimeScope) {
+        let scope = self.enter();
+        // Tuple fields drop in order: publish pending changes before restoring the caller.
+        (begin_state_batch(), scope)
+    }
+
+    pub(crate) fn timer(&self, callback: impl FnMut() + 'static) -> crate::time::timers::Timer {
+        self.0.timers.register(callback)
+    }
+}
+
+impl Drop for ViewportRuntime {
+    fn drop(&mut self) {
+        let _ = LIVE.try_with(|live| live.borrow_mut().remove(&self.0.id.0));
+        self.0.closed.set(true);
+        if ACTIVE.try_with(|_| ()).is_err() {
+            return;
+        }
+        let _scope = self.enter();
+        // Cleanup closures must observe their original globals and cannot wake another window.
+        drop(self.0.redraw_callback.take());
+        drop(self.0.timer_store.take());
+        drop(self.0.mount_store.take());
+    }
+}
+
+/// Inside a viewport, drive only its timers. Outside, keep the thread-wide host API.
+/// Snapshot weak references so a callback may destroy a later viewport.
+pub(super) fn for_timer_owners(mut visit: impl FnMut(&Timers)) {
+    let current = active();
+    if current.id.0 != 0 {
+        visit(&current.timers);
+        return;
+    }
+    let owners: Vec<_> = LIVE.with(|live| live.borrow().values().cloned().collect());
+    visit(&current.timers);
+    for owner in owners {
+        if let Some(owner) = owner.upgrade().filter(|owner| !owner.closed.get()) {
+            let _scope = owner.enter();
+            visit(&owner.timers);
+        }
+    }
+}
+
+// Typed projections let existing hook implementations borrow individual stores
+// independently, even during nested A -> B -> A calls.
+pub(super) struct Field<T>(fn(&RuntimeData) -> &T);
+
+impl<T> Field<T> {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        f((self.0)(&active()))
+    }
+}
+
+impl<T: Copy> Field<Cell<T>> {
+    pub(super) fn get(&self) -> T {
+        self.with(Cell::get)
+    }
+    pub(super) fn set(&self, value: T) {
+        self.with(|cell| cell.set(value))
+    }
+    pub(super) fn replace(&self, value: T) -> T {
+        self.with(|cell| cell.replace(value))
+    }
+}
+
+macro_rules! runtime_fields {
+    ($($(#[$attr:meta])* $key:ident => $name:ident: $ty:ty,)*) => {
+        #[derive(Default)]
+        pub(super) struct RuntimeData {
+            id: RuntimeId,
+            pub(super) closed: Cell<bool>,
+            pub(super) timers: Timers,
+            actions: RefCell<Vec<crate::ui::ViewportAction>>,
+            pub(crate) providers: Rc<crate::ui::context::Providers>,
+            $($(#[$attr])* $name: $ty,)*
+        }
+        $(pub(super) const $key: Field<$ty> = Field(|data| &data.$name);)*
+    };
+}
+
+runtime_fields! {
+    PENDING_STATE => pending_state: RefCell<Vec<Rc<dyn PendingState>>>,
+    BATCH_DEPTH => batch_depth: Cell<usize>,
+    FRAME_DEPTH => frame_depth: Cell<usize>,
+    FLUSHING_STATE => flushing_state: Cell<bool>,
+    WAKE_REQUESTED => wake_requested: Cell<bool>,
+    NOTIFYING_STATE => notifying_state: Cell<bool>,
+    STORE => store: RefCell<StateStore>,
+    GLOBAL_STORE => global_store: RefCell<FxHashMap<TypeId, Box<dyn Any>>>,
+    CONTEXT => context: RefCell<RenderContext>,
+    COMPONENT_KEY_STACK => component_key_stack: RefCell<Vec<Option<RsxKey>>>,
+    REDRAW_CALLBACK => redraw_callback: RefCell<Option<Rc<dyn Fn()>>>,
+    STATE_DIRTY => state_dirty: Cell<UiDirtyState>,
+    /// A build asked for another, after the frame that ran it took its dirty
+    /// state; the next build consumes it.
+    PENDING_REBUILD => pending_rebuild: Cell<bool>,
+    TIMER_STORE => timer_store: RefCell<FxHashMap<TimerHookKey, TimerEntry>>,
+    LIVE_TIMER_HOOKS => live_timer_hooks: RefCell<FxHashSet<TimerHookKey>>,
+    MOUNT_STORE => mount_store: RefCell<FxHashMap<MountHookKey, MountEntry>>,
+    LIVE_MOUNT_HOOKS => live_mount_hooks: RefCell<FxHashSet<MountHookKey>>,
+    VIEWPORT_POINTER_DOWN_HOOKS => viewport_pointer_down_hooks: RefCell<FxHashMap<ViewportPointerHookKey, ViewportPointerDownCallback>>,
+    VIEWPORT_POINTER_MOVE_HOOKS => viewport_pointer_move_hooks: RefCell<FxHashMap<ViewportPointerHookKey, ViewportPointerMoveCallback>>,
+    VIEWPORT_POINTER_UP_HOOKS => viewport_pointer_up_hooks: RefCell<FxHashMap<ViewportPointerHookKey, ViewportPointerUpCallback>>,
+    VIEWPORT_POINTER_STATE_HOOKS => viewport_pointer_state_hooks: RefCell<FxHashSet<ViewportPointerHookKey>>,
+    LIVE_VIEWPORT_POINTER_HOOKS => live_viewport_pointer_hooks: RefCell<FxHashSet<ViewportPointerHookKey>>,
+    VIEWPORT_POINTER_STATE => viewport_pointer_state: RefCell<ViewportPointerState>,
+    PENDING_MOUNTS => pending_mounts: RefCell<Vec<PendingMount>>,
+    /// Error boundaries around the walk in progress, innermost last.
+    BOUNDARY_STACK => boundary_stack: RefCell<Vec<Rc<BoundaryScope>>>,
+    /// Stack of in-progress memoized-component renders. Every registration of
+    /// a `ComponentKey`, `GlobalKey`, or timer hook while this stack is
+    /// non-empty is also recorded on the innermost frame so it can be
+    /// reattached on a future memo hit.
+    MEMO_STACK => memo_stack: RefCell<Vec<MemoFrame>>,
+}
+
+/// Standalone bindings may attach when a viewport first builds with them.
+pub(super) fn active_owner() -> Option<Weak<RuntimeData>> {
+    let runtime = active();
+    (runtime.id.0 != 0).then(|| Rc::downgrade(&runtime))
+}
+
+pub(crate) fn providers() -> Rc<crate::ui::context::Providers> {
+    active().providers.clone()
+}
+
+// Preserve pre-mount writes without flushing unrelated host work or committing
+// inside a render. They settle at the new owner's next batch boundary.
+pub(super) fn adopt_pending(target: StateTargetId) {
+    let pending = STANDALONE.with(|host| {
+        let mut queue = host.pending_state.borrow_mut();
+        let index = queue.iter().position(|item| item.target() == target)?;
+        Some(queue.remove(index))
+    });
+    if let Some(pending) = pending {
+        PENDING_STATE.with(|queue| queue.borrow_mut().push(pending));
+        request_state_wakeup();
+    }
+}

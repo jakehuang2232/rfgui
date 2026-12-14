@@ -90,12 +90,6 @@ struct Runner {
 impl Runner {
     fn new(app: Box<dyn App>, config: AppConfig) -> Self {
         let redraw = WebRedrawRequester::default();
-        let state_redraw = Rc::downgrade(&redraw.flag);
-        rfgui::ui::set_redraw_callback(move || {
-            if let Some(flag) = state_redraw.upgrade() {
-                flag.set(true);
-            }
-        });
         Self {
             pending_app: Rc::new(RefCell::new(Some(app))),
             config,
@@ -127,6 +121,7 @@ impl Runner {
         let clear_color = self.config.clear_color;
         let viewport_slot = self.viewport.clone();
         let pending_app = self.pending_app.clone();
+        let state_redraw = Rc::downgrade(&self.redraw.flag);
         spawn_local(async move {
             let loaded_from_manifest = load_declared_font_urls().await;
             let loaded_from_browser = load_browser_fonts().await.unwrap_or(0);
@@ -135,6 +130,13 @@ impl Runner {
             }
 
             let mut viewport = Viewport::new();
+            viewport.with_ui_runtime(|| {
+                rfgui::ui::set_redraw_callback(move || {
+                    if let Some(flag) = state_redraw.upgrade() {
+                        flag.set(true);
+                    }
+                });
+            });
             if let Some(app) = pending_app.borrow_mut().take() {
                 viewport.set_app(app);
             }

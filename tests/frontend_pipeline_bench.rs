@@ -31,8 +31,9 @@ impl App for BenchApp {
 #[ignore = "CPU benchmark; run alone without tracing or renderer-test-support"]
 fn state_build_commit_cpu_baseline() {
     for rows in [128, 512, 2048] {
-        let state = Binding::new(0usize);
         let mut viewport = Viewport::new();
+        // The first update precedes the first build. Bind to the frame queue up front.
+        let state = viewport.with_ui_runtime(|| Binding::new(0usize));
         viewport.set_app(Box::new(BenchApp {
             state: state.clone(),
             rows,

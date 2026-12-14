@@ -47,8 +47,12 @@ fn inspector_animation_switch_stops_and_restarts_demo_styles_and_particle_update
                     press_label(&mut viewport, label);
                     pointer_up_and_click(&mut viewport);
                 }
-                if root.is_none() || rfgui::ui::peek_state_dirty().needs_rebuild() {
-                    root = Some(scene(case, page));
+                if root.is_none()
+                    || viewport
+                        .with_ui_runtime(rfgui::ui::peek_state_dirty)
+                        .needs_rebuild()
+                {
+                    root = Some(viewport.with_ui_runtime(|| scene(case, page)));
                 }
                 viewport.render_rsx_offscreen_for_test(
                     root.as_ref().unwrap(),
