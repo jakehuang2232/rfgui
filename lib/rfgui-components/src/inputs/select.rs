@@ -189,7 +189,7 @@ fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
     };
 
     let mut root = rsx! {
-        <Element
+        <Element focusable
             style={{
                 max_width: Length::percent(100.0),
                 font_size: theme.typography.size.sm,
@@ -280,6 +280,7 @@ fn build_menu_node(menu_items: &[SelectMenuItem], anchor_name: &str) -> RsxNode 
             rsx! {
                 <Element
                     key={item.key}
+                    disabled={option_disabled}
                     style={{
                         layout: Layout::flex().row(),
                         width: Length::percent(100.0),

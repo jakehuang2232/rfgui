@@ -60,6 +60,7 @@ pub fn hit_test(
         ParentGate::Open,
         inherited_hit_clip(arena, root_key),
     )
+    .filter(|key| arena.interactive(*key))
 }
 
 pub fn hit_test_stacked(
@@ -76,6 +77,7 @@ pub fn hit_test_stacked(
             y: viewport_y,
         },
     )
+    .filter(|target| arena.interactive(target.target_key))
     .map(|target| (target.root_key, target.target_key))
 }
 
@@ -97,6 +99,7 @@ pub fn hit_test_roots(
             hit_test_subtree(arena, root_key, query, ParentGate::Open, None)
                 .map(|target_key| (root_index, target_key))
         })
+        .filter(|(_, key)| arena.interactive(*key))
 }
 
 fn hit_test_popup_stack(

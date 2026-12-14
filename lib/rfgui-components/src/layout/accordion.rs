@@ -93,7 +93,7 @@ fn AccordionView(
                 },
             }}
         >
-            <Element
+            <Element focusable disabled={disabled}
                 style={{
                     width: Length::percent(100.0),
                     layout: Layout::flex().align(Align::Center),

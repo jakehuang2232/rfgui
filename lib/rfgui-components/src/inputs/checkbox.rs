@@ -74,7 +74,7 @@ impl RsxComponent<CheckboxProps> for Checkbox {
         // the whole row, so a long one would push past the available width
         // instead of wrapping beside the box.
         rsx! {
-            <Element style={{
+            <Element focusable disabled={disabled} style={{
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.md,
             }}

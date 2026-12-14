@@ -102,3 +102,14 @@ fn lowering_max_length_normalizes_live_edit_state() {
     assert_eq!(text_area.ime_preedit_cursor, None);
     assert!(text_area.children_dirty);
 }
+
+#[test]
+fn outdent_preserves_reversed_selection_and_skips_an_unselected_last_line() {
+    let mut editor = ta("前\n    甲\n  乙\n    丙", 0);
+    editor.select_range(12, 2);
+    editor.outdent_lines();
+    assert_eq!(editor.content, "前\n甲\n乙\n    丙");
+    assert_eq!(editor.selection_anchor_char, Some(6));
+    assert_eq!(editor.selection_focus_char, Some(2));
+    assert_eq!(editor.cursor_char, 2);
+}

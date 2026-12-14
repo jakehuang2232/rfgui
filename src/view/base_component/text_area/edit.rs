@@ -90,6 +90,47 @@ impl TextArea {
         true
     }
 
+    /// Remove at most one indentation level per selected line. Keep selection
+    /// direction and cursor offsets in characters, including after non-ASCII text.
+    pub(super) fn outdent_lines(&mut self) {
+        let (start, end) = self
+            .selection_range_chars()
+            .unwrap_or((self.cursor_char, self.cursor_char));
+        let start_byte = byte_index_at_char(&self.content, start);
+        let line_start = self.content[..start_byte].rfind('\n').map_or(0, |i| i + 1);
+        let mut line_char = self.content[..line_start].chars().count();
+        let mut removed = 0;
+        let mut updated = self.content[..line_start].to_owned();
+        for line in self.content[line_start..].split_inclusive('\n') {
+            let trim = if line_char < end || line_char == start {
+                if line.starts_with('\t') {
+                    1
+                } else {
+                    line.bytes().take(4).take_while(|&b| b == b' ').count()
+                }
+            } else {
+                0
+            };
+            if trim > 0 {
+                let adjust = |n: usize| n - n.saturating_sub(line_char - removed).min(trim);
+                self.cursor_char = adjust(self.cursor_char);
+                self.selection_anchor_char = self.selection_anchor_char.map(adjust);
+                self.selection_focus_char = self.selection_focus_char.map(adjust);
+                removed += trim;
+            }
+            updated.push_str(&line[trim..]);
+            line_char += line.chars().count();
+        }
+        if removed != 0 {
+            self.content = updated;
+            self.mark_content_dirty();
+            self.reset_caret_blink();
+            self.clear_vertical_goal();
+            self.mark_caret_scroll_pending();
+            self.sync_bound_text();
+        }
+    }
+
     pub(super) fn delete_backspace(&mut self) -> bool {
         if self.delete_selected_text() {
             return true;

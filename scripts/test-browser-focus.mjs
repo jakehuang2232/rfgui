@@ -1,0 +1,130 @@
+// Launch a fresh Chrome profile and exercise browser focus with real Tab key events.
+// The WASM build is served only on loopback.
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const directory = resolve(process.argv[2] || 'target/browser-focus');
+const executable = process.env.CHROME_BIN || (process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : 'google-chrome');
+const index = `<!doctype html><meta charset="utf-8"><title>Starting</title>
+<button id="before">Before</button>
+<canvas id="app-canvas" tabindex="0" style="width:340px;height:280px"></canvas>
+<button id="after">After</button>
+<script type="module">
+globalThis.__RFGUI_BOOT__ = {hideBootOverlay(){globalThis.ready = true}};
+addEventListener("error", e => globalThis.failure = e.error?.stack || e.message);
+addEventListener("unhandledrejection", e => globalThis.failure = String(e.reason));
+const original = console.error;
+console.error = (...args) => { globalThis.lastError = args.join(" "); original(...args); };
+const {default: init} = await import("/rfgui.js");
+await init();
+</script>`;
+const server = createServer(async (request, response) => {
+  try {
+    if (request.url === '/') { response.setHeader('content-type', 'text/html'); response.end(index); return; }
+    const files = { '/rfgui.js': 'text/javascript', '/rfgui_bg.wasm': 'application/wasm' };
+    if (!files[request.url]) { response.writeHead(404).end(); return; }
+    response.setHeader('content-type', files[request.url]);
+    response.end(await readFile(join(directory, request.url.slice(1))));
+  } catch (error) { response.writeHead(500).end(String(error)); }
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const profile = await mkdtemp(join(tmpdir(), 'rfgui-browser-acceptance-'));
+const browser = spawn(executable, [
+  '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0',
+  '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+  '--disable-component-update', 'about:blank',
+], { stdio: ['ignore', 'ignore', 'pipe'] });
+let launchError;
+browser.on('error', error => { launchError = error; });
+let stderr = '';
+browser.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1_000_000); });
+let socket;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+try {
+  let port;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (launchError) throw launchError;
+    if (browser.exitCode !== null) throw new Error(`Chrome exited ${browser.exitCode}: ${stderr}`);
+    try { port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n'); break; }
+    catch { await pause(100); }
+  }
+  if (!port) throw new Error('Chrome debugging endpoint did not start');
+  socket = new WebSocket(`ws://127.0.0.1:${port[0]}${port[1]}`);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  let nextId = 0;
+  const pending = new Map();
+  socket.onmessage = ({data}) => {
+    const message = JSON.parse(data);
+    if (!message.id) return;
+    const request = pending.get(message.id);
+    if (!request) return;
+    clearTimeout(request.timer); pending.delete(message.id);
+    if (message.error) request.reject(new Error(JSON.stringify(message.error)));
+    else request.resolve(message.result);
+  };
+  const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 15000);
+    pending.set(id, {resolve, reject, timer});
+    socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
+  });
+  const version = await call('Browser.getVersion');
+  const { targetId } = await call('Target.createTarget', { url: `http://127.0.0.1:${server.address().port}/` });
+  const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
+  const evaluate = async expression => {
+    const read = await call('Runtime.evaluate', {expression, returnByValue: true}, sessionId);
+    if (read.exceptionDetails) throw new Error(JSON.stringify(read.exceptionDetails));
+    return read.result.value;
+  };
+  const state = () => evaluate(`({ready:!!globalThis.ready, target:document.activeElement?.id,
+    title:document.title, failure:globalThis.failure, detail:globalThis.lastError})`);
+  for (let attempt=0; attempt<300; ++attempt) {
+    const current = await state();
+    if (current.failure || attempt === 299) throw new Error(JSON.stringify(current));
+    if (current.ready) break;
+    await pause(100);
+  }
+  await evaluate('document.getElementById("before").focus()');
+  const steps = [];
+  async function tab(reverse, target, title) {
+    // Clear the previous witness so a stale title cannot satisfy a step.
+    await evaluate("document.title = 'No field event'");
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9,
+        modifiers: reverse ? 8 : 0}, sessionId);
+    }
+    const actual = await state();
+    steps.push(actual);
+    if (actual.failure || actual.target !== target || (actual.title !== (title ?? 'No field event'))) {
+      throw new Error(JSON.stringify({expected:{target, title},steps}));
+    }
+  }
+  await tab(false, 'app-canvas');
+  await tab(false, 'app-canvas', 'Name');
+  await tab(false, 'app-canvas', 'Email');
+  await tab(false, 'after');
+  await tab(true, 'app-canvas');
+  await tab(true, 'app-canvas', 'Email');
+  await tab(true, 'app-canvas', 'Name');
+  await tab(true, 'before');
+  const report = {browser:version.product, steps};
+  console.log(JSON.stringify(report));
+  await writeFile(join(directory,'browser-result.json'),JSON.stringify(report,null,2)+'\n');
+} catch (error) {
+  process.exitCode = 1;
+  const result = {status:'failed',error:String(error)};
+  await writeFile(join(directory,'browser-result.json'),JSON.stringify({result},null,2)+'\n');
+  console.error(error);
+} finally {
+  socket?.close();
+  await writeFile(join(directory,'chrome.stderr.log'),stderr);
+  if (browser.exitCode === null) browser.kill('SIGTERM');
+  await Promise.race([new Promise(resolve => browser.once('exit',resolve)),pause(2000)]);
+  server.close();
+  await rm(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+}

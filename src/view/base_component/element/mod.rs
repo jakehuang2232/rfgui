@@ -2614,6 +2614,11 @@ pub enum RetainedAbsoluteClipModeWitness {
 /// layout by [`Layoutable::prepare_paint_resources`]. Every visible mutation
 /// must invalidate all dependent dirty/property/topology state.
 pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::Any {
+    /// Whether this host accepts focus without an explicit interaction prop.
+    fn focusable_by_default(&self) -> bool {
+        false
+    }
+
     /// Returns immutable cross-frame identity for this live component.
     ///
     /// The value must be unique among live components and must equal

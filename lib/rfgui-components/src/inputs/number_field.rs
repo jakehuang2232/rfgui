@@ -122,7 +122,7 @@ where
         };
 
         rsx! {
-            <Element style={{
+            <Element disabled={disabled} style={{
                 layout: Layout::flex().row().align(Align::Center),
                 width: Length::percent(100.0),
                 gap: Length::px(4.0),

@@ -175,7 +175,7 @@ fn ToggleButtonView(
     };
 
     rsx! {
-        <Element
+        <Element focusable disabled={disabled}
             style={{
                 layout: Layout::flow()
                     .row()

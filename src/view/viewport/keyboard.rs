@@ -39,9 +39,19 @@ impl Viewport {
 
     fn dispatch_key(&mut self, data: KeyEventData, pressed: bool) -> DispatchOutcome {
         let _batch = self.runtime.begin_batch();
+        if pressed {
+            self.close_initial_focus();
+        }
         let Some(target) = self.keyboard_dispatch_target() else {
             return DispatchOutcome::default();
         };
+        let tab = pressed
+            && data.key == crate::platform::input::Key::Tab
+            && !data.is_composing
+            && !data
+                .modifiers
+                .intersects(Modifiers::CTRL | Modifiers::META | Modifiers::ALT);
+        let backwards = data.modifiers.shift();
         let mut meta = EventMeta::new(target);
         let dispatched = self.dispatch_scope(|scene, control| {
             let meta = meta.in_scene(scene);
@@ -53,13 +63,29 @@ impl Viewport {
                 dispatch::dispatch_key_up_bubble(scene.arena(), target, &mut event, control)
             }
         });
-        let outcome = DispatchOutcome {
+        let mut outcome = DispatchOutcome {
             dispatched,
             handled: meta.handled(),
             default_prevented: meta.default_prevented(),
             propagation_stopped: meta.propagation_stopped(),
         };
-        self.apply_viewport_listener_actions(meta.take_viewport_listener_actions());
+        self.queue_listener_actions(
+            meta.take_viewport_listener_actions(),
+            crate::ui::FocusReason::Programmatic,
+        );
+        let requested = self.has_focus_request();
+        self.sync_focus_dispatch();
+        if tab && outcome.allows_default() {
+            // A listener can direct focus or own the keyboard exclusively.
+            // Never advance a second time after its explicit decision.
+            outcome.handled = requested
+                || self.keyboard_capture_node_id().is_some()
+                || if backwards {
+                    self.focus_previous()
+                } else {
+                    self.focus_next()
+                };
+        }
         if dispatched {
             self.request_redraw();
         }

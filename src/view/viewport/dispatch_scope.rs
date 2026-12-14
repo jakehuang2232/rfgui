@@ -30,6 +30,7 @@ use crate::view::node_arena::{NodeArena, NodeKey};
 pub(crate) struct DispatchScene {
     arena: NodeArena,
     hovered: Option<NodeKey>,
+    pressed: Cell<Option<NodeKey>>,
     focused: Cell<Option<NodeKey>>,
 }
 
@@ -40,6 +41,14 @@ impl DispatchScene {
 
     pub(crate) fn hovered_node_id(&self) -> Option<NodeKey> {
         self.hovered
+    }
+
+    pub(super) fn set_pressed(&self, target: Option<NodeKey>) {
+        self.pressed.set(target);
+    }
+
+    pub(crate) fn is_pressed(&self, key: NodeKey) -> bool {
+        self.pressed.get() == Some(key)
     }
 
     pub(super) fn set_focus(&self, target: Option<NodeKey>) {
@@ -79,6 +88,7 @@ impl Viewport {
             arena: std::mem::take(&mut self.scene.node_arena),
             hovered: self.input_state.hovered_node_id,
             focused: Cell::new(self.focused_node_id()),
+            pressed: Cell::new(self.pressed_target()),
         };
         let mut restore = ArenaRestore {
             viewport: self,

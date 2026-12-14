@@ -21,11 +21,13 @@ enum Phase {
 
 #[derive(Default)]
 pub(super) struct FocusManager {
+    pub(super) navigation: navigation::Navigation,
     notified: Option<NodeId>,
     // Coalesce commands before the next notification. A request with no target means blur.
     pending: Option<Request>,
     phase: Phase,
     capture: Option<NodeId>,
+    initial_focus_closed: bool,
 }
 
 impl FocusManager {
@@ -33,13 +35,17 @@ impl FocusManager {
         self.pending.map_or(self.notified, |request| request.target)
     }
 
-    fn request(&mut self, arena: &NodeArena, target: Option<NodeId>, reason: FocusReason) {
-        if self.phase == Phase::Resetting || target.is_some_and(|id| !arena.contains_key(id)) {
-            return;
+    fn request(&mut self, arena: &NodeArena, target: Option<NodeId>, reason: FocusReason) -> bool {
+        if self.phase == Phase::Resetting
+            || target.is_some_and(|id| !arena.interaction_state(id).focusable)
+        {
+            return false;
         }
-        if self.target() != target {
-            self.pending = Some(Request { target, reason });
-        }
+        self.initial_focus_closed = true;
+        // A handler may explicitly preserve or clear the current target.
+        // Keep that decision until pointer defaults have been resolved.
+        self.pending = Some(Request { target, reason });
+        true
     }
 }
 
@@ -133,8 +139,11 @@ impl Viewport {
         let Some(key) = self.scene.node_arena.resolve_node_ref(target) else {
             return false;
         };
-        self.set_focused_node_id(Some(key));
-        true
+        let accepted =
+            self.focus
+                .request(&self.scene.node_arena, Some(key), FocusReason::Programmatic);
+        self.sync_focus_dispatch();
+        accepted
     }
 
     /// Compatibility API for live local IDs. Use request_focus for stored refs.
@@ -152,7 +161,7 @@ impl Viewport {
 
     pub(super) fn set_keyboard_capture(&mut self, target: Option<NodeId>) {
         if self.focus.phase != Phase::Resetting
-            && target.is_none_or(|key| self.scene.node_arena.contains_key(key))
+            && target.is_none_or(|key| self.scene.node_arena.interactive(key))
         {
             self.focus.capture = target;
         }
@@ -177,7 +186,72 @@ impl Viewport {
         if let Some(old) = self.focus.notified.take() {
             self.notify_focus(Notification::Blur, old, None, FocusReason::Programmatic);
         }
-        self.focus = FocusManager::default();
+        self.focus = FocusManager {
+            navigation: std::mem::take(&mut self.focus.navigation),
+            initial_focus_closed: true,
+            ..Default::default()
+        };
+    }
+
+    /// Snapshot for a local node. Missing keys have no interaction state.
+    pub fn node_state(&self, key: NodeId) -> Option<crate::ui::NodeState> {
+        let arena = &self.scene.node_arena;
+        if !arena.contains_key(key) {
+            return None;
+        }
+        let mut state = arena.interaction_state(key);
+        state.focused = self.focused_node_id() == Some(key);
+        state.hovered = self.input_state.hovered_node_id == Some(key);
+        state.pressed = self.pressed_target() == Some(key);
+        Some(state)
+    }
+
+    pub(super) fn pressed_target(&self) -> Option<NodeId> {
+        let click = self.input_state.pending_click?;
+        self.is_pointer_button_pressed(click.button)
+            .then_some(click.target_id)
+    }
+
+    pub(super) fn has_focus_request(&self) -> bool {
+        self.focus.pending.is_some()
+    }
+
+    pub(super) fn close_initial_focus(&mut self) {
+        self.focus.initial_focus_closed = true;
+    }
+
+    /// Resolve after registered hosts have selected their active children.
+    pub(super) fn sync_interaction(&mut self) {
+        let arena = &mut self.scene.node_arena;
+        let allowed = |key: &NodeId| arena.interactive(*key);
+        self.focus.capture = self.focus.capture.filter(allowed);
+        let input = &mut self.input_state;
+        input.pointer_capture_node_id = input.pointer_capture_node_id.filter(allowed);
+        input.pending_click = input
+            .pending_click
+            .filter(|click| allowed(&click.target_id));
+        if input
+            .drag_state
+            .as_ref()
+            .is_some_and(|drag| !allowed(&drag.source_id))
+        {
+            input.drag_state = None;
+        }
+        if self
+            .focus
+            .target()
+            .is_some_and(|key| !arena.interaction_state(key).focusable)
+        {
+            self.focus.request(arena, None, FocusReason::Programmatic);
+        }
+        if std::mem::take(&mut arena.auto_focus_pending) && !self.focus.initial_focus_closed {
+            self.focus.initial_focus_closed = true;
+            if let Some(target) = arena.initial_focus() {
+                self.focus
+                    .request(arena, Some(target), FocusReason::Programmatic);
+            }
+        }
+        self.sync_focus_dispatch();
     }
 
     pub(super) fn sync_focus_dispatch(&mut self) {
@@ -259,7 +333,8 @@ impl Viewport {
                 };
                 let node = arena.get(key)?;
                 (node.element.as_any().type_id() == identity.host
-                    && node.element.stable_id() == identity.stable_id)
+                    && node.element.stable_id() == identity.stable_id
+                    && arena.interaction_state(key).focusable)
                     .then_some(key)
             });
             self.focus.pending = None;

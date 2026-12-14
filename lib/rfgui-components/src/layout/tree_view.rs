@@ -841,6 +841,8 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
             // React-style key: identity = node.value. Sibling reorder /
             // insert / delete keep row state aligned via reconciliation.
             key={value.clone()}
+            disabled={disabled}
+            tab_index={-1}
             style={{
                 width: Length::percent(100.0),
                 height: Length::px(TREE_ITEM_ROW_HEIGHT_PX),

@@ -464,6 +464,7 @@ fn WindowView(
                     background: title_bar_background,
                     border_radius: BorderRadius::uniform(Length::px(0.0)).top(theme.radius.lg),
                 }}
+                tab_index={-1}
                 on_pointer_down={title_down}
             >
                 <Text style={{ color: title_text_color, font_weight: title_text_weight }}>{title}</Text>
@@ -491,6 +492,7 @@ fn WindowView(
                     width: Length::px(RESIZE_EDGE_THICKNESS * 2.0),
                     cursor: Cursor::EwResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_left_down}
             />
             <Element
@@ -503,6 +505,7 @@ fn WindowView(
                     width: Length::px(RESIZE_EDGE_THICKNESS * 2.0),
                     cursor: Cursor::EwResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_right_down}
             />
             <Element
@@ -515,6 +518,7 @@ fn WindowView(
                     height: Length::px(RESIZE_EDGE_THICKNESS * 2.0),
                     cursor: Cursor::NsResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_top_down}
             />
             <Element
@@ -527,6 +531,7 @@ fn WindowView(
                     height: Length::px(RESIZE_EDGE_THICKNESS * 2.0),
                     cursor: Cursor::NsResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_bottom_down}
             />
             <Element
@@ -539,6 +544,7 @@ fn WindowView(
                     height: Length::px(RESIZE_CORNER_SIZE),
                     cursor: Cursor::NwseResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_top_left_down}
             />
             <Element
@@ -551,6 +557,7 @@ fn WindowView(
                     height: Length::px(RESIZE_CORNER_SIZE),
                     cursor: Cursor::NeswResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_top_right_down}
             />
             <Element
@@ -563,6 +570,7 @@ fn WindowView(
                     height: Length::px(RESIZE_CORNER_SIZE),
                     cursor: Cursor::NeswResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_bottom_left_down}
             />
             <Element
@@ -575,6 +583,7 @@ fn WindowView(
                     height: Length::px(RESIZE_CORNER_SIZE),
                     cursor: Cursor::NwseResize,
                 }}
+                tab_index={-1}
                 on_pointer_down={resize_bottom_right_down}
             />
         </Element>

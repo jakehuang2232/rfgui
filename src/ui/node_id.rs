@@ -64,6 +64,24 @@ pub struct NodeState {
     pub pressed: bool,
     pub disabled: bool,
     pub visible: bool,
+    /// The node or one of its ancestors excludes this subtree from input.
+    pub inert: bool,
+    /// Whether the node can currently receive focus.
+    pub focusable: bool,
+    /// Effective index. Negative values support direct focus only.
+    pub tab_index: Option<i32>,
+}
+
+impl NodeState {
+    /// Whether this node can receive input, independent of focusability.
+    pub fn interactive(&self) -> bool {
+        self.visible && !self.disabled && !self.inert
+    }
+
+    /// Whether this node participates in sequential focus navigation.
+    pub fn tab_stop(&self) -> bool {
+        self.focusable && self.tab_index.is_some_and(|index| index >= 0)
+    }
 }
 
 /// ARIA role skeleton. Placeholder — no prop binding yet, so every live
@@ -285,9 +303,10 @@ impl<'a> EventTarget<'a> {
     pub fn state(&self) -> NodeState {
         let mut s = NodeState::default();
         if let Some(scene) = self.scene {
+            s = scene.arena().interaction_state(self.id);
             s.hovered = scene.hovered_node_id() == Some(self.id);
             s.focused = scene.focused_node_id() == Some(self.id);
-            s.visible = scene.arena().contains_key(self.id);
+            s.pressed = scene.is_pressed(self.id);
         }
         s
     }

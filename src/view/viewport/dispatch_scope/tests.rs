@@ -5,7 +5,7 @@ use crate::view::Element as RuntimeElementTag;
 
 fn host_tree() -> RsxNode {
     rsx! {
-        <RuntimeElementTag style={{
+        <RuntimeElementTag focusable style={{
             width: Length::px(100.0),
             height: Length::px(50.0),
         }} />

@@ -853,6 +853,8 @@ pub struct TextArea {
     pub(crate) placeholder_color: crate::style::Color,
     pub(crate) read_only: bool,
     pub(crate) multiline: bool,
+    indent_on_tab: Option<bool>,
+    navigate_next_tab: bool,
     pub(crate) auto_wrap: bool,
     pub(crate) max_length: Option<usize>,
     pub(crate) text_binding: Option<Binding<String>>,
@@ -954,6 +956,8 @@ impl Default for TextArea {
             placeholder_color: crate::style::Color::rgba(125, 133, 150, 255),
             read_only: false,
             multiline: true,
+            indent_on_tab: None,
+            navigate_next_tab: false,
             auto_wrap: true,
             max_length: None,
             text_binding: None,
@@ -1063,6 +1067,10 @@ impl TextArea {
 }
 
 impl ElementTrait for TextArea {
+    fn focusable_by_default(&self) -> bool {
+        true
+    }
+
     fn supports_retained_command_replay(&self) -> bool {
         true
     }
@@ -1657,6 +1665,7 @@ impl ElementTrait for TextArea {
                 "placeholder" => self.placeholder = as_owned_string(value, key)?,
                 "binding" => self.text_binding = Some(as_binding_string(value, key)?),
                 "multiline" => self.multiline = as_bool(value, key)?,
+                "tab_behavior" => self.indent_on_tab = Some(as_bool(value, key)?),
                 "auto_wrap" => self.auto_wrap = as_bool(value, key)?,
                 "read_only" => self.read_only = as_bool(value, key)?,
                 "max_length" => self.max_length = as_usize(value, key)?,
@@ -1744,6 +1753,14 @@ impl ElementTrait for TextArea {
                     self.placeholder = s;
                     self.mark_content_dirty();
                 }
+                PropApplyOutcome::Applied
+            }
+            "tab_behavior" => {
+                let Ok(v) = bool::from_prop_value(value) else {
+                    return PropApplyOutcome::DecodeFailed(name);
+                };
+                self.indent_on_tab = Some(v);
+                self.navigate_next_tab = false;
                 PropApplyOutcome::Applied
             }
             "multiline" => {
@@ -1880,6 +1897,11 @@ impl ElementTrait for TextArea {
                 }
                 PropApplyOutcome::Applied
             }
+            "tab_behavior" => {
+                self.indent_on_tab = None;
+                self.navigate_next_tab = false;
+                PropApplyOutcome::Applied
+            }
             "multiline" => {
                 self.multiline = true;
                 self.mark_content_dirty();
@@ -1932,6 +1954,7 @@ fn known_prop(name: &str) -> bool {
             | "on_render"
             | "placeholder"
             | "multiline"
+            | "tab_behavior"
             | "auto_wrap"
             | "read_only"
             | "max_length"

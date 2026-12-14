@@ -294,7 +294,7 @@ fn drag_leave_applies_focus_commands_after_the_scene_is_restored() {
             <Host on_drag_leave={move |e: &mut DragLeaveEvent| {
                 e.meta.viewport().request_focus(&requested);
             }}>
-                <Host node_ref={target.clone()} on_focus={move |_: &mut FocusEvent| {
+                <Host focusable node_ref={target.clone()} on_focus={move |_: &mut FocusEvent| {
                     notified.set(notified.get() + 1);
                 }} />
             </Host>

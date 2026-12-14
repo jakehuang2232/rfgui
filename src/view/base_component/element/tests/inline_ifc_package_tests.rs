@@ -371,9 +371,11 @@ fn text_area_projection_segment_wraps_when_first_fragment_cannot_fit_residue() {
                 )],
                 side_slots: vec![],
                 node_ref: None,
+                interaction: Default::default(),
             }],
             side_slots: vec![],
             node_ref: None,
+            interaction: Default::default(),
         },
     );
 

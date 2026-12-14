@@ -50,15 +50,14 @@ impl NodeArena {
         }
     }
 
-    /// Take `node_ref` out of an update's prop diff for `key` and apply it.
-    ///
-    /// Returns an error only when the new value is not a [`NodeRef`].
-    pub(crate) fn apply_node_ref_update(
+    /// Consume arena-owned props before forwarding a diff to the host.
+    pub(crate) fn apply_engine_props(
         &mut self,
         key: NodeKey,
         changed: &mut Vec<(&'static str, PropValue)>,
         removed: &mut Vec<&'static str>,
     ) -> Result<(), String> {
+        self.apply_interaction_update(key, changed, removed)?;
         if let Some(index) = changed.iter().position(|(name, _)| *name == NODE_REF_PROP) {
             let (_, value) = changed.remove(index);
             let node_ref = node_ref_from_prop(&value)?;

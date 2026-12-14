@@ -1193,6 +1193,7 @@ fn wrap_projection_children(
         children,
         side_slots: Vec::new(),
         node_ref: None,
+        interaction: Default::default(),
     }
 }
 
