@@ -5,7 +5,7 @@ mod context;
 mod error_boundary;
 mod event;
 mod focus;
-pub use focus::{FocusRing, InputModality};
+pub use focus::{FocusRing, InputModality, KeyboardActivation, RovingFocus};
 mod node_id;
 mod node_ref;
 pub(crate) mod work_profile;

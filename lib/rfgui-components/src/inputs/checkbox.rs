@@ -2,8 +2,8 @@ use crate::material_symbol::CheckIcon;
 use crate::use_theme;
 use rfgui::style::{Align, Border, Color, JustifyContent, Layout, Transition, TransitionProperty};
 use rfgui::ui::{
-    Binding, ClickHandlerProp, PointerEnterHandlerProp, PointerLeaveHandlerProp, RsxComponent,
-    RsxNode, props, rsx, use_state,
+    Binding, ClickHandlerProp, KeyboardActivation, PointerEnterHandlerProp,
+    PointerLeaveHandlerProp, RsxComponent, RsxNode, props, rsx, use_state,
 };
 use rfgui::view::{Element, Text};
 use std::rc::Rc;
@@ -74,7 +74,7 @@ impl RsxComponent<CheckboxProps> for Checkbox {
         // the whole row, so a long one would push past the available width
         // instead of wrapping beside the box.
         rsx! {
-            <Element focusable disabled={disabled} style={{
+            <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Space} style={{
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.md,
             }}

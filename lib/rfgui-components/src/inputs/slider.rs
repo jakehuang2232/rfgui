@@ -1,13 +1,14 @@
+use crate::keyboard::control_key;
 use crate::use_theme;
-
+use rfgui::platform::Key;
 use rfgui::style::flex;
 use rfgui::style::{
     Align, Cursor, JustifyContent, Layout, Length, Operator, Position, TextWrap, Transition,
     TransitionProperty,
 };
 use rfgui::ui::{
-    Binding, RsxComponent, RsxNode, on_pointer_down, on_pointer_move, on_pointer_up, props, rsx,
-    use_state,
+    Binding, RsxComponent, RsxNode, on_key_down, on_pointer_down, on_pointer_move, on_pointer_up,
+    props, rsx, use_state,
 };
 use rfgui::view::{Element, Text};
 
@@ -32,8 +33,9 @@ impl RsxComponent<SliderProps> for Slider {
         let value = props.value.unwrap_or(30.0);
         let has_binding = props.binding.is_some();
         let binding = props.binding.clone().unwrap_or_else(|| Binding::new(value));
-        let min = props.min.unwrap_or(0.0);
-        let max = props.max.unwrap_or(100.0);
+        let min = props.min.filter(|n| n.is_finite()).unwrap_or(0.0);
+        let max = props.max.filter(|n| n.is_finite()).unwrap_or(100.0);
+        let (min, max) = (min.min(max), min.max(max));
         let step_count = resolve_option_count(min, max, props.option_count);
         let disabled = props.disabled.unwrap_or(false);
         let label = props.label.clone();
@@ -52,7 +54,7 @@ impl RsxComponent<SliderProps> for Slider {
         let dragging = use_state(|| false);
         let dragging_binding = dragging.binding();
 
-        let value = value_binding.get().clamp(min, max);
+        let value = value_binding.get().max(min).min(max);
         let ratio = value_ratio(value, min, max);
         let thumb_left_percent = ratio as f32 * 100.0;
         let is_dragging = dragging_binding.get();
@@ -64,6 +66,29 @@ impl RsxComponent<SliderProps> for Slider {
         } else {
             slider_theme.grab_background.clone()
         };
+
+        let keys = value_binding.clone();
+        let key_down = on_key_down(move |event| {
+            let Some(key) = control_key(event) else {
+                return;
+            };
+            let last = step_count - 1;
+            let current = keys.get_committed().clamp(min, max);
+            let index = (value_ratio(current, min, max) * last as f64).round() as usize;
+            let page = last.div_ceil(10);
+            let next = match key {
+                Key::ArrowRight | Key::ArrowUp => index.saturating_add(1),
+                Key::ArrowLeft | Key::ArrowDown => index.saturating_sub(1),
+                Key::PageUp => index.saturating_add(page),
+                Key::PageDown => index.saturating_sub(page),
+                Key::Home => 0,
+                Key::End => last,
+                _ => return,
+            };
+            keys.set(value_at_index(next, min, max, last));
+            event.meta.mark_handled();
+            event.meta.stop_propagation();
+        });
 
         let mouse_down = if disabled {
             None
@@ -150,6 +175,7 @@ impl RsxComponent<SliderProps> for Slider {
                         slider_theme.frame_background.clone()
                     },
                 }}
+                on_key_down={key_down}
                 on_pointer_down={mouse_down}
                 on_pointer_move={mouse_move}
                 on_pointer_up={mouse_up}
@@ -189,7 +215,7 @@ impl RsxComponent<SliderProps> for Slider {
                             color: if disabled { theme.color.text.disabled.clone() } else { theme.color.text.primary.clone() }
                         }}
                     >
-                        {format!("{value:.0}")}
+                        {format!("{value:.6}").trim_end_matches('0').trim_end_matches('.').to_owned()}
                     </Text>
                 </Element>
                 <Element style={{
@@ -226,7 +252,9 @@ fn resolve_option_count(min: f64, max: f64, configured: Option<usize>) -> usize 
         return count.max(1);
     }
 
-    ((max - min).abs().round() as usize + 1).max(1)
+    ((max - min).abs().round() as usize)
+        .saturating_add(1)
+        .max(2)
 }
 
 fn value_ratio(value: f64, min: f64, max: f64) -> f64 {
@@ -253,6 +281,15 @@ fn value_from_drag_position(
     }
 
     let snapped_index = (ratio * (step_count - 1) as f64).round() as usize;
-    let snapped_ratio = snapped_index as f64 / (step_count - 1) as f64;
-    min + (max - min) * snapped_ratio
+    value_at_index(snapped_index, min, max, step_count - 1)
+}
+
+fn value_at_index(index: usize, min: f64, max: f64, last: usize) -> f64 {
+    if index == 0 || last == 0 {
+        min
+    } else if index >= last {
+        max
+    } else {
+        min + (max - min) * (index as f64 / last as f64)
+    }
 }

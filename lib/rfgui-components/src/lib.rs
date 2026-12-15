@@ -1,4 +1,5 @@
 mod inputs;
+mod keyboard;
 mod layout;
 pub mod material_symbol;
 mod theme;

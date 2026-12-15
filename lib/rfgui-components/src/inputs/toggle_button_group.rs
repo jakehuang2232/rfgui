@@ -3,8 +3,8 @@ use crate::inputs::toggle_button::ToggleButton;
 use crate::use_theme;
 use rfgui::style::{Border, ClipMode, Color, ColorLike, CrossSize, Layout, Length, Position};
 use rfgui::ui::{
-    Binding, ClickEvent, IntoOptionalProp, Provider, RsxComponent, RsxNode, RsxTag, component,
-    global_state, props, rsx,
+    Binding, ClickEvent, IntoOptionalProp, Provider, RovingFocus, RsxComponent, RsxNode, RsxTag,
+    component, on_key_down, props, rsx, use_state,
 };
 use rfgui::view::Element;
 use std::any::TypeId;
@@ -137,10 +137,11 @@ fn ToggleButtonGroupView(
     let full_width = full_width.unwrap_or(false);
     let disabled = disabled.unwrap_or(false);
 
-    let binding = value
-        .clone()
-        .unwrap_or_else(|| global_state::<Option<String>>(|| None).binding())
-        .snapshot();
+    let local = use_state(|| None::<String>);
+    let binding = value.clone().unwrap_or_else(|| local.binding()).snapshot();
+    let key_down = on_key_down(move |event| {
+        crate::keyboard::move_group(event, orientation == ToggleOrientation::Vertical, true);
+    });
 
     let ctx = ToggleButtonGroupContext {
         in_group: true,
@@ -189,7 +190,7 @@ fn ToggleButtonGroupView(
 
     rsx! {
         <Provider::<ToggleButtonGroupContext> value={ctx}>
-            <Element style={{
+            <Element roving={RovingFocus::Group} on_key_down={key_down} style={{
                 width: width,
                 layout: layout,
                 border: border,

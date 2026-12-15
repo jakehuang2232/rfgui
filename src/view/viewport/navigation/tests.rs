@@ -316,3 +316,63 @@ fn keyed_root_reorder_invalidates_the_cached_order() {
     assert_eq!(v.focused_node_id(), Some(old[1]));
     assert_eq!(v.navigation_builds(), 2);
 }
+
+#[test]
+fn roving_stops_are_live_for_direct_focus_nested_groups_and_disabled_items() {
+    use crate::ui::RovingFocus::{Group, Item, Preferred};
+    let tree = |disabled: bool| {
+        rsx! {
+            <Host roving={Group}>
+                <Host focusable roving={Item}/>
+                <Host focusable roving={Preferred} disabled={disabled}/>
+                <Host roving={Group}>
+                    <Host focusable roving={Item}/>
+                    <Host focusable roving={Item}/>
+                </Host>
+            </Host>
+        }
+    };
+    let mut v = mount(tree(false));
+    let items = children(&v);
+    let nested = v.node_arena().children_of(items[2]);
+    assert!(tab(&mut v, false).handled);
+    assert_eq!(v.focused_node_id(), Some(items[1]));
+    v.set_focused_node_id(Some(items[0]));
+    assert!(v.node_state(items[0]).unwrap().tab_stop());
+    assert!(!v.node_state(items[1]).unwrap().tab_stop());
+    assert!(tab(&mut v, false).handled);
+    assert_eq!(v.focused_node_id(), Some(nested[0]));
+    v.set_focused_node_id(Some(nested[1]));
+    assert!(tab(&mut v, true).handled);
+    assert_eq!(v.focused_node_id(), Some(items[0]));
+    v.set_focused_node_id(Some(items[1]));
+    v.render_rsx(&tree(true)).unwrap();
+    assert_eq!(v.focused_node_id(), None);
+    assert!(v.node_state(items[0]).unwrap().tab_stop());
+    assert!(!v.node_state(nested[0]).unwrap().tab_stop());
+    assert!(v.node_state(nested[1]).unwrap().tab_stop());
+}
+
+#[test]
+fn text_area_key_handler_can_veto_editing_and_be_removed_without_remounting() {
+    let text = Binding::new("a".to_owned());
+    let mut v = mount(rsx! {
+        <TextArea auto_focus binding={text.clone()} on_key_down={|e:&mut KeyDownEvent| {
+            if e.key.key == Key::Backspace { e.meta.prevent_default(); }
+        }}/>
+    });
+    let editor = v.focused_node_id().unwrap();
+    let end = key(Key::End, Modifiers::empty());
+    let delete = key(Key::Backspace, Modifiers::empty());
+    assert!(v.dispatch_platform_key_event_outcome(&end).handled);
+    assert!(
+        v.dispatch_platform_key_event_outcome(&delete)
+            .default_prevented
+    );
+    assert_eq!(text.snapshot().get(), "a");
+    v.render_rsx(&rsx! {<TextArea auto_focus binding={text.clone()}/>})
+        .unwrap();
+    assert_eq!(v.focused_node_id(), Some(editor));
+    assert!(v.dispatch_platform_key_event_outcome(&delete).handled);
+    assert_eq!(text.snapshot().get(), "");
+}

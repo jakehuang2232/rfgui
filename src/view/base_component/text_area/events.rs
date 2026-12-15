@@ -549,6 +549,12 @@ impl EventTarget for TextArea {
             }
             return;
         }
+        if let Some(handler) = &self.on_key_down {
+            handler.call(event);
+            if event.meta.handled() || event.meta.default_prevented() {
+                return;
+            }
+        }
         let key = event.key.key;
         let modifiers = event.key.modifiers;
         let shift = modifiers.shift();

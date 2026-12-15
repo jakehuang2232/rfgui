@@ -57,9 +57,9 @@ use rfgui::style::{
     TextWrap, Transform, Transition, TransitionProperty,
 };
 use rfgui::ui::{
-    Binding, ClickHandlerProp, DragEffect, RsxComponent, RsxNode, component, on_drag_end,
-    on_drag_leave, on_drag_over, on_drag_start, on_drop, on_pointer_down, on_pointer_move,
-    on_pointer_up, props, rsx, use_state,
+    Binding, ClickHandlerProp, DragEffect, KeyboardActivation, RovingFocus, RsxComponent, RsxNode,
+    component, on_drag_end, on_drag_leave, on_drag_over, on_drag_start, on_drop, on_key_down,
+    on_pointer_down, on_pointer_move, on_pointer_up, props, rsx, use_state,
 };
 use rfgui::view::{Element, Text};
 
@@ -400,6 +400,7 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
     let drag_enabled = on_move.is_some();
 
     let mut row_nodes: Vec<RsxNode> = Vec::new();
+    let mut rows = Vec::new();
     for node in nodes {
         emit_rows(
             node,
@@ -415,12 +416,73 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
             &drop_target,
             on_move.as_ref(),
             drag_enabled,
+            &mut rows,
             &mut row_nodes,
         );
     }
 
+    let key_down = on_key_down(move |event| {
+        use rfgui::platform::Key;
+        let Some(key) = crate::keyboard::focused_key(event) else {
+            return;
+        };
+        if !matches!(key, Key::ArrowRight | Key::ArrowLeft) {
+            return crate::keyboard::move_group(event, true, false);
+        }
+        let group = event.meta.current_target();
+        let Some(index) = group
+            .roving_items()
+            .position(|id| id == Some(event.meta.target_id()))
+        else {
+            return;
+        };
+        let Some(row) = rows.get(index) else { return };
+        let right = key == Key::ArrowRight;
+        let open = expanded.get_committed().contains(&row.value);
+        if row.branch && right != open {
+            let value = row.value.clone();
+            expanded.update(move |values| {
+                if right {
+                    if !values.contains(&value) {
+                        values.push(value);
+                    }
+                } else {
+                    values.retain(|v| v != &value);
+                }
+            });
+        } else {
+            let target = if right {
+                // Only direct children belong to this step. A disabled child
+                // must not redirect focus into a different branch.
+                rows.iter()
+                    .zip(group.roving_items())
+                    .skip(index + 1)
+                    .take_while(|(child, _)| child.depth > row.depth)
+                    .find_map(|(child, id)| id.filter(|_| child.depth == row.depth + 1))
+            } else {
+                // Skip disabled ancestors without crossing into a sibling.
+                let mut depth = row.depth;
+                rows.iter()
+                    .zip(group.roving_items())
+                    .take(index)
+                    .rev()
+                    .find_map(|(parent, id)| {
+                        if parent.depth >= depth {
+                            return None;
+                        }
+                        depth = parent.depth;
+                        id
+                    })
+            };
+            if let Some(id) = target {
+                event.meta.viewport().set_focus(Some(id));
+            }
+        }
+        event.meta.mark_handled();
+        event.meta.stop_propagation();
+    });
     rsx! {
-        <Element style={{
+        <Element roving={RovingFocus::Group} on_key_down={key_down} style={{
             width: Length::percent(100.0),
             layout: Layout::flow().column().no_wrap(),
             background: theme.color.layer.surface.clone(),
@@ -428,6 +490,12 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
             {row_nodes}
         </Element>
     }
+}
+
+struct VisibleRow<V> {
+    value: V,
+    depth: usize,
+    branch: bool,
 }
 
 fn emit_rows<V: Clone + PartialEq + std::hash::Hash + 'static>(
@@ -444,6 +512,7 @@ fn emit_rows<V: Clone + PartialEq + std::hash::Hash + 'static>(
     drop_target_binding: &Binding<Option<(V, DropPosition)>>,
     on_move: Option<&Rc<dyn Fn(TreeMoveEvent<V>)>>,
     drag_enabled: bool,
+    rows: &mut Vec<VisibleRow<V>>,
     out: &mut Vec<RsxNode>,
 ) {
     let is_expanded = expanded_set.iter().any(|x| x == node.value());
@@ -452,6 +521,11 @@ fn emit_rows<V: Clone + PartialEq + std::hash::Hash + 'static>(
         .filter(|(v, _)| v == node.value())
         .map(|(_, p)| p.clone());
 
+    rows.push(VisibleRow {
+        value: node.value().clone(),
+        depth,
+        branch: node.is_branch(),
+    });
     out.push(render_row(
         node,
         depth,
@@ -486,6 +560,7 @@ fn emit_rows<V: Clone + PartialEq + std::hash::Hash + 'static>(
                 drop_target_binding,
                 on_move,
                 drag_enabled,
+                rows,
                 out,
             );
         }
@@ -842,7 +917,9 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
             // insert / delete keep row state aligned via reconciliation.
             key={value.clone()}
             disabled={disabled}
-            tab_index={-1}
+            focusable
+            roving={if is_selected { RovingFocus::Preferred } else { RovingFocus::Item }}
+            keyboard_activation={KeyboardActivation::Button}
             style={{
                 width: Length::percent(100.0),
                 height: Length::px(TREE_ITEM_ROW_HEIGHT_PX),

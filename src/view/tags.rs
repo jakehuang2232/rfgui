@@ -78,6 +78,12 @@ pub enum SvgSource {
 pub struct ElementPropSchema {
     /// While mounted, restrict interaction to this dialog and its owned popup roots.
     pub modal: Option<bool>,
+    /// Opt into keyboard clicks when focused. Does not implicitly set focusable.
+    pub keyboard_activation: Option<crate::ui::KeyboardActivation>,
+    /// Group or item participating in roving Tab navigation.
+    pub roving: Option<crate::ui::RovingFocus>,
+    /// Reveal a newly active descendant of the focused control after layout.
+    pub active_descendant: Option<bool>,
     /// Join a modal from a separate subtree or viewport root in the same viewport.
     pub scope_owner: Option<crate::ui::NodeRef>,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
@@ -692,6 +698,8 @@ pub struct TextAreaPropSchema {
     pub content: Option<String>,
     pub binding: Option<crate::ui::Binding<String>>,
     pub style: Option<ElementStylePropSchema>,
+    /// Runs before built-in editing commands, outside IME composition.
+    pub on_key_down: Option<KeyDownHandlerProp>,
     pub on_focus: Option<TextAreaFocusHandlerProp>,
     /// Projects content ranges as RSX built from host tags only; see
     /// `TextAreaRenderString::range`.
@@ -795,6 +803,15 @@ impl Element {
         with_engine_props!(node, props);
         if props.modal == Some(true) {
             node = node.with_prop("modal", true);
+        }
+        if props.active_descendant == Some(true) {
+            node = node.with_prop("active_descendant", true);
+        }
+        if let Some(role) = props.roving {
+            node = node.with_prop("roving", role.into_prop_value());
+        }
+        if let Some(policy) = props.keyboard_activation {
+            node = node.with_prop("keyboard_activation", policy.into_prop_value());
         }
         if let Some(owner) = props.scope_owner {
             node = node.with_prop("scope_owner", owner.into_prop_value());
@@ -945,6 +962,9 @@ impl TextArea {
         }
         if let Some(handler) = props.on_blur {
             node = node.with_prop("on_blur", handler);
+        }
+        if let Some(handler) = props.on_key_down {
+            node = node.with_prop("on_key_down", handler);
         }
         if let Some(handler) = props.on_change {
             node = node.with_prop("on_change", handler);
@@ -1462,6 +1482,18 @@ macro_rules! impl_lowered_style_prop_value {
             }
         }
     };
+}
+
+impl FromPropValue for crate::ui::RovingFocus {
+    fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
+        from_shared_prop_value(value, "RovingFocus")
+    }
+}
+
+impl FromPropValue for crate::ui::KeyboardActivation {
+    fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
+        from_shared_prop_value(value, "KeyboardActivation")
+    }
 }
 
 impl FromPropValue for crate::ui::FocusRing {

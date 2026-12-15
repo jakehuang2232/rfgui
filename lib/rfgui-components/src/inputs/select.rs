@@ -1,8 +1,10 @@
 use std::any::Any;
 use std::rc::Rc;
 
+use crate::keyboard::control_key;
 use crate::material_symbol::ExpandMoreIcon;
 use crate::use_theme;
+use rfgui::platform::Key;
 use rfgui::style::flex;
 use rfgui::style::{
     Align, Angle, ClipMode, Collision, CollisionBoundary, Color, ColorLike, CrossSize, Layout,
@@ -10,7 +12,8 @@ use rfgui::style::{
 };
 use rfgui::ui::{
     Binding, BlurHandlerProp, ClickHandlerProp, FocusHandlerProp, KeyDownHandlerProp,
-    PointerDownHandlerProp, RsxComponent, RsxNode, component, props, rsx, use_state,
+    KeyboardActivation, PointerDownHandlerProp, RsxComponent, RsxNode, component, props, rsx,
+    use_state,
 };
 use rfgui::view::{Element, Text};
 
@@ -34,7 +37,7 @@ struct SelectMenuItem {
     label: String,
     selected: bool,
     disabled: bool,
-    on_select: ClickHandlerProp,
+    on_select: Rc<dyn Fn()>,
 }
 
 impl<DataType, ValueType> RsxComponent<SelectProps<DataType, ValueType>>
@@ -62,13 +65,7 @@ where
                     .unwrap_or(false);
                 let selected = value == selected_value;
                 let value_binding = props.value.clone();
-                let on_select = ClickHandlerProp::new(move |event| {
-                    if disabled {
-                        return;
-                    }
-                    value_binding.set(value.clone());
-                    event.meta.stop_propagation();
-                });
+                let on_select = Rc::new(move || value_binding.set(value.clone()));
 
                 SelectMenuItem {
                     key: index,
@@ -112,92 +109,132 @@ where
     }
 }
 
+fn active_option(items: &[SelectMenuItem], active: Option<usize>) -> Option<usize> {
+    active
+        .filter(|&i| items.get(i).is_some_and(|item| !item.disabled))
+        .or_else(|| {
+            items
+                .iter()
+                .position(|item| item.selected && !item.disabled)
+        })
+        .or_else(|| items.iter().position(|item| !item.disabled))
+}
+
 #[component]
 fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
     const SELECT_TRIGGER_ANCHOR: &str = "__rfgui_select_trigger_anchor";
-
-    let fallback_open = use_state(|| false);
-    let open_binding = fallback_open.binding();
-    let fallback_focused = use_state(|| false);
-    let focused_binding = fallback_focused.binding();
-    let was_focused_on_pointer_down = use_state(|| false);
-    let was_focused_on_pointer_down_binding = was_focused_on_pointer_down.binding();
-    let is_open = open_binding.get();
-    let is_focused = focused_binding.get();
+    let open = use_state(|| false).binding();
+    let active = use_state(|| None::<usize>).binding();
+    let was_open = use_state(|| false).binding();
+    let is_open = open.get();
+    let current = active_option(menu_items, active.get());
     let theme = use_theme().0;
+    let items: Rc<[SelectMenuItem]> = Rc::from(menu_items);
 
-    let pseudo_focus = {
-        let open_binding = open_binding.clone();
-        let focused_binding = focused_binding.clone();
+    let focus = {
+        let open = open.clone();
+        let active = active.clone();
         FocusHandlerProp::new(move |event| {
-            focused_binding.set(true);
-            open_binding.set(true);
+            if event.meta.target_id() == event.meta.current_target_id() {
+                active.set(None);
+                open.set(true);
+            }
+        })
+    };
+    let blur = {
+        let open = open.clone();
+        let active = active.clone();
+        BlurHandlerProp::new(move |_| {
+            active.set(None);
+            open.set(false);
+        })
+    };
+    let key_down = {
+        let items = items.clone();
+        let open = open.clone();
+        let active = active.clone();
+        KeyDownHandlerProp::new(move |event| {
+            if event.key.key == Key::Tab
+                && !event.key.is_composing
+                && !event.key.modifiers.intersects(
+                    rfgui::ui::Modifiers::CTRL
+                        | rfgui::ui::Modifiers::META
+                        | rfgui::ui::Modifiers::ALT,
+                )
+            {
+                active.set(None);
+                open.set(false);
+                return;
+            }
+            let Some(key) = control_key(event) else {
+                return;
+            };
+            let opened = open.get_committed();
+            let current = active_option(&items, active.get_committed());
+            let mut enabled = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| (!row.disabled).then_some(i));
+            match key {
+                Key::Escape if opened => {
+                    open.set(false);
+                    active.set(None);
+                }
+                Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => {
+                    let next = match key {
+                        Key::Home => enabled.next(),
+                        Key::End => enabled.next_back(),
+                        _ if !opened => current,
+                        Key::ArrowDown => enabled.find(|&i| Some(i) > current),
+                        _ => enabled.rfind(|&i| Some(i) < current),
+                    };
+                    active.set(next.or(current));
+                    open.set(true);
+                }
+                _ => return,
+            }
+            event.meta.mark_handled();
             event.meta.stop_propagation();
         })
     };
-    let pseudo_blur = {
-        let open_binding = open_binding.clone();
-        let focused_binding = focused_binding.clone();
-        BlurHandlerProp::new(move |_| {
-            focused_binding.set(false);
-            open_binding.set(false);
-        })
-    };
-    let pseudo_key_down = {
-        let open_binding = open_binding.clone();
-        KeyDownHandlerProp::new(move |event| {
-            use rfgui::platform::Key;
-            let key = event.key.key;
-            if key == Key::Escape {
-                event.meta.viewport().set_focus(None);
-                event.meta.stop_propagation();
-                return;
-            }
-            if key == Key::Enter || key == Key::NumberPadEnter {
-                open_binding.update(|open| *open = !*open);
-                event.meta.stop_propagation();
-                return;
-            }
-            if key == Key::Tab {
-                open_binding.set(false);
-            }
-        })
-    };
-    let pseudo_mouse_down = {
-        let was_focused_on_pointer_down_binding = was_focused_on_pointer_down_binding.clone();
-        PointerDownHandlerProp::new(move |event| {
-            was_focused_on_pointer_down_binding.set(is_focused);
-            if event.meta.focus_change_suppressed() {
-                return;
-            }
-            event
-                .viewport
-                .set_focus(Some(event.meta.current_target_id()));
-        })
+    let pointer_down = {
+        let open = open.clone();
+        let was_open = was_open.clone();
+        PointerDownHandlerProp::new(move |_| was_open.set(open.get_committed()))
     };
     let trigger_click = {
-        let was_focused_on_pointer_down_binding = was_focused_on_pointer_down_binding.clone();
-        let open_binding = open_binding.clone();
+        let open = open.clone();
+        let active = active.clone();
         ClickHandlerProp::new(move |event| {
-            if was_focused_on_pointer_down_binding.get_committed() {
-                event.meta.viewport().set_focus(None);
+            // Pointer-down may already have opened the menu by focusing its trigger.
+            let keyboard = event.activation_key().is_some();
+            let close = if keyboard {
+                open.get_committed()
             } else {
-                open_binding.set(true);
+                was_open.get_committed()
+            };
+            if keyboard && close {
+                if let Some(index) = active_option(&items, active.get_committed()) {
+                    (items[index].on_select)();
+                }
             }
+            active.set(None);
+            open.set(!close);
             event.meta.stop_propagation();
         })
     };
 
     let mut root = rsx! {
-        <Element focusable
+        <Element focusable keyboard_activation={KeyboardActivation::Button}
             style={{
                 max_width: Length::percent(100.0),
                 font_size: theme.typography.size.sm,
             }}
-            on_pointer_down={pseudo_mouse_down}
-            on_focus={pseudo_focus}
-            on_blur={pseudo_blur}
-            on_key_down={pseudo_key_down}
+            on_pointer_down={pointer_down}
+            on_click={trigger_click}
+            on_focus={focus}
+            on_blur={blur}
+            on_key_down={key_down}
         >
             <Element
                 style={{
@@ -215,7 +252,6 @@ fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
                     }
                 }}
                 anchor={SELECT_TRIGGER_ANCHOR}
-                on_click={trigger_click}
             >
                 <Element style={{
                     flex: flex().grow(1.0),
@@ -251,13 +287,25 @@ fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
     if is_open && let RsxNode::Element(root_node) = &mut root {
         std::rc::Rc::make_mut(root_node)
             .children
-            .push(build_menu_node(&menu_items, SELECT_TRIGGER_ANCHOR));
+            .push(build_menu_node(
+                menu_items,
+                SELECT_TRIGGER_ANCHOR,
+                current,
+                open,
+                active,
+            ));
     }
 
     root
 }
 
-fn build_menu_node(menu_items: &[SelectMenuItem], anchor_name: &str) -> RsxNode {
+fn build_menu_node(
+    menu_items: &[SelectMenuItem],
+    anchor_name: &str,
+    current: Option<usize>,
+    open: Binding<bool>,
+    active: Binding<Option<usize>>,
+) -> RsxNode {
     let theme = use_theme().0;
     let option_nodes: Vec<RsxNode> = menu_items
         .iter()
@@ -266,14 +314,18 @@ fn build_menu_node(menu_items: &[SelectMenuItem], anchor_name: &str) -> RsxNode 
                 event.meta.suppress_focus_change();
                 event.meta.stop_propagation();
             });
+            let highlighted = current == Some(item.key);
+            let active = active.clone();
+            let open = open.clone();
             let option_disabled = item.disabled;
             let on_select = item.on_select.clone();
             let click = ClickHandlerProp::new(move |event| {
                 if option_disabled {
                     return;
                 }
-                on_select.call(event);
-                event.meta.viewport().set_focus(None);
+                on_select();
+                active.set(None);
+                open.set(false);
                 event.meta.stop_propagation();
             });
 
@@ -281,12 +333,15 @@ fn build_menu_node(menu_items: &[SelectMenuItem], anchor_name: &str) -> RsxNode 
                 <Element
                     key={item.key}
                     disabled={option_disabled}
+                    active_descendant={highlighted}
                     style={{
                         layout: Layout::flex().row(),
                         width: Length::percent(100.0),
                         padding: theme.component.input.padding,
                         background: if item.disabled {
                             theme.component.select.option_disabled_background.clone()
+                        } else if highlighted {
+                            theme.component.select.option_hover_background.clone()
                         } else if item.selected {
                             theme.component.select.option_selected_background.clone()
                         } else {
@@ -318,7 +373,7 @@ fn build_menu_node(menu_items: &[SelectMenuItem], anchor_name: &str) -> RsxNode 
         .collect();
 
     rsx! {
-        <Element
+        <Element on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
             style={{
                 position: Position::absolute()
                     .anchor(anchor_name)

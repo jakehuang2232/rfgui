@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 mod interaction;
 mod modal;
+mod roving;
 mod mutation_history;
 pub use interaction::InteractionProperties;
 pub(crate) use interaction::is_interaction_prop;
@@ -391,6 +392,8 @@ pub struct NodeArena {
     pub(crate) auto_focus_pending: bool,
     focus_paint: interaction::FocusPaint,
     modal_candidates: Vec<NodeKey>,
+    roving: roving::Groups,
+    pub(crate) pending_descendants: Vec<NodeKey>,
     active_modal: Option<NodeKey>,
     mutation_clock: Cell<u64>,
     translation_clock: Cell<u64>,
@@ -536,6 +539,10 @@ impl NodeArena {
             || node.element.get_mut().requires_paint_resource_preparation();
         self.auto_focus_pending |= node.interaction.auto_focus;
         let key = self.slots.insert(node);
+        self.roving.register(key, self.slots[key].interaction.roving);
+        if self.slots[key].interaction.active_descendant {
+            self.pending_descendants.push(key);
+        }
         if self.slots[key].interaction.modal {
             self.modal_candidates.push(key);
         }
@@ -560,6 +567,10 @@ impl NodeArena {
         F: FnOnce(NodeKey) -> Node,
     {
         let key = self.slots.insert_with_key(f);
+        self.roving.register(key, self.slots[key].interaction.roving);
+        if self.slots[key].interaction.active_descendant {
+            self.pending_descendants.push(key);
+        }
         if self.slots[key].interaction.modal {
             self.modal_candidates.push(key);
         }
@@ -587,6 +598,7 @@ impl NodeArena {
     pub fn remove(&mut self, key: NodeKey) -> Option<Node> {
         self.note_topology_change(key);
         let node = self.slots.remove(key)?;
+        self.pending_descendants.retain(|&id| id != key);
         self.arena_sync_nodes.retain(|&candidate| candidate != key);
         let index_len = self.stable_id_index.len();
         self.stable_id_index
@@ -635,6 +647,7 @@ impl NodeArena {
         if self.stable_id_index.len() != index_len {
             self.stable_id_index_revision = self.stable_id_index_revision.saturating_add(1);
         }
+        self.pending_descendants.retain(|id| !removed_keys.contains(id));
         let mut removed = 0;
         for k in to_remove {
             self.note_topology_change(k);

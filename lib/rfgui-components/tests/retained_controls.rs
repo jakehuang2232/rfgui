@@ -384,3 +384,237 @@ fn native_controls_record_and_reuse_real_component_trees() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn repeat_button_separates_pointer_timer_keyboard_and_focus_loss() -> Result<(), String> {
+    use rfgui::platform::{Key, Modifiers, PlatformKeyEvent};
+    use rfgui::time::Instant;
+    use rfgui::ui::{render_root, run_due_timers};
+    use std::time::Duration;
+
+    let gpu = gpu::Gpu::new()?;
+    let mut v = Viewport::new();
+    v.set_use_incremental_commit(true);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let draw = |v: &mut Viewport| -> Result<(), String> {
+        let events = log.clone();
+        let click = ClickHandlerProp::new(move |e| events.borrow_mut().push(e.activation_key()));
+        let tree = v.with_ui_runtime(|| {
+            render_root(|| {
+                rsx! {
+                    <Element style={{width:Length::px(320.),height:Length::px(120.)}}>
+                        <Button repeat on_click={click}>"More"</Button>
+                    </Element>
+                }
+            })
+        });
+        v.render_rsx_offscreen_for_test(
+            &tree,
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            SIZE,
+            1.,
+            Instant::now(),
+        )?;
+        Ok(())
+    };
+    let down = |v: &mut Viewport| {
+        let [x, y] = text_point(v, "More");
+        v.set_pointer_position_viewport(x, y);
+        v.dispatch_pointer_move_event();
+        v.set_pointer_button_pressed(PointerButton::Left, true);
+        assert!(v.dispatch_pointer_down_event(PointerButton::Left));
+        assert!(v.focused_node_id().is_some());
+    };
+    let mut clock = Instant::now() + Duration::from_secs(1);
+    let mut ticks = |v: &Viewport, count: usize| {
+        for _ in 0..count {
+            clock += Duration::from_millis(25);
+            v.with_ui_runtime(|| run_due_timers(clock));
+        }
+    };
+
+    draw(&mut v)?;
+    down(&mut v);
+    assert_eq!(*log.borrow(), [None]);
+    draw(&mut v)?;
+    // The button still owns its label. Moving over the text must not pause
+    // the timer. Leaving the whole control must pause it until re-entry.
+    let [x, y] = text_point(&v, "More");
+    v.set_pointer_position_viewport(x + 1., y);
+    v.dispatch_pointer_move_event();
+    ticks(&v, 15);
+    assert_eq!(log.borrow().len(), 1);
+    ticks(&v, 1);
+    assert_eq!(log.borrow().len(), 2);
+    v.set_pointer_position_viewport(610., 460.);
+    v.dispatch_pointer_move_event();
+    ticks(&v, 5);
+    assert_eq!(log.borrow().len(), 2);
+    v.set_pointer_position_viewport(x, y);
+    v.dispatch_pointer_move_event();
+    ticks(&v, 3);
+    assert_eq!(log.borrow().len(), 3);
+    v.set_pointer_button_pressed(PointerButton::Left, false);
+    v.dispatch_pointer_up_event(PointerButton::Left);
+    assert!(v.dispatch_click_event(PointerButton::Left));
+    ticks(&v, 4);
+    assert_eq!(*log.borrow(), [None, None, None]);
+
+    for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+        assert!(
+            v.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
+                key: Key::Space,
+                pressed,
+                repeat,
+                characters: None,
+                is_composing: false,
+                modifiers: Modifiers::empty(),
+                timestamp: Instant::now(),
+            })
+            .handled
+        );
+        draw(&mut v)?;
+        ticks(&v, 20);
+    }
+    assert_eq!(
+        *log.borrow(),
+        [None, None, None, Some(Key::Space), Some(Key::Space)]
+    );
+
+    down(&mut v);
+    draw(&mut v)?;
+    v.clear_pointer_position_viewport();
+    v.set_pointer_button_pressed(PointerButton::Left, false);
+    v.dispatch_pointer_up_event(PointerButton::Left);
+    v.set_pointer_position_viewport(x, y);
+    v.dispatch_pointer_move_event();
+    ticks(&v, 20);
+    assert_eq!(log.borrow().len(), 6, "released outside the viewport");
+
+    down(&mut v);
+    draw(&mut v)?;
+    v.set_host_focus(false);
+    ticks(&v, 20);
+    v.set_host_focus(true);
+    v.dispatch_pointer_move_event();
+    draw(&mut v)?;
+    ticks(&v, 20);
+    assert_eq!(log.borrow().len(), 7, "host focus loss cancels repeat");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn select_scrolls_its_preview_without_moving_focus_or_committing() -> Result<(), String> {
+    use rfgui::platform::{Key, Modifiers, PlatformKeyEvent};
+    use rfgui::time::Instant;
+    let gpu = gpu::Gpu::new()?;
+    let mut v = Viewport::new();
+    v.set_use_incremental_commit(true);
+    let selected = Binding::new("Option 0".to_owned());
+    let draw = |v: &mut Viewport| -> Result<Vec<u8>, String> {
+        let tree = v.with_ui_runtime(|| {
+            rfgui::ui::render_root(|| {
+                rsx! {
+                    <Element style={{width:Length::px(260.),height:Length::px(460.)}}>
+                        <Select::<String,String> value={selected.clone()}
+                            data={(0..40).map(|i|format!("Option {i}")).collect::<Vec<_>>()}
+                            to_label={label as fn(&String,usize)->String}/>
+                    </Element>
+                }
+            })
+        });
+        let frame = v.render_rsx_offscreen_for_test(
+            &tree,
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            SIZE,
+            1.,
+            Instant::now(),
+        )?;
+        assert_eq!(
+            v.omitted_paint_count_for_test(),
+            0,
+            "incomplete paint after reveal"
+        );
+        gpu.read(&frame.texture, SIZE)
+    };
+    let tap = |v: &mut Viewport, key| {
+        for pressed in [true, false] {
+            let outcome = v.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
+                key,
+                pressed,
+                repeat: false,
+                characters: None,
+                is_composing: false,
+                modifiers: Modifiers::empty(),
+                timestamp: Instant::now(),
+            });
+            if pressed {
+                assert!(outcome.handled);
+            }
+        }
+    };
+    draw(&mut v)?;
+    tap(&mut v, Key::Tab);
+    let trigger = v.focused_node_id().unwrap();
+    let initial = draw(&mut v)?;
+    let offset = |v: &Viewport| {
+        let arena = v.node_arena();
+        let menu = arena.children_of(trigger)[1];
+        arena.get(menu).unwrap().element.get_scroll_offset().1
+    };
+    assert_eq!(offset(&v), 0.);
+    tap(&mut v, Key::End);
+    let last = draw(&mut v)?;
+    assert!(offset(&v) > 0., "the last option should be visible");
+    assert!(initial != last);
+    // Sample the final row itself. A moving scrollbar alone cannot satisfy
+    // either the text contrast check or the changed highlight check.
+    let menu = v.node_arena().children_of(trigger)[1];
+    let bounds = v
+        .node_arena()
+        .get(menu)
+        .unwrap()
+        .element
+        .box_model_snapshot();
+    let x = bounds.x as usize;
+    let y = (bounds.y + bounds.height - 10.) as usize;
+    let pixel = |data: &[u8], col: usize, row: usize| {
+        let start = (row * SIZE[0] as usize + col) * 4;
+        <[u8; 4]>::try_from(&data[start..start + 4]).unwrap()
+    };
+    let highlight = pixel(&last, x + 150, y);
+    assert!(
+        (y - 5..y + 5).any(|row| (x + 6..x + 90).any(|col| {
+            pixel(&last, col, row)[..3]
+                .iter()
+                .zip(highlight)
+                .any(|(&a, b)| a.abs_diff(b) > 25)
+        })),
+        "the preview row must contain text"
+    );
+    let bottom = offset(&v);
+    tap(&mut v, Key::ArrowUp);
+    let previous = draw(&mut v)?;
+    assert_eq!(offset(&v), bottom);
+    assert_ne!(
+        pixel(&previous, x + 150, y),
+        highlight,
+        "highlight should move off the final row"
+    );
+    assert_eq!(v.focused_node_id(), Some(trigger));
+    assert_eq!(selected.snapshot().get(), "Option 0");
+    tap(&mut v, Key::Home);
+    draw(&mut v)?;
+    assert!(offset(&v) < 2.);
+    tap(&mut v, Key::End);
+    tap(&mut v, Key::Enter);
+    draw(&mut v)?;
+    assert_eq!(selected.snapshot().get(), "Option 39");
+    assert_eq!(v.focused_node_id(), Some(trigger));
+    assert_eq!(v.node_arena().children_of(trigger).len(), 1);
+    Ok(())
+}

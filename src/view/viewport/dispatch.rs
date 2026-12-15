@@ -62,6 +62,7 @@ impl Viewport {
         {
             return false;
         }
+        self.input_state.keyboard_press = None;
         self.set_input_modality(crate::ui::InputModality::Pointer);
         let hit_target = hit_target.map(|target| (target.root_key, target.target_key));
         let mut handled = false;
@@ -410,27 +411,11 @@ impl Viewport {
                 pointer,
                 click_count,
             };
-            let mut event_meta = event.meta.clone();
-            self.dispatch_scope(|scene, control| {
-                let arena = scene.arena();
-                let mut event = ClickEvent {
-                    meta: event.meta.in_scene(scene),
-                    ..event
-                };
-                for &root_key in root_keys.iter().rev() {
-                    if crate::view::viewport::dispatch::dispatch_click_to_target(
-                        arena,
-                        root_key,
-                        pending_click.target_id,
-                        &mut event,
-                        control,
-                    ) {
-                        handled = true;
-                        break;
-                    }
-                }
-            });
-            event_meta.take_viewport_listener_actions()
+            return self.dispatch_target_click(
+                pending_click.target_id,
+                event,
+                crate::ui::FocusReason::Pointer,
+            );
         };
         self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
         self.sync_focus_dispatch();
@@ -438,6 +423,29 @@ impl Viewport {
             self.request_redraw();
         }
         handled
+    }
+
+    pub(super) fn dispatch_target_click(
+        &mut self,
+        target: NodeId,
+        event: ClickEvent,
+        reason: crate::ui::FocusReason,
+    ) -> bool {
+        let mut meta = event.meta.clone();
+        let dispatched = self.dispatch_scope(|scene, control| {
+            let arena = scene.arena();
+            let mut event = ClickEvent {
+                meta: event.meta.in_scene(scene),
+                ..event
+            };
+            dispatch_click_to_target(arena, arena.root_for(target), target, &mut event, control)
+        });
+        self.queue_listener_actions(meta.take_viewport_listener_actions(), reason);
+        self.sync_focus_dispatch();
+        if dispatched {
+            self.request_redraw();
+        }
+        dispatched
     }
 
     #[doc(hidden)]
@@ -1597,6 +1605,7 @@ impl Viewport {
             return;
         }
         if pressed {
+            self.input_state.keyboard_press = None;
             self.input_state.pressed_pointer_buttons.insert(button);
         } else {
             self.input_state.pressed_pointer_buttons.remove(&button);
@@ -1731,7 +1740,7 @@ fn ui_input_type_from_platform(
 /// Build a minimal [`PointerEventData`] for synthetic hover-transition
 /// dispatches (e.g. cleanup after focus loss) when no live platform event
 /// is available. Uses `pointer_id = 0`, `pointer_type = Mouse`, zero pressure.
-fn synthetic_pointer_data(
+pub(super) fn synthetic_pointer_data(
     pos: (f32, f32),
     modifiers: crate::platform::input::Modifiers,
     buttons: crate::ui::PointerButtons,

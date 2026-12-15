@@ -74,6 +74,7 @@ impl Viewport {
                 ..Default::default()
             };
         };
+        let activation = self.prepare_activation(target, &data, pressed);
         let backwards = data.modifiers.shift();
         let mut meta = EventMeta::new(target);
         let dispatched = self.dispatch_scope(|scene, control| {
@@ -94,10 +95,13 @@ impl Viewport {
         };
         self.queue_listener_actions(
             meta.take_viewport_listener_actions(),
-            crate::ui::FocusReason::Programmatic,
+            crate::ui::FocusReason::Keyboard,
         );
         let requested = self.has_focus_request();
         self.sync_focus_dispatch();
+        if let Some(activation) = activation {
+            self.finish_activation(activation, &mut outcome, requested);
+        }
         if tab && outcome.allows_default() {
             // A listener can direct focus or own the keyboard exclusively.
             // Never advance a second time after its explicit decision.

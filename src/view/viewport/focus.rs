@@ -33,6 +33,7 @@ pub(super) struct FocusManager {
     scopes: Vec<scopes::Scope>,
     modality: InputModality,
     pending_reveal: Option<NodeId>,
+    pub(super) reveal_scrolled: bool,
     pub(super) text: text_input::TextInputState,
     pub(super) navigation: navigation::Navigation,
     notified: Option<NodeId>,
@@ -189,6 +190,44 @@ impl Viewport {
         }
     }
 
+    /// Scroll a newly highlighted item without moving focus off its owner.
+    pub(super) fn reveal_active_descendants(&mut self) {
+        let pending = std::mem::take(&mut self.scene.node_arena.pending_descendants);
+        let Some(focused) = self.focused_node_id() else {
+            return;
+        };
+        let arena = &self.scene.node_arena;
+        let mut changed = false;
+        for key in pending {
+            if !arena
+                .get(key)
+                .is_some_and(|node| node.interaction.active_descendant)
+            {
+                continue;
+            }
+            let mut parent = arena.input_parent(key);
+            while let Some(id) = parent {
+                if id == focused {
+                    if dispatch::scroll_into_view_impl(
+                        arena,
+                        &self.scene.ui_root_keys,
+                        key,
+                        Default::default(),
+                    ) {
+                        changed = true;
+                    }
+                    break;
+                }
+                parent = arena.input_parent(id);
+            }
+        }
+        if changed {
+            self.focus.reveal_scrolled = true;
+            self.frame.pointer_hover_resync_pending = true;
+            self.request_redraw();
+        }
+    }
+
     /// Reveal exactly once per focus transfer. A mount before placement
     /// defers the request until layout has provided a usable box.
     pub(super) fn reveal_focus(&mut self) {
@@ -214,6 +253,7 @@ impl Viewport {
         rect.width += 2. * outset;
         rect.height += 2. * outset;
         if dispatch::scroll_rect_into_view_from(arena, key, rect, Default::default(), false, true) {
+            self.focus.reveal_scrolled = true;
             self.frame.pointer_hover_resync_pending = true;
             self.sync_ime_geometry();
             self.request_redraw();
@@ -249,6 +289,7 @@ impl Viewport {
             self.sync_interaction();
         } else {
             let saved = self.focus.notified.take();
+            self.input_state.keyboard_press = None;
             self.focus.host = HostFocus::Suspended(saved);
             self.focus.pending = None;
             self.focus.capture = None;
@@ -287,6 +328,9 @@ impl Viewport {
             && self.focus.phase != Phase::Resetting
             && target.is_none_or(|key| self.scene.node_arena.interactive(key))
         {
+            if target.is_some() {
+                self.input_state.keyboard_press = None;
+            }
             self.focus.capture = target;
         }
     }
@@ -301,6 +345,7 @@ impl Viewport {
     }
 
     pub(super) fn reset_focus(&mut self) {
+        self.input_state.keyboard_press = None;
         self.focus.phase = Phase::Resetting;
         self.forget_scope_openers();
         self.focus.capture = None;
@@ -339,6 +384,9 @@ impl Viewport {
     }
 
     pub(super) fn pressed_target(&self) -> Option<NodeId> {
+        if let Some(press) = self.input_state.keyboard_press {
+            return Some(press.target);
+        }
         let click = self.input_state.pending_click?;
         self.is_pointer_button_pressed(click.button)
             .then_some(click.target_id)
@@ -354,7 +402,12 @@ impl Viewport {
 
     /// Resolve after registered hosts have selected their active children.
     pub(super) fn sync_interaction(&mut self) {
+        self.scene.node_arena.refresh_roving();
         self.sync_modal_scopes(false);
+        self.input_state.keyboard_press = self
+            .input_state
+            .keyboard_press
+            .filter(|press| self.activation_policy(press.target) == Some(press.policy));
         let arena = &mut self.scene.node_arena;
         if let HostFocus::Suspended(saved) = &mut self.focus.host {
             *saved = saved.filter(|&key| arena.interaction_state(key).focusable);
@@ -409,6 +462,7 @@ impl Viewport {
                 self.focus.pending = None;
                 break;
             }
+            self.input_state.keyboard_press = None;
             if let Some(previous) = old {
                 // A blur handler can replace the pending destination. Do not
                 // notify that destination until the handler has returned.
@@ -424,6 +478,7 @@ impl Viewport {
                 )
             });
             if let Some(target) = next.target {
+                self.scene.node_arena.remember_roving(target);
                 self.notify_focus(Notification::Focus, target, old, next.reason);
             }
             if let Some(pending) = self.focus.pending
@@ -511,6 +566,7 @@ impl Viewport {
                 }
             }
         }
+        self.scene.node_arena.refresh_roving();
         self.sync_modal_scopes(lost_target);
         // A detached branch can outlive its owner when the last modal is
         // removed. Never send a transient Focus to that orphan on remount.

@@ -6,7 +6,8 @@ use rfgui::style::{
     TransitionProperty, Transitions,
 };
 use rfgui::ui::{
-    ClickEvent, ClickHandlerProp, RsxComponent, RsxNode, component, props, rsx, use_context,
+    ClickEvent, ClickHandlerProp, KeyboardActivation, RovingFocus, RsxComponent, RsxNode,
+    component, props, rsx, use_context,
 };
 use rfgui::view::Element;
 
@@ -163,6 +164,11 @@ fn ToggleButtonView(
     };
 
     let in_group = group_ctx.is_some();
+    let roving = in_group.then_some(if selected {
+        RovingFocus::Preferred
+    } else {
+        RovingFocus::Item
+    });
     let border = if in_group {
         None
     } else {
@@ -175,7 +181,7 @@ fn ToggleButtonView(
     };
 
     rsx! {
-        <Element focusable disabled={disabled}
+        <Element focusable roving={roving} disabled={disabled} keyboard_activation={KeyboardActivation::Button}
             style={{
                 layout: Layout::flow()
                     .row()

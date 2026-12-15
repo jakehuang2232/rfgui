@@ -1,10 +1,12 @@
+use crate::keyboard::control_key;
 use crate::material_symbol::{AddIcon, RemoveIcon};
 use crate::{Button, use_theme};
+use rfgui::platform::Key;
 use rfgui::style::flex;
 use rfgui::style::{Align, Layout, Length, Padding, TextWrap};
 use rfgui::ui::{
     Binding, BlurHandlerProp, ClickHandlerProp, RsxComponent, RsxNode, TextChangeHandlerProp,
-    props, rsx, use_state,
+    on_key_down, props, rsx, use_state,
 };
 use rfgui::view::{Element, TextArea};
 
@@ -49,12 +51,29 @@ where
         } else {
             fallback_value.binding()
         };
-        let min = props.min;
-        let max = props.max;
+        let (min, max) = match (props.min, props.max) {
+            (Some(a), Some(b)) if a > b => (Some(b), Some(a)),
+            bounds => bounds,
+        };
         let step = props.step.unwrap_or_else(T::one);
         let disabled = props.disabled.unwrap_or(false);
         let current = value_binding.get();
         let number_string = use_state(|| T::format_value(&current));
+
+        let key_down = {
+            let value = value_binding.clone();
+            let text = number_string.binding();
+            on_key_down(move |event| {
+                let subtract = match control_key(event) {
+                    Some(Key::ArrowDown) => true,
+                    Some(Key::ArrowUp) => false,
+                    _ => return,
+                };
+                step_number(&value, &text, step, min, max, subtract);
+                event.meta.mark_handled();
+                event.meta.stop_propagation();
+            })
+        };
 
         let minus_click = if disabled {
             None
@@ -147,6 +166,7 @@ where
                         multiline={false}
                         read_only={disabled}
                         binding={number_string.binding()}
+                        on_key_down={key_down}
                         on_change={text_change}
                         on_blur={blur}
                         on_focus={|event| event.target.select_all()}
@@ -155,14 +175,14 @@ where
                 <Button
                     size="small"
                     variant="outlined"
-                    repeat on_click={minus_click}
+                    tab_index={-1} repeat on_click={minus_click}
                     disabled={disabled}
                     start_icon={rsx! {<RemoveIcon />}}
                 ></Button>
                 <Button
                     size="small"
                     variant="outlined"
-                    repeat on_click={plus_click}
+                    tab_index={-1} repeat on_click={plus_click}
                     disabled={disabled}
                     start_icon={rsx! {<AddIcon />}}
                 ></Button>
@@ -206,17 +226,26 @@ fn step_handler<T: NumberFieldValue>(
     max: Option<T>,
     subtract: bool,
 ) -> ClickHandlerProp {
-    ClickHandlerProp::new(move |_event| {
-        let current = binding.get_committed();
-        let stepped = if subtract {
-            T::decrement(current, step)
-        } else {
-            T::increment(current, step)
-        };
-        let next = clamp_number(stepped, min, max);
-        binding.set(next);
-        text_binding.set(T::format_value(&next));
-    })
+    ClickHandlerProp::new(move |_| step_number(&binding, &text_binding, step, min, max, subtract))
+}
+
+fn step_number<T: NumberFieldValue>(
+    binding: &Binding<T>,
+    text_binding: &Binding<String>,
+    step: T,
+    min: Option<T>,
+    max: Option<T>,
+    subtract: bool,
+) {
+    let current = binding.get_committed();
+    let stepped = if subtract {
+        T::decrement(current, step)
+    } else {
+        T::increment(current, step)
+    };
+    let next = clamp_number(stepped, min, max);
+    binding.set(next);
+    text_binding.set(T::format_value(&next));
 }
 
 fn clamp_number<T: NumberFieldValue>(value: T, min: Option<T>, max: Option<T>) -> T {
@@ -328,7 +357,7 @@ macro_rules! impl_float_number_field_value {
                 fn zero() -> Self { 0.0 }
                 fn one() -> Self { 1.0 }
                 fn parse_input(raw: &str) -> Option<Self> {
-                    raw.parse::<Self>().ok()
+                    raw.parse::<Self>().ok().filter(|v| v.is_finite())
                 }
                 fn is_intermediate_input(raw: &str) -> bool {
                     is_incomplete_float(raw)

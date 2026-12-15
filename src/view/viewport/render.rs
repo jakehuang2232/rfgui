@@ -1055,8 +1055,21 @@ impl Viewport {
         }
         timings.relayout_ms = relayout_started_at.elapsed().as_secs_f64() * 1000.0;
         // Placement may have hidden a previously focused or captured subtree.
+        self.focus.reveal_scrolled = false;
         self.sync_interaction();
         self.reveal_focus();
+        self.reveal_active_descendants();
+        // A reveal after placement dirties the scroll owner's placement.
+        // Finish it before sampling the scroll snapshot for this same frame.
+        if self.focus.reveal_scrolled {
+            let started = Instant::now();
+            let result = self.run_relayout_pass();
+            timings.relayout_measure_ms += result.measure_ms;
+            timings.relayout_place_ms += result.place_ms;
+            timings.relayout_invalidate_box_models_ms += result.invalidate_box_models_ms;
+            timings.relayout_ms += started.elapsed().as_secs_f64() * 1000.0;
+            self.sync_ime_geometry();
+        }
 
         timings.layout_total_ms = phase_clock.checkpoint_ms();
         // Layout-affecting transitions (scroll, layout) can move elements
