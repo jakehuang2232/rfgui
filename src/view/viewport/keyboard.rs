@@ -37,20 +37,43 @@ impl Viewport {
         self.dispatch_key(data, false).dispatched
     }
 
-    fn dispatch_key(&mut self, data: KeyEventData, pressed: bool) -> DispatchOutcome {
+    fn dispatch_key(&mut self, mut data: KeyEventData, pressed: bool) -> DispatchOutcome {
+        if !self.has_host_focus() {
+            return DispatchOutcome::default();
+        }
+        data.is_composing |= self.is_ime_composing();
         let _batch = self.runtime.begin_batch();
         if pressed {
             self.close_initial_focus();
+            use crate::platform::Key;
+            if !data.is_composing
+                && !matches!(
+                    data.key,
+                    Key::ShiftLeft
+                        | Key::ShiftRight
+                        | Key::ControlLeft
+                        | Key::ControlRight
+                        | Key::AltLeft
+                        | Key::AltRight
+                        | Key::MetaLeft
+                        | Key::MetaRight
+                )
+            {
+                self.set_input_modality(crate::ui::InputModality::Keyboard);
+            }
         }
-        let Some(target) = self.keyboard_dispatch_target() else {
-            return DispatchOutcome::default();
-        };
         let tab = pressed
             && data.key == crate::platform::input::Key::Tab
             && !data.is_composing
             && !data
                 .modifiers
                 .intersects(Modifiers::CTRL | Modifiers::META | Modifiers::ALT);
+        let Some(target) = self.keyboard_dispatch_target() else {
+            return DispatchOutcome {
+                handled: tab && self.active_modal_node_id().is_some(),
+                ..Default::default()
+            };
+        };
         let backwards = data.modifiers.shift();
         let mut meta = EventMeta::new(target);
         let dispatched = self.dispatch_scope(|scene, control| {
@@ -84,7 +107,8 @@ impl Viewport {
                     self.focus_previous()
                 } else {
                     self.focus_next()
-                };
+                }
+                || self.active_modal_node_id().is_some();
         }
         if dispatched {
             self.request_redraw();

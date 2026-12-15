@@ -629,13 +629,14 @@ fn update_hover_state(
             contains_target |= contains;
             changed |= child_changed;
         }
+        let hovered = contains_target && arena.in_active_scope(key);
         let needs_update = arena
             .get(key)
-            .is_some_and(|node| node.element.hover_update_needed(contains_target));
+            .is_some_and(|node| node.element.hover_update_needed(hovered));
         if needs_update {
             changed |= arena
                 .mutate_element_ref_with_invalidation(key, |element, cx| {
-                    let changed = element.set_hovered(contains_target);
+                    let changed = element.set_hovered(hovered);
                     if changed {
                         cx.invalidate(element.local_dirty_flags());
                         if element
@@ -808,13 +809,13 @@ pub(crate) fn dispatch_hover_transition(
     let mut dispatched = false;
 
     for &k in previous_path[common_prefix_len..].iter().rev() {
-        if dispatch_pointer_leave_to_key(arena, k, next_target, pointer) {
+        if arena.in_active_scope(k) && dispatch_pointer_leave_to_key(arena, k, next_target, pointer) {
             dispatched = true;
         }
     }
 
     for &k in &next_path[common_prefix_len..] {
-        if dispatch_pointer_enter_to_key(arena, k, previous_target, pointer) {
+        if arena.in_active_scope(k) && dispatch_pointer_enter_to_key(arena, k, previous_target, pointer) {
             dispatched = true;
         }
     }

@@ -141,6 +141,17 @@ pub(super) struct Navigation {
     navigator: Option<Box<dyn FocusNavigator>>,
 }
 
+impl Navigation {
+    pub(super) fn first_stop(&mut self, arena: &NodeArena) -> Option<NodeId> {
+        self.order.refresh(arena);
+        self.order
+            .keys
+            .iter()
+            .copied()
+            .find(|&key| arena.interaction_state(key).tab_stop())
+    }
+}
+
 impl Viewport {
     pub fn set_focus_boundary(&mut self, boundary: FocusBoundary) {
         self.focus.navigation.boundary = boundary;
@@ -159,6 +170,9 @@ impl Viewport {
     }
 
     pub(super) fn navigate(&mut self, direction: FocusDirection) -> bool {
+        if !self.has_host_focus() {
+            return false;
+        }
         let current = self.focused_node_id();
         let navigation = &mut self.focus.navigation;
         let arena = &self.scene.node_arena;
@@ -167,7 +181,11 @@ impl Viewport {
             arena,
             order: &navigation.order,
             current,
-            boundary: navigation.boundary,
+            boundary: if arena.active_modal().is_some() {
+                FocusBoundary::Wrap
+            } else {
+                navigation.boundary
+            },
         };
         let strategy = navigation
             .navigator

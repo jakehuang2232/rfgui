@@ -1056,6 +1056,7 @@ impl Viewport {
         timings.relayout_ms = relayout_started_at.elapsed().as_secs_f64() * 1000.0;
         // Placement may have hidden a previously focused or captured subtree.
         self.sync_interaction();
+        self.reveal_focus();
 
         timings.layout_total_ms = phase_clock.checkpoint_ms();
         // Layout-affecting transitions (scroll, layout) can move elements
@@ -1475,7 +1476,7 @@ impl Viewport {
         self.frame.left_out_paint.clone_from(left_out);
     }
 
-    fn update_animation_frame_schedule(&mut self, now: Instant) {
+    pub(super) fn update_animation_frame_schedule(&mut self, now: Instant) {
         use crate::view::base_component::{AnimationFrameRequest, animation_frame_request};
 
         let request =
@@ -1865,6 +1866,9 @@ impl Viewport {
         {
             self.request_redraw();
         }
+        // Scroll can change without a layout pass, including on a host
+        // without an attached surface. Observe the final coordinates here.
+        self.sync_ime_geometry();
         self.update_animation_frame_schedule(semantic_now);
         if std::mem::take(&mut self.frame.frame_presented) {
             self.notify_cursor_handler();
@@ -1989,6 +1993,12 @@ impl Viewport {
     ) {
         let _runtime = self.runtime.enter();
         let _batch = crate::ui::begin_state_batch();
+        if let crate::app::AppEvent::HostFocus(active) = event {
+            self.set_host_focus(*active);
+        }
+        if self.app.is_none() {
+            return;
+        }
         self.with_app(services, |app, ctx| {
             crate::ui::run_callback("App::on_event", || app.on_event(event, ctx))
         });

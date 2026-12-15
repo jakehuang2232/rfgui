@@ -320,25 +320,25 @@ fn set_platform_ime(meta: &EventMeta, enabled: bool) {
 }
 
 fn set_platform_ime_cursor_rect(text_area: &TextArea, meta: &EventMeta, arena: &NodeArena) {
-    if !text_area.is_focused {
-        return;
-    }
-    let Some((x, y, height)) = text_area.caret_screen_position(arena) else {
+    let Some((x, y, width, height)) = text_area.ime_cursor_rect_in(arena) else {
         return;
     };
     let [dx, dy] = text_area
         .self_node_key
         .map_or([0.0, 0.0], |key| arena.viewport_offset(key));
     let mut vp = meta.viewport();
-    vp.ime_command(ImeCommand::SetCursorRect(
-        x + dx,
-        y + dy,
-        1.0,
-        height.max(1.0),
-    ));
+    vp.ime_command(ImeCommand::SetCursorRect(x + dx, y + dy, width, height));
 }
 
 impl EventTarget for TextArea {
+    fn ime_cursor_rect_in(&self, arena: &NodeArena) -> Option<(f32, f32, f32, f32)> {
+        if !self.is_focused {
+            return None;
+        }
+        let (x, y, height) = self.caret_screen_position(arena)?;
+        Some((x, y, 1.0, height.max(1.0)))
+    }
+
     fn hover_update_needed(&self, _hovered: bool) -> bool {
         false
     }
@@ -482,7 +482,10 @@ impl EventTarget for TextArea {
         self.scroll_caret_into_view(arena);
         set_platform_ime(&event.meta, true);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
-        if !self.on_focus_handlers.is_empty() {
+        // Resuming the same field must not run select-all / initialization again.
+        if event.reason != crate::ui::FocusReason::WindowActivation
+            && !self.on_focus_handlers.is_empty()
+        {
             let mut focus_event = TextAreaFocusEvent {
                 meta: event.meta.clone(),
                 target: event.meta.text_selection_target(self_key),
@@ -507,6 +510,15 @@ impl EventTarget for TextArea {
         // `set_focused(false)` already resets `pointer_selecting`.
         self.navigate_next_tab = false;
         self.set_focused(false);
+        if event.reason == crate::ui::FocusReason::WindowDeactivation {
+            // Only a platform commit confirms marked text during suspension.
+            if self.clear_preedit() {
+                self.route_preedit_to_runs(arena);
+            }
+            set_platform_ime(&event.meta, false);
+            control.request_redraw();
+            return;
+        }
         self.clear_selection();
         if self.commit_preedit() {
             self.notify_change_handlers();

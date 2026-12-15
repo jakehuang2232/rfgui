@@ -22,6 +22,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 mod interaction;
+mod modal;
 mod mutation_history;
 pub use interaction::InteractionProperties;
 pub(crate) use interaction::is_interaction_prop;
@@ -152,6 +153,7 @@ pub struct Node {
     node_ref: Option<crate::ui::NodeRef>,
     pub(crate) interaction: InteractionProperties,
     default_focusable: bool,
+    text_input_host: bool,
     // Ownership includes inactive resource slots. Track active child edges
     // here so input queries never scan siblings on their way to a root.
     active_in_parent: bool,
@@ -165,6 +167,7 @@ impl Node {
     pub fn with_parent(element: Box<dyn ElementTrait>, parent: Option<NodeKey>) -> Self {
         Self {
             default_focusable: element.focusable_by_default(),
+            text_input_host: element.is_text_input_host(),
             interaction: InteractionProperties::default(),
             element: RefCell::new(element),
             mutation_revision: Cell::new(0),
@@ -386,6 +389,9 @@ impl std::fmt::Debug for Node {
 pub struct NodeArena {
     slots: SlotMap<NodeKey, Node>,
     pub(crate) auto_focus_pending: bool,
+    focus_paint: interaction::FocusPaint,
+    modal_candidates: Vec<NodeKey>,
+    active_modal: Option<NodeKey>,
     mutation_clock: Cell<u64>,
     translation_clock: Cell<u64>,
     /// Advances whenever a parent or child edge changes or a node is removed.
@@ -530,6 +536,9 @@ impl NodeArena {
             || node.element.get_mut().requires_paint_resource_preparation();
         self.auto_focus_pending |= node.interaction.auto_focus;
         let key = self.slots.insert(node);
+        if self.slots[key].interaction.modal {
+            self.modal_candidates.push(key);
+        }
         self.render_change_observation.get_mut().take();
         if sid != 0 {
             if let Some(old) = self.stable_id_index.insert(sid, key) {
@@ -551,6 +560,9 @@ impl NodeArena {
         F: FnOnce(NodeKey) -> Node,
     {
         let key = self.slots.insert_with_key(f);
+        if self.slots[key].interaction.modal {
+            self.modal_candidates.push(key);
+        }
         self.auto_focus_pending |= self.slots[key].interaction.auto_focus;
         self.render_change_observation.get_mut().take();
         if let Some(node) = self.slots.get(key) {

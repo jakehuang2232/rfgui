@@ -76,6 +76,10 @@ pub enum SvgSource {
 
 #[props]
 pub struct ElementPropSchema {
+    /// While mounted, restrict interaction to this dialog and its owned popup roots.
+    pub modal: Option<bool>,
+    /// Join a modal from a separate subtree or viewport root in the same viewport.
+    pub scope_owner: Option<crate::ui::NodeRef>,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
     pub focusable: Option<bool>,
@@ -83,6 +87,10 @@ pub struct ElementPropSchema {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub anchor: Option<String>,
     pub debug_type: Option<crate::view::debug::DebugType>,
     pub style: Option<ElementStylePropSchema>,
@@ -643,6 +651,10 @@ pub struct TextPropSchema {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     /// The text's style; see [`TextStylePropSchema`].
     pub style: Option<TextStylePropSchema>,
 }
@@ -673,6 +685,10 @@ pub struct TextAreaPropSchema {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub content: Option<String>,
     pub binding: Option<crate::ui::Binding<String>>,
     pub style: Option<ElementStylePropSchema>,
@@ -702,6 +718,10 @@ pub struct ImagePropSchema {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -719,6 +739,10 @@ pub struct SvgPropSchema {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -742,6 +766,14 @@ macro_rules! with_engine_props {
         if let Some(index) = $props.tab_index {
             $node = $node.with_prop("tab_index", index);
         }
+        for (name, ring) in [
+            ("focus_ring", $props.focus_ring),
+            ("focus_within_ring", $props.focus_within_ring),
+        ] {
+            if let Some(ring) = ring {
+                $node = $node.with_prop(name, ring);
+            }
+        }
         for (name, flag) in [
             ("disabled", $props.disabled),
             ("inert", $props.inert),
@@ -761,6 +793,12 @@ impl Element {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
         with_engine_props!(node, props);
+        if props.modal == Some(true) {
+            node = node.with_prop("modal", true);
+        }
+        if let Some(owner) = props.scope_owner {
+            node = node.with_prop("scope_owner", owner.into_prop_value());
+        }
         if let Some(anchor) = props.anchor {
             node = node.with_prop("anchor", anchor);
         }
@@ -1144,6 +1182,10 @@ pub struct __ImagePropsInit {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -1161,6 +1203,8 @@ impl Default for __ImagePropsInit {
             disabled: None,
             inert: None,
             auto_focus: None,
+            focus_ring: None,
+            focus_within_ring: None,
             style: None,
             fit: None,
             sampling: None,
@@ -1180,6 +1224,8 @@ impl From<__ImagePropsInit> for ImagePropSchema {
             disabled: i.disabled,
             inert: i.inert,
             auto_focus: i.auto_focus,
+            focus_ring: i.focus_ring,
+            focus_within_ring: i.focus_within_ring,
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,
@@ -1225,6 +1271,10 @@ pub struct __SvgPropsInit {
     pub disabled: Option<bool>,
     pub inert: Option<bool>,
     pub auto_focus: Option<bool>,
+    /// Focus indicator. Defaults to a two-pixel blue outline.
+    pub focus_ring: Option<crate::ui::FocusRing>,
+    /// Optional indicator for focus anywhere in this subtree.
+    pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
@@ -1242,6 +1292,8 @@ impl Default for __SvgPropsInit {
             disabled: None,
             inert: None,
             auto_focus: None,
+            focus_ring: None,
+            focus_within_ring: None,
             style: None,
             fit: None,
             sampling: None,
@@ -1261,6 +1313,8 @@ impl From<__SvgPropsInit> for SvgPropSchema {
             disabled: i.disabled,
             inert: i.inert,
             auto_focus: i.auto_focus,
+            focus_ring: i.focus_ring,
+            focus_within_ring: i.focus_within_ring,
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,
@@ -1408,6 +1462,12 @@ macro_rules! impl_lowered_style_prop_value {
             }
         }
     };
+}
+
+impl FromPropValue for crate::ui::FocusRing {
+    fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
+        from_shared_prop_value(value, "FocusRing")
+    }
 }
 
 impl_lowered_style_prop_value!(ElementStylePropSchema);

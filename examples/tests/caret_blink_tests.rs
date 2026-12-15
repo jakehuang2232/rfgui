@@ -62,8 +62,24 @@ fn caret_deadlines_submit_only_blink_frames() -> Result<(), String> {
             );
         }
         assert_eq!(frames, 3, "no frames between blink deadlines");
+        viewport.set_host_focus(false);
+        assert_eq!(
+            next_timer_deadline(),
+            None,
+            "occluded host must drop caret wake"
+        );
+        let inactive = render(&mut viewport, start + Duration::from_millis(1_600))?;
+        assert_ne!(gpu.read(&inactive.texture, size)?, visible_pixels);
+        assert_eq!(next_timer_deadline(), None);
+        viewport.set_host_focus(true);
+        let resumed = render(&mut viewport, start + Duration::from_millis(1_610))?;
+        assert_eq!(gpu.read(&resumed.texture, size)?, visible_pixels);
+        assert_eq!(
+            next_timer_deadline(),
+            Some(start + Duration::from_millis(2_140))
+        );
         viewport.set_focused_node_id(None);
-        render(&mut viewport, start + Duration::from_millis(1_600))?;
+        render(&mut viewport, start + Duration::from_millis(1_620))?;
         assert_eq!(next_timer_deadline(), None);
     }
     Ok(())

@@ -10,4 +10,5 @@ pub mod winit_runner;
 #[cfg(target_arch = "wasm32")]
 pub mod web_runner;
 
+mod winit_ime;
 pub mod winit_key_map;

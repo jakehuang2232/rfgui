@@ -47,6 +47,22 @@ struct Check {
 
 impl Check {
     fn click(&mut self, loop_: &ActiveEventLoop, id: WindowId, index: usize) {
+        // Inject the same activation boundary as an OS click. The remote
+        // window server can leave both test windows inactive.
+        let ids: Vec<_> = self
+            .windows
+            .windows()
+            .map(|(window, _)| window.id())
+            .collect();
+        for other in ids.into_iter().filter(|other| *other != id) {
+            self.windows
+                .window_event(loop_, other, WindowEvent::Focused(false));
+        }
+        self.windows
+            .window_event(loop_, id, WindowEvent::Focused(true));
+        for (window, view) in self.windows.windows() {
+            assert_eq!(view.has_host_focus(), window.id() == id);
+        }
         let (window, v) = self.windows.windows().find(|(w, _)| w.id() == id).unwrap();
         let arena = v.node_arena();
         let target = arena.children_of(arena.roots()[0])[index];

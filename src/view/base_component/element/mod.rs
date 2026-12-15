@@ -2346,6 +2346,13 @@ pub trait EventTarget {
         (0.0, 0.0)
     }
     fn set_scroll_offset(&mut self, _offset: (f32, f32)) {}
+    /// Geometry in layout coordinates. The viewport applies ancestor offsets.
+    fn ime_cursor_rect_in(
+        &self,
+        _arena: &crate::view::node_arena::NodeArena,
+    ) -> Option<(f32, f32, f32, f32)> {
+        self.ime_cursor_rect()
+    }
     fn ime_cursor_rect(&self) -> Option<(f32, f32, f32, f32)> {
         None
     }
@@ -2616,6 +2623,12 @@ pub enum RetainedAbsoluteClipModeWitness {
 pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::Any {
     /// Whether this host accepts focus without an explicit interaction prop.
     fn focusable_by_default(&self) -> bool {
+        false
+    }
+
+    /// Text input hosts need a visible focus cue even after pointer focus.
+    /// Their selection and caret may occupy the full content box.
+    fn is_text_input_host(&self) -> bool {
         false
     }
 

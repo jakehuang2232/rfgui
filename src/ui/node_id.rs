@@ -61,6 +61,10 @@ impl Rect {
 pub struct NodeState {
     pub hovered: bool,
     pub focused: bool,
+    /// Active focus needs an indicator (keyboard modality or a text input).
+    pub focus_visible: bool,
+    /// The active focus is this node or a logical descendant.
+    pub focus_within: bool,
     pub pressed: bool,
     pub disabled: bool,
     pub visible: bool,
@@ -166,10 +170,10 @@ impl<'a> EventTarget<'a> {
     // All of these return a safe default when `scene` is `None` (synthetic
     // / test-fixture path) or when the node is no longer in the arena.
 
-    /// Parent node, or `None` for the root / detached / no-scene case.
+    /// Input parent. Owned popup roots lead to their modal, where bubbling stops.
     pub fn parent(&self) -> Option<EventTarget<'a>> {
         let scene = self.scene?;
-        let parent_key = scene.arena().parent_of(self.id)?;
+        let parent_key = scene.arena().input_parent(self.id)?;
         Some(target_from_scene(scene, parent_key))
     }
 
@@ -180,7 +184,7 @@ impl<'a> EventTarget<'a> {
             scene: self.scene,
             next: self
                 .scene
-                .and_then(|scene| scene.arena().parent_of(self.id)),
+                .and_then(|scene| scene.arena().input_parent(self.id)),
         }
     }
 
@@ -208,12 +212,12 @@ impl<'a> EventTarget<'a> {
             return true;
         }
         let arena = scene.arena();
-        let mut cur = arena.parent_of(other);
+        let mut cur = arena.input_parent(other);
         while let Some(key) = cur {
             if key == self.id {
                 return true;
             }
-            cur = arena.parent_of(key);
+            cur = arena.input_parent(key);
         }
         false
     }
@@ -303,9 +307,12 @@ impl<'a> EventTarget<'a> {
     pub fn state(&self) -> NodeState {
         let mut s = NodeState::default();
         if let Some(scene) = self.scene {
-            s = scene.arena().interaction_state(self.id);
+            s = scene.arena().focus_state(
+                self.id,
+                scene.focused_node_id(),
+                scene.keyboard_modality(),
+            );
             s.hovered = scene.hovered_node_id() == Some(self.id);
-            s.focused = scene.focused_node_id() == Some(self.id);
             s.pressed = scene.is_pressed(self.id);
         }
         s
@@ -417,7 +424,7 @@ impl<'a> Iterator for AncestorIter<'a> {
         let scene = self.scene?;
         let key = self.next?;
         let target = target_from_scene(scene, key);
-        self.next = scene.arena().parent_of(key);
+        self.next = scene.arena().input_parent(key);
         Some(target)
     }
 }

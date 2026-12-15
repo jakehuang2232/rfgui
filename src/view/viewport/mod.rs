@@ -12,12 +12,20 @@ mod debug;
 pub(crate) mod dispatch;
 mod dispatch_scope;
 mod focus;
+mod text_input;
+pub use text_input::TextInputSession;
+#[cfg(test)]
+mod host_focus_tests;
 mod keyboard;
 mod navigation;
 pub use navigation::{FocusBoundary, FocusDirection, FocusNavigationContext, FocusNavigator, TreeOrderNavigator};
 pub(crate) use dispatch_scope::DispatchScene;
 #[cfg(test)]
 mod focus_tests;
+#[cfg(test)]
+mod modal_tests;
+#[cfg(test)]
+mod focus_visual_tests;
 mod frame;
 mod gpu_resources;
 #[cfg(test)]
@@ -166,7 +174,7 @@ impl<'a> ViewportControl<'a> {
 
     pub fn set_pointer_capture(&mut self, node_id: crate::view::node_arena::NodeKey) {
         if let Some(scene) = self.dispatch_scene {
-            if scene.arena().interactive(node_id) {
+            if self.viewport.has_host_focus() && scene.arena().interactive(node_id) {
                 self.viewport.input_state.pointer_capture_node_id = Some(node_id);
             }
         } else {
@@ -945,18 +953,21 @@ impl Viewport {
         self.compositor.box_model_refresh_stats.get()
     }
 
-    /// Target for key / text / IME dispatch: keyboard capture takes
-    /// precedence over focus. With neither, the first eligible root takes key
-    /// events, as the body does in a web page. Used by all
-    /// `dispatch_key_*` / `dispatch_text_input_*` / `dispatch_ime_*` entry
-    /// points.
+    /// Only keys use capture and the root fallback. Text and clipboard
+    /// events require an active focus owner.
     pub fn keyboard_dispatch_target(&self) -> Option<crate::view::node_arena::NodeKey> {
         let arena = &self.scene.node_arena;
+        if !self.has_host_focus() {
+            return None;
+        }
         let live = |key: &crate::view::node_arena::NodeKey| arena.interactive(*key);
         self.keyboard_capture_node_id()
             .filter(live)
             .or(self.focused_node_id().filter(live))
             .or_else(|| {
+                if let Some(root) = arena.active_modal() {
+                    return arena.keyboard_fallback(root).then_some(root);
+                }
                 self.scene
                     .ui_root_keys
                     .iter()
@@ -969,7 +980,9 @@ impl Viewport {
         &mut self,
         node_id: Option<crate::view::node_arena::NodeKey>,
     ) {
-        if node_id.is_none_or(|key| self.scene.node_arena.interactive(key)) {
+        if self.has_host_focus()
+            && node_id.is_none_or(|key| self.scene.node_arena.interactive(key))
+        {
             self.input_state.pointer_capture_node_id = node_id;
         }
     }

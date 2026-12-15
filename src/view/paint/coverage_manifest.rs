@@ -668,7 +668,7 @@ pub(super) fn record_cached_coverage_manifest(
                         content_revision: revision,
                     })
                 }
-                ShadowPaintRecordingCapability::Transparent => {
+                ShadowPaintRecordingCapability::Transparent if self.arena.focus_ring(key).is_none() => {
                     self.items.push(PaintCoverageItem::TransparentNode {
                         order,
                         owner: key,
@@ -690,7 +690,7 @@ pub(super) fn record_cached_coverage_manifest(
                         path.pop();
                     }
                 }
-                ShadowPaintRecordingCapability::Recordable => {
+                ShadowPaintRecordingCapability::Recordable | ShadowPaintRecordingCapability::Transparent => {
                     let mask_profile = super::work_profile::scope("observe_child_mask");
                     let retained_child_mask = node
                         .element
@@ -709,7 +709,8 @@ pub(super) fn record_cached_coverage_manifest(
                             );
                             // A host with nothing of its own to draw records
                             // no chunk; its children still record.
-                            let plan = plan.unwrap_or_default();
+                            let mut plan = plan.unwrap_or_default();
+                            super::focus_ring::append_metadata(&mut plan, self.arena, key, properties, revision);
                             let plan = super::metadata_plan_in_layout_frame(plan, self.arena);
                             if node.element.supports_retained_command_replay() {
                                 if let Some(cache) = self.recording_cache.as_deref_mut() {
@@ -742,7 +743,7 @@ pub(super) fn record_cached_coverage_manifest(
                             let was_replayed = replayed.is_some();
                             let plan = replayed
                                 .or_else(|| {
-                                    node.element
+                                    let plan = node.element
                                         .record_shadow_paint_artifact_plan(
                                             key,
                                             properties,
@@ -750,10 +751,8 @@ pub(super) fn record_cached_coverage_manifest(
                                             revision,
                                             self.arena,
                                             &recording_context,
-                                        )
-                                        .and_then(|plan| {
-                                            super::artifact_plan_in_layout_frame(plan, self.arena)
-                                        })
+                                        );
+                                    super::focus_ring::owner_artifacts(plan, self.arena, key, properties, revision)
                                 })
                                 .unwrap_or_default();
                             if !was_replayed && node.element.supports_retained_command_replay() {

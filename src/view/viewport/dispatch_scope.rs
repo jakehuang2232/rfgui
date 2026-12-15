@@ -32,6 +32,7 @@ pub(crate) struct DispatchScene {
     hovered: Option<NodeKey>,
     pressed: Cell<Option<NodeKey>>,
     focused: Cell<Option<NodeKey>>,
+    keyboard_modality: bool,
 }
 
 impl DispatchScene {
@@ -53,6 +54,10 @@ impl DispatchScene {
 
     pub(super) fn set_focus(&self, target: Option<NodeKey>) {
         self.focused.set(target);
+    }
+
+    pub(crate) fn keyboard_modality(&self) -> bool {
+        self.keyboard_modality
     }
 
     pub(crate) fn focused_node_id(&self) -> Option<NodeKey> {
@@ -88,6 +93,7 @@ impl Viewport {
             arena: std::mem::take(&mut self.scene.node_arena),
             hovered: self.input_state.hovered_node_id,
             focused: Cell::new(self.focused_node_id()),
+            keyboard_modality: self.input_modality() == crate::ui::InputModality::Keyboard,
             pressed: Cell::new(self.pressed_target()),
         };
         let mut restore = ArenaRestore {
