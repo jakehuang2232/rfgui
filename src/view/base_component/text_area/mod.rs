@@ -939,6 +939,7 @@ pub struct TextArea {
     pub(crate) preedit_underline_test_offset: [f32; 2],
 
     // handlers
+    pub(crate) on_key_down: Option<crate::ui::KeyDownHandlerProp>,
     pub(crate) on_change_handlers: Vec<TextChangeHandlerProp>,
     pub(crate) on_focus_handlers: Vec<TextAreaFocusHandlerProp>,
     pub(crate) on_blur_handlers: Vec<BlurHandlerProp>,
@@ -1016,6 +1017,7 @@ impl Default for TextArea {
             #[cfg(test)]
             preedit_underline_test_offset: [0.0; 2],
 
+            on_key_down: None,
             on_change_handlers: Vec::new(),
             on_focus_handlers: Vec::new(),
             on_blur_handlers: Vec::new(),
@@ -1678,6 +1680,11 @@ impl ElementTrait for TextArea {
                         |_| format!("prop `{key}` expects text area focus handler value"),
                     )?,
                 ),
+                "on_key_down" => {
+                    self.on_key_down = Some(
+                        crate::ui::KeyDownHandlerProp::from_prop_value(value.clone())?,
+                    );
+                }
                 "on_blur" => self.on_blur_handlers.push(as_blur_handler(value, key)?),
                 "on_change" => self.on_change_handlers.push(
                     crate::ui::TextChangeHandlerProp::from_prop_value(value.clone())
@@ -1819,6 +1826,13 @@ impl ElementTrait for TextArea {
                 self.apply_style_incremental(Some(&style), &inherited);
                 PropApplyOutcome::Applied
             }
+            "on_key_down" => {
+                let Ok(handler) = crate::ui::KeyDownHandlerProp::from_prop_value(value) else {
+                    return PropApplyOutcome::DecodeFailed(name);
+                };
+                self.on_key_down = Some(handler);
+                PropApplyOutcome::Applied
+            }
             "on_change" => {
                 let Ok(handler) = crate::ui::TextChangeHandlerProp::from_prop_value(value) else {
                     return PropApplyOutcome::DecodeFailed(name);
@@ -1924,6 +1938,10 @@ impl ElementTrait for TextArea {
                 self.max_length = None;
                 PropApplyOutcome::Applied
             }
+            "on_key_down" => {
+                self.on_key_down = None;
+                PropApplyOutcome::Applied
+            }
             "on_change" => {
                 self.on_change_handlers.clear();
                 PropApplyOutcome::Applied
@@ -1954,6 +1972,7 @@ fn known_prop(name: &str) -> bool {
             | "style"
             | "on_focus"
             | "on_blur"
+            | "on_key_down"
             | "on_change"
             | "on_render"
             | "placeholder"

@@ -3,8 +3,8 @@ use rfgui::style::{
     Align, ColorLike, Layout, Length, Operator, Transition, TransitionProperty, darken_color,
 };
 use rfgui::ui::{
-    Binding, PointerEnterHandlerProp, PointerLeaveHandlerProp, RsxComponent, RsxNode, on_click,
-    props, rsx, use_state,
+    Binding, KeyboardActivation, PointerEnterHandlerProp, PointerLeaveHandlerProp, RsxComponent,
+    RsxNode, on_click, props, rsx, use_state,
 };
 use rfgui::view::{Element, Text};
 use std::rc::Rc;
@@ -108,7 +108,7 @@ impl RsxComponent<SwitchProps> for Switch {
         // the whole row, so a long one would push past the available width
         // instead of wrapping beside the track.
         rsx! {
-            <Element focusable disabled={disabled} style={{
+            <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Space} style={{
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.md,
             }}

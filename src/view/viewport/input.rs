@@ -57,6 +57,7 @@ pub(super) struct InputState {
     pub hovered_node_id: Option<crate::view::node_arena::NodeKey>,
     pub pointer_position_viewport: Option<(f32, f32)>,
     pub pending_click: Option<PendingClick>,
+    pub keyboard_press: Option<super::activation::KeyboardPress>,
     /// Last fired click, kept to compute `click_count` for consecutive
     /// clicks. Reset once the double-click window closes or the pointer
     /// drifts beyond the slop radius.

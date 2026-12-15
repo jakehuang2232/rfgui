@@ -142,6 +142,9 @@ try {
     for (const type of ['rawKeyDown', 'keyUp']) {
       await call('Input.dispatchKeyEvent', {type, key, code:key, windowsVirtualKeyCode:code}, sessionId);
     }
+    await expectModalFocus(key, expected);
+  }
+  async function expectModalFocus(key, expected) {
     for (let attempt = 0; attempt < 100; ++attempt) {
       const actual = await state();
       if (actual.failure || actual.target !== 'app-canvas') throw new Error(JSON.stringify(actual));
@@ -169,6 +172,47 @@ try {
     }, sessionId);
   }
   await tab(false,'app-canvas','Done');
+  await modalKey('Escape',27,'Email');
+  await modalKey('F2',113,'Back');
+  await tab(false,'app-canvas','Done');
+  const enter = {key:'Enter', code:'Enter', windowsVirtualKeyCode:13};
+  await call('Input.dispatchKeyEvent', {type:'rawKeyDown', ...enter}, sessionId);
+  await expectModalFocus('Enter','Email');
+  await call('Input.dispatchKeyEvent', {type:'keyUp', ...enter}, sessionId);
+  await modalKey('F2',113,'Back');
+  const space = {key:' ', code:'Space', windowsVirtualKeyCode:32};
+  for (const autoRepeat of [false, true]) {
+    await call('Input.dispatchKeyEvent', {type:'rawKeyDown', ...space, autoRepeat}, sessionId);
+    await pause(120);
+    const held = await state();
+    if (held.failure || held.target !== 'app-canvas' || held.title !== 'Back') {
+      throw new Error(JSON.stringify({spaceHeld:true, autoRepeat, held}));
+    }
+    steps.push(held);
+  }
+  await call('Input.dispatchKeyEvent', {type:'keyUp', ...space}, sessionId);
+  await expectModalFocus('Space','Email');
+
+  // Read the committed field values through the component's Apply callback.
+  const press = async (key, code) => {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {type, key, code:key, windowsVirtualKeyCode:code}, sessionId);
+    }
+  };
+  await modalKey('F4',115,'Quantity');
+  await press('ArrowUp',38);
+  await tab(false,'app-canvas','Volume');
+  await press('ArrowRight',39);
+  await tab(false,'app-canvas','Mode');
+  await press('ArrowDown',40);
+  await press('Enter',13);
+  await tab(false,'app-canvas','Side');
+  await modalKey('ArrowRight',39,'Side');
+  await press('Enter',13);
+  await tab(false,'app-canvas','Apply');
+  await modalKey('Enter',13,'Applied 5 26 Final Right');
+  await tab(false,'app-canvas','Quantity');
+  await tab(true,'app-canvas','Apply');
   await modalKey('Escape',27,'Email');
   await tab(false,'after');
   const report = {browser:version.product, steps, composition};

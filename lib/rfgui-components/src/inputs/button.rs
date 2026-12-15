@@ -4,9 +4,9 @@ use rfgui::style::{
     Transition, TransitionProperty, Transitions, darken_color,
 };
 use rfgui::ui::{
-    ClickEvent, ClickHandlerProp, EventMeta, NodeId, PointerButton, PointerDownHandlerProp,
-    PointerEnterHandlerProp, PointerEventData, PointerLeaveHandlerProp, RsxComponent, RsxNode,
-    component, props, rsx, use_interval, use_state, use_viewport_pointer_move,
+    BlurHandlerProp, ClickEvent, ClickHandlerProp, EventMeta, KeyboardActivation, NodeId,
+    PointerButton, PointerDownHandlerProp, PointerEnterHandlerProp, PointerEventData,
+    PointerLeaveHandlerProp, RsxComponent, RsxNode, component, props, rsx, use_interval, use_state,
     use_viewport_pointer_up,
 };
 use rfgui::view::Element;
@@ -178,6 +178,8 @@ pub struct ButtonProps {
     pub size: Option<ButtonSize>,
     pub color: Option<ButtonColor>,
     pub disabled: Option<bool>,
+    pub tab_index: Option<i32>,
+    /// Fire on press. Hold to repeat via the pointer timer or host key repeats.
     pub repeat: Option<bool>,
     pub full_width: Option<bool>,
     pub start_icon: Option<RsxNode>,
@@ -194,6 +196,7 @@ impl RsxComponent<ButtonProps> for Button {
                 size={props.size}
                 color={props.color}
                 disabled={props.disabled}
+                tab_index={props.tab_index}
                 repeat={props.repeat}
                 full_width={props.full_width}
                 start_icon={props.start_icon.clone()}
@@ -230,7 +233,6 @@ impl rfgui::ui::RsxTag for Button {
 struct ButtonRepeatState {
     pressed: bool,
     hovered: bool,
-    repeating_started: bool,
     remaining_until_fire: Option<Duration>,
     trigger: Option<ButtonRepeatTrigger>,
 }
@@ -261,6 +263,7 @@ fn ButtonView(
     size: Option<ButtonSize>,
     color: Option<ButtonColor>,
     disabled: Option<bool>,
+    tab_index: Option<i32>,
     repeat: Option<bool>,
     full_width: Option<bool>,
     start_icon: &Option<RsxNode>,
@@ -308,7 +311,6 @@ fn ButtonView(
                 return;
             };
             interval_state.update(move |state| {
-                state.repeating_started = true;
                 state.remaining_until_fire = Some(REPEAT_INTERVAL);
             });
             trigger_click(handler, &trigger);
@@ -375,42 +377,22 @@ fn ButtonView(
     let resolved_text_color = resolve_color(text_color.as_ref());
 
     {
-        let repeat_state_for_move = repeat_state.binding();
-        use_viewport_pointer_move(move |move_event| {
-            if !repeat_enabled {
-                return;
+        let repeat_state_for_up = repeat_state.binding();
+        use_viewport_pointer_up(move |up_event| {
+            if (repeat_enabled || repeat_snapshot.pressed)
+                && up_event.pointer.button == Some(PointerButton::Left)
+                && repeat_state_for_up.get_committed().pressed
+            {
+                repeat_state_for_up.set(ButtonRepeatState::default());
             }
-            let snapshot = repeat_state_for_move.get_committed();
-            if !snapshot.pressed {
-                return;
-            }
-            let Some(trigger) = snapshot.trigger else {
-                return;
-            };
-            let hovered = move_event.meta.target_id == trigger.target_id;
-            repeat_state_for_move.update(move |state| {
-                state.hovered = hovered;
-            });
         });
     }
 
-    {
-        let repeat_state_for_up = repeat_state.binding();
-        use_viewport_pointer_up(move |up_event| {
-            if !repeat_enabled || up_event.pointer.button != Some(PointerButton::Left) {
-                return;
-            }
-            repeat_state_for_up.update(|state| {
-                if state.pressed {
-                    state.pressed = false;
-                    state.hovered = false;
-                    state.repeating_started = false;
-                    state.remaining_until_fire = None;
-                    state.trigger = None;
-                }
-            });
-        });
-    }
+    // A host deactivation or modal switch can end a press without pointer-up.
+    let cancel_repeat = (repeat_enabled || repeat_snapshot.pressed).then(|| {
+        let state = repeat_state.binding();
+        BlurHandlerProp::new(move |_| state.set(ButtonRepeatState::default()))
+    });
 
     let mouse_down = if repeat_enabled {
         let repeat_state = repeat_state.binding();
@@ -429,7 +411,6 @@ fn ButtonView(
             repeat_state.set(ButtonRepeatState {
                 pressed: true,
                 hovered: true,
-                repeating_started: false,
                 remaining_until_fire: Some(REPEAT_DELAY),
                 trigger: Some(trigger.clone()),
             });
@@ -439,10 +420,34 @@ fn ButtonView(
         None
     };
 
+    // Pointer-down and the interval already deliver pointer repeats. Only
+    // keyboard clicks from this button should reach the repeat handler here.
+    let click = if disabled {
+        None
+    } else if repeat_enabled {
+        on_click.clone().map(|handler| {
+            ClickHandlerProp::new(move |event| {
+                if event.activation_key().is_some()
+                    && event.meta.target_id() == event.meta.current_target_id()
+                {
+                    handler.call(event);
+                }
+            })
+        })
+    } else {
+        on_click.clone()
+    };
+    let activation = if repeat_enabled {
+        KeyboardActivation::RepeatButton
+    } else {
+        KeyboardActivation::Button
+    };
+
     let tooltip_present = tooltip.is_some();
     let tooltip_hover = use_state(|| false);
     let tooltip_hovered = tooltip_present && tooltip_hover.get();
 
+    // Enter and leave follow the button subtree, including labels and icons.
     let mouse_enter = if repeat_enabled || tooltip_present {
         let repeat_binding = if repeat_enabled {
             Some(repeat_state.binding())
@@ -454,11 +459,15 @@ fn ButtonView(
         } else {
             None
         };
-        Some(PointerEnterHandlerProp::new(move |_event| {
+        Some(PointerEnterHandlerProp::new(move |event| {
             if let Some(rs) = repeat_binding.as_ref() {
-                rs.update(|state| {
-                    if state.pressed {
+                // A release outside the viewport may not deliver pointer-up.
+                let held = event.pointer.buttons.left;
+                rs.update(move |state| {
+                    if state.pressed && held {
                         state.hovered = true;
+                    } else if state.pressed {
+                        *state = ButtonRepeatState::default();
                     }
                 });
             }
@@ -508,7 +517,7 @@ fn ButtonView(
     };
 
     rsx! {
-        <Element focusable disabled={disabled}
+        <Element focusable tab_index={tab_index} disabled={disabled} keyboard_activation={activation}
             style={{
                 width: width,
                 layout: Layout::flow()
@@ -535,7 +544,8 @@ fn ButtonView(
             on_pointer_down={mouse_down}
             on_pointer_enter={mouse_enter}
             on_pointer_leave={mouse_leave}
-            on_click={if !disabled && !repeat_enabled { on_click.clone() } else { None }}
+            on_blur={cancel_repeat}
+            on_click={click}
         >
             {start_icon.clone()}
             {children}

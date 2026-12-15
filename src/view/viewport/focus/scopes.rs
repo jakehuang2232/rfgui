@@ -110,6 +110,7 @@ impl Viewport {
         arena.set_active_modal(top);
         if switched || top != old_top {
             self.focus.capture = None;
+            self.input_state.keyboard_press = None;
             self.input_state.pending_click = None;
             self.input_state.last_click = None;
             self.input_state.drag_state = None;

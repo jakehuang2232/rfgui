@@ -177,6 +177,18 @@ impl<'a> EventTarget<'a> {
         Some(target_from_scene(scene, parent_key))
     }
 
+    /// Ordered members of this roving group. A disabled, hidden or inert item
+    /// yields None so its slot stays aligned with the control's row data.
+    pub fn roving_items(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Option<NodeId>> + ExactSizeIterator + 'a {
+        let arena = self.scene.map(|scene| scene.arena());
+        let items = arena.map_or(&[][..], |arena| arena.roving_items(self.id));
+        items
+            .iter()
+            .map(move |&id| arena?.compute_interaction(id, true).focusable.then_some(id))
+    }
+
     /// Iterator over ancestors, starting with this target's direct parent
     /// and walking up to the root. Empty when no scene / no parents.
     pub fn ancestors(&self) -> AncestorIter<'a> {

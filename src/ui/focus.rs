@@ -1,4 +1,4 @@
-//! Input modality and paint-only focus decorations shared by all hosts.
+//! Input modality, keyboard defaults and paint-only focus decorations.
 use super::{IntoPropValue, PropValue, SharedPropValue};
 use crate::style::Color;
 use std::rc::Rc;
@@ -11,6 +11,49 @@ pub enum InputModality {
     Unspecified,
     Pointer,
     Keyboard,
+}
+
+/// Default click behavior for a focused element. Focusability is independent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardActivation {
+    /// Enter on press, Space on release. Ignore auto-repeat.
+    Button,
+    /// Space on release only, for checkable controls.
+    Space,
+    /// Enter or Space on press and on each host auto-repeat.
+    RepeatButton,
+}
+
+/// One sequential stop per group. Direct focus moves the stop to that item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RovingFocus {
+    /// Own descendant items up to the next group or item boundary.
+    Group,
+    /// Keep independent controls in this subtree out of the enclosing group.
+    Boundary,
+    /// An item that may receive focus within the nearest group.
+    Item,
+    /// Initial stop if enabled, until an item receives focus.
+    Preferred,
+}
+
+fn focus_prop<T: PartialEq + 'static>(value: T) -> PropValue {
+    PropValue::Shared(SharedPropValue::with_value_eq(Rc::new(value), |a, b| {
+        matches!((a.downcast_ref::<T>(), b.downcast_ref::<T>()),
+            (Some(left), Some(right)) if left == right)
+    }))
+}
+
+impl IntoPropValue for KeyboardActivation {
+    fn into_prop_value(self) -> PropValue {
+        focus_prop(self)
+    }
+}
+
+impl IntoPropValue for RovingFocus {
+    fn into_prop_value(self) -> PropValue {
+        focus_prop(self)
+    }
 }
 
 /// Outline in logical pixels. Text inputs draw it outside the content,
@@ -38,10 +81,7 @@ impl Default for FocusRing {
 
 impl IntoPropValue for FocusRing {
     fn into_prop_value(self) -> PropValue {
-        PropValue::Shared(SharedPropValue::with_value_eq(Rc::new(self), |a, b| {
-            matches!((a.downcast_ref::<FocusRing>(), b.downcast_ref::<FocusRing>()),
-                (Some(left), Some(right)) if left == right)
-        }))
+        focus_prop(self)
     }
 }
 

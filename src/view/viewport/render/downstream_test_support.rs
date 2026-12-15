@@ -130,6 +130,11 @@ impl Viewport {
         self.frame.fail_next_surface_acquisition = true;
     }
 
+    /// Owners skipped because the last submitted frame lacked paint inputs.
+    pub fn omitted_paint_count_for_test(&self) -> usize {
+        self.frame.left_out_paint.len()
+    }
+
     pub fn frame_acquisition_count_for_test(&self) -> u64 {
         self.frame.completion_counts.acquires
     }

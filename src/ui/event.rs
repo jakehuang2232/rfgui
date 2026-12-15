@@ -212,6 +212,7 @@ pub enum EventCommand {
 }
 
 struct EventMetaState {
+    activation_key: Option<Key>,
     /// Monotonic id assigned at construction. Useful for logs, replays, and
     /// correlating an event across layers.
     event_id: u64,
@@ -268,6 +269,7 @@ struct EventMetaState {
 impl Default for EventMetaState {
     fn default() -> Self {
         Self {
+            activation_key: None,
             event_id: next_event_id(),
             target_id: NodeId::default(),
             target_bounds: Rect::default(),
@@ -337,6 +339,16 @@ impl fmt::Debug for EventMeta<'_> {
 }
 
 impl EventMeta<'static> {
+    pub(crate) fn keyboard_click(target: NodeId, key: Key) -> Self {
+        let meta = Self::new(target);
+        {
+            let mut state = meta.state.borrow_mut();
+            state.source = EventSource::Synthetic;
+            state.activation_key = Some(key);
+        }
+        meta
+    }
+
     pub fn new(target_id: NodeId) -> Self {
         Self {
             state: Rc::new(RefCell::new(EventMetaState {
@@ -900,6 +912,14 @@ pub struct ClickEvent<'d> {
     /// pointer moved beyond the click-slop radius (matches DOM
     /// `MouseEvent.detail`).
     pub click_count: u32,
+}
+
+impl ClickEvent<'_> {
+    /// Physical key for an engine-generated keyboard click. Such clicks have
+    /// count zero, no pointer button, and use the center of the focused node.
+    pub fn activation_key(&self) -> Option<Key> {
+        self.meta.state.borrow().activation_key
+    }
 }
 
 /// Fired when the user spins the mouse wheel or performs a two-finger

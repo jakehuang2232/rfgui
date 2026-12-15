@@ -64,7 +64,9 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if self.is_scrollbar_hit(event.pointer.local_x, event.pointer.local_y) {
+        if event.activation_key().is_none()
+            && self.is_scrollbar_hit(event.pointer.local_x, event.pointer.local_y)
+        {
             event.meta.stop_propagation();
             return;
         }

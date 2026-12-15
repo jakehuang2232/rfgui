@@ -41,6 +41,7 @@ impl Viewport {
     /// Capture at compositionstart, before queuing asynchronous events.
     pub fn begin_ime_session(&mut self) -> Option<TextInputSession> {
         let owner = self.active_input_target()?;
+        self.input_state.keyboard_press = None;
         let session = TextInputSession {
             owner,
             generation: Arc::new(()),
@@ -103,8 +104,11 @@ impl Viewport {
 
     pub(super) fn preedit_target(&mut self, empty: bool) -> Option<NodeId> {
         let owner = self.active_input_target()?;
-        if !empty && self.focus.text.session.is_none() {
-            self.begin_ime_session()?;
+        if !empty {
+            self.input_state.keyboard_press = None;
+            if self.focus.text.session.is_none() {
+                self.begin_ime_session()?;
+            }
         }
         let state = &mut self.focus.text;
         // A clear is idempotent even after cancellation. It neither opens

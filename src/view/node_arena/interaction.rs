@@ -8,6 +8,10 @@ use crate::ui::{FocusRing, NodeState, PropValue};
 pub struct InteractionProperties {
     /// A modal boundary is independent of painting and popup stacking.
     pub modal: bool,
+    /// Default keyboard action of this exact node.
+    pub keyboard_activation: Option<crate::ui::KeyboardActivation>,
+    pub roving: Option<crate::ui::RovingFocus>,
+    pub active_descendant: bool,
     /// Explicit owner of a detached popup, resolved only in its own arena.
     pub scope_owner: Option<crate::ui::NodeRef>,
     /// Explicit false overrides both host defaults and a tab index.
@@ -30,6 +34,9 @@ pub(crate) fn is_interaction_prop(name: &str) -> bool {
     matches!(
         name,
         "modal"
+            | "keyboard_activation"
+            | "roving"
+            | "active_descendant"
             | "scope_owner"
             | "focusable"
             | "tab_index"
@@ -48,6 +55,20 @@ impl InteractionProperties {
     }
 
     pub(crate) fn apply(&mut self, name: &str, value: Option<&PropValue>) -> Result<(), String> {
+        if name == "roving" {
+            self.roving = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
+        if name == "keyboard_activation" {
+            self.keyboard_activation = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
         if name == "scope_owner" {
             self.scope_owner = value.map(super::node_ref_from_prop).transpose()?;
             return Ok(());
@@ -86,6 +107,7 @@ impl InteractionProperties {
             _ => return Err(format!("{name} must be a boolean")),
         };
         match name {
+            "active_descendant" => self.active_descendant = flag.unwrap_or(false),
             "modal" => self.modal = flag.unwrap_or_default(),
             "focusable" => self.focusable = flag,
             "disabled" => self.disabled = flag.unwrap_or(false),
@@ -128,6 +150,16 @@ impl NodeArena {
             props.apply(name, None)?;
         }
         let old = &node.interaction;
+        if old.active_descendant != props.active_descendant {
+            if props.active_descendant {
+                self.pending_descendants.push(key);
+            } else {
+                self.pending_descendants.retain(|&id| id != key);
+            }
+        }
+        if old.roving != props.roving {
+            self.roving.register(key, props.roving);
+        }
         if old.modal != props.modal {
             self.modal_candidates.retain(|&candidate| candidate != key);
             if props.modal {
@@ -137,7 +169,10 @@ impl NodeArena {
         if old.scope_owner != props.scope_owner || old.modal != props.modal {
             self.focus_paint.observed = None;
         }
-        if old.disabled != props.disabled
+        if old.roving != props.roving
+            || old.scope_owner != props.scope_owner
+            || old.modal != props.modal
+            || old.disabled != props.disabled
             || old.inert != props.inert
             || old.tab_index != props.tab_index
             || old.focusable != props.focusable
@@ -156,7 +191,13 @@ impl NodeArena {
     /// Effective interaction state. Visibility here means active in the
     /// logical tree. Scroll clipping must never exclude an offscreen control.
     pub(crate) fn interaction_state(&self, key: NodeKey) -> NodeState {
-        self.compute_interaction(key, true)
+        let mut state = self.compute_interaction(key, true);
+        if state.focusable
+            && let Some(stop) = self.roving_stop(key)
+        {
+            state.tab_index = Some(if stop == key { 0 } else { -1 });
+        }
+        state
     }
 
     pub(crate) fn compute_interaction(&self, key: NodeKey, scoped: bool) -> NodeState {

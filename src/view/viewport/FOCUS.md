@@ -1,6 +1,6 @@
 # RFGUI 焦點與鍵盤互動
 
-基準版本為 `7d19a363`。F0、F1 固定既有行為並整合焦點管理，F2 建立節點互動規則，F3 加入鍵盤導覽，F4 分離視窗啟用狀態、焦點與組字工作階段，F5 加入焦點提示及捲動，F6 加入 Modal 的輸入範圍。後續階段列為設計目標，各自驗收。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
+基準版本為 `7d19a363`。F0、F1 固定既有行為並整合焦點管理，F2 建立節點互動規則，F3 加入鍵盤導覽，F4 分離視窗啟用狀態、焦點與組字工作階段，F5 加入焦點提示及捲動，F6 加入 Modal 的輸入範圍，F7 將鍵盤啟動、數值輸入、選單與群組導覽整合到元件。後續階段列為設計目標，各自驗收。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
 
 ## F0 既有契約
 
@@ -243,11 +243,107 @@ cargo run --locked -p examples --example focus_navigation
 
 範例中先聚焦 Email，按 F2 開啟說明。Shift+Tab 從 Back 前往 Done，Tab 再回到 Back。點擊框外的 Canvas 邊緣後，Tab 仍能前往 Done。Escape 關閉並回到 Email。沿用 F3 的 Chrome 驗收命令，另檢查關閉後的 Tab 可正常移往 Canvas 後方的 DOM 按鈕。
 
+## F7.1 共用鍵盤啟動
+
+`Element` 必須取得焦點且明確宣告 `keyboard_activation` 才有預設啟動行為。設定啟動方式不會將節點加入 Tab 順序。一般容器、文字輸入和沒有焦點的 root 保留原有按鍵處理。
+
+```rust
+use rfgui::ui::{ClickEvent, KeyboardActivation, rsx};
+use rfgui::view::Element;
+
+let button = rsx! {
+    <Element focusable keyboard_activation={KeyboardActivation::Button}
+        on_click={|e: &mut ClickEvent| {
+            let key = e.activation_key();
+            // 滑鼠點擊時 key 為 None，鍵盤啟動時為實際按鍵。
+            println!("{key:?}");
+        }}/>
+};
+```
+
+| KeyboardActivation | Enter 和數字鍵盤 Enter | 空白鍵 | 系統重複按鍵 |
+| --- | --- | --- | --- |
+| Button | 按下觸發 | 放開觸發 | 忽略 |
+| Space | 留給按鍵處理器 | 放開觸發 | 忽略 |
+| RepeatButton | 按下觸發 | 按下觸發 | 同一次按壓才觸發 |
+
+- 先冒泡 KeyDown 或 KeyUp，再決定預設行為。`prevent_default()`、`mark_handled()` 或明確的焦點請求可阻止啟動。只呼叫 `stop_propagation()` 仍允許預設行為。host 應依 `DispatchOutcome::allows_default()` 判斷是否衍生文字輸入。
+- 每個 Viewport 同時保留一組節點、按鍵及啟動方式。`NodeState::pressed` 從接受按下後持續到放開或取消。失焦、視窗暫停、切換 Modal、取得鍵盤擷取、指標按下、Escape、Ctrl／Alt／Meta 組合、IME 組字、停用、inert、節點重建或改變啟動方式，都會取消按壓。焦點回來也不會恢復先前的按壓。
+- 鍵盤 Click 沿同一條節點路徑冒泡，回呼的焦點請求帶有 `FocusReason::Keyboard`。來源為 `EventSource::Synthetic`，`click_count` 為 0，`pointer.button` 為 None，座標取節點中心。鍵盤啟動不會產生指標按下或放開事件，也不會更新連點計數。
+- `cargo test --locked -p rfgui --lib viewport::activation -- --test-threads=1` 驗證事件順序、取消、按住重複、重建及視窗隔離。依 F3 步驟建置範例後執行 `node scripts/test-browser-focus.mjs`，確認 Done 在 Enter 按下時關閉，Back 在空白鍵重複按下時仍保留焦點，放開後回到 Email。
+
+## F7.2 基本元件
+
+| 元件 | 啟動方式 | 回呼與狀態 |
+| --- | --- | --- |
+| Button、IconButton | Button | 只執行一次 `on_click`。 |
+| ToggleButton | Button | 沿用 `on_click`。單獨使用時由呼叫端提供 `selected`。在 ToggleButtonGroup 內由群組更新選取值並呼叫 `on_change`。 |
+| Checkbox、Switch | Space | 放開空白鍵才切換值，並以新值呼叫一次 `on_change`。Enter 保留給外層按鍵處理。 |
+| 帶有 `repeat` 和 `on_click` 的 Button | RepeatButton | 按下時觸發一次，之後每個系統重複按鍵各觸發一次。放開時不再觸發。 |
+
+以上元件停用時都會跳過 Tab 並拒絕啟動。鍵盤啟動沿用元件現有的點擊處理，保留受控值、元件內部狀態和群組的更新流程。群組方向鍵及單一 Tab 停靠點見 F7.5。
+
+長按 Button 時，鍵盤的重複速率由 host 決定。滑鼠左鍵使用獨立計時器，按下時立即觸發，持續 400 毫秒後開始重複，之後每 75 毫秒觸發一次。移過文字或圖示時繼續計時，離開按鈕時暫停。按住移回會繼續，已放開才移回或按鈕失焦則取消。
+
+### 驗證
+
+```sh
+cargo test --locked -p rfgui-components --test keyboard_activation --test focus_navigation -- --test-threads=1
+cargo test --locked -p rfgui-components --test retained_controls -- --ignored --test-threads=1
+```
+
+第一組透過 Viewport 對實際元件樹派送按鍵。第二組需要原生 GPU，驗證離屏畫面及指標長按、移出移入、放開、切換鍵盤、視窗失焦等操作。計時器由測試推進，檢查回呼次數與來源。
+
+## F7.3 數值元件
+
+- Slider 的右鍵與上鍵增加一格，左鍵與下鍵減少一格。Home、End 移至兩端，PageUp、PageDown 移動總格數的十分之一，無條件進位。鍵盤與拖曳共用 `option_count` 的刻度，所有值都限制在上下限內。對調的上下限會先排序。
+- NumberField 以編輯區為唯一 Tab 停靠點。兩個步進按鈕保留指標操作和直接聚焦。編輯區的上、下鍵與按鈕共用步進及範圍檢查，會同步更新數值與顯示字串。左右鍵、Home、End、Shift 選取與文字編輯仍由 TextArea 處理。
+- TextArea 新增 `on_key_down`。IME 組字期間略過這個回呼。其餘按鍵先交給回呼，若已 `mark_handled()` 或 `prevent_default()` 就略過內建編輯。只呼叫 `stop_propagation()` 仍會執行編輯。
+- 元件的方向鍵命令只在具有焦點且沒有 Ctrl、Alt、Meta 或 Shift 時執行。按鍵回呼要求的焦點移動使用 `FocusReason::Keyboard`。
+
+## F7.4 Select
+
+焦點留在觸發器上。Tab 進入即開啟選單。已選取且可用的項目是初始候選項，否則從第一筆可用項目開始。
+
+| 操作 | 結果 |
+| --- | --- |
+| 上、下鍵 | 移動候選項並跳過停用項目。到達端點後停住。關閉時先開啟選單。 |
+| Home、End | 預覽第一筆或最後一筆可用項目。 |
+| Enter、數字鍵盤 Enter、空白鍵 | 關閉時開啟選單，開啟時確認候選項並關閉。空白鍵在放開時啟動。 |
+| Escape | 選單開啟時取消，保留原值與焦點。選單關閉後交給外層處理。 |
+| Tab、Shift+Tab、失焦 | 關閉且不提交候選項。Tab 依 Viewport 導覽規則移動。 |
+
+空選單及全部停用時不會寫入值。`Element active_descendant` 標記新候選項。排版完成後，Viewport 檢查它仍屬於目前焦點，再捲動至可見範圍。焦點或候選項造成排版後的捲動時，須在同一幀完成位置更新，再取得繪製所需的捲動資訊。
+
+## F7.5 群組導覽
+
+`Element roving={RovingFocus::Group}` 管理明確標示為 `Item` 或 `Preferred` 的子孫。子群組、項目及 `Boundary` 都會停止向下收集。每組優先取最後取得焦點的有效項目，其次是有效的首選項目，再其次為第一個可用項目。其他成員的有效 `tab_index` 為 -1。群組沒有可用項目時，Tab 直接跳過。
+
+元件透過 `EventTarget::roving_items()` 依樹序取得當次派送的成員，無法聚焦者保留空位。群組成員與焦點紀錄歸屬各自的 Viewport。方向鍵只移動焦點，選取由 Enter 或空白鍵確認。
+
+| 元件 | 操作 |
+| --- | --- |
+| Accordion | Enter、空白鍵展開或收合。收合內容標為 inert。單獨使用時標題保留自己的 Tab 停靠點。 |
+| AccordionGroup | 包住一組 Accordion，標題共用一個停靠點。上、下鍵循環，Home、End 跳到兩端。展開內容的控制項可獨立導覽。 |
+| ToggleButtonGroup | 水平群組用左、右鍵，垂直群組用上、下鍵，循環且略過停用項目。Home、End 跳到兩端。未傳入 binding 時各組使用自己的狀態。 |
+| TreeView | 上、下鍵與 Home、End 走訪可見且可用的列，不循環。右鍵展開或進入第一個可用的直接子項，左鍵收合或回到可用祖先。啟動沿用原點擊行為，選取該列，若為分支則同時切換展開狀態。 |
+
+## F7.6 整合驗證
+
+```sh
+cargo test --locked -p rfgui --lib viewport::navigation -- --test-threads=1
+cargo test --locked -p rfgui-components --test keyboard_activation --test composite_navigation --test focus_navigation -- --test-threads=1
+cargo test --locked -p rfgui-components --test retained_controls -- --ignored --test-threads=1
+```
+
+依 F3 的 WASM 建置步驟執行 `node scripts/test-browser-focus.mjs`。F4 鍵開啟控制項對話框，依序操作 NumberField、Slider、Select 及 ToggleButtonGroup。Apply 讀回 `5 26 Final Right`，並檢查 Tab 在對話框內循環及 Escape 返回原欄位。原生離屏測試另驗證長清單的捲動、末列文字與反白、繪製完整性，以及取消與確認的差異。
+
+直接使用 Rust 結構字面值建立 props 的下游需補上新增欄位，包含 Button 的 `tab_index`、TextArea 的 `on_key_down`，以及 Element 的 `keyboard_activation`、`roving` 和 `active_descendant`。使用 RSX 時可省略這些選用屬性。
+
 ## 後續階段與驗收
 
 | 階段 | 交付與驗收條件 |
 | --- | --- |
-| F7 元件 | Button、Checkbox、Switch、Select、Slider、NumberField、Accordion、TreeView、Toggle 群組共用啟動語意。驗證方向鍵、群組單一停靠點、重複按鍵及取消。 |
 | F8 整合 | 原生雙視窗可見呈現、瀏覽器、真實鍵盤與中日文 IME 分開驗收。量測 100、1,000、10,000 節點。檢查 Accessibility、Plugin 介面與相容性文件，移除已被取代的決策路徑。 |
 
 導覽策略與擴充邊界參照 Plugin Architecture P6 的 FocusNavigator 設計。離屏像素、注入事件、WASM 編譯均有各自的驗證範圍，實機呈現與作業系統輸入需另行取得證據。

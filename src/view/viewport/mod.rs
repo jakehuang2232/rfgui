@@ -16,6 +16,7 @@ mod text_input;
 pub use text_input::TextInputSession;
 #[cfg(test)]
 mod host_focus_tests;
+mod activation;
 mod keyboard;
 mod navigation;
 pub use navigation::{FocusBoundary, FocusDirection, FocusNavigationContext, FocusNavigator, TreeOrderNavigator};

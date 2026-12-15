@@ -5,8 +5,28 @@ use rfgui::style::{
     Align, Angle, Border, Color, Cursor, Layout, Length, Rotate, Transform, Transition,
     TransitionProperty,
 };
-use rfgui::ui::{Binding, RsxComponent, RsxNode, component, on_click, props, rsx, use_state};
+use rfgui::ui::{
+    Binding, KeyboardActivation, RovingFocus, RsxComponent, RsxNode, component, on_click,
+    on_key_down, props, rsx, use_state,
+};
 use rfgui::view::Element;
+
+/// Share a single Tab entry across the headers of these accordions.
+/// Expanded content retains its own navigation order.
+#[component]
+pub fn AccordionGroup(children: Vec<RsxNode>) -> RsxNode {
+    let theme = use_theme().0;
+    let key_down = on_key_down(|event| crate::keyboard::move_group(event, true, true));
+    rsx! {
+        <Element roving={RovingFocus::Group} on_key_down={key_down} style={{
+            width:Length::percent(100.0),
+            layout: Layout::flow().column().no_wrap(),
+            gap: theme.spacing.sm,
+        }}>
+            {children}
+        </Element>
+    }
+}
 
 pub struct Accordion;
 
@@ -93,7 +113,7 @@ fn AccordionView(
                 },
             }}
         >
-            <Element focusable disabled={disabled}
+            <Element focusable disabled={disabled} roving={RovingFocus::Item} keyboard_activation={KeyboardActivation::Button}
                 style={{
                     width: Length::percent(100.0),
                     layout: Layout::flex().align(Align::Center),
@@ -164,7 +184,7 @@ fn AccordionView(
                     }} />
                 </Element>
             </Element>
-            <Element
+            <Element inert={!is_expanded} roving={RovingFocus::Boundary}
                 style={{
                     layout: Layout::flex().column(),
                     height: if is_expanded { None } else { Length::Zero },

@@ -4,7 +4,9 @@ use rfgui::style::{
     Align, Color, ColorLike, Cursor, JustifyContent, Layout, Transition, TransitionProperty,
     Transitions,
 };
-use rfgui::ui::{ClickHandlerProp, RsxComponent, RsxNode, component, props, rsx};
+use rfgui::ui::{
+    ClickHandlerProp, KeyboardActivation, RsxComponent, RsxNode, component, props, rsx,
+};
 use rfgui::view::Element;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +128,7 @@ fn IconButtonView(
     };
 
     rsx! {
-        <Element focusable disabled={disabled}
+        <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Button}
             style={{
                 width: spec.icon_button_size,
                 height: spec.icon_button_size,
