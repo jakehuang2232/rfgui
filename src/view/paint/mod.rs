@@ -6,6 +6,7 @@ mod composite_edge;
 mod coverage_manifest;
 pub(crate) mod coverage_walk;
 
+mod focus_ring;
 mod frame_recorder;
 
 mod property_transition;

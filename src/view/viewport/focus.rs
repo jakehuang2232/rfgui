@@ -1,7 +1,8 @@
 //! The viewport owns the focus transaction. Element callbacks see the requested
 //! target immediately, but notifications run only after the arena is restored.
+mod scopes;
 use super::*;
-use crate::ui::{FocusReason, NodeRef};
+use crate::ui::{FocusReason, InputModality, NodeRef};
 use crate::view::NodeArena;
 use std::any::TypeId;
 
@@ -20,7 +21,19 @@ enum Phase {
 }
 
 #[derive(Default)]
+enum HostFocus {
+    #[default]
+    Active,
+    Suspended(Option<NodeId>),
+}
+
+#[derive(Default)]
 pub(super) struct FocusManager {
+    host: HostFocus,
+    scopes: Vec<scopes::Scope>,
+    modality: InputModality,
+    pending_reveal: Option<NodeId>,
+    pub(super) text: text_input::TextInputState,
     pub(super) navigation: navigation::Navigation,
     notified: Option<NodeId>,
     // Coalesce commands before the next notification. A request with no target means blur.
@@ -36,10 +49,14 @@ impl FocusManager {
     }
 
     fn request(&mut self, arena: &NodeArena, target: Option<NodeId>, reason: FocusReason) -> bool {
-        if self.phase == Phase::Resetting
+        if !matches!(self.host, HostFocus::Active)
+            || self.phase == Phase::Resetting
             || target.is_some_and(|id| !arena.interaction_state(id).focusable)
         {
             return false;
+        }
+        if matches!(reason, FocusReason::Keyboard | FocusReason::Shortcut) {
+            self.modality = InputModality::Keyboard;
         }
         self.initial_focus_closed = true;
         // A handler may explicitly preserve or clear the current target.
@@ -77,6 +94,9 @@ enum Notification {
 impl Viewport {
     #[doc(hidden)]
     pub fn dispatch_focus_event(&mut self, target_id: NodeId) -> bool {
+        if !self.has_host_focus() || !self.scene.node_arena.interactive(target_id) {
+            return false;
+        }
         self.notify_focus(
             Notification::Focus,
             target_id,
@@ -151,6 +171,109 @@ impl Viewport {
         self.change_focus(target, FocusReason::Programmatic);
     }
 
+    /// Last deliberate input for this viewport. Hover, synthetic focus and
+    /// window activation leave the value unchanged.
+    pub fn input_modality(&self) -> InputModality {
+        self.focus.modality
+    }
+
+    pub(super) fn set_input_modality(&mut self, modality: InputModality) {
+        self.focus.modality = modality;
+    }
+
+    fn sync_focus_paint(&mut self) {
+        let target = self.focused_node_id();
+        let keyboard = self.input_modality() == InputModality::Keyboard;
+        if self.scene.node_arena.sync_focus_paint(target, keyboard) {
+            self.request_redraw();
+        }
+    }
+
+    /// Reveal exactly once per focus transfer. A mount before placement
+    /// defers the request until layout has provided a usable box.
+    pub(super) fn reveal_focus(&mut self) {
+        let Some(key) = self.focus.pending_reveal else {
+            return;
+        };
+        if self.focused_node_id() != Some(key) {
+            self.focus.pending_reveal = None;
+            return;
+        }
+        let arena = &self.scene.node_arena;
+        let Some(bounds) = arena.get(key).map(|node| node.element.box_model_snapshot()) else {
+            return;
+        };
+        if !(bounds.width > 0. && bounds.height > 0.) {
+            return;
+        }
+        self.focus.pending_reveal = None;
+        let mut rect = dispatch::event_bounds(arena, key, &bounds);
+        let outset = arena.focus_ring_outset(key);
+        rect.x -= outset;
+        rect.y -= outset;
+        rect.width += 2. * outset;
+        rect.height += 2. * outset;
+        if dispatch::scroll_rect_into_view_from(arena, key, rect, Default::default(), false, true) {
+            self.frame.pointer_hover_resync_pending = true;
+            self.sync_ime_geometry();
+            self.request_redraw();
+        }
+    }
+
+    /// New headless viewports accept input until explicitly suspended.
+    pub fn has_host_focus(&self) -> bool {
+        matches!(self.focus.host, HostFocus::Active)
+    }
+
+    /// The remembered target, including while the window is inactive.
+    pub fn logical_focus_node_id(&self) -> Option<NodeId> {
+        match self.focus.host {
+            HostFocus::Active => self.focus.target(),
+            HostFocus::Suspended(saved) => saved,
+        }
+    }
+
+    /// Suspend or resume this host. dispatch_app_event handles HostFocus
+    /// automatically. Hosts without an App may call this directly.
+    pub fn set_host_focus(&mut self, active: bool) {
+        if active == self.has_host_focus() {
+            return;
+        }
+        let _batch = self.runtime.begin_batch();
+        if active {
+            let saved = self.logical_focus_node_id();
+            self.focus.host = HostFocus::Active;
+            if let Some(target) = saved {
+                self.change_focus(Some(target), FocusReason::WindowActivation);
+            }
+            self.sync_interaction();
+        } else {
+            let saved = self.focus.notified.take();
+            self.focus.host = HostFocus::Suspended(saved);
+            self.focus.pending = None;
+            self.focus.capture = None;
+            self.focus.phase = Phase::Resetting;
+            if let Some(target) = saved {
+                self.notify_focus(
+                    Notification::Blur,
+                    target,
+                    None,
+                    FocusReason::WindowDeactivation,
+                );
+            }
+            self.focus.pending_reveal = None;
+            self.sync_focus_paint();
+            self.release_transient_input();
+            // An occluded window may never receive the next frame. Drop
+            // its caret deadline now while retaining unrelated animations.
+            if saved.is_some() {
+                self.update_animation_frame_schedule(crate::time::Instant::now());
+            }
+            self.focus.phase = Phase::Idle;
+        }
+    }
+
+    /// Active keyboard focus. Suspended windows have no active target.
     pub fn focused_node_id(&self) -> Option<NodeId> {
         self.focus.target()
     }
@@ -160,7 +283,8 @@ impl Viewport {
     }
 
     pub(super) fn set_keyboard_capture(&mut self, target: Option<NodeId>) {
-        if self.focus.phase != Phase::Resetting
+        if self.has_host_focus()
+            && self.focus.phase != Phase::Resetting
             && target.is_none_or(|key| self.scene.node_arena.interactive(key))
         {
             self.focus.capture = target;
@@ -178,6 +302,7 @@ impl Viewport {
 
     pub(super) fn reset_focus(&mut self) {
         self.focus.phase = Phase::Resetting;
+        self.forget_scope_openers();
         self.focus.capture = None;
         self.focus.pending = Some(Request {
             target: None,
@@ -186,11 +311,15 @@ impl Viewport {
         if let Some(old) = self.focus.notified.take() {
             self.notify_focus(Notification::Blur, old, None, FocusReason::Programmatic);
         }
-        self.focus = FocusManager {
-            navigation: std::mem::take(&mut self.focus.navigation),
-            initial_focus_closed: true,
-            ..Default::default()
-        };
+        if let HostFocus::Suspended(saved) = &mut self.focus.host {
+            *saved = None;
+        }
+        self.focus.pending = None;
+        self.focus.initial_focus_closed = true;
+        self.focus.modality = InputModality::Unspecified;
+        self.focus.pending_reveal = None;
+        self.focus.phase = Phase::Idle;
+        self.sync_focus_paint();
     }
 
     /// Snapshot for a local node. Missing keys have no interaction state.
@@ -199,8 +328,11 @@ impl Viewport {
         if !arena.contains_key(key) {
             return None;
         }
-        let mut state = arena.interaction_state(key);
-        state.focused = self.focused_node_id() == Some(key);
+        let mut state = arena.focus_state(
+            key,
+            self.focused_node_id(),
+            self.input_modality() == InputModality::Keyboard,
+        );
         state.hovered = self.input_state.hovered_node_id == Some(key);
         state.pressed = self.pressed_target() == Some(key);
         Some(state)
@@ -222,7 +354,12 @@ impl Viewport {
 
     /// Resolve after registered hosts have selected their active children.
     pub(super) fn sync_interaction(&mut self) {
+        self.sync_modal_scopes(false);
         let arena = &mut self.scene.node_arena;
+        if let HostFocus::Suspended(saved) = &mut self.focus.host {
+            *saved = saved.filter(|&key| arena.interaction_state(key).focusable);
+            return;
+        }
         let allowed = |key: &NodeId| arena.interactive(*key);
         self.focus.capture = self.focus.capture.filter(allowed);
         let input = &mut self.input_state;
@@ -255,7 +392,11 @@ impl Viewport {
     }
 
     pub(super) fn sync_focus_dispatch(&mut self) {
-        if self.focus.pending.is_none() || self.focus.phase != Phase::Idle {
+        if self.focus.phase != Phase::Idle {
+            return;
+        }
+        if self.focus.pending.is_none() {
+            self.sync_focus_paint();
             return;
         }
         let _batch = self.runtime.begin_batch();
@@ -272,9 +413,16 @@ impl Viewport {
                 // A blur handler can replace the pending destination. Do not
                 // notify that destination until the handler has returned.
                 self.notify_focus(Notification::Blur, previous, request.target, request.reason);
+                self.end_text_input();
             }
             let next = self.focus.pending.take().expect("pending focus transition");
             self.focus.notified = next.target;
+            self.focus.pending_reveal = next.target.filter(|_| {
+                !matches!(
+                    next.reason,
+                    FocusReason::Pointer | FocusReason::WindowActivation
+                )
+            });
             if let Some(target) = next.target {
                 self.notify_focus(Notification::Focus, target, old, next.reason);
             }
@@ -290,6 +438,8 @@ impl Viewport {
             }
         }
         self.focus.phase = Phase::Idle;
+        self.sync_focus_paint();
+        self.reveal_focus();
     }
 }
 
@@ -301,10 +451,8 @@ pub(super) struct FocusIdentity {
     binding: Option<NodeRef>,
 }
 
-impl Viewport {
-    pub(super) fn input_target_ids(&self) -> Option<FocusIdentity> {
-        let arena = &self.scene.node_arena;
-        let key = self.focus.target()?;
+impl FocusIdentity {
+    fn capture(arena: &NodeArena, key: NodeId) -> Option<Self> {
         let node = arena.get(key)?;
         let stable_id = node.element.stable_id();
         let binding = arena.node_ref(key).cloned();
@@ -322,31 +470,56 @@ impl Viewport {
         })
     }
 
+    fn resolve(&self, arena: &NodeArena) -> Option<NodeId> {
+        let key = match &self.binding {
+            Some(handle) => arena.resolve_node_ref(handle)?,
+            None => arena.unique_stable_target(self.stable_id)?,
+        };
+        let node = arena.get(key)?;
+        (node.element.as_any().type_id() == self.host && node.element.stable_id() == self.stable_id)
+            .then_some(key)
+    }
+}
+
+impl Viewport {
+    pub(super) fn input_target_ids(&self) -> Option<FocusIdentity> {
+        FocusIdentity::capture(&self.scene.node_arena, self.logical_focus_node_id()?)
+    }
+
     pub(super) fn fix_up_input_targets(&mut self, before: Option<FocusIdentity>) {
         let arena = &self.scene.node_arena;
-        let live = |key: &NodeId| arena.contains_key(*key);
-        if self.focus.target().is_some_and(|key| !live(&key)) {
-            let restored = before.and_then(|identity| {
-                let key = match identity.binding {
-                    Some(handle) => arena.resolve_node_ref(&handle)?,
-                    None => arena.unique_stable_target(identity.stable_id)?,
-                };
-                let node = arena.get(key)?;
-                (node.element.as_any().type_id() == identity.host
-                    && node.element.stable_id() == identity.stable_id
-                    && arena.interaction_state(key).focusable)
-                    .then_some(key)
-            });
-            self.focus.pending = None;
-            self.focus.notified = None;
-            self.focus
-                .request(arena, restored, FocusReason::Programmatic);
-            if restored.is_none() && std::mem::take(&mut self.input_state.ime_enabled) {
-                self.pending_platform_requests
-                    .ime_commands
-                    .push(crate::platform::ImeCommand::Disable);
+        let mut lost_target = false;
+        if self
+            .logical_focus_node_id()
+            .is_some_and(|key| !arena.contains_key(key))
+        {
+            // Revalidate scope membership against the newly committed
+            // boundaries below, not against the previous frame's root.
+            let restored = before
+                .and_then(|identity| identity.resolve(arena))
+                .filter(|&key| arena.compute_interaction(key, false).focusable);
+            lost_target = restored.is_none();
+            match &mut self.focus.host {
+                HostFocus::Suspended(saved) => *saved = restored,
+                HostFocus::Active => {
+                    self.focus.notified = None;
+                    self.focus.pending = Some(Request {
+                        target: restored,
+                        reason: FocusReason::Programmatic,
+                    });
+                    self.end_text_input();
+                }
             }
         }
+        self.sync_modal_scopes(lost_target);
+        // A detached branch can outlive its owner when the last modal is
+        // removed. Never send a transient Focus to that orphan on remount.
+        if let Some(request) = &mut self.focus.pending {
+            request.target = request
+                .target
+                .filter(|&id| self.scene.node_arena.interaction_state(id).focusable);
+        }
+        let live = |key: &NodeId| self.scene.node_arena.interactive(*key);
         self.focus.capture = self.focus.capture.filter(live);
         let input = &mut self.input_state;
         input.pointer_capture_node_id = input.pointer_capture_node_id.filter(live);

@@ -1072,6 +1072,8 @@ pub enum FocusReason {
     Keyboard,
     /// Keyboard shortcut or accelerator explicitly targeted the node.
     Shortcut,
+    /// Host input suspended. The logical target may resume on activation.
+    WindowDeactivation,
     /// Focus restored automatically after the app regained host focus
     /// (e.g. window was re-activated).
     WindowActivation,

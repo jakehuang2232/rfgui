@@ -515,6 +515,7 @@ pub(crate) enum PaintChunkRole {
     TextDecoration,
     Caret,
     ScrollbarOverlay,
+    FocusRing,
 }
 
 #[derive(Clone, Debug)]

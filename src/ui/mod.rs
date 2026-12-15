@@ -4,6 +4,8 @@ pub(crate) mod component;
 mod context;
 mod error_boundary;
 mod event;
+mod focus;
+pub use focus::{FocusRing, InputModality};
 mod node_id;
 mod node_ref;
 pub(crate) mod work_profile;

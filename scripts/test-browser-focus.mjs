@@ -112,7 +112,66 @@ try {
   await tab(true, 'app-canvas', 'Email');
   await tab(true, 'app-canvas', 'Name');
   await tab(true, 'before');
-  const report = {browser:version.product, steps};
+  // DOM composition events exercise the canvas adapter, not a system IME.
+  await tab(false, 'app-canvas');
+  await tab(false, 'app-canvas', 'Name');
+  const composition = [];
+  async function checkComposition(expression, expected) {
+    await evaluate(`(() => {
+      document.title = 'No field event';
+      const canvas = document.getElementById('app-canvas');
+      const send = (kind, data) => canvas.dispatchEvent(new CompositionEvent('composition' + kind, {data, bubbles:true}));
+      ${expression}
+    })()`);
+    const actual = await state();
+    composition.push(actual);
+    if (actual.failure || actual.target !== 'app-canvas' || actual.title !== expected) {
+      throw new Error(JSON.stringify({expression, expected, composition}));
+    }
+  }
+  await checkComposition("send('start',''); send('update','注')", 'No field event');
+  await checkComposition("document.getElementById('before').focus(); canvas.focus()", 'No field event');
+  await checkComposition("send('end','注')", 'No field event');
+  await checkComposition("send('start',''); send('update','音'); send('end','音')", 'Name length 1');
+  await tab(false, 'app-canvas', 'Email');
+  await checkComposition("send('end','音')", 'No field event');
+  // Opening and closing require an RSX commit. Wait for the actual focus
+  // notification, without relying on a specific GPU frame duration.
+  async function modalKey(key, code, expected) {
+    await evaluate("document.title = 'No field event'");
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {type, key, code:key, windowsVirtualKeyCode:code}, sessionId);
+    }
+    for (let attempt = 0; attempt < 100; ++attempt) {
+      const actual = await state();
+      if (actual.failure || actual.target !== 'app-canvas') throw new Error(JSON.stringify(actual));
+      if (actual.title === expected) {
+        steps.push(actual);
+        return;
+      }
+      await pause(30);
+    }
+    throw new Error(JSON.stringify({key,expected,actual:await state()}));
+  }
+  await modalKey('F2',113,'Back');
+  await tab(true,'app-canvas','Done');
+  await tab(false,'app-canvas','Back');
+  // Click the page margin outside the dialog but inside the canvas. If
+  // focus leaked to the page, forward Tab would start over at Back.
+  const point = await evaluate(`(() => {
+    const rect = document.getElementById('app-canvas').getBoundingClientRect();
+    return { x: rect.left + 8, y: rect.top + 8 };
+  })()`);
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await call('Input.dispatchMouseEvent', {
+      type, ...point, button:type === 'mouseMoved' ? 'none' : 'left',
+      buttons:type === 'mousePressed' ? 1 : 0, clickCount:type === 'mouseMoved' ? 0 : 1
+    }, sessionId);
+  }
+  await tab(false,'app-canvas','Done');
+  await modalKey('Escape',27,'Email');
+  await tab(false,'after');
+  const report = {browser:version.product, steps, composition};
   console.log(JSON.stringify(report));
   await writeFile(join(directory,'browser-result.json'),JSON.stringify(report,null,2)+'\n');
 } catch (error) {

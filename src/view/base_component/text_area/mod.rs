@@ -1067,6 +1067,10 @@ impl TextArea {
 }
 
 impl ElementTrait for TextArea {
+    fn is_text_input_host(&self) -> bool {
+        true
+    }
+
     fn focusable_by_default(&self) -> bool {
         true
     }

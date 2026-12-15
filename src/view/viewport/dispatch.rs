@@ -56,9 +56,13 @@ impl Viewport {
             x,
             y,
         );
-        if hit_target.is_some_and(|target| !self.scene.node_arena.interactive(target.target_key)) {
+        if (hit_target.is_none() && self.active_modal_node_id().is_some())
+            || hit_target
+                .is_some_and(|target| !self.scene.node_arena.interactive(target.target_key))
+        {
             return false;
         }
+        self.set_input_modality(crate::ui::InputModality::Pointer);
         let hit_target = hit_target.map(|target| (target.root_key, target.target_key));
         let mut handled = false;
         let mut event_meta = event.meta.clone();
@@ -96,7 +100,7 @@ impl Viewport {
             });
         }
         if let Some(capture_target_id) = event_meta.pointer_capture_target_id() {
-            self.input_state.pointer_capture_node_id = Some(capture_target_id);
+            self.set_pointer_capture_node_id(Some(capture_target_id));
         }
         self.queue_listener_actions(
             event_meta.take_viewport_listener_actions(),
@@ -198,10 +202,12 @@ impl Viewport {
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
         self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
-        crate::ui::dispatch_viewport_pointer_up_hook(crate::ui::ViewportPointerUpEvent {
-            meta: event_meta.snapshot(),
-            pointer: dispatched_pointer,
-        });
+        if handled || self.active_modal_node_id().is_none() {
+            crate::ui::dispatch_viewport_pointer_up_hook(crate::ui::ViewportPointerUpEvent {
+                meta: event_meta.snapshot(),
+                pointer: dispatched_pointer,
+            });
+        }
         self.sync_focus_dispatch();
         if handled {
             self.request_redraw();
@@ -292,10 +298,12 @@ impl Viewport {
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
         self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
-        crate::ui::dispatch_viewport_pointer_move_hook(crate::ui::ViewportPointerMoveEvent {
-            meta: event_meta.snapshot(),
-            pointer: dispatched_pointer,
-        });
+        if handled || self.active_modal_node_id().is_none() {
+            crate::ui::dispatch_viewport_pointer_move_hook(crate::ui::ViewportPointerMoveEvent {
+                meta: event_meta.snapshot(),
+                pointer: dispatched_pointer,
+            });
+        }
         self.sync_focus_dispatch();
         let redraw_requested_during_event = !redraw_requested_before && self.redraw_requested;
         if hover_changed || hover_event_dispatched || redraw_requested_during_event {
@@ -649,7 +657,7 @@ impl Viewport {
         if text.is_empty() {
             return false;
         }
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.text_target(input_type) else {
             return false;
         };
         let event = TextInputEvent {
@@ -702,7 +710,7 @@ impl Viewport {
         attributes: Vec<crate::ui::PreeditAttribute>,
     ) -> bool {
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.preedit_target(text.is_empty()) else {
             return false;
         };
         let event = ImePreeditEvent {
@@ -745,9 +753,13 @@ impl Viewport {
     /// `input_type = ImeCommit`).
     pub fn dispatch_ime_commit_event(&mut self, text: String) -> bool {
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.commit_target() else {
             return false;
         };
+        self.send_ime_commit(target_id, text)
+    }
+
+    pub(super) fn send_ime_commit(&mut self, target_id: NodeId, text: String) -> bool {
         let event = crate::ui::ImeCommitEvent {
             meta: EventMeta::new(target_id),
             text,
@@ -782,7 +794,7 @@ impl Viewport {
     /// when a composition window opens.
     pub fn dispatch_ime_enabled_event(&mut self) -> bool {
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.active_input_target() else {
             return false;
         };
         let event = crate::ui::ImeEnabledEvent {
@@ -817,8 +829,9 @@ impl Viewport {
     /// this when a composition window closes (either committed or
     /// cancelled).
     pub fn dispatch_ime_disabled_event(&mut self) -> bool {
+        self.cancel_composition();
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.active_input_target() else {
             return false;
         };
         let event = crate::ui::ImeDisabledEvent {
@@ -855,7 +868,7 @@ impl Viewport {
     /// no default copy (future: copy the current text selection).
     pub fn dispatch_copy_event(&mut self) -> bool {
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.active_input_target() else {
             return false;
         };
         let data = crate::ui::DataTransfer::new();
@@ -903,7 +916,7 @@ impl Viewport {
     /// viewport queues the text to the clipboard just like copy.
     pub fn dispatch_cut_event(&mut self) -> bool {
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.active_input_target() else {
             return false;
         };
         let data = crate::ui::DataTransfer::new();
@@ -947,7 +960,7 @@ impl Viewport {
     /// `event.data.text()` to read.
     pub fn dispatch_paste_event(&mut self, text: String) -> bool {
         let _batch = self.runtime.begin_batch();
-        let Some(target_id) = self.keyboard_dispatch_target() else {
+        let Some(target_id) = self.active_input_target() else {
             return false;
         };
         let mut data = crate::ui::DataTransfer::new();
@@ -1331,28 +1344,6 @@ impl Viewport {
         }
     }
 
-    pub fn focused_ime_cursor_rect(&self) -> Option<(f32, f32, f32, f32)> {
-        let target_key = self.keyboard_dispatch_target()?;
-        let stable_id = self
-            .scene
-            .node_arena
-            .get(target_key)
-            .map(|n| n.element.stable_id())?;
-        for &root_key in self.scene.ui_root_keys.iter().rev() {
-            if let Some((x, y, width, height)) =
-                crate::view::base_component::get_ime_cursor_rect_by_id(
-                    &self.scene.node_arena,
-                    root_key,
-                    stable_id,
-                )
-            {
-                let [dx, dy] = self.scene.node_arena.viewport_offset(target_key);
-                return Some((x + dx, y + dy, width, height));
-            }
-        }
-        None
-    }
-
     fn current_key_modifiers(&self) -> Modifiers {
         self.input_state.modifiers
     }
@@ -1361,6 +1352,9 @@ impl Viewport {
     /// `WindowEvent::ModifiersChanged` (winit) or `keydown`/`keyup` (web)
     /// so pointer and key events can be tagged with the current set.
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        if !self.has_host_focus() {
+            return;
+        }
         self.input_state.modifiers = modifiers;
     }
 
@@ -1426,6 +1420,9 @@ impl Viewport {
                     self.set_cursor(cursor);
                 }
                 EventCommand::SelectTextRangeAll(target_id) => {
+                    if !self.scene.node_arena.interactive(target_id) {
+                        continue;
+                    }
                     let root_keys = self.scene.ui_root_keys.clone();
                     let stable_id = self
                         .scene
@@ -1449,6 +1446,9 @@ impl Viewport {
                     start,
                     end,
                 } => {
+                    if !self.scene.node_arena.interactive(target_id) {
+                        continue;
+                    }
                     let root_keys = self.scene.ui_root_keys.clone();
                     let stable_id = self
                         .scene
@@ -1493,21 +1493,15 @@ impl Viewport {
                 EventCommand::Window(command) => {
                     self.pending_platform_requests.window_commands.push(command);
                 }
-                EventCommand::Ime(command) => {
-                    match command {
-                        crate::platform::ImeCommand::Enable => self.input_state.ime_enabled = true,
-                        crate::platform::ImeCommand::Disable => {
-                            self.input_state.ime_enabled = false
-                        }
-                        _ => {}
-                    }
-                    self.pending_platform_requests.ime_commands.push(command);
-                }
+                EventCommand::Ime(command) => self.queue_ime_command(command),
                 EventCommand::StartDrag {
                     source_id,
                     payload,
                     effect_allowed,
                 } => {
+                    if !self.scene.node_arena.interactive(source_id) {
+                        continue;
+                    }
                     // Fill a shared DataTransfer the DragStart handler can
                     // still mutate, then latch it into `drag_state` so
                     // subsequent DragOver / Drop see the same object.
@@ -1559,6 +1553,9 @@ impl Viewport {
     }
 
     pub fn set_pointer_position_viewport(&mut self, x: f32, y: f32) {
+        if !self.has_host_focus() {
+            return;
+        }
         self.input_state.pointer_position_viewport = Some((x, y));
     }
 
@@ -1596,6 +1593,9 @@ impl Viewport {
     }
 
     pub fn set_pointer_button_pressed(&mut self, button: PointerButton, pressed: bool) {
+        if !self.has_host_focus() {
+            return;
+        }
         if pressed {
             self.input_state.pressed_pointer_buttons.insert(button);
         } else {
@@ -1612,6 +1612,9 @@ impl Viewport {
     }
 
     pub fn set_key_pressed(&mut self, key: impl Into<String>, pressed: bool) {
+        if !self.has_host_focus() {
+            return;
+        }
         let key = key.into();
         if pressed {
             self.input_state.pressed_keys.insert(key);
@@ -1631,6 +1634,11 @@ impl Viewport {
     pub fn clear_input_state(&mut self) {
         let _batch = self.runtime.begin_batch();
         self.reset_focus();
+        self.release_transient_input();
+    }
+
+    pub(super) fn release_transient_input(&mut self) {
+        self.end_text_input();
         let previous_hovered_node_id = self.input_state.hovered_node_id;
         self.input_state = InputState::default();
         self.input_state.hovered_node_id = previous_hovered_node_id;
@@ -1759,10 +1767,10 @@ fn composed_path_for_target(
     let mut current = Some(target_key);
     while let Some(k) = current {
         path.push(k);
-        if k == root_key {
+        if Some(k) == arena.active_modal() || (arena.active_modal().is_none() && k == root_key) {
             return path;
         }
-        current = arena.parent_of(k);
+        current = arena.input_parent(k);
     }
     // target_key not reachable from root_key — return empty per contract.
     Vec::new()
@@ -2024,7 +2032,7 @@ pub(crate) fn scroll_into_view_impl(
     target_key: crate::view::node_arena::NodeKey,
     options: crate::ui::ScrollIntoViewOptions,
 ) -> bool {
-    if !arena.contains_key(target_key) {
+    if !arena.interactive(target_key) {
         return false;
     }
     let Some(target_rect) = arena
@@ -2053,14 +2061,14 @@ pub(crate) fn scroll_rect_into_view_from(
     let mut current = if include_target {
         Some(target_key)
     } else {
-        arena.parent_of(target_key)
+        arena.scroll_parent(target_key)
     };
     let mut rect = target_rect;
     let mut scrolled = false;
     let _ = options; // Start/Center/End: future work.
 
     while let Some(scroller_key) = current {
-        current = arena.parent_of(scroller_key);
+        current = arena.scroll_parent(scroller_key);
         let Some(scroller_rect) = arena
             .get(scroller_key)
             .map(|n| event_bounds(arena, scroller_key, &n.element.box_model_snapshot()))
@@ -2103,19 +2111,33 @@ fn nearest_scroll_delta(
     target_rect: crate::ui::Rect,
     scroller_rect: crate::ui::Rect,
 ) -> (f32, f32) {
-    let mut dy = 0.0;
-    if target_rect.y < scroller_rect.y {
-        dy = target_rect.y - scroller_rect.y;
-    } else if target_rect.y + target_rect.height > scroller_rect.y + scroller_rect.height {
-        dy = (target_rect.y + target_rect.height) - (scroller_rect.y + scroller_rect.height);
+    // A target spanning both edges is already as visible as possible.
+    // Otherwise align the closest pair of edges, including oversized hosts.
+    fn axis(start: f32, length: f32, origin: f32, extent: f32) -> f32 {
+        let leading = start - origin;
+        let trailing = start + length - (origin + extent);
+        if leading < 0. && trailing < 0. {
+            leading.max(trailing)
+        } else if leading > 0. && trailing > 0. {
+            leading.min(trailing)
+        } else {
+            0.
+        }
     }
-    let mut dx = 0.0;
-    if target_rect.x < scroller_rect.x {
-        dx = target_rect.x - scroller_rect.x;
-    } else if target_rect.x + target_rect.width > scroller_rect.x + scroller_rect.width {
-        dx = (target_rect.x + target_rect.width) - (scroller_rect.x + scroller_rect.width);
-    }
-    (dx, dy)
+    (
+        axis(
+            target_rect.x,
+            target_rect.width,
+            scroller_rect.x,
+            scroller_rect.width,
+        ),
+        axis(
+            target_rect.y,
+            target_rect.height,
+            scroller_rect.y,
+            scroller_rect.height,
+        ),
+    )
 }
 
 pub fn get_scroll_offset_by_id(
@@ -2255,7 +2277,7 @@ fn dispatch_pointer_down_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let node_id = element.stable_id();
@@ -2311,7 +2333,7 @@ fn dispatch_pointer_up_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let snapshot = element.box_model_snapshot();
@@ -2365,7 +2387,7 @@ fn dispatch_pointer_move_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let snapshot = element.box_model_snapshot();
@@ -2419,7 +2441,7 @@ fn dispatch_wheel_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let snapshot = element.box_model_snapshot();
@@ -2509,7 +2531,7 @@ fn dispatch_context_menu_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let snapshot = element.box_model_snapshot();
@@ -2563,7 +2585,7 @@ fn dispatch_click_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let snapshot = element.box_model_snapshot();
@@ -2609,7 +2631,7 @@ fn dispatch_scroll_bubble(
 ) -> bool {
     let mut current = Some(target_key);
     while let Some(key) = current {
-        let next = arena.parent_of(key);
+        let next = arena.scroll_parent(key);
         let handled = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 let before = element.get_scroll_offset();
@@ -2642,7 +2664,7 @@ fn find_scroll_handler_bubble(
         if can {
             return Some(key);
         }
-        current = arena.parent_of(key);
+        current = arena.scroll_parent(key);
     }
     None
 }
@@ -2665,7 +2687,7 @@ pub(super) fn dispatch_key_down_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 event.meta.set_current_target_id(key);
@@ -2703,7 +2725,7 @@ pub(super) fn dispatch_key_up_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 event.meta.set_current_target_id(key);
@@ -2741,7 +2763,7 @@ pub(super) fn dispatch_focus_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 event.meta.set_current_target_id(key);
@@ -2779,7 +2801,7 @@ fn dispatch_text_input_impl(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 event.meta.set_current_target_id(key);
@@ -2817,7 +2839,7 @@ fn dispatch_ime_preedit_impl(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 event.meta.set_current_target_id(key);
@@ -2855,7 +2877,7 @@ pub(super) fn dispatch_blur_bubble(
         } else {
             crate::ui::EventPhase::Bubbling
         });
-        let next = arena.parent_of(key);
+        let next = arena.input_parent(key);
         let did = arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {
                 event.meta.set_current_target_id(key);
@@ -2895,7 +2917,7 @@ macro_rules! define_focused_target_bubble {
                 } else {
                     crate::ui::EventPhase::Bubbling
                 });
-                let next = arena.parent_of(key);
+                let next = arena.input_parent(key);
                 let did = arena
                     .mutate_element_ref_with_invalidation(key, |element, cx| {
                         event.meta.set_current_target_id(key);
@@ -2956,7 +2978,7 @@ macro_rules! define_pointer_target_bubble {
                 } else {
                     crate::ui::EventPhase::Bubbling
                 });
-                let next = arena.parent_of(key);
+                let next = arena.input_parent(key);
                 let did = arena
                     .mutate_element_ref_with_invalidation(key, |element, cx| {
                         let snapshot = element.box_model_snapshot();

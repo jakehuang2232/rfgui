@@ -240,7 +240,7 @@ impl RecordingCache {
             let commands = {
                 let request = self.requests.get(&owner)?;
                 let node = arena.get(owner)?;
-                let commands = super::artifact_plan_in_layout_frame(
+                let commands = super::focus_ring::owner_artifacts(
                     node.element.record_shadow_paint_artifact_plan(
                         owner,
                         request.properties,
@@ -248,8 +248,11 @@ impl RecordingCache {
                         request.revision,
                         arena,
                         &request.context,
-                    )?,
+                    ),
                     arena,
+                    owner,
+                    request.properties,
+                    request.revision,
                 )?;
                 let as_metadata =
                     |artifacts: &Vec<PaintArtifact>| -> Option<Vec<PaintChunkMetadata>> {

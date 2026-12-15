@@ -189,7 +189,10 @@ fn hit_test_subtree(
         return None;
     }
 
-    if in_self && element.intercepts_pointer_at(hit_x, hit_y) {
+    // A background parent can still contain the active modal. Traverse
+    // its children with the usual transform and clip, but never return it.
+    let hit_self = in_self && arena.in_active_scope(key);
+    if hit_self && element.intercepts_pointer_at(hit_x, hit_y) {
         return Some(key);
     }
 
@@ -214,7 +217,7 @@ fn hit_test_subtree(
         }
     }
 
-    if in_self { Some(key) } else { None }
+    if hit_self { Some(key) } else { None }
 }
 
 /// The clips a hit test applies at one node, the ones placement gives it:

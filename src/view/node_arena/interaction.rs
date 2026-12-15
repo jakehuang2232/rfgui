@@ -1,11 +1,15 @@
 //! Interaction is an arena property. Event handlers can read it even while
 //! the host itself is mutably borrowed to dispatch the event.
 use super::{NodeArena, NodeKey};
-use crate::ui::{NodeState, PropValue};
+use crate::ui::{FocusRing, NodeState, PropValue};
 
 /// Local interaction properties before ancestor restrictions are applied.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InteractionProperties {
+    /// A modal boundary is independent of painting and popup stacking.
+    pub modal: bool,
+    /// Explicit owner of a detached popup, resolved only in its own arena.
+    pub scope_owner: Option<crate::ui::NodeRef>,
     /// Explicit false overrides both host defaults and a tab index.
     pub focusable: Option<bool>,
     /// A negative index permits direct focus but skips sequential navigation.
@@ -16,22 +20,56 @@ pub struct InteractionProperties {
     pub inert: bool,
     /// Request initial focus on mount.
     pub auto_focus: bool,
+    /// Keyboard focus uses a default ring unless overridden.
+    pub focus_ring: Option<FocusRing>,
+    /// Optional ring for focus anywhere in this subtree.
+    pub focus_within_ring: Option<FocusRing>,
 }
 
 pub(crate) fn is_interaction_prop(name: &str) -> bool {
     matches!(
         name,
-        "focusable" | "tab_index" | "disabled" | "inert" | "auto_focus"
+        "modal"
+            | "scope_owner"
+            | "focusable"
+            | "tab_index"
+            | "disabled"
+            | "inert"
+            | "auto_focus"
+            | "focus_ring"
+            | "focus_within_ring"
     )
 }
 
 impl InteractionProperties {
-    fn accepts_focus(self, default: bool) -> bool {
+    fn accepts_focus(&self, default: bool) -> bool {
         self.focusable
             .unwrap_or(default || self.tab_index.is_some())
     }
 
     pub(crate) fn apply(&mut self, name: &str, value: Option<&PropValue>) -> Result<(), String> {
+        if name == "scope_owner" {
+            self.scope_owner = value.map(super::node_ref_from_prop).transpose()?;
+            return Ok(());
+        }
+        if matches!(name, "focus_ring" | "focus_within_ring") {
+            let ring = match value {
+                None => None,
+                Some(PropValue::Shared(shared)) => Some(
+                    *shared
+                        .value()
+                        .downcast_ref::<FocusRing>()
+                        .ok_or_else(|| format!("{name} must be a FocusRing"))?,
+                ),
+                _ => return Err(format!("{name} must be a FocusRing")),
+            };
+            if name == "focus_ring" {
+                self.focus_ring = ring;
+            } else {
+                self.focus_within_ring = ring;
+            }
+            return Ok(());
+        }
         if name == "tab_index" {
             self.tab_index = match value {
                 None => None,
@@ -48,6 +86,7 @@ impl InteractionProperties {
             _ => return Err(format!("{name} must be a boolean")),
         };
         match name {
+            "modal" => self.modal = flag.unwrap_or_default(),
             "focusable" => self.focusable = flag,
             "disabled" => self.disabled = flag.unwrap_or(false),
             "inert" => self.inert = flag.unwrap_or(false),
@@ -60,7 +99,8 @@ impl InteractionProperties {
 
 impl super::Node {
     pub(crate) fn local_tab_index(&self) -> Option<i32> {
-        self.interaction.accepts_focus(self.default_focusable)
+        self.interaction
+            .accepts_focus(self.default_focusable)
             .then_some(self.interaction.tab_index.unwrap_or(0))
     }
 }
@@ -80,17 +120,32 @@ impl NodeArena {
             .slots
             .get_mut(key)
             .ok_or("missing interaction target")?;
-        let mut props = node.interaction;
+        let mut props = node.interaction.clone();
         for (name, value) in changed.iter().filter(|(name, _)| is_interaction_prop(name)) {
             props.apply(name, Some(value))?;
         }
         for name in removed.iter().filter(|name| is_interaction_prop(name)) {
             props.apply(name, None)?;
         }
-        let old = node.interaction;
-        if old.disabled != props.disabled || old.inert != props.inert
-            || old.tab_index != props.tab_index || old.focusable != props.focusable {
+        let old = &node.interaction;
+        if old.modal != props.modal {
+            self.modal_candidates.retain(|&candidate| candidate != key);
+            if props.modal {
+                self.modal_candidates.push(key);
+            }
+        }
+        if old.scope_owner != props.scope_owner || old.modal != props.modal {
+            self.focus_paint.observed = None;
+        }
+        if old.disabled != props.disabled
+            || old.inert != props.inert
+            || old.tab_index != props.tab_index
+            || old.focusable != props.focusable
+        {
             self.navigation_revision = self.navigation_revision.wrapping_add(1);
+        }
+        if old.focus_ring != props.focus_ring || old.focus_within_ring != props.focus_within_ring {
+            self.focus_paint.observed = None;
         }
         node.interaction = props;
         changed.retain(|(name, _)| !is_interaction_prop(name));
@@ -101,16 +156,38 @@ impl NodeArena {
     /// Effective interaction state. Visibility here means active in the
     /// logical tree. Scroll clipping must never exclude an offscreen control.
     pub(crate) fn interaction_state(&self, key: NodeKey) -> NodeState {
+        self.compute_interaction(key, true)
+    }
+
+    pub(crate) fn compute_interaction(&self, key: NodeKey, scoped: bool) -> NodeState {
         let Some(node) = self.slots.get(key) else {
             return NodeState::default();
         };
-        let props = node.interaction;
+        let props = &node.interaction;
         let mut state = NodeState {
             visible: true,
             ..Default::default()
         };
         let mut current = node;
+        let mut id = key;
+        let mut boundary = None;
         loop {
+            if scoped && boundary.is_none() {
+                if current.interaction.modal {
+                    boundary = Some(id);
+                } else if let Some(owner) = &current.interaction.scope_owner {
+                    boundary = self.resolve_node_ref(owner);
+                    // A missing/foreign owner never grants access, even if
+                    // no other dialog is currently mounted.
+                    state.inert |= boundary.is_none();
+                    if let Some(root) = boundary.filter(|&id| Some(id) == self.active_modal) {
+                        let dialog = self.compute_interaction(root, false);
+                        state.disabled |= dialog.disabled;
+                        state.inert |= dialog.inert;
+                        state.visible &= dialog.visible;
+                    }
+                }
+            }
             state.disabled |= current.interaction.disabled;
             state.inert |= current.interaction.inert;
             if !current.active_in_parent
@@ -126,6 +203,10 @@ impl NodeArena {
                 return NodeState::default();
             };
             current = owner;
+            id = parent;
+        }
+        if scoped {
+            state.inert |= boundary != self.active_modal;
         }
         state.focusable = state.interactive() && props.accepts_focus(node.default_focusable);
         state.tab_index = state.focusable.then_some(props.tab_index.unwrap_or(0));
@@ -151,7 +232,7 @@ impl NodeArena {
             if node.interaction.accepts_focus(node.default_focusable) {
                 return self.interactive(key).then_some(key);
             }
-            current = node.parent;
+            current = self.input_parent(key);
         }
         None
     }
@@ -168,5 +249,95 @@ impl NodeArena {
             stack.extend(node.children.iter().rev().copied());
         }
         None
+    }
+}
+
+/// Sparse paint projection. The viewport remains the sole focus authority.
+/// Reparenting and authored ring changes can alter the path without a focus event.
+#[derive(Default)]
+pub(super) struct FocusPaint {
+    pub(super) observed: Option<(Option<NodeKey>, bool, u64)>,
+    rings: rustc_hash::FxHashMap<NodeKey, FocusRing>,
+}
+
+impl NodeArena {
+    pub(crate) fn focus_state(
+        &self,
+        key: NodeKey,
+        target: Option<NodeKey>,
+        keyboard: bool,
+    ) -> NodeState {
+        let mut state = self.interaction_state(key);
+        state.focused = target == Some(key);
+        state.focus_visible = state.focused && self.show_focus_indicator(key, keyboard);
+        let mut current = target;
+        while let Some(id) = current {
+            if id == key {
+                state.focus_within = true;
+                break;
+            }
+            current = self.input_parent(id);
+        }
+        state
+    }
+
+    fn show_focus_indicator(&self, key: NodeKey, keyboard: bool) -> bool {
+        keyboard || self.slots.get(key).is_some_and(|node| node.text_input_host)
+    }
+
+    /// Text input can fill its entire box. Put the border immediately
+    /// outside that box to leave room for the caret and IME underline.
+    pub(crate) fn focus_ring_outset(&self, key: NodeKey) -> f32 {
+        if self.slots.get(key).is_some_and(|node| node.text_input_host) {
+            self.focus_ring(key)
+                .map_or(0., |ring| f32::from(ring.width))
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn focus_ring(&self, key: NodeKey) -> Option<FocusRing> {
+        self.focus_paint.rings.get(&key).copied()
+    }
+
+    pub(crate) fn sync_focus_paint(&mut self, target: Option<NodeKey>, keyboard: bool) -> bool {
+        let observed = Some((target, keyboard, self.topology_clock()));
+        if self.focus_paint.observed == observed {
+            return false;
+        }
+        self.focus_paint.observed = observed;
+        let mut next = rustc_hash::FxHashMap::default();
+        let mut current = target;
+        while let Some(key) = current {
+            let Some(node) = self.slots.get(key) else {
+                break;
+            };
+            let ring = if Some(key) == target && self.show_focus_indicator(key, keyboard) {
+                Some(node.interaction.focus_ring.unwrap_or_default())
+            } else {
+                node.interaction.focus_within_ring
+            };
+            if let Some(ring) = ring
+                && ring.width > 0
+                && ring.color.to_rgba_u8()[3] != 0
+            {
+                next.insert(key, ring);
+            }
+            current = self.input_parent(key);
+        }
+        let old = std::mem::replace(&mut self.focus_paint.rings, next);
+        let mut changed = false;
+        for key in old.keys().chain(
+            self.focus_paint
+                .rings
+                .keys()
+                .filter(|key| !old.contains_key(key)),
+        ) {
+            if old.get(key) != self.focus_paint.rings.get(key) && self.contains_key(*key) {
+                self.mark_dirty(*key, crate::view::base_component::DirtyFlags::PAINT);
+                changed = true;
+            }
+        }
+        changed
     }
 }

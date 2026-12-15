@@ -32,7 +32,7 @@ use rfgui::ui::{next_timer_deadline, run_due_timers};
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
 use rfgui::view::{load_browser_fonts, load_web_font_from_url, set_default_font_families};
 use smol_str::SmolStr;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::JsCast;
@@ -92,7 +92,6 @@ struct Runner {
     redraw: WebRedrawRequester,
     last_mouse_logical: Option<(f32, f32)>,
     cursor_in_window: bool,
-    ime_composing: Rc<Cell<bool>>,
     boot_overlay_hidden: bool,
     resize_listener: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
     dom_input_listeners: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
@@ -115,7 +114,6 @@ impl Runner {
             redraw,
             last_mouse_logical: None,
             cursor_in_window: false,
-            ime_composing: Rc::new(Cell::new(false)),
             boot_overlay_hidden: false,
             resize_listener: None,
             dom_input_listeners: Vec::new(),
@@ -170,6 +168,7 @@ impl Runner {
                 viewport.set_clear_color(Box::new(color));
             }
             viewport.attach(window.clone()).await;
+            viewport.set_host_focus(window.has_focus());
             *viewport_slot.borrow_mut() = Some(viewport);
             window.request_redraw();
         });
@@ -218,7 +217,6 @@ impl Runner {
     fn install_tab_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
         use rfgui::platform::{Key, Modifiers};
         let slot = self.viewport.clone();
-        let composing = self.ime_composing.clone();
         let mut clipboard = self.clipboard.clone();
         let mut cursor = CanvasCursorSink::new(canvas.clone());
         let redraw = WebRedrawRequester {
@@ -254,7 +252,7 @@ impl Runner {
                     characters: None,
                     modifiers,
                     repeat: key.repeat(),
-                    is_composing: composing.get() || key.is_composing(),
+                    is_composing: viewport.is_ime_composing() || key.is_composing(),
                     pressed: true,
                     timestamp: rfgui::time::Instant::now(),
                 };
@@ -269,6 +267,11 @@ impl Runner {
                 let outcome = viewport.dispatch_platform_key_event_outcome(&input);
                 if input.is_composing || !outcome.allows_default() {
                     event.prevent_default();
+                } else if !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
+                {
+                    // Tab at the canvas boundary leaves the form. A later
+                    // Shift+Tab should enter from the opposite end.
+                    viewport.set_focused_node_id(None);
                 }
                 drop(borrowed);
                 window.request_redraw();
@@ -355,96 +358,54 @@ impl Runner {
     }
 
     fn install_composition_listeners(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
-        let viewport_slot = self.viewport.clone();
-        let ime_composing = self.ime_composing.clone();
-        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
-            ime_composing.set(true);
-            let Ok(event) = event.dyn_into::<CompositionEvent>() else {
-                return;
-            };
-            let preedit = PlatformImePreedit {
-                text: event.data().unwrap_or_default(),
-                cursor_start: None,
-                cursor_end: None,
-                selection_start: None,
-                selection_end: None,
-                attributes: Vec::new(),
-            };
-            if let Some(viewport) = viewport_slot.borrow_mut().as_mut() {
-                let _ = viewport.dispatch_ime_enabled_event();
-                let _ = viewport.dispatch_platform_ime_preedit(&preedit);
-            }
-        })
-            as Box<dyn FnMut(web_sys::Event)>);
-        let _ = canvas
-            .add_event_listener_with_callback("compositionstart", closure.as_ref().unchecked_ref());
-        self.dom_input_listeners.push(closure);
-
-        let viewport_slot = self.viewport.clone();
-        let ime_composing = self.ime_composing.clone();
-        let window_update = window.clone();
-        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
-            ime_composing.set(true);
-            let Ok(event) = event.dyn_into::<CompositionEvent>() else {
-                return;
-            };
-            let preedit = PlatformImePreedit {
-                text: event.data().unwrap_or_default(),
-                cursor_start: None,
-                cursor_end: None,
-                selection_start: None,
-                selection_end: None,
-                attributes: Vec::new(),
-            };
-            if let Some(viewport) = viewport_slot.borrow_mut().as_mut() {
-                let _ = viewport.dispatch_platform_ime_preedit(&preedit);
-                window_update.request_redraw();
-            }
-        })
-            as Box<dyn FnMut(web_sys::Event)>);
-        let _ = canvas.add_event_listener_with_callback(
-            "compositionupdate",
-            closure.as_ref().unchecked_ref(),
-        );
-        self.dom_input_listeners.push(closure);
-
-        let viewport_slot = self.viewport.clone();
-        let ime_composing = self.ime_composing.clone();
-        let window_end = window.clone();
-        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
-            ime_composing.set(false);
-            let Ok(event) = event.dyn_into::<CompositionEvent>() else {
-                return;
-            };
-            let text = event.data().unwrap_or_default();
-            let clear_preedit = PlatformImePreedit {
-                text: String::new(),
-                cursor_start: None,
-                cursor_end: None,
-                selection_start: None,
-                selection_end: None,
-                attributes: Vec::new(),
-            };
-            let mut vp = viewport_slot.borrow_mut();
-            let Some(viewport) = vp.as_mut() else {
-                return;
-            };
-            let _ = viewport.dispatch_platform_ime_preedit(&clear_preedit);
-            if !text.is_empty() {
-                let ti = PlatformTextInput {
-                    text: text.clone(),
-                    input_type: rfgui::platform::PlatformInputType::ImeCommit,
-                    is_composing: false,
-                };
-                let _ = viewport.dispatch_ime_commit_event(text);
-                let _ = viewport.dispatch_platform_text_input(&ti);
-            }
-            window_end.request_redraw();
-        })
-            as Box<dyn FnMut(web_sys::Event)>);
-        let _ = canvas
-            .add_event_listener_with_callback("compositionend", closure.as_ref().unchecked_ref());
-        self.dom_input_listeners.push(closure);
+        let session = Rc::new(RefCell::new(None));
+        for kind in ["compositionstart", "compositionupdate", "compositionend"] {
+            let viewport_slot = self.viewport.clone();
+            let window = window.clone();
+            let session = session.clone();
+            let listener =
+                wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
+                    let Ok(event) = event.dyn_into::<CompositionEvent>() else {
+                        return;
+                    };
+                    let mut slot = viewport_slot.borrow_mut();
+                    let Some(viewport) = slot.as_mut() else {
+                        return;
+                    };
+                    let text = event.data().unwrap_or_default();
+                    if kind == "compositionstart" {
+                        *session.borrow_mut() = viewport.begin_ime_session();
+                        if session.borrow().is_some() {
+                            viewport.dispatch_ime_enabled_event();
+                        }
+                    }
+                    if kind == "compositionend" {
+                        if let Some(token) = session.borrow_mut().take() {
+                            viewport.finish_ime_session(&token, text);
+                        }
+                    } else if let Some(token) = session.borrow().as_ref()
+                        && (kind != "compositionstart" || !text.is_empty())
+                    {
+                        viewport.dispatch_ime_preedit_for_session(
+                            token,
+                            &PlatformImePreedit {
+                                text,
+                                cursor_start: None,
+                                cursor_end: None,
+                                selection_start: None,
+                                selection_end: None,
+                                attributes: Vec::new(),
+                            },
+                        );
+                    }
+                    window.request_redraw();
+                })
+                    as Box<dyn FnMut(web_sys::Event)>);
+            canvas
+                .add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref())
+                .expect("install composition listener");
+            self.dom_input_listeners.push(listener);
+        }
     }
 
     fn ensure_ready(&mut self) {
@@ -578,18 +539,21 @@ impl Runner {
             .as_ref()
             .filter(|t| !t.is_empty())
             .map(|t| SmolStr::new(t.as_str()));
-        let modifiers = self
+        let Some((modifiers, composing)) = self
             .viewport
             .borrow()
             .as_ref()
-            .map(|v| v.modifiers())
-            .unwrap_or_default();
+            .filter(|viewport| viewport.has_host_focus())
+            .map(|viewport| (viewport.modifiers(), viewport.is_ime_composing()))
+        else {
+            return;
+        };
         let platform_event = PlatformKeyEvent {
             key: rf_key,
             characters,
             modifiers,
             repeat: event.repeat,
-            is_composing: self.ime_composing.get(),
+            is_composing: composing,
             pressed,
             timestamp,
         };
@@ -620,7 +584,7 @@ impl Runner {
         // raw-key semantics.
         if pressed
             && self.dom_input_listeners.is_empty()
-            && !self.ime_composing.get()
+            && !composing
             && modifiers.command()
             && !modifiers.shift()
             && !modifiers.alt()
@@ -653,7 +617,7 @@ impl Runner {
                 _ => {}
             }
         }
-        if pressed && !self.ime_composing.get() {
+        if pressed && !composing {
             if let Some(text) = event.text.as_ref() {
                 if !text.is_empty()
                     && self
@@ -691,89 +655,20 @@ impl Runner {
     }
 
     fn handle_ime(&mut self, ime: Ime) {
-        match ime {
-            Ime::Enabled => {
-                self.ime_composing.set(false);
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    let _ = viewport.dispatch_ime_enabled_event();
-                }
-            }
-            Ime::Disabled => {
-                self.ime_composing.set(false);
-                let preedit = PlatformImePreedit {
-                    text: String::new(),
-                    cursor_start: None,
-                    cursor_end: None,
-                    selection_start: None,
-                    selection_end: None,
-                    attributes: Vec::new(),
-                };
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    let _ = viewport.dispatch_platform_ime_preedit(&preedit);
-                    let _ = viewport.dispatch_ime_disabled_event();
-                }
-            }
-            Ime::Preedit(text, cursor) => {
-                self.ime_composing.set(!text.is_empty());
-                let (start, end) = match cursor {
-                    Some((s, e)) => (Some(s), Some(e)),
-                    None => (None, None),
-                };
-                let preedit = PlatformImePreedit {
-                    text,
-                    cursor_start: start,
-                    cursor_end: end,
-                    selection_start: None,
-                    selection_end: None,
-                    attributes: Vec::new(),
-                };
-                let app_event = AppEvent::ImePreedit(preedit.clone());
-                let mut vp = self.viewport.borrow_mut();
-                if let Some(viewport) = vp.as_mut() {
-                    let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
+        if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
+            let mut fallback = NoopCursorSink;
+            crate::winit_ime::dispatch(
+                viewport,
+                ime,
+                PlatformServices {
+                    clipboard: &mut self.clipboard,
+                    cursor: match self.cursor_sink.as_mut() {
                         Some(sink) => sink,
-                        None => &mut NoopCursorSink,
-                    };
-                    viewport.dispatch_app_event(
-                        &app_event,
-                        PlatformServices {
-                            clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
-                            redraw: &self.redraw,
-                        },
-                    );
-                    let _ = viewport.dispatch_platform_ime_preedit(&preedit);
-                }
-            }
-            Ime::Commit(text) => {
-                self.ime_composing.set(false);
-                if text.is_empty() {
-                    return;
-                }
-                let ti = PlatformTextInput {
-                    text: text.clone(),
-                    input_type: rfgui::platform::PlatformInputType::ImeCommit,
-                    is_composing: false,
-                };
-                let app_event = AppEvent::TextInput(ti.clone());
-                let mut vp = self.viewport.borrow_mut();
-                if let Some(viewport) = vp.as_mut() {
-                    let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                        Some(sink) => sink,
-                        None => &mut NoopCursorSink,
-                    };
-                    viewport.dispatch_app_event(
-                        &app_event,
-                        PlatformServices {
-                            clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
-                            redraw: &self.redraw,
-                        },
-                    );
-                    let _ = viewport.dispatch_ime_commit_event(text);
-                    let _ = viewport.dispatch_platform_text_input(&ti);
-                }
-            }
+                        None => &mut fallback,
+                    },
+                    redraw: &self.redraw,
+                },
+            );
         }
     }
 }
@@ -796,7 +691,6 @@ impl ApplicationHandler for Runner {
                 .create_window(attrs)
                 .expect("failed to create winit window"),
         );
-        window.set_ime_allowed(true);
         if let Some(canvas) = canvas.or_else(|| window.canvas()) {
             self.install_dom_input_listeners(&canvas, window.clone());
             self.cursor_sink = Some(CanvasCursorSink::new(canvas));
@@ -1052,12 +946,6 @@ impl ApplicationHandler for Runner {
                                 redraw: &self.redraw,
                             },
                         );
-                    }
-                }
-                if !focused {
-                    self.ime_composing.set(false);
-                    if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                        viewport.clear_input_state();
                     }
                 }
             }

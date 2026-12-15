@@ -87,8 +87,8 @@ pub enum AppEvent {
     FilesHoverCancelled,
     /// Files were dropped on the host surface.
     FilesDropped(Vec<std::path::PathBuf>),
-    /// Host window / tab gained or lost focus. Distinct from per-element
-    /// focus dispatched via `Viewport::dispatch_focus_event`.
+    /// Host window or canvas gained or lost focus. The viewport suspends
+    /// or restores element focus before delivering this to the app.
     HostFocus(bool),
     /// Host is about to shut down; last chance for the `App` to persist
     /// state.

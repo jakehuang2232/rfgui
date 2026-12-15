@@ -7,9 +7,9 @@ use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppConfig, AppEvent, WheelConfig};
 use rfgui::platform::desktop_backend::ArboardClipboard;
 use rfgui::platform::{
-    CallbackCursorSink, CallbackRedrawRequester, Clipboard, NullClipboard, PlatformImePreedit,
-    PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind,
-    PlatformServices, PlatformTextInput, PlatformWheelEvent, PointerType,
+    CallbackCursorSink, CallbackRedrawRequester, Clipboard, NullClipboard, PlatformKeyEvent,
+    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PlatformServices,
+    PlatformTextInput, PlatformWheelEvent, PointerType,
 };
 use rfgui::time::Instant;
 use rfgui::ui::{next_timer_deadline, run_due_timers};
@@ -18,7 +18,7 @@ use smol_str::SmolStr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton,
     MouseScrollDelta, WindowEvent,
@@ -76,11 +76,6 @@ struct Runner {
     /// Whether the cursor is currently inside the window. `DeviceEvent`
     /// drag forwarding only activates when this is false.
     cursor_in_window: bool,
-    /// True while the IME is composing a preedit string. Suppresses the
-    /// fallback `event.text` text-input dispatch so the same character
-    /// is not inserted twice.
-    ime_composing: bool,
-    last_ime_rect: Option<(i32, i32, u32, u32)>,
     /// True while the window is occluded / in background. Winit drops
     /// `request_redraw` calls on hidden windows on some platforms, so the
     /// runner must avoid consuming `redraw_flag` while occluded — otherwise
@@ -117,8 +112,6 @@ impl Runner {
             pending_pointer_move: None,
             last_mouse_logical: None,
             cursor_in_window: false,
-            ime_composing: false,
-            last_ime_rect: None,
             occluded: false,
             closing: false,
         }
@@ -154,6 +147,7 @@ impl Runner {
             viewport.set_clear_color(Box::new(color));
         }
         pollster::block_on(viewport.attach(window.clone()));
+        viewport.set_host_focus(window.has_focus());
         self.viewport = Some(viewport);
         // Kick the first frame. Winit does not emit RedrawRequested on
         // window creation, so without this the App never renders until
@@ -173,24 +167,27 @@ impl Runner {
             .as_ref()
             .filter(|t| !t.is_empty())
             .map(|t| SmolStr::new(t.as_str()));
-        let modifiers = self
+        let Some((modifiers, composing)) = self
             .viewport
             .as_ref()
-            .map(|v| v.modifiers())
-            .unwrap_or_default();
+            .filter(|viewport| viewport.has_host_focus())
+            .map(|viewport| (viewport.modifiers(), viewport.is_ime_composing()))
+        else {
+            return;
+        };
         let platform_event = PlatformKeyEvent {
             key: rf_key,
             characters,
             modifiers,
             repeat: event.repeat,
-            is_composing: self.ime_composing,
+            is_composing: composing,
             pressed,
             timestamp,
         };
         // F9 prints what the surface cache did with each surface in the next
         // frame. Purely observational; it never changes what is painted.
         if pressed
-            && !self.ime_composing
+            && !composing
             && rf_key == rfgui::platform::input::Key::F9
             && let Some(viewport) = self.viewport.as_mut()
         {
@@ -217,12 +214,7 @@ impl Runner {
         // conversion gestures. Shift / Alt disqualify so paired shortcuts
         // (Ctrl+Shift+C devtools, Cmd+Alt+V format-paste) keep their
         // meaning for handlers that listen for the raw key.
-        if pressed
-            && !self.ime_composing
-            && modifiers.command()
-            && !modifiers.shift()
-            && !modifiers.alt()
-        {
+        if pressed && !composing && modifiers.command() && !modifiers.shift() && !modifiers.alt() {
             use rfgui::platform::input::Key;
             match rf_key {
                 Key::KeyC => {
@@ -247,7 +239,7 @@ impl Runner {
                 _ => {}
             }
         }
-        if pressed && !self.ime_composing {
+        if pressed && !composing {
             if let Some(text) = event.text.as_ref() {
                 if !text.is_empty()
                     && self
@@ -279,81 +271,16 @@ impl Runner {
     }
 
     fn handle_ime(&mut self, ime: Ime) {
-        match ime {
-            Ime::Enabled => {
-                self.ime_composing = false;
-                if let Some(viewport) = self.viewport.as_mut() {
-                    let _ = viewport.dispatch_ime_enabled_event();
-                }
-            }
-            Ime::Disabled => {
-                self.ime_composing = false;
-                let preedit = PlatformImePreedit {
-                    text: String::new(),
-                    cursor_start: None,
-                    cursor_end: None,
-                    selection_start: None,
-                    selection_end: None,
-                    attributes: Vec::new(),
-                };
-                if let Some(viewport) = self.viewport.as_mut() {
-                    let _ = viewport.dispatch_platform_ime_preedit(&preedit);
-                    let _ = viewport.dispatch_ime_disabled_event();
-                }
-            }
-            Ime::Preedit(text, cursor) => {
-                self.ime_composing = !text.is_empty();
-                let (start, end) = match cursor {
-                    Some((s, e)) => (Some(s), Some(e)),
-                    None => (None, None),
-                };
-                let preedit = PlatformImePreedit {
-                    text,
-                    cursor_start: start,
-                    cursor_end: end,
-                    selection_start: None,
-                    selection_end: None,
-                    attributes: Vec::new(),
-                };
-                let app_event = AppEvent::ImePreedit(preedit.clone());
-                if let Some(viewport) = self.viewport.as_mut() {
-                    viewport.dispatch_app_event(
-                        &app_event,
-                        PlatformServices {
-                            clipboard: self.clipboard.as_mut(),
-                            cursor: &mut self.cursor,
-                            redraw: &self.redraw,
-                        },
-                    );
-                    let _ = viewport.dispatch_platform_ime_preedit(&preedit);
-                }
-            }
-            Ime::Commit(text) => {
-                self.ime_composing = false;
-                if text.is_empty() {
-                    return;
-                }
-                let ti = PlatformTextInput {
-                    text: text.clone(),
-                    input_type: rfgui::platform::PlatformInputType::ImeCommit,
-                    is_composing: false,
-                };
-                let app_event = AppEvent::TextInput(ti.clone());
-                if let Some(viewport) = self.viewport.as_mut() {
-                    viewport.dispatch_app_event(
-                        &app_event,
-                        PlatformServices {
-                            clipboard: self.clipboard.as_mut(),
-                            cursor: &mut self.cursor,
-                            redraw: &self.redraw,
-                        },
-                    );
-                    // Fire the dedicated lifecycle event first so observers see
-                    // the commit before the text-input insertion path runs.
-                    let _ = viewport.dispatch_ime_commit_event(text);
-                    let _ = viewport.dispatch_platform_text_input(&ti);
-                }
-            }
+        if let Some(viewport) = self.viewport.as_mut() {
+            crate::winit_ime::dispatch(
+                viewport,
+                ime,
+                PlatformServices {
+                    clipboard: self.clipboard.as_mut(),
+                    cursor: &mut self.cursor,
+                    redraw: &self.redraw,
+                },
+            );
         }
     }
 
@@ -458,7 +385,6 @@ impl Runner {
                 }
             }
         }
-        self.sync_ime_cursor_area();
         self.drain_and_apply();
         #[cfg(feature = "renderer-perf")]
         if self
@@ -469,28 +395,6 @@ impl Runner {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-        }
-    }
-
-    /// Push the focused element's IME cursor rect to winit so the system
-    /// IME candidate window docks next to the caret. Deduped against the
-    /// last rect the runner sent so we only call into winit on real
-    /// changes.
-    fn sync_ime_cursor_area(&mut self) {
-        let Some(viewport) = self.viewport.as_ref() else {
-            return;
-        };
-        let Some(rect) = viewport.focused_ime_cursor_rect() else {
-            return;
-        };
-        let (x, y, w, h) = viewport.logical_to_physical_rect(rect.0, rect.1, rect.2, rect.3);
-        let next = (x, y, w, h);
-        if self.last_ime_rect == Some(next) {
-            return;
-        }
-        self.last_ime_rect = Some(next);
-        if let Some(window) = &self.window {
-            window.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(w, h));
         }
     }
 
@@ -638,7 +542,6 @@ impl Runner {
                 .create_window(attrs)
                 .expect("failed to create winit window"),
         );
-        window.set_ime_allowed(true);
         apply_macos_shadow(&window, !self.config.transparent);
         self.window = Some(window);
         self.ensure_viewport();
@@ -813,12 +716,6 @@ impl Runner {
                             redraw: &self.redraw,
                         },
                     );
-                }
-                if !focused {
-                    self.ime_composing = false;
-                    if let Some(viewport) = self.viewport.as_mut() {
-                        viewport.clear_input_state();
-                    }
                 }
             }
             WindowEvent::ModifiersChanged(mods) => {
