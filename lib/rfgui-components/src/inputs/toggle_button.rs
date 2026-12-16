@@ -5,6 +5,7 @@ use rfgui::style::{
     Align, Border, Color, ColorLike, Cursor, JustifyContent, Layout, Length, Transition,
     TransitionProperty, Transitions,
 };
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     ClickEvent, ClickHandlerProp, KeyboardActivation, RovingFocus, RsxComponent, RsxNode,
     component, props, rsx, use_context,
@@ -16,6 +17,8 @@ pub struct ToggleButton;
 #[derive(Clone)]
 #[props]
 pub struct ToggleButtonProps {
+    /// Accessible name for controls without visible text.
+    pub accessible_name: Option<String>,
     pub value: Option<String>,
     pub selected: Option<bool>,
     pub size: Option<ButtonSize>,
@@ -28,6 +31,7 @@ impl RsxComponent<ToggleButtonProps> for ToggleButton {
     fn render(props: &ToggleButtonProps, children: Vec<RsxNode>) -> RsxNode {
         rsx! {
             <ToggleButtonView
+                accessible_name={props.accessible_name.clone()}
                 value={props.value.clone()}
                 selected={props.selected}
                 size={props.size}
@@ -67,6 +71,7 @@ fn resolve(color: &dyn ColorLike) -> Color {
 
 #[component]
 fn ToggleButtonView(
+    accessible_name: &Option<String>,
     value: &Option<String>,
     selected: Option<bool>,
     size: Option<ButtonSize>,
@@ -182,6 +187,7 @@ fn ToggleButtonView(
 
     rsx! {
         <Element focusable roving={roving} disabled={disabled} keyboard_activation={KeyboardActivation::Button}
+            semantics={Semantics { label: accessible_name.clone(), ..Semantics::new(AriaRole::Button).selected(selected) }}
             style={{
                 layout: Layout::flow()
                     .row()

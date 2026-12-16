@@ -1,3 +1,4 @@
+use rfgui::ui::{AriaRole, Semantics};
 use std::any::Any;
 use std::rc::Rc;
 
@@ -24,6 +25,8 @@ where
 #[derive(Clone)]
 #[props]
 pub struct SelectProps<DataType, ValueType: 'static> {
+    /// Accessible name for controls without visible text.
+    pub accessible_name: Option<String>,
     pub data: Vec<DataType>,
     pub to_label: fn(&DataType, usize) -> String,
     pub to_value: Option<fn(&DataType, usize) -> ValueType>,
@@ -79,6 +82,7 @@ where
 
         rsx! {
             <SelectView
+                accessible_name={props.accessible_name.clone()}
                 selected_label={selected_label}
                 menu_items={menu_items}
             />
@@ -121,7 +125,11 @@ fn active_option(items: &[SelectMenuItem], active: Option<usize>) -> Option<usiz
 }
 
 #[component]
-fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
+fn SelectView(
+    accessible_name: &Option<String>,
+    selected_label: &str,
+    menu_items: &[SelectMenuItem],
+) -> RsxNode {
     const SELECT_TRIGGER_ANCHOR: &str = "__rfgui_select_trigger_anchor";
     let open = use_state(|| false).binding();
     let active = use_state(|| None::<usize>).binding();
@@ -207,13 +215,13 @@ fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
         let active = active.clone();
         ClickHandlerProp::new(move |event| {
             // Pointer-down may already have opened the menu by focusing its trigger.
-            let keyboard = event.activation_key().is_some();
-            let close = if keyboard {
+            let activation = event.is_activation();
+            let close = if activation {
                 open.get_committed()
             } else {
                 was_open.get_committed()
             };
-            if keyboard && close {
+            if activation && close {
                 if let Some(index) = active_option(&items, active.get_committed()) {
                     (items[index].on_select)();
                 }
@@ -226,6 +234,7 @@ fn SelectView(selected_label: &str, menu_items: &[SelectMenuItem]) -> RsxNode {
 
     let mut root = rsx! {
         <Element focusable keyboard_activation={KeyboardActivation::Button}
+            semantics={Semantics { label: accessible_name.clone(), ..Semantics::new(AriaRole::ComboBox).value(selected_label).expanded(is_open) }}
             style={{
                 max_width: Length::percent(100.0),
                 font_size: theme.typography.size.sm,
@@ -333,6 +342,7 @@ fn build_menu_node(
                 <Element
                     key={item.key}
                     disabled={option_disabled}
+                    semantics={Semantics::new(AriaRole::Option).label(item.label.clone()).selected(item.selected)}
                     active_descendant={highlighted}
                     style={{
                         layout: Layout::flex().row(),
@@ -373,7 +383,7 @@ fn build_menu_node(
         .collect();
 
     rsx! {
-        <Element on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
+        <Element semantics={Semantics::new(AriaRole::ListBox)} on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
             style={{
                 position: Position::absolute()
                     .anchor(anchor_name)

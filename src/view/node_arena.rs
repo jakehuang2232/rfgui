@@ -153,6 +153,8 @@ pub struct Node {
     /// The `node_ref` prop of this node's host element, if any.
     node_ref: Option<crate::ui::NodeRef>,
     pub(crate) interaction: InteractionProperties,
+    pub(crate) semantic_generation: u64,
+    default_role: Option<crate::ui::AriaRole>,
     default_focusable: bool,
     text_input_host: bool,
     // Ownership includes inactive resource slots. Track active child edges
@@ -167,6 +169,8 @@ impl Node {
 
     pub fn with_parent(element: Box<dyn ElementTrait>, parent: Option<NodeKey>) -> Self {
         Self {
+            semantic_generation: 0,
+            default_role: element.default_role(),
             default_focusable: element.focusable_by_default(),
             text_input_host: element.is_text_input_host(),
             interaction: InteractionProperties::default(),

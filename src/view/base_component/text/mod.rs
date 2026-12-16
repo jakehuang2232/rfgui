@@ -528,6 +528,14 @@ impl Text {
 }
 
 impl ElementTrait for Text {
+    fn default_role(&self) -> Option<crate::ui::AriaRole> {
+        Some(crate::ui::AriaRole::StaticText)
+    }
+
+    fn semantic_text(&self) -> Option<crate::ui::SemanticText<'_>> {
+        Some(crate::ui::SemanticText::Static(self.content()))
+    }
+
     fn supports_retained_command_replay(&self) -> bool {
         true
     }

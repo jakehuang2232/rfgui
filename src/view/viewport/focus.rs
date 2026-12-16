@@ -179,7 +179,11 @@ impl Viewport {
         self.request_local_focus(Some(key), source)
     }
 
-    fn request_local_focus(&mut self, target: Option<NodeId>, source: EventSource) -> bool {
+    pub(super) fn request_local_focus(
+        &mut self,
+        target: Option<NodeId>,
+        source: EventSource,
+    ) -> bool {
         let accepted = self.focus.request_from(
             &self.scene.node_arena,
             target,

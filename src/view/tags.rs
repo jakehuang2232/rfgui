@@ -76,6 +76,7 @@ pub enum SvgSource {
 
 #[props]
 pub struct ElementPropSchema {
+    pub on_adjust: Option<crate::ui::AdjustHandler>,
     /// While mounted, restrict interaction to this dialog and its owned popup roots.
     pub modal: Option<bool>,
     /// Opt into keyboard clicks when focused. Does not implicitly set focusable.
@@ -88,6 +89,7 @@ pub struct ElementPropSchema {
     pub scope_owner: Option<crate::ui::NodeRef>,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -652,6 +654,7 @@ pub struct SelectionStylePropSchema {
 pub struct TextPropSchema {
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -684,8 +687,10 @@ pub enum TabBehavior {
 
 #[props]
 pub struct TextAreaPropSchema {
+    pub on_adjust: Option<crate::ui::AdjustHandler>,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -721,6 +726,7 @@ pub struct ImagePropSchema {
     pub source: ImageSource,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -742,6 +748,7 @@ pub struct SvgPropSchema {
     pub source: SvgSource,
     /// Binds this element's node to the ref; see [`crate::ui::NodeRef`].
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -767,6 +774,9 @@ macro_rules! with_engine_props {
                 crate::view::node_arena::NODE_REF_PROP,
                 crate::ui::IntoPropValue::into_prop_value(node_ref),
             );
+        }
+        if let Some(semantics) = $props.semantics {
+            $node = $node.with_prop("semantics", semantics.into_prop_value());
         }
         if let Some(focusable) = $props.focusable {
             $node = $node.with_prop("focusable", focusable);
@@ -800,6 +810,9 @@ impl Element {
     pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
+        if let Some(adjust) = props.on_adjust {
+            node = node.with_prop("on_adjust", std::rc::Rc::new(adjust).into_prop_value());
+        }
         with_engine_props!(node, props);
         if props.modal == Some(true) {
             node = node.with_prop("modal", true);
@@ -942,6 +955,9 @@ impl TextArea {
             "TextArea",
             crate::ui::RsxTagDescriptor::for_tag::<TextArea>(),
         );
+        if let Some(adjust) = props.on_adjust {
+            node = node.with_prop("on_adjust", std::rc::Rc::new(adjust).into_prop_value());
+        }
         with_engine_props!(node, props);
         if let Some(content) = resolved_content
             && !content.is_empty()
@@ -1197,6 +1213,7 @@ impl_host_builder_via_adapter!(Svg, crate::view::renderer_adapter::convert_svg_e
 pub struct __ImagePropsInit {
     pub source: Option<ImageSource>,
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -1218,6 +1235,7 @@ impl Default for __ImagePropsInit {
         Self {
             source: None,
             node_ref: None,
+            semantics: None,
             focusable: None,
             tab_index: None,
             disabled: None,
@@ -1239,6 +1257,7 @@ impl From<__ImagePropsInit> for ImagePropSchema {
         Self {
             source: i.source.expect("missing required prop `source` on <Image>"),
             node_ref: i.node_ref,
+            semantics: i.semantics,
             focusable: i.focusable,
             tab_index: i.tab_index,
             disabled: i.disabled,
@@ -1286,6 +1305,7 @@ impl crate::ui::HostStyleTag for Image {
 pub struct __SvgPropsInit {
     pub source: Option<SvgSource>,
     pub node_ref: Option<crate::ui::NodeRef>,
+    pub semantics: Option<crate::ui::Semantics>,
     pub focusable: Option<bool>,
     pub tab_index: Option<i32>,
     pub disabled: Option<bool>,
@@ -1307,6 +1327,7 @@ impl Default for __SvgPropsInit {
         Self {
             source: None,
             node_ref: None,
+            semantics: None,
             focusable: None,
             tab_index: None,
             disabled: None,
@@ -1328,6 +1349,7 @@ impl From<__SvgPropsInit> for SvgPropSchema {
         Self {
             source: i.source.expect("missing required prop `source` on <Svg>"),
             node_ref: i.node_ref,
+            semantics: i.semantics,
             focusable: i.focusable,
             tab_index: i.tab_index,
             disabled: i.disabled,

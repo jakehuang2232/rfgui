@@ -4,6 +4,7 @@ use rfgui::style::{
     Align, Color, ColorLike, Cursor, JustifyContent, Layout, Transition, TransitionProperty,
     Transitions,
 };
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     ClickHandlerProp, KeyboardActivation, RsxComponent, RsxNode, component, props, rsx,
 };
@@ -50,6 +51,8 @@ pub struct IconButton;
 #[derive(Clone)]
 #[props]
 pub struct IconButtonProps {
+    /// Accessible name for controls without visible text.
+    pub accessible_name: Option<String>,
     pub size: Option<ButtonSize>,
     pub color: Option<ButtonColor>,
     pub disabled: Option<bool>,
@@ -61,6 +64,7 @@ impl RsxComponent<IconButtonProps> for IconButton {
     fn render(props: &IconButtonProps, children: Vec<RsxNode>) -> RsxNode {
         rsx! {
             <IconButtonView
+                accessible_name={props.accessible_name.clone()}
                 size={props.size}
                 color={props.color}
                 disabled={props.disabled}
@@ -99,6 +103,7 @@ fn resolve(color: &dyn ColorLike) -> Color {
 
 #[component]
 fn IconButtonView(
+    accessible_name: &Option<String>,
     size: Option<ButtonSize>,
     color: Option<ButtonColor>,
     disabled: Option<bool>,
@@ -129,6 +134,7 @@ fn IconButtonView(
 
     rsx! {
         <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Button}
+            semantics={Semantics { label: accessible_name.clone(), ..Semantics::new(AriaRole::Button) }}
             style={{
                 width: spec.icon_button_size,
                 height: spec.icon_button_size,

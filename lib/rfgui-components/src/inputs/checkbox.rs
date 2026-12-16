@@ -1,6 +1,7 @@
 use crate::material_symbol::CheckIcon;
 use crate::use_theme;
 use rfgui::style::{Align, Border, Color, JustifyContent, Layout, Transition, TransitionProperty};
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     Binding, ClickHandlerProp, KeyboardActivation, PointerEnterHandlerProp,
     PointerLeaveHandlerProp, RsxComponent, RsxNode, props, rsx, use_state,
@@ -74,7 +75,8 @@ impl RsxComponent<CheckboxProps> for Checkbox {
         // the whole row, so a long one would push past the available width
         // instead of wrapping beside the box.
         rsx! {
-            <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Space} style={{
+            <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Space}
+                semantics={Semantics::new(AriaRole::Checkbox).checked(checked)} style={{
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.md,
             }}

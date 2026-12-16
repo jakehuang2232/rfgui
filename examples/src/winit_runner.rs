@@ -25,6 +25,8 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
+#[cfg(feature = "accessibility")]
+mod accessibility;
 #[cfg(feature = "renderer-perf")]
 mod performance;
 mod pointer_moves;
@@ -50,6 +52,9 @@ pub fn run_windows(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) {
 }
 
 struct Runner {
+    // Drop the adapter before the native window.
+    #[cfg(feature = "accessibility")]
+    accessibility: Option<accessibility::Bridge>,
     #[cfg(feature = "renderer-perf")]
     performance: Option<performance::WindowPerformance>,
     /// Holds the App until the Viewport is created, then `None`.
@@ -100,6 +105,8 @@ impl Runner {
         Self {
             #[cfg(feature = "renderer-perf")]
             performance: performance::WindowPerformance::from_env(),
+            #[cfg(feature = "accessibility")]
+            accessibility: None,
             pending_app: Some(app),
             config,
             window: None,
@@ -365,6 +372,10 @@ impl Runner {
             };
             #[cfg(not(feature = "renderer-perf"))]
             let render = Viewport::render_frame;
+            #[cfg(feature = "accessibility")]
+            if let Some(bridge) = &mut self.accessibility {
+                bridge.drain(viewport);
+            }
             let result = render(
                 viewport,
                 PlatformServices {
@@ -378,6 +389,10 @@ impl Runner {
                 let wall_ms = start.elapsed().as_secs_f64() * 1000.;
                 let focused = self.window.as_ref().map(|window| window.has_focus());
                 performance.observe(viewport, wall_ms, focused, self.occluded);
+            }
+            #[cfg(feature = "accessibility")]
+            if let Some(bridge) = &mut self.accessibility {
+                bridge.publish(viewport);
             }
             if matches!(result, RenderFrameResult::NeedsRetry) {
                 if let Some(window) = &self.window {
@@ -531,6 +546,7 @@ impl Runner {
             return;
         }
         let attrs = Window::default_attributes()
+            .with_visible(!cfg!(feature = "accessibility"))
             .with_title(&self.config.title)
             .with_transparent(self.config.transparent)
             .with_inner_size(LogicalSize::new(
@@ -543,6 +559,11 @@ impl Runner {
                 .expect("failed to create winit window"),
         );
         apply_macos_shadow(&window, !self.config.transparent);
+        #[cfg(feature = "accessibility")]
+        {
+            self.accessibility = Some(accessibility::Bridge::new(event_loop, &window));
+            window.set_visible(true);
+        }
         self.window = Some(window);
         self.ensure_viewport();
         if let Some(window) = &self.window {
@@ -551,6 +572,10 @@ impl Runner {
     }
 
     fn handle_window_event(&mut self, event: WindowEvent) {
+        #[cfg(feature = "accessibility")]
+        if let (Some(bridge), Some(window)) = (&mut self.accessibility, &self.window) {
+            bridge.process_event(window, &event);
+        }
         self.ensure_ready();
         self.flush_pointer_move_before(&event);
         match event {

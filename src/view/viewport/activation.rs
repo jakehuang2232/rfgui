@@ -109,23 +109,30 @@ impl Viewport {
             _ => false,
         };
         if fire {
-            self.dispatch_keyboard_click(target, key, modifiers, timestamp);
+            self.dispatch_activation_click(
+                target,
+                EventMeta::keyboard_click(target, key),
+                FocusReason::Keyboard,
+                modifiers,
+                timestamp,
+            );
         }
     }
 
-    fn dispatch_keyboard_click(
+    pub(super) fn dispatch_activation_click(
         &mut self,
         target: NodeId,
-        key: Key,
+        meta: EventMeta<'static>,
+        reason: FocusReason,
         modifiers: Modifiers,
         timestamp: Instant,
-    ) {
+    ) -> bool {
         let arena = &self.scene.node_arena;
         let Some(snapshot) = arena
             .get(target)
             .map(|node| node.element.box_model_snapshot())
         else {
-            return;
+            return false;
         };
         let bounds = dispatch::event_bounds(arena, target, &snapshot);
         let center = (
@@ -136,11 +143,11 @@ impl Viewport {
             dispatch::synthetic_pointer_data(center, modifiers, UiPointerButtons::default());
         pointer.timestamp = timestamp;
         let event = ClickEvent {
-            meta: EventMeta::keyboard_click(target, key),
+            meta,
             pointer,
             click_count: 0,
         };
-        self.dispatch_target_click(target, event, FocusReason::Keyboard);
+        self.dispatch_target_click(target, event, reason)
     }
 }
 

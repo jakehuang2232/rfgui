@@ -2,6 +2,7 @@ use crate::inputs::button::{ButtonColor, ButtonSize};
 use crate::inputs::toggle_button::ToggleButton;
 use crate::use_theme;
 use rfgui::style::{Border, ClipMode, Color, ColorLike, CrossSize, Layout, Length, Position};
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     Binding, ClickEvent, IntoOptionalProp, Provider, RovingFocus, RsxComponent, RsxNode, RsxTag,
     component, on_key_down, props, rsx, use_state,
@@ -190,7 +191,7 @@ fn ToggleButtonGroupView(
 
     rsx! {
         <Provider::<ToggleButtonGroupContext> value={ctx}>
-            <Element roving={RovingFocus::Group} on_key_down={key_down} style={{
+            <Element semantics={Semantics::new(AriaRole::Group)} roving={RovingFocus::Group} on_key_down={key_down} style={{
                 width: width,
                 layout: layout,
                 border: border,

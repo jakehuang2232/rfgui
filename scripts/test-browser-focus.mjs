@@ -12,7 +12,7 @@ const executable = process.env.CHROME_BIN || (process.platform === 'darwin'
   : 'google-chrome');
 const index = `<!doctype html><meta charset="utf-8"><title>Starting</title>
 <button id="before">Before</button>
-<canvas id="app-canvas" tabindex="0" style="width:340px;height:280px"></canvas>
+<canvas id="app-canvas" data-rfgui-semantics tabindex="0" style="width:340px;height:280px"></canvas>
 <button id="after">After</button>
 <script type="module">
 globalThis.__RFGUI_BOOT__ = {hideBootOverlay(){globalThis.ready = true}};
@@ -91,6 +91,30 @@ try {
   }
   await evaluate('document.getElementById("before").focus()');
   const steps = [];
+  const accessibility = [];
+  await call('Accessibility.enable', {}, sessionId);
+  async function checkTree(stage, expected, absent = []) {
+    // Inspect Chrome's computed accessibility tree after the next committed
+    // frame. DOM attributes alone cannot demonstrate platform exposure.
+    for (let attempt = 0; attempt < 80; ++attempt) {
+      const {nodes} = await call('Accessibility.getFullAXTree', {}, sessionId);
+      const tree = nodes.filter(node => !node.ignored).map(node => ({
+        role: node.role?.value, name: node.name?.value, value: node.value?.value,
+        disabled: node.properties?.some(p => p.name === 'disabled' && p.value.value),
+      }));
+      const matches = ([role, name, state]) => tree.some(node =>
+          node.role === role && node.name === name &&
+          Object.entries(state ?? {}).every(([key,value]) => node[key] === value));
+      if (expected.every(matches) && !absent.some(matches)) {
+        accessibility.push({stage, tree});
+        return;
+      }
+      if (attempt === 79) throw new Error(JSON.stringify({stage, expected, absent, tree}));
+      await pause(30);
+    }
+  }
+  const fields = [['textbox','Name'],['textbox','Email'],['textbox','Disabled',{disabled:true}]];
+  await checkTree('fields', fields);
   async function tab(reverse, target, title) {
     // Clear the previous witness so a stale title cannot satisfy a step.
     await evaluate("document.title = 'No field event'");
@@ -139,6 +163,8 @@ try {
   await checkComposition("send('end','日本')", 'Email length 2');
   await checkComposition("send('start',''); send('update','ご'); send('end','')", 'No field event');
   await checkComposition("send('start',''); send('update','ご'); send('end','語')", 'Email length 3');
+  const edited = [['textbox','Name',{value:'音'}],['textbox','Email',{value:'日本語'}]];
+  await checkTree('composed', edited);
   // Opening and closing require an RSX commit. Wait for the actual focus
   // notification, without relying on a specific GPU frame duration.
   async function modalKey(key, code, expected) {
@@ -161,6 +187,7 @@ try {
     throw new Error(JSON.stringify({key,expected,actual:await state()}));
   }
   await modalKey('F2',113,'Back');
+  await checkTree('modal', [['dialog','Keyboard help'],['button','Back'],['button','Done']], fields);
   await tab(true,'app-canvas','Done');
   await tab(false,'app-canvas','Back');
   // Click the page margin outside the dialog but inside the canvas. If
@@ -204,6 +231,7 @@ try {
     }
   };
   await modalKey('F4',115,'Quantity');
+  await checkTree('controls', [['dialog','Controls'],['spinbutton','Quantity'],['slider','Volume',{value:25}],['combobox','Mode'],['button','Apply']], fields);
   await press('ArrowUp',38);
   await tab(false,'app-canvas','Volume');
   await press('ArrowRight',39);
@@ -215,11 +243,22 @@ try {
   await press('Enter',13);
   await tab(false,'app-canvas','Apply');
   await modalKey('Enter',13,'Applied 5 26 Final Right');
+  await checkTree('adjusted', [['spinbutton','Quantity',{value:5}],['slider','Volume',{value:26}],
+    ['combobox','Mode',{value:'Final'}],['button','Center',{disabled:true}]]);
   await tab(false,'app-canvas','Quantity');
   await tab(true,'app-canvas','Apply');
   await modalKey('Escape',27,'Email');
+  await checkTree('restored', edited, [['dialog','Controls']]);
+  await modalKey('F2',113,'Back');
+  await checkTree('activate', [['button','Done']]);
+  await evaluate(`document.querySelector('#app-canvas-semantics [aria-label="Done"]').click()`);
+  await expectModalFocus('accessibility click','Email');
+  await checkTree('dismissed', fields, [['dialog','Keyboard help']]);
+  await evaluate(`document.querySelector('#app-canvas-semantics [aria-label="Name"]').focus()`);
+  await expectModalFocus('accessibility focus','Name');
+  await tab(false,'app-canvas','Email');
   await tab(false,'after');
-  const report = {browser:version.product, steps, composition};
+  const report = {browser:version.product, steps, composition, accessibility};
   console.log(JSON.stringify(report));
   await writeFile(join(directory,'browser-result.json'),JSON.stringify(report,null,2)+'\n');
 } catch (error) {

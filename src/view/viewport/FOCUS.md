@@ -345,7 +345,7 @@ cargo test --locked -p rfgui-components --test retained_controls -- --ignored --
 ### 擴充介面與相容性
 
 - Host 收到輔助技術的聚焦動作時，呼叫 `viewport.request_accessibility_focus(&target)`。目標須綁定本視窗的 `NodeRef`，接受直接聚焦且在目前 Modal 範圍內。負的 `tab_index` 可以接受動作。視窗暫停、目標失效或停用時回傳 false，保留現有焦點。
-- 接受請求時回傳 true。因該請求而發生的 Blur 和 Focus 帶有 `EventSource::Accessibility` 與 `FocusReason::Programmatic`，保留輸入模式。回呼重新導向視為新請求。Host 在呼叫後以 `focused_node_id()` 取得最後焦點。這個介面只處理焦點動作。Plugin Architecture P9 的語意樹、role、label 與平台讀屏橋接仍待實作。
+- 接受請求時回傳 true。因該請求而發生的 Blur 和 Focus 帶有 `EventSource::Accessibility` 與 `FocusReason::Programmatic`，保留輸入模式。回呼重新導向視為新請求。Host 在呼叫後以 `focused_node_id()` 取得最後焦點。這個介面只處理焦點動作。F9 已加入[語意樹與平台轉接](SEMANTICS.md)，平台讀屏實測分開記錄。
 - Plugin Architecture P6 的焦點走訪已提供靜態 Rust 介面 `rfgui::view::FocusNavigator`。動態 Plugin 的 NodeHandle 和 ABI 尚未實作。每個 Viewport 可換入策略，以 `FocusNavigationContext::stops()` 取得候選者，並可委派給 `TreeOrderNavigator`。只能回傳本次走訪的本地 ID。Viewport 重驗成員和停靠資格，保留 Modal 與視窗啟用限制。相同數值的 ID 不具跨視窗身分保證。外部 crate 用法見 [整合測試](../../../tests/focus_navigation.rs)。
 - 原有 `set_focused_node_id` 和隱藏的 `dispatch_focus_event`、`dispatch_blur_event` 都經由焦點管理器。後兩者的 bool 表示請求是否接受。重複聚焦不重送事件，只有目前作用中的焦點能接受 Blur。原先手動送出通知的呼叫端應改用 `request_focus` 或 `set_focused_node_id(None)`。
 - KeyDown、KeyUp、Focus、Blur、文字、組字及剪貼簿共用冒泡流程。事件後新增的 dirty 旗標向祖先傳遞，移除本地旗標時才重新合併子節點快取。Modal 的返回目標也透過 `logical_focus_node_id()` 取得。

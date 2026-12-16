@@ -15,6 +15,7 @@ fn structural_slot_failure_after_root_create_cold_rebuilds_without_orphans() {
             ImagePropSchema {
                 source,
                 node_ref: None,
+                semantics: None,
                 focusable: None,
                 tab_index: None,
                 disabled: None,
@@ -169,6 +170,7 @@ fn viewport_structural_slot_failure_automatically_falls_back_to_cold_rebuild() {
             ImagePropSchema {
                 source,
                 node_ref: None,
+                semantics: None,
                 focusable: None,
                 tab_index: None,
                 disabled: None,

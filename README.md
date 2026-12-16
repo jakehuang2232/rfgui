@@ -63,6 +63,8 @@ cargo run -r -p examples --example focus_navigation
 
 The `focus_navigation` demo uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](src/view/viewport/FOCUS.md) for editor settings, custom navigation and the Chrome check.
 
+The [accessibility guide](src/view/viewport/SEMANTICS.md) covers semantic roles, names, actions and host integration. Run `cargo run --locked -p examples --features accessibility --example focus_navigation` for the native AccessKit adapter. On the Web, add `data-rfgui-semantics` to the app canvas to enable the DOM mirror.
+
 The native `multi_window` demo uses `examples::winit_runner::run_windows` with two independent counters. Click the top of a window to increment it, or use Tab to choose a button and Enter or Space to activate it. Closing either window leaves the other running. The existing `run(app, config)` entry point uses the same event loop with a single window.
 
 To check the native event loop on a visible desktop, run the following command.

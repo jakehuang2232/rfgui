@@ -2,6 +2,7 @@ use crate::use_theme;
 use rfgui::style::{
     Align, ColorLike, Layout, Length, Operator, Transition, TransitionProperty, darken_color,
 };
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     Binding, KeyboardActivation, PointerEnterHandlerProp, PointerLeaveHandlerProp, RsxComponent,
     RsxNode, on_click, props, rsx, use_state,
@@ -108,7 +109,8 @@ impl RsxComponent<SwitchProps> for Switch {
         // the whole row, so a long one would push past the available width
         // instead of wrapping beside the track.
         rsx! {
-            <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Space} style={{
+            <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Space}
+                semantics={Semantics::new(AriaRole::Switch).checked(checked)} style={{
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.md,
             }}

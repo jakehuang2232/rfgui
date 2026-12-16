@@ -7,6 +7,8 @@ mod event;
 mod focus;
 pub use focus::{FocusRing, InputModality, KeyboardActivation, RovingFocus};
 mod node_id;
+mod semantics;
+pub use semantics::{AdjustHandler, Adjustment, SemanticText, Semantics};
 mod node_ref;
 pub(crate) mod work_profile;
 pub use work_profile::{UiWorkProfile, profile_ui_work};
@@ -26,7 +28,7 @@ pub use error_boundary::{
     catch_render_node,
 };
 pub use event::*;
-pub use node_id::{EventTarget, NodeId, NodeState, Rect};
+pub use node_id::{AriaRole, EventTarget, NodeId, NodeState, Rect};
 pub use node_ref::NodeRef;
 pub use provider::{Provider, ProviderProps};
 pub use reconciler::*;

@@ -7,8 +7,8 @@ use rfgui::{
     platform::Key,
     style::{Color, Layout, Length, Padding, Position},
     ui::{
-        ClickEvent, FocusEvent, FocusRing, KeyDownEvent, KeyboardActivation, RsxNode,
-        TextAreaFocusEvent, TextChangeEvent, global_state, rsx,
+        AriaRole, Binding, ClickEvent, FocusEvent, FocusRing, KeyDownEvent, KeyboardActivation,
+        RsxNode, Semantics, TextAreaFocusEvent, TextChangeEvent, global_state, rsx,
     },
     view::{Element, Text, TextArea},
 };
@@ -26,7 +26,10 @@ fn label(value: &String, _: usize) -> String {
     value.clone()
 }
 
-struct Form;
+struct Form {
+    name: Binding<String>,
+    email: Binding<String>,
+}
 
 fn report(field: &str) {
     #[cfg(target_arch = "wasm32")]
@@ -59,14 +62,15 @@ impl App for Form {
             }}>
                 <Text>"Focus navigation"</Text>
                 <Text>"Tab / Shift+Tab   •   F2 Help   •   F4 Controls"</Text>
-                <TextArea multiline={false} placeholder={"Name"}
+                <TextArea binding={self.name.clone()} multiline={false} placeholder={"Name"}
                     on_focus={|_: &mut TextAreaFocusEvent| report("Name")}
                     on_change={|e: &mut TextChangeEvent| report(&format!("Name length {}", e.value.chars().count()))}
                     style={{width:Length::px(260.), height:Length::px(38.), background:Color::hex("#FFFFFF")}} />
                 <TextArea disabled multiline={false} content={"Disabled"}
+                    semantics={Semantics::new(AriaRole::TextBox).label("Disabled")}
                     on_focus={|_: &mut TextAreaFocusEvent| report("Disabled")}
                     style={{width:Length::px(260.), height:Length::px(38.), background:Color::hex("#CBD5E1")}} />
-                <TextArea multiline={false} placeholder={"Email"}
+                <TextArea binding={self.email.clone()} multiline={false} placeholder={"Email"}
                     on_focus={|_: &mut TextAreaFocusEvent| report("Email")}
                     on_change={|e: &mut TextChangeEvent| report(&format!("Email length {}", e.value.chars().count()))}
                     style={{width:Length::px(260.), height:Length::px(38.), background:Color::hex("#FFFFFF")}} />
@@ -77,7 +81,7 @@ impl App for Form {
             let dismiss = dialog.clone();
             let done = dialog.clone();
             roots.push(rsx! {
-                <Element modal on_key_down={move |e: &mut KeyDownEvent| {
+                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Keyboard help")} on_key_down={move |e: &mut KeyDownEvent| {
                     if !e.key.is_composing && e.key.key == Key::Escape {
                         e.meta.mark_handled();
                         dialog.set(Dialog::Closed);
@@ -123,7 +127,7 @@ impl App for Form {
                 }
             };
             roots.push(rsx! {
-                <Element modal on_key_down={move |e:&mut KeyDownEvent| {
+                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Controls")} on_key_down={move |e:&mut KeyDownEvent| {
                     if !e.key.is_composing && e.key.key == Key::Escape {
                         e.meta.mark_handled();
                         dialog.set(Dialog::Closed);
@@ -143,7 +147,7 @@ impl App for Form {
                         <Slider binding={volume} label="Volume"/>
                     </Element>
                     <Element on_focus={|_:&mut FocusEvent|report("Mode")}>
-                        <Select::<String,String> value={mode} data={vec!["Draft".into(),"Final".into()]}
+                        <Select::<String,String> accessible_name="Mode" value={mode} data={vec!["Draft".into(),"Final".into()]}
                             to_label={label as fn(&String,usize)->String}/>
                     </Element>
                     <Element on_focus={|_:&mut FocusEvent|report("Side")}>
@@ -191,13 +195,17 @@ impl App for Form {
 }
 
 fn main() {
+    let form = Form {
+        name: Binding::new(String::new()),
+        email: Binding::new(String::new()),
+    };
     let config = AppConfig {
         title: "Focus navigation".into(),
         initial_size: (340, 280),
         ..Default::default()
     };
     #[cfg(target_arch = "wasm32")]
-    examples::web_runner::run(Form, config);
+    examples::web_runner::run(form, config);
     #[cfg(not(target_arch = "wasm32"))]
-    examples::winit_runner::run(Form, config);
+    examples::winit_runner::run(form, config);
 }

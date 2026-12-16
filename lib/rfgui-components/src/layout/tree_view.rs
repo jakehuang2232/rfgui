@@ -45,6 +45,7 @@
 //! }
 //! ```
 
+use rfgui::ui::{AriaRole, Semantics};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -482,7 +483,7 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
         event.meta.stop_propagation();
     });
     rsx! {
-        <Element roving={RovingFocus::Group} on_key_down={key_down} style={{
+        <Element semantics={Semantics::new(AriaRole::Tree)} roving={RovingFocus::Group} on_key_down={key_down} style={{
             width: Length::percent(100.0),
             layout: Layout::flow().column().no_wrap(),
             background: theme.color.layer.surface.clone(),
@@ -919,6 +920,10 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
             disabled={disabled}
             focusable
             roving={if is_selected { RovingFocus::Preferred } else { RovingFocus::Item }}
+            semantics={Semantics {
+                expanded: is_branch.then_some(is_expanded),
+                ..Semantics::new(AriaRole::TreeItem).selected(is_selected)
+            }}
             keyboard_activation={KeyboardActivation::Button}
             style={{
                 width: Length::percent(100.0),

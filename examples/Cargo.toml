@@ -5,6 +5,7 @@ edition = "2024"
 build = "build.rs"
 
 [features]
+accessibility = ["dep:accesskit", "dep:accesskit_winit"]
 renderer-perf = ["rfgui/renderer-test-support"]
 
 [lib]
@@ -35,6 +36,8 @@ smol_str = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4.0"
+accesskit = { version = "0.25.2", optional = true }
+accesskit_winit = { version = "0.34.3", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -65,6 +68,9 @@ web-sys = { version = "0.3.85", features = [
     "WheelEvent",
     "Window",
 ] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+accesskit_consumer = "0.39.3"
 
 [dev-dependencies]
 rfgui = { path = "..", features = ["renderer-test-support"] }
