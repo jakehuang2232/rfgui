@@ -63,7 +63,7 @@ cargo run -r -p examples --example focus_navigation
 
 The `focus_navigation` demo uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](src/view/viewport/FOCUS.md) for editor settings, custom navigation and the Chrome check.
 
-The native `multi_window` demo uses `examples::winit_runner::run_windows` with two independent counters. Click the top of a window to increment it. Closing either window leaves the other running. The existing `run(app, config)` entry point uses the same event loop with a single window.
+The native `multi_window` demo uses `examples::winit_runner::run_windows` with two independent counters. Click the top of a window to increment it, or use Tab to choose a button and Enter or Space to activate it. Closing either window leaves the other running. The existing `run(app, config)` entry point uses the same event loop with a single window.
 
 To check the native event loop on a visible desktop, run the following command.
 
@@ -71,7 +71,7 @@ To check the native event loop on a visible desktop, run the following command.
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
 ```
 
-The check injects winit pointer events, verifies independent state and presentation counts, closes the first window from its click handler and updates the second window again. `--verify-routing` runs just the event and lifetime checks when the desktop is locked. It permits zero presented frames.
+The check injects winit focus and pointer events, verifies focus restoration, independent state and presentation counts, closes the first window from its click handler and updates the second window again. `--verify-routing` runs just the event and lifetime checks when the desktop is locked. It permits zero presented frames.
 
 `01_window` is the feature showcase: a sidebar of pages for layout, appearance, text, images and SVG, inputs, feedback, containers, transforms and 3D, animation, component state, custom GPU paint and error boundaries. The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
 

@@ -1,6 +1,6 @@
 # RFGUI 焦點與鍵盤互動
 
-基準版本為 `7d19a363`。F0、F1 固定既有行為並整合焦點管理，F2 建立節點互動規則，F3 加入鍵盤導覽，F4 分離視窗啟用狀態、焦點與組字工作階段，F5 加入焦點提示及捲動，F6 加入 Modal 的輸入範圍，F7 將鍵盤啟動、數值輸入、選單與群組導覽整合到元件。後續階段列為設計目標，各自驗收。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
+基準版本為 `7d19a363`。F0、F1 固定既有行為並整合焦點管理，F2 建立節點互動規則，F3 加入鍵盤導覽，F4 分離視窗啟用狀態、焦點與組字工作階段，F5 加入焦點提示及捲動，F6 加入 Modal 的輸入範圍，F7 將鍵盤啟動、數值輸入、選單與群組導覽整合到元件。F8 分開驗證導覽效能、擴充介面、平台輸入與畫面呈現。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
 
 ## F0 既有契約
 
@@ -61,7 +61,7 @@ rsx! {
 | default_prevented | 取消預設動作 |
 | propagation_stopped | 中止傳遞，單獨使用不取消預設動作 |
 
-Native 與 Web runner 對已承接或取消的按鍵略過自身衍生的文字與剪貼簿操作。獨立的 DOM 事件與平台 IME 訊息仍按各自流程處理。Web 原生事件取消與鍵盤出入 canvas 須在 F3 以瀏覽器驗證。
+Native 與 Web runner 對已承接或取消的按鍵略過自身衍生的文字與剪貼簿操作。獨立的 DOM 事件與平台 IME 訊息仍按各自流程處理。Web 原生事件取消與鍵盤出入 canvas 的瀏覽器測試見 F3。
 
 ## F2 節點互動
 
@@ -340,10 +340,52 @@ cargo test --locked -p rfgui-components --test retained_controls -- --ignored --
 
 直接使用 Rust 結構字面值建立 props 的下游需補上新增欄位，包含 Button 的 `tab_index`、TextArea 的 `on_key_down`，以及 Element 的 `keyboard_activation`、`roving` 和 `active_descendant`。使用 RSX 時可省略這些選用屬性。
 
-## 後續階段與驗收
+## F8 整合驗收
 
-| 階段 | 交付與驗收條件 |
+### 擴充介面與相容性
+
+- Host 收到輔助技術的聚焦動作時，呼叫 `viewport.request_accessibility_focus(&target)`。目標須綁定本視窗的 `NodeRef`，接受直接聚焦且在目前 Modal 範圍內。負的 `tab_index` 可以接受動作。視窗暫停、目標失效或停用時回傳 false，保留現有焦點。
+- 接受請求時回傳 true。因該請求而發生的 Blur 和 Focus 帶有 `EventSource::Accessibility` 與 `FocusReason::Programmatic`，保留輸入模式。回呼重新導向視為新請求。Host 在呼叫後以 `focused_node_id()` 取得最後焦點。這個介面只處理焦點動作。Plugin Architecture P9 的語意樹、role、label 與平台讀屏橋接仍待實作。
+- Plugin Architecture P6 的焦點走訪已提供靜態 Rust 介面 `rfgui::view::FocusNavigator`。動態 Plugin 的 NodeHandle 和 ABI 尚未實作。每個 Viewport 可換入策略，以 `FocusNavigationContext::stops()` 取得候選者，並可委派給 `TreeOrderNavigator`。只能回傳本次走訪的本地 ID。Viewport 重驗成員和停靠資格，保留 Modal 與視窗啟用限制。相同數值的 ID 不具跨視窗身分保證。外部 crate 用法見 [整合測試](../../../tests/focus_navigation.rs)。
+- 原有 `set_focused_node_id` 和隱藏的 `dispatch_focus_event`、`dispatch_blur_event` 都經由焦點管理器。後兩者的 bool 表示請求是否接受。重複聚焦不重送事件，只有目前作用中的焦點能接受 Blur。原先手動送出通知的呼叫端應改用 `request_focus` 或 `set_focused_node_id(None)`。
+- KeyDown、KeyUp、Focus、Blur、文字、組字及剪貼簿共用冒泡流程。事件後新增的 dirty 旗標向祖先傳遞，移除本地旗標時才重新合併子節點快取。Modal 的返回目標也透過 `logical_focus_node_id()` 取得。
+
+### CPU 量測
+
+```sh
+cargo test --locked --release -p rfgui --lib viewport::navigation::tests::scale -- --include-ignored --nocapture --test-threads=1
+```
+
+Apple M5 上的一次 Release 量測，單位為微秒。先用小樹暖機，再為每個規模建立獨立 Viewport。節點總數含一個根節點，其餘都是同層、可聚焦的 Element。首次和重建欄各量一次。暖機後每個規模計時 10,000 次 Tab keydown，逐次核對目標。包含事件冒泡、焦點通知與繪製失效，排除建樹、版面配置、GPU 與顯示延遲。
+
+| 節點數 | 首次 Tab | 快取命中 P50 | 快取命中 P95 | 停用首項後首次 Shift+Tab |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 2.250 | 0.667 | 0.709 | 2.000 |
+| 1,000 | 10.166 | 0.666 | 0.750 | 6.375 |
+| 10,000 | 77.042 | 0.834 | 0.959 | 72.666 |
+
+常規回歸檢查索引只建一次、連續 Tab 期間 dirty 快取修復走訪的子節點數為零、停用首項後索引僅再建一次，並檢查反向走訪與跨界。時間數值供同環境比較。大量負索引、隱藏候選者、深樹及自訂策略可能需要額外走訪。
+
+### 分項驗收
+
+| 項目 | 本次結果與範圍 |
 | --- | --- |
-| F8 整合 | 原生雙視窗可見呈現、瀏覽器、真實鍵盤與中日文 IME 分開驗收。量測 100、1,000、10,000 節點。檢查 Accessibility、Plugin 介面與相容性文件，移除已被取代的決策路徑。 |
+| 瀏覽器 | Chrome 152 無頭模式，34 個 CDP 操作檢查與 9 個 DOM 組字檢查通過。含取消、遲到的確認、日文轉換與再次組字。建置與執行步驟見 F3。 |
+| 原生事件 | `--verify-routing` 四階段通過。向兩個原生視窗注入 winit 焦點與指標事件，確認 A 暫停時只保留邏輯焦點、B 不繼承、A 恢復，關閉 A 後 B 可繼續操作。 |
+| 組字轉接 | Viewport 工作階段與 winit 轉接測試通過。用注音與日文假名測試更新、選字確認、切換視窗與丟棄過期確認。 |
+| Metal 離屏 | 焦點框、游標、捲動座標、控制項、渲染排程及 IME 生命週期等 26 項 GPU 離屏測試通過。 |
+| 原生可見呈現 | 待驗。遠端桌面鎖定時，最後一次 `--verify` 兩窗各嘗試取得表面 20 次，提交與 present 都是 0，驗收失敗。 |
+| 實體鍵盤、系統注音、系統日文輸入法 | 三項各自待驗。需在可見桌面操作並觀察欄位內容與候選窗。 |
 
-導覽策略與擴充邊界參照 Plugin Architecture P6 的 FocusNavigator 設計。離屏像素、注入事件、WASM 編譯均有各自的驗證範圍，實機呈現與作業系統輸入需另行取得證據。
+```sh
+cargo test --locked -p rfgui --test focus_navigation
+cargo test --locked -p examples --lib winit_ime
+cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
+cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
+cargo run --locked -p examples --example focus_navigation
+```
+
+1. **雙視窗呈現**　在可見桌面執行 `--verify`。兩窗都必須有首幀，A 更新時 B 的 present 次數維持不變，關閉 A 後 B 必須再呈現更新。記錄兩窗各階段計數及最終成功訊息。
+2. **實體鍵盤**　在 `focus_navigation` 以 Tab、Shift+Tab 往返 Name 與 Email，確認焦點框跳過 Disabled。F2 開啟說明，Shift+Tab 至 Done，以 Enter 關閉並回到原欄位。重開後按住空白鍵，放開才關閉。切換應用程式再回來，確認原欄位及選取範圍保留。
+3. **系統注音**　在空白 Name 輸入「臺灣」。檢查候選窗跟隨游標、確認後只插入一次、Email 不變。再次組字中切換視窗，回來後確認未提交文字已取消。
+4. **系統日文**　在空白 Email 輸入「にほんご」，轉換成「日本語」。先取消再重做，確認只插入一次且 Name 不變。兩種輸入法都需記錄系統版本、輸入法與候選窗位置。原生範例會輸出 Host 焦點、Tab、組字及確認長度，可與欄位變更對照，不印出輸入內容。

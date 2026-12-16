@@ -4,7 +4,7 @@ use rfgui::{
     app::{App, AppConfig, AppContext},
     platform::WindowCommand,
     style::{Color, Layout, Length, Padding},
-    ui::{ClickEvent, RsxNode, global_state, rsx},
+    ui::{ClickEvent, KeyboardActivation, RsxNode, global_state, rsx},
     view::{Element, Text},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,14 +35,14 @@ impl App for Counter {
                 layout: Layout::flow().column(), color: Color::hex("#FFFFFF"),
                 background_color: Color::hex("#1D2432"),
             }}>
-                <Element on_click={add} style={{
+                <Element focusable keyboard_activation={KeyboardActivation::Button} on_click={add} style={{
                     width: Length::percent(100.), height: Length::percent(60.),
                     padding: Padding::uniform(Length::px(24.)),
                     background_color: Color::hex(accent),
                 }}>
                     <Text>{format!("Count  {value}     +1")}</Text>
                 </Element>
-                <Element on_click={close} style={{
+                <Element focusable keyboard_activation={KeyboardActivation::Button} on_click={close} style={{
                     width: Length::percent(100.), height: Length::percent(40.),
                     padding: Padding::uniform(Length::px(18.)),
                 }}>

@@ -59,6 +59,7 @@ impl Viewport {
     /// notification. A lower layer removed out of order passes its opener on
     /// to the next survivor.
     pub(super) fn sync_modal_scopes(&mut self, lost_target: bool) {
+        let current = self.logical_focus_node_id();
         let arena = &mut self.scene.node_arena;
         let scopes = &mut self.focus.scopes;
         let unchanged = arena
@@ -89,10 +90,6 @@ impl Viewport {
                 switched = true;
                 next = opener.and_then(|saved| saved.resolve(arena));
             }
-            let current = match self.focus.host {
-                HostFocus::Active => self.focus.pending.map_or(self.focus.notified, |p| p.target),
-                HostFocus::Suspended(saved) => saved,
-            };
             for root in live {
                 if scopes.iter().any(|scope| scope.root.key == root) {
                     continue;
@@ -124,7 +121,6 @@ impl Viewport {
         }
         let arena = &self.scene.node_arena;
         let allowed = |&id: &NodeId| arena.interaction_state(id).focusable;
-        let current = self.logical_focus_node_id();
         if !switched && !lost_target && current.is_none_or(|id| allowed(&id)) {
             return;
         }

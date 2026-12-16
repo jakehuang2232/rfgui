@@ -1,4 +1,4 @@
-// Launch a fresh Chrome profile and exercise browser focus with real Tab key events.
+// Launch a fresh Chrome profile and exercise browser focus with CDP key events.
 // The WASM build is served only on loopback.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -135,6 +135,10 @@ try {
   await checkComposition("send('start',''); send('update','音'); send('end','音')", 'Name length 1');
   await tab(false, 'app-canvas', 'Email');
   await checkComposition("send('end','音')", 'No field event');
+  await checkComposition("send('start',''); send('update','にほん'); send('update','日本')", 'No field event');
+  await checkComposition("send('end','日本')", 'Email length 2');
+  await checkComposition("send('start',''); send('update','ご'); send('end','')", 'No field event');
+  await checkComposition("send('start',''); send('update','ご'); send('end','語')", 'Email length 3');
   // Opening and closing require an RSX commit. Wait for the actual focus
   // notification, without relying on a specific GPU frame duration.
   async function modalKey(key, code, expected) {

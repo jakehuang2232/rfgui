@@ -353,6 +353,8 @@ fn modal_rejects_background_redirects_and_custom_navigation() {
     assert!(tab(&mut v, false).handled);
     assert_eq!(v.focused_node_id(), Some(resolve(&v, &field)));
     assert!(!v.dispatch_focus_event(bg));
+    assert!(!v.request_accessibility_focus(&origin));
+    assert_eq!(v.focused_node_id(), Some(resolve(&v, &field)));
 }
 
 #[test]
