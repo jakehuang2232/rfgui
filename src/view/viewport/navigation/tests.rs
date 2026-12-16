@@ -376,3 +376,5 @@ fn text_area_key_handler_can_veto_editing_and_be_removed_without_remounting() {
     assert!(v.dispatch_platform_key_event_outcome(&delete).handled);
     assert_eq!(text.snapshot().get(), "");
 }
+
+mod scale;

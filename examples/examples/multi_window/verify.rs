@@ -46,7 +46,15 @@ struct Check {
 }
 
 impl Check {
-    fn click(&mut self, loop_: &ActiveEventLoop, id: WindowId, index: usize) {
+    fn counter(&self, id: WindowId) -> &rfgui::view::Viewport {
+        self.windows
+            .windows()
+            .find(|(w, _)| w.id() == id)
+            .unwrap()
+            .1
+    }
+
+    fn activate(&mut self, loop_: &ActiveEventLoop, id: WindowId) {
         // Inject the same activation boundary as an OS click. The remote
         // window server can leave both test windows inactive.
         let ids: Vec<_> = self
@@ -63,6 +71,10 @@ impl Check {
         for (window, view) in self.windows.windows() {
             assert_eq!(view.has_host_focus(), window.id() == id);
         }
+    }
+
+    fn click(&mut self, loop_: &ActiveEventLoop, id: WindowId, index: usize) {
+        self.activate(loop_, id);
         let (window, v) = self.windows.windows().find(|(w, _)| w.id() == id).unwrap();
         let arena = v.node_arena();
         let target = arena.children_of(arena.roots()[0])[index];
@@ -118,7 +130,17 @@ impl Check {
                     return;
                 }
                 assert_eq!(views[1].3, self.before[1], "idle B submitted for A");
-                self.click(loop_, views[0].1, 1);
+                let (a, b) = (views[0].1, views[1].1);
+                let arena = self.counter(a).node_arena();
+                let target = arena.children_of(arena.roots()[0])[0];
+                assert_eq!(self.counter(a).focused_node_id(), Some(target));
+                self.activate(loop_, b);
+                assert_eq!(self.counter(a).logical_focus_node_id(), Some(target));
+                assert_eq!(self.counter(a).focused_node_id(), None);
+                assert_eq!(self.counter(b).logical_focus_node_id(), None);
+                self.activate(loop_, a);
+                assert_eq!(self.counter(a).focused_node_id(), Some(target));
+                self.click(loop_, a, 1);
             }
             2 => {
                 assert_eq!(counts, [100]);
@@ -157,9 +179,11 @@ impl ApplicationHandler for Check {
         if Instant::now() >= self.deadline {
             for (window, view) in self.windows.windows() {
                 eprintln!(
-                    "phase={} window={:?} (submits, presents, aborts)={:?}",
+                    "phase={} window={:?} visible={:?} acquires={} (submits, presents, aborts)={:?}",
                     self.phase,
                     window.id(),
+                    window.is_visible(),
+                    view.frame_acquisition_count_for_test(),
                     view.renderer_performance_sample().2
                 );
             }

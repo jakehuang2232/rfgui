@@ -2678,237 +2678,9 @@ fn find_scroll_handler_bubble(
     None
 }
 
-pub(super) fn dispatch_key_down_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut KeyDownEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let mut current = Some(target_key);
-    let mut dispatched = false;
-    let mut at_target = true;
-    while let Some(key) = current {
-        if event.meta.propagation_stopped() {
-            break;
-        }
-        event.meta.set_phase(if at_target {
-            crate::ui::EventPhase::AtTarget
-        } else {
-            crate::ui::EventPhase::Bubbling
-        });
-        let next = arena.input_parent(key);
-        let did = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                event.meta.set_current_target_id(key);
-                element.dispatch_key_down(event, control, cx.arena(), key);
-                cx.invalidate(element.local_dirty_flags());
-                true
-            })
-            .unwrap_or(false);
-        dispatched |= did;
-        if at_target && !event.meta.bubbles() {
-            break;
-        }
-        at_target = false;
-        current = next;
-    }
-    event.meta.set_phase(crate::ui::EventPhase::None);
-    dispatched
-}
-
-pub(super) fn dispatch_key_up_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut KeyUpEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let mut current = Some(target_key);
-    let mut dispatched = false;
-    let mut at_target = true;
-    while let Some(key) = current {
-        if event.meta.propagation_stopped() {
-            break;
-        }
-        event.meta.set_phase(if at_target {
-            crate::ui::EventPhase::AtTarget
-        } else {
-            crate::ui::EventPhase::Bubbling
-        });
-        let next = arena.input_parent(key);
-        let did = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                event.meta.set_current_target_id(key);
-                element.dispatch_key_up(event, control, cx.arena(), key);
-                cx.invalidate(element.local_dirty_flags());
-                true
-            })
-            .unwrap_or(false);
-        dispatched |= did;
-        if at_target && !event.meta.bubbles() {
-            break;
-        }
-        at_target = false;
-        current = next;
-    }
-    event.meta.set_phase(crate::ui::EventPhase::None);
-    dispatched
-}
-
-pub(super) fn dispatch_focus_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut FocusEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let mut current = Some(target_key);
-    let mut dispatched = false;
-    let mut at_target = true;
-    while let Some(key) = current {
-        if event.meta.propagation_stopped() {
-            break;
-        }
-        event.meta.set_phase(if at_target {
-            crate::ui::EventPhase::AtTarget
-        } else {
-            crate::ui::EventPhase::Bubbling
-        });
-        let next = arena.input_parent(key);
-        let did = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                event.meta.set_current_target_id(key);
-                element.dispatch_focus(event, control, cx.arena(), key);
-                cx.invalidate(element.local_dirty_flags());
-                true
-            })
-            .unwrap_or(false);
-        dispatched |= did;
-        if at_target && !event.meta.bubbles() {
-            break;
-        }
-        at_target = false;
-        current = next;
-    }
-    event.meta.set_phase(crate::ui::EventPhase::None);
-    dispatched
-}
-
-fn dispatch_text_input_impl(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut TextInputEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let mut current = Some(target_key);
-    let mut dispatched = false;
-    let mut at_target = true;
-    while let Some(key) = current {
-        if event.meta.propagation_stopped() {
-            break;
-        }
-        event.meta.set_phase(if at_target {
-            crate::ui::EventPhase::AtTarget
-        } else {
-            crate::ui::EventPhase::Bubbling
-        });
-        let next = arena.input_parent(key);
-        let did = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                event.meta.set_current_target_id(key);
-                element.dispatch_text_input(event, control, cx.arena(), key);
-                cx.invalidate(element.local_dirty_flags());
-                true
-            })
-            .unwrap_or(false);
-        dispatched |= did;
-        if at_target && !event.meta.bubbles() {
-            break;
-        }
-        at_target = false;
-        current = next;
-    }
-    event.meta.set_phase(crate::ui::EventPhase::None);
-    dispatched
-}
-
-fn dispatch_ime_preedit_impl(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut ImePreeditEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let mut current = Some(target_key);
-    let mut dispatched = false;
-    let mut at_target = true;
-    while let Some(key) = current {
-        if event.meta.propagation_stopped() {
-            break;
-        }
-        event.meta.set_phase(if at_target {
-            crate::ui::EventPhase::AtTarget
-        } else {
-            crate::ui::EventPhase::Bubbling
-        });
-        let next = arena.input_parent(key);
-        let did = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                event.meta.set_current_target_id(key);
-                element.dispatch_ime_preedit(event, control, cx.arena(), key);
-                cx.invalidate(element.local_dirty_flags());
-                true
-            })
-            .unwrap_or(false);
-        dispatched |= did;
-        if at_target && !event.meta.bubbles() {
-            break;
-        }
-        at_target = false;
-        current = next;
-    }
-    event.meta.set_phase(crate::ui::EventPhase::None);
-    dispatched
-}
-
-pub(super) fn dispatch_blur_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    event: &mut BlurEvent,
-    control: &mut ViewportControl<'_>,
-) -> bool {
-    let mut current = Some(target_key);
-    let mut dispatched = false;
-    let mut at_target = true;
-    while let Some(key) = current {
-        if event.meta.propagation_stopped() {
-            break;
-        }
-        event.meta.set_phase(if at_target {
-            crate::ui::EventPhase::AtTarget
-        } else {
-            crate::ui::EventPhase::Bubbling
-        });
-        let next = arena.input_parent(key);
-        let did = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                event.meta.set_current_target_id(key);
-                element.dispatch_blur(event, control, cx.arena(), key);
-                cx.invalidate(element.local_dirty_flags());
-                true
-            })
-            .unwrap_or(false);
-        dispatched |= did;
-        if at_target && !event.meta.bubbles() {
-            break;
-        }
-        at_target = false;
-        current = next;
-    }
-    event.meta.set_phase(crate::ui::EventPhase::None);
-    dispatched
-}
-
 macro_rules! define_focused_target_bubble {
-    ($impl_fn:ident, $event_ty:ty, $dispatch_method:ident) => {
-        fn $impl_fn(
+    ($vis:vis $impl_fn:ident, $event_ty:ty, $dispatch_method:ident) => {
+        $vis fn $impl_fn(
             arena: &crate::view::node_arena::NodeArena,
             target_key: crate::view::node_arena::NodeKey,
             event: &mut $event_ty,
@@ -2927,15 +2699,10 @@ macro_rules! define_focused_target_bubble {
                     crate::ui::EventPhase::Bubbling
                 });
                 let next = arena.input_parent(key);
-                let did = arena
-                    .mutate_element_ref_with_invalidation(key, |element, cx| {
-                        event.meta.set_current_target_id(key);
-                        element.$dispatch_method(event, control, cx.arena(), key);
-                        cx.invalidate(element.local_dirty_flags());
-                        true
-                    })
-                    .unwrap_or(false);
-                dispatched |= did;
+                dispatched |= arena.dispatch_to_element(key, |element| {
+                    event.meta.set_current_target_id(key);
+                    element.$dispatch_method(event, control, arena, key);
+                });
                 if at_target && !event.meta.bubbles() {
                     break;
                 }
@@ -2948,6 +2715,20 @@ macro_rules! define_focused_target_bubble {
     };
 }
 
+define_focused_target_bubble!(pub(super) dispatch_key_down_bubble, KeyDownEvent, dispatch_key_down);
+define_focused_target_bubble!(pub(super) dispatch_key_up_bubble, KeyUpEvent, dispatch_key_up);
+define_focused_target_bubble!(pub(super) dispatch_focus_bubble, FocusEvent, dispatch_focus);
+define_focused_target_bubble!(
+    dispatch_text_input_impl,
+    TextInputEvent,
+    dispatch_text_input
+);
+define_focused_target_bubble!(
+    dispatch_ime_preedit_impl,
+    ImePreeditEvent,
+    dispatch_ime_preedit
+);
+define_focused_target_bubble!(pub(super) dispatch_blur_bubble, BlurEvent, dispatch_blur);
 define_focused_target_bubble!(
     dispatch_ime_commit_impl,
     crate::ui::ImeCommitEvent,

@@ -27,3 +27,6 @@ pub(crate) fn dispatch(viewport: &mut Viewport, ime: Ime, services: PlatformServ
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

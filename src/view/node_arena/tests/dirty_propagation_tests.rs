@@ -506,3 +506,36 @@ fn new_nodes_default_cached_subtree_dirty_to_all() {
     assert_eq!(arena.arena_local_dirty(inserted), DirtyFlags::NONE);
     assert_eq!(arena.arena_local_dirty(with_key), DirtyFlags::NONE);
 }
+
+#[test]
+fn input_dispatch_repairs_removed_bits_and_preserves_child_and_arena_dirtiness() {
+    let mut arena = NodeArena::new();
+    let root = insert_test_node(&mut arena, 1, DirtyFlags::NONE);
+    let parent = insert_test_node(&mut arena, 2, DirtyFlags::PLACE);
+    let child = insert_test_node(&mut arena, 3, DirtyFlags::PAINT);
+    link_child(&mut arena, root, parent);
+    link_child(&mut arena, parent, child);
+    arena.refresh_subtree_dirty_cache(root);
+    let before = arena.dirty_repair_child_visits.get();
+    assert!(arena.dispatch_to_element(parent, |element| {
+        element.clear_local_dirty_flags(DirtyFlags::PLACE);
+        element
+            .as_any_mut()
+            .downcast_mut::<TestElement>()
+            .unwrap()
+            .dirty_flags = DirtyFlags::HIT_TEST;
+    }));
+    assert!(arena.dirty_repair_child_visits.get() > before);
+    for id in [root, parent] {
+        assert_eq!(
+            arena.cached_subtree_dirty(id),
+            DirtyFlags::PAINT.union(DirtyFlags::HIT_TEST)
+        );
+    }
+    assert!(arena.dispatch_to_element(parent, |element| {
+        element.clear_local_dirty_flags(DirtyFlags::ALL)
+    }));
+    assert!(arena.subtree_dirty_contains(root, DirtyFlags::HIT_TEST));
+    arena.clear_arena_dirty(parent, DirtyFlags::HIT_TEST);
+    assert_eq!(arena.cached_subtree_dirty(root), DirtyFlags::PAINT);
+}

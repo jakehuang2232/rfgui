@@ -335,3 +335,83 @@ fn remount_rejects_a_different_host_and_releases_both_captures() {
     assert_eq!(view.keyboard_capture_node_id(), None);
     assert_eq!(view.pointer_capture_node_id(), None);
 }
+
+#[test]
+fn compatibility_events_cannot_bypass_focus_ownership_or_emit_duplicate_notifications() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (gain, lose) = (log.clone(), log.clone());
+    let mut view = render(rsx! {
+        <Host on_focus={move |e:&mut FocusEvent| gain.borrow_mut().push((true, e.meta.target_id()))}
+              on_blur={move |e:&mut BlurEvent| lose.borrow_mut().push((false, e.meta.target_id()))}>
+            <Host focusable/><Host focusable/><Host focusable disabled/>
+        </Host>
+    });
+    let root = view.node_arena().roots()[0];
+    let ids = view.node_arena().children_of(root);
+    assert!(!view.dispatch_focus_event(root));
+    assert!(view.dispatch_focus_event(ids[0]));
+    assert!(view.dispatch_focus_event(ids[0]));
+    assert!(!view.dispatch_focus_event(ids[2]));
+    assert!(!view.dispatch_blur_event(ids[1]));
+    assert_eq!(view.focused_node_id(), Some(ids[0]));
+    assert!(view.dispatch_focus_event(ids[1]));
+    assert_eq!(view.focused_node_id(), Some(ids[1]));
+    assert!(view.dispatch_blur_event(ids[1]));
+    assert!(!view.dispatch_blur_event(ids[1]));
+    assert_eq!(view.focused_node_id(), None);
+    assert_eq!(
+        *log.borrow(),
+        [
+            (true, ids[0]),
+            (false, ids[0]),
+            (true, ids[1]),
+            (false, ids[1])
+        ]
+    );
+}
+
+#[test]
+fn accessibility_focus_checks_ownership_and_attributes_each_transition() {
+    use crate::ui::EventSource::{Accessibility, Synthetic};
+    let (field, disabled) = (NodeRef::new(), NodeRef::new());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (gain, lose) = (log.clone(), log.clone());
+    let mut view = render(rsx! {
+        <Host on_focus={move |e:&mut FocusEvent| gain.borrow_mut().push((true, e.meta.source()))}
+              on_blur={move |e:&mut BlurEvent| lose.borrow_mut().push((false, e.meta.source()))}>
+            <Host focusable/>
+            <Host tab_index={-1} node_ref={field.clone()}/>
+            <Host disabled focusable node_ref={disabled.clone()}/>
+        </Host>
+    });
+    let mut other = render(rsx! {<Host><Host focusable/><Host focusable/></Host>});
+    assert!(!other.request_accessibility_focus(&field));
+    assert!(view.focus_next());
+    let modality = view.input_modality();
+    assert!(view.request_accessibility_focus(&field));
+    assert_eq!(
+        view.focused_node_id(),
+        view.node_arena().resolve_node_ref(&field)
+    );
+    assert!(view.request_accessibility_focus(&field));
+    assert!(!view.request_accessibility_focus(&disabled));
+    assert_eq!(view.input_modality(), modality);
+    assert!(view.focus_next());
+    assert_eq!(
+        *log.borrow(),
+        [
+            (true, Synthetic),
+            (false, Accessibility),
+            (true, Accessibility),
+            (false, Synthetic),
+            (true, Synthetic)
+        ]
+    );
+    let current = view.focused_node_id();
+    view.set_host_focus(false);
+    assert!(!view.request_accessibility_focus(&field));
+    assert_eq!(view.logical_focus_node_id(), current);
+    view.set_host_focus(true);
+    view.render_rsx(&rsx! {<Host/>}).unwrap();
+    assert!(!view.request_accessibility_focus(&field));
+}

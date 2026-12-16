@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 mod interaction;
 mod modal;
-mod roving;
 mod mutation_history;
+mod roving;
 pub use interaction::InteractionProperties;
 pub(crate) use interaction::is_interaction_prop;
 mod node_ref_binding;
@@ -440,6 +440,8 @@ pub struct NodeArena {
     pending_node_ref_moves: Vec<(crate::ui::NodeRef, NodeKey)>,
     #[cfg(test)]
     node_ref_conflict_reports: usize,
+    #[cfg(test)]
+    pub(crate) dirty_repair_child_visits: Cell<usize>,
 }
 
 /// Mutation-scoped handle for recording arena-owned invalidation.
@@ -539,7 +541,8 @@ impl NodeArena {
             || node.element.get_mut().requires_paint_resource_preparation();
         self.auto_focus_pending |= node.interaction.auto_focus;
         let key = self.slots.insert(node);
-        self.roving.register(key, self.slots[key].interaction.roving);
+        self.roving
+            .register(key, self.slots[key].interaction.roving);
         if self.slots[key].interaction.active_descendant {
             self.pending_descendants.push(key);
         }
@@ -567,7 +570,8 @@ impl NodeArena {
         F: FnOnce(NodeKey) -> Node,
     {
         let key = self.slots.insert_with_key(f);
-        self.roving.register(key, self.slots[key].interaction.roving);
+        self.roving
+            .register(key, self.slots[key].interaction.roving);
         if self.slots[key].interaction.active_descendant {
             self.pending_descendants.push(key);
         }
@@ -647,7 +651,8 @@ impl NodeArena {
         if self.stable_id_index.len() != index_len {
             self.stable_id_index_revision = self.stable_id_index_revision.saturating_add(1);
         }
-        self.pending_descendants.retain(|id| !removed_keys.contains(id));
+        self.pending_descendants
+            .retain(|id| !removed_keys.contains(id));
         let mut removed = 0;
         for k in to_remove {
             self.note_topology_change(k);
@@ -1185,6 +1190,9 @@ impl NodeArena {
                 )
             };
 
+            #[cfg(test)]
+            self.dirty_repair_child_visits
+                .set(self.dirty_repair_child_visits.get() + child_count);
             for index in 0..child_count {
                 let Some(child) = self.child_key_at(node_key, index) else {
                     break;
@@ -1544,6 +1552,28 @@ impl NodeArena {
             self.repair_cached_subtree_dirty_ancestors(key);
         }
         result
+    }
+
+    /// Mirror local invalidation after an input callback. Marking already
+    /// propagates additions. Only removal of local bits can require a scan
+    /// of child caches, after the real element has replaced its placeholder.
+    pub(crate) fn dispatch_to_element(
+        &self,
+        key: NodeKey,
+        dispatch: impl FnOnce(&mut dyn ElementTrait),
+    ) -> bool {
+        let Some((before, after)) = self.with_element_taken_ref(key, |element, _| {
+            let before = element.local_dirty_flags();
+            dispatch(element.as_mut());
+            (before, element.local_dirty_flags())
+        }) else {
+            return false;
+        };
+        self.mark_dirty(key, after);
+        if !after.contains(before) {
+            self.repair_cached_subtree_dirty_ancestors(key);
+        }
+        true
     }
 
     /// Read-side counterpart of [`Self::with_element_taken`] for dispatch

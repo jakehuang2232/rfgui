@@ -161,6 +161,30 @@ impl App for Form {
         }
         RsxNode::fragment(roots)
     }
+    // Correlate native host events with field change notifications during
+    // manual checks. Never print typed characters or the composition text.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_event(&mut self, event: &rfgui::app::AppEvent, _: &mut AppContext<'_>) {
+        use rfgui::{app::AppEvent, platform::PlatformInputType};
+        match event {
+            AppEvent::HostFocus(active) => println!("Host focus={active}"),
+            AppEvent::Key(key) if key.pressed && key.key == Key::Tab => {
+                println!(
+                    "Host Tab shift={} composing={}",
+                    key.modifiers.shift(),
+                    key.is_composing
+                );
+            }
+            AppEvent::ImePreedit(preedit) => {
+                println!("Host preedit length={}", preedit.text.chars().count());
+            }
+            AppEvent::TextInput(input) if input.input_type == PlatformInputType::ImeCommit => {
+                println!("Host IME commit length={}", input.text.chars().count());
+            }
+            _ => {}
+        }
+    }
+
     fn on_ready(&mut self, _: &mut AppContext<'_>) {
         report("Ready");
     }

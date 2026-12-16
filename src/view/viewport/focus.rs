@@ -2,7 +2,7 @@
 //! target immediately, but notifications run only after the arena is restored.
 mod scopes;
 use super::*;
-use crate::ui::{FocusReason, InputModality, NodeRef};
+use crate::ui::{EventSource, FocusReason, InputModality, NodeRef};
 use crate::view::NodeArena;
 use std::any::TypeId;
 
@@ -10,6 +10,7 @@ use std::any::TypeId;
 struct Request {
     target: Option<NodeId>,
     reason: FocusReason,
+    source: EventSource,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -50,6 +51,16 @@ impl FocusManager {
     }
 
     fn request(&mut self, arena: &NodeArena, target: Option<NodeId>, reason: FocusReason) -> bool {
+        self.request_from(arena, target, reason, EventSource::Synthetic)
+    }
+
+    fn request_from(
+        &mut self,
+        arena: &NodeArena,
+        target: Option<NodeId>,
+        reason: FocusReason,
+        source: EventSource,
+    ) -> bool {
         if !matches!(self.host, HostFocus::Active)
             || self.phase == Phase::Resetting
             || target.is_some_and(|id| !arena.interaction_state(id).focusable)
@@ -62,7 +73,11 @@ impl FocusManager {
         self.initial_focus_closed = true;
         // A handler may explicitly preserve or clear the current target.
         // Keep that decision until pointer defaults have been resolved.
-        self.pending = Some(Request { target, reason });
+        self.pending = Some(Request {
+            target,
+            reason,
+            source,
+        });
         true
     }
 }
@@ -93,27 +108,17 @@ enum Notification {
 }
 
 impl Viewport {
+    // Compatibility entry points must never emit notifications independently
+    // of the focus owner, even for a currently mounted node.
     #[doc(hidden)]
     pub fn dispatch_focus_event(&mut self, target_id: NodeId) -> bool {
-        if !self.has_host_focus() || !self.scene.node_arena.interactive(target_id) {
-            return false;
-        }
-        self.notify_focus(
-            Notification::Focus,
-            target_id,
-            None,
-            FocusReason::Programmatic,
-        )
+        self.request_local_focus(Some(target_id), EventSource::Synthetic)
     }
 
     #[doc(hidden)]
     pub fn dispatch_blur_event(&mut self, target_id: NodeId) -> bool {
-        self.notify_focus(
-            Notification::Blur,
-            target_id,
-            None,
-            FocusReason::Programmatic,
-        )
+        self.focused_node_id() == Some(target_id)
+            && self.request_local_focus(None, EventSource::Synthetic)
     }
 
     fn notify_focus(
@@ -122,14 +127,15 @@ impl Viewport {
         target: NodeId,
         related: Option<NodeId>,
         reason: FocusReason,
-    ) -> bool {
+        source: EventSource,
+    ) {
         let _batch = self.runtime.begin_batch();
         if !self.scene.node_arena.contains_key(target) {
-            return false;
+            return;
         }
         let mut meta = EventMeta::new(target);
         meta.set_related_target(related.map(crate::ui::EventTarget::bare));
-        meta.set_source(crate::ui::EventSource::Synthetic);
+        meta.set_source(source);
         let dispatched = self.dispatch_scope(|scene, control| {
             let meta = meta.in_scene(scene);
             match kind {
@@ -151,25 +157,42 @@ impl Viewport {
         if dispatched {
             self.request_redraw();
         }
-        dispatched
     }
 
     /// Focus a host bound to this viewport. Returns false for an unbound,
     /// stale or foreign ref. A listener may redirect an accepted request.
     pub fn request_focus(&mut self, target: &NodeRef) -> bool {
+        self.request_bound_focus(target, EventSource::Synthetic)
+    }
+
+    /// Route a host accessibility focus action through the ordinary transaction.
+    /// The action is programmatic and preserves the last physical input modality.
+    /// Only notifications for this request carry the accessibility source.
+    pub fn request_accessibility_focus(&mut self, target: &NodeRef) -> bool {
+        self.request_bound_focus(target, EventSource::Accessibility)
+    }
+
+    fn request_bound_focus(&mut self, target: &NodeRef, source: EventSource) -> bool {
         let Some(key) = self.scene.node_arena.resolve_node_ref(target) else {
             return false;
         };
-        let accepted =
-            self.focus
-                .request(&self.scene.node_arena, Some(key), FocusReason::Programmatic);
+        self.request_local_focus(Some(key), source)
+    }
+
+    fn request_local_focus(&mut self, target: Option<NodeId>, source: EventSource) -> bool {
+        let accepted = self.focus.request_from(
+            &self.scene.node_arena,
+            target,
+            FocusReason::Programmatic,
+            source,
+        );
         self.sync_focus_dispatch();
         accepted
     }
 
     /// Compatibility API for live local IDs. Use request_focus for stored refs.
     pub fn set_focused_node_id(&mut self, target: Option<NodeId>) {
-        self.change_focus(target, FocusReason::Programmatic);
+        self.request_local_focus(target, EventSource::Synthetic);
     }
 
     /// Last deliberate input for this viewport. Hover, synthetic focus and
@@ -300,6 +323,7 @@ impl Viewport {
                     target,
                     None,
                     FocusReason::WindowDeactivation,
+                    EventSource::Synthetic,
                 );
             }
             self.focus.pending_reveal = None;
@@ -352,9 +376,16 @@ impl Viewport {
         self.focus.pending = Some(Request {
             target: None,
             reason: FocusReason::Programmatic,
+            source: EventSource::Synthetic,
         });
         if let Some(old) = self.focus.notified.take() {
-            self.notify_focus(Notification::Blur, old, None, FocusReason::Programmatic);
+            self.notify_focus(
+                Notification::Blur,
+                old,
+                None,
+                FocusReason::Programmatic,
+                EventSource::Synthetic,
+            );
         }
         if let HostFocus::Suspended(saved) = &mut self.focus.host {
             *saved = None;
@@ -466,7 +497,13 @@ impl Viewport {
             if let Some(previous) = old {
                 // A blur handler can replace the pending destination. Do not
                 // notify that destination until the handler has returned.
-                self.notify_focus(Notification::Blur, previous, request.target, request.reason);
+                self.notify_focus(
+                    Notification::Blur,
+                    previous,
+                    request.target,
+                    request.reason,
+                    request.source,
+                );
                 self.end_text_input();
             }
             let next = self.focus.pending.take().expect("pending focus transition");
@@ -479,7 +516,7 @@ impl Viewport {
             });
             if let Some(target) = next.target {
                 self.scene.node_arena.remember_roving(target);
-                self.notify_focus(Notification::Focus, target, old, next.reason);
+                self.notify_focus(Notification::Focus, target, old, next.reason, next.source);
             }
             if let Some(pending) = self.focus.pending
                 && !redirects.insert((self.focus.notified, pending.target))
@@ -561,6 +598,7 @@ impl Viewport {
                     self.focus.pending = Some(Request {
                         target: restored,
                         reason: FocusReason::Programmatic,
+                        source: EventSource::Synthetic,
                     });
                     self.end_text_input();
                 }

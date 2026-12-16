@@ -381,3 +381,26 @@ fn inactive_first_mount_defers_auto_focus_until_the_host_is_active() {
             .contains(&ImeCommand::Enable)
     );
 }
+
+#[test]
+fn chinese_and_japanese_preedit_are_replaced_and_committed_once_per_editor() {
+    let mut view = mount(rsx! {
+        <Host><TextArea multiline={false} auto_focus/><TextArea multiline={false}/></Host>
+    });
+    let ids = view.node_arena().children_of(view.node_arena().roots()[0]);
+    for (index, reading, result) in [(0, "ㄊㄞˊ", "臺灣"), (1, "にほんご", "日本語")] {
+        let session = view.begin_ime_session().unwrap();
+        assert_eq!(session.owner(), ids[index]);
+        for value in [reading, result] {
+            assert!(view.dispatch_ime_preedit_for_session(&session, &preedit(value)));
+            view.dispatch_platform_key_event_outcome(&key());
+            assert_eq!(view.focused_node_id(), Some(ids[index]));
+        }
+        assert!(view.finish_ime_session(&session, result.to_owned()));
+        assert!(!view.finish_ime_session(&session, result.to_owned()));
+        editor(&view, ids[index], |area| assert_eq!(area.content, result));
+        assert!(view.dispatch_platform_key_event_outcome(&key()).handled);
+    }
+    assert_eq!(view.focused_node_id(), Some(ids[0]));
+    editor(&view, ids[0], |area| assert_eq!(area.content, "臺灣"));
+}
