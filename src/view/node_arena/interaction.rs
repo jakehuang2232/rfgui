@@ -6,6 +6,8 @@ use crate::ui::{FocusRing, NodeState, PropValue};
 /// Local interaction properties before ancestor restrictions are applied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InteractionProperties {
+    pub semantics: Option<std::rc::Rc<crate::ui::Semantics>>,
+    pub on_adjust: Option<std::rc::Rc<crate::ui::AdjustHandler>>,
     /// A modal boundary is independent of painting and popup stacking.
     pub modal: bool,
     /// Default keyboard action of this exact node.
@@ -33,7 +35,9 @@ pub struct InteractionProperties {
 pub(crate) fn is_interaction_prop(name: &str) -> bool {
     matches!(
         name,
-        "modal"
+        "semantics"
+            | "on_adjust"
+            | "modal"
             | "keyboard_activation"
             | "roving"
             | "active_descendant"
@@ -55,6 +59,20 @@ impl InteractionProperties {
     }
 
     pub(crate) fn apply(&mut self, name: &str, value: Option<&PropValue>) -> Result<(), String> {
+        if name == "on_adjust" {
+            self.on_adjust = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
+        if name == "semantics" {
+            self.semantics = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
         if name == "roving" {
             self.roving = value
                 .cloned()
@@ -120,6 +138,23 @@ impl InteractionProperties {
 }
 
 impl super::Node {
+    pub(crate) fn semantic_role(&self) -> Option<crate::ui::AriaRole> {
+        use crate::ui::AriaRole;
+        if let Some(props) = &self.interaction.semantics {
+            if props.role == AriaRole::Presentation {
+                return self.local_tab_index().map(|_| AriaRole::Group);
+            }
+            Some(props.role)
+        } else if self.interaction.modal {
+            Some(AriaRole::Dialog)
+        } else if self.interaction.keyboard_activation.is_some() {
+            Some(AriaRole::Button)
+        } else {
+            self.default_role
+                .or_else(|| self.local_tab_index().map(|_| AriaRole::Group))
+        }
+    }
+
     pub(crate) fn local_tab_index(&self) -> Option<i32> {
         self.interaction
             .accepts_focus(self.default_focusable)
@@ -182,7 +217,14 @@ impl NodeArena {
         if old.focus_ring != props.focus_ring || old.focus_within_ring != props.focus_within_ring {
             self.focus_paint.observed = None;
         }
+        // An Element can change from (for example) a button to a dialog
+        // without the reconciler replacing its arena slot. Retire queued
+        // accessibility actions even if the original role returns later.
+        let role = node.semantic_role();
         node.interaction = props;
+        if role != node.semantic_role() {
+            node.semantic_generation += 1;
+        }
         changed.retain(|(name, _)| !is_interaction_prop(name));
         removed.retain(|name| !is_interaction_prop(name));
         Ok(())

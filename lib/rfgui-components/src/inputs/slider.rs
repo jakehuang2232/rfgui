@@ -6,6 +6,7 @@ use rfgui::style::{
     Align, Cursor, JustifyContent, Layout, Length, Operator, Position, TextWrap, Transition,
     TransitionProperty,
 };
+use rfgui::ui::{AdjustHandler, Adjustment, AriaRole, Semantics};
 use rfgui::ui::{
     Binding, RsxComponent, RsxNode, on_key_down, on_pointer_down, on_pointer_move, on_pointer_up,
     props, rsx, use_state,
@@ -67,25 +68,32 @@ impl RsxComponent<SliderProps> for Slider {
             slider_theme.grab_background.clone()
         };
 
+        let last = step_count - 1;
+        let step = move |binding: &Binding<f64>, direction: Adjustment, amount: usize| {
+            let current = binding.get_committed().clamp(min, max);
+            let index = (value_ratio(current, min, max) * last as f64).round() as usize;
+            let next = match direction {
+                Adjustment::Increment => index.saturating_add(amount),
+                Adjustment::Decrement => index.saturating_sub(amount),
+            };
+            binding.set(value_at_index(next, min, max, last));
+        };
+        let value_for_adjust = value_binding.clone();
+        let adjust = AdjustHandler::new(move |direction| step(&value_for_adjust, direction, 1));
         let keys = value_binding.clone();
         let key_down = on_key_down(move |event| {
             let Some(key) = control_key(event) else {
                 return;
             };
-            let last = step_count - 1;
-            let current = keys.get_committed().clamp(min, max);
-            let index = (value_ratio(current, min, max) * last as f64).round() as usize;
-            let page = last.div_ceil(10);
-            let next = match key {
-                Key::ArrowRight | Key::ArrowUp => index.saturating_add(1),
-                Key::ArrowLeft | Key::ArrowDown => index.saturating_sub(1),
-                Key::PageUp => index.saturating_add(page),
-                Key::PageDown => index.saturating_sub(page),
-                Key::Home => 0,
-                Key::End => last,
+            match key {
+                Key::ArrowRight | Key::ArrowUp => step(&keys, Adjustment::Increment, 1),
+                Key::ArrowLeft | Key::ArrowDown => step(&keys, Adjustment::Decrement, 1),
+                Key::PageUp => step(&keys, Adjustment::Increment, last.div_ceil(10)),
+                Key::PageDown => step(&keys, Adjustment::Decrement, last.div_ceil(10)),
+                Key::Home => keys.set(value_at_index(0, min, max, last)),
+                Key::End => keys.set(value_at_index(last, min, max, last)),
                 _ => return,
-            };
-            keys.set(value_at_index(next, min, max, last));
+            }
             event.meta.mark_handled();
             event.meta.stop_propagation();
         });
@@ -149,7 +157,11 @@ impl RsxComponent<SliderProps> for Slider {
                 width: Length::percent(100.0),
                 gap: Length::px(4.0),
             }}>
-                <Element focusable disabled={disabled} style={{
+                <Element focusable disabled={disabled} on_adjust={adjust}
+                    semantics={Semantics {
+                        label: label.clone(), min_value: Some(min.to_string()), max_value: Some(max.to_string()),
+                        ..Semantics::new(AriaRole::Slider).value(value.to_string())
+                    }} style={{
                     border_radius: slider_theme.frame_radius.clone(),
                     border: theme.component.input.border.clone(),
                     flex: flex().grow(3.0).shrink(1.0),
@@ -222,7 +234,9 @@ impl RsxComponent<SliderProps> for Slider {
                     flex: flex().grow(1.0).shrink(1.0).basis(theme.component.input.label_width_basis.clone()),
                     max_width: theme.component.input.label_max_width.clone(),
                     text_wrap: TextWrap::NoWrap,
-                }}>{label.unwrap_or_default()}</Element>
+                }}>
+                    <Text semantics={Semantics::new(AriaRole::Presentation)}>{label.unwrap_or_default()}</Text>
+                </Element>
             </Element>
         }
     }

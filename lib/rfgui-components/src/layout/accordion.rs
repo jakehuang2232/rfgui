@@ -5,6 +5,7 @@ use rfgui::style::{
     Align, Angle, Border, Color, Cursor, Layout, Length, Rotate, Transform, Transition,
     TransitionProperty,
 };
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     Binding, KeyboardActivation, RovingFocus, RsxComponent, RsxNode, component, on_click,
     on_key_down, props, rsx, use_state,
@@ -18,7 +19,7 @@ pub fn AccordionGroup(children: Vec<RsxNode>) -> RsxNode {
     let theme = use_theme().0;
     let key_down = on_key_down(|event| crate::keyboard::move_group(event, true, true));
     rsx! {
-        <Element roving={RovingFocus::Group} on_key_down={key_down} style={{
+        <Element semantics={Semantics::new(AriaRole::Group)} roving={RovingFocus::Group} on_key_down={key_down} style={{
             width:Length::percent(100.0),
             layout: Layout::flow().column().no_wrap(),
             gap: theme.spacing.sm,
@@ -113,7 +114,9 @@ fn AccordionView(
                 },
             }}
         >
-            <Element focusable disabled={disabled} roving={RovingFocus::Item} keyboard_activation={KeyboardActivation::Button}
+            <Element focusable disabled={disabled}
+                semantics={Semantics::new(AriaRole::Button).label(title).expanded(is_expanded)}
+                roving={RovingFocus::Item} keyboard_activation={KeyboardActivation::Button}
                 style={{
                     width: Length::percent(100.0),
                     layout: Layout::flex().align(Align::Center),

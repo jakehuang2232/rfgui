@@ -915,6 +915,11 @@ pub struct ClickEvent<'d> {
 }
 
 impl ClickEvent<'_> {
+    /// Activation without pointer input, including assistive technology.
+    pub fn is_activation(&self) -> bool {
+        self.activation_key().is_some() || self.meta.source() == EventSource::Accessibility
+    }
+
     /// Physical key for an engine-generated keyboard click. Such clicks have
     /// count zero, no pointer button, and use the center of the focused node.
     pub fn activation_key(&self) -> Option<Key> {

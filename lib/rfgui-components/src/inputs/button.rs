@@ -3,6 +3,7 @@ use rfgui::style::{
     Align, Border, BorderRadius, Color, ColorLike, Cursor, JustifyContent, Layout, Length, Padding,
     Transition, TransitionProperty, Transitions, darken_color,
 };
+use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
     BlurHandlerProp, ClickEvent, ClickHandlerProp, EventMeta, KeyboardActivation, NodeId,
     PointerButton, PointerDownHandlerProp, PointerEnterHandlerProp, PointerEventData,
@@ -174,6 +175,8 @@ pub struct Button;
 #[derive(Clone)]
 #[props]
 pub struct ButtonProps {
+    /// Accessible name for controls without visible text.
+    pub accessible_name: Option<String>,
     pub variant: Option<ButtonVariant>,
     pub size: Option<ButtonSize>,
     pub color: Option<ButtonColor>,
@@ -192,6 +195,7 @@ impl RsxComponent<ButtonProps> for Button {
     fn render(props: &ButtonProps, children: Vec<RsxNode>) -> RsxNode {
         rsx! {
             <ButtonView
+                accessible_name={props.accessible_name.clone()}
                 variant={props.variant}
                 size={props.size}
                 color={props.color}
@@ -259,6 +263,7 @@ fn resolve_color(color: &dyn ColorLike) -> Color {
 
 #[component]
 fn ButtonView(
+    accessible_name: &Option<String>,
     variant: Option<ButtonVariant>,
     size: Option<ButtonSize>,
     color: Option<ButtonColor>,
@@ -421,14 +426,13 @@ fn ButtonView(
     };
 
     // Pointer-down and the interval already deliver pointer repeats. Only
-    // keyboard clicks from this button should reach the repeat handler here.
+    // non-pointer activations of this button should reach the handler here.
     let click = if disabled {
         None
     } else if repeat_enabled {
         on_click.clone().map(|handler| {
             ClickHandlerProp::new(move |event| {
-                if event.activation_key().is_some()
-                    && event.meta.target_id() == event.meta.current_target_id()
+                if event.is_activation() && event.meta.target_id() == event.meta.current_target_id()
                 {
                     handler.call(event);
                 }
@@ -518,6 +522,7 @@ fn ButtonView(
 
     rsx! {
         <Element focusable tab_index={tab_index} disabled={disabled} keyboard_activation={activation}
+            semantics={Semantics { label: accessible_name.clone(), ..Semantics::new(AriaRole::Button) }}
             style={{
                 width: width,
                 layout: Layout::flow()

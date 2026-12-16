@@ -29,6 +29,8 @@ pub struct UiWorkProfile {
     pub render_change_observations: usize,
     /// Nodes inspected while synchronizing hover visuals, including cache hits.
     pub hover_observations: usize,
+    /// Arena nodes visited by an explicitly requested accessibility projection.
+    pub semantic_observations: usize,
     /// Rect instance-buffer upload copies; at most one per prepare flush,
     /// covering only instances staged since the previous flush.
     pub rect_instance_uploads: usize,
@@ -254,6 +256,9 @@ impl UiWorkProfile {
             render_change_observations: self
                 .render_change_observations
                 .saturating_sub(before.render_change_observations),
+            semantic_observations: self
+                .semantic_observations
+                .saturating_sub(before.semantic_observations),
             hover_observations: self
                 .hover_observations
                 .saturating_sub(before.hover_observations),

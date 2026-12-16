@@ -37,7 +37,7 @@ pub enum RovingFocus {
     Preferred,
 }
 
-fn focus_prop<T: PartialEq + 'static>(value: T) -> PropValue {
+pub(super) fn interaction_prop<T: PartialEq + 'static>(value: T) -> PropValue {
     PropValue::Shared(SharedPropValue::with_value_eq(Rc::new(value), |a, b| {
         matches!((a.downcast_ref::<T>(), b.downcast_ref::<T>()),
             (Some(left), Some(right)) if left == right)
@@ -46,13 +46,13 @@ fn focus_prop<T: PartialEq + 'static>(value: T) -> PropValue {
 
 impl IntoPropValue for KeyboardActivation {
     fn into_prop_value(self) -> PropValue {
-        focus_prop(self)
+        interaction_prop(self)
     }
 }
 
 impl IntoPropValue for RovingFocus {
     fn into_prop_value(self) -> PropValue {
-        focus_prop(self)
+        interaction_prop(self)
     }
 }
 
@@ -81,7 +81,7 @@ impl Default for FocusRing {
 
 impl IntoPropValue for FocusRing {
     fn into_prop_value(self) -> PropValue {
-        focus_prop(self)
+        interaction_prop(self)
     }
 }
 

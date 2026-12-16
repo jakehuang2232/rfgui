@@ -88,10 +88,18 @@ impl NodeState {
     }
 }
 
-/// ARIA role skeleton. Placeholder — no prop binding yet, so every live
-/// accessor returns `None`. Wired up when the a11y layer lands.
+/// Platform-neutral roles for hosts and the accessibility tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AriaRole {
+    /// Decorative leaf. Focusable nodes always remain exposed.
+    Presentation,
+    StaticText,
+    ComboBox,
+    ListBox,
+    Option,
+    Tree,
+    TreeItem,
+    SpinButton,
     Button,
     Link,
     TextBox,
@@ -308,10 +316,10 @@ impl<'a> EventTarget<'a> {
         })
     }
 
-    /// ARIA role placeholder. Always `None` until the a11y layer lands.
+    /// The committed role, also available while the host handles an event.
     #[inline]
     pub fn role(&self) -> Option<AriaRole> {
-        None
+        self.scene?.arena().get(self.id)?.semantic_role()
     }
 
     /// Read-only snapshot of the node's hover / focus / press / disabled

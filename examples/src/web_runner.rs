@@ -20,6 +20,8 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod semantics;
+
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppConfig, AppEvent, WheelConfig};
 use rfgui::platform::web_backend::{CanvasCursorSink, InMemoryClipboard};
@@ -89,6 +91,7 @@ struct Runner {
     viewport: SharedViewport,
     clipboard: SharedClipboard,
     cursor_sink: Option<CanvasCursorSink>,
+    semantics: Option<semantics::Mirror>,
     redraw: WebRedrawRequester,
     last_mouse_logical: Option<(f32, f32)>,
     cursor_in_window: bool,
@@ -111,6 +114,7 @@ impl Runner {
             viewport: Rc::new(RefCell::new(None)),
             clipboard: SharedClipboard::default(),
             cursor_sink: None,
+            semantics: None,
             redraw,
             last_mouse_logical: None,
             cursor_in_window: false,
@@ -433,11 +437,17 @@ impl Runner {
                 Some(sink) => sink,
                 None => &mut NoopCursorSink,
             };
-            viewport.render_frame(PlatformServices {
+            let result = viewport.render_frame(PlatformServices {
                 clipboard: &mut self.clipboard,
                 cursor: cursor_sink,
                 redraw: &self.redraw,
-            })
+            });
+            if let Some(mirror) = &mut self.semantics
+                && let Err(error) = mirror.update(viewport.semantic_tree())
+            {
+                web_sys::console::error_1(&error);
+            }
+            result
         };
         let needs_retry = matches!(result, RenderFrameResult::NeedsRetry);
         if needs_retry {
@@ -693,6 +703,12 @@ impl ApplicationHandler for Runner {
         );
         if let Some(canvas) = canvas.or_else(|| window.canvas()) {
             self.install_dom_input_listeners(&canvas, window.clone());
+            if canvas.has_attribute("data-rfgui-semantics") {
+                self.semantics = Some(
+                    semantics::Mirror::new(&canvas, self.viewport.clone(), window.clone())
+                        .expect("install accessibility mirror"),
+                );
+            }
             self.cursor_sink = Some(CanvasCursorSink::new(canvas));
         }
         self.window = Some(window);

@@ -1069,6 +1069,21 @@ impl TextArea {
 }
 
 impl ElementTrait for TextArea {
+    fn default_role(&self) -> Option<crate::ui::AriaRole> {
+        Some(crate::ui::AriaRole::TextBox)
+    }
+
+    fn semantic_text(&self) -> Option<crate::ui::SemanticText<'_>> {
+        Some(crate::ui::SemanticText::Editor {
+            value: &self.content,
+            placeholder: &self.placeholder,
+            read_only: self.read_only,
+            multiline: self.multiline,
+            anchor: self.selection_anchor_char.unwrap_or(self.cursor_char),
+            focus: self.selection_focus_char.unwrap_or(self.cursor_char),
+        })
+    }
+
     fn is_text_input_host(&self) -> bool {
         true
     }

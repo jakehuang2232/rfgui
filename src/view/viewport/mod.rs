@@ -12,6 +12,10 @@ mod debug;
 pub(crate) mod dispatch;
 mod dispatch_scope;
 mod focus;
+mod semantics;
+pub use semantics::{
+    SemanticAction, SemanticChanges, SemanticEditor, SemanticId, SemanticNode, SemanticTree,
+};
 mod text_input;
 pub use text_input::TextInputSession;
 #[cfg(test)]

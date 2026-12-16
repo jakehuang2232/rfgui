@@ -4,11 +4,12 @@ use crate::{Button, use_theme};
 use rfgui::platform::Key;
 use rfgui::style::flex;
 use rfgui::style::{Align, Layout, Length, Padding, TextWrap};
+use rfgui::ui::{AdjustHandler, Adjustment, AriaRole, Semantics};
 use rfgui::ui::{
     Binding, BlurHandlerProp, ClickHandlerProp, RsxComponent, RsxNode, TextChangeHandlerProp,
     on_key_down, props, rsx, use_state,
 };
-use rfgui::view::{Element, TextArea};
+use rfgui::view::{Element, Text, TextArea};
 
 pub struct NumberField<T: NumberFieldValue = f64>(std::marker::PhantomData<T>);
 
@@ -60,6 +61,20 @@ where
         let current = value_binding.get();
         let number_string = use_state(|| T::format_value(&current));
 
+        let adjust = {
+            let value = value_binding.clone();
+            let text = number_string.binding();
+            AdjustHandler::new(move |direction| {
+                step_number(
+                    &value,
+                    &text,
+                    step,
+                    min,
+                    max,
+                    direction == Adjustment::Decrement,
+                );
+            })
+        };
         let key_down = {
             let value = value_binding.clone();
             let text = number_string.binding();
@@ -162,6 +177,13 @@ where
                     }
                 }}>
                     <TextArea
+                        on_adjust={adjust}
+                        semantics={Semantics {
+                            label: label.clone(),
+                            min_value: min.as_ref().map(T::format_value),
+                            max_value: max.as_ref().map(T::format_value),
+                            ..Semantics::new(AriaRole::SpinButton)
+                        }}
                         style={{width: Length::percent(100.0)}}
                         multiline={false}
                         read_only={disabled}
@@ -175,14 +197,14 @@ where
                 <Button
                     size="small"
                     variant="outlined"
-                    tab_index={-1} repeat on_click={minus_click}
+                    accessible_name="Decrease" tab_index={-1} repeat on_click={minus_click}
                     disabled={disabled}
                     start_icon={rsx! {<RemoveIcon />}}
                 ></Button>
                 <Button
                     size="small"
                     variant="outlined"
-                    tab_index={-1} repeat on_click={plus_click}
+                    accessible_name="Increase" tab_index={-1} repeat on_click={plus_click}
                     disabled={disabled}
                     start_icon={rsx! {<AddIcon />}}
                 ></Button>
@@ -190,7 +212,9 @@ where
                     flex: flex().grow(1.0).shrink(1.0).basis(theme.component.input.label_width_basis.clone()),
                     max_width: theme.component.input.label_max_width.clone(),
                     text_wrap: TextWrap::NoWrap,
-                }}>{label.unwrap_or_default()}</Element>
+                }}>
+                    <Text semantics={Semantics::new(AriaRole::Presentation)}>{label.unwrap_or_default()}</Text>
+                </Element>
             </Element>
         }
     }

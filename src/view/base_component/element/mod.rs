@@ -2621,6 +2621,21 @@ pub enum RetainedAbsoluteClipModeWitness {
 /// layout by [`Layoutable::prepare_paint_resources`]. Every visible mutation
 /// must invalidate all dependent dirty/property/topology state.
 pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::Any {
+    /// Intrinsic role, sampled once when the host is mounted.
+    fn default_role(&self) -> Option<crate::ui::AriaRole> {
+        None
+    }
+
+    /// Live text, sampled only when an accessibility consumer requests it.
+    fn semantic_text(&self) -> Option<crate::ui::SemanticText<'_>> {
+        None
+    }
+
+    /// Whether this host can handle the accessibility activate action.
+    fn supports_activation(&self) -> bool {
+        false
+    }
+
     /// Whether this host accepts focus without an explicit interaction prop.
     fn focusable_by_default(&self) -> bool {
         false
@@ -6640,6 +6655,12 @@ impl ElementStyleSnapshot {
 }
 
 impl ElementTrait for Element {
+    fn supports_activation(&self) -> bool {
+        self.event_handlers
+            .as_ref()
+            .is_some_and(|handlers| !handlers.click.is_empty())
+    }
+
     fn supports_retained_command_replay(&self) -> bool {
         true
     }
