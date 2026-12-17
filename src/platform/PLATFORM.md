@@ -141,7 +141,9 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 ### 輸入與生命週期
 
 - Android host 在 `android_main` 將系統提供的 `AndroidApp` 傳給 `examples::winit_runner::run_android`。原生 runner 在暫停時停止分派輸入、釋放按鍵與指標捕捉並呼叫 `Viewport::detach_surface()`。恢復時重新取得尺寸與縮放係數、呼叫 `attach` 並重畫。可透過 `has_surface()` 檢查建立結果。
-- 原生及 Web runner 共用 [主要觸點處理](../../examples/src/winit_touch.rs)。單一 Viewport 同時只有一個捕捉與拖曳目標，第一個觸點使用主按鍵語意。忽略其餘手指，直到收到新的開始事件。多指手勢和慣性捲動另行處理。
+- 原生及 Web runner 共用[觸控轉接](../../examples/src/winit_touch.rs)。每個接觸都送入所屬 Viewport。元件可用 `on_contact` 分別捕捉各指。既有指標事件與拖放仍由第一指驅動，其他手指不會遞補。詳見 [F12 輸入契約](../view/viewport/GESTURES.md)。
+- F12 的 `on_gesture` 處理點按、長按、平移、縮放及旋轉，`on_pointer_cancel` 讓控制項結束未完成的按壓。觸控捲動、慣性和滾輪共用巢狀捲動規則。host 可透過 `GestureConfig` 關閉慣性及平滑滾輪。
+- [滾輪轉接](../../examples/src/winit_wheel.rs) 使用 Viewport 的邏輯位置與修飾鍵，轉換後同一筆事件送至 App 及 Viewport。自訂 host 可直接傳入含位置、時間與階段的 `PlatformWheelEvent`，無需先移動游標。
 - 元件接收原始指標 ID、類型、邏輯座標及 0 到 1 的壓力。既有 host 若窮舉 `PlatformPointerEventKind`，須新增 `Cancel` 分支。取消接觸不觸發放開、點擊或放置，保持鍵盤焦點與 IME 狀態。
 
 ### 重跑檢查

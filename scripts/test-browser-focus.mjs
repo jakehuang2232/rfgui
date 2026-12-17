@@ -168,11 +168,14 @@ try {
   await checkComposition("send('start',''); send('update','音'); send('end','音')", 'Name length 1');
   await tab(false, 'app-canvas', 'Email');
   await checkComposition("send('end','音')", 'No field event');
-  await checkComposition("send('start',''); send('update','にほん'); send('update','日本')", 'No field event');
-  await checkComposition("send('end','日本')", 'Email length 2');
-  await checkComposition("send('start',''); send('update','ご'); send('end','')", 'No field event');
-  await checkComposition("send('start',''); send('update','ご'); send('end','語')", 'Email length 3');
-  const edited = [['textbox','Name',{value:'音'}],['textbox','Email',{value:'日本語'}]];
+  const [preedit, word, lastPreedit, last] = process.argv.includes('--zh-only')
+    ? ['ㄓㄨˋ', '注音', 'ㄗ', '字']
+    : ['にほん', '日本', 'ご', '語'];
+  await checkComposition(`send('start',''); send('update','${preedit}'); send('update','${word}')`, 'No field event');
+  await checkComposition(`send('end','${word}')`, 'Email length 2');
+  await checkComposition(`send('start',''); send('update','${lastPreedit}'); send('end','')`, 'No field event');
+  await checkComposition(`send('start',''); send('update','${lastPreedit}'); send('end','${last}')`, 'Email length 3');
+  const edited = [['textbox','Name',{value:'音'}],['textbox','Email',{value:word + last}]];
   await checkTree('composed', edited);
   // Opening and closing require an RSX commit. Wait for the actual focus
   // notification, without relying on a specific GPU frame duration.
@@ -272,6 +275,10 @@ try {
   })()`);
   await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint]}, sessionId);
   await expectModalFocus('touch down','Done');
+  const second = {...touchPoint, id:12, x:touchPoint.x+30};
+  await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint, second]}, sessionId);
+  await call('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:[touchPoint, {...second, x:second.x+12}]}, sessionId);
+  await checkTree('two touches', [['dialog','Keyboard help'],['button','Done']]);
   await call('Input.dispatchTouchEvent', {type:'touchCancel', touchPoints:[]}, sessionId);
   await checkTree('touch cancelled', [['dialog','Keyboard help'],['button','Done']]);
   await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint]}, sessionId);

@@ -26,12 +26,11 @@ use crate::web_backend::{
     CanvasCursorSink, browser_asset_loader, load_browser_fonts, load_web_font_from_url,
 };
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
-use rfgui::app::{App, AppConfig, AppEvent, WheelConfig};
+use rfgui::app::{App, AppConfig, AppEvent};
 use rfgui::platform::NullClipboard;
 use rfgui::platform::{
     Clipboard, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
-    PlatformPointerEventKind, PlatformServices, PlatformTextInput, PlatformWheelEvent, PointerType,
-    RedrawRequester,
+    PlatformPointerEventKind, PlatformServices, PlatformTextInput, PointerType, RedrawRequester,
 };
 use rfgui::ui::{next_timer_deadline, run_due_timers};
 use rfgui::view::set_default_font_families;
@@ -45,9 +44,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{ClipboardEvent, CompositionEvent, HtmlCanvasElement, window};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{
-    ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent,
-};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys, WindowExtWebSys};
 use winit::window::{Window, WindowId};
@@ -98,7 +95,7 @@ struct Runner {
     redraw: WebRedrawRequester,
     last_mouse_logical: Option<(f32, f32)>,
     cursor_in_window: bool,
-    touch: crate::winit_touch::PrimaryTouch,
+    touch: crate::winit_touch::TouchDevices,
     boot_overlay_hidden: bool,
     resize_listener: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
     dom_input_listeners: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
@@ -487,35 +484,6 @@ impl Runner {
         }
     }
 
-    fn normalize_wheel(&self, delta: MouseScrollDelta) -> Option<(f32, f32)> {
-        let cfg: WheelConfig = self.config.wheel;
-        let viewport_borrow = self.viewport.borrow();
-        let viewport = viewport_borrow.as_ref()?;
-        let (dx, dy) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (x * cfg.mouse_line_step, y * cfg.mouse_line_step),
-            MouseScrollDelta::PixelDelta(pos) => {
-                let (lx, ly) = viewport.physical_to_logical_point(pos.x as f32, pos.y as f32);
-                let lx = lx * cfg.touchpad_pixel_scale;
-                let ly = ly * cfg.touchpad_pixel_scale;
-                let lx = if lx.abs() < cfg.touchpad_deadzone {
-                    0.0
-                } else {
-                    lx
-                };
-                let ly = if ly.abs() < cfg.touchpad_deadzone {
-                    0.0
-                } else {
-                    ly
-                };
-                (lx, ly)
-            }
-        };
-        if dx.abs() <= f32::EPSILON && dy.abs() <= f32::EPSILON {
-            return None;
-        }
-        Some((dx, dy))
-    }
-
     fn handle_keyboard(&mut self, event: KeyEvent) {
         // Snapshot ingest time first — winit does not carry a hardware event
         // timestamp, so we record the earliest moment the runner observes the
@@ -669,6 +637,8 @@ impl ApplicationHandler for Runner {
                 .expect("failed to create winit window"),
         );
         if let Some(canvas) = canvas.or_else(|| window.canvas()) {
+            // Let the engine own direct manipulation only inside its canvas.
+            let _ = canvas.style().set_property("touch-action", "none");
             self.install_dom_input_listeners(&canvas, window.clone());
             if canvas.has_attribute("data-rfgui-semantics") {
                 self.semantics = Some(
@@ -773,7 +743,11 @@ impl ApplicationHandler for Runner {
             | WindowEvent::CursorLeft { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
-                if self.touch.active() => {}
+                if self
+                    .viewport
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|v| v.active_contact_count() > 0) => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_in_window = true;
                 let logical = self
@@ -871,22 +845,15 @@ impl ApplicationHandler for Runner {
                     }
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let Some((dx, dy)) = self.normalize_wheel(delta) else {
-                    return;
-                };
-                let wheel = PlatformWheelEvent {
-                    delta_x: -dx,
-                    delta_y: -dy,
-                    position: (0.0, 0.0),
-                    modifiers: rfgui::platform::Modifiers::empty(),
-                    delta_mode: rfgui::platform::WheelDeltaMode::Pixel,
-                    phase: rfgui::platform::WheelPhase::Changed,
-                    timestamp: rfgui::time::Instant::now(),
-                };
-                let ev = AppEvent::Wheel(wheel);
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 let mut vp = self.viewport.borrow_mut();
                 if let Some(viewport) = vp.as_mut() {
+                    let Some(wheel) =
+                        crate::winit_wheel::wheel_event(viewport, self.config.wheel, delta, phase)
+                    else {
+                        return;
+                    };
+                    let ev = AppEvent::Wheel(wheel);
                     viewport.dispatch_app_event(
                         &ev,
                         PlatformServices {

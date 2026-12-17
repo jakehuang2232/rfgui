@@ -20,9 +20,10 @@ pub mod word_segmenter;
 pub use callback::{CallbackCursorSink, CallbackRedrawRequester};
 pub use headless::{HeadlessBackend, NullClipboard, NullCursorSink, NullRedrawRequester};
 pub use input::{
-    Key, Modifiers, PlatformImePreedit, PlatformInputType, PlatformKeyEvent, PlatformPointerButton,
-    PlatformPointerEvent, PlatformPointerEventKind, PlatformPreeditAttribute, PlatformPreeditStyle,
-    PlatformTextInput, PlatformWheelEvent, PointerType, WheelDeltaMode, WheelPhase,
+    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformImePreedit,
+    PlatformInputType, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
+    PlatformPointerEventKind, PlatformPreeditAttribute, PlatformPreeditStyle, PlatformTextInput,
+    PlatformWheelEvent, PointerType, WheelDeltaMode, WheelPhase,
 };
 pub use word_segmenter::{
     GraphemeSegmenter, LineSegmenter, TextSegmenter, WordSegmenter, next_word_boundary,

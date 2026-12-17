@@ -108,10 +108,12 @@ impl Viewport {
         if switched || top != old_top {
             self.focus.capture = None;
             self.input_state.keyboard_press = None;
+            self.notify_pointer_cancel();
             self.input_state.pending_click = None;
             self.input_state.last_click = None;
-            self.input_state.drag_state = None;
-            self.pending_platform_requests.pending_drags.clear();
+            self.cancel_all_contacts();
+            self.input_state.pointer_owner = None;
+            self.cancel_active_drag();
             self.pending_platform_requests.request_paste = false;
             self.input_state.pressed_pointer_buttons.clear();
             let position = self.pointer_position_viewport();

@@ -144,6 +144,15 @@ impl ScrollTransitionPlugin {
         Ok(())
     }
 
+    pub(crate) fn destination(&self, target: TrackTarget, axis: ScrollAxis) -> Option<f32> {
+        self.tracks
+            .get(&TrackKey {
+                target,
+                channel: axis.channel_id(),
+            })
+            .map(|track| track.to)
+    }
+
     pub fn take_samples(&mut self) -> Vec<ScrollSample> {
         std::mem::take(&mut self.frame_samples)
     }

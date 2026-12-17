@@ -10,6 +10,10 @@ mod asset_loader_tests;
 #[cfg(test)]
 mod clipboard_tests;
 mod compositor_sync;
+mod contacts;
+mod gestures;
+mod scroll_chain;
+pub use gestures::GestureConfig;
 mod debug;
 pub(crate) mod dispatch;
 mod dispatch_scope;
@@ -102,7 +106,7 @@ use self::frame::{
 pub use self::frame::{FrameParts, FrontendProfile};
 use self::input::{DragState, InputState, PendingClick, is_valid_click_candidate};
 pub use self::input::{PointerButton, ViewportDebugOptions};
-use self::transitions_tick::{TransitionHostAdapter, active_channels_by_node};
+use self::transitions_tick::active_channels_by_node;
 use crate::app::App;
 use crate::platform::{
     Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerEvent,
@@ -234,6 +238,7 @@ pub struct Viewport {
     debug_options: ViewportDebugOptions,
     compositor: CompositorState,
     input_state: InputState,
+    gesture_config: GestureConfig,
     clipboard_fallback: Option<String>,
     focus: focus::FocusManager,
     scene: SceneState,
@@ -750,6 +755,7 @@ impl Viewport {
             debug_options,
             compositor: CompositorState::new(),
             input_state: InputState::default(),
+            gesture_config: GestureConfig::default(),
             clipboard_fallback: None,
             focus: focus::FocusManager::default(),
             scene: SceneState::new(),

@@ -439,6 +439,7 @@ impl Viewport {
     pub(super) fn sync_interaction(&mut self) {
         self.scene.node_arena.refresh_roving();
         self.sync_modal_scopes(false);
+        self.retire_invalid_contacts();
         self.input_state.keyboard_press = self
             .input_state
             .keyboard_press
@@ -460,8 +461,9 @@ impl Viewport {
             .as_ref()
             .is_some_and(|drag| !allowed(&drag.source_id))
         {
-            input.drag_state = None;
+            self.cancel_active_drag();
         }
+        let arena = &mut self.scene.node_arena;
         if self
             .focus
             .target()
@@ -610,6 +612,7 @@ impl Viewport {
         }
         self.scene.node_arena.refresh_roving();
         self.sync_modal_scopes(lost_target);
+        self.retire_invalid_contacts();
         // A detached branch can outlive its owner when the last modal is
         // removed. Never send a transient Focus to that orphan on remount.
         if let Some(request) = &mut self.focus.pending {

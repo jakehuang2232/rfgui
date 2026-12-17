@@ -85,7 +85,7 @@ fn input_and_redraw_boundaries_flush_the_latest_position_first() {
         },
         WindowEvent::MouseWheel {
             device_id,
-            delta: MouseScrollDelta::LineDelta(0., 1.),
+            delta: winit::event::MouseScrollDelta::LineDelta(0., 1.),
             phase: winit::event::TouchPhase::Moved,
         },
         WindowEvent::ModifiersChanged(Default::default()),

@@ -68,6 +68,12 @@ impl_event_into_optional_prop!(
     crate::ui::PointerDownHandlerProp,
     crate::ui::PointerDownEvent
 );
+impl_event_into_optional_prop!(crate::ui::GestureHandler, crate::ui::GestureEvent);
+impl_event_into_optional_prop!(
+    crate::ui::PointerCancelHandler,
+    crate::ui::PointerCancelEvent
+);
+impl_event_into_optional_prop!(crate::ui::ContactHandler, crate::ui::ContactEvent);
 impl_event_into_optional_prop!(crate::ui::PointerUpHandlerProp, crate::ui::PointerUpEvent);
 impl_event_into_optional_prop!(
     crate::ui::PointerMoveHandlerProp,

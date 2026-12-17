@@ -391,27 +391,25 @@ impl EventTarget for Element {
         }
     }
 
+    fn scroll_destination(&self, from: (f32, f32), delta: (f32, f32)) -> Option<(f32, f32)> {
+        let (max_x, max_y) = self.scroll_limits();
+        let x = (from.0 + delta.0).clamp(0., max_x);
+        let y = (from.1 + delta.1).clamp(0., max_y);
+        Some(match self.scroll_direction {
+            ScrollDirection::Horizontal => (x, from.1),
+            ScrollDirection::Vertical => (from.0, y),
+            ScrollDirection::Both => (x, y),
+            ScrollDirection::None => from,
+        })
+    }
+
     fn scroll_by(&mut self, dx: f32, dy: f32) -> bool {
-        let can_scroll = !matches!(self.scroll_direction, ScrollDirection::None);
-        if !can_scroll {
+        if matches!(self.scroll_direction, ScrollDirection::None) {
             return false;
         }
-        let (max_scroll_x, max_scroll_y) = self.scroll_limits();
-        let mut next_x = self.requested_scroll_offset.x;
-        let mut next_y = self.requested_scroll_offset.y;
-        match self.scroll_direction {
-            ScrollDirection::Horizontal => {
-                next_x = (next_x + dx).clamp(0.0, max_scroll_x);
-            }
-            ScrollDirection::Vertical => {
-                next_y = (next_y + dy).clamp(0.0, max_scroll_y);
-            }
-            ScrollDirection::Both => {
-                next_x = (next_x + dx).clamp(0.0, max_scroll_x);
-                next_y = (next_y + dy).clamp(0.0, max_scroll_y);
-            }
-            ScrollDirection::None => {}
-        }
+        let (next_x, next_y) = self
+            .scroll_destination(self.get_scroll_offset(), (dx, dy))
+            .unwrap();
         let changed = !approx_eq(next_x, self.requested_scroll_offset.x)
             || !approx_eq(next_y, self.requested_scroll_offset.y);
         if changed {
@@ -427,28 +425,9 @@ impl EventTarget for Element {
     }
 
     fn can_scroll_by(&self, dx: f32, dy: f32) -> bool {
-        let can_scroll = !matches!(self.scroll_direction, ScrollDirection::None);
-        if !can_scroll {
-            return false;
-        }
-        let (max_scroll_x, max_scroll_y) = self.scroll_limits();
-        let mut next_x = self.requested_scroll_offset.x;
-        let mut next_y = self.requested_scroll_offset.y;
-        match self.scroll_direction {
-            ScrollDirection::Horizontal => {
-                next_x = (next_x + dx).clamp(0.0, max_scroll_x);
-            }
-            ScrollDirection::Vertical => {
-                next_y = (next_y + dy).clamp(0.0, max_scroll_y);
-            }
-            ScrollDirection::Both => {
-                next_x = (next_x + dx).clamp(0.0, max_scroll_x);
-                next_y = (next_y + dy).clamp(0.0, max_scroll_y);
-            }
-            ScrollDirection::None => {}
-        }
-        !approx_eq(next_x, self.requested_scroll_offset.x)
-            || !approx_eq(next_y, self.requested_scroll_offset.y)
+        let from = self.get_scroll_offset();
+        let to = self.scroll_destination(from, (dx, dy)).unwrap();
+        !approx_eq(to.0, from.0) || !approx_eq(to.1, from.1)
     }
 
     fn get_scroll_offset(&self) -> (f32, f32) {

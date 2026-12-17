@@ -53,10 +53,15 @@ impl ViewportDebugOptions {
 #[derive(Debug, Clone, Default)]
 pub(super) struct InputState {
     pub selects: Vec<u64>,
+    pub gestures: super::gestures::GestureState,
+    pub contacts: Vec<super::contacts::ActiveContact>,
     pub pointer_capture_node_id: Option<crate::view::node_arena::NodeKey>,
     pub hovered_node_id: Option<crate::view::node_arena::NodeKey>,
     pub pointer_position_viewport: Option<(f32, f32)>,
     pub pointer: PointerSample,
+    // The compatibility stream has one owner until its last button is released.
+    pub pointer_owner: Option<(PointerType, u64)>,
+    pub click_moved: bool,
     pub pending_click: Option<PendingClick>,
     pub keyboard_press: Option<super::activation::KeyboardPress>,
     /// Last fired click, kept to compute `click_count` for consecutive
@@ -100,6 +105,7 @@ pub struct DragState {
 pub(super) struct PointerSample {
     pub id: u64,
     pub kind: PointerType,
+    pub timestamp: Option<Instant>,
     pub pressure: f32,
 }
 
@@ -108,6 +114,7 @@ impl Default for PointerSample {
         Self {
             id: 0,
             kind: PointerType::Mouse,
+            timestamp: None,
             pressure: 0.0,
         }
     }
@@ -197,3 +204,6 @@ fn distance_sq(x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     let dy = y1 - y2;
     dx * dx + dy * dy
 }
+
+#[cfg(test)]
+mod tests;

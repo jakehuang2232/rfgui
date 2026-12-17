@@ -121,10 +121,10 @@ impl Viewport {
             );
         }
         self.scale_factor = kept;
-        self.update_logical_size(
-            self.gpu.surface_config.width,
-            self.gpu.surface_config.height,
-        );
+        // A resize and a scale change can both arrive before the next
+        // surface acquisition. Hit testing already uses the pending size.
+        let (width, height) = self.pending_size.unwrap_or_else(|| self.surface_size());
+        self.update_logical_size(width, height);
     }
 
     pub fn scale_factor(&self) -> f32 {

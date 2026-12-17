@@ -78,6 +78,12 @@ pub enum SvgSource {
 pub struct ElementPropSchema {
     /// Optional mounted interval for a virtualized vertical scroll owner.
     pub scroll_window: Option<crate::ui::VerticalScrollWindow>,
+    /// Direct contacts, including secondary touches. Use meta.request_pointer_capture()
+    /// to retain an individual contact on this element.
+    pub on_contact: Option<crate::ui::ContactHandler>,
+    pub on_gesture: Option<crate::ui::GestureHandler>,
+    pub on_pointer_cancel: Option<crate::ui::PointerCancelHandler>,
+    pub on_wheel: Option<crate::ui::WheelHandlerProp>,
     pub on_adjust: Option<crate::ui::AdjustHandler>,
     /// While mounted, restrict interaction to this dialog and its owned popup roots.
     pub modal: Option<bool>,
@@ -812,6 +818,18 @@ impl Element {
     pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
+        if let Some(handler) = props.on_gesture {
+            node = node.with_prop("on_gesture", Rc::new(handler).into_prop_value());
+        }
+        if let Some(handler) = props.on_pointer_cancel {
+            node = node.with_prop("on_pointer_cancel", Rc::new(handler).into_prop_value());
+        }
+        if let Some(handler) = props.on_wheel {
+            node = node.with_prop("on_wheel", handler);
+        }
+        if let Some(handler) = props.on_contact {
+            node = node.with_prop("on_contact", Rc::new(handler).into_prop_value());
+        }
         if let Some(window) = props.scroll_window {
             node = node.with_prop("scroll_window", window.into_prop_value());
         }
