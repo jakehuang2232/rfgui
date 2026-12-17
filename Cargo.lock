@@ -1069,8 +1069,10 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "accesskit_winit",
+ "arboard",
  "bytemuck",
  "console_error_panic_hook",
+ "fontique",
  "image",
  "js-sys",
  "objc2 0.6.4",
@@ -3033,13 +3035,11 @@ dependencies = [
 name = "rfgui"
 version = "0.1.0-alpha.10"
 dependencies = [
- "arboard",
  "bitflags 2.11.0",
  "bytemuck",
  "foldhash",
  "glam",
  "image",
- "js-sys",
  "naga",
  "naga_oil",
  "once_cell",
@@ -3052,9 +3052,6 @@ dependencies = [
  "slotmap",
  "smol_str 0.3.6",
  "swash",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
  "web-time",
  "wgpu",
 ]
@@ -3065,7 +3062,6 @@ version = "0.1.0"
 dependencies = [
  "pollster",
  "rfgui",
- "web-sys",
  "wgpu",
 ]
 

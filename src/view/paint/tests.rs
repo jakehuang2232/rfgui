@@ -1,4 +1,4 @@
-mod portable_renderer_tests;
+pub(crate) mod portable_renderer_tests;
 mod retained_acceptance_fixtures;
 
 #[cfg(not(target_arch = "wasm32"))]

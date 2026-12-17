@@ -5,6 +5,9 @@ edition = "2024"
 build = "build.rs"
 
 [features]
+default = ["system-fonts", "desktop-clipboard", "rfgui/filesystem-assets", "rfgui/background-workers", "rfgui/extended-image-formats"]
+system-fonts = ["rfgui/system-fonts", "dep:fontique"]
+desktop-clipboard = ["dep:arboard"]
 accessibility = ["dep:accesskit", "dep:accesskit_winit"]
 renderer-perf = ["rfgui/renderer-test-support"]
 
@@ -25,8 +28,8 @@ path = "bin/render_scheduling_probe.rs"
 required-features = ["renderer-perf"]
 
 [dependencies]
-rfgui = { path = ".." }
-rfgui-components = { path = "../lib/rfgui-components" }
+rfgui = { path = "..", default-features = false }
+rfgui-components = { path = "../lib/rfgui-components", default-features = false }
 rfgui-segmenter = { path = "../lib/rfgui-segmenter" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 winit = "0.30.13"
@@ -38,6 +41,17 @@ smol_str = "0.3"
 pollster = "0.4.0"
 accesskit = { version = "0.25.2", optional = true }
 accesskit_winit = { version = "0.34.3", optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+arboard = { version = "3.6.1", optional = true }
+
+# Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
+# then need no host-side Fontconfig installation for the target architecture.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.11", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -61,7 +75,11 @@ web-sys = { version = "0.3.85", features = [
     "Event",
     "EventTarget",
     "FocusEvent",
+    "FontFace",
+    "FontFaceSet",
     "HtmlCanvasElement",
+    "HtmlElement",
+    "Response",
     "KeyboardEvent",
     "MouseEvent",
     "PointerEvent",
@@ -73,4 +91,8 @@ web-sys = { version = "0.3.85", features = [
 accesskit_consumer = "0.39.3"
 
 [dev-dependencies]
-rfgui = { path = "..", features = ["renderer-test-support"] }
+rfgui = { path = "..", default-features = false, features = ["renderer-test-support"] }
+
+[[example]]
+name = "browser_assets"
+path = "test_support/browser_assets.rs"

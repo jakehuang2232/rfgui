@@ -1,22 +1,11 @@
-//! Web backend helpers for wasm hosts.
-//!
-//! Contains:
-//! - `cursor_to_css_name` — maps rfgui's `Cursor` enum to CSS cursor names
-//! - `CanvasCursorSink` — applies the cursor to an `HtmlCanvasElement`'s
-//!   inline style via `canvas.style().set_property("cursor", …)`
-//! - `InMemoryClipboard` — a pure-memory `Clipboard` impl; real browser
-//!   clipboard access is async and outside the sync `Clipboard` trait, so
-//!   hosts that need real clipboard integration drive it from JS and push
-//!   reads back via `Viewport::set_clipboard_fallback`.
-//!
-//! Cursor and canvas glue lives here (not in `desktop_backend`) because it
-//! is the minimum wasm-only code we need — the viewport itself still has
-//! zero wasm references.
+//! Browser adapters for a canvas host.
+mod canvas;
+mod resources;
 
-#![cfg(target_arch = "wasm32")]
-
-use super::{Clipboard, CursorSink};
-use crate::style::Cursor;
+pub use canvas::WebCanvasSurfaceTarget;
+pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from_url};
+use rfgui::platform::CursorSink;
+use rfgui::style::Cursor;
 use web_sys::HtmlCanvasElement;
 
 /// Return the CSS `cursor` property value for a given `Cursor`. Keeps the
@@ -63,42 +52,25 @@ pub fn cursor_to_css_name(cursor: Cursor) -> &'static str {
 }
 
 /// CursorSink that writes the cursor as a CSS property on a canvas element.
+#[derive(Default)]
 pub struct CanvasCursorSink {
-    canvas: HtmlCanvasElement,
+    canvas: Option<HtmlCanvasElement>,
 }
 
 impl CanvasCursorSink {
     pub fn new(canvas: HtmlCanvasElement) -> Self {
-        Self { canvas }
+        Self {
+            canvas: Some(canvas),
+        }
     }
 }
 
 impl CursorSink for CanvasCursorSink {
     fn set_cursor(&mut self, cursor: Cursor) {
-        let _ = self
-            .canvas
-            .style()
-            .set_property("cursor", cursor_to_css_name(cursor));
-    }
-}
-
-/// Pure in-memory clipboard for wasm hosts.
-///
-/// The browser clipboard API is asynchronous and permission-gated, which
-/// does not fit the sync `Clipboard` trait. Hosts that want real clipboard
-/// support should listen to JS paste/copy events, push the resulting text
-/// into `Viewport::set_clipboard_fallback`, and drain
-/// `PlatformRequests::clipboard_write` into a JS call after each frame.
-#[derive(Default)]
-pub struct InMemoryClipboard {
-    buf: Option<String>,
-}
-
-impl Clipboard for InMemoryClipboard {
-    fn get(&mut self) -> Option<String> {
-        self.buf.clone()
-    }
-    fn set(&mut self, text: &str) {
-        self.buf = Some(text.to_string());
+        if let Some(canvas) = &self.canvas {
+            let _ = canvas
+                .style()
+                .set_property("cursor", cursor_to_css_name(cursor));
+        }
     }
 }

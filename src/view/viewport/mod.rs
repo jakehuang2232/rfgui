@@ -6,6 +6,8 @@ mod artifact_style_pipeline_test_support;
 #[cfg(test)]
 pub(crate) use artifact_style_pipeline_test_support::layout_artifact_style_scene_for_test;
 #[cfg(test)]
+mod asset_loader_tests;
+#[cfg(test)]
 mod clipboard_tests;
 mod compositor_sync;
 mod debug;
@@ -80,10 +82,7 @@ use crate::view::render_pass::render_target::{OffscreenRenderTargetPool, RenderT
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::util::StagingBelt;
-use wgpu::{
-    Instance, Queue, TextureUsages,
-    rwh::{HasDisplayHandle, HasWindowHandle},
-};
+use wgpu::{Instance, Queue, TextureUsages};
 
 use self::debug::{
     PostLayoutTransitionResult, TraceRenderNode, build_compile_trace_nodes,
@@ -110,8 +109,7 @@ use crate::platform::{
     PlatformPointerEventKind, PlatformRequests, PlatformTextInput, PlatformWheelEvent, PointerType,
 };
 
-pub trait WindowHandle: HasWindowHandle + HasDisplayHandle {}
-impl<T: HasWindowHandle + HasDisplayHandle> WindowHandle for T {}
+pub use crate::platform::WindowHandle;
 
 pub type Window = Arc<dyn WindowHandle + Send + Sync>;
 
@@ -698,9 +696,15 @@ impl Viewport {
     }
 
     pub fn new() -> Self {
+        Self::with_asset_loader(Default::default())
+    }
+
+    /// Install the host's byte transport before mounting any nodes.
+    /// Clone the same loader for viewports that intentionally share assets.
+    pub fn with_asset_loader(loader: crate::platform::AssetLoader) -> Self {
         let debug_options = ViewportDebugOptions::from_env();
         Viewport {
-            runtime: crate::ui::ViewportRuntime::new(),
+            runtime: crate::ui::ViewportRuntime::new(loader),
             resource_redraw: Default::default(),
             style: Style::new(),
             clear_color: Box::new(HexColor::new("#000000")),

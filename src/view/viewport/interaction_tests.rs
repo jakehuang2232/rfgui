@@ -306,3 +306,60 @@ fn toggling_auto_focus_on_an_existing_host_is_not_a_mount() {
     assert_eq!(root(&v), first);
     assert_eq!(v.focused_node_id(), None);
 }
+
+#[test]
+fn platform_contact_reaches_components_and_foreign_clicks_cannot_consume_it() {
+    use PlatformPointerEventKind as Kind;
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (down, moved, up, click) = (log.clone(), log.clone(), log.clone(), log.clone());
+    let mut view = mount(rsx! {
+        <Host style={{width:Length::px(140.), height:Length::px(80.)}}
+            on_pointer_down={move |e: &mut PointerDownEvent| down.borrow_mut().push(("down",e.pointer,0))}
+            on_pointer_move={move |e: &mut PointerMoveEvent| moved.borrow_mut().push(("move",e.pointer,0))}
+            on_pointer_up={move |e: &mut PointerUpEvent| up.borrow_mut().push(("up",e.pointer,0))}
+            on_click={move |e: &mut ClickEvent| click.borrow_mut().push(("click",e.pointer,e.click_count))}
+        />
+    });
+    view.run_layout_pass();
+    view.set_pointer_position_viewport(10., 10.);
+    let button = PointerButton::Left;
+    for (id, device) in [
+        (9, PointerType::Pen),
+        (9, PointerType::Touch),
+        (10, PointerType::Touch),
+    ] {
+        let send = |v: &mut Viewport, pointer_id, kind, pressure| {
+            v.dispatch_platform_pointer_event(&PlatformPointerEvent {
+                kind,
+                pointer_id,
+                pointer_type: device,
+                pressure,
+            })
+        };
+        view.set_pointer_button_pressed(button, true);
+        send(&mut view, id, Kind::Down(button), 0.75);
+        send(&mut view, id, Kind::Move { x: 11., y: 11. }, 1.5);
+        view.set_pointer_button_pressed(button, false);
+        send(&mut view, id, Kind::Up(button), f32::NAN);
+        assert!(!send(&mut view, id + 1, Kind::Click(button), 0.));
+        send(&mut view, id, Kind::Click(button), 0.);
+        let events = log.take();
+        assert!(
+            events
+                .iter()
+                .all(|(_, p, _)| (p.pointer_id, p.pointer_type) == (id, device))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .map(|(kind, p, count)| (*kind, p.pressure, *count))
+                .collect::<Vec<_>>(),
+            [
+                ("down", 0.75, 0),
+                ("move", 1., 0),
+                ("up", 0., 0),
+                ("click", 0., 1)
+            ]
+        );
+    }
+}

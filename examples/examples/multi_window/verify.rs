@@ -5,7 +5,7 @@ use rfgui::time::{Duration, Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalPosition,
-    event::{DeviceId, ElementState, MouseButton, WindowEvent},
+    event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::WindowId,
 };
@@ -84,6 +84,30 @@ impl Check {
         assert!(position.y > 0. && position.y < v.logical_size().1);
         let position = position.to_physical::<f64>(window.scale_factor());
         let device_id = DeviceId::dummy();
+        // Exercise the same runner and hit testing after a surface restart.
+        // A cancelled tap and its late release must have no effect.
+        if self.phase == 2 {
+            for (contact, phase) in [
+                (70, TouchPhase::Started),
+                (70, TouchPhase::Cancelled),
+                (70, TouchPhase::Ended),
+                (71, TouchPhase::Started),
+                (71, TouchPhase::Ended),
+            ] {
+                self.windows.window_event(
+                    loop_,
+                    id,
+                    WindowEvent::Touch(Touch {
+                        device_id,
+                        phase,
+                        location: position,
+                        force: None,
+                        id: contact,
+                    }),
+                );
+            }
+            return;
+        }
         self.windows.window_event(
             loop_,
             id,
@@ -138,6 +162,29 @@ impl Check {
                 assert_eq!(self.counter(a).logical_focus_node_id(), Some(target));
                 assert_eq!(self.counter(a).focused_node_id(), None);
                 assert_eq!(self.counter(b).logical_focus_node_id(), None);
+                self.activate(loop_, a);
+                assert_eq!(self.counter(a).focused_node_id(), Some(target));
+                for _ in 0..2 {
+                    self.windows.suspended(loop_);
+                    for (_, view) in self.windows.windows() {
+                        assert!(!view.has_surface() && !view.has_host_focus());
+                    }
+                }
+                assert_eq!(self.counter(a).logical_focus_node_id(), Some(target));
+                for _ in 0..2 {
+                    self.windows.resumed(loop_);
+                }
+                assert!(self.windows.windows().all(|(_, view)| view.has_surface()));
+                assert_eq!(
+                    self.counter(a)
+                        .with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get()),
+                    1
+                );
+                assert_eq!(
+                    self.counter(b)
+                        .with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get()),
+                    100
+                );
                 self.activate(loop_, a);
                 assert_eq!(self.counter(a).focused_node_id(), Some(target));
                 self.click(loop_, a, 1);

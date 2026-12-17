@@ -4,35 +4,18 @@
 //! (`view::viewport`) and any concrete platform backend (winit, web,
 //! headless, ...).
 //!
-//! Current state: this module still carries temporary backend helpers and
-//! platform-facing cfg modules while the decoupling work is in flight. Target
-//! state: rfgui core keeps only platform-neutral abstractions, and concrete
-//! backend helpers live in `examples/` or downstream crates.
-//!
-//! Nothing in the core abstraction surface is allowed to depend on `winit`,
-//! `arboard`, `web_sys`, or `wasm_bindgen`; existing temporary cfg modules are
-//! pending cleanup, not the desired steady state.
-//!
-//! The only platform-shaped dependency allowed here is `raw-window-handle`
-//! (re-exported via `wgpu::rwh`), because the wgpu surface creation API is
-//! expressed in its terms and is itself cross-platform.
+//! The core owns input, platform requests and the service contracts. Hosts
+//! supply OS or browser adapters. Surface handles use wgpu's portable traits.
 
 use crate::style::Cursor;
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
+pub(crate) mod assets;
+pub use assets::{AssetLoader, AssetRequest};
 pub mod callback;
 pub mod headless;
 pub mod input;
 pub mod word_segmenter;
-
-#[cfg(target_arch = "wasm32")]
-pub mod web;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub mod desktop_backend;
-
-#[cfg(target_arch = "wasm32")]
-pub mod web_backend;
 
 pub use callback::{CallbackCursorSink, CallbackRedrawRequester};
 pub use headless::{HeadlessBackend, NullClipboard, NullCursorSink, NullRedrawRequester};
@@ -46,15 +29,16 @@ pub use word_segmenter::{
     prev_word_boundary, word_segmenter,
 };
 
+/// A portable pair of window and display handles.
+pub trait WindowHandle: HasWindowHandle + HasDisplayHandle {}
+impl<T: HasWindowHandle + HasDisplayHandle + ?Sized> WindowHandle for T {}
+
 /// Anything that can back a `wgpu::Surface`.
 ///
-/// Native windows (winit `Window`), web canvases (wrapped in a
-/// `HasWindowHandle`/`HasDisplayHandle` shim), and offscreen test targets all
-/// satisfy this trait. The viewport only ever sees `SurfaceTarget`; it never
-/// names `winit::window::Window` or `web_sys::HtmlCanvasElement`.
-pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync {}
+/// Hosts own the native window or canvas and keep it alive while attached.
+pub trait SurfaceTarget: WindowHandle + Send + Sync {}
 
-impl<T> SurfaceTarget for T where T: HasWindowHandle + HasDisplayHandle + Send + Sync + ?Sized {}
+impl<T> SurfaceTarget for T where T: WindowHandle + Send + Sync + ?Sized {}
 
 /// Read/write access to the host clipboard.
 ///
@@ -137,9 +121,6 @@ pub struct PendingDrag {
 /// Outbound requests drained from the viewport after a frame or event
 /// dispatch. The backend applies these to real platform APIs.
 ///
-/// This replaces the old callback-based `CursorHandler` and the viewport's
-/// direct `arboard` ownership. Kept as plain data so the viewport has zero
-/// platform coupling on the write path.
 #[derive(Debug, Default, Clone)]
 pub struct PlatformRequests {
     /// Most-recently-requested cursor, if the viewport wants to change it.
@@ -163,6 +144,26 @@ pub struct PlatformRequests {
 }
 
 impl PlatformRequests {
+    /// Consume the portable requests exactly once. Write before reading a
+    /// requested paste. Return nonempty text for the host to dispatch after
+    /// releasing its services. Window, IME and drag commands stay with the host.
+    pub fn apply_services(&mut self, services: PlatformServices<'_>) -> Option<String> {
+        if let Some(cursor) = self.cursor.take() {
+            services.cursor.set_cursor(cursor);
+        }
+        if let Some(text) = self.clipboard_write.take() {
+            services.clipboard.set(&text);
+        }
+        if std::mem::take(&mut self.request_redraw) {
+            services.redraw.request_redraw();
+        }
+        if std::mem::take(&mut self.request_paste) {
+            services.clipboard.get().filter(|text| !text.is_empty())
+        } else {
+            None
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cursor.is_none()
             && self.clipboard_write.is_none()

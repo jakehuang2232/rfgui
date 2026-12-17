@@ -3,7 +3,7 @@
 //! and compile side by side; its execute waits for one only when it first
 //! draws with it. Each worker keeps its own naga_oil `Composer` (see
 //! `rect_shader`), which costs about as much to build as a variant does.
-//! Without threads (wasm32) a request builds in place.
+//! On wasm32 or without background-workers a request builds in place.
 
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
@@ -35,7 +35,7 @@ impl Slot {
 
 impl RectPipeline {
     /// Builds the pipeline on a worker, or in place when none can start.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
     pub(crate) fn request(
         device: &wgpu::Device,
         build: impl FnOnce(&wgpu::Device) -> wgpu::RenderPipeline + Send + 'static,
@@ -56,7 +56,7 @@ impl RectPipeline {
     }
 
     /// Builds the pipeline in place: there are no workers without threads.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(not(feature = "background-workers"), target_arch = "wasm32"))]
     pub(crate) fn request(
         device: &wgpu::Device,
         build: impl FnOnce(&wgpu::Device) -> wgpu::RenderPipeline,
@@ -90,7 +90,7 @@ impl RectPipeline {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
@@ -99,7 +99,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a worker panicked".to_owned())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
 mod workers {
     use std::sync::{Arc, Mutex, OnceLock, mpsc};
 

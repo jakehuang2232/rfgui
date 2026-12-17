@@ -22,17 +22,20 @@
 
 mod semantics;
 
+use crate::web_backend::{
+    CanvasCursorSink, browser_asset_loader, load_browser_fonts, load_web_font_from_url,
+};
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppConfig, AppEvent, WheelConfig};
-use rfgui::platform::web_backend::{CanvasCursorSink, InMemoryClipboard};
+use rfgui::platform::NullClipboard;
 use rfgui::platform::{
-    Clipboard, CursorSink, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton,
-    PlatformPointerEvent, PlatformPointerEventKind, PlatformServices, PlatformTextInput,
-    PlatformWheelEvent, PointerType, RedrawRequester,
+    Clipboard, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
+    PlatformPointerEventKind, PlatformServices, PlatformTextInput, PlatformWheelEvent, PointerType,
+    RedrawRequester,
 };
 use rfgui::ui::{next_timer_deadline, run_due_timers};
+use rfgui::view::set_default_font_families;
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
-use rfgui::view::{load_browser_fonts, load_web_font_from_url, set_default_font_families};
 use smol_str::SmolStr;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -71,7 +74,7 @@ type SharedViewport = Rc<RefCell<Option<Viewport>>>;
 // Tab is decided synchronously in the DOM capture phase. Its AppEvent and
 // the ordinary winit path must see the same host clipboard.
 #[derive(Clone, Default)]
-struct SharedClipboard(Rc<RefCell<InMemoryClipboard>>);
+struct SharedClipboard(Rc<RefCell<NullClipboard>>);
 
 impl Clipboard for SharedClipboard {
     fn get(&mut self) -> Option<String> {
@@ -90,11 +93,12 @@ struct Runner {
     window: Option<Arc<Window>>,
     viewport: SharedViewport,
     clipboard: SharedClipboard,
-    cursor_sink: Option<CanvasCursorSink>,
+    cursor_sink: CanvasCursorSink,
     semantics: Option<semantics::Mirror>,
     redraw: WebRedrawRequester,
     last_mouse_logical: Option<(f32, f32)>,
     cursor_in_window: bool,
+    touch: crate::winit_touch::PrimaryTouch,
     boot_overlay_hidden: bool,
     resize_listener: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
     dom_input_listeners: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
@@ -113,11 +117,12 @@ impl Runner {
             window: None,
             viewport: Rc::new(RefCell::new(None)),
             clipboard: SharedClipboard::default(),
-            cursor_sink: None,
+            cursor_sink: CanvasCursorSink::default(),
             semantics: None,
             redraw,
             last_mouse_logical: None,
             cursor_in_window: false,
+            touch: Default::default(),
             boot_overlay_hidden: false,
             resize_listener: None,
             dom_input_listeners: Vec::new(),
@@ -146,7 +151,7 @@ impl Runner {
                 set_default_font_families("Noto Sans", "Noto Sans", "Noto Sans");
             }
 
-            let mut viewport = Viewport::new();
+            let mut viewport = Viewport::with_asset_loader(browser_asset_loader());
             viewport.set_focus_boundary(rfgui::view::FocusBoundary::Release);
             let resource_window = Arc::downgrade(&window);
             viewport.set_resource_redraw_callback(move || {
@@ -414,13 +419,9 @@ impl Runner {
 
     fn ensure_ready(&mut self) {
         if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-            let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                Some(sink) => sink,
-                None => &mut NoopCursorSink,
-            };
             viewport.app_on_ready(PlatformServices {
                 clipboard: &mut self.clipboard,
-                cursor: cursor_sink,
+                cursor: &mut self.cursor_sink,
                 redraw: &self.redraw,
             });
         }
@@ -433,13 +434,9 @@ impl Runner {
             let Some(viewport) = viewport_borrow.as_mut() else {
                 return;
             };
-            let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                Some(sink) => sink,
-                None => &mut NoopCursorSink,
-            };
             let result = viewport.render_frame(PlatformServices {
                 clipboard: &mut self.clipboard,
-                cursor: cursor_sink,
+                cursor: &mut self.cursor_sink,
                 redraw: &self.redraw,
             });
             if let Some(mirror) = &mut self.semantics
@@ -463,24 +460,13 @@ impl Runner {
     }
 
     fn drain_and_apply(&mut self) {
-        let mut want_redraw = self.redraw.take();
-        let mut paste_needed = false;
         if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-            let requests = viewport.drain_platform_requests();
-            if let Some(cursor) = requests.cursor {
-                if let Some(sink) = self.cursor_sink.as_mut() {
-                    sink.set_cursor(cursor);
-                }
-            }
-            if requests.request_redraw {
-                want_redraw = true;
-            }
-            if let Some(text) = requests.clipboard_write {
-                self.clipboard.set(&text);
-            }
-            if requests.request_paste {
-                paste_needed = true;
-            }
+            let mut requests = viewport.drain_platform_requests();
+            let paste = requests.apply_services(PlatformServices {
+                clipboard: &mut self.clipboard,
+                cursor: &mut self.cursor_sink,
+                redraw: &self.redraw,
+            });
             let _ = requests.window_commands;
             if !requests.ime_commands.is_empty()
                 && let Some(window) = self.window.as_ref()
@@ -490,21 +476,14 @@ impl Runner {
                 }
             }
             let _ = requests.pending_drags;
-        }
-        if paste_needed {
-            if let Some(text) = self.clipboard.get() {
-                if !text.is_empty() {
-                    let mut vp = self.viewport.borrow_mut();
-                    if let Some(viewport) = vp.as_mut() {
-                        let _ = viewport.dispatch_paste_event(text);
-                    }
-                }
+            if let Some(text) = paste {
+                let _ = viewport.dispatch_paste_event(text);
             }
         }
-        if want_redraw {
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
+        if self.redraw.take()
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
         }
     }
 
@@ -571,15 +550,11 @@ impl Runner {
         {
             let mut vp = self.viewport.borrow_mut();
             if let Some(viewport) = vp.as_mut() {
-                let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                    Some(sink) => sink,
-                    None => &mut NoopCursorSink,
-                };
                 viewport.dispatch_app_event(
                     &app_event,
                     PlatformServices {
                         clipboard: &mut self.clipboard,
-                        cursor: cursor_sink,
+                        cursor: &mut self.cursor_sink,
                         redraw: &self.redraw,
                     },
                 );
@@ -645,15 +620,11 @@ impl Runner {
                     let ti_event = AppEvent::TextInput(ti.clone());
                     let mut vp = self.viewport.borrow_mut();
                     if let Some(viewport) = vp.as_mut() {
-                        let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                            Some(sink) => sink,
-                            None => &mut NoopCursorSink,
-                        };
                         viewport.dispatch_app_event(
                             &ti_event,
                             PlatformServices {
                                 clipboard: &mut self.clipboard,
-                                cursor: cursor_sink,
+                                cursor: &mut self.cursor_sink,
                                 redraw: &self.redraw,
                             },
                         );
@@ -666,16 +637,12 @@ impl Runner {
 
     fn handle_ime(&mut self, ime: Ime) {
         if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-            let mut fallback = NoopCursorSink;
             crate::winit_ime::dispatch(
                 viewport,
                 ime,
                 PlatformServices {
                     clipboard: &mut self.clipboard,
-                    cursor: match self.cursor_sink.as_mut() {
-                        Some(sink) => sink,
-                        None => &mut fallback,
-                    },
+                    cursor: &mut self.cursor_sink,
                     redraw: &self.redraw,
                 },
             );
@@ -709,7 +676,7 @@ impl ApplicationHandler for Runner {
                         .expect("install accessibility mirror"),
                 );
             }
-            self.cursor_sink = Some(CanvasCursorSink::new(canvas));
+            self.cursor_sink = CanvasCursorSink::new(canvas);
         }
         self.window = Some(window);
         self.ensure_viewport();
@@ -729,26 +696,18 @@ impl ApplicationHandler for Runner {
                 {
                     let mut vp = self.viewport.borrow_mut();
                     if let Some(viewport) = vp.as_mut() {
-                        let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                            Some(sink) => sink,
-                            None => &mut NoopCursorSink,
-                        };
                         let close = AppEvent::CloseRequested;
                         viewport.dispatch_app_event(
                             &close,
                             PlatformServices {
                                 clipboard: &mut self.clipboard,
-                                cursor: cursor_sink,
+                                cursor: &mut self.cursor_sink,
                                 redraw: &self.redraw,
                             },
                         );
-                        let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                            Some(sink) => sink,
-                            None => &mut NoopCursorSink,
-                        };
                         viewport.app_on_shutdown(PlatformServices {
                             clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
+                            cursor: &mut self.cursor_sink,
                             redraw: &self.redraw,
                         });
                     }
@@ -765,15 +724,11 @@ impl ApplicationHandler for Runner {
                         height: size.height,
                         scale,
                     };
-                    let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                        Some(sink) => sink,
-                        None => &mut NoopCursorSink,
-                    };
                     viewport.dispatch_app_event(
                         &ev,
                         PlatformServices {
                             clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
+                            cursor: &mut self.cursor_sink,
                             redraw: &self.redraw,
                         },
                     );
@@ -791,20 +746,34 @@ impl ApplicationHandler for Runner {
                         scale: scale_factor as f32,
                         suggested_size: None,
                     };
-                    let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                        Some(sink) => sink,
-                        None => &mut NoopCursorSink,
-                    };
                     viewport.dispatch_app_event(
                         &ev,
                         PlatformServices {
                             clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
+                            cursor: &mut self.cursor_sink,
                             redraw: &self.redraw,
                         },
                     );
                 }
             }
+            WindowEvent::Touch(touch) => {
+                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
+                    self.touch.dispatch(
+                        viewport,
+                        touch,
+                        PlatformServices {
+                            clipboard: &mut self.clipboard,
+                            cursor: &mut self.cursor_sink,
+                            redraw: &self.redraw,
+                        },
+                    );
+                }
+            }
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+                if self.touch.active() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_in_window = true;
                 let logical = self
@@ -826,15 +795,11 @@ impl ApplicationHandler for Runner {
                 let ev = AppEvent::Pointer(move_event);
                 let mut vp = self.viewport.borrow_mut();
                 if let Some(viewport) = vp.as_mut() {
-                    let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                        Some(sink) => sink,
-                        None => &mut NoopCursorSink,
-                    };
                     viewport.dispatch_app_event(
                         &ev,
                         PlatformServices {
                             clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
+                            cursor: &mut self.cursor_sink,
                             redraw: &self.redraw,
                         },
                     );
@@ -871,15 +836,11 @@ impl ApplicationHandler for Runner {
                             pointer_type: PointerType::Mouse,
                             pressure,
                         });
-                        let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                            Some(sink) => sink,
-                            None => &mut NoopCursorSink,
-                        };
                         viewport.dispatch_app_event(
                             &ev,
                             PlatformServices {
                                 clipboard: &mut self.clipboard,
-                                cursor: cursor_sink,
+                                cursor: &mut self.cursor_sink,
                                 redraw: &self.redraw,
                             },
                         );
@@ -897,15 +858,11 @@ impl ApplicationHandler for Runner {
                                 pressure: 0.0,
                             };
                             let click_ev = AppEvent::Pointer(click);
-                            let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                                Some(sink) => sink,
-                                None => &mut NoopCursorSink,
-                            };
                             viewport.dispatch_app_event(
                                 &click_ev,
                                 PlatformServices {
                                     clipboard: &mut self.clipboard,
-                                    cursor: cursor_sink,
+                                    cursor: &mut self.cursor_sink,
                                     redraw: &self.redraw,
                                 },
                             );
@@ -930,15 +887,11 @@ impl ApplicationHandler for Runner {
                 let ev = AppEvent::Wheel(wheel);
                 let mut vp = self.viewport.borrow_mut();
                 if let Some(viewport) = vp.as_mut() {
-                    let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                        Some(sink) => sink,
-                        None => &mut NoopCursorSink,
-                    };
                     viewport.dispatch_app_event(
                         &ev,
                         PlatformServices {
                             clipboard: &mut self.clipboard,
-                            cursor: cursor_sink,
+                            cursor: &mut self.cursor_sink,
                             redraw: &self.redraw,
                         },
                     );
@@ -946,19 +899,18 @@ impl ApplicationHandler for Runner {
                 }
             }
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.touch = Default::default();
+                }
                 let ev = AppEvent::HostFocus(focused);
                 {
                     let mut vp = self.viewport.borrow_mut();
                     if let Some(viewport) = vp.as_mut() {
-                        let cursor_sink: &mut dyn CursorSink = match self.cursor_sink.as_mut() {
-                            Some(sink) => sink,
-                            None => &mut NoopCursorSink,
-                        };
                         viewport.dispatch_app_event(
                             &ev,
                             PlatformServices {
                                 clipboard: &mut self.clipboard,
-                                cursor: cursor_sink,
+                                cursor: &mut self.cursor_sink,
                                 redraw: &self.redraw,
                             },
                         );
@@ -1046,12 +998,6 @@ impl RedrawRequester for WebRedrawRequester {
     fn request_redraw(&self) {
         self.flag.set(true);
     }
-}
-
-/// Stand-in cursor sink used while the canvas isn't available yet.
-struct NoopCursorSink;
-impl CursorSink for NoopCursorSink {
-    fn set_cursor(&mut self, _cursor: rfgui::style::Cursor) {}
 }
 
 fn lookup_app_canvas() -> Option<HtmlCanvasElement> {

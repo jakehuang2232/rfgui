@@ -4,6 +4,7 @@ use std::collections::HashMap;
 /// Native applications sharing an event loop. Window-specific events never
 /// fall back to the focused window, even while another window is closing.
 pub struct WindowGroup {
+    suspended: bool,
     pending: Vec<Runner>,
     live: HashMap<WindowId, Runner>,
     // Raw device events carry no WindowId. Only the window that received
@@ -14,6 +15,7 @@ pub struct WindowGroup {
 impl WindowGroup {
     pub fn new(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) -> Self {
         Self {
+            suspended: false,
             pending: apps
                 .into_iter()
                 .map(|(app, config)| Runner::new(app, config))
@@ -44,7 +46,25 @@ impl WindowGroup {
 }
 
 impl ApplicationHandler for WindowGroup {
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        if self.suspended {
+            return;
+        }
+        self.suspended = true;
+        self.pointer_owner = None;
+        for runner in self.live.values_mut() {
+            runner.suspend();
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.suspended {
+            self.suspended = false;
+            for runner in self.live.values_mut() {
+                runner.resume_surface();
+            }
+        }
         for mut runner in self.pending.drain(..) {
             runner.open(event_loop);
             let id = runner.window.as_ref().expect("window opened").id();
@@ -56,16 +76,26 @@ impl ApplicationHandler for WindowGroup {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.suspended {
+            if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed)
+                && self.live.contains_key(&id)
+            {
+                self.close(event_loop, id);
+            }
+            return;
+        }
         let Some(runner) = self.live.get_mut(&id) else {
             return;
         };
-        if matches!(
-            event,
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                ..
-            }
-        ) {
+        if !runner.touch.active()
+            && matches!(
+                event,
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                }
+            )
+        {
             self.pointer_owner = Some(id);
         }
         runner.handle_window_event(event);
@@ -92,6 +122,9 @@ impl ApplicationHandler for WindowGroup {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.suspended {
+            return;
+        }
         run_due_timers(Instant::now());
         let mut closing = Vec::new();
         for (&id, runner) in &mut self.live {

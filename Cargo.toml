@@ -16,6 +16,12 @@ members = [
 ]
 
 [features]
+default = ["system-fonts", "filesystem-assets", "background-workers", "extended-image-formats"]
+extended-image-formats = ["image/default-formats"]
+# Hosts with bundled fonts and assets can opt out of discovery and file I/O.
+system-fonts = ["parley/system", "resvg/system-fonts", "resvg/memmap-fonts"]
+filesystem-assets = []
+background-workers = []
 # Opt-in native integration-test observation; disabled for normal consumers.
 renderer-test-support = []
 
@@ -23,8 +29,8 @@ renderer-test-support = []
 wgpu = { version = "30.0.0", features = ["naga-ir"] }
 bytemuck = { version = "1.14", features = ["derive"] }
 once_cell = "1.21.3"
-image = { version = "0.25", default-features = false, features = ["default-formats"] }
-resvg = "0.47.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+resvg = { version = "0.47.0", default-features = false, features = ["text", "raster-images"] }
 rfgui-rsx = { version = "0.1.0-alpha.5", path = "rsx-macro" }
 rfgui-segmenter = { version = "0.1.0-alpha.3", path = "lib/rfgui-segmenter" }
 glam = "0.33.2"
@@ -35,22 +41,15 @@ naga = { version = "30.0.0", features = ["wgsl-in"] }
 smol_str = "0.3"
 bitflags = "2"
 slotmap = "1.0"
-parley = "0.11.0"
+parley = { version = "0.11.0", default-features = false, features = ["std"] }
 swash = "0.2.7"
 
 [dev-dependencies]
 naga = { version = "30.0.0", features = ["wgsl-out"] }
 pollster = "0.4.0"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-arboard = "3.6.1"
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
 web-time = "1"
-web-sys = { version = "0.3.85", features = ["HtmlCanvasElement", "HtmlElement", "CssStyleDeclaration", "Document", "FontFace", "FontFaceSet", "Response", "Window"] }
 
 [patch.crates-io]
 icu_segmenter = { path = "vendor/icu_segmenter_rfgui_shim" }

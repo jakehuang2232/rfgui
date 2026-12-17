@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+python3 scripts/check-platform-boundary.py
 
 acceptance_dir="${RFGUI_NATIVE_ACCEPTANCE_OUTPUT:-$repo_root/target/native-renderer-acceptance}"
 mkdir -p "$acceptance_dir"

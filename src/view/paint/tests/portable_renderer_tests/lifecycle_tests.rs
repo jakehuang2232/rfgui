@@ -34,7 +34,7 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
             )]));
             get_element_mut::<Element>(viewport.node_arena(), root).apply_style(style);
             let label = format!("lifecycle initial DPR={initial_dpr} frame={frame}");
-            progress(&label);
+            (gpu.progress)(&label);
             begin(&mut viewport, gpu, SIZE, dpr)?;
             let observed = viewport.render_single_viewport_scene_for_test()?;
             let pixels = read_pixels(gpu, &observed.texture, SIZE.map(|v| v * dpr)).await?;

@@ -6,13 +6,13 @@ repository = "https://github.com/jakehuang2232/rfgui"
 license = "MIT"
 build = "build.rs"
 
-[dependencies]
-rfgui = { path = "../.." }
+[features]
+default = ["rfgui/default"]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3.85", features = ["console"] }
+[dependencies]
+rfgui = { path = "../..", default-features = false }
 
 [dev-dependencies]
-rfgui = { path = "../..", features = ["renderer-test-support"] }
+rfgui = { path = "../..", default-features = false, features = ["renderer-test-support"] }
 wgpu = "30.0.0"
 pollster = "0.4.0"

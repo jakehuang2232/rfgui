@@ -4058,6 +4058,17 @@ fn parley_font_family(font_families: &[String]) -> FontFamily<'_> {
                 .unwrap_or_else(|| FontFamilyName::named(family.as_str()))
         })
         .collect::<Vec<_>>();
+    // With no system collection, an unavailable named font otherwise yields
+    // an empty run even when the host registered a default sans-serif face.
+    #[cfg(not(feature = "system-fonts"))]
+    let names = {
+        let mut names = names;
+        let fallback = FontFamilyName::Generic(parley::fontique::GenericFamily::SansSerif);
+        if !names.contains(&fallback) {
+            names.push(fallback);
+        }
+        names
+    };
     FontFamily::List(Cow::Owned(names))
 }
 

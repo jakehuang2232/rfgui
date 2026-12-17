@@ -85,7 +85,7 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
                 host.set_hovered(hovered);
             });
             let label = format!("inactive scroll DPR={dpr} frame={frame}");
-            progress(&label);
+            (gpu.progress)(&label);
             begin(&mut viewport, gpu, SIZE, dpr)?;
             let observed = viewport.render_single_viewport_scene_for_test()?;
             let pixels = read_pixels(gpu, &observed.texture, SIZE.map(|v| v * dpr)).await?;

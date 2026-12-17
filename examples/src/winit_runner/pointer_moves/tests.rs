@@ -113,3 +113,19 @@ fn input_and_redraw_boundaries_flush_the_latest_position_first() {
         );
     }
 }
+
+#[test]
+fn suspension_discards_queued_motion_without_replacing_the_app() {
+    let (mut runner, log) = runner();
+    runner.queue_pointer_move(60., 10., true);
+    runner.suspend();
+    runner.flush_pointer_move();
+    assert!(log.borrow().is_empty());
+    let view = runner.viewport.as_mut().unwrap();
+    assert!(!view.has_host_focus());
+    assert!(!view.has_surface());
+    view.set_host_focus(true);
+    runner.queue_pointer_move(12., 5., true);
+    runner.flush_pointer_move();
+    assert_eq!(&*log.borrow(), &[(12., 5.)]);
+}

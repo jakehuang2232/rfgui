@@ -15,6 +15,7 @@ mod scroll_forest_tests;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 struct Gpu {
+    progress: fn(&str),
     device: wgpu::Device,
     queue: wgpu::Queue,
 }
@@ -134,17 +135,6 @@ fn begin(viewport: &mut Viewport, gpu: &Gpu, extent: [u32; 2], dpr: u32) -> Resu
     Ok(())
 }
 
-fn progress(message: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("{message}");
-    #[cfg(target_arch = "wasm32")]
-    let _ = js_sys::Reflect::set(
-        &js_sys::global(),
-        &"rfguiAcceptanceProgress".into(),
-        &message.into(),
-    );
-}
-
 async fn request_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -172,7 +162,7 @@ async fn request_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, Str
     Ok(adapter)
 }
 
-async fn request_gpu(adapter: &wgpu::Adapter) -> Result<Gpu, String> {
+async fn request_gpu(adapter: &wgpu::Adapter, progress: fn(&str)) -> Result<Gpu, String> {
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("portable renderer acceptance"),
@@ -184,10 +174,14 @@ async fn request_gpu(adapter: &wgpu::Adapter) -> Result<Gpu, String> {
         })
         .await
         .map_err(|e| format!("device: {e:?}"))?;
-    Ok(Gpu { device, queue })
+    Ok(Gpu {
+        device,
+        queue,
+        progress,
+    })
 }
 
-async fn run() -> Result<String, String> {
+pub async fn run(progress: fn(&str)) -> Result<String, String> {
     // Browser hosts must register fonts before layout, as the production web
     // runner does. Use the same bundled font on native so wrapping and scroll
     // extents cannot depend on the machine's installed fonts.
@@ -208,7 +202,7 @@ async fn run() -> Result<String, String> {
     });
     let adapter = request_adapter(&instance).await?;
     let info = adapter.get_info();
-    let gpu = request_gpu(&adapter).await?;
+    let gpu = request_gpu(&adapter, progress).await?;
     let mut frames = 0;
     for scene in Scene::ALL {
         for dpr in [1, 2] {
@@ -268,22 +262,7 @@ async fn run() -> Result<String, String> {
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn native_portable_renderer_acceptance() -> Result<(), String> {
-    let report = pollster::block_on(run())?;
+    let report = pollster::block_on(run(|message| eprintln!("{message}")))?;
     eprintln!("portable renderer acceptance passed: {report}");
     Ok(())
-}
-
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn run_renderer_acceptance() -> Result<String, wasm_bindgen::JsValue> {
-    std::panic::set_hook(Box::new(|info| {
-        let _ = js_sys::Reflect::set(
-            &js_sys::global(),
-            &"rfguiAcceptancePanic".into(),
-            &info.to_string().into(),
-        );
-    }));
-    run()
-        .await
-        .map_err(|error| wasm_bindgen::JsValue::from_str(&error))
 }

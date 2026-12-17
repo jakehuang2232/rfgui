@@ -106,36 +106,5 @@ impl Readers {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn spawn_loader(load: impl FnOnce() + Send + 'static) {
-    #[cfg(feature = "renderer-test-support")]
-    let pause = NEXT_LOAD.take();
-    std::thread::spawn(move || {
-        #[cfg(feature = "renderer-test-support")]
-        if let Some(receiver) = pause {
-            let _ = receiver.recv();
-        }
-        load();
-    });
-}
-
-#[cfg(all(feature = "renderer-test-support", not(target_arch = "wasm32")))]
-thread_local! {
-    static NEXT_LOAD: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
-}
-
-/// Hold the next real image or SVG worker started on this thread until the
-/// sender is dropped. This lets two consumers observe the same pending load.
-#[cfg(all(feature = "renderer-test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn hold_next_resource_load_for_test() -> std::sync::mpsc::Sender<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    assert!(
-        NEXT_LOAD.replace(Some(rx)).is_none(),
-        "unused resource hold"
-    );
-    tx
-}
-
 #[cfg(test)]
 mod tests;

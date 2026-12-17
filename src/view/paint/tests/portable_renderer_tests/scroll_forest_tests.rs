@@ -101,7 +101,7 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
             get_element_mut::<Element>(viewport.node_arena(), root)
                 .set_scroll_offset((0.0, outer as f32));
             let label = format!("scroll forest DPR={dpr} frame={frame}");
-            progress(&label);
+            (gpu.progress)(&label);
             begin(&mut viewport, gpu, SIZE, dpr)?;
             let observed = viewport
                 .render_single_viewport_scene_for_test()

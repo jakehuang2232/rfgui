@@ -404,3 +404,20 @@ fn chinese_and_japanese_preedit_are_replaced_and_committed_once_per_editor() {
     assert_eq!(view.focused_node_id(), Some(ids[0]));
     editor(&view, ids[0], |area| assert_eq!(area.content, "臺灣"));
 }
+
+#[test]
+fn detaching_while_suspended_preserves_the_focus_owner_and_scene() {
+    let mut view = mount(rsx! { <Host focusable auto_focus /> });
+    let owner = view.focused_node_id().unwrap();
+    let scope = view.render_resource_scope_id();
+    view.set_pointer_capture_node_id(Some(owner));
+    host(&mut view, false);
+    view.detach_surface();
+    view.detach_surface();
+    assert!(!view.has_surface());
+    assert!(view.pointer_capture_node_id().is_none());
+    assert_eq!(view.logical_focus_node_id(), Some(owner));
+    assert_eq!(view.render_resource_scope_id(), scope);
+    host(&mut view, true);
+    assert_eq!(view.focused_node_id(), Some(owner));
+}

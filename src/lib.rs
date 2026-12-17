@@ -5,6 +5,10 @@
 
 extern crate self as rfgui;
 
+#[cfg(all(test, target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use view::paint::tests::portable_renderer_tests::run as run_renderer_acceptance;
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __rfgui_style_entries {
@@ -96,10 +100,7 @@ macro_rules! style {
 /// runners. The engine itself never drives an event loop.
 pub mod app;
 /// Platform abstraction traits (surface target, clipboard, cursor sink, ...).
-/// Current state: this module defines the intended engine/backend boundary,
-/// but still contains temporary backend helpers and platform-facing cfg
-/// modules. Target state: rfgui core keeps only abstractions; concrete
-/// backend helpers move to `examples/` or downstream crates.
+/// OS and browser adapters live in the host crate.
 pub mod platform;
 /// Typed style system: colors, gradients, layout primitives, transforms,
 /// transitions/animations, and the parsed/computed style trees.

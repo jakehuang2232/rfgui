@@ -19,7 +19,9 @@ use std::rc::{Rc, Weak};
 
 mod viewport_runtime;
 use viewport_runtime::*;
-pub(crate) use viewport_runtime::{RuntimeId, ViewportRuntime, drain_actions, providers};
+pub(crate) use viewport_runtime::{
+    RuntimeId, ViewportRuntime, current_asset_loader, drain_actions, providers,
+};
 mod dependencies;
 use dependencies::{ChangedState, StateTargetId};
 mod scheduler;
