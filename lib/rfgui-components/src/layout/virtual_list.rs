@@ -86,7 +86,12 @@ fn use_navigation(count: usize, height: f32, pitch: f32) -> Navigation {
     let on_enter = state.clone();
     let focus = on_focus(move |e| {
         if e.meta.target_id() == e.meta.current_target_id() {
-            on_enter.update(|(_, _, focused)| *focused = true);
+            // A pointer press may begin a pan before the next build.
+            let reveal = !matches!(
+                e.reason,
+                rfgui::ui::FocusReason::Pointer | rfgui::ui::FocusReason::WindowActivation
+            );
+            on_enter.update(move |(_, _, focused)| *focused = reveal);
         }
     });
     let on_leave = state.clone();

@@ -290,10 +290,13 @@ fn ButtonView(
     let repeat_enabled = repeat.unwrap_or(false) && !disabled && on_click.is_some();
     let repeat_state = use_state(ButtonRepeatState::default);
     let repeat_snapshot = repeat_state.get();
+    // Up and click can arrive in one batch, before a state commit.
+    let touch_repeated = use_state(|| std::rc::Rc::new(std::cell::Cell::new(false))).get();
 
     if repeat_enabled {
         let interval_state = repeat_state.binding();
         let interval_click = on_click.clone();
+        let repeated = touch_repeated.clone();
         use_interval(repeat_snapshot.pressed, REPEAT_TICK, move || {
             let Some(handler) = interval_click.as_ref() else {
                 return;
@@ -318,6 +321,7 @@ fn ButtonView(
             interval_state.update(move |state| {
                 state.remaining_until_fire = Some(REPEAT_INTERVAL);
             });
+            repeated.set(true);
             trigger_click(handler, &trigger);
         });
     } else {
@@ -399,7 +403,12 @@ fn ButtonView(
         BlurHandlerProp::new(move |_| state.set(ButtonRepeatState::default()))
     });
 
+    let pointer_cancel = (repeat_enabled || repeat_snapshot.pressed).then(|| {
+        let state = repeat_state.binding();
+        rfgui::ui::PointerCancelHandler::new(move |_| state.set(ButtonRepeatState::default()))
+    });
     let mouse_down = if repeat_enabled {
+        let repeated = touch_repeated.clone();
         let repeat_state = repeat_state.binding();
         let on_click = on_click.clone();
         Some(PointerDownHandlerProp::new(move |event| {
@@ -419,20 +428,25 @@ fn ButtonView(
                 remaining_until_fire: Some(REPEAT_DELAY),
                 trigger: Some(trigger.clone()),
             });
-            trigger_click(handler, &trigger);
+            repeated.set(false);
+            if event.pointer.pointer_type != rfgui::platform::PointerType::Touch {
+                trigger_click(handler, &trigger);
+            }
         }))
     } else {
         None
     };
 
-    // Pointer-down and the interval already deliver pointer repeats. Only
-    // non-pointer activations of this button should reach the handler here.
+    // Defer touch activation until a tap wins over a scroll or repeat.
     let click = if disabled {
         None
     } else if repeat_enabled {
         on_click.clone().map(|handler| {
             ClickHandlerProp::new(move |event| {
-                if event.is_activation() && event.meta.target_id() == event.meta.current_target_id()
+                if (event.is_activation()
+                    && event.meta.target_id() == event.meta.current_target_id())
+                    || (event.pointer.pointer_type == rfgui::platform::PointerType::Touch
+                        && !touch_repeated.get())
                 {
                     handler.call(event);
                 }
@@ -546,6 +560,7 @@ fn ButtonView(
                     background: resolved_hover_background,
                 },
             }}
+            on_pointer_cancel={pointer_cancel}
             on_pointer_down={mouse_down}
             on_pointer_enter={mouse_enter}
             on_pointer_leave={mouse_leave}

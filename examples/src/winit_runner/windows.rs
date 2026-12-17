@@ -87,7 +87,10 @@ impl ApplicationHandler for WindowGroup {
         let Some(runner) = self.live.get_mut(&id) else {
             return;
         };
-        if !runner.touch.active()
+        if !runner
+            .viewport
+            .as_ref()
+            .is_some_and(|v| v.active_contact_count() > 0)
             && matches!(
                 event,
                 WindowEvent::MouseInput {

@@ -2339,6 +2339,11 @@ pub trait EventTarget {
     fn scroll_by(&mut self, _dx: f32, _dy: f32) -> bool {
         false
     }
+    /// Project a scroll without mutating layout or scheduling a virtual list.
+    /// Unprojectable custom hosts use immediate scroll_by and report actual consumption.
+    fn scroll_destination(&self, _from: (f32, f32), _delta: (f32, f32)) -> Option<(f32, f32)> {
+        None
+    }
     fn can_scroll_by(&self, _dx: f32, _dy: f32) -> bool {
         false
     }

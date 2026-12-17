@@ -1493,7 +1493,8 @@ impl Viewport {
         use crate::view::base_component::{AnimationFrameRequest, animation_frame_request};
 
         let request =
-            animation_frame_request(&self.scene.node_arena, &self.scene.ui_root_keys, now);
+            animation_frame_request(&self.scene.node_arena, &self.scene.ui_root_keys, now)
+                .merge(self.gesture_frame_request());
         self.scheduled_animation_request = request;
         // A new frame supersedes any outstanding animation wake-up.
         self.animation_redraw_pending.set(false);
@@ -1569,6 +1570,9 @@ impl Viewport {
             .map_or_else(crate::ui::work_profile::snapshot, |(_, before, _)| *before);
         self.frame.frontend = FrontendProfile::default();
         let flush_start = Instant::now();
+        if app_profile.is_none() {
+            self.tick_gestures(semantic_now);
+        }
         let _state_frame = crate::ui::begin_state_frame();
         let (mut frontend, scene_start) = if let Some((frontend, _, start)) = app_profile {
             (frontend, start)
@@ -1937,6 +1941,7 @@ impl Viewport {
         );
         let before = crate::ui::work_profile::snapshot();
         let flush_start = Instant::now();
+        self.tick_gestures(flush_start);
         let _state_frame = crate::ui::begin_state_frame();
         let build_start = Instant::now();
         let mut frontend = FrontendProfile {

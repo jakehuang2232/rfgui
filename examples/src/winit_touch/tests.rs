@@ -1,13 +1,14 @@
 use super::*;
-use rfgui::app::{App, AppContext};
+use rfgui::app::{App, AppContext, AppEvent};
 use rfgui::platform::HeadlessBackend;
+use rfgui::platform::{PlatformPointerEvent, PlatformPointerEventKind as Kind};
 use rfgui::ui::RsxNode;
 use std::{cell::RefCell, rc::Rc};
 use winit::dpi::PhysicalPosition;
 use winit::event::{Force, TouchPhase::*};
 
 struct Harness {
-    touch: PrimaryTouch,
+    touch: TouchDevices,
     view: Viewport,
     backend: HeadlessBackend,
 }
@@ -56,13 +57,14 @@ fn first_contact_owns_the_entire_sequence_in_logical_coordinates() {
     host.send(Started, 43, 10.);
     assert_eq!(host.view.pointer_position_viewport(), Some((5., 6.)));
     host.send(Started, 17, 90.);
+    assert_eq!(host.view.active_contact_count(), 2);
     host.send(Moved, 17, 90.);
     host.send(Ended, 17, 90.);
     assert!(host.view.is_pointer_button_pressed(Left));
     host.send(Moved, 43, 14.);
     assert_eq!(host.view.pointer_position_viewport(), Some((7., 6.)));
     host.send(Ended, 43, 14.);
-    assert!(!host.touch.active());
+    assert_eq!(host.view.active_contact_count(), 0);
     assert!(!host.view.is_pointer_button_pressed(Left));
     assert_eq!(host.view.pointer_position_viewport(), None);
     let log = log.borrow();
@@ -91,7 +93,7 @@ fn cancellation_clears_capture_without_click_or_keyboard_reset() {
     host.view.set_key_pressed("a", true);
     host.view.set_pointer_button_pressed(Left, true);
     host.send(Started, 1, 10.);
-    assert!(!host.touch.active());
+    assert_eq!(host.view.active_contact_count(), 0);
     host.view.set_pointer_button_pressed(Left, false);
     use rfgui::{ui::rsx, view::Element};
     host.view
@@ -102,7 +104,7 @@ fn cancellation_clears_capture_without_click_or_keyboard_reset() {
     host.view.set_pointer_capture_node_id(Some(owner));
     assert_eq!(host.view.pointer_capture_node_id(), Some(owner));
     host.send(Cancelled, 1, 10.);
-    assert!(host.touch.active());
+    assert_eq!(host.view.active_contact_count(), 1);
     host.send(Cancelled, 2, 10.);
     host.send(Ended, 2, 10.);
     assert_eq!(host.view.pointer_capture_node_id(), None);
@@ -113,4 +115,62 @@ fn cancellation_clears_capture_without_click_or_keyboard_reset() {
         log.borrow().iter().map(|ev| ev.kind).collect::<Vec<_>>(),
         [Kind::Down(Left), Kind::Cancel]
     );
+}
+
+#[test]
+fn secondary_is_not_promoted_when_the_primary_finishes_first() {
+    let mut host = Harness::new();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    host.view.set_app(Box::new(Observe(log.clone())));
+    host.send(Started, 1, 10.);
+    host.send(Started, 2, 30.);
+    host.send(Ended, 1, 10.);
+    assert_eq!(host.view.active_contact_count(), 1);
+    assert_eq!(host.view.pointer_position_viewport(), None);
+    host.send(Moved, 2, 40.);
+    host.send(Started, 3, 20.);
+    host.send(Ended, 3, 20.);
+    host.send(Ended, 2, 40.);
+    assert_eq!(host.view.active_contact_count(), 0);
+    assert!(log.take().iter().all(|p| p.pointer_id == 1));
+    host.send(Started, 4, 20.);
+    assert_eq!(log.borrow()[0].pointer_id, 4);
+}
+
+#[test]
+fn both_touches_reach_the_same_host_with_logical_positions_and_separate_capture() {
+    use ContactPhase::*;
+    use rfgui::style::Length;
+    use rfgui::ui::{ContactEvent, rsx};
+    use rfgui::view::Element;
+    let mut host = Harness::new();
+    host.view.set_size(300, 120);
+    host.view.set_scale_factor(2.);
+    assert_eq!(host.view.logical_size(), (150., 60.));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    host.view.render_rsx(&rsx!{
+        <Element style={{width:Length::px(100.),height:Length::px(40.)}}
+            on_contact={move |e:&mut ContactEvent|{
+                if e.sample.phase==Down {e.meta.request_pointer_capture();}
+                sink.borrow_mut().push((e.sample.id.pointer_id,e.is_primary,e.sample.phase,e.sample.position));
+            }}/>
+    }).unwrap();
+    host.view.layout_for_test();
+    host.send(Started, 11, 10.);
+    host.send(Started, 22, 90.);
+    host.send(Moved, 22, 260.);
+    host.send(Cancelled, 11, 10.);
+    host.send(Ended, 22, 260.);
+    assert_eq!(
+        log.take(),
+        [
+            (11, true, Down, (5., 6.)),
+            (22, false, Down, (45., 6.)),
+            (22, false, Move, (130., 6.)),
+            (11, true, Cancel, (5., 6.)),
+            (22, false, Up, (130., 6.)),
+        ]
+    );
+    assert_eq!(host.view.active_contact_count(), 0);
 }

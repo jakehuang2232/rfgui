@@ -29,3 +29,4 @@ pub mod web_runner;
 mod winit_ime;
 pub mod winit_key_map;
 mod winit_touch;
+mod winit_wheel;

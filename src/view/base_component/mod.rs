@@ -599,6 +599,9 @@ macro_rules! forward_event_target {
         fn scroll_by(&mut self, dx: f32, dy: f32) -> bool {
             self.$field.scroll_by(dx, dy)
         }
+        fn scroll_destination(&self, from: (f32,f32), delta:(f32,f32)) -> Option<(f32,f32)> {
+            self.$field.scroll_destination(from, delta)
+        }
         fn can_scroll_by(&self, dx: f32, dy: f32) -> bool {
             self.$field.can_scroll_by(dx, dy)
         }

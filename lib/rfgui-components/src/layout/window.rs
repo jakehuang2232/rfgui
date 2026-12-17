@@ -377,12 +377,26 @@ fn WindowView(
         });
     }
 
+    let cancel_interaction = {
+        let interaction = interaction.binding();
+        let viewport = rfgui::ui::use_viewport();
+        rfgui::ui::PointerCancelHandler::new(move |_| {
+            if let WindowInteraction::Resizing { .. } = interaction.get_committed() {
+                viewport.set_cursor(None);
+            }
+            interaction.set(WindowInteraction::Idle);
+        })
+    };
+
     let title_down: PointerDownHandlerProp = {
         let interaction = interaction.binding();
         let current_position = (x, y);
         on_pointer_down(move |event| {
             if !draggable || event.pointer.button != Some(PointerButton::Left) {
                 return;
+            }
+            if event.pointer.pointer_type == rfgui::platform::PointerType::Touch {
+                event.meta.request_pointer_capture();
             }
             event
                 .viewport
@@ -405,6 +419,9 @@ fn WindowView(
         on_pointer_down(move |event| {
             if event.pointer.button != Some(PointerButton::Left) {
                 return;
+            }
+            if event.pointer.pointer_type == rfgui::platform::PointerType::Touch {
+                event.meta.request_pointer_capture();
             }
             event
                 .viewport
@@ -448,6 +465,7 @@ fn WindowView(
                     theme.shadow.level_3,
                 ],
             }}
+            on_pointer_cancel={cancel_interaction}
             on_focus={on_focus.clone()}
             on_blur={on_blur.clone()}
         >

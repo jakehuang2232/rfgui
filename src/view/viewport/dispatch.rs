@@ -38,6 +38,7 @@ impl Viewport {
             return false;
         };
         self.close_initial_focus();
+        self.input_state.click_moved = false;
         self.input_state.pending_click = None;
         let buttons = self.current_ui_pointer_buttons();
         let meta = EventMeta::new(NodeId::default());
@@ -234,6 +235,12 @@ impl Viewport {
         let Some((x, y)) = self.pointer_position_viewport() else {
             return false;
         };
+        if sample.kind == PointerType::Touch
+            && let Some(press) = self.input_state.pending_click
+            && (x - press.viewport_x).hypot(y - press.viewport_y) >= self.gesture_config.touch_slop
+        {
+            self.input_state.click_moved = true;
+        }
         // Drag-active: route the move through DragOver / DragLeave
         // instead of the normal hover+move path.
         if self.input_state.drag_state.is_some() {
@@ -332,7 +339,7 @@ impl Viewport {
         }
         self.input_state.pointer = sample;
         self.input_state.pending_click = None;
-        if pending_click.button != button {
+        if self.input_state.click_moved || pending_click.button != button {
             return false;
         }
         let buttons = self.current_ui_pointer_buttons();
@@ -349,7 +356,7 @@ impl Viewport {
         if !is_valid_click {
             return false;
         }
-        let now = crate::time::Instant::now();
+        let now = sample.timestamp.unwrap_or_else(crate::time::Instant::now);
         // `click_count` only tracks the left-button primary click stream.
         // Right-button becomes `contextmenu`, which carries no count; other
         // buttons (middle/back/forward) each count independently.
@@ -476,12 +483,37 @@ impl Viewport {
         let Some((x, y)) = self.pointer_position_viewport() else {
             return false;
         };
+        self.dispatch_platform_wheel_event(&PlatformWheelEvent {
+            position: (x, y),
+            modifiers: self.current_key_modifiers(),
+            delta_x,
+            delta_y,
+            delta_mode,
+            phase,
+            timestamp: Instant::now(),
+        })
+    }
+
+    pub fn dispatch_platform_wheel_event(&mut self, event: &PlatformWheelEvent) -> bool {
+        use crate::platform::{WheelDeltaMode, WheelPhase};
+        let _batch = self.runtime.begin_batch();
+        let PlatformWheelEvent {
+            position: (x, y),
+            modifiers,
+            timestamp: now,
+            delta_x,
+            delta_y,
+            delta_mode,
+            phase,
+        } = *event;
+        if !self.has_host_focus() || ![x, y, delta_x, delta_y].iter().all(|n| n.is_finite()) {
+            return false;
+        }
+        self.input_state.gestures.fling = None;
         // Surface the event to user handlers first. A handler that calls
         // `meta.prevent_default()` suppresses the built-in scroll routing
         // — lets apps trap ctrl+wheel as zoom, implement custom scroll
         // containers, etc.
-        let modifiers = self.current_key_modifiers();
-        let now = crate::time::Instant::now();
         let wheel_root_keys = self.scene.ui_root_keys.clone();
         let wheel_event = crate::ui::WheelEvent {
             meta: EventMeta::new(NodeId::default()),
@@ -531,128 +563,23 @@ impl Viewport {
             }
             return wheel_user_handled;
         }
-        let mut pending_scroll_track: Option<(TrackTarget, (f32, f32), (f32, f32))> = None;
-        let root_keys = self.scene.ui_root_keys.clone();
-        let Some((root_index, target_key)) = Self::find_scroll_handler_at_pointer(
-            &self.scene.node_arena,
-            &self.scene.popup_stack,
-            &root_keys,
-            x,
-            y,
-            delta_x,
-            delta_y,
-        ) else {
+        let Some((_, target)) = wheel_hit else {
             return false;
         };
-        // Cross-frame scroll track keys are u64 stable_ids; resolve once.
-        let target_stable_id = self
-            .scene
-            .node_arena
-            .get(target_key)
-            .map(|n| n.element.stable_id())
-            .unwrap_or(0);
-        if let Some(&root_key) = root_keys.get(root_index) {
-            if let Some(from) = crate::view::viewport::dispatch::get_scroll_offset_by_id(
-                &self.scene.node_arena,
-                root_key,
-                target_stable_id,
-            ) {
-                let _ = crate::view::viewport::dispatch::dispatch_scroll_to_target(
-                    &self.scene.node_arena,
-                    root_key,
-                    target_key,
-                    delta_x,
-                    delta_y,
-                );
-                if let Some(to) = crate::view::viewport::dispatch::get_scroll_offset_by_id(
-                    &self.scene.node_arena,
-                    root_key,
-                    target_stable_id,
-                ) {
-                    let _ = crate::view::viewport::dispatch::set_scroll_offset_by_id(
-                        &self.scene.node_arena,
-                        root_key,
-                        target_stable_id,
-                        from,
-                    );
-
-                    if (to.0 - from.0).abs() > 0.001 || (to.1 - from.1).abs() > 0.001 {
-                        pending_scroll_track = Some((target_stable_id, from, to));
-                    }
-                }
+        let delta = match delta_mode {
+            WheelDeltaMode::Pixel => (delta_x, delta_y),
+            WheelDeltaMode::Line => {
+                let line = crate::app::WheelConfig::default().mouse_line_step;
+                (delta_x * line, delta_y * line)
             }
+            WheelDeltaMode::Page => (delta_x * self.logical_width, delta_y * self.logical_height),
+        };
+        if !delta.0.is_finite() || !delta.1.is_finite() {
+            return false;
         }
-        let mut handled = false;
-        if let Some((target_id, from, to)) = pending_scroll_track {
-            let transition_spec = self.transitions.scroll_transition;
-            let mut host = TransitionHostAdapter {
-                registered_channels: &self.transitions.transition_channels,
-                claims: &mut self.transitions.transition_claims,
-            };
-            if (to.0 - from.0).abs() > 0.001 {
-                let _ = self
-                    .transitions
-                    .scroll_transition_plugin
-                    .start_scroll_track(
-                        &mut host,
-                        target_id,
-                        ScrollAxis::X,
-                        from.0,
-                        to.0,
-                        transition_spec,
-                    );
-            }
-            if (to.1 - from.1).abs() > 0.001 {
-                let _ = self
-                    .transitions
-                    .scroll_transition_plugin
-                    .start_scroll_track(
-                        &mut host,
-                        target_id,
-                        ScrollAxis::Y,
-                        from.1,
-                        to.1,
-                        transition_spec,
-                    );
-            }
-            handled = true;
-        }
-        if handled {
-            self.request_redraw();
-        }
-        handled
-    }
-
-    pub(super) fn find_scroll_handler_at_pointer(
-        arena: &crate::view::node_arena::NodeArena,
-        popup_stack: &crate::view::popup_stack::PopupStack,
-        root_keys: &[crate::view::node_arena::NodeKey],
-        x: f32,
-        y: f32,
-        delta_x: f32,
-        delta_y: f32,
-    ) -> Option<(usize, crate::view::node_arena::NodeKey)> {
-        let (_, hit_target) = Self::hit_test_pointer_target(arena, popup_stack, root_keys, x, y)?;
-
-        // Walk up from hit_target via arena.parent_of, stopping at the first
-        // ancestor that reports `can_scroll_by`. Determine which root it sits
-        // under by walking further up to the root.
-        let handler_key = crate::view::viewport::dispatch::find_scroll_handler_from_target(
-            arena, hit_target, hit_target, delta_x, delta_y,
-        )?;
-        // Find the root that contains handler_key.
-        let mut cur = Some(handler_key);
-        let mut root_of_handler: Option<crate::view::node_arena::NodeKey> = None;
-        while let Some(k) = cur {
-            if root_keys.iter().any(|&r| r == k) {
-                root_of_handler = Some(k);
-                break;
-            }
-            cur = arena.parent_of(k);
-        }
-        let root_of_handler = root_of_handler?;
-        let root_index = root_keys.iter().position(|&r| r == root_of_handler)?;
-        Some((root_index, handler_key))
+        // System momentum is already sampled. Do not add another animation.
+        let animate = phase == WheelPhase::Changed && self.gesture_config.smooth_wheel;
+        self.scroll_chain(target, delta, animate)
     }
 
     #[doc(hidden)]
@@ -1284,44 +1211,74 @@ impl Viewport {
     ///
     /// Preserves the originating device through hit testing, capture and clicks.
     pub fn dispatch_platform_pointer_event(&mut self, event: &PlatformPointerEvent) -> bool {
+        if !self.input_state.contacts.is_empty() {
+            return false;
+        }
+        self.dispatch_pointer_at(event, None)
+    }
+
+    pub(super) fn dispatch_pointer_at(
+        &mut self,
+        event: &PlatformPointerEvent,
+        timestamp: Option<Instant>,
+    ) -> bool {
         let _batch = self.runtime.begin_batch();
         let sample = PointerSample {
             id: event.pointer_id,
             kind: event.pointer_type,
+            timestamp,
             pressure: if event.pressure.is_finite() {
                 event.pressure.clamp(0., 1.)
             } else {
                 0.
             },
         };
+        let id = (sample.kind, sample.id);
+        if !self.has_host_focus()
+            || self
+                .input_state
+                .pointer_owner
+                .is_some_and(|owner| owner != id)
+        {
+            return false;
+        }
         match event.kind {
             PlatformPointerEventKind::Cancel => {
-                if (sample.id, sample.kind)
-                    != (self.input_state.pointer.id, self.input_state.pointer.kind)
-                {
+                if self.input_state.pointer_owner != Some(id) {
                     return false;
                 }
+                self.input_state.pointer = sample;
                 self.cancel_pointer_input();
                 true
             }
-            PlatformPointerEventKind::Down(button) => self.pointer_down(button, sample),
-            PlatformPointerEventKind::Up(button) => self.pointer_up(button, sample),
+            PlatformPointerEventKind::Down(button) => {
+                if self.pointer_position_viewport().is_none() {
+                    return false;
+                }
+                self.input_state.gestures.fling = None;
+                self.input_state.pointer_owner = Some(id);
+                self.pointer_down(button, sample)
+            }
+            PlatformPointerEventKind::Up(button) => {
+                if self.input_state.pointer_owner != Some(id) {
+                    return false;
+                }
+                if !self
+                    .input_state
+                    .pressed_pointer_buttons
+                    .iter()
+                    .any(|b| *b != button)
+                {
+                    self.input_state.pointer_owner = None;
+                }
+                self.pointer_up(button, sample)
+            }
             PlatformPointerEventKind::Move { x, y } => {
                 self.set_pointer_position_viewport(x, y);
                 self.pointer_move(sample)
             }
             PlatformPointerEventKind::Click(button) => self.pointer_click(button, sample),
         }
-    }
-
-    pub fn dispatch_platform_wheel_event(&mut self, event: &PlatformWheelEvent) -> bool {
-        let _batch = self.runtime.begin_batch();
-        self.dispatch_pointer_wheel_event_full(
-            event.delta_x,
-            event.delta_y,
-            event.delta_mode,
-            event.phase,
-        )
     }
 
     pub fn dispatch_platform_text_input(&mut self, event: &PlatformTextInput) -> bool {
@@ -1591,13 +1548,102 @@ impl Viewport {
         self.input_state.pointer_position_viewport = Some((x, y));
     }
 
+    /// Discard any not-yet-delivered OS request and end a live drag
+    /// without synthesizing a Drop or a pointer release.
+    pub(super) fn cancel_active_drag(&mut self) {
+        self.pending_platform_requests.pending_drags.clear();
+        let Some(drag) = self.input_state.drag_state.take() else {
+            return;
+        };
+        let pointer = pointer_data_for_sample(
+            PointerSample {
+                pressure: 0.,
+                ..self.input_state.pointer
+            },
+            self.pointer_position_viewport().unwrap_or_default(),
+            self.current_key_modifiers(),
+            UiPointerButtons::default(),
+        );
+        if let Some(target) = drag.last_over_target
+            && self.scene.node_arena.interactive(target)
+        {
+            self.dispatch_drag_leave_event(target);
+        }
+        if self.scene.node_arena.interactive(drag.source_id) {
+            self.dispatch_drag_end_event(drag.source_id, pointer, None);
+        }
+        self.request_redraw();
+    }
+
     /// Abandon a cancelled contact without firing a click or disturbing text input.
-    fn cancel_pointer_input(&mut self) {
+    pub(super) fn notify_pointer_cancel(&mut self) {
+        if self.input_state.pointer_owner.is_none()
+            && self.input_state.pressed_pointer_buttons.is_empty()
+        {
+            return;
+        }
+        let Some(target) = self
+            .pointer_capture_node_id()
+            .or_else(|| self.input_state.pending_click.map(|p| p.target_id))
+        else {
+            return;
+        };
+        let arena = &self.scene.node_arena;
+        if !arena.interactive(target) {
+            return;
+        }
+        let path: Vec<_> =
+            std::iter::successors(Some(target), |k| arena.input_parent(*k)).collect();
+        let mut pointer = pointer_data_for_sample(
+            self.input_state.pointer,
+            self.pointer_position_viewport().unwrap_or_default(),
+            self.current_key_modifiers(),
+            UiPointerButtons::default(),
+        );
+        pointer.pressure = 0.;
+        let meta = EventMeta::new(target);
+        self.dispatch_scope(|scene, _| {
+            let mut event = crate::ui::PointerCancelEvent {
+                meta: meta.in_scene(scene),
+                pointer,
+            };
+            event.meta.set_path(path.clone());
+            for key in path {
+                let arena = scene.arena();
+                let Some(node) = arena.get(key) else { break };
+                if let Some(handler) = node.interaction.on_pointer_cancel.as_ref() {
+                    event.meta.set_current_target_id(key);
+                    event.meta.set_phase(if key == target {
+                        crate::ui::EventPhase::AtTarget
+                    } else {
+                        crate::ui::EventPhase::Bubbling
+                    });
+                    let bounds = node.element.box_model_snapshot();
+                    (event.pointer.local_x, event.pointer.local_y) = local_point_for_node(
+                        arena,
+                        key,
+                        node.element.as_ref(),
+                        &bounds,
+                        event.pointer.viewport_x,
+                        event.pointer.viewport_y,
+                    );
+                    handler.call(&mut event);
+                    if event.meta.propagation_stopped() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) fn cancel_pointer_input(&mut self) {
+        self.notify_pointer_cancel();
+        self.input_state.pointer_owner = None;
         self.input_state.pending_click = None;
         self.input_state.last_click = None;
-        self.input_state.drag_state = None;
         self.input_state.pressed_pointer_buttons.clear();
         self.input_state.pointer.pressure = 0.;
+        self.cancel_active_drag();
         self.clear_pointer_position_viewport();
     }
 
@@ -1682,6 +1728,9 @@ impl Viewport {
     }
 
     pub(super) fn release_transient_input(&mut self) {
+        self.notify_pointer_cancel();
+        self.cancel_all_contacts();
+        self.cancel_active_drag();
         self.end_text_input();
         let previous_hovered_node_id = self.input_state.hovered_node_id;
         let previous_pos = self
@@ -1797,7 +1846,7 @@ pub(super) fn pointer_data_for_sample(
         pointer_id: sample.id,
         pointer_type: sample.kind,
         pressure: sample.pressure,
-        timestamp: crate::time::Instant::now(),
+        timestamp: sample.timestamp.unwrap_or_else(crate::time::Instant::now),
     }
 }
 
@@ -2046,28 +2095,10 @@ pub fn dispatch_scroll_from_hit_test(
     let Some(target_key) = hit_test(arena, root_key, viewport_x, viewport_y) else {
         return false;
     };
-    dispatch_scroll_bubble(arena, target_key, delta_x, delta_y)
-}
-
-pub(crate) fn find_scroll_handler_from_target(
-    arena: &crate::view::node_arena::NodeArena,
-    _root_key: crate::view::node_arena::NodeKey,
-    target_key: crate::view::node_arena::NodeKey,
-    delta_x: f32,
-    delta_y: f32,
-) -> Option<crate::view::node_arena::NodeKey> {
-    find_scroll_handler_bubble(arena, target_key, delta_x, delta_y)
-}
-
-pub(crate) fn dispatch_scroll_to_target(
-    arena: &crate::view::node_arena::NodeArena,
-    _root_key: crate::view::node_arena::NodeKey,
-    target_key: crate::view::node_arena::NodeKey,
-    delta_x: f32,
-    delta_y: f32,
-) -> bool {
-    let _batch = crate::ui::begin_state_batch();
-    dispatch_scroll_bubble(arena, target_key, delta_x, delta_y)
+    arena.interactive(target_key)
+        && delta_x.is_finite()
+        && delta_y.is_finite()
+        && super::scroll_chain::apply_direct(arena, target_key, (delta_x, delta_y))
 }
 
 /// Scroll `target_key` into view inside its nearest scrollable ancestor.
@@ -2673,52 +2704,6 @@ fn dispatch_click_bubble(
 
 /// Bubble a scroll event from `target_key` upward, letting the deepest
 /// ancestor that can scroll consume the delta.
-fn dispatch_scroll_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    dx: f32,
-    dy: f32,
-) -> bool {
-    let mut current = Some(target_key);
-    while let Some(key) = current {
-        let next = arena.scroll_parent(key);
-        let handled = arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                let before = element.get_scroll_offset();
-                let handled = element.scroll_by(dx, dy);
-                if handled && before != element.get_scroll_offset() {
-                    cx.invalidate(DirtyPassMask::RUNTIME);
-                }
-                handled
-            })
-            .unwrap_or(false);
-        if handled {
-            return true;
-        }
-        current = next;
-    }
-    false
-}
-
-fn find_scroll_handler_bubble(
-    arena: &crate::view::node_arena::NodeArena,
-    target_key: crate::view::node_arena::NodeKey,
-    dx: f32,
-    dy: f32,
-) -> Option<crate::view::node_arena::NodeKey> {
-    let mut current = Some(target_key);
-    while let Some(key) = current {
-        let can = arena
-            .get(key)
-            .is_some_and(|n| n.element.can_scroll_by(dx, dy));
-        if can {
-            return Some(key);
-        }
-        current = arena.scroll_parent(key);
-    }
-    None
-}
-
 macro_rules! define_focused_target_bubble {
     ($vis:vis $impl_fn:ident, $event_ty:ty, $dispatch_method:ident) => {
         $vis fn $impl_fn(

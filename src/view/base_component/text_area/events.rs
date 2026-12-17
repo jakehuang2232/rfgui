@@ -331,6 +331,14 @@ fn set_platform_ime_cursor_rect(text_area: &TextArea, meta: &EventMeta, arena: &
 }
 
 impl EventTarget for TextArea {
+    fn cancel_pointer_interaction(&mut self) -> bool {
+        if !self.pointer_selecting {
+            return false;
+        }
+        self.end_pointer_selection();
+        true
+    }
+
     fn ime_cursor_rect_in(&self, arena: &NodeArena) -> Option<(f32, f32, f32, f32)> {
         if !self.is_focused {
             return None;

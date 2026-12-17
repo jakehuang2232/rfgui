@@ -1,0 +1,153 @@
+//! Share one physical (popup-bounded) ancestor chain across input sources.
+use super::*;
+use crate::view::{base_component::DirtyPassMask, node_arena::NodeArena};
+
+type Delta = (f32, f32);
+
+fn remainder(delta: Delta, before: Delta, after: Delta) -> Delta {
+    fn axis(d: f32, from: f32, to: f32) -> f32 {
+        // Rounding at a large offset must never reverse the parent.
+        (d - (to - from)).clamp(d.min(0.), d.max(0.))
+    }
+    (
+        axis(delta.0, before.0, after.0),
+        axis(delta.1, before.1, after.1),
+    )
+}
+
+fn apply_one(arena: &NodeArena, key: NodeId, delta: &mut Delta) -> bool {
+    if !arena.get(key).is_some_and(|n| {
+        n.element.can_scroll_by(delta.0, delta.1)
+            || n.element
+                .scroll_destination(n.element.get_scroll_offset(), *delta)
+                .is_none()
+    }) {
+        return false;
+    }
+    arena
+        .mutate_element_ref_with_invalidation(key, |el, cx| {
+            let before = el.get_scroll_offset();
+            if !el.scroll_by(delta.0, delta.1) {
+                return false;
+            }
+            let after = el.get_scroll_offset();
+            if before != after {
+                cx.invalidate(DirtyPassMask::RUNTIME);
+                *delta = remainder(*delta, before, after);
+            } else {
+                // An opaque custom host may own its offset externally.
+                *delta = (0., 0.);
+            }
+            true
+        })
+        .unwrap_or(false)
+}
+
+pub(super) fn apply_direct(arena: &NodeArena, target: NodeId, mut delta: Delta) -> bool {
+    let mut changed = false;
+    let mut current = Some(target);
+    while let Some(key) = current {
+        changed |= apply_one(arena, key, &mut delta);
+        if delta == (0., 0.) {
+            break;
+        }
+        current = arena.scroll_parent(key);
+    }
+    changed
+}
+
+impl Viewport {
+    pub(super) fn scroll_owner(&self, target: NodeId, delta: Delta) -> Option<NodeId> {
+        let arena = &self.scene.node_arena;
+        std::iter::successors(Some(target), |key| arena.scroll_parent(*key)).find(|key| {
+            arena.get(*key).is_some_and(|n| {
+                n.element.can_scroll_by(delta.0, delta.1)
+                    || n.element.can_scroll_by(-delta.0, -delta.1)
+            })
+        })
+    }
+
+    pub(super) fn stop_scroll_at(&mut self, target: NodeId, delta: Delta) {
+        let mut current = Some(target);
+        while let Some(key) = current {
+            let arena = &self.scene.node_arena;
+            current = arena.scroll_parent(key);
+            let Some(node) = arena.get(key) else { break };
+            let id = node.element.stable_id();
+            drop(node);
+            for (axis, d) in [(ScrollAxis::X, delta.0), (ScrollAxis::Y, delta.1)] {
+                if d != 0.
+                    && self
+                        .transitions
+                        .scroll_transition_plugin
+                        .destination(id, axis)
+                        .is_some()
+                {
+                    self.cancel_scroll_track(id, axis);
+                }
+            }
+        }
+    }
+
+    pub(super) fn scroll_chain(&mut self, target: NodeId, mut delta: Delta, animate: bool) -> bool {
+        if !self.scene.node_arena.interactive(target) || delta == (0., 0.) {
+            return false;
+        }
+        if !animate {
+            self.stop_scroll_at(target, delta);
+            let changed = apply_direct(&self.scene.node_arena, target, delta);
+            if changed {
+                self.frame.pointer_hover_resync_pending = true;
+                self.request_redraw();
+            }
+            return changed;
+        }
+        let mut current = Some(target);
+        let mut changed = false;
+        while let Some(key) = current {
+            let arena = &self.scene.node_arena;
+            current = arena.scroll_parent(key);
+            let Some(node) = arena.get(key) else { break };
+            let id = node.element.stable_id();
+            let actual = node.element.get_scroll_offset();
+            let plugin = &self.transitions.scroll_transition_plugin;
+            // Account for samples queued between frames without speculative writes.
+            let from = (
+                plugin.destination(id, ScrollAxis::X).unwrap_or(actual.0),
+                plugin.destination(id, ScrollAxis::Y).unwrap_or(actual.1),
+            );
+            let destination = node.element.scroll_destination(from, delta);
+            drop(node);
+            if let Some(to) = destination {
+                for (axis, now, start, end) in [
+                    (ScrollAxis::X, actual.0, from.0, to.0),
+                    (ScrollAxis::Y, actual.1, from.1, to.1),
+                ] {
+                    if start == end {
+                        continue;
+                    }
+                    if (now - end).abs() <= 0.001 {
+                        self.cancel_scroll_track(id, axis);
+                        changed = true;
+                    } else {
+                        changed |= self.start_scroll_track(id, axis, now, end);
+                    }
+                }
+                delta = remainder(delta, from, to);
+            } else {
+                changed |= apply_one(&self.scene.node_arena, key, &mut delta);
+            }
+            if delta == (0., 0.) {
+                break;
+            }
+        }
+        if changed {
+            self.frame.pointer_hover_resync_pending = true;
+            self.request_redraw();
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests;

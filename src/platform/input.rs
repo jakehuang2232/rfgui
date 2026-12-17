@@ -32,6 +32,35 @@ pub enum PointerType {
     Touch,
 }
 
+/// Contact identity within one viewport. Hosts assign a stable local number
+/// to each device, keeping backend-specific handles outside the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ContactId {
+    pub device: u64,
+    pub pointer_type: PointerType,
+    pub pointer_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactPhase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+/// A complete direct-contact sample, in logical viewport coordinates.
+/// One contact has one initiating button. Hover and wheel input are independent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatformContact {
+    pub id: ContactId,
+    pub phase: ContactPhase,
+    pub position: (f32, f32),
+    pub button: PlatformPointerButton,
+    pub pressure: f32,
+    pub timestamp: Instant,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlatformPointerEventKind {
     Down(PlatformPointerButton),

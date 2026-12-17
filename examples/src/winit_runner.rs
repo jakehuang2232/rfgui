@@ -4,11 +4,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
-use rfgui::app::{App, AppConfig, AppEvent, WheelConfig};
+use rfgui::app::{App, AppConfig, AppEvent};
 use rfgui::platform::{
     CallbackCursorSink, CallbackRedrawRequester, Clipboard, NullClipboard, PlatformKeyEvent,
     PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PlatformServices,
-    PlatformTextInput, PlatformWheelEvent, PointerType,
+    PlatformTextInput, PointerType,
 };
 use rfgui::time::Instant;
 use rfgui::ui::{next_timer_deadline, run_due_timers};
@@ -20,7 +20,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton,
-    MouseScrollDelta, WindowEvent,
+    WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
@@ -101,7 +101,7 @@ struct Runner {
     /// Whether the cursor is currently inside the window. `DeviceEvent`
     /// drag forwarding only activates when this is false.
     cursor_in_window: bool,
-    touch: crate::winit_touch::PrimaryTouch,
+    touch: crate::winit_touch::TouchDevices,
     /// True while the window is occluded / in background. Winit drops
     /// `request_redraw` calls on hidden windows on some platforms, so the
     /// runner must avoid consuming `redraw_flag` while occluded — otherwise
@@ -328,44 +328,6 @@ impl Runner {
                 },
             );
         }
-    }
-
-    /// Normalize a winit wheel delta into logical-pixel (dx, dy) using
-    /// `config.wheel`. Returns `None` when the result falls inside the
-    /// trackpad deadzone on both axes, so the caller can skip emitting.
-    ///
-    /// - `LineDelta` (mouse wheel ticks) → multiply by `mouse_line_step`
-    ///   on both axes. No deadzone — line ticks are always intentional.
-    /// - `PixelDelta` (trackpad scroll) → convert physical to logical via
-    ///   `Viewport::physical_to_logical_point`, then scale and deadzone.
-    fn normalize_wheel(&mut self, delta: MouseScrollDelta) -> Option<(f32, f32)> {
-        let cfg: WheelConfig = self.config.wheel;
-        let (dx, dy) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (x * cfg.mouse_line_step, y * cfg.mouse_line_step),
-            MouseScrollDelta::PixelDelta(pos) => {
-                // Trackpad deltas come in physical pixels; fold the viewport
-                // scale factor in so downstream logic sees logical pixels.
-                let viewport = self.viewport.as_ref()?;
-                let (lx, ly) = viewport.physical_to_logical_point(pos.x as f32, pos.y as f32);
-                let lx = lx * cfg.touchpad_pixel_scale;
-                let ly = ly * cfg.touchpad_pixel_scale;
-                let lx = if lx.abs() < cfg.touchpad_deadzone {
-                    0.0
-                } else {
-                    lx
-                };
-                let ly = if ly.abs() < cfg.touchpad_deadzone {
-                    0.0
-                } else {
-                    ly
-                };
-                (lx, ly)
-            }
-        };
-        if dx.abs() <= f32::EPSILON && dy.abs() <= f32::EPSILON {
-            return None;
-        }
-        Some((dx, dy))
     }
 
     fn ensure_ready(&mut self) {
@@ -714,7 +676,10 @@ impl Runner {
             | WindowEvent::CursorLeft { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
-                if self.touch.active() => {}
+                if self
+                    .viewport
+                    .as_ref()
+                    .is_some_and(|v| v.active_contact_count() > 0) => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse = Some(position);
                 self.cursor_in_window = true;
@@ -797,22 +762,14 @@ impl Runner {
                     }
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let Some((dx, dy)) = self.normalize_wheel(delta) else {
-                    return;
-                };
-                let position = self.last_mouse_logical.unwrap_or((0.0, 0.0));
-                let wheel = PlatformWheelEvent {
-                    delta_x: -dx,
-                    delta_y: -dy,
-                    position,
-                    modifiers: rfgui::platform::Modifiers::empty(),
-                    delta_mode: rfgui::platform::WheelDeltaMode::Pixel,
-                    phase: rfgui::platform::WheelPhase::Changed,
-                    timestamp: rfgui::time::Instant::now(),
-                };
-                let ev = AppEvent::Wheel(wheel);
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 if let Some(viewport) = self.viewport.as_mut() {
+                    let Some(wheel) =
+                        crate::winit_wheel::wheel_event(viewport, self.config.wheel, delta, phase)
+                    else {
+                        return;
+                    };
+                    let ev = AppEvent::Wheel(wheel);
                     viewport.dispatch_app_event(
                         &ev,
                         PlatformServices {

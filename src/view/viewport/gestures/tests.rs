@@ -1,0 +1,270 @@
+use super::*;
+use crate::platform::{ContactId, ContactPhase::*, HeadlessBackend};
+use crate::style::{Layout, Length, ScrollDirection};
+use crate::ui::{ClickEvent, PointerCancelEvent, rsx};
+use crate::view::Element as Host;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+fn mount(tree: RsxNode) -> Viewport {
+    let mut view = Viewport::new();
+    view.set_size(300, 200);
+    view.render_rsx(&tree).unwrap();
+    view.run_layout_pass();
+    view
+}
+
+fn send(v: &mut Viewport, t: Instant, ms: u64, id: u64, phase: ContactPhase, position: Point) {
+    assert!(v.dispatch_platform_contact(
+        PlatformContact {
+            id: ContactId {
+                device: 1,
+                pointer_id: id,
+                pointer_type: PointerType::Touch
+            },
+            timestamp: t + Duration::from_millis(ms),
+            position,
+            phase,
+            pressure: 1.,
+            button: PointerButton::Left
+        },
+        HeadlessBackend::default().services()
+    ));
+}
+
+#[derive(Clone, Default)]
+struct Log {
+    events: Rc<RefCell<Vec<(Gesture, GesturePhase)>>>,
+    clicks: Rc<Cell<u32>>,
+    cancels: Rc<Cell<u32>>,
+}
+
+fn surface() -> (Viewport, Log) {
+    let log = Log::default();
+    let Log {
+        events,
+        clicks,
+        cancels,
+    } = log.clone();
+    let v = mount(rsx! {
+        <Host style={{width:Length::px(240.),height:Length::px(140.)}}
+            on_gesture={move |e:&mut GestureEvent| events.borrow_mut().push((e.gesture,e.phase))}
+            on_click={move |_:&mut ClickEvent|clicks.set(clicks.get()+1)}
+            on_pointer_cancel={move |_:&mut PointerCancelEvent|cancels.set(cancels.get()+1)}
+        />
+    });
+    (v, log)
+}
+
+#[test]
+fn tap_double_tap_and_stationary_long_press_use_sample_time() {
+    let (mut v, log) = surface();
+    let t = Instant::now();
+    for id in 1..=3 {
+        send(&mut v, t, 100 * id, id, Down, (20., 20.));
+        if id != 3 {
+            send(&mut v, t, 100 * id + 20, id, Up, (21., 20.));
+        }
+    }
+    let deadline = t + Duration::from_millis(800);
+    assert_eq!(
+        v.gesture_frame_request(),
+        AnimationFrameRequest::At(deadline)
+    );
+    v.tick_gestures(deadline - Duration::from_millis(1));
+    assert_eq!(log.events.borrow().len(), 2);
+    v.tick_gestures(deadline);
+    v.tick_gestures(deadline + Duration::from_millis(10));
+    send(&mut v, t, 900, 3, Up, (20., 20.));
+    assert_eq!(log.clicks.get(), 2);
+    assert_eq!(
+        &*log.events.borrow(),
+        &[Gesture::Tap, Gesture::DoubleTap, Gesture::LongPress]
+            .map(|g| (g, GesturePhase::Recognized))
+    );
+    assert_eq!(v.gesture_frame_request(), AnimationFrameRequest::None);
+}
+
+#[test]
+fn returning_to_press_after_75_pixels_never_clicks() {
+    let (mut v, log) = surface();
+    let t = Instant::now();
+    for (ms, phase, x) in [
+        (0, Down, 20.),
+        (16, Move, 95.),
+        (32, Move, 20.),
+        (48, Up, 20.),
+    ] {
+        send(&mut v, t, ms, 1, phase, (x, 20.));
+    }
+    assert_eq!(log.cancels.get(), 1);
+    assert_eq!(log.clicks.get(), 0);
+    assert_eq!(
+        &*log.events.borrow(),
+        &[
+            (Gesture::Pan { delta: (75., 0.) }, GesturePhase::Started),
+            (Gesture::Pan { delta: (-75., 0.) }, GesturePhase::Changed),
+            (Gesture::Pan { delta: (0., 0.) }, GesturePhase::Ended)
+        ]
+    );
+}
+
+#[test]
+fn compatibility_press_without_a_gesture_listener_also_rejects_out_and_back() {
+    let n = Rc::new(Cell::new(0));
+    let calls = n.clone();
+    let mut v = mount(
+        rsx! {<Host style={{width:Length::px(220.),height:Length::px(120.)}}
+        on_click={move |_:&mut ClickEvent|calls.set(calls.get()+1)}/>},
+    );
+    let t = Instant::now();
+    for (ms, phase, x) in [
+        (0, Down, 20.),
+        (16, Move, 95.),
+        (32, Move, 20.),
+        (48, Up, 20.),
+    ] {
+        send(&mut v, t, ms, 1, phase, (x, 20.));
+    }
+    assert_eq!(n.get(), 0);
+}
+
+#[test]
+fn two_fingers_share_one_target_and_cancel_the_press_once() {
+    let (mut v, log) = surface();
+    let t = Instant::now();
+    send(&mut v, t, 0, 1, Down, (20., 20.));
+    send(&mut v, t, 1, 2, Down, (60., 20.));
+    send(&mut v, t, 2, 2, Move, (20., 100.));
+    send(&mut v, t, 3, 1, Cancel, (20., 20.));
+    send(&mut v, t, 4, 2, Up, (20., 100.));
+    assert_eq!(log.cancels.get(), 1);
+    assert_eq!(log.clicks.get(), 0);
+    let events = log.events.borrow();
+    assert_eq!(events.len(), 4);
+    for (chunk, phase) in events
+        .chunks_exact(2)
+        .zip([GesturePhase::Started, GesturePhase::Cancelled])
+    {
+        assert_eq!(chunk[0], (Gesture::Pinch { scale: 2. }, phase));
+        assert_eq!(
+            chunk[1],
+            (
+                Gesture::Rotate {
+                    radians: std::f32::consts::FRAC_PI_2
+                },
+                phase
+            )
+        );
+    }
+}
+
+fn scrollable() -> Viewport {
+    mount(
+        rsx! {<Host style={{width:Length::px(180.),height:Length::px(110.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+            <Host style={{width:Length::px(180.),height:Length::px(1200.)}}/>
+        </Host>},
+    )
+}
+fn y(v: &Viewport) -> f32 {
+    let arena = v.node_arena();
+    arena
+        .get(arena.roots()[0])
+        .unwrap()
+        .element
+        .get_scroll_offset()
+        .1
+}
+fn fling(t: Instant) -> Viewport {
+    let mut v = scrollable();
+    send(&mut v, t, 0, 1, Down, (20., 95.));
+    send(&mut v, t, 20, 1, Move, (22., 55.));
+    send(&mut v, t, 21, 1, Up, (22., 55.));
+    assert_eq!(y(&v), 40.);
+    assert_eq!(v.gesture_frame_request(), AnimationFrameRequest::NextFrame);
+    v
+}
+
+#[test]
+fn inertia_depends_on_elapsed_time_and_stops_on_new_input_or_focus_loss() {
+    let t = Instant::now();
+    let mut a = fling(t);
+    let mut b = fling(t);
+    for i in 1..=10 {
+        a.tick_gestures(t + Duration::from_millis(21 + i * 10));
+    }
+    b.tick_gestures(t + Duration::from_millis(121));
+    let before = y(&a);
+    assert!((before - 190.396).abs() < 0.01, "{before}");
+    assert!((y(&b) - before).abs() < 0.01);
+    send(&mut a, t, 125, 2, Down, (10., 30.));
+    b.set_host_focus(false);
+    for v in [&mut a, &mut b] {
+        v.tick_gestures(t + Duration::from_millis(150));
+        assert!((y(v) - before).abs() < 0.01);
+        assert_eq!(v.gesture_frame_request(), AnimationFrameRequest::None);
+    }
+}
+
+#[test]
+fn cancelled_or_stationary_release_does_not_start_inertia() {
+    for (phase, ms) in [(Cancel, 22), (Up, 200)] {
+        let mut v = scrollable();
+        let t = Instant::now();
+        send(&mut v, t, 0, 1, Down, (20., 95.));
+        send(&mut v, t, 20, 1, Move, (22., 55.));
+        send(&mut v, t, ms, 1, phase, (22., 55.));
+        assert_eq!(v.gesture_frame_request(), AnimationFrameRequest::None);
+        assert_eq!(y(&v), 40.);
+    }
+}
+
+#[test]
+fn raw_route_survives_scroll_takeover_and_pan_can_override_the_default() {
+    use crate::ui::ContactEvent;
+    for prevent in [false, true] {
+        let raw = Rc::new(RefCell::new(Vec::new()));
+        let calls = raw.clone();
+        let mut v = mount(rsx! {
+            <Host style={{width:Length::px(180.),height:Length::px(110.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}
+                on_gesture={move |e:&mut GestureEvent|{
+                    if prevent && e.phase==GesturePhase::Started{e.meta.prevent_default();}
+                }}>
+                <Host style={{width:Length::px(180.),height:Length::px(1200.)}}
+                    on_contact={move |e:&mut ContactEvent|calls.borrow_mut().push(e.sample.phase)}/>
+            </Host>
+        });
+        let t = Instant::now();
+        for (ms, phase, pos) in [
+            (0, Down, 80.),
+            (10, Move, 60.),
+            (20, Move, 40.),
+            (22, Up, 40.),
+        ] {
+            send(&mut v, t, ms, 1, phase, (20., pos));
+        }
+        assert_eq!(&*raw.borrow(), &[Down, Move, Move, Up]);
+        assert_eq!(y(&v), if prevent { 0. } else { 40. });
+    }
+}
+
+#[test]
+fn disabling_inertia_and_deactivation_clear_frame_work() {
+    let t = Instant::now();
+    let mut v = fling(t);
+    v.set_gesture_config(GestureConfig {
+        inertia: false,
+        ..v.gesture_config()
+    });
+    v.tick_gestures(t + Duration::from_millis(51));
+    assert_eq!(y(&v), 40.);
+    let (mut v, log) = surface();
+    send(&mut v, t, 0, 1, Down, (20., 20.));
+    v.set_host_focus(false);
+    v.tick_gestures(t + Duration::from_secs(1));
+    assert_eq!(log.cancels.get(), 1);
+    assert!(log.events.borrow().is_empty());
+    assert_eq!(v.gesture_frame_request(), AnimationFrameRequest::None);
+}

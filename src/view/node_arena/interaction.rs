@@ -7,6 +7,9 @@ use crate::ui::{FocusRing, NodeState, PropValue};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InteractionProperties {
     pub semantics: Option<std::rc::Rc<crate::ui::Semantics>>,
+    pub on_gesture: Option<std::rc::Rc<crate::ui::GestureHandler>>,
+    pub on_pointer_cancel: Option<std::rc::Rc<crate::ui::PointerCancelHandler>>,
+    pub on_contact: Option<std::rc::Rc<crate::ui::ContactHandler>>,
     pub on_adjust: Option<std::rc::Rc<crate::ui::AdjustHandler>>,
     /// A modal boundary is independent of painting and popup stacking.
     pub modal: bool,
@@ -36,6 +39,9 @@ pub(crate) fn is_interaction_prop(name: &str) -> bool {
     matches!(
         name,
         "semantics"
+            | "on_gesture"
+            | "on_pointer_cancel"
+            | "on_contact"
             | "on_adjust"
             | "modal"
             | "keyboard_activation"
@@ -59,6 +65,27 @@ impl InteractionProperties {
     }
 
     pub(crate) fn apply(&mut self, name: &str, value: Option<&PropValue>) -> Result<(), String> {
+        if name == "on_gesture" {
+            self.on_gesture = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
+        if name == "on_pointer_cancel" {
+            self.on_pointer_cancel = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
+        if name == "on_contact" {
+            self.on_contact = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
         if name == "on_adjust" {
             self.on_adjust = value
                 .cloned()

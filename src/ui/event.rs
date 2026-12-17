@@ -861,6 +861,51 @@ impl KeyEventData {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GesturePhase {
+    Recognized,
+    Started,
+    Changed,
+    Ended,
+    Cancelled,
+}
+
+/// Pan deltas are logical pixels since the previous sample. Pinch scale
+/// and clockwise rotation (radians) are relative to the initial pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    Tap,
+    DoubleTap,
+    LongPress,
+    Pan { delta: (f32, f32) },
+    Pinch { scale: f32 },
+    Rotate { radians: f32 },
+}
+
+#[derive(Debug, Clone)]
+pub struct GestureEvent<'d> {
+    pub meta: EventMeta<'d>,
+    pub gesture: Gesture,
+    pub phase: GesturePhase,
+    pub position: (f32, f32),
+    pub timestamp: crate::time::Instant,
+    pub contact: crate::platform::ContactId,
+}
+
+#[derive(Debug, Clone)]
+pub struct PointerCancelEvent<'d> {
+    pub meta: EventMeta<'d>,
+    pub pointer: PointerEventData,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContactEvent<'d> {
+    pub meta: EventMeta<'d>,
+    pub sample: crate::platform::PlatformContact,
+    pub is_primary: bool,
+    pub local_position: (f32, f32),
+}
+
 #[derive(Debug, Clone)]
 pub struct PointerDownEvent<'d> {
     pub meta: EventMeta<'d>,
@@ -1417,6 +1462,13 @@ impl<A: 'static, B: 'static> Handler<dyn FnMut(A, B)> {
 }
 
 pub type OnPointerDown = Handler<dyn FnMut(&mut PointerDownEvent)>;
+pub type GestureHandler = Handler<dyn FnMut(&mut GestureEvent)>;
+impl Eq for GestureHandler {}
+pub type PointerCancelHandler = Handler<dyn FnMut(&mut PointerCancelEvent)>;
+impl Eq for PointerCancelHandler {}
+pub type ContactHandler = Handler<dyn FnMut(&mut ContactEvent)>;
+impl Eq for ContactHandler {}
+
 pub type OnPointerUp = Handler<dyn FnMut(&mut PointerUpEvent)>;
 pub type OnPointerMove = Handler<dyn FnMut(&mut PointerMoveEvent)>;
 pub type OnPointerEnter = Handler<dyn FnMut(&mut PointerEnterEvent)>;
@@ -1623,6 +1675,9 @@ macro_rules! impl_into_event_handler_prop {
     };
 }
 
+impl_handler_prop!(GestureHandler, GestureEvent);
+impl_handler_prop!(PointerCancelHandler, PointerCancelEvent);
+impl_handler_prop!(ContactHandler, ContactEvent);
 impl_handler_prop!(PointerDownHandlerProp, PointerDownEvent);
 impl_handler_prop!(PointerUpHandlerProp, PointerUpEvent);
 impl_handler_prop!(PointerMoveHandlerProp, PointerMoveEvent);

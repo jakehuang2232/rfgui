@@ -188,6 +188,10 @@ impl RsxComponent<SliderProps> for Slider {
                     },
                 }}
                 on_key_down={key_down}
+                on_pointer_cancel={{
+                    let dragging=dragging_binding.clone();
+                    rfgui::ui::PointerCancelHandler::new(move |_| dragging.set(false))
+                }}
                 on_pointer_down={mouse_down}
                 on_pointer_move={mouse_move}
                 on_pointer_up={mouse_up}

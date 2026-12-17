@@ -471,9 +471,13 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
         let enter = focus.clone();
         let on_focus = rfgui::ui::on_focus(move |e| {
             if e.meta.target_id() == e.meta.current_target_id() {
-                enter.set(true);
+                enter.set(!matches!(
+                    e.reason,
+                    rfgui::ui::FocusReason::Pointer | rfgui::ui::FocusReason::WindowActivation
+                ));
             }
         });
+        let keyboard_focus = focus.clone();
         let on_blur = rfgui::ui::on_blur(move |e| {
             if e.meta.target_id() == e.meta.current_target_id() {
                 focus.set(false);
@@ -522,6 +526,7 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
                 }
                 _ => return,
             };
+            keyboard_focus.set(true);
             cursor.set(Some(rows[next.unwrap_or(index)].value.clone()));
             serial.update(|s| *s = s.wrapping_add(1));
             event.meta.mark_handled();
@@ -882,6 +887,11 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
             }
             let dx = event.pointer.viewport_x - start_x;
             let dy = event.pointer.viewport_y - start_y;
+            if event.pointer.pointer_type == rfgui::platform::PointerType::Touch
+                && dy.abs() >= dx.abs()
+            {
+                return;
+            }
             if (dx * dx + dy * dy).sqrt() < DRAG_THRESHOLD_PX {
                 return;
             }
@@ -1051,6 +1061,10 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
             on_click={click}
             on_pointer_down={pointer_down}
             on_pointer_move={pointer_move}
+            on_pointer_cancel={{
+                let pending=pending_drag_cell.clone();
+                rfgui::ui::PointerCancelHandler::new(move |_| *pending.borrow_mut()=None)
+            }}
             on_pointer_up={pointer_up}
             on_drag_start={drag_start}
             on_drag_over={drag_over}
