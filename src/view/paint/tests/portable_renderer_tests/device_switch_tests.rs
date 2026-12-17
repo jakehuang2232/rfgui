@@ -7,7 +7,7 @@ pub(super) async fn run(
     // WebGPU consumes an adapter on requestDevice; acquire a fresh adapter
     // using the same hardware validation as the initial device.
     let adapter = request_adapter(instance).await?;
-    let second = request_gpu(&adapter).await?;
+    let second = request_gpu(&adapter, first.progress).await?;
     assert_ne!(
         first.device, second.device,
         "must exercise distinct devices"
@@ -28,7 +28,7 @@ pub(super) async fn run(
                 let mut viewport = Viewport::new();
                 viewport.install_single_viewport_forest_for_test(fixture.arena, fixture.roots);
                 let label = format!("device switch {step} {scene:?} DPR={dpr}");
-                progress(&label);
+                (gpu.progress)(&label);
                 begin(&mut viewport, gpu, EXTENT, dpr)?;
                 let observed = viewport
                     .render_single_viewport_scene_for_test()

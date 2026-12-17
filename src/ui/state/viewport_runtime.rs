@@ -85,8 +85,12 @@ impl RuntimeData {
     }
 }
 
+pub(crate) fn current_asset_loader() -> crate::platform::AssetLoader {
+    active().asset_loader.clone()
+}
+
 impl ViewportRuntime {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(asset_loader: crate::platform::AssetLoader) -> Self {
         let id = NEXT_ID.with(|next| {
             let id = next
                 .get()
@@ -97,6 +101,7 @@ impl ViewportRuntime {
         });
         let data = Rc::new(RuntimeData {
             id,
+            asset_loader,
             ..Default::default()
         });
         LIVE.with(|live| live.borrow_mut().insert(id.0, Rc::downgrade(&data)));
@@ -178,6 +183,7 @@ macro_rules! runtime_fields {
         #[derive(Default)]
         pub(super) struct RuntimeData {
             id: RuntimeId,
+            asset_loader: crate::platform::AssetLoader,
             pub(super) closed: Cell<bool>,
             pub(super) timers: Timers,
             actions: RefCell<Vec<crate::ui::ViewportAction>>,

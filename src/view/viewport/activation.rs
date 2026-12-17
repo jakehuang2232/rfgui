@@ -139,8 +139,12 @@ impl Viewport {
             bounds.x + bounds.width * 0.5,
             bounds.y + bounds.height * 0.5,
         );
-        let mut pointer =
-            dispatch::synthetic_pointer_data(center, modifiers, UiPointerButtons::default());
+        let mut pointer = dispatch::pointer_data_for_sample(
+            Default::default(),
+            center,
+            modifiers,
+            UiPointerButtons::default(),
+        );
         pointer.timestamp = timestamp;
         let event = ClickEvent {
             meta,

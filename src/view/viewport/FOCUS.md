@@ -374,14 +374,33 @@ Apple M5 上的一次 Release 量測，單位為微秒。先用小樹暖機，�
 | 原生事件 | `--verify-routing` 四階段通過。向兩個原生視窗注入 winit 焦點與指標事件，確認 A 暫停時只保留邏輯焦點、B 不繼承、A 恢復，關閉 A 後 B 可繼續操作。 |
 | 組字轉接 | Viewport 工作階段與 winit 轉接測試通過。用注音與日文假名測試更新、選字確認、切換視窗與丟棄過期確認。 |
 | Metal 離屏 | 焦點框、游標、捲動座標、控制項、渲染排程及 IME 生命週期等 26 項 GPU 離屏測試通過。 |
-| 原生可見呈現 | 待驗。遠端桌面鎖定時，最後一次 `--verify` 兩窗各嘗試取得表面 20 次，提交與 present 都是 0，驗收失敗。 |
-| 實體鍵盤、系統注音、系統日文輸入法 | 三項各自待驗。需在可見桌面操作並觀察欄位內容與候選窗。 |
+| 原生可見呈現 | macOS 分成兩個獨立視窗時通過。系統偏好為「永遠」使用分頁時，預設 `--verify` 仍會逾時。 |
+| 實體鍵盤 | 已記錄 Name → Email → Name，過程跳過 Disabled。說明視窗中 Shift+Tab 從 Back 移到 Done，關閉後回到 Name。 |
+| 系統中文輸入法 | 原生組字更新後收到一次長度 2 的確認，Name 更新至長度 2。再次組字時切換 App，回來後未收到額外確認，Email 沒有變更事件。 |
+| 系統日文輸入法 | 本輪依使用者指定不測。 |
+
+#### 2026-12-17 原生驗收紀錄
+
+macOS 27.3（26C62），顯示縮放 2×。以 `renderer-perf` 執行 `multi_window`。當 `AppleWindowTabbingMode=always`，系統只列出一個可見視窗，另一個視窗兩次測試分別有 19、20 次取得表面失敗，皆停在階段 0。僅對測試程序指定手動分頁後，四階段通過，系統偏好保持不變。
+
+| 階段 | A 計數 / present | B 計數 / present |
+| --- | --- | --- |
+| 0 首幀 | 0 / 1 | 100 / 1 |
+| 1 更新 A | 1 / 2 | 100 / 1 |
+| 2 暫停及恢復後關閉 A | 已關閉 | 100 / 2 |
+| 3 取消觸控後再點按 B | 已關閉 | 101 / 3 |
+
+最終訊息為 `two-window verification passed (routing and presentation)`。雙視窗測試透過 winit 注入輸入事件，另以 `focus_navigation` 驗收實體鍵盤和系統組字。
+
+原生範例只記錄焦點、組字和確認長度。焦點框、空白鍵放開時機、切回 App 的選取範圍、實際使用的注音輸入法、候選窗位置與組字取消後的畫面仍待操作者確認。
 
 ```sh
 cargo test --locked -p rfgui --test focus_navigation
 cargo test --locked -p examples --lib winit_ime
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
+# macOS 自動合併分頁時，僅對本次程序指定手動分頁
+cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify -AppleWindowTabbingMode manual
 cargo run --locked -p examples --example focus_navigation
 ```
 

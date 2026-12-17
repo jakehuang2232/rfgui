@@ -6,11 +6,13 @@ import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const directory = resolve(process.argv[2] || 'target/browser-focus');
+const directory = resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || 'target/browser-focus');
+const assets = process.argv.includes('--assets') ?
+  (await import('./test-browser-assets.mjs')).assetFixture(directory) : null;
 const executable = process.env.CHROME_BIN || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : 'google-chrome');
-const index = `<!doctype html><meta charset="utf-8"><title>Starting</title>
+const index = (module = "rfgui", fonts = []) => `<!doctype html><meta charset="utf-8"><title>Starting</title>
 <button id="before">Before</button>
 <canvas id="app-canvas" data-rfgui-semantics tabindex="0" style="width:340px;height:280px"></canvas>
 <button id="after">After</button>
@@ -20,12 +22,19 @@ addEventListener("error", e => globalThis.failure = e.error?.stack || e.message)
 addEventListener("unhandledrejection", e => globalThis.failure = String(e.reason));
 const original = console.error;
 console.error = (...args) => { globalThis.lastError = args.join(" "); original(...args); };
-const {default: init} = await import("/rfgui.js");
+globalThis.__RFGUI_FONT_URLS__ = ${JSON.stringify(fonts)};
+const {default: init} = await import("/${module}.js");
 await init();
 </script>`;
 const server = createServer(async (request, response) => {
   try {
-    if (request.url === '/') { response.setHeader('content-type', 'text/html'); response.end(index); return; }
+    if (assets && await assets.serve(request.url, response, index)) return;
+    if (request.url === '/') { response.setHeader('content-type', 'text/html'); response.end(index('rfgui', ['/focus-font.ttf'])); return; }
+    if (request.url === '/focus-font.ttf') {
+      response.setHeader('content-type', 'font/ttf');
+      response.end(await readFile(new URL('../examples/assets/NotoSans-Regular.ttf', import.meta.url)));
+      return;
+    }
     const files = { '/rfgui.js': 'text/javascript', '/rfgui_bg.wasm': 'application/wasm' };
     if (!files[request.url]) { response.writeHead(404).end(); return; }
     response.setHeader('content-type', files[request.url]);
@@ -254,11 +263,27 @@ try {
   await evaluate(`document.querySelector('#app-canvas-semantics [aria-label="Done"]').click()`);
   await expectModalFocus('accessibility click','Email');
   await checkTree('dismissed', fields, [['dialog','Keyboard help']]);
+  // Hit the visible Done button via the canvas, independent of the DOM action.
+  await modalKey('F2',113,'Back');
+  await call('Emulation.setTouchEmulationEnabled', {enabled:true}, sessionId);
+  const touchPoint = await evaluate(`(() => {
+    const rect = document.getElementById('app-canvas').getBoundingClientRect();
+    return { x:rect.left + 110, y:rect.top + 194, id:7, force:0.75 };
+  })()`);
+  await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint]}, sessionId);
+  await expectModalFocus('touch down','Done');
+  await call('Input.dispatchTouchEvent', {type:'touchCancel', touchPoints:[]}, sessionId);
+  await checkTree('touch cancelled', [['dialog','Keyboard help'],['button','Done']]);
+  await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint]}, sessionId);
+  await call('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]}, sessionId);
+  await expectModalFocus('touch tap','Email');
+  await call('Emulation.setTouchEmulationEnabled', {enabled:false}, sessionId);
   await evaluate(`document.querySelector('#app-canvas-semantics [aria-label="Name"]').focus()`);
   await expectModalFocus('accessibility focus','Name');
   await tab(false,'app-canvas','Email');
   await tab(false,'after');
   const report = {browser:version.product, steps, composition, accessibility};
+  if (assets) report.assets = await assets.check((method, params) => call(method, params, sessionId));
   console.log(JSON.stringify(report));
   await writeFile(join(directory,'browser-result.json'),JSON.stringify(report,null,2)+'\n');
 } catch (error) {

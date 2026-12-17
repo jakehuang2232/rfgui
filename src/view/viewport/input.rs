@@ -56,6 +56,7 @@ pub(super) struct InputState {
     pub pointer_capture_node_id: Option<crate::view::node_arena::NodeKey>,
     pub hovered_node_id: Option<crate::view::node_arena::NodeKey>,
     pub pointer_position_viewport: Option<(f32, f32)>,
+    pub pointer: PointerSample,
     pub pending_click: Option<PendingClick>,
     pub keyboard_press: Option<super::activation::KeyboardPress>,
     /// Last fired click, kept to compute `click_count` for consecutive
@@ -96,7 +97,26 @@ pub struct DragState {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(super) struct PointerSample {
+    pub id: u64,
+    pub kind: PointerType,
+    pub pressure: f32,
+}
+
+impl Default for PointerSample {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            kind: PointerType::Mouse,
+            pressure: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(super) struct PendingClick {
+    pub pointer_id: u64,
+    pub pointer_type: PointerType,
     pub button: PointerButton,
     pub target_id: crate::view::node_arena::NodeKey,
     pub viewport_x: f32,
@@ -105,6 +125,8 @@ pub(super) struct PendingClick {
 
 #[derive(Debug, Clone, Copy)]
 pub struct LastClick {
+    pub pointer_id: u64,
+    pub pointer_type: PointerType,
     pub button: PointerButton,
     pub target_id: crate::view::node_arena::NodeKey,
     pub viewport_x: f32,

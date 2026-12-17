@@ -1,26 +1,22 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::absolute_normalized_path;
 use super::{
     ImageEntry, ImageRegistry, ImageSourceIdentity, ImageState, acquire_source_entry,
     evict_image_entries_under_pressure, release_source_entry, remove_registry_entry,
 };
+#[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
+use crate::platform::assets::absolute_normalized_path;
 use crate::view::ImageSource;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::{Path, PathBuf};
+#[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
+use std::path::Path;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+use std::path::PathBuf;
 use std::sync::Arc;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn path_identity(value: &str) -> super::NormalizedPathIdentity {
-    Arc::new(PathBuf::from(value))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn path_identity(value: &str) -> super::NormalizedPathIdentity {
-    Arc::from(value)
+fn path_identity(value: &str) -> super::AssetPath {
+    crate::platform::AssetLoader::default().key(value.as_ref())
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
 fn normalize_relative_path_without_fs_resolution() {
     let path = absolute_normalized_path(Path::new("./examples/../examples/assets/test.png"));
     let text = path.to_string_lossy();
@@ -37,8 +33,9 @@ fn normalized_native_path_identity_preserves_non_utf8_os_bytes() {
 
     let left = PathBuf::from(OsString::from_vec(vec![b'a', 0xff]));
     let right = PathBuf::from(OsString::from_vec(vec![b'a', 0xfe]));
-    let (_, left) = super::normalized_path_key(&left);
-    let (_, right) = super::normalized_path_key(&right);
+    let loader = crate::platform::AssetLoader::default();
+    let left = loader.key(&left);
+    let right = loader.key(&right);
     assert_ne!(left, right);
 }
 

@@ -36,8 +36,13 @@ pub enum PointerType {
 pub enum PlatformPointerEventKind {
     Down(PlatformPointerButton),
     Up(PlatformPointerButton),
-    Move { x: f32, y: f32 },
+    Move {
+        x: f32,
+        y: f32,
+    },
     Click(PlatformPointerButton),
+    /// The host abandoned an active contact. No release or click follows.
+    Cancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,7 +104,7 @@ bitflags! {
     /// Modifier key state (modifier keys held + lock states).
     ///
     /// Shared by keyboard and pointer events. Use [`Modifiers::command`] for
-    /// the platform-canonical shortcut modifier (Cmd on macOS, Ctrl elsewhere).
+    /// the platform-canonical shortcut modifier (Cmd on macOS and iOS, Ctrl elsewhere).
     /// Use [`Modifiers::exactly`] for shortcut matching (ignores lock state).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Modifiers: u8 {
@@ -144,14 +149,14 @@ impl Modifiers {
     }
 
     /// Platform-canonical primary shortcut modifier.
-    /// macOS: `META` (Cmd); others: `CTRL`.
+    /// Uses Cmd on macOS and iOS, Ctrl on other targets.
     #[inline]
     pub fn command(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             self.meta()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         {
             self.ctrl()
         }

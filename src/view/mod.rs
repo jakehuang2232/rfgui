@@ -18,9 +18,9 @@ pub mod popup_stack;
 pub(crate) mod raster_cost;
 pub mod render_pass;
 mod resource_redraw;
-#[cfg(all(feature = "renderer-test-support", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "renderer-test-support", feature = "background-workers", not(target_arch = "wasm32")))]
 #[doc(hidden)]
-pub use resource_redraw::hold_next_resource_load_for_test;
+pub use crate::platform::assets::hold_next_resource_load_for_test;
 mod renderer_adapter;
 #[cfg(test)]
 mod renderer_adapter_tests;
@@ -34,10 +34,6 @@ pub mod viewport;
 pub(crate) mod test_support;
 
 pub use debug::DebugType;
-#[cfg(target_arch = "wasm32")]
-pub use font_system::load_browser_fonts;
-#[cfg(target_arch = "wasm32")]
-pub use font_system::load_web_font_from_url;
 pub use font_system::register_font_bytes;
 pub use font_system::set_default_font_families;
 pub use host_element::{

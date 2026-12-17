@@ -29,7 +29,7 @@ fn document_intrinsic_transition_marks_layout_while_slot_remains_loading() {
 }
 
 #[test]
-fn normalized_equivalent_path_source_keeps_document_and_raster_state() {
+fn path_equivalence_follows_the_active_asset_transport() {
     let relative = std::path::PathBuf::from("target/nonexistent-equivalent.svg");
     let absolute = std::env::current_dir().unwrap().join(&relative);
     let mut svg = Svg::new_with_id(8, SvgSource::Path(relative));
@@ -40,9 +40,17 @@ fn normalized_equivalent_path_source_keeps_document_and_raster_state() {
 
     svg.set_source(SvgSource::Path(absolute));
 
-    assert_eq!(svg.source_key, document_key);
-    assert_eq!(svg.active_raster_request, Some(marker));
-    assert!(svg.local_dirty_flags().is_empty());
+    if cfg!(all(feature = "filesystem-assets", not(target_arch = "wasm32"))) {
+        assert_eq!(svg.source_key, document_key);
+        assert_eq!(svg.active_raster_request, Some(marker));
+        assert!(svg.local_dirty_flags().is_empty());
+    } else {
+        // Without a filesystem transport, the engine cannot resolve a relative
+        // asset name against the process working directory.
+        assert_ne!(svg.source_key, document_key);
+        assert_ne!(svg.active_raster_request, Some(marker));
+        assert!(!svg.local_dirty_flags().is_empty());
+    }
 }
 
 #[test]

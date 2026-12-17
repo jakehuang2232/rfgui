@@ -564,14 +564,11 @@ impl EventTarget for TextArea {
             self.navigate_next_tab = false;
         }
         let shortcut = modifiers.ctrl() || modifiers.meta();
-        // Word-grain modifier: Alt on macOS, Ctrl on Win/Linux. Ctrl on
-        // macOS is reserved for system gestures (Mission Control / Spaces),
-        // so don't mix it in there.
-        let word = modifiers.alt() || (cfg!(not(target_os = "macos")) && modifiers.ctrl());
-        // macOS Cmd+Arrow jumps to line / document edges (TextEdit / Safari).
-        // Win/Linux equivalents are Home / End / Ctrl+Home / Ctrl+End and
-        // route through the dedicated `Key::Home` / `Key::End` branches.
-        let line_jump = cfg!(target_os = "macos") && modifiers.meta();
+        // Apple hardware keyboards use Option for words and Cmd for line edges.
+        // Ctrl+Arrow is word navigation on Windows and Linux.
+        let apple_keyboard = cfg!(any(target_os = "macos", target_os = "ios"));
+        let word = modifiers.alt() || (!apple_keyboard && modifiers.ctrl());
+        let line_jump = apple_keyboard && modifiers.meta();
         let mut handled = true;
         let content_revision = self.unified_ifc_source_revision.get();
 

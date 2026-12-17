@@ -1,19 +1,15 @@
 //! `App` trait and supporting types — the contract between user code and
 //! any backend runner.
 //!
-//! Current state: `App` is the platform-neutral contract that host runners
-//! call into, while some temporary backend helpers still live under
-//! `crate::platform`. Target state: the rfgui engine ships only this
-//! abstraction boundary; concrete event-loop glue (winit, web, custom) lives
-//! in `examples/` or downstream crates. The trait intentionally knows nothing
-//! about `winit`, `web_sys`, or any specific platform.
+//! The engine owns the app lifecycle. Host runners supply platform services
+//! and adapt their events to this API.
 //!
 //! Flow per frame / event batch:
 //!   1. Host drains its platform events, wraps each in an `AppEvent`, and
 //!      calls `App::on_event(...)`.
 //!   2. Host calls `App::build(...)` inside a root render to get a fresh,
 //!      resolved `RsxNode` tree.
-//!   3. Host hands the tree to `Viewport::render(...)`.
+//!   3. The viewport commits and paints the tree in `render_frame`.
 //!   4. Host drains `Viewport::drain_platform_requests()` and applies the
 //!      cursor / clipboard / redraw requests to the real host window.
 

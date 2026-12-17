@@ -43,5 +43,16 @@ pub struct HeadlessBackend {
     pub redraw: NullRedrawRequester,
 }
 
+impl HeadlessBackend {
+    /// Borrow the same portable services used by a host runner.
+    pub fn services(&mut self) -> super::PlatformServices<'_> {
+        super::PlatformServices {
+            clipboard: &mut self.clipboard,
+            cursor: &mut self.cursor,
+            redraw: &self.redraw,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

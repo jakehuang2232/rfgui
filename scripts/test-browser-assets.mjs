@@ -1,0 +1,89 @@
+// A companion page for test-browser-focus.mjs. Wait for the first presented
+// frame before replying, so a synchronous initial render cannot hide lost wakes.
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {setTimeout as pause} from 'node:timers/promises';
+
+export function assetFixture(directory) {
+  const requested = [];
+  const waiting = [];
+  const responses = new Map([
+    ['/pixel.png', ['image/png', Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64')]],
+    ['/square.svg', ['image/svg+xml',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>']],
+    ['/missing.png', null],
+  ]);
+  let released = false;
+  async function serve(url, response, index) {
+    if (url === '/assets') {
+      response.setHeader('content-type', 'text/html');
+      response.end(index('browser_assets', ['/NotoSans.ttf']));
+    } else if (url === '/browser_assets.js' || url === '/browser_assets_bg.wasm') {
+      response.setHeader('content-type', url.endsWith('.js') ? 'text/javascript' : 'application/wasm');
+      response.end(await readFile(join(directory, url.slice(1))));
+    } else if (url === '/NotoSans.ttf') {
+      requested.push(url);
+      response.end(await readFile(new URL('../examples/assets/NotoSans-Regular.ttf', import.meta.url)));
+    } else if (responses.has(url)) {
+      requested.push(url);
+      const reply = () => {
+        const data = responses.get(url);
+        if (data) response.writeHead(200, {'Content-Type': data[0]}).end(data[1]);
+        else response.writeHead(404).end();
+      };
+      if (released) reply();
+      else waiting.push(reply);
+    } else return false;
+    return true;
+  }
+
+  async function check(call) {
+    const evaluate = async expression => {
+      const {result, exceptionDetails} = await call('Runtime.evaluate',
+        {expression, returnByValue:true, awaitPromise:true});
+      if (exceptionDetails) throw new Error(JSON.stringify(exceptionDetails));
+      return result.value;
+    };
+    const origin = await evaluate('location.origin');
+    await call('Page.navigate', {url: origin + '/assets'});
+    for (let i = 0; i < 300; i++) {
+      await pause(50);
+      const ready = await evaluate(`location.pathname === '/assets' && globalThis.ready &&
+        document.querySelector("#app-canvas-semantics")?.textContent.includes("Pending")`);
+      if (ready && waiting.length === 3) break;
+      if (i === 299) throw new Error('Pending requests: ' + JSON.stringify(requested));
+    }
+    released = true;
+    for (const reply of waiting) reply();
+    const clip = await evaluate(`(() => {
+      const {x,y} = document.querySelector("canvas").getBoundingClientRect();
+      return {x,y,width:200,height:120,scale:1};
+    })()`);
+    let actual;
+    for (let i = 0; i < 80; i++) {
+      await pause(60);
+      const {data} = await call('Page.captureScreenshot', {format:'png', clip});
+      actual = await evaluate(`(async () => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,${data}';
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 200;
+        canvas.height = 120;
+        const c = canvas.getContext('2d');
+        c.drawImage(image,0,0,200,120);
+        const sample = y => [...c.getImageData(20,y,1,1).data];
+        const ink = c.getImageData(0,80,180,40).data.some((v,i) => i%4 !== 3 && v < 160);
+        return {png:sample(20),svg:sample(60),ink,
+          text:document.querySelector('#app-canvas-semantics')?.textContent,
+          failure:globalThis.failure || globalThis.lastError};
+      })()`);
+      if (actual.failure || requested.length !== 4) break;
+      if (String(actual.png) === '255,0,0,255' && String(actual.svg) === '0,0,255,255' &&
+          actual.ink && actual.text === 'Missing asset') return {requested, ...actual};
+    }
+    throw new Error(JSON.stringify({requested, actual}));
+  }
+  return {serve, check};
+}

@@ -1,12 +1,11 @@
+use crate::platform::assets::AssetPath;
 use crate::view::SvgSource;
 use crate::view::image_resource::{ImageSnapshot, ReadyImage};
 use crate::view::sampled_texture::{SampledTextureId, SvgRasterAssetId};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
 use rustc_hash::FxHashMap;
-use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -25,7 +24,7 @@ pub(crate) const SVG_RASTER_POLICY_REVISION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SvgSourceIdentity {
-    Path(Arc<PathBuf>),
+    Path(AssetPath),
     Content(Arc<str>),
 }
 
@@ -236,37 +235,14 @@ fn next_access_tick() -> u64 {
     ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
 }
 
-fn absolute_normalized_path(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = normalized.pop();
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-    normalized
-}
-
 fn svg_source_lookup_key(source: &SvgSource) -> SvgSourceLookupKey {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let identity = match source {
         SvgSource::Path(path) => {
-            let normalized = absolute_normalized_path(path);
+            let normalized = crate::ui::current_asset_loader().key(path);
             0_u8.hash(&mut hasher);
             normalized.hash(&mut hasher);
-            SvgSourceIdentity::Path(Arc::new(normalized))
+            SvgSourceIdentity::Path(normalized)
         }
         SvgSource::Content(content) => {
             1_u8.hash(&mut hasher);
@@ -290,15 +266,9 @@ fn parse_svg_intrinsic_size(tree: &Tree) -> (f32, f32) {
     (size.width().max(1.0), size.height().max(1.0))
 }
 
-fn load_svg_source(source: &SvgSource) -> Result<(Arc<Tree>, f32, f32, usize), Arc<str>> {
-    let svg_text = match source {
-        SvgSource::Path(path) => fs::read_to_string(path).map_err(|err| {
-            Arc::<str>::from(format!("Failed to load svg {}: {err}", path.display()))
-        })?,
-        SvgSource::Content(content) => content.clone(),
-    };
+fn load_svg_source(svg_text: &str) -> Result<(Arc<Tree>, f32, f32, usize), Arc<str>> {
     let source_bytes = svg_text.len();
-    let tree = parse_svg_tree(&svg_text)?;
+    let tree = parse_svg_tree(svg_text)?;
     let (intrinsic_width, intrinsic_height) = parse_svg_intrinsic_size(&tree);
     Ok((
         Arc::new(tree),
@@ -475,10 +445,7 @@ fn evict_svg_rasters_under_pressure(rasters: &mut SvgRasterRegistry) {
 
 pub fn acquire_svg_document(source: &SvgSource) -> u64 {
     let lookup_key = svg_source_lookup_key(source);
-    let load_source = match &lookup_key.identity {
-        SvgSourceIdentity::Path(path) => SvgSource::Path(path.as_ref().clone()),
-        SvgSourceIdentity::Content(content) => SvgSource::Content(content.to_string()),
-    };
+    let load_source = lookup_key.identity.clone();
     let key;
     let mut spawn_loader = false;
     {
@@ -510,7 +477,7 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
             key = next_document_key();
             let estimated_bytes = match source {
                 SvgSource::Path(_) => match &lookup_key.identity {
-                    SvgSourceIdentity::Path(path) => path.as_os_str().len(),
+                    SvgSourceIdentity::Path(path) => path.path().as_os_str().len(),
                     SvgSourceIdentity::Content(_) => unreachable!(),
                 },
                 SvgSource::Content(content) => content.len(),
@@ -543,72 +510,52 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
     }
 
     if spawn_loader {
-        let source = load_source;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let loaded = load_svg_source(&source);
-            let mut documents = svg_documents().lock().unwrap();
-            let Some(entry) = documents.entries.get_mut(&key) else {
-                return key;
-            };
-            #[cfg(test)]
-            if entry.test_state_overridden {
-                return key;
+        match load_source {
+            SvgSourceIdentity::Path(path) => {
+                crate::ui::current_asset_loader().request(path, move |bytes| {
+                    let text = bytes.and_then(|data| {
+                        String::from_utf8(data)
+                            .map_err(|err| Arc::<str>::from(format!("Invalid SVG text: {err}")))
+                    });
+                    finish_document(key, text.as_deref().map_err(Arc::clone));
+                });
             }
-            entry.state = match loaded {
-                Ok((tree, intrinsic_width, intrinsic_height, source_bytes)) => {
-                    entry.estimated_bytes = source_bytes;
-                    SvgDocumentState::Ready {
-                        tree,
-                        intrinsic_width,
-                        intrinsic_height,
-                    }
-                }
-                Err(message) => {
-                    entry.estimated_bytes = message.len();
-                    SvgDocumentState::Error { message }
-                }
-            };
-            let readers = std::mem::take(&mut entry.readers);
-            evict_svg_documents_under_pressure(&mut documents);
-            drop(documents);
-            readers.notify();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            super::resource_redraw::spawn_loader(move || {
-                let loaded = load_svg_source(&source);
-                let mut documents = svg_documents().lock().unwrap();
-                let Some(entry) = documents.entries.get_mut(&key) else {
-                    return;
-                };
-                #[cfg(test)]
-                if entry.test_state_overridden {
-                    return;
-                }
-                entry.state = match loaded {
-                    Ok((tree, intrinsic_width, intrinsic_height, source_bytes)) => {
-                        entry.estimated_bytes = source_bytes;
-                        SvgDocumentState::Ready {
-                            tree,
-                            intrinsic_width,
-                            intrinsic_height,
-                        }
-                    }
-                    Err(message) => {
-                        entry.estimated_bytes = message.len();
-                        SvgDocumentState::Error { message }
-                    }
-                };
-                let readers = std::mem::take(&mut entry.readers);
-                evict_svg_documents_under_pressure(&mut documents);
-                drop(documents);
-                readers.notify();
-            });
+            SvgSourceIdentity::Content(text) => {
+                crate::platform::assets::spawn_loader(move || finish_document(key, Ok(&text)));
+            }
         }
     }
-
     key
+}
+
+fn finish_document(key: u64, text: Result<&str, Arc<str>>) {
+    let loaded = text.and_then(load_svg_source);
+    let mut documents = svg_documents().lock().unwrap();
+    let Some(entry) = documents.entries.get_mut(&key) else {
+        return;
+    };
+    #[cfg(test)]
+    if entry.test_state_overridden {
+        return;
+    }
+    entry.state = match loaded {
+        Ok((tree, intrinsic_width, intrinsic_height, source_bytes)) => {
+            entry.estimated_bytes = source_bytes;
+            SvgDocumentState::Ready {
+                tree,
+                intrinsic_width,
+                intrinsic_height,
+            }
+        }
+        Err(message) => {
+            entry.estimated_bytes = message.len();
+            SvgDocumentState::Error { message }
+        }
+    };
+    let readers = std::mem::take(&mut entry.readers);
+    evict_svg_documents_under_pressure(&mut documents);
+    drop(documents);
+    readers.notify();
 }
 
 pub fn release_svg_document(key: u64) {
@@ -727,16 +674,15 @@ pub(crate) fn acquire_svg_raster(document_key: u64, request: SvgRasterRequest) -
     if let Some(tree) = tree
         && spawn_raster
     {
-        #[cfg(target_arch = "wasm32")]
-        {
+        crate::platform::assets::spawn_loader(move || {
             let rasterized = rasterize_svg(tree.as_ref(), request);
             let mut rasters = svg_rasters().lock().unwrap();
             let Some(entry) = rasters.entries.get_mut(&key) else {
-                return key;
+                return;
             };
             #[cfg(test)]
             if entry.test_state_overridden {
-                return key;
+                return;
             }
             entry.state = match rasterized {
                 Ok(pixels) => SvgRasterState::Ready {
@@ -752,35 +698,7 @@ pub(crate) fn acquire_svg_raster(document_key: u64, request: SvgRasterRequest) -
             evict_svg_rasters_under_pressure(&mut rasters);
             drop(rasters);
             readers.notify();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            super::resource_redraw::spawn_loader(move || {
-                let rasterized = rasterize_svg(tree.as_ref(), request);
-                let mut rasters = svg_rasters().lock().unwrap();
-                let Some(entry) = rasters.entries.get_mut(&key) else {
-                    return;
-                };
-                #[cfg(test)]
-                if entry.test_state_overridden {
-                    return;
-                }
-                entry.state = match rasterized {
-                    Ok(pixels) => SvgRasterState::Ready {
-                        width: request.physical_width,
-                        height: request.physical_height,
-                        pixels,
-                        generation: next_generation(),
-                    },
-                    Err(message) => SvgRasterState::Error { message },
-                };
-                entry.last_access_tick = next_access_tick();
-                let readers = std::mem::take(&mut entry.readers);
-                evict_svg_rasters_under_pressure(&mut rasters);
-                drop(rasters);
-                readers.notify();
-            });
-        }
+        });
     }
 
     key

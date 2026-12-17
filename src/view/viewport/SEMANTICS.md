@@ -75,7 +75,7 @@ cargo test --locked --release -p rfgui --lib semantic_tree_scale -- --ignored --
 
 依 [F3](FOCUS.md#f3-鍵盤導覽) 的 WASM 建置步驟執行 `node scripts/test-browser-focus.mjs`。腳本檢查 Chrome 計算出的無障礙樹、Modal 前後的中日文值、停用狀態、數值更新、DOM 啟動及焦點返回。
 
-實機待驗項目沿用 F8 的雙視窗可見呈現、實體鍵盤和系統中日文輸入法。另用 VoiceOver、NVDA 或 Orca 驗證各平台的名稱、焦點播報、選取、數值調整、Modal 隔離與關窗後的操作。AccessKit consumer 測試與 Chrome 自動化各自驗證資料和動作，不涵蓋實際語音播報。
+雙視窗可見呈現、實體鍵盤和系統輸入法的實機結果見 [F8 分項驗收](FOCUS.md#分項驗收)。另用 VoiceOver、NVDA 或 Orca 驗證各平台的名稱、焦點播報、選取、數值調整、Modal 隔離與關窗後的操作。AccessKit consumer 測試與 Chrome 自動化各自驗證資料和動作，不涵蓋實際語音播報。
 
 ### 自動化驗收紀錄
 

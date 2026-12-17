@@ -1,30 +1,15 @@
+use crate::platform::assets::AssetPath;
 use crate::view::ImageSource;
 use crate::view::sampled_texture::{ImageAssetId, SampledTextureId};
-#[cfg(target_arch = "wasm32")]
-use js_sys::Uint8Array;
 use rustc_hash::FxHashMap;
 use std::hash::{Hash, Hasher};
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Component;
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 const IMAGE_CACHE_MAX_ENTRIES: usize = 4096;
 const IMAGE_CACHE_EVICT_TO_ENTRIES: usize = 3072;
 const IMAGE_CACHE_PRESSURE_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_CACHE_EVICT_TO_BYTES: usize = 48 * 1024 * 1024;
-
-#[cfg(not(target_arch = "wasm32"))]
-type NormalizedPathIdentity = Arc<PathBuf>;
-#[cfg(target_arch = "wasm32")]
-type NormalizedPathIdentity = Arc<str>;
 
 #[derive(Clone, Debug)]
 pub struct ReadyImage {
@@ -71,7 +56,7 @@ struct ImageEntry {
 
 #[derive(Debug)]
 enum ImageSourceIdentity {
-    Path(NormalizedPathIdentity),
+    Path(AssetPath),
     InlineRgba {
         width: u32,
         height: u32,
@@ -220,55 +205,6 @@ fn next_access_tick() -> u64 {
     ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn absolute_normalized_path(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = normalized.pop();
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-    normalized
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn normalized_path_key(path: &Path) -> (u64, NormalizedPathIdentity) {
-    let normalized = absolute_normalized_path(path);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    normalized.hash(&mut hasher);
-    (hasher.finish(), Arc::new(normalized))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn path_source_key(path: &Path) -> (u64, NormalizedPathIdentity) {
-    normalized_path_key(path)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn path_source_key(path: &Path) -> (u64, NormalizedPathIdentity) {
-    let mut url = path.to_string_lossy().replace('\\', "/");
-    while let Some(stripped) = url.strip_prefix("./") {
-        url = stripped.to_string();
-    }
-    let url: Arc<str> = Arc::from(url.as_str());
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    url.hash(&mut hasher);
-    (hasher.finish(), url)
-}
-
 fn rgba_key(width: u32, height: u32, pixels: &Arc<[u8]>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     width.hash(&mut hasher);
@@ -355,126 +291,69 @@ fn acquire_source_entry(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn decode_path_image(path: &Path) -> Result<(u32, u32, Arc<[u8]>), Arc<str>> {
-    let decoded = image::open(path).map_err(|err| {
-        Arc::<str>::from(format!("Failed to load image {}: {err}", path.display()))
-    })?;
-    let rgba = decoded.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    Ok((width, height, Arc::<[u8]>::from(rgba.into_raw())))
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn fetch_path_image(url: &str) -> Result<(u32, u32, Arc<[u8]>), Arc<str>> {
-    let window = web_sys::window().ok_or_else(|| Arc::<str>::from("window not available"))?;
-    let response_value = JsFuture::from(window.fetch_with_str(url))
-        .await
-        .map_err(|err| Arc::<str>::from(format!("Failed to fetch image {url}: {err:?}")))?;
-    let response: web_sys::Response = response_value
-        .dyn_into()
-        .map_err(|err| Arc::<str>::from(format!("Failed to read image response {url}: {err:?}")))?;
-    if !response.ok() {
-        return Err(Arc::<str>::from(format!("Failed to fetch image {url}")));
+fn finish_image(asset_id: ImageAssetId, source: &AssetPath, bytes: Result<Vec<u8>, Arc<str>>) {
+    let state = match bytes.and_then(|bytes| {
+        // Some formats (notably TGA) need an extension. Prefer a recognized
+        // byte signature for URLs and files with no reliable extension.
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+        if let Ok(format) = image::ImageFormat::from_path(source.path()) {
+            reader.set_format(format);
+        }
+        reader
+            .with_guessed_format()
+            .map_err(image::ImageError::IoError)
+            .and_then(|reader| reader.decode())
+            .map_err(|err| {
+                Arc::<str>::from(format!(
+                    "Failed to decode image {}: {err}",
+                    source.path().display()
+                ))
+            })
+    }) {
+        Ok(image) => {
+            let rgba = image.into_rgba8();
+            ImageState::Ready {
+                width: rgba.width(),
+                height: rgba.height(),
+                pixels: rgba.into_raw().into(),
+                generation: next_generation(),
+            }
+        }
+        Err(message) => ImageState::Error { message },
+    };
+    let mut registry = image_registry().lock().unwrap();
+    let Some(entry) = registry.entries.get_mut(&asset_id) else {
+        return;
+    };
+    #[cfg(test)]
+    if entry.test_state_overridden {
+        return;
     }
-    let buffer =
-        JsFuture::from(response.array_buffer().map_err(|err| {
-            Arc::<str>::from(format!("Failed to read image bytes {url}: {err:?}"))
-        })?)
-        .await
-        .map_err(|err| Arc::<str>::from(format!("Failed to read image bytes {url}: {err:?}")))?;
-    let bytes = Uint8Array::new(&buffer).to_vec();
-    let decoded = image::load_from_memory(&bytes)
-        .map_err(|err| Arc::<str>::from(format!("Failed to decode image {url}: {err}")))?;
-    let rgba = decoded.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    Ok((width, height, Arc::<[u8]>::from(rgba.into_raw())))
+    entry.state = state;
+    let readers = std::mem::take(&mut entry.readers);
+    evict_image_entries_under_pressure(&mut registry);
+    drop(registry);
+    readers.notify();
 }
 
 pub fn acquire_image_resource(source: &ImageSource) -> ImageHandle {
     match source {
         ImageSource::Path(path) => {
-            let (source_hash, path_key) = path_source_key(path);
-            let source_identity = ImageSourceIdentity::Path(path_key.clone());
-            let asset_id = {
-                let tick = next_access_tick();
-                let mut registry = image_registry().lock().unwrap();
-                let (asset_id, inserted) = acquire_source_entry(
-                    &mut registry,
-                    source_hash,
-                    source_identity,
-                    || ImageState::Loading,
-                    tick,
-                );
-                (asset_id, inserted)
-            };
-            let (asset_id, spawn_loader) = asset_id;
-            if spawn_loader {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let url = path_key.to_string();
-                    spawn_local(async move {
-                        let decoded = fetch_path_image(&url).await;
-                        let mut registry = image_registry().lock().unwrap();
-                        let Some(entry) = registry.entries.get_mut(&asset_id) else {
-                            return;
-                        };
-                        #[cfg(test)]
-                        if entry.test_state_overridden {
-                            return;
-                        }
-                        match decoded {
-                            Ok((width, height, pixels)) => {
-                                let generation = next_generation();
-                                entry.state = ImageState::Ready {
-                                    width,
-                                    height,
-                                    pixels,
-                                    generation,
-                                };
-                            }
-                            Err(message) => {
-                                entry.state = ImageState::Error { message };
-                            }
-                        }
-                        let readers = std::mem::take(&mut entry.readers);
-                        evict_image_entries_under_pressure(&mut registry);
-                        drop(registry);
-                        readers.notify();
-                    });
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    super::resource_redraw::spawn_loader(move || {
-                        let decoded = decode_path_image(path_key.as_path());
-                        let mut registry = image_registry().lock().unwrap();
-                        let Some(entry) = registry.entries.get_mut(&asset_id) else {
-                            return;
-                        };
-                        #[cfg(test)]
-                        if entry.test_state_overridden {
-                            return;
-                        }
-                        match decoded {
-                            Ok((width, height, pixels)) => {
-                                let generation = next_generation();
-                                entry.state = ImageState::Ready {
-                                    width,
-                                    height,
-                                    pixels,
-                                    generation,
-                                };
-                            }
-                            Err(message) => {
-                                entry.state = ImageState::Error { message };
-                            }
-                        }
-                        let readers = std::mem::take(&mut entry.readers);
-                        evict_image_entries_under_pressure(&mut registry);
-                        drop(registry);
-                        readers.notify();
-                    });
-                }
+            let loader = crate::ui::current_asset_loader();
+            let path_key = loader.key(path);
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            path_key.hash(&mut hasher);
+            let (asset_id, inserted) = acquire_source_entry(
+                &mut image_registry().lock().unwrap(),
+                hasher.finish(),
+                ImageSourceIdentity::Path(path_key.clone()),
+                || ImageState::Loading,
+                next_access_tick(),
+            );
+            if inserted {
+                loader.request(path_key.clone(), move |bytes| {
+                    finish_image(asset_id, &path_key, bytes)
+                });
             }
             ImageHandle { asset_id }
         }

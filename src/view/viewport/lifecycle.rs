@@ -8,17 +8,37 @@ const MAX_SCALE_FACTOR: f32 = 16.0;
 impl Viewport {
     /// Attach a surface target to the viewport.
     ///
-    /// Accepts any `SurfaceTarget` — on native this is typically
-    /// `Arc<winit::window::Window>`, on wasm it is
-    /// `crate::platform::web::WebCanvasSurfaceTarget`. Both paths go through
-    /// the same entry point; the viewport itself has no knowledge of the
-    /// concrete type.
+    /// Both example runners supply an owned window handle. Other hosts can
+    /// implement the same portable handle traits without a windowing crate.
     pub async fn attach<T>(&mut self, target: T)
     where
-        T: WindowHandle + Send + Sync + 'static,
+        T: crate::platform::SurfaceTarget + 'static,
     {
+        self.detach_surface();
         self.gpu.window = Some(Arc::new(target));
         self.create_surface().await;
+    }
+
+    /// Release the native surface before the host invalidates its window handle.
+    /// The scene, application, scale and logical focus survive reattachment.
+    pub fn detach_surface(&mut self) {
+        self.gpu.surface = None;
+        self.gpu.window = None;
+        if self.gpu.device.is_some() {
+            self.release_render_resource_caches();
+        }
+        self.gpu.depth_view = None;
+        self.gpu.depth_texture = None;
+        self.gpu.queue = None;
+        self.gpu.device = None;
+        self.gpu.instance = None;
+        self.needs_reconfigure = false;
+        self.frame.render_required = true;
+    }
+
+    /// Whether attachment succeeded and a host surface is available.
+    pub fn has_surface(&self) -> bool {
+        self.gpu.surface.is_some()
     }
 
     pub fn set_surface_format_preference(&mut self, pref: SurfaceFormatPreference) {
@@ -206,7 +226,13 @@ impl Viewport {
                 display: None,
             });
 
-            let surface = instance.create_surface(surface_target).unwrap();
+            let surface = match instance.create_surface(surface_target) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    eprintln!("[warn] surface creation failed: {error}");
+                    return;
+                }
+            };
 
             let Ok(adapter) = instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
@@ -221,7 +247,7 @@ impl Viewport {
                 return;
             };
 
-            let (device, queue) = adapter
+            let (device, queue) = match adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: None,
                     required_features: wgpu::Features::empty(),
@@ -231,7 +257,13 @@ impl Viewport {
                     trace: wgpu::Trace::Off,
                 })
                 .await
-                .unwrap();
+            {
+                Ok(pair) => pair,
+                Err(error) => {
+                    eprintln!("[warn] device request failed: {error}");
+                    return;
+                }
+            };
 
             let caps = surface.get_capabilities(&adapter);
             let format = Self::pick_surface_format(

@@ -1,3 +1,4 @@
+use super::input::PointerSample;
 use super::*;
 use crate::view::base_component::{
     BoxModelSnapshot, DirtyPassMask, Element, ElementTrait, hit_test,
@@ -21,6 +22,17 @@ impl Viewport {
 
     #[doc(hidden)]
     pub fn dispatch_pointer_down_event(&mut self, button: PointerButton) -> bool {
+        self.pointer_down(
+            button,
+            PointerSample {
+                pressure: 0.5,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn pointer_down(&mut self, button: PointerButton, sample: PointerSample) -> bool {
+        self.input_state.pointer = sample;
         let _batch = self.runtime.begin_batch();
         let Some((x, y)) = self.pointer_position_viewport() else {
             return false;
@@ -32,17 +44,8 @@ impl Viewport {
         let event = PointerDownEvent {
             meta: meta.clone(),
             pointer: PointerEventData {
-                viewport_x: x,
-                viewport_y: y,
-                local_x: 0.0,
-                local_y: 0.0,
                 button: Some(button),
-                buttons,
-                modifiers: self.current_key_modifiers(),
-                pointer_id: 0,
-                pointer_type: PointerType::Mouse,
-                pressure: 0.5,
-                timestamp: crate::time::Instant::now(),
+                ..pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons)
             },
             viewport: meta.viewport(),
         };
@@ -94,6 +97,8 @@ impl Viewport {
                 self.scene.popup_stack.promote(sid);
             }
             self.input_state.pending_click = Some(PendingClick {
+                pointer_id: sample.id,
+                pointer_type: sample.kind,
                 button,
                 target_id,
                 viewport_x: x,
@@ -127,6 +132,17 @@ impl Viewport {
 
     #[doc(hidden)]
     pub fn dispatch_pointer_up_event(&mut self, button: PointerButton) -> bool {
+        self.pointer_up(
+            button,
+            PointerSample {
+                pressure: 0.5,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn pointer_up(&mut self, button: PointerButton, sample: PointerSample) -> bool {
+        self.input_state.pointer = sample;
         let _batch = self.runtime.begin_batch();
         let Some((x, y)) = self.pointer_position_viewport() else {
             self.input_state.pointer_capture_node_id = None;
@@ -149,17 +165,8 @@ impl Viewport {
         let event = PointerUpEvent {
             meta: meta.clone(),
             pointer: PointerEventData {
-                viewport_x: x,
-                viewport_y: y,
-                local_x: 0.0,
-                local_y: 0.0,
                 button: Some(button),
-                buttons,
-                modifiers: self.current_key_modifiers(),
-                pointer_id: 0,
-                pointer_type: PointerType::Mouse,
-                pressure: 0.5,
-                timestamp: crate::time::Instant::now(),
+                ..pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons)
             },
             viewport: meta.viewport(),
         };
@@ -218,6 +225,11 @@ impl Viewport {
 
     #[doc(hidden)]
     pub fn dispatch_pointer_move_event(&mut self) -> bool {
+        self.pointer_move(PointerSample::default())
+    }
+
+    fn pointer_move(&mut self, sample: PointerSample) -> bool {
+        self.input_state.pointer = sample;
         let _batch = self.runtime.begin_batch();
         let Some((x, y)) = self.pointer_position_viewport() else {
             return false;
@@ -238,19 +250,8 @@ impl Viewport {
         );
         let hover_target = hit_target.map(|(_, t)| t);
         let buttons = self.current_ui_pointer_buttons();
-        let pointer_data = PointerEventData {
-            viewport_x: x,
-            viewport_y: y,
-            local_x: 0.0,
-            local_y: 0.0,
-            button: None,
-            buttons,
-            modifiers: self.current_key_modifiers(),
-            pointer_id: 0,
-            pointer_type: PointerType::Mouse,
-            pressure: 0.0,
-            timestamp: crate::time::Instant::now(),
-        };
+        let pointer_data =
+            pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons);
         let (hover_changed, hover_event_dispatched) = Self::sync_hover_target(
             &self.scene.node_arena,
             &root_keys,
@@ -315,13 +316,22 @@ impl Viewport {
 
     #[doc(hidden)]
     pub fn dispatch_click_event(&mut self, button: PointerButton) -> bool {
+        self.pointer_click(button, PointerSample::default())
+    }
+
+    fn pointer_click(&mut self, button: PointerButton, sample: PointerSample) -> bool {
         let _batch = self.runtime.begin_batch();
         let Some((x, y)) = self.pointer_position_viewport() else {
             return false;
         };
-        let Some(pending_click) = self.input_state.pending_click.take() else {
+        let Some(pending_click) = self.input_state.pending_click else {
             return false;
         };
+        if pending_click.pointer_id != sample.id || pending_click.pointer_type != sample.kind {
+            return false;
+        }
+        self.input_state.pointer = sample;
+        self.input_state.pending_click = None;
         if pending_click.button != button {
             return false;
         }
@@ -344,7 +354,9 @@ impl Viewport {
         // Right-button becomes `contextmenu`, which carries no count; other
         // buttons (middle/back/forward) each count independently.
         let click_count = crate::view::viewport::input::compute_click_count(
-            self.input_state.last_click,
+            self.input_state
+                .last_click
+                .filter(|prev| prev.pointer_id == sample.id && prev.pointer_type == sample.kind),
             button,
             pending_click.target_id,
             x,
@@ -353,6 +365,8 @@ impl Viewport {
         );
         if !matches!(button, PointerButton::Right) {
             self.input_state.last_click = Some(crate::view::viewport::input::LastClick {
+                pointer_id: sample.id,
+                pointer_type: sample.kind,
                 button,
                 target_id: pending_click.target_id,
                 viewport_x: x,
@@ -362,17 +376,9 @@ impl Viewport {
             });
         }
         let pointer = PointerEventData {
-            viewport_x: x,
-            viewport_y: y,
-            local_x: 0.0,
-            local_y: 0.0,
             button: Some(button),
-            buttons,
-            modifiers: self.current_key_modifiers(),
-            pointer_id: 0,
-            pointer_type: PointerType::Mouse,
-            pressure: 0.0,
             timestamp: now,
+            ..pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons)
         };
         // Right-button clicks surface as `ContextMenuEvent` (matching DOM
         // `contextmenu`) rather than a plain click. Left/middle/back/forward
@@ -1206,7 +1212,8 @@ impl Viewport {
         let Some(data) = data else {
             return false;
         };
-        let pointer = synthetic_pointer_data(
+        let pointer = pointer_data_for_sample(
+            self.input_state.pointer,
             (x, y),
             self.current_key_modifiers(),
             self.current_ui_pointer_buttons(),
@@ -1239,7 +1246,8 @@ impl Viewport {
         let Some(state) = self.input_state.drag_state.take() else {
             return false;
         };
-        let pointer = synthetic_pointer_data(
+        let pointer = pointer_data_for_sample(
+            self.input_state.pointer,
             (x, y),
             self.current_key_modifiers(),
             self.current_ui_pointer_buttons(),
@@ -1274,20 +1282,35 @@ impl Viewport {
 
     /// Dispatch a platform-neutral pointer event.
     ///
-    /// Canonical entry point for backends (winit, web, headless). Internally
-    /// forwards to the legacy primitive-argument `dispatch_pointer_*` methods;
-    /// those remain public for now so component tests and existing callers
-    /// keep working. New backend code should only ever see this method.
+    /// Preserves the originating device through hit testing, capture and clicks.
     pub fn dispatch_platform_pointer_event(&mut self, event: &PlatformPointerEvent) -> bool {
         let _batch = self.runtime.begin_batch();
+        let sample = PointerSample {
+            id: event.pointer_id,
+            kind: event.pointer_type,
+            pressure: if event.pressure.is_finite() {
+                event.pressure.clamp(0., 1.)
+            } else {
+                0.
+            },
+        };
         match event.kind {
-            PlatformPointerEventKind::Down(button) => self.dispatch_pointer_down_event(button),
-            PlatformPointerEventKind::Up(button) => self.dispatch_pointer_up_event(button),
+            PlatformPointerEventKind::Cancel => {
+                if (sample.id, sample.kind)
+                    != (self.input_state.pointer.id, self.input_state.pointer.kind)
+                {
+                    return false;
+                }
+                self.cancel_pointer_input();
+                true
+            }
+            PlatformPointerEventKind::Down(button) => self.pointer_down(button, sample),
+            PlatformPointerEventKind::Up(button) => self.pointer_up(button, sample),
             PlatformPointerEventKind::Move { x, y } => {
                 self.set_pointer_position_viewport(x, y);
-                self.dispatch_pointer_move_event()
+                self.pointer_move(sample)
             }
-            PlatformPointerEventKind::Click(button) => self.dispatch_click_event(button),
+            PlatformPointerEventKind::Click(button) => self.pointer_click(button, sample),
         }
     }
 
@@ -1533,7 +1556,8 @@ impl Viewport {
                     );
                     // Fire DragStart synchronously so the handler can
                     // veto (future: prevent_default clears drag_state).
-                    let pointer = synthetic_pointer_data(
+                    let pointer = pointer_data_for_sample(
+                        self.input_state.pointer,
                         self.input_state
                             .pointer_position_viewport
                             .unwrap_or((0.0, 0.0)),
@@ -1567,6 +1591,16 @@ impl Viewport {
         self.input_state.pointer_position_viewport = Some((x, y));
     }
 
+    /// Abandon a cancelled contact without firing a click or disturbing text input.
+    fn cancel_pointer_input(&mut self) {
+        self.input_state.pending_click = None;
+        self.input_state.last_click = None;
+        self.input_state.drag_state = None;
+        self.input_state.pressed_pointer_buttons.clear();
+        self.input_state.pointer.pressure = 0.;
+        self.clear_pointer_position_viewport();
+    }
+
     pub fn clear_pointer_position_viewport(&mut self) {
         let _batch = self.runtime.begin_batch();
         let last_pos = self
@@ -1576,7 +1610,8 @@ impl Viewport {
         self.input_state.pointer_position_viewport = None;
         self.input_state.pointer_capture_node_id = None;
         let root_keys = self.scene.ui_root_keys.clone();
-        let pointer_data = synthetic_pointer_data(
+        let pointer_data = pointer_data_for_sample(
+            self.input_state.pointer,
             last_pos,
             self.current_key_modifiers(),
             self.current_ui_pointer_buttons(),
@@ -1649,13 +1684,20 @@ impl Viewport {
     pub(super) fn release_transient_input(&mut self) {
         self.end_text_input();
         let previous_hovered_node_id = self.input_state.hovered_node_id;
+        let previous_pos = self
+            .input_state
+            .pointer_position_viewport
+            .unwrap_or_default();
+        let previous_pointer = PointerSample {
+            pressure: 0.,
+            ..self.input_state.pointer
+        };
         self.input_state = InputState::default();
         self.input_state.hovered_node_id = previous_hovered_node_id;
         let root_keys = self.scene.ui_root_keys.clone();
-        let pointer_data = synthetic_pointer_data(
-            self.input_state
-                .pointer_position_viewport
-                .unwrap_or((0.0, 0.0)),
+        let pointer_data = pointer_data_for_sample(
+            previous_pointer,
+            previous_pos,
             self.current_key_modifiers(),
             self.current_ui_pointer_buttons(),
         );
@@ -1700,7 +1742,8 @@ impl Viewport {
         if hover_target == self.input_state.hovered_node_id {
             return false;
         }
-        let pointer_data = synthetic_pointer_data(
+        let pointer_data = pointer_data_for_sample(
+            self.input_state.pointer,
             (x, y),
             self.current_key_modifiers(),
             self.current_ui_pointer_buttons(),
@@ -1737,10 +1780,8 @@ fn ui_input_type_from_platform(
     }
 }
 
-/// Build a minimal [`PointerEventData`] for synthetic hover-transition
-/// dispatches (e.g. cleanup after focus loss) when no live platform event
-/// is available. Uses `pointer_id = 0`, `pointer_type = Mouse`, zero pressure.
-pub(super) fn synthetic_pointer_data(
+pub(super) fn pointer_data_for_sample(
+    sample: PointerSample,
     pos: (f32, f32),
     modifiers: crate::platform::input::Modifiers,
     buttons: crate::ui::PointerButtons,
@@ -1753,9 +1794,9 @@ pub(super) fn synthetic_pointer_data(
         button: None,
         buttons,
         modifiers,
-        pointer_id: 0,
-        pointer_type: crate::platform::input::PointerType::Mouse,
-        pressure: 0.0,
+        pointer_id: sample.id,
+        pointer_type: sample.kind,
+        pressure: sample.pressure,
         timestamp: crate::time::Instant::now(),
     }
 }

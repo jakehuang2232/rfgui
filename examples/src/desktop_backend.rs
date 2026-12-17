@@ -9,7 +9,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use super::Clipboard;
+use rfgui::platform::Clipboard;
 
 /// Clipboard backed by `arboard`. Construction is fallible because the
 /// system clipboard may be unavailable on headless CI machines; callers

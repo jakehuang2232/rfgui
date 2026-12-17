@@ -58,6 +58,8 @@ fn element_by_id_mut(
 #[test]
 fn click_requires_same_button_and_target() {
     let pending = PendingClick {
+        pointer_id: 0,
+        pointer_type: crate::platform::PointerType::Mouse,
         button: PointerButton::Left,
         target_id: 42,
         viewport_x: 10.0,
@@ -90,6 +92,8 @@ fn click_requires_same_button_and_target() {
 #[test]
 fn click_rejects_large_pointer_travel() {
     let pending = PendingClick {
+        pointer_id: 0,
+        pointer_type: crate::platform::PointerType::Mouse,
         button: PointerButton::Left,
         target_id: 7,
         viewport_x: 10.0,

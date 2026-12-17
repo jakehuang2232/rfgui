@@ -5,7 +5,6 @@
 
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppConfig, AppEvent, WheelConfig};
-use rfgui::platform::desktop_backend::ArboardClipboard;
 use rfgui::platform::{
     CallbackCursorSink, CallbackRedrawRequester, Clipboard, NullClipboard, PlatformKeyEvent,
     PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PlatformServices,
@@ -43,8 +42,29 @@ pub fn run<A: App + 'static>(app: A, config: AppConfig) {
 
 /// Run all windows on one event loop until the last one closes.
 pub fn run_windows(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) {
-    let mut handler = WindowGroup::new(apps);
     let event_loop = EventLoop::new().expect("failed to create winit event loop");
+    run_group(event_loop, WindowGroup::new(apps));
+}
+
+/// Called from android_main with the activity supplied by Android.
+#[cfg(target_os = "android")]
+pub fn run_android<A: App + 'static>(
+    activity: winit::platform::android::activity::AndroidApp,
+    app: A,
+    config: AppConfig,
+) {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    let event_loop = EventLoop::builder()
+        .with_android_app(activity)
+        .build()
+        .expect("failed to create Android event loop");
+    run_group(
+        event_loop,
+        WindowGroup::new([(Box::new(app) as Box<dyn App>, config)]),
+    );
+}
+
+fn run_group(event_loop: EventLoop<()>, mut handler: WindowGroup) {
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop
         .run_app(&mut handler)
@@ -81,6 +101,7 @@ struct Runner {
     /// Whether the cursor is currently inside the window. `DeviceEvent`
     /// drag forwarding only activates when this is false.
     cursor_in_window: bool,
+    touch: crate::winit_touch::PrimaryTouch,
     /// True while the window is occluded / in background. Winit drops
     /// `request_redraw` calls on hidden windows on some platforms, so the
     /// runner must avoid consuming `redraw_flag` while occluded — otherwise
@@ -92,10 +113,22 @@ struct Runner {
 
 impl Runner {
     fn new(app: Box<dyn App>, config: AppConfig) -> Self {
-        let clipboard: Box<dyn Clipboard + Send> = match ArboardClipboard::new() {
-            Some(c) => Box::new(c),
-            None => Box::new(NullClipboard::default()),
-        };
+        let clipboard: Box<dyn Clipboard + Send> = Box::new(NullClipboard::default());
+        #[cfg(all(
+            feature = "desktop-clipboard",
+            any(
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            )
+        ))]
+        let clipboard = crate::desktop_backend::ArboardClipboard::new()
+            .map(|host| Box::new(host) as Box<dyn Clipboard + Send>)
+            .unwrap_or(clipboard);
         let cursor = CallbackCursorSink::new(|_| {});
         let redraw_flag = Arc::new(Mutex::new(false));
         let redraw_flag_write = redraw_flag.clone();
@@ -119,6 +152,7 @@ impl Runner {
             pending_pointer_move: None,
             last_mouse_logical: None,
             cursor_in_window: false,
+            touch: Default::default(),
             occluded: false,
             closing: false,
         }
@@ -129,6 +163,11 @@ impl Runner {
             return;
         }
         let Some(window) = &self.window else { return };
+        #[cfg(not(feature = "system-fonts"))]
+        {
+            rfgui::view::register_font_bytes(include_bytes!("../assets/NotoSans-Regular.ttf"));
+            rfgui::view::set_default_font_families("Noto Sans", "Noto Sans", "Noto Sans");
+        }
         let mut viewport = Viewport::new();
         let resource_window = Arc::downgrade(window);
         viewport.set_resource_redraw_callback(move || {
@@ -417,16 +456,18 @@ impl Runner {
         let Some(viewport) = self.viewport.as_mut() else {
             return;
         };
-        let requests = viewport.drain_platform_requests();
-        let want_redraw = requests.request_redraw || *self.redraw_flag.lock().unwrap();
+        let mut requests = viewport.drain_platform_requests();
+        let paste = requests.apply_services(PlatformServices {
+            clipboard: self.clipboard.as_mut(),
+            cursor: &mut self.cursor,
+            redraw: &self.redraw,
+        });
+        let want_redraw = *self.redraw_flag.lock().unwrap();
         #[cfg(feature = "renderer-perf")]
         if let Some(performance) = self.performance.as_mut() {
             performance.note_redraw(want_redraw, viewport.is_animating());
         }
         if let Some(window) = &self.window {
-            if let Some(cursor) = requests.cursor {
-                window.set_cursor(winit_cursor_from(cursor));
-            }
             if want_redraw {
                 if self.occluded {
                     // Keep the flag set so the un-occlude path picks it
@@ -448,17 +489,8 @@ impl Runner {
                 apply_ime_command(window, cmd);
             }
         }
-        if let Some(text) = requests.clipboard_write {
-            self.clipboard.set(&text);
-        }
-        if requests.request_paste {
-            if let Some(text) = self.clipboard.get() {
-                if !text.is_empty() {
-                    if let Some(viewport) = self.viewport.as_mut() {
-                        let _ = viewport.dispatch_paste_event(text);
-                    }
-                }
-            }
+        if let Some(text) = paste {
+            let _ = viewport.dispatch_paste_event(text);
         }
         // `pending_drags` still unhandled — Sprint 8b wires drag state
         // machine & OS drag bridge.
@@ -564,11 +596,55 @@ impl Runner {
             self.accessibility = Some(accessibility::Bridge::new(event_loop, &window));
             window.set_visible(true);
         }
+        let cursor_window = Arc::downgrade(&window);
+        self.cursor = CallbackCursorSink::new(move |cursor| {
+            if let Some(window) = cursor_window.upgrade() {
+                window.set_cursor(winit_cursor_from(cursor));
+            }
+        });
         self.window = Some(window);
         self.ensure_viewport();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    fn suspend(&mut self) {
+        self.touch = Default::default();
+        self.pending_pointer_move = None;
+        self.last_mouse = None;
+        self.last_mouse_logical = None;
+        self.cursor_in_window = false;
+        if let Some(viewport) = self.viewport.as_mut() {
+            viewport.dispatch_app_event(
+                &AppEvent::HostFocus(false),
+                PlatformServices {
+                    clipboard: self.clipboard.as_mut(),
+                    cursor: &mut self.cursor,
+                    redraw: &self.redraw,
+                },
+            );
+            viewport.detach_surface();
+        }
+    }
+
+    fn resume_surface(&mut self) {
+        let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
+            return;
+        };
+        let size = window.inner_size();
+        viewport.set_scale_factor(window.scale_factor() as f32);
+        viewport.set_size(size.width, size.height);
+        pollster::block_on(viewport.attach(window.clone()));
+        viewport.dispatch_app_event(
+            &AppEvent::HostFocus(window.has_focus()),
+            PlatformServices {
+                clipboard: self.clipboard.as_mut(),
+                cursor: &mut self.cursor,
+                redraw: &self.redraw,
+            },
+        );
+        window.request_redraw();
     }
 
     fn handle_window_event(&mut self, event: WindowEvent) {
@@ -621,6 +697,24 @@ impl Runner {
                     );
                 }
             }
+            WindowEvent::Touch(touch) => {
+                if let Some(viewport) = self.viewport.as_mut() {
+                    self.touch.dispatch(
+                        viewport,
+                        touch,
+                        PlatformServices {
+                            clipboard: self.clipboard.as_mut(),
+                            cursor: &mut self.cursor,
+                            redraw: &self.redraw,
+                        },
+                    );
+                }
+            }
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+                if self.touch.active() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse = Some(position);
                 self.cursor_in_window = true;
@@ -731,6 +825,9 @@ impl Runner {
                 }
             }
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.touch = Default::default();
+                }
                 let ev = AppEvent::HostFocus(focused);
                 if let Some(viewport) = self.viewport.as_mut() {
                     viewport.dispatch_app_event(
