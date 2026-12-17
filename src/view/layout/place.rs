@@ -26,6 +26,7 @@ pub(crate) struct PlaceAxisChildrenInputs<'a> {
     pub is_row: bool,
     pub gap: f32,
     pub main_limit: f32,
+    pub main_offset: f32,
     pub cross_limit: f32,
     pub origin_x: f32,
     pub origin_y: f32,
@@ -72,6 +73,7 @@ pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &m
         is_row,
         gap,
         main_limit,
+        main_offset,
         cross_limit,
         origin_x,
         origin_y,
@@ -110,6 +112,10 @@ pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &m
                 line_item_count,
                 justify_content,
             );
+
+            // Keep skipped rows in child flow coordinates. Moving the parent
+            // origin instead loses the offset in parent-relative paint records.
+            main_cursor += main_offset;
 
             for (item_idx, item) in line.iter().enumerate() {
                 let child_idx = item.child_index;

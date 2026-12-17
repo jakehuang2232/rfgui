@@ -52,10 +52,16 @@ impl Element {
     fn scroll_to(&mut self, requested: Position) -> bool {
         self.requested_scroll_offset = requested;
         let (max_x, max_y) = self.scroll_limits();
-        let aligned = Position {
+        let mut aligned = Position {
             x: align_to_device_pixel(requested.x, self.device_scale).clamp(0.0, max_x),
             y: align_to_device_pixel(requested.y, self.device_scale).clamp(0.0, max_y),
         };
+        if let Some(window) = &self.scroll_window {
+            // A cold mount restores the requested offset before it has a size.
+            if self.layout_state.layout_inner_size.height > 0. {
+                aligned.y = window.resolve(aligned.y, max_y);
+            }
+        }
         let moved = !approx_eq(aligned.x, self.scroll_offset.x)
             || !approx_eq(aligned.y, self.scroll_offset.y);
         self.scroll_offset = aligned;

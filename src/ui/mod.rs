@@ -10,6 +10,8 @@ mod node_id;
 mod semantics;
 pub use semantics::{AdjustHandler, Adjustment, SemanticText, Semantics};
 mod node_ref;
+mod scroll_window;
+pub use scroll_window::{VerticalScrollWindow, use_fixed_rows, use_measured_rows};
 pub(crate) mod work_profile;
 pub use work_profile::{UiWorkProfile, profile_ui_work};
 mod provider;

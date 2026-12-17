@@ -184,6 +184,13 @@ impl Mirror {
         attr(el, "aria-selected", boolean(p.selected.filter(|_| !toggle)))?;
         attr(el, "aria-pressed", boolean(p.selected.filter(|_| toggle)))?;
         attr(el, "aria-expanded", boolean(p.expanded))?;
+        for (name, number) in [
+            ("aria-posinset", p.position_in_set),
+            ("aria-setsize", p.position_in_set.and(p.set_size)),
+            ("aria-level", p.level),
+        ] {
+            attr(el, name, number.map(|v| v.to_string()).as_deref())?;
+        }
         attr(
             el,
             "aria-readonly",

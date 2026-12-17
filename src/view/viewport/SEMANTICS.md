@@ -26,6 +26,13 @@ let form = rsx! {
 - 按鈕、核取方塊和樹列等控制項會合併子孫的靜態文字。圖示按鈕請明確指定 `accessible_name`。一般 TextArea 可從 placeholder 取得備用名稱，建議提供固定名稱，欄位內容單獨作為值。
 - `checked`、`selected`、`expanded` 可區分未指定和 false。選單使用 `active_descendant` 表示預覽項目，鍵盤焦點仍在觸發器。
 
+### F11 虛擬集合
+
+- 容器以 `Semantics::collection(count)` 指定總筆數，列以 `Semantics::item(index, count)` 傳入從 0 起算的資料索引。語意快照中的 `position_in_set` 和 `level` 從 1 起算，`set_size` 包含未掛載的項目。樹列回報同一父節點下的位置、兄弟節點總數及深度。
+- Web 在項目上設定位置與總數。AccessKit 使用從 0 起算的位置與層級，集合大小放在容器。虛擬樹的原生容器報告目前展開後的列數。
+- 清單與虛擬樹將焦點留在捲動容器。作用中的列卸載時不再引用其語意 ID。再次導覽會先掛載目標，再指向新的 ID。
+- 直接以結構字面值初始化的程式須補上新增欄位，或使用 `..Semantics::new(role)`。
+
 ## F9.2 身分與樹結構
 
 排版後以 `viewport.semantic_tree()` 取得一份擁有資料的快照。從 `roots()` 和各節點的 `children` 依序走訪，使用 `get(&id)` 取得節點。`nodes()` 可用於整批列舉。跨 root 的 Popup 可能先於其擁有者列出。

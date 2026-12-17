@@ -76,6 +76,8 @@ pub enum SvgSource {
 
 #[props]
 pub struct ElementPropSchema {
+    /// Optional mounted interval for a virtualized vertical scroll owner.
+    pub scroll_window: Option<crate::ui::VerticalScrollWindow>,
     pub on_adjust: Option<crate::ui::AdjustHandler>,
     /// While mounted, restrict interaction to this dialog and its owned popup roots.
     pub modal: Option<bool>,
@@ -810,6 +812,9 @@ impl Element {
     pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
+        if let Some(window) = props.scroll_window {
+            node = node.with_prop("scroll_window", window.into_prop_value());
+        }
         if let Some(adjust) = props.on_adjust {
             node = node.with_prop("on_adjust", std::rc::Rc::new(adjust).into_prop_value());
         }

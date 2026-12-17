@@ -35,12 +35,51 @@ pub struct SelectProps<DataType, ValueType: 'static> {
 }
 
 #[derive(Clone)]
-struct SelectMenuItem {
-    key: usize,
-    label: String,
-    selected: bool,
-    disabled: bool,
-    on_select: Rc<dyn Fn()>,
+struct Options {
+    len: usize,
+    selected: Option<usize>,
+    label: Rc<dyn Fn(usize) -> String>,
+    disabled: Rc<dyn Fn(usize) -> bool>,
+    select: Rc<dyn Fn(usize)>,
+}
+
+impl Options {
+    fn active(&self, active: Option<usize>) -> Option<usize> {
+        let enabled = |&i: &usize| i < self.len && !(self.disabled)(i);
+        active
+            .filter(enabled)
+            .or_else(|| self.selected.filter(enabled))
+            .or_else(|| (0..self.len).find(enabled))
+    }
+}
+
+// Keep one shared data source. Building a trigger or moving the highlight
+// must not create a label, a value and a closure for every menu option.
+fn select_view<D: 'static, V: Clone + PartialEq + 'static>(props: SelectProps<D, V>) -> RsxNode {
+    let selected_value = props.value.snapshot().get();
+    let selected = props.data.iter().enumerate().position(|(i, item)| {
+        value_of_item(item, i, props.to_label, props.to_value) == selected_value
+    });
+    let data = Rc::new(props.data);
+    let labels = data.clone();
+    let disabled = data.clone();
+    let options = Options {
+        len: data.len(),
+        selected,
+        label: Rc::new(move |i| (props.to_label)(&labels[i], i)),
+        disabled: Rc::new(move |i| props.to_disabled.is_some_and(|f| f(&disabled[i], i))),
+        select: Rc::new(move |i| {
+            props
+                .value
+                .set(value_of_item(&data[i], i, props.to_label, props.to_value))
+        }),
+    };
+    let label = if options.len == 0 {
+        String::new()
+    } else {
+        (options.label)(selected.unwrap_or(0))
+    };
+    rsx! { <SelectView accessible_name={props.accessible_name} selected_label={label} menu_items={options}/> }
 }
 
 impl<DataType, ValueType> RsxComponent<SelectProps<DataType, ValueType>>
@@ -50,43 +89,7 @@ where
     ValueType: Clone + PartialEq + 'static,
 {
     fn render(props: &SelectProps<DataType, ValueType>, _children: Vec<RsxNode>) -> RsxNode {
-        let selected_value = props.value.snapshot().get();
-        let selected_index =
-            resolve_selected_index(&props.data, &selected_value, props.to_value, props.to_label);
-        let selected_label = resolve_option_text(&props.data, selected_index, props.to_label);
-
-        let menu_items: Vec<SelectMenuItem> = props
-            .data
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let label = (props.to_label)(item, index);
-                let value = value_of_item(item, index, props.to_label, props.to_value);
-                let disabled = props
-                    .to_disabled
-                    .map(|resolver| resolver(item, index))
-                    .unwrap_or(false);
-                let selected = value == selected_value;
-                let value_binding = props.value.clone();
-                let on_select = Rc::new(move || value_binding.set(value.clone()));
-
-                SelectMenuItem {
-                    key: index,
-                    label,
-                    selected,
-                    disabled,
-                    on_select,
-                }
-            })
-            .collect();
-
-        rsx! {
-            <SelectView
-                accessible_name={props.accessible_name.clone()}
-                selected_label={selected_label}
-                menu_items={menu_items}
-            />
-        }
+        select_view(props.clone())
     }
 }
 
@@ -106,38 +109,28 @@ where
 
     fn create_node(
         props: Self::StrictProps,
-        children: Vec<rfgui::ui::RsxNode>,
+        _children: Vec<rfgui::ui::RsxNode>,
         _key: Option<rfgui::ui::RsxKey>,
     ) -> rfgui::ui::RsxNode {
-        <Self as RsxComponent<SelectProps<DataType, ValueType>>>::render(&props, children)
+        select_view(props)
     }
-}
-
-fn active_option(items: &[SelectMenuItem], active: Option<usize>) -> Option<usize> {
-    active
-        .filter(|&i| items.get(i).is_some_and(|item| !item.disabled))
-        .or_else(|| {
-            items
-                .iter()
-                .position(|item| item.selected && !item.disabled)
-        })
-        .or_else(|| items.iter().position(|item| !item.disabled))
 }
 
 #[component]
 fn SelectView(
     accessible_name: &Option<String>,
     selected_label: &str,
-    menu_items: &[SelectMenuItem],
+    menu_items: &Options,
 ) -> RsxNode {
     const SELECT_TRIGGER_ANCHOR: &str = "__rfgui_select_trigger_anchor";
     let open = use_state(|| false).binding();
     let active = use_state(|| None::<usize>).binding();
     let was_open = use_state(|| false).binding();
+    let reveal_serial = use_state(|| 0u64).binding();
     let is_open = open.get();
-    let current = active_option(menu_items, active.get());
+    let current = is_open.then(|| menu_items.active(active.get())).flatten();
     let theme = use_theme().0;
-    let items: Rc<[SelectMenuItem]> = Rc::from(menu_items);
+    let items = menu_items.clone();
 
     let focus = {
         let open = open.clone();
@@ -158,6 +151,7 @@ fn SelectView(
         })
     };
     let key_down = {
+        let serial = reveal_serial.clone();
         let items = items.clone();
         let open = open.clone();
         let active = active.clone();
@@ -178,11 +172,8 @@ fn SelectView(
                 return;
             };
             let opened = open.get_committed();
-            let current = active_option(&items, active.get_committed());
-            let mut enabled = items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, row)| (!row.disabled).then_some(i));
+            let current = items.active(active.get_committed());
+            let enabled = |&i: &usize| !(items.disabled)(i);
             match key {
                 Key::Escape if opened => {
                     open.set(false);
@@ -190,12 +181,13 @@ fn SelectView(
                 }
                 Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End => {
                     let next = match key {
-                        Key::Home => enabled.next(),
-                        Key::End => enabled.next_back(),
+                        Key::Home => (0..items.len).find(enabled),
+                        Key::End => (0..items.len).rfind(enabled),
                         _ if !opened => current,
-                        Key::ArrowDown => enabled.find(|&i| Some(i) > current),
-                        _ => enabled.rfind(|&i| Some(i) < current),
+                        Key::ArrowDown => (current.map_or(0, |i| i + 1)..items.len).find(enabled),
+                        _ => (0..current.unwrap_or(0)).rfind(enabled),
                     };
+                    serial.update(|n| *n = n.wrapping_add(1));
                     active.set(next.or(current));
                     open.set(true);
                 }
@@ -222,8 +214,8 @@ fn SelectView(
                 was_open.get_committed()
             };
             if activation && close {
-                if let Some(index) = active_option(&items, active.get_committed()) {
-                    (items[index].on_select)();
+                if let Some(index) = items.active(active.get_committed()) {
+                    (items.select)(index);
                 }
             }
             active.set(None);
@@ -294,45 +286,56 @@ fn SelectView(
     };
 
     if is_open && let RsxNode::Element(root_node) = &mut root {
-        std::rc::Rc::make_mut(root_node)
-            .children
-            .push(build_menu_node(
-                menu_items,
-                SELECT_TRIGGER_ANCHOR,
-                current,
-                open,
-                active,
-            ));
+        std::rc::Rc::make_mut(root_node).children.push(
+            rsx! {<SelectMenu menu_items={menu_items.clone()} anchor_name={SELECT_TRIGGER_ANCHOR}
+            current={current} serial={reveal_serial.get()} open={open} active={active}/>},
+        );
     }
 
     root
 }
 
-fn build_menu_node(
-    menu_items: &[SelectMenuItem],
+#[component]
+fn SelectMenu(
+    menu_items: &Options,
     anchor_name: &str,
-    current: Option<usize>,
-    open: Binding<bool>,
-    active: Binding<Option<usize>>,
+    current: &Option<usize>,
+    serial: u64,
+    open: &Binding<bool>,
+    active: &Binding<Option<usize>>,
 ) -> RsxNode {
     let theme = use_theme().0;
-    let option_nodes: Vec<RsxNode> = menu_items
-        .iter()
-        .map(|item| {
+    let count = menu_items.len;
+    // Plan from the guaranteed minimum. A jump to the end must mount
+    // enough rows immediately, even before the font has been measured.
+    const MIN_ROW: f32 = 18.;
+    const MENU_HEIGHT: f32 = 336.;
+    let (indices, window) = rfgui::ui::use_measured_rows(
+        count,
+        MIN_ROW,
+        MENU_HEIGHT,
+        2,
+        0,
+        current.map(|i| (i, serial)),
+    );
+    let option_nodes: Vec<RsxNode> = indices
+        .map(|index| {
+            let selected = menu_items.selected == Some(index);
+            let label = (menu_items.label)(index);
             let mouse_down = PointerDownHandlerProp::new(move |event| {
                 event.meta.suppress_focus_change();
                 event.meta.stop_propagation();
             });
-            let highlighted = current == Some(item.key);
+            let highlighted = *current == Some(index);
             let active = active.clone();
             let open = open.clone();
-            let option_disabled = item.disabled;
-            let on_select = item.on_select.clone();
+            let option_disabled = (menu_items.disabled)(index);
+            let on_select = menu_items.select.clone();
             let click = ClickHandlerProp::new(move |event| {
                 if option_disabled {
                     return;
                 }
-                on_select();
+                on_select(index);
                 active.set(None);
                 open.set(false);
                 event.meta.stop_propagation();
@@ -340,19 +343,20 @@ fn build_menu_node(
 
             rsx! {
                 <Element
-                    key={item.key}
+                    key={index}
                     disabled={option_disabled}
-                    semantics={Semantics::new(AriaRole::Option).label(item.label.clone()).selected(item.selected)}
+                    semantics={Semantics::new(AriaRole::Option).item(index,count).label(label.clone()).selected(selected)}
                     active_descendant={highlighted}
                     style={{
                         layout: Layout::flex().row(),
+                        min_height: Length::px(MIN_ROW),
                         width: Length::percent(100.0),
                         padding: theme.component.input.padding,
-                        background: if item.disabled {
+                        background: if option_disabled {
                             theme.component.select.option_disabled_background.clone()
                         } else if highlighted {
                             theme.component.select.option_hover_background.clone()
-                        } else if item.selected {
+                        } else if selected {
                             theme.component.select.option_selected_background.clone()
                         } else {
                             Box::new(Color::transparent()) as Box<dyn ColorLike>
@@ -366,16 +370,16 @@ fn build_menu_node(
                 >
                     <Text
                         style={{
-                            color: if item.disabled {
+                            color: if option_disabled {
                                 theme.component.select.option_disabled_text.clone()
-                            } else if item.selected {
+                            } else if selected {
                                 theme.component.select.option_selected_text.clone()
                             } else {
                                 theme.color.background.on.clone()
                             }
                         }}
                     >
-                        {item.label.clone()}
+                        {label.clone()}
                     </Text>
                 </Element>
             }
@@ -383,7 +387,7 @@ fn build_menu_node(
         .collect();
 
     rsx! {
-        <Element semantics={Semantics::new(AriaRole::ListBox)} on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
+        <Element scroll_window={window} semantics={Semantics::new(AriaRole::ListBox).collection(count)} on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
             style={{
                 position: Position::absolute()
                     .anchor(anchor_name)
@@ -391,6 +395,7 @@ fn build_menu_node(
                     .left(Length::px(0.0))
                     .collision(Collision::FlipFit, CollisionBoundary::Viewport)
                     .clip(ClipMode::Viewport),
+                height: (count as f32 * MIN_ROW > MENU_HEIGHT).then_some(Length::px(MENU_HEIGHT)),
                 max_height: Length::vh(50.0),
                 width: Length::percent(100.0),
                 layout: Layout::flow()
@@ -406,37 +411,6 @@ fn build_menu_node(
             {option_nodes}
         </Element>
     }
-}
-
-fn resolve_option_text<DataType>(
-    data: &[DataType],
-    selected_index: usize,
-    to_label: fn(&DataType, usize) -> String,
-) -> String {
-    if data.is_empty() {
-        return String::new();
-    }
-    data.get(selected_index)
-        .map(|item| to_label(item, selected_index))
-        .unwrap_or_else(|| to_label(&data[0], 0))
-}
-
-fn resolve_selected_index<DataType, ValueType>(
-    data: &[DataType],
-    selected_value: &ValueType,
-    to_value: Option<fn(&DataType, usize) -> ValueType>,
-    to_label: fn(&DataType, usize) -> String,
-) -> usize
-where
-    ValueType: Clone + PartialEq + 'static,
-{
-    if data.is_empty() {
-        return 0;
-    }
-    data.iter()
-        .enumerate()
-        .position(|(index, item)| value_of_item(item, index, to_label, to_value) == *selected_value)
-        .unwrap_or(0)
 }
 
 fn value_of_item<DataType, ValueType>(

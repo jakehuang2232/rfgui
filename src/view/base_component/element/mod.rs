@@ -5464,6 +5464,7 @@ pub struct Element {
     foreground_color: Color,
     opacity: f32,
     scroll_direction: ScrollDirection,
+    scroll_window: Option<crate::ui::VerticalScrollWindow>,
     /// The offset scrolling asked for. It stays exact, so that deltas
     /// smaller than a device pixel still add up.
     requested_scroll_offset: Position,
@@ -7386,6 +7387,10 @@ impl ElementTrait for Element {
                 "anchor" => self.set_anchor_name(Some(crate::style::AnchorName::new(
                     as_owned_string(value, key)?,
                 ))),
+                "scroll_window" => {
+                    self.scroll_window =
+                        Some(crate::ui::VerticalScrollWindow::from_prop_value(value.clone())?);
+                }
                 "debug_type" => self.set_debug_type(DebugType::from_prop_value(value.clone())?),
                 "padding" => self.set_padding(as_f32(value, key)?),
                 "padding_x" => self.set_padding_x(as_f32(value, key)?),
@@ -7459,6 +7464,14 @@ impl ElementTrait for Element {
                 self.set_anchor_name(Some(crate::style::AnchorName::new(name_str)));
                 PropApplyOutcome::Applied
             }
+            "scroll_window" => {
+                let Ok(window) = crate::ui::VerticalScrollWindow::from_prop_value(value) else {
+                    return PropApplyOutcome::DecodeFailed(name);
+                };
+                self.scroll_window = Some(window);
+                self.mark_place_dirty();
+                PropApplyOutcome::Applied
+            }
             "debug_type" => {
                 let Ok(debug_type) = DebugType::from_prop_value(value) else {
                     return PropApplyOutcome::DecodeFailed(name);
@@ -7517,6 +7530,11 @@ impl ElementTrait for Element {
             }
             "anchor" => {
                 self.set_anchor_name(None);
+                PropApplyOutcome::Applied
+            }
+            "scroll_window" => {
+                self.scroll_window = None;
+                self.mark_place_dirty();
                 PropApplyOutcome::Applied
             }
             "debug_type" => {

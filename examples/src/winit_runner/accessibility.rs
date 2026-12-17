@@ -302,6 +302,15 @@ impl Projection {
                 out.set_selected(selected);
             }
         }
+        // AccessKit uses zero-based indices and puts the total on the container.
+        if let Some(index) = p.position_in_set {
+            out.set_position_in_set(index.saturating_sub(1));
+        } else if let Some(size) = p.set_size {
+            out.set_size_of_set(size);
+        }
+        if let Some(level) = p.level {
+            out.set_level(level.saturating_sub(1));
+        }
         if let Some(expanded) = p.expanded {
             out.set_expanded(expanded);
         }
