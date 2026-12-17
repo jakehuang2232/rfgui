@@ -171,3 +171,28 @@ fn native_text_positions_preserve_unicode_and_selection_direction_and_reject_old
     );
     assert!(!adapter.dispatch(&mut view, command()));
 }
+
+#[test]
+fn collection_metadata_uses_logical_indices_in_accesskit() {
+    let mut view = Viewport::new();
+    view.set_size(320, 240);
+    view.render_rsx(&rsx!{
+        <Element semantics={Semantics::new(AriaRole::Tree).collection(100_000)}>
+            <Element semantics={Semantics{level:Some(2),..Semantics::new(AriaRole::TreeItem).item(50_000,100_000)}}/>
+        </Element>
+    }).unwrap();
+    let update = Projection::default().update(&view);
+    let node = |role| {
+        &update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role)
+            .unwrap()
+            .1
+    };
+    assert_eq!(node(Role::Tree).size_of_set(), Some(100_000));
+    assert_eq!(node(Role::TreeItem).position_in_set(), Some(50_000));
+    assert_eq!(node(Role::TreeItem).level(), Some(1));
+    assert_eq!(node(Role::TreeItem).size_of_set(), None);
+    let _tree = Tree::new(update, true);
+}

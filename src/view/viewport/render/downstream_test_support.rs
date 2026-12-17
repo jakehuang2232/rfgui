@@ -29,6 +29,12 @@ pub struct RendererTestFrame {
 }
 
 impl Viewport {
+    /// Run the normal layout pass after a headless commit with no GPU surface.
+    pub fn layout_for_test(&mut self) {
+        let _runtime = self.runtime.enter();
+        let _ = self.run_layout_pass_with_registered_sync(true);
+    }
+
     /// Demand-driven offscreen target: allocation happens at the first surface pass,
     /// after the production no-change gate and offscreen recording. A skipped redraw returns None.
     pub fn render_rsx_redraw_offscreen_for_test(

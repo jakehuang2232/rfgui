@@ -1804,6 +1804,24 @@ impl Element {
         child_inner_height: f32,
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
+        // The solver has measured these rows at their real width. Account
+        // for rows outside the mounted interval before placing or hit testing.
+        if let Some(window) = &self.scroll_window
+            && let Some((y, extent)) = window.measure_rows(
+                child_inner_width,
+                child_inner_height,
+                self.requested_scroll_offset.y,
+                self.children.iter().map(|&key| {
+                    arena.get(key).map_or(0., |node| node.element.measured_size().1)
+                }),
+            )
+        {
+            self.requested_scroll_offset.y = y;
+            if let Some(extent) = extent {
+                self.layout_state.content_size.height = extent;
+                self.clamp_scroll_offset(arena.device_scale());
+            }
+        }
         let placed_offset = self.scroll_offset;
         self.place_children_at_current_scroll_offset(
             viewport_width,
@@ -1976,6 +1994,9 @@ impl Element {
         }
         profile_layout_place_time(LayoutPlaceTiming::UpdateContentSize, || {
             self.update_content_size_from_children(arena, &absolute_mask);
+            if let Some(extent) = self.scroll_window.as_ref().and_then(|w| w.extent()) {
+                self.layout_state.content_size.height = extent;
+            }
         });
         profile_layout_place_time(LayoutPlaceTiming::RecomputeHitTest, || {
             self.recompute_absolute_descendant_for_hit_test(arena);
@@ -2077,6 +2098,7 @@ impl Element {
                 cross_limit,
                 origin_x,
                 origin_y,
+                main_offset: self.scroll_window.as_ref().map_or(0., |w| w.leading()),
                 visual_offset_x,
                 visual_offset_y,
                 child_available_width,

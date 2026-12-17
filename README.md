@@ -59,7 +59,10 @@ cargo run -r -p examples --bin 01_window
 cargo run -r -p examples --bin 00_hello_world
 cargo run -r -p examples --example multi_window
 cargo run -r -p examples --example focus_navigation
+cargo run -r -p examples --example virtual_list
 ```
+
+The [virtual list demo](examples/examples/virtual_list.rs) scrolls through 100,000 rows. Append `-- --dynamic` to measure variable-height rows on desktop. The Web demo uses measured heights by default. Use Tab to focus the list, then the arrow keys, Page Up, Page Down, Home or End to navigate. The [layout guide](lib/rfgui-components/src/layout/VIRTUAL_LIST.md) covers row identity, overscan, TreeView, Select and measurement results.
 
 The `focus_navigation` demo uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](src/view/viewport/FOCUS.md) for editor settings, custom navigation and the Chrome check.
 

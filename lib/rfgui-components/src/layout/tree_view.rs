@@ -302,6 +302,8 @@ where
 #[props]
 pub struct TreeViewProps<V: 'static> {
     pub nodes: Vec<TreeNode<V>>,
+    /// A bounded, vertically scrolling tree. Omit to retain intrinsic sizing.
+    pub virtual_height: Option<f32>,
     /// Initial expanded `value` set when no `expanded_binding` is provided.
     pub default_expanded_items: Option<Vec<V>>,
     /// External binding that owns the expanded `value` set.
@@ -324,7 +326,7 @@ where
     fn render(props: &TreeViewProps<V>, _children: Vec<RsxNode>) -> RsxNode {
         rsx! {
             <TreeViewView::<V>
-                nodes={props.nodes.clone()}
+                nodes={props.nodes.clone()} virtual_height={props.virtual_height}
                 default_expanded_items={props.default_expanded_items.clone()}
                 expanded_binding={props.expanded_binding.clone()}
                 default_selected_item={props.default_selected_item.clone()}
@@ -365,6 +367,7 @@ const TREE_ITEM_ICON_SLOT_PX: f32 = 18.0;
 #[component]
 fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
     nodes: &[TreeNode<V>],
+    virtual_height: &Option<f32>,
     default_expanded_items: &Option<Vec<V>>,
     expanded_binding: &Option<Binding<Vec<V>>>,
     default_selected_item: &Option<V>,
@@ -400,26 +403,142 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
     let drop_target_value = drop_target.get();
     let drag_enabled = on_move.is_some();
 
-    let mut row_nodes: Vec<RsxNode> = Vec::new();
     let mut rows = Vec::new();
-    for node in nodes {
-        emit_rows(
-            node,
-            0,
-            &[],
-            &expanded_set,
-            selected_value.as_ref(),
-            drop_target_value.as_ref(),
-            &expanded,
-            &selected,
-            &pending_drag,
-            &dragging,
-            &drop_target,
-            on_move.as_ref(),
-            drag_enabled,
-            &mut rows,
-            &mut row_nodes,
-        );
+    let mut visible = Vec::new();
+    collect_rows(nodes, None, 0, &expanded_set, &mut rows, &mut visible);
+    let count = rows.len();
+    let virtualized = virtual_height.is_some();
+    let cursor = use_state(|| None::<V>).binding();
+    let focus = use_state(|| false).binding();
+    let serial = use_state(|| 0u64).binding();
+    let current = if virtualized {
+        let lookup = |value: &V| rows.iter().position(|r| !r.disabled && &r.value == value);
+        cursor
+            .get()
+            .as_ref()
+            .and_then(lookup)
+            .or_else(|| selected_value.as_ref().and_then(lookup))
+            .or_else(|| rows.iter().position(|r| !r.disabled))
+    } else {
+        None
+    };
+    let active = focus.get().then_some(current).flatten();
+    let (range, window) = rfgui::ui::use_measured_rows(
+        if virtualized { count } else { 0 },
+        TREE_ITEM_ROW_HEIGHT_PX,
+        virtual_height.unwrap_or(0.),
+        2,
+        0,
+        active.map(|i| (i, serial.get())),
+    );
+    let indices = if virtualized { range } else { 0..count };
+    let row_nodes: Vec<_> = indices
+        .map(|i| {
+            let row = &rows[i];
+            let mut ancestors = Vec::new();
+            if drag_enabled {
+                let mut parent = row.parent;
+                while let Some(j) = parent {
+                    ancestors.push(rows[j].value.clone());
+                    parent = rows[j].parent;
+                }
+                ancestors.reverse();
+            }
+            render_row(
+                visible[i],
+                row,
+                ancestors,
+                expanded_set.contains(&row.value),
+                selected_value.as_ref() == Some(&row.value),
+                drop_target_value
+                    .as_ref()
+                    .filter(|(v, _)| v == &row.value)
+                    .map(|(_, p)| p.clone()),
+                expanded.clone(),
+                selected.clone(),
+                pending_drag.clone(),
+                dragging.clone(),
+                drop_target.clone(),
+                on_move.clone(),
+                drag_enabled,
+                virtualized.then(|| cursor.clone()),
+                active == Some(i),
+            )
+        })
+        .collect();
+
+    if let Some(height) = *virtual_height {
+        let enter = focus.clone();
+        let on_focus = rfgui::ui::on_focus(move |e| {
+            if e.meta.target_id() == e.meta.current_target_id() {
+                enter.set(true);
+            }
+        });
+        let on_blur = rfgui::ui::on_blur(move |e| {
+            if e.meta.target_id() == e.meta.current_target_id() {
+                focus.set(false);
+            }
+        });
+        let key_down = on_key_down(move |event| {
+            use rfgui::platform::Key;
+            let Some(key) = crate::keyboard::control_key(event) else {
+                return;
+            };
+            let Some(index) = current else { return };
+            let row = &rows[index];
+            let open = expanded.get_committed().contains(&row.value);
+            let enabled = |&i: &usize| !rows[i].disabled;
+            let next = match key {
+                Key::Home => (0..count).find(enabled),
+                Key::End => (0..count).rfind(enabled),
+                Key::ArrowUp => (0..index).rfind(enabled),
+                Key::ArrowDown => (index + 1..count).find(enabled),
+                Key::ArrowRight | Key::ArrowLeft
+                    if row.branch && (key == Key::ArrowRight) != open =>
+                {
+                    toggle(&expanded, row.value.clone());
+                    None
+                }
+                Key::ArrowRight => (index + 1..count)
+                    .take_while(|&j| rows[j].depth > row.depth)
+                    .find(|&j| rows[j].parent == Some(index) && !rows[j].disabled),
+                Key::ArrowLeft => {
+                    let mut parent = row.parent;
+                    while let Some(i) = parent
+                        && rows[i].disabled
+                    {
+                        parent = rows[i].parent;
+                    }
+                    parent
+                }
+                Key::Enter | Key::Space => {
+                    if !event.key.repeat {
+                        selected.set(Some(row.value.clone()));
+                        if row.branch {
+                            toggle(&expanded, row.value.clone());
+                        }
+                    }
+                    None
+                }
+                _ => return,
+            };
+            cursor.set(Some(rows[next.unwrap_or(index)].value.clone()));
+            serial.update(|s| *s = s.wrapping_add(1));
+            event.meta.mark_handled();
+            event.meta.stop_propagation();
+        });
+        return rsx! {
+            <Element semantics={Semantics::new(AriaRole::Tree).collection(count)}
+                focusable={current.is_some()} on_key_down={key_down} on_focus={on_focus} on_blur={on_blur}
+                scroll_window={window} style={{
+                    width:Length::percent(100.),height:Length::px(height),
+                    scroll_direction:rfgui::style::ScrollDirection::Vertical,
+                    layout:Layout::flow().column().no_wrap(),flex:flex().shrink(0.),
+                    background:theme.color.layer.surface.clone(),
+                }}>
+                {row_nodes}
+            </Element>
+        };
     }
 
     let key_down = on_key_down(move |event| {
@@ -497,80 +616,60 @@ struct VisibleRow<V> {
     value: V,
     depth: usize,
     branch: bool,
+    disabled: bool,
+    parent: Option<usize>,
+    sibling: usize,
+    siblings: usize,
 }
 
-fn emit_rows<V: Clone + PartialEq + std::hash::Hash + 'static>(
-    node: &TreeNode<V>,
+// Keep navigation metadata for expanded nodes, but create host nodes,
+// drag handlers and ancestor paths only for the mounted interval.
+fn collect_rows<'a, V: Clone + PartialEq>(
+    nodes: &'a [TreeNode<V>],
+    parent: Option<usize>,
     depth: usize,
-    ancestor_values: &[V],
-    expanded_set: &[V],
-    selected_value: Option<&V>,
-    drop_target_value: Option<&(V, DropPosition)>,
-    expanded_binding: &Binding<Vec<V>>,
-    selected_binding: &Binding<Option<V>>,
-    pending_drag_cell: &Rc<RefCell<Option<(V, f32, f32)>>>,
-    dragging_cell: &Rc<RefCell<Option<V>>>,
-    drop_target_binding: &Binding<Option<(V, DropPosition)>>,
-    on_move: Option<&Rc<dyn Fn(TreeMoveEvent<V>)>>,
-    drag_enabled: bool,
+    expanded: &[V],
     rows: &mut Vec<VisibleRow<V>>,
-    out: &mut Vec<RsxNode>,
+    visible: &mut Vec<&'a TreeNode<V>>,
 ) {
-    let is_expanded = expanded_set.iter().any(|x| x == node.value());
-    let is_selected = selected_value.map(|s| s == node.value()).unwrap_or(false);
-    let row_drop_position = drop_target_value
-        .filter(|(v, _)| v == node.value())
-        .map(|(_, p)| p.clone());
-
-    rows.push(VisibleRow {
-        value: node.value().clone(),
-        depth,
-        branch: node.is_branch(),
-    });
-    out.push(render_row(
-        node,
-        depth,
-        ancestor_values.to_vec(),
-        is_expanded,
-        is_selected,
-        row_drop_position,
-        expanded_binding.clone(),
-        selected_binding.clone(),
-        pending_drag_cell.clone(),
-        dragging_cell.clone(),
-        drop_target_binding.clone(),
-        on_move.cloned(),
-        drag_enabled,
-    ));
-
-    if is_expanded {
-        let mut child_ancestors = ancestor_values.to_vec();
-        child_ancestors.push(node.value().clone());
-        for child in node.children() {
-            emit_rows(
-                child,
+    for (sibling, node) in nodes.iter().enumerate() {
+        let index = rows.len();
+        rows.push(VisibleRow {
+            value: node.value().clone(),
+            depth,
+            branch: node.is_branch(),
+            disabled: node.disabled(),
+            parent,
+            sibling,
+            siblings: nodes.len(),
+        });
+        visible.push(node);
+        if node.is_branch() && expanded.contains(node.value()) {
+            collect_rows(
+                node.children(),
+                Some(index),
                 depth + 1,
-                &child_ancestors,
-                expanded_set,
-                selected_value,
-                drop_target_value,
-                expanded_binding,
-                selected_binding,
-                pending_drag_cell,
-                dragging_cell,
-                drop_target_binding,
-                on_move,
-                drag_enabled,
+                expanded,
                 rows,
-                out,
+                visible,
             );
         }
     }
 }
 
+fn toggle<V: Clone + PartialEq + 'static>(expanded: &Binding<Vec<V>>, value: V) {
+    expanded.update(move |values| {
+        if values.contains(&value) {
+            values.retain(|v| v != &value);
+        } else {
+            values.push(value);
+        }
+    });
+}
+
 fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
     node: &TreeNode<V>,
-    depth: usize,
+    row: &VisibleRow<V>,
     ancestor_values: Vec<V>,
     is_expanded: bool,
     is_selected: bool,
@@ -582,7 +681,11 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
     drop_target_binding: Binding<Option<(V, DropPosition)>>,
     on_move: Option<Rc<dyn Fn(TreeMoveEvent<V>)>>,
     drag_enabled: bool,
+    cursor: Option<Binding<Option<V>>>,
+    active: bool,
 ) -> RsxNode {
+    let depth = row.depth;
+    let virtualized = cursor.is_some();
     let theme = use_theme().0;
 
     let value = node.value().clone();
@@ -595,19 +698,13 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
         if disabled {
             return;
         }
-        selected_binding.set(Some(value_for_click.clone()));
-        // Leaves never expand — toggle only branches.
-        if !is_branch {
-            return;
+        if let Some(cursor) = &cursor {
+            cursor.set(Some(value_for_click.clone()));
         }
-        let value = value_for_click.clone();
-        expanded_binding.update(move |next| {
-            if let Some(pos) = next.iter().position(|x| x == &value) {
-                next.remove(pos);
-            } else {
-                next.push(value);
-            }
-        });
+        selected_binding.set(Some(value_for_click.clone()));
+        if is_branch {
+            toggle(&expanded_binding, value_for_click.clone());
+        }
     });
 
     let row_pad_left =
@@ -615,6 +712,8 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
 
     let row_background: Box<dyn ColorLike> = if disabled {
         Box::new(Color::transparent())
+    } else if active {
+        theme.color.state.hover.clone()
     } else if is_selected {
         theme.color.state.active.clone()
     } else {
@@ -918,11 +1017,13 @@ fn render_row<V: Clone + PartialEq + std::hash::Hash + 'static>(
             // insert / delete keep row state aligned via reconciliation.
             key={value.clone()}
             disabled={disabled}
-            focusable
-            roving={if is_selected { RovingFocus::Preferred } else { RovingFocus::Item }}
+            focusable={!virtualized}
+            active_descendant={active}
+            roving={if virtualized {RovingFocus::Boundary} else if is_selected { RovingFocus::Preferred } else { RovingFocus::Item }}
             semantics={Semantics {
                 expanded: is_branch.then_some(is_expanded),
-                ..Semantics::new(AriaRole::TreeItem).selected(is_selected)
+                level: Some(depth+1),
+                ..Semantics::new(AriaRole::TreeItem).item(row.sibling,row.siblings).selected(is_selected)
             }}
             keyboard_activation={KeyboardActivation::Button}
             style={{

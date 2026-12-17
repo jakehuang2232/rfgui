@@ -14,6 +14,12 @@ pub struct Semantics {
     pub checked: Option<bool>,
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
+    /// One-based item position among logical siblings, including unmounted items.
+    pub position_in_set: Option<usize>,
+    /// Logical collection size. On an item this refers to its sibling set.
+    pub set_size: Option<usize>,
+    /// One-based depth for hierarchical items.
+    pub level: Option<usize>,
 }
 
 impl Semantics {
@@ -28,7 +34,23 @@ impl Semantics {
             checked: None,
             selected: None,
             expanded: None,
+            position_in_set: None,
+            set_size: None,
+            level: None,
         }
+    }
+
+    pub fn collection(mut self, size: usize) -> Self {
+        self.set_size = Some(size);
+        self
+    }
+
+    /// Supply a zero-based data index and the full logical sibling count.
+    pub fn item(mut self, index: usize, count: usize) -> Self {
+        assert!(index < count);
+        self.position_in_set = Some(index + 1);
+        self.set_size = Some(count);
+        self
     }
 
     pub fn label(mut self, name: impl Into<String>) -> Self {

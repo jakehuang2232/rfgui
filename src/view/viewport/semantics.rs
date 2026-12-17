@@ -136,7 +136,7 @@ fn names_from_contents(role: AriaRole) -> bool {
     use AriaRole::*;
     matches!(
         role,
-        Button | Link | Checkbox | Radio | Switch | MenuItem | Tab | Heading | TreeItem | Option
+        Button | Link | Checkbox | Radio | Switch | MenuItem | Tab | Heading | TreeItem | Option | ListItem
     )
 }
 

@@ -685,6 +685,7 @@ impl Element {
             foreground_color: Color::rgb(0, 0, 0),
             opacity: 1.0,
             scroll_direction: ScrollDirection::None,
+            scroll_window: None,
             requested_scroll_offset: Position { x: 0.0, y: 0.0 },
             scroll_offset: Position { x: 0.0, y: 0.0 },
             device_scale: 1.0,
