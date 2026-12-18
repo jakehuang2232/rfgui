@@ -71,6 +71,7 @@ fn build_rows(
 // Focus stays on this list when scrolling unmounts its active row.
 // A request serial also allows Home or End to reveal the same row again.
 struct Navigation {
+    active: Option<usize>,
     reveal: Option<(usize, u64)>,
     key: rfgui::ui::KeyDownHandlerProp,
     focus: rfgui::ui::FocusHandlerProp,
@@ -80,24 +81,38 @@ struct Navigation {
 fn use_navigation(count: usize, height: f32, pitch: f32) -> Navigation {
     use rfgui::platform::Key;
     use rfgui::ui::{on_blur, on_focus, on_key_down};
-    let state = use_state(|| (0usize, 0u64, false)).binding();
-    let (index, serial, focused) = state.get();
-    let reveal = (focused && count > 0).then_some((index.min(count.saturating_sub(1)), serial));
+    // None means blurred. Some(false) still exposes an active row,
+    // while leaving the current scroll offset to the pointer.
+    let state = use_state(|| (0usize, 0u64, None::<bool>)).binding();
+    let (index, serial, focus_state) = state.get();
+    let active = (focus_state.is_some() && count > 0).then(|| index.min(count - 1));
+    let reveal = active
+        .filter(|_| focus_state == Some(true))
+        .map(|i| (i, serial));
     let on_enter = state.clone();
     let focus = on_focus(move |e| {
         if e.meta.target_id() == e.meta.current_target_id() {
             // A pointer press may begin a pan before the next build.
             let reveal = !matches!(
                 e.reason,
-                rfgui::ui::FocusReason::Pointer | rfgui::ui::FocusReason::WindowActivation
+                rfgui::ui::FocusReason::Pointer
+                    | rfgui::ui::FocusReason::WindowActivation
+                    | rfgui::ui::FocusReason::Restoration
             );
-            on_enter.update(move |(_, _, focused)| *focused = reveal);
+            let restoring = e.reason == rfgui::ui::FocusReason::Restoration;
+            on_enter.update(move |(_, _, focused)| {
+                // A structural remount preserves the same logical focus and
+                // the already-consumed row serial. Do not schedule a rebuild.
+                if !restoring || focused.is_none() {
+                    *focused = Some(reveal);
+                }
+            });
         }
     });
     let on_leave = state.clone();
     let blur = on_blur(move |e| {
         if e.meta.target_id() == e.meta.current_target_id() {
-            on_leave.update(|(_, _, focused)| *focused = false);
+            on_leave.update(|(_, _, focused)| *focused = None);
         }
     });
     let page = (height / pitch).floor().max(1.) as usize;
@@ -124,12 +139,13 @@ fn use_navigation(count: usize, height: f32, pitch: f32) -> Navigation {
                 _ => i.saturating_add(page).min(count - 1),
             };
             *serial = serial.wrapping_add(1);
-            *focused = true;
+            *focused = Some(true);
         });
         e.meta.mark_handled();
         e.meta.stop_propagation();
     });
     Navigation {
+        active,
         reveal,
         key,
         focus,
@@ -160,7 +176,7 @@ pub fn VirtualList(
     let items = build_rows(
         indices,
         item_count,
-        nav.reveal.map(|r| r.0),
+        nav.active,
         Some(row_height),
         row_key,
         render_row,
@@ -203,14 +219,7 @@ pub fn DynamicVirtualList(
         revision.unwrap_or(0),
         nav.reveal,
     );
-    let items = build_rows(
-        indices,
-        item_count,
-        nav.reveal.map(|r| r.0),
-        None,
-        row_key,
-        render_row,
-    );
+    let items = build_rows(indices, item_count, nav.active, None, row_key, render_row);
     rsx! {
         <Element focusable={item_count>0} on_focus={nav.focus} on_blur={nav.blur} on_key_down={nav.key}
             scroll_window={window} semantics={Semantics::new(AriaRole::List).collection(item_count)} style={{

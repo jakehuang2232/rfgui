@@ -54,6 +54,8 @@ struct Single {
     target: NodeId,
     handler: Option<NodeId>,
     winner: Winner,
+    hold_sent: bool,
+    braking: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,7 +101,7 @@ impl GestureState {
     pub(super) fn scroll_host(&self, id: crate::platform::ContactId) -> Option<NodeId> {
         let one = self.single.filter(|s| s.down.id == id)?;
         match one.winner {
-            Winner::Pan { scroll, .. } => scroll,
+            Winner::Pan { scroll, .. } => scroll.or(one.handler),
             _ => None,
         }
     }
@@ -177,7 +179,7 @@ impl Viewport {
             self.apply_viewport_listener_actions(actions)
         }
         self.request_redraw();
-        meta.default_prevented()
+        meta.default_prevented() || (gesture == Gesture::LongPress && meta.handled())
     }
 
     fn update_pair(&mut self, mut pair: Pair, mut sample: PlatformContact) {
@@ -226,11 +228,9 @@ impl Viewport {
         use ContactPhase::*;
         use GesturePhase::*;
         let s = c.sample;
-        if s.phase == Down {
-            self.input_state.gestures.fling = None;
-            if let Some(key) = c.origin {
-                self.stop_scroll_at(key, (1., 1.));
-            }
+        let braking = s.phase == Down && self.input_state.gestures.fling.take().is_some();
+        if braking {
+            self.input_state.gestures.tap = None;
         }
         if s.id.pointer_type != PointerType::Touch {
             return None;
@@ -252,6 +252,8 @@ impl Viewport {
                     target,
                     handler,
                     winner: Winner::Pending,
+                    braking,
+                    hold_sent: false,
                 });
                 if handler.is_some() {
                     self.request_redraw();
@@ -289,6 +291,9 @@ impl Viewport {
             return None;
         }
         let mut one = self.input_state.gestures.single.take()?;
+        if one.braking {
+            self.input_state.click_moved = true;
+        }
         if matches!(one.winner, Winner::Pending)
             && (self.pointer_capture_node_id().is_some()
                 || c.capture.is_some()
@@ -336,7 +341,7 @@ impl Viewport {
         }
         let terminal = matches!(s.phase, Up | Cancel);
         match one.winner {
-            Winner::Pending if s.phase == Up => {
+            Winner::Pending if s.phase == Up && !one.braking => {
                 if let Some(key) = one.handler {
                     let double = self.input_state.gestures.tap.take().is_some_and(|(k, p)| {
                         k == one.target
@@ -388,7 +393,7 @@ impl Viewport {
                             velocity = (0., 0.);
                         }
                     }
-                } else if dt >= 0.08 || s.phase == Move {
+                } else if dt >= 0.08 || (s.phase == Move && travel == (0., 0.)) {
                     velocity = (0., 0.);
                 }
                 if terminal {
@@ -433,16 +438,16 @@ impl Viewport {
     }
 
     fn hold_due(&self, one: &Single, now: Instant) -> bool {
-        one.handler.is_some()
+        !one.hold_sent
+            && !one.braking
+            && one.handler.is_some()
             && matches!(one.winner, Winner::Pending)
             && now.saturating_duration_since(one.down.timestamp) >= self.gesture_config.long_press
     }
 
     fn recognize_hold(&mut self, one: &mut Single, now: Instant) {
-        one.winner = Winner::Hold;
-        self.input_state.click_moved = true;
-        self.input_state.gestures.tap = None;
-        self.emit_gesture(
+        one.hold_sent = true;
+        if self.emit_gesture(
             one.handler.unwrap(),
             PlatformContact {
                 timestamp: now,
@@ -450,7 +455,11 @@ impl Viewport {
             },
             Gesture::LongPress,
             GesturePhase::Recognized,
-        );
+        ) {
+            one.winner = Winner::Hold;
+            self.input_state.click_moved = true;
+            self.input_state.gestures.tap = None;
+        }
     }
 
     pub(super) fn gesture_frame_request(&self) -> AnimationFrameRequest {
@@ -458,6 +467,8 @@ impl Viewport {
             return AnimationFrameRequest::NextFrame;
         }
         if let Some(one) = self.input_state.gestures.single
+            && !one.braking
+            && !one.hold_sent
             && one.handler.is_some()
             && matches!(one.winner, Winner::Pending)
             && self.pointer_capture_node_id().is_none()
@@ -494,7 +505,7 @@ impl Viewport {
             let delta = scale(f.velocity, -(-k * dt).exp_m1() / k);
             f.velocity = scale(f.velocity, (-k * dt).exp());
             f.last = now;
-            if self.scroll_chain(f.target, delta, false) && length(f.velocity) > 10. {
+            if self.scroll_motion(f.target, delta, false) && length(f.velocity) > 10. {
                 self.input_state.gestures.fling = Some(f);
             }
         }

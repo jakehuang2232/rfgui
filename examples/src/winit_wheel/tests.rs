@@ -24,10 +24,12 @@ fn coordinates_units_modifiers_and_terminal_phase_are_preserved() {
         -16. * cfg.touchpad_pixel_scale
     );
     let zero = MouseScrollDelta::LineDelta(0., 0.);
-    assert_eq!(
-        wheel_event(&view, cfg, zero, TouchPhase::Ended)
-            .unwrap()
-            .phase,
-        WheelPhase::Ended
-    );
+    for phase in [
+        TouchPhase::Started,
+        TouchPhase::Moved,
+        TouchPhase::Ended,
+        TouchPhase::Cancelled,
+    ] {
+        assert!(wheel_event(&view, cfg, zero, phase).is_none());
+    }
 }

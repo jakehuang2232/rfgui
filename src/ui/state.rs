@@ -68,6 +68,9 @@ impl UiDirtyState {
 /// retains its own immutable `Rc<T>` snapshot.
 struct BindingPropPayload<T: 'static> {
     runtime: OnceCell<Weak<RuntimeData>>,
+    // Other viewports only subscribe by reading this exact binding in a build.
+    // A weak reference cannot extend the lifetime of a window.
+    readers: RefCell<Vec<Weak<RuntimeData>>>,
     target: StateTargetId,
     value: RefCell<Rc<T>>,
     legacy_cell: Option<Rc<RefCell<T>>>,
@@ -107,6 +110,17 @@ impl<T> BindingPropPayload<T> {
 
     fn track(&self) {
         self.attach();
+        if let Some(owner) = self.runtime.get()
+            && current_build_depth() != 0
+            && let Some(reader) = active_owner()
+            && !reader.ptr_eq(owner)
+        {
+            let mut readers = self.readers.borrow_mut();
+            readers.retain(|w| w.strong_count() != 0);
+            if !readers.iter().any(|w| w.ptr_eq(&reader)) {
+                readers.push(reader);
+            }
+        }
         record_state_dependency(self.target);
     }
 
@@ -118,6 +132,7 @@ impl<T> BindingPropPayload<T> {
     ) -> Self {
         Self {
             runtime: active_owner().map(OnceCell::from).unwrap_or_default(),
+            readers: RefCell::new(Vec::new()),
             target: StateTargetId::new(),
             value: RefCell::new(Rc::new(value)),
             legacy_cell: None,
@@ -1915,7 +1930,20 @@ pub fn next_timer_deadline() -> Option<Instant> {
 /// Drive the active viewport, or all runtimes on this thread from a host loop.
 /// Timers whose owners have unmounted or been dropped are canceled.
 pub fn run_due_timers(now: Instant) {
+    // A host-only binding may never be mounted. Its updates still need
+    // a batch boundary in the host event loop, outside any window.
+    flush_host_updates();
     for_timer_owners(|timers| timers.run_due(now));
+}
+
+pub(crate) fn flush_host_updates() {
+    if active_owner().is_none() && PENDING_STATE.with(|q| !q.borrow().is_empty()) {
+        flush_state_updates();
+    }
+}
+
+pub(crate) fn app_redraw_pending() -> bool {
+    has_redraw_action()
 }
 
 pub(crate) fn request_timer_redraw() {

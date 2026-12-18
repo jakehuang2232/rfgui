@@ -14,7 +14,12 @@ fn press(view: &mut Viewport, key: Key) -> bool {
         pressed: true,
         timestamp: rfgui::time::Instant::now(),
     };
-    view.dispatch_platform_key_event_outcome(&event).handled
+    let result = view.dispatch_platform_key_event_outcome(&event).handled;
+    view.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
+        pressed: false,
+        ..event
+    });
+    result
 }
 
 fn focused(tree: &SemanticTree) -> &SemanticNode {
@@ -145,6 +150,9 @@ fn select_jumps_over_disabled_options_and_commits_only_on_activation() {
     v.set_app(Box::new(Menu(selected.clone())));
     frame(&mut v);
     assert!(press(&mut v, Key::Tab));
+    frame(&mut v);
+    assert_eq!(focused(&v.semantic_tree()).properties.expanded, Some(false));
+    assert!(press(&mut v, Key::Enter));
     frame(&mut v);
     for (key, position) in [
         (None, 50_001),

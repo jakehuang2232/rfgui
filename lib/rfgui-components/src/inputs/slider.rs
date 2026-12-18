@@ -98,12 +98,56 @@ impl RsxComponent<SliderProps> for Slider {
             event.meta.stop_propagation();
         });
 
+        // Keep a tap tentative until the recognizer settles the direction.
+        // Horizontal pans stay with this slider. Vertical pans stay available
+        // to the enclosing scroll view, without changing the slider value.
+        let touch_pan = use_state(|| std::rc::Rc::new(std::cell::Cell::new(false))).get();
+        let touch = (!disabled).then(|| {
+            let binding = value_binding.clone();
+            let drag = dragging_binding.clone();
+            let pan = touch_pan.clone();
+            rfgui::ui::GestureHandler::new(move |event| {
+                use rfgui::ui::{Gesture, GesturePhase};
+                match (event.gesture, event.phase) {
+                    (Gesture::Tap | Gesture::DoubleTap, GesturePhase::Recognized) => {}
+                    (Gesture::Pan { delta }, GesturePhase::Started) => {
+                        pan.set(delta.0.abs() > delta.1.abs());
+                        if !pan.get() {
+                            return;
+                        }
+                        event.meta.prevent_default();
+                        drag.set(true);
+                    }
+                    (Gesture::Pan { .. }, GesturePhase::Changed) if pan.get() => {}
+                    (Gesture::Pan { .. }, GesturePhase::Ended | GesturePhase::Cancelled) => {
+                        if pan.replace(false) {
+                            drag.set(false);
+                        }
+                        return;
+                    }
+                    _ => return,
+                }
+                let rect = event.meta.current_target().bounds;
+                binding.set(value_from_drag_position(
+                    event.position.0 - rect.x,
+                    rect.width,
+                    HORIZONTAL_PADDING,
+                    min,
+                    max,
+                    step_count,
+                ));
+            })
+        });
+
         let mouse_down = if disabled {
             None
         } else {
             let binding = value_binding.clone();
             let dragging_binding = dragging_binding.clone();
             Some(on_pointer_down(move |event| {
+                if event.pointer.pointer_type == rfgui::platform::PointerType::Touch {
+                    return;
+                }
                 let next = value_from_drag_position(
                     event.pointer.local_x,
                     event.meta.current_target().bounds.width,
@@ -188,9 +232,12 @@ impl RsxComponent<SliderProps> for Slider {
                     },
                 }}
                 on_key_down={key_down}
+                on_gesture={touch}
                 on_pointer_cancel={{
                     let dragging=dragging_binding.clone();
-                    rfgui::ui::PointerCancelHandler::new(move |_| dragging.set(false))
+                    rfgui::ui::PointerCancelHandler::new(move |e| {
+                        if e.pointer.pointer_type!=rfgui::platform::PointerType::Touch {dragging.set(false);}
+                    })
                 }}
                 on_pointer_down={mouse_down}
                 on_pointer_move={mouse_move}

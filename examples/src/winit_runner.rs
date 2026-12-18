@@ -63,6 +63,7 @@ pub fn run_android<A: App + 'static>(
 }
 
 fn run_group(event_loop: EventLoop<()>, mut handler: WindowGroup) {
+    handler.connect_redraws(&event_loop);
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop
         .run_app(&mut handler)
@@ -90,6 +91,7 @@ struct Runner {
     /// Shared cell that the redraw closure writes into. Picked up each
     /// tick and converted into `Window::request_redraw`.
     redraw_flag: Arc<Mutex<bool>>,
+    resource_wake: Option<winit::event_loop::EventLoopProxy<()>>,
     last_mouse: Option<PhysicalPosition<f64>>,
     pending_pointer_move: Option<(f32, f32, bool)>,
     /// Last cursor position in logical (scale-factor-adjusted) viewport
@@ -146,6 +148,7 @@ impl Runner {
             cursor,
             redraw,
             redraw_flag,
+            resource_wake: None,
             last_mouse: None,
             pending_pointer_move: None,
             last_mouse_logical: None,
@@ -167,10 +170,17 @@ impl Runner {
             rfgui::view::set_default_font_families("Noto Sans", "Noto Sans", "Noto Sans");
         }
         let mut viewport = Viewport::new();
-        let resource_window = Arc::downgrade(window);
+        viewport.set_wheel_config(self.config.wheel);
+        // Calling Window methods from the loader can synchronously wait
+        // on the main thread on macOS. Wake the loop, then drain on main.
+        let wake = self.resource_wake.clone();
+        let resource_flag = Arc::downgrade(&self.redraw_flag);
         viewport.set_resource_redraw_callback(move || {
-            if let Some(window) = resource_window.upgrade() {
-                window.request_redraw();
+            if let Some(flag) = resource_flag.upgrade() {
+                *flag.lock().unwrap() = true;
+                if let Some(proxy) = &wake {
+                    let _ = proxy.send_event(());
+                }
             }
         });
         let state_redraw = Arc::downgrade(&self.redraw_flag);
@@ -203,7 +213,7 @@ impl Runner {
         let Some(view) = self.viewport.as_mut() else {
             return;
         };
-        let input = crate::winit_keyboard::translate(view, event);
+        let (input, alt_graph) = crate::winit_keyboard::translate(view, event);
         let outcome = crate::winit_keyboard::dispatch(
             view,
             &input,
@@ -213,6 +223,7 @@ impl Runner {
                 redraw: &self.redraw,
             },
             false,
+            alt_graph,
         );
         // Leave the diagnostic key available to application shortcuts first.
         if outcome.allows_default()
@@ -335,7 +346,14 @@ impl Runner {
             cursor: &mut self.cursor,
             redraw: &self.redraw,
         });
-        let want_redraw = *self.redraw_flag.lock().unwrap();
+        let want_redraw = {
+            let mut flag = self.redraw_flag.lock().unwrap();
+            if !self.occluded && self.window.is_some() {
+                std::mem::take(&mut *flag)
+            } else {
+                *flag
+            }
+        };
         #[cfg(feature = "renderer-perf")]
         if let Some(performance) = self.performance.as_mut() {
             performance.note_redraw(want_redraw, viewport.is_animating());
@@ -348,7 +366,6 @@ impl Runner {
                     // on some platforms.
                     *self.redraw_flag.lock().unwrap() = true;
                 } else {
-                    *self.redraw_flag.lock().unwrap() = false;
                     window.request_redraw();
                 }
             }
@@ -609,7 +626,7 @@ impl Runner {
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_in_window = false;
                 if let Some(viewport) = self.viewport.as_mut() {
-                    viewport.clear_pointer_position_viewport();
+                    viewport.pointer_left_viewport();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -833,7 +850,7 @@ impl Runner {
         let has_listener = self
             .viewport
             .as_ref()
-            .map(|v| v.has_viewport_pointer_listeners())
+            .map(|v| v.has_viewport_pointer_listeners() || v.pointer_capture_node_id().is_some())
             .unwrap_or(false);
         if !has_listener {
             return;

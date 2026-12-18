@@ -14,7 +14,7 @@
 
 - 每一筆 `PlatformContact` 透過 `Viewport::dispatch_platform_contact` 送入一次。它帶有邏輯座標、按鍵、壓力、`rfgui::time::Instant` 取樣時間和階段。回傳值表示序列是否被接受。不要對同一筆輸入再呼叫舊的 pointer dispatch 或自行合成點擊。
 - `ContactId` 由 host 指派的裝置編號、指標類型、指標 ID 組成，作用域限於單一 Viewport。從 Down 起到 Up 或 Cancel 為一次接觸，直到結束才可重用該 ID。壓力限制在 0 至 1，結束時歸零。重複開始、無對應開始的事件與失焦後的輸入都會被拒絕。若結束事件的座標無效，使用最後有效位置取消。
-- 所有接觸結束後，下一個 Down 才會成為主要觸點。若滑鼠按鍵已按住，runner 不接受一組新的直接接觸。觸控期間仍沿用既有的滑鼠與滾輪抑制策略，避免 host 重複派送相容事件。滑鼠多鍵、懸停及滾輪沿用舊入口。
+- Web 將 winit 隨手指變化的 DeviceId 正規化為裝置 0，保留每指獨立的 pointer ID。所有接觸結束後，下一個 Down 才會成為主要觸點。若滑鼠按鍵已按住，runner 不接受一組新的直接接觸。觸控期間仍沿用既有的滑鼠與滾輪抑制策略，避免 host 重複派送相容事件。滑鼠多鍵、懸停及滾輪沿用舊入口。
 - 舊的 `dispatch_platform_pointer_event` 適用於單一指標來源。按下後由相同類型與 ID 的指標持有至最後一個按鍵放開或取消。使用多點輸入的 host 應直接傳入完整的 `PlatformContact`。
 
 ### 元件入口
@@ -42,7 +42,8 @@ let surface = rsx! {
 - 每一指按下時使用現有命中測試決定起始目標。事件沿輸入祖先冒泡，`sample.position` 是視窗座標，`local_position` 是目前接收者的座標。手指移出範圍後仍沿原目標傳送。祖先可在回呼中請求捕捉，後續事件改從該祖先開始。
 - `active_contact_count()` 查詢此視窗尚未結束的接觸數，`contact_capture(id)` 查詢該接觸的明確捕捉。舊的 `pointer_capture_node_id()` 只反映相容路徑。直接以結構字面值建立 `ElementPropSchema` 或 `InteractionProperties` 的呼叫端需補上 `on_contact`、`on_pointer_cancel` 和 `on_gesture`，`ElementPropSchema` 另需補 `on_wheel`，RSX 可省略。
 - 主要觸點預設會接續送出 `AppEvent::Pointer` 和原有的指標事件。需要自行處理輸入的元件在 Down 呼叫 `prevent_default()` 即可停用該接觸的相容序列，避免雙重啟動。停止冒泡僅限制這次事件的傳遞。次要觸點沒有預設點擊、拖曳或焦點變更。
-- Up 或 Cancel 只釋放該指。視窗失焦、重設與 Modal 切換會終止整組接觸，仍可互動的目標能收到取消。卸載、停用或失去輸入資格的節點退出路由，不會將舊序列改派給新節點。程式不得依賴已卸載節點再次收到回呼。
+- Up 或 Cancel 只釋放該指。視窗失焦、重設與 Modal 切換會終止整組接觸，仍可互動的目標能收到取消。卸載、停用或失去輸入資格的節點退出路由，不會將舊序列改派給新節點。程式不得依賴已卸載節點再次收到回呼。收到 Down 的祖先若仍在原輸入範圍內，原始目標被回收時會收到一次 Cancel。相容捕捉與自訂平移的接收者仍存活時可以繼續操作。
+- host 偵測到遺失接觸序列時應呼叫 `cancel_platform_contacts()`，避免未結束的接觸繼續阻擋滑鼠。靜止按壓不設逾時。滑鼠離開畫布時使用 `pointer_left_viewport()` 清除懸停，真正的 Up 或 Cancel 才釋放拖曳選取。
 - 取消正在拖曳的主要指標時，仍可互動的來源會收到沒有 drop effect 的 DragEnd，尚未送出的平台拖曳要求會清除。host 若已取走要求，仍需自行結束系統拖曳。取消 TextArea 拖選會保留目前選取與鍵盤焦點。
 
 ### 驗證
@@ -68,7 +69,7 @@ cargo test --locked -p examples --lib -- winit_touch::tests:: --test-threads=1
 | 手勢 | 觸發與資料 |
 | --- | --- |
 | Tap、DoubleTap | 第一指放開時立即發出 Tap。同裝置、同一原始節點、350 ms 內且間距不超過 12 邏輯像素的下一次點按發出 DoubleTap。兩者階段為 Recognized。 |
-| LongPress | 有接收者且未達移動門檻時，透過既有動畫排程在 500 ms 喚醒一次。Recognized 後不再點擊。 |
+| LongPress | 有接收者且未達移動門檻時，透過既有動畫排程在 500 ms 喚醒一次。呼叫 `mark_handled()` 或 `prevent_default()` 接受長按後不再點擊。若只觀察事件，仍可點按或轉為平移。 |
 | Pan | 預設移動 6 邏輯像素開始。Started 帶第一段完整位移，Changed 帶後續增量，Ended 或 Cancelled 結束。位移方向跟隨手指。若主軸位移超過副軸兩倍，就鎖定主軸。 |
 | Pinch、Rotate | 同一個共同祖先接收這兩種手勢。兩點相對向量的變化達到移動門檻後，同時送出縮放比與順時針弧度。兩者相對起始向量計算，角度落在 ±π，位置是兩點中點。任一指結束即終止這一對。 |
 
@@ -98,9 +99,9 @@ let surface = rsx! {
 
 可由 `Viewport::gesture_config()` 取得設定，再呼叫 `set_gesture_config`。裝置可依需求關閉 `inertia`、`axis_lock` 或 `smooth_wheel`，也能調整移動門檻、長按及雙擊時間。
 
-- 放開時以最後的移動樣本估速，最高 5,000 邏輯像素／秒，速度大於 40 才開始慣性。預設每秒阻尼係數為 6，每幀以實際經過時間積分指數衰減。速度降至 10、到達捲動邊界、收到新按壓或滾輪、幀間隔超過 250 ms 時停止。取消或停住再放開不啟動慣性。
-- host 傳入的 `PlatformWheelEvent` 自帶位置、修飾鍵和時間。呼叫 `on_wheel` 後才處理預設捲動。可呼叫 `prevent_default()` 攔截。Pixel、Line、Page 分別以邏輯像素、預設行距和視窗大小換算。
-- winit 的原生和 Web 轉接共用 [winit_wheel.rs](../../../examples/src/winit_wheel.rs)，先套用 host 的行距、縮放與死區，再送 Pixel。Started、Moved、Ended 或 Cancelled 對應 Began、Changed、Ended。winit 的這組事件無法區分系統慣性，其他 host 可明確傳 Momentum，直接套用而不疊加動畫。
+- 放開時以最後一段有效移動估速，鎖軸後的副軸抖動不會立即清除速度。winit 使用收到事件的時間，排隊或合併樣本時速度可能有誤差。最高 5,000 邏輯像素／秒，速度大於 40 才開始慣性。預設每秒阻尼係數為 6，每幀以實際經過時間積分指數衰減。速度降至 10、到達捲動邊界、收到新按壓或滾輪、幀間隔超過 250 ms 時停止。取消或停住再放開不啟動慣性。接觸期間可逐軸轉交位移，放開後的慣性只留在原容器。觸碰以停止慣性時不產生 Tap 或 Click。
+- host 傳入的 `PlatformWheelEvent` 自帶位置、修飾鍵和時間。呼叫 `on_wheel` 後才處理預設捲動。可呼叫 `prevent_default()` 攔截。Pixel、Line、Page 分別以邏輯像素、`Viewport::set_wheel_config` 設定的行距和視窗大小換算。
+- winit 的原生和 Web 轉接共用 [winit_wheel.rs](../../../examples/src/winit_wheel.rs)，先套用 host 的行距、縮放與死區，再送 Pixel。Started、Moved、Ended 或 Cancelled 對應 Began、Changed、Ended。零位移樣本在轉接層略過。Began 和 Changed 會累加平滑捲動，直接位移只取消實際移動的容器及軸。winit 的這組事件無法區分系統慣性，其他 host 可明確傳 Momentum，直接套用而不疊加動畫。
 
 ## F12.6 巢狀捲動
 
@@ -111,7 +112,7 @@ let surface = rsx! {
 [元件測試](../../../lib/rfgui-components/tests/gestures.rs) 直接送出 `PlatformContact`，再檢查元件狀態及畫面位置。
 
 - VirtualList 與虛擬 TreeView 在指標取得焦點時不強制顯示第一列，鍵盤導覽仍可定位。TreeView 的垂直觸控滑動不啟動列拖曳。Select 在選單內滑動不提交選項。
-- Slider、TextArea、Window 標題及調整大小的邊緣使用指標捕捉，取消時終止操作。重複按鈕在觸控點按成立或達到重複間隔才觸發，避免手指開始捲動時立即執行動作。
+- Slider 觸控先辨識點按或水平平移，垂直滑動交給頁面，滑鼠仍在按下時捕捉。TextArea、Window 標題及調整大小的邊緣使用指標捕捉，取消時終止操作。重複按鈕在觸控點按成立或達到重複間隔才觸發，避免手指開始捲動時立即執行動作。
 - DynamicVirtualList 的觸控與放手後慣性另由 [Metal 測試](../../../lib/rfgui-components/tests/gestures/performance_touch.rs) 驗證。
 
 ## F12.8 平台整合

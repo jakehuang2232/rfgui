@@ -32,7 +32,7 @@ let form = rsx! {
 - 在元件中以 `use_node_ref()` 保留參照。若命令由 App 持有，請在建立 App 時呼叫一次 `NodeRef::new()` 並存入欄位，每次 `App::build` 綁定相同的參照。`App::build` 沒有元件的 Hook 環境。
 - `Shortcut::plain` 要求沒有修飾鍵。`Shortcut::new` 精確比對實體鍵與修飾鍵，忽略 Caps Lock、Num Lock 和 Scroll Lock。字元輸入仍使用鍵盤配置產生的文字。
 - `Shortcut::primary` 在 macOS、iOS 使用 Cmd，在其他原生目標使用 Ctrl。同一份 WASM 接受單獨的 Ctrl 或 Cmd。Ctrl 和 Cmd 同時按下不符合 primary。
-- 判斷範圍是一次 KeyDown。同一份表有多個符合條件的宣告時，最後一個生效。預設會吃掉重複按下的事件，只有 `repeatable()` 會再次執行。KeyUp 不會執行命令。
+- 判斷範圍是一次 KeyDown。同一份表有多個符合條件的宣告時，最後一個生效。預設會吃掉重複按下的事件，只有原目標和修飾鍵仍符合時 `repeatable()` 才會再次執行。命令若把焦點移進編輯器，原按鍵必須放開才可產生文字。KeyUp 不會執行命令。
 - `ElementPropSchema` 與 `InteractionProperties` 的直接結構初始化需要補上 `shortcuts` 欄位。RSX 可省略。快捷鍵表跟隨節點更新、移除，不需要手動解除註冊。
 
 ## F13.2 作用域與 App
@@ -49,8 +49,8 @@ let form = rsx! {
 
 ## F13.3 編輯、IME 與剪貼簿
 
-- host 或 Viewport 任一方標記為組字中，快捷鍵就不執行。文字輸入元件聚焦時，無修飾、Shift、Option 或 AltGr 可能產生文字，保留給編輯器。Escape 和 F1 到 F24 仍可宣告成命令。編輯器本身處理的操作優先。
-- [共用 winit 轉接](../../../examples/src/winit_keyboard.rs)在 `DispatchOutcome::allows_default()` 為 true 時才衍生文字和剪貼簿動作。Ctrl+Alt 可以是 AltGr，不能當成 Ctrl+A 全選。轉接只使用 winit 實際送來的可列印字元。
+- host 或 Viewport 任一方標記為組字中，快捷鍵就不執行。依實際鍵盤目標判斷。可編輯文字欄位保留可能產生文字的按鍵，唯讀欄位不保留這些鍵。編輯器保留 primary+C、X、V，內建處理未使用的 Enter、方向鍵與 Escape 可由外層接手。多行編輯器按 Escape 會準備下一次 Tab 跳出，也會讓對話框接收 Escape。
+- [共用 winit 轉接](../../../examples/src/winit_keyboard.rs)在 `DispatchOutcome::allows_default()` 為 true 時才衍生文字和剪貼簿動作。原生平台只以 primary+A 全選。Windows 與 Linux 收到 Ctrl+Alt 時，比對無修飾的鍵盤配置字元，不會將普通 Ctrl+Alt+A 插入欄位。Mac 瀏覽器以執行環境辨識 Option 輸入。轉接只使用 winit 實際送來的可列印字元。
 - 原生貼上只讀取一次剪貼簿，按鍵重複、放開、組字及其他修飾鍵不會再讀取。Web 使用 DOM clipboard 事件，畫布會同步處理 Tab 和已宣告的快捷鍵，避免同一筆事件再由 winit 派送。瀏覽器或作業系統保留的按鍵仍可能無法到達畫布。
 
 ## F13.4 驗證

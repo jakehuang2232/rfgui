@@ -16,8 +16,19 @@ impl Viewport {
         crate::view::node_arena::NodeKey,
     )> {
         crate::view::base_component::hit_test_pointer_target(arena, popup_stack, root_keys, x, y)
-            .filter(|target| arena.interactive(target.target_key))
-            .map(|target| (target.root_key, target.target_key))
+            .and_then(|target| {
+                let mut key = target.target_key;
+                loop {
+                    let state = arena.interaction_state(key);
+                    if state.interactive() {
+                        return Some((target.root_key, key));
+                    }
+                    if !state.disabled || state.inert || !state.visible || key == target.root_key {
+                        return None;
+                    }
+                    key = arena.input_parent(key)?;
+                }
+            })
     }
 
     #[doc(hidden)]
@@ -111,7 +122,7 @@ impl Viewport {
         }
         self.queue_listener_actions(
             event_meta.take_viewport_listener_actions(),
-            crate::ui::FocusReason::Pointer,
+            crate::ui::FocusReason::Programmatic,
         );
         crate::ui::dispatch_viewport_pointer_down_hook(crate::ui::ViewportPointerDownEvent {
             meta: event_meta.snapshot(),
@@ -210,13 +221,11 @@ impl Viewport {
             event.pointer
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
-        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
-        if handled || self.active_modal_node_id().is_none() {
-            crate::ui::dispatch_viewport_pointer_up_hook(crate::ui::ViewportPointerUpEvent {
-                meta: event_meta.snapshot(),
-                pointer: dispatched_pointer,
-            });
-        }
+        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Programmatic);
+        crate::ui::dispatch_viewport_pointer_up_hook(crate::ui::ViewportPointerUpEvent {
+            meta: event_meta.snapshot(),
+            pointer: dispatched_pointer,
+        });
         self.sync_focus_dispatch();
         if handled {
             self.request_redraw();
@@ -306,13 +315,11 @@ impl Viewport {
             event.pointer
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
-        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
-        if handled || self.active_modal_node_id().is_none() {
-            crate::ui::dispatch_viewport_pointer_move_hook(crate::ui::ViewportPointerMoveEvent {
-                meta: event_meta.snapshot(),
-                pointer: dispatched_pointer,
-            });
-        }
+        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Programmatic);
+        crate::ui::dispatch_viewport_pointer_move_hook(crate::ui::ViewportPointerMoveEvent {
+            meta: event_meta.snapshot(),
+            pointer: dispatched_pointer,
+        });
         self.sync_focus_dispatch();
         let redraw_requested_during_event = !redraw_requested_before && self.redraw_requested;
         if hover_changed || hover_event_dispatched || redraw_requested_during_event {
@@ -427,10 +434,10 @@ impl Viewport {
             return self.dispatch_target_click(
                 pending_click.target_id,
                 event,
-                crate::ui::FocusReason::Pointer,
+                crate::ui::FocusReason::Programmatic,
             );
         };
-        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Pointer);
+        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Programmatic);
         self.sync_focus_dispatch();
         if handled {
             self.request_redraw();
@@ -444,6 +451,11 @@ impl Viewport {
         event: ClickEvent,
         reason: crate::ui::FocusReason,
     ) -> bool {
+        let arena = &self.scene.node_arena;
+        if !arena.interactive(target) || !self.scene.ui_root_keys.contains(&arena.root_for(target))
+        {
+            return false;
+        }
         let mut meta = event.meta.clone();
         let dispatched = self.dispatch_scope(|scene, control| {
             let arena = scene.arena();
@@ -492,6 +504,12 @@ impl Viewport {
             phase,
             timestamp: Instant::now(),
         })
+    }
+
+    /// Line-mode input is converted here. Hosts sending logical pixels
+    /// have already applied their own scale and line distance.
+    pub fn set_wheel_config(&mut self, config: crate::app::WheelConfig) {
+        self.wheel_config = config;
     }
 
     pub fn dispatch_platform_wheel_event(&mut self, event: &PlatformWheelEvent) -> bool {
@@ -569,7 +587,7 @@ impl Viewport {
         let delta = match delta_mode {
             WheelDeltaMode::Pixel => (delta_x, delta_y),
             WheelDeltaMode::Line => {
-                let line = crate::app::WheelConfig::default().mouse_line_step;
+                let line = self.wheel_config.mouse_line_step;
                 (delta_x * line, delta_y * line)
             }
             WheelDeltaMode::Page => (delta_x * self.logical_width, delta_y * self.logical_height),
@@ -578,7 +596,8 @@ impl Viewport {
             return false;
         }
         // System momentum is already sampled. Do not add another animation.
-        let animate = phase == WheelPhase::Changed && self.gesture_config.smooth_wheel;
+        let animate = matches!(phase, WheelPhase::Began | WheelPhase::Changed)
+            && self.gesture_config.smooth_wheel;
         self.scroll_chain(target, delta, animate)
     }
 
@@ -1252,6 +1271,11 @@ impl Viewport {
                 true
             }
             PlatformPointerEventKind::Down(button) => {
+                if sample.kind == PointerType::Mouse {
+                    self.input_state
+                        .cancelled_mouse_buttons
+                        .remove(&(sample.id, button));
+                }
                 if self.pointer_position_viewport().is_none() {
                     return false;
                 }
@@ -1260,6 +1284,30 @@ impl Viewport {
                 self.pointer_down(button, sample)
             }
             PlatformPointerEventKind::Up(button) => {
+                // A modal transition already cancelled the tree's press.
+                // Observers still need the physical release, but the newly
+                // opened modal must not receive another target's Up.
+                if sample.kind == PointerType::Mouse
+                    && self
+                        .input_state
+                        .cancelled_mouse_buttons
+                        .remove(&(sample.id, button))
+                {
+                    let mut pointer = pointer_data_for_sample(
+                        sample,
+                        self.pointer_position_viewport().unwrap_or_default(),
+                        self.current_key_modifiers(),
+                        self.current_ui_pointer_buttons(),
+                    );
+                    pointer.button = Some(button);
+                    crate::ui::dispatch_viewport_pointer_up_hook(
+                        crate::ui::ViewportPointerUpEvent {
+                            meta: EventMeta::new(NodeId::default()).snapshot(),
+                            pointer,
+                        },
+                    );
+                    return true;
+                }
                 if self.input_state.pointer_owner != Some(id) {
                     return false;
                 }
@@ -1645,6 +1693,35 @@ impl Viewport {
         self.input_state.pointer.pressure = 0.;
         self.cancel_active_drag();
         self.clear_pointer_position_viewport();
+    }
+
+    /// A cursor can cross the surface edge during an active selection.
+    /// Clear hover, but keep the capture and last coordinates until Up/Cancel.
+    pub fn pointer_left_viewport(&mut self) {
+        if self.input_state.pressed_pointer_buttons.is_empty() {
+            self.clear_pointer_position_viewport();
+            return;
+        }
+        let _batch = self.runtime.begin_batch();
+        self.input_state.click_moved = true;
+        let data = pointer_data_for_sample(
+            self.input_state.pointer,
+            self.pointer_position_viewport().unwrap_or_default(),
+            self.current_key_modifiers(),
+            self.current_ui_pointer_buttons(),
+        );
+        let (changed, dispatched) = Self::sync_hover_target(
+            &self.scene.node_arena,
+            &self.scene.ui_root_keys,
+            &mut self.input_state.hovered_node_id,
+            None,
+            data,
+            &mut self.input_state.hover_text_recascade,
+        );
+        self.recascade_hover_text();
+        if changed || dispatched {
+            self.request_redraw();
+        }
     }
 
     pub fn clear_pointer_position_viewport(&mut self) {
@@ -2113,7 +2190,8 @@ pub(crate) fn scroll_into_view_impl(
     target_key: crate::view::node_arena::NodeKey,
     options: crate::ui::ScrollIntoViewOptions,
 ) -> bool {
-    if !arena.interactive(target_key) {
+    let state = arena.interaction_state(target_key);
+    if !state.visible || state.inert {
         return false;
     }
     let Some(target_rect) = arena

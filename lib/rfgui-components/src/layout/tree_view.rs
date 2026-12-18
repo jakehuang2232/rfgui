@@ -409,7 +409,7 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
     let count = rows.len();
     let virtualized = virtual_height.is_some();
     let cursor = use_state(|| None::<V>).binding();
-    let focus = use_state(|| false).binding();
+    let focus = use_state(|| None::<bool>).binding();
     let serial = use_state(|| 0u64).binding();
     let current = if virtualized {
         let lookup = |value: &V| rows.iter().position(|r| !r.disabled && &r.value == value);
@@ -422,14 +422,16 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
     } else {
         None
     };
-    let active = focus.get().then_some(current).flatten();
+    let active = focus.get().and(current);
     let (range, window) = rfgui::ui::use_measured_rows(
         if virtualized { count } else { 0 },
         TREE_ITEM_ROW_HEIGHT_PX,
         virtual_height.unwrap_or(0.),
         2,
         0,
-        active.map(|i| (i, serial.get())),
+        active
+            .filter(|_| focus.get() == Some(true))
+            .map(|i| (i, serial.get())),
     );
     let indices = if virtualized { range } else { 0..count };
     let row_nodes: Vec<_> = indices
@@ -471,16 +473,23 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
         let enter = focus.clone();
         let on_focus = rfgui::ui::on_focus(move |e| {
             if e.meta.target_id() == e.meta.current_target_id() {
-                enter.set(!matches!(
+                if e.reason == rfgui::ui::FocusReason::Restoration
+                    && enter.get_committed().is_some()
+                {
+                    return;
+                }
+                enter.set(Some(!matches!(
                     e.reason,
-                    rfgui::ui::FocusReason::Pointer | rfgui::ui::FocusReason::WindowActivation
-                ));
+                    rfgui::ui::FocusReason::Pointer
+                        | rfgui::ui::FocusReason::WindowActivation
+                        | rfgui::ui::FocusReason::Restoration
+                )));
             }
         });
         let keyboard_focus = focus.clone();
         let on_blur = rfgui::ui::on_blur(move |e| {
             if e.meta.target_id() == e.meta.current_target_id() {
-                focus.set(false);
+                focus.set(None);
             }
         });
         let key_down = on_key_down(move |event| {
@@ -526,7 +535,7 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
                 }
                 _ => return,
             };
-            keyboard_focus.set(true);
+            keyboard_focus.set(Some(true));
             cursor.set(Some(rows[next.unwrap_or(index)].value.clone()));
             serial.update(|s| *s = s.wrapping_add(1));
             event.meta.mark_handled();

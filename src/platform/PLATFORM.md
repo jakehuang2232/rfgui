@@ -138,6 +138,10 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 
 `desktop-clipboard` 是 examples 的選項。桌面預設嘗試使用 arboard，初始化失敗時改用每個視窗獨立的記憶體剪貼簿。手機及精簡版範例預設使用記憶體剪貼簿。需要手機系統剪貼簿時由 host 提供 `Clipboard`。
 
+### 原生非同步資源
+
+範例 runner 的載入執行緒只更新重繪旗標並透過 `EventLoopProxy` 喚醒主執行緒，由事件迴圈呼叫 `Window::request_redraw`。直接使用 `WindowGroup` 的自訂 host 應在 `run_app` 前呼叫 `connect_redraws(&event_loop)`。使用 `run_windows` 時由 runner 自動處理。
+
 ### 輸入與生命週期
 
 - [F13 鍵盤轉接](../../examples/src/winit_keyboard.rs)共用按鍵轉換、派送與預設動作判斷。自訂 host 應使用 `dispatch_platform_key_event_outcome` 的 `allows_default()` 判斷是否繼續送文字或剪貼簿動作。詳見[快捷鍵與作用域](../view/viewport/SHORTCUTS.md)。

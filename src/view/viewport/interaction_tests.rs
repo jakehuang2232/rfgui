@@ -363,3 +363,35 @@ fn platform_contact_reaches_components_and_foreign_clicks_cannot_consume_it() {
         );
     }
 }
+
+#[test]
+fn explicit_click_focus_is_programmatic_and_reveals_the_target() {
+    use crate::style::{Layout, ScrollDirection};
+    let next = NodeRef::new();
+    let dest = next.clone();
+    let reason = Rc::new(Cell::new(None));
+    let got = reason.clone();
+    let mut v = mount(
+        rsx! {<Host style={{width:Length::px(140.),height:Length::px(60.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+            <Host style={{height:Length::px(50.),width:Length::px(130.)}}
+                on_click={move |e:&mut ClickEvent|e.meta.viewport().request_focus(&dest)}/>
+            <Host style={{height:Length::px(190.)}}/>
+            <Host focusable node_ref={next.clone()} style={{height:Length::px(32.),width:Length::px(130.)}}
+                on_focus={move |e:&mut FocusEvent|got.set(Some(e.reason))}/>
+        </Host>},
+    );
+    assert!(down(&mut v));
+    v.set_pointer_button_pressed(PointerButton::Left, false);
+    v.dispatch_pointer_up_event(PointerButton::Left);
+    assert!(v.dispatch_click_event(PointerButton::Left));
+    assert_eq!(reason.get(), Some(FocusReason::Programmatic));
+    assert!(
+        v.node_arena()
+            .get(root(&v))
+            .unwrap()
+            .element
+            .get_scroll_offset()
+            .1
+            > 0.
+    );
+}

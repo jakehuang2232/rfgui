@@ -61,6 +61,7 @@ pub(super) struct InputState {
     pub pointer: PointerSample,
     // The compatibility stream has one owner until its last button is released.
     pub pointer_owner: Option<(PointerType, u64)>,
+    pub cancelled_mouse_buttons: FxHashSet<(u64, PointerButton)>,
     pub click_moved: bool,
     pub pending_click: Option<PendingClick>,
     pub keyboard_press: Option<super::activation::KeyboardPress>,
@@ -69,6 +70,10 @@ pub(super) struct InputState {
     /// drifts beyond the slop radius.
     pub last_click: Option<LastClick>,
     pub pressed_pointer_buttons: FxHashSet<PointerButton>,
+    pub shortcut_keys: rustc_hash::FxHashMap<
+        crate::platform::Key,
+        (Option<crate::ui::NodeId>, crate::platform::Modifiers),
+    >,
     pub pressed_keys: FxHashSet<String>,
     pub modifiers: crate::platform::Modifiers,
     /// Active drag operation, `Some` from the moment

@@ -25,6 +25,14 @@ impl WindowGroup {
         }
     }
 
+    /// Wake a sleeping event loop for asynchronous resource completions.
+    /// Call before run_app if driving a WindowGroup from a custom host.
+    pub fn connect_redraws(&mut self, event_loop: &EventLoop<()>) {
+        for runner in &mut self.pending {
+            runner.resource_wake = Some(event_loop.create_proxy());
+        }
+    }
+
     /// Iterate over live native windows and their corresponding viewports.
     pub fn windows(&self) -> impl Iterator<Item = (&Window, &Viewport)> {
         self.live
@@ -87,10 +95,11 @@ impl ApplicationHandler for WindowGroup {
         let Some(runner) = self.live.get_mut(&id) else {
             return;
         };
-        if !runner
-            .viewport
-            .as_ref()
-            .is_some_and(|v| v.active_contact_count() > 0)
+        if self.pointer_owner.is_none()
+            && !runner
+                .viewport
+                .as_ref()
+                .is_some_and(|v| v.active_contact_count() > 0)
             && matches!(
                 event,
                 WindowEvent::MouseInput {

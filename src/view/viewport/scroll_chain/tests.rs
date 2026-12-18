@@ -94,3 +94,50 @@ fn smooth_bursts_accumulate_before_paint_and_direct_scroll_cancels_the_tracks() 
     assert_eq!(goal(&v, outer), None);
     assert_eq!(goal(&v, inner), None);
 }
+
+#[test]
+fn partial_direct_motion_preserves_unrelated_parent_track_and_line_config() {
+    let (mut v, outer, inner) = nested();
+    let owner = v.node_arena().get(outer).unwrap().element.stable_id();
+    assert!(v.scroll_chain(outer, (0., 50.), true));
+    assert!(v.scroll_chain(inner, (0., 2.), false));
+    assert_eq!(
+        v.transitions
+            .scroll_transition_plugin
+            .destination(owner, ScrollAxis::Y),
+        Some(50.)
+    );
+    v.set_wheel_config(crate::app::WheelConfig {
+        mouse_line_step: 13.,
+        ..Default::default()
+    });
+    assert!(v.dispatch_platform_wheel_event(&PlatformWheelEvent {
+        delta_x: 0.,
+        delta_y: 1.,
+        delta_mode: WheelDeltaMode::Line,
+        ..wheel(WheelPhase::Momentum)
+    }));
+    assert_eq!(offset(&v, inner).1, 5.);
+    assert_eq!(offset(&v, outer).1, 10.);
+}
+
+#[test]
+fn disabled_leaf_routes_move_and_wheel_to_enabled_parent() {
+    let moves = Rc::new(Cell::new(0));
+    let got = moves.clone();
+    let mut v = Viewport::new();
+    v.set_size(200, 200);
+    v.render_rsx(&rsx!{
+        <Host on_pointer_move={move |_:&mut PointerMoveEvent|got.set(got.get()+1)}
+            style={{width:Length::px(140.),height:Length::px(60.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+            <Host disabled style={{width:Length::px(130.),height:Length::px(160.)}}/>
+        </Host>}).unwrap();
+    v.run_layout_pass();
+    v.set_pointer_position_viewport(25., 22.);
+    v.dispatch_pointer_move_event();
+    assert_eq!(moves.get(), 1);
+    let parent = v.node_arena().roots()[0];
+    assert_eq!(v.input_state.hovered_node_id, Some(parent));
+    assert!(v.dispatch_platform_wheel_event(&wheel(WheelPhase::Momentum)));
+    assert_eq!(offset(&v, parent).1, 30.);
+}

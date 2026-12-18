@@ -40,7 +40,7 @@ fn value(v: &Viewport) -> String {
 }
 
 #[test]
-fn clipboard_defaults_follow_shortcuts_and_only_paste_once() {
+fn editor_clipboard_precedes_shortcuts_and_only_pastes_once() {
     let mut host = HeadlessBackend::default();
     host.clipboard.set("clip");
     let count = Rc::new(Cell::new(0));
@@ -51,15 +51,16 @@ fn clipboard_defaults_follow_shortcuts_and_only_paste_once() {
         }),
     );
     let input = press(Key::KeyV, Modifiers::PRIMARY | Modifiers::CAPS_LOCK);
-    assert!(dispatch(&mut v, &input, host.services(), false).handled);
-    assert_eq!(count.get(), 1);
-    assert_eq!(value(&v), "");
+    dispatch(&mut v, &input, host.services(), false, false);
+    assert_eq!(count.get(), 0);
+    assert_eq!(value(&v), "clip");
     let mut v = editor(ShortcutMap::new());
-    dispatch(&mut v, &input, host.services(), true);
+    dispatch(&mut v, &input, host.services(), true, false);
     dispatch(
         &mut v,
         &press(Key::KeyV, Modifiers::CTRL | Modifiers::META),
         host.services(),
+        false,
         false,
     );
     dispatch(
@@ -70,9 +71,10 @@ fn clipboard_defaults_follow_shortcuts_and_only_paste_once() {
         },
         host.services(),
         false,
+        false,
     );
     assert_eq!(value(&v), "");
-    dispatch(&mut v, &input, host.services(), false);
+    dispatch(&mut v, &input, host.services(), false, false);
     dispatch(
         &mut v,
         &PlatformKeyEvent {
@@ -80,6 +82,7 @@ fn clipboard_defaults_follow_shortcuts_and_only_paste_once() {
             ..input.clone()
         },
         host.services(),
+        false,
         false,
     );
     dispatch(
@@ -89,6 +92,7 @@ fn clipboard_defaults_follow_shortcuts_and_only_paste_once() {
             ..input
         },
         host.services(),
+        false,
         false,
     );
     assert_eq!(value(&v), "clip");
@@ -101,6 +105,7 @@ fn altgr_text_reaches_the_editor_and_command_text_does_not() {
     for (mods, text) in [
         (Modifiers::empty(), "a"),
         (Modifiers::SHIFT, "A"),
+        (Modifiers::ALT | Modifiers::CTRL, "a"),
         (Modifiers::ALT | Modifiers::CTRL, "ą"),
         (Modifiers::PRIMARY, "x"),
         (Modifiers::empty(), "\u{f703}"),
@@ -110,7 +115,13 @@ fn altgr_text_reaches_the_editor_and_command_text_does_not() {
             characters: Some(text.into()),
             ..press(Key::KeyA, mods)
         };
-        dispatch(&mut v, &input, host.services(), false);
+        dispatch(
+            &mut v,
+            &input,
+            host.services(),
+            false,
+            distinct_layout_text(text, Some("a")),
+        );
     }
     assert_eq!(value(&v), "aAą");
 }
@@ -144,9 +155,17 @@ fn consumed_press_does_not_generate_a_second_app_text_event() {
         characters: Some("a".into()),
         ..press(Key::KeyA, Modifiers::empty())
     };
-    assert!(dispatch(&mut v, &input, host.services(), false).handled);
+    assert!(dispatch(&mut v, &input, host.services(), false, false).handled);
     assert_eq!(log.get(), (1, 0));
     v.set_host_focus(false);
-    dispatch(&mut v, &input, host.services(), false);
+    dispatch(&mut v, &input, host.services(), false, false);
     assert_eq!(log.get(), (1, 0));
+}
+
+#[test]
+fn ctrl_alt_letters_require_a_distinct_layout_glyph() {
+    assert!(!distinct_layout_text("a", Some("a")));
+    assert!(!distinct_layout_text("A", Some("a")));
+    assert!(!distinct_layout_text("a", None));
+    assert!(distinct_layout_text("ą", Some("a")));
 }

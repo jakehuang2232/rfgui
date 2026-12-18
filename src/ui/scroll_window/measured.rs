@@ -157,7 +157,7 @@ pub(super) struct Measured {
     cache: Rc<RefCell<Cache>>,
     height: f32,
     mounted: Range<usize>,
-    reveal: Option<(usize, u64)>,
+    pub(super) reveal: Option<(usize, u64)>,
     refresh: Binding<bool>,
     refresh_at_build: bool,
     pending: Cell<bool>,

@@ -50,7 +50,10 @@ fn surface() -> (Viewport, Log) {
     } = log.clone();
     let v = mount(rsx! {
         <Host style={{width:Length::px(240.),height:Length::px(140.)}}
-            on_gesture={move |e:&mut GestureEvent| events.borrow_mut().push((e.gesture,e.phase))}
+            on_gesture={move |e:&mut GestureEvent| {
+                if e.gesture==Gesture::LongPress { e.meta.mark_handled(); }
+                events.borrow_mut().push((e.gesture,e.phase));
+            }}
             on_click={move |_:&mut ClickEvent|clicks.set(clicks.get()+1)}
             on_pointer_cancel={move |_:&mut PointerCancelEvent|cancels.set(cancels.get()+1)}
         />
@@ -267,4 +270,58 @@ fn disabling_inertia_and_deactivation_clear_frame_work() {
     assert_eq!(log.cancels.get(), 1);
     assert!(log.events.borrow().is_empty());
     assert_eq!(v.gesture_frame_request(), AnimationFrameRequest::None);
+}
+
+#[test]
+fn unclaimed_hold_can_still_scroll_and_a_braking_press_never_clicks() {
+    let clicks = Rc::new(Cell::new(0));
+    let count = clicks.clone();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    let mut v = mount(
+        rsx! {<Host style={{width:Length::px(180.),height:Length::px(110.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}
+        on_gesture={move |e:&mut GestureEvent|log.borrow_mut().push(e.gesture)}
+        on_click={move |_:&mut ClickEvent|count.set(count.get()+1)}>
+        <Host style={{width:Length::px(180.),height:Length::px(1200.)}}/></Host>},
+    );
+    let t = Instant::now();
+    send(&mut v, t, 0, 1, Down, (20., 90.));
+    v.tick_gestures(t + Duration::from_millis(501));
+    send(&mut v, t, 530, 1, Move, (20., 60.));
+    send(&mut v, t, 550, 1, Move, (20., 30.));
+    send(&mut v, t, 555, 1, Move, (22., 30.));
+    send(&mut v, t, 560, 1, Up, (22., 30.));
+    assert_eq!(y(&v), 60.);
+    assert!(v.input_state.gestures.fling.is_some());
+    send(&mut v, t, 565, 2, Down, (20., 60.));
+    send(&mut v, t, 580, 2, Up, (20., 60.));
+    assert!(!events.borrow().contains(&Gesture::Tap));
+    assert_eq!(clicks.get(), 0);
+    assert!(v.input_state.gestures.fling.is_none());
+}
+
+#[test]
+fn inertia_stops_at_inner_edge() {
+    let mut v = mount(
+        rsx! {<Host style={{width:Length::px(180.),height:Length::px(120.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+        <Host style={{width:Length::px(180.),height:Length::px(100.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+        <Host style={{width:Length::px(150.),height:Length::px(145.)}}/>
+        </Host><Host style={{height:Length::px(700.)}}/></Host>},
+    );
+    let t = Instant::now();
+    send(&mut v, t, 0, 1, Down, (20., 90.));
+    send(&mut v, t, 20, 1, Move, (20., 50.));
+    send(&mut v, t, 21, 1, Up, (20., 50.));
+    assert!(v.input_state.gestures.fling.is_some());
+    v.tick_gestures(t + Duration::from_millis(50));
+    assert_eq!(y(&v), 0.);
+    let a = v.node_arena();
+    assert_eq!(
+        a.get(a.children_of(a.roots()[0])[0])
+            .unwrap()
+            .element
+            .get_scroll_offset()
+            .1,
+        45.
+    );
 }

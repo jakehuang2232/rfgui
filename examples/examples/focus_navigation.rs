@@ -85,7 +85,11 @@ impl App for Form {
             let dismiss = dialog.clone();
             let done = dialog.clone();
             roots.push(rsx! {
-                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Keyboard help")} shortcuts={ShortcutMap::new().bind(Shortcut::plain(Key::Escape),move |_|dialog.set(Dialog::Closed))} style={{
+                <Element modal on_gesture={|e:&mut rfgui::ui::GestureEvent| {
+                    if e.phase==rfgui::ui::GesturePhase::Started && matches!(e.gesture,rfgui::ui::Gesture::Pinch{..}) {
+                        report("Pinch");
+                    }
+                }} semantics={Semantics::new(AriaRole::Dialog).label("Keyboard help")} shortcuts={ShortcutMap::new().bind(Shortcut::plain(Key::Escape),move |_|dialog.set(Dialog::Closed))} style={{
                     position: Position::absolute().left(Length::px(20.)).top(Length::px(32.)),
                     width:Length::px(300.), height:Length::px(212.),
                     background:Color::hex("#163049"),color:Color::hex("#FFFFFF"),

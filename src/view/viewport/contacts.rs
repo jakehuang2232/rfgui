@@ -9,7 +9,8 @@ pub(super) struct ActiveContact {
     pub(super) sample: PlatformContact,
     pub(super) origin: Option<NodeId>,
     pub(super) capture: Option<NodeId>,
-    scroll_owner: Option<NodeId>,
+    retained_owner: Option<NodeId>,
+    down_listeners: Vec<NodeId>,
     pub(super) primary: bool,
     pub(super) compatibility: bool,
 }
@@ -82,7 +83,8 @@ impl Viewport {
                     sample,
                     origin,
                     capture: None,
-                    scroll_owner: None,
+                    retained_owner: None,
+                    down_listeners: Vec::new(),
                     primary,
                     compatibility: primary,
                 }
@@ -130,13 +132,18 @@ impl Viewport {
     // Retain the original hit chain until an ancestor explicitly captures.
     // Moving over another control never gives it the tail of an alien press.
     fn route_contact(&mut self, contact: &mut ActiveContact) -> bool {
-        let Some(target) = contact.target() else {
-            return false;
-        };
         let arena = &self.scene.node_arena;
-        if !arena.interactive(target) {
-            return false;
+        let mut target = contact.target().filter(|&key| arena.interactive(key));
+        let detached = target.is_none() && contact.sample.phase == ContactPhase::Cancel;
+        if detached {
+            // Only an original recipient can finish an orphaned raw stream.
+            target = contact
+                .down_listeners
+                .iter()
+                .copied()
+                .find(|&key| arena.interactive(key));
         }
+        let Some(target) = target else { return false };
         // Most controls use only the compatibility stream. Avoid a second
         // event allocation and dispatch scope when no contact hook is present.
         let ancestors = std::iter::successors(Some(target), |key| arena.input_parent(*key));
@@ -173,7 +180,12 @@ impl Viewport {
             while let Some(key) = current {
                 let Some(node) = arena.get(key) else { break };
                 let next = arena.input_parent(key);
-                if let Some(handler) = node.interaction.on_contact.as_ref() {
+                if let Some(handler) = node.interaction.on_contact.as_ref()
+                    && (!detached || contact.down_listeners.contains(&key))
+                {
+                    if sample.phase == ContactPhase::Down {
+                        contact.down_listeners.push(key);
+                    }
                     let bounds = node.element.box_model_snapshot();
                     let (x, y) = sample.position;
                     event.local_position = dispatch::local_point_for_node(
@@ -261,6 +273,17 @@ impl Viewport {
         }
     }
 
+    /// Host recovery when the backend reports that a contact stream was
+    /// lost. Never time out a legitimate stationary press.
+    pub fn cancel_platform_contacts(&mut self) {
+        let _batch = self.runtime.begin_batch();
+        let primary = self.input_state.contacts.iter().any(|p| p.compatibility);
+        self.cancel_all_contacts();
+        if primary {
+            self.cancel_pointer_input();
+        }
+    }
+
     pub(super) fn cancel_all_contacts(&mut self) {
         self.cancel_gestures();
         while let Some(mut contact) = self.input_state.contacts.pop() {
@@ -274,23 +297,36 @@ impl Viewport {
     pub(super) fn retire_invalid_contacts(&mut self) {
         let arena = &self.scene.node_arena;
         let mut cancel_primary = false;
+        let legacy = self
+            .pointer_capture_node_id()
+            .filter(|&key| arena.interactive(key));
         let state = &self.input_state.gestures;
         let mut retired_gesture = false;
+        let mut orphaned = Vec::new();
         self.input_state.contacts.retain_mut(|contact| {
             let live = contact
                 .target()
-                .or(contact.scroll_owner)
+                .or(contact.retained_owner)
                 .is_none_or(|key| arena.interactive(key));
             if !live {
-                if let Some(host) = state
-                    .scroll_host(contact.sample.id)
-                    .filter(|&k| arena.interactive(k))
-                {
-                    // The row was recycled. The default pan still belongs
-                    // to its live scroll host. Never retarget raw callbacks.
+                if !contact.down_listeners.is_empty() {
+                    let mut cancel = contact.clone();
+                    cancel.sample.phase = ContactPhase::Cancel;
+                    cancel.sample.timestamp = Instant::now();
+                    cancel.sample.pressure = 0.;
+                    orphaned.push(cancel);
+                    contact.down_listeners.clear();
+                }
+                if let Some(host) = legacy.filter(|_| contact.compatibility).or_else(|| {
+                    state
+                        .scroll_host(contact.sample.id)
+                        .filter(|&k| arena.interactive(k))
+                }) {
+                    // Keep a live legacy capture or pan owner, never retarget
+                    // raw samples to the replacement row.
                     contact.origin = None;
                     contact.capture = None;
-                    contact.scroll_owner = Some(host);
+                    contact.retained_owner = Some(host);
                     return true;
                 }
                 retired_gesture |= state.includes(contact.sample.id);
@@ -300,6 +336,9 @@ impl Viewport {
         });
         if retired_gesture || state.fling.is_some_and(|f| !arena.interactive(f.target)) {
             self.cancel_gestures();
+        }
+        for mut contact in orphaned {
+            self.route_contact(&mut contact);
         }
         if cancel_primary {
             self.cancel_pointer_input();
