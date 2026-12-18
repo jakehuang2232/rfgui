@@ -34,6 +34,7 @@ impl TouchDevices {
         &mut self,
         view: &mut Viewport,
         touch: Touch,
+        timestamp: rfgui::time::Instant,
         services: PlatformServices<'_>,
     ) {
         let phase = match touch.phase {
@@ -70,7 +71,7 @@ impl TouchDevices {
                 position,
                 pressure,
                 button: Left,
-                timestamp: rfgui::time::Instant::now(),
+                timestamp,
             },
             services,
         );

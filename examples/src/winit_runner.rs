@@ -596,6 +596,7 @@ impl Runner {
                     self.touch.dispatch(
                         viewport,
                         touch,
+                        Instant::now(),
                         PlatformServices {
                             clipboard: self.clipboard.as_mut(),
                             cursor: &mut self.cursor,

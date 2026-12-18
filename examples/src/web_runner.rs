@@ -32,19 +32,21 @@ use rfgui::platform::{
     Clipboard, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
     PlatformPointerEventKind, PlatformServices, PointerType, RedrawRequester,
 };
+use rfgui::time::{Duration, Instant};
 use rfgui::ui::{next_timer_deadline, run_due_timers};
 use rfgui::view::set_default_font_families;
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
 use smol_str::SmolStr;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{ClipboardEvent, CompositionEvent, HtmlCanvasElement, window};
-use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton, WindowEvent};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys, WindowExtWebSys};
 use winit::window::{Window, WindowId};
@@ -83,6 +85,13 @@ impl Clipboard for SharedClipboard {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TouchStamp {
+    pointer: u64,
+    phase: TouchPhase,
+    time: Instant,
+}
+
 struct Runner {
     /// Holds the App until the Viewport is created, then `None`.
     pending_app: Rc<RefCell<Option<Box<dyn App>>>>,
@@ -96,6 +105,7 @@ struct Runner {
     last_mouse_logical: Option<(f32, f32)>,
     cursor_in_window: bool,
     touch: crate::winit_touch::TouchDevices,
+    touch_stamp: Rc<Cell<Option<TouchStamp>>>,
     boot_overlay_hidden: bool,
     resize_listener: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
     dom_input_listeners: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
@@ -120,6 +130,7 @@ impl Runner {
             last_mouse_logical: None,
             cursor_in_window: false,
             touch: Default::default(),
+            touch_stamp: Default::default(),
             boot_overlay_hidden: false,
             resize_listener: None,
             dom_input_listeners: Vec::new(),
@@ -212,11 +223,58 @@ impl Runner {
             return;
         }
 
+        self.install_touch_clock(canvas);
         self.install_key_listener(canvas, &window);
         self.install_clipboard_listener(canvas, &window, "copy");
         self.install_clipboard_listener(canvas, &window, "cut");
         self.install_paste_listener(canvas, &window);
         self.install_composition_listeners(canvas, &window);
+    }
+
+    // winit delivers each coalesced position but drops the DOM timestamp.
+    // Observe the batch in capture phase. Leave all input routing to winit.
+    fn install_touch_clock(&mut self, canvas: &HtmlCanvasElement) {
+        let Some(clock) = window().and_then(|w| w.performance()) else {
+            return;
+        };
+        for (kind, phase) in [
+            ("pointerdown", TouchPhase::Started),
+            ("pointermove", TouchPhase::Moved),
+            ("pointerup", TouchPhase::Ended),
+            ("pointercancel", TouchPhase::Cancelled),
+        ] {
+            let stamp = self.touch_stamp.clone();
+            let clock = clock.clone();
+            let listener =
+                wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
+                    stamp.set(None);
+                    let Some(pointer) = event.dyn_ref::<web_sys::PointerEvent>() else {
+                        return;
+                    };
+                    if pointer.pointer_type() != "touch" {
+                        return;
+                    }
+                    let age_ms = clock.now() - event.time_stamp();
+                    if let Ok(age) = Duration::try_from_secs_f64(age_ms / 1000.)
+                        && let Some(time) = Instant::now().checked_sub(age)
+                    {
+                        stamp.set(Some(TouchStamp {
+                            pointer: pointer.pointer_id() as u64,
+                            phase,
+                            time,
+                        }));
+                    }
+                })
+                    as Box<dyn FnMut(web_sys::Event)>);
+            canvas
+                .add_event_listener_with_callback_and_bool(
+                    kind,
+                    listener.as_ref().unchecked_ref(),
+                    true,
+                )
+                .expect("observe canvas touch timestamp");
+            self.dom_input_listeners.push(listener);
+        }
     }
 
     // Winit cancels every keydown before handing the key to the runner.
@@ -672,9 +730,15 @@ impl ApplicationHandler for Runner {
             }
             WindowEvent::Touch(touch) => {
                 if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
+                    let timestamp = self
+                        .touch_stamp
+                        .get()
+                        .filter(|s| s.pointer == touch.id && s.phase == touch.phase)
+                        .map_or_else(Instant::now, |s| s.time);
                     self.touch.dispatch(
                         viewport,
                         touch,
+                        timestamp,
                         PlatformServices {
                             clipboard: &mut self.clipboard,
                             cursor: &mut self.cursor_sink,
@@ -812,6 +876,7 @@ impl ApplicationHandler for Runner {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.touch = Default::default();
+                    self.touch_stamp.set(None);
                 }
                 let ev = AppEvent::HostFocus(focused);
                 {

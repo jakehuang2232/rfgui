@@ -6,6 +6,8 @@ use crate::ui::{Gesture, GestureEvent, GesturePhase};
 use crate::view::base_component::AnimationFrameRequest;
 use std::time::Duration;
 
+mod velocity;
+
 type Point = (f32, f32);
 
 #[derive(Debug, Clone, Copy)]
@@ -40,11 +42,7 @@ impl Default for GestureConfig {
 enum Winner {
     Pending,
     Hold,
-    Pan {
-        scroll: Option<NodeId>,
-        mask: Point,
-        velocity: Point,
-    },
+    Pan { scroll: Option<NodeId>, mask: Point },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +74,7 @@ pub(super) struct Fling {
 #[derive(Clone, Debug, Default)]
 pub(super) struct GestureState {
     single: Option<Single>,
+    velocity: velocity::PanVelocity,
     pair: Option<Pair>,
     tap: Option<(NodeId, PlatformContact)>,
     pub(super) fling: Option<Fling>,
@@ -334,11 +333,13 @@ impl Viewport {
                     self.input_state.click_moved = true;
                     return None;
                 }
-                one.winner = Winner::Pan {
-                    scroll,
-                    mask,
-                    velocity: (0., 0.),
-                };
+                one.winner = Winner::Pan { scroll, mask };
+                if scroll.is_some() {
+                    self.input_state
+                        .gestures
+                        .velocity
+                        .begin(one.down.timestamp, one.down.position);
+                }
                 one.last = one.down;
                 cancel = Some(s);
             } else if self.hold_due(&one, s.timestamp) {
@@ -374,17 +375,9 @@ impl Viewport {
                     }
                 }
             }
-            Winner::Pan {
-                scroll,
-                mask,
-                mut velocity,
-            } => {
+            Winner::Pan { scroll, mask } => {
                 let travel = sub(s.position, one.last.position);
                 let delta = (travel.0 * mask.0, travel.1 * mask.1);
-                let dt = s
-                    .timestamp
-                    .saturating_duration_since(one.last.timestamp)
-                    .as_secs_f32();
                 if s.phase != Cancel && delta != (0., 0.) {
                     if cancel.is_none()
                         && let Some(h) = one.handler
@@ -393,14 +386,15 @@ impl Viewport {
                     }
                     if let Some(host) = scroll {
                         self.scroll_chain(host, scale(delta, -1.), false);
-                        if dt > 0. && dt < 0.12 {
-                            velocity = scale(delta, -(1. / dt).min(5000. / length(delta)));
-                        } else {
-                            velocity = (0., 0.);
+                        // Up still contributes its final displacement. Its
+                        // position and pressure-only moves cannot set speed.
+                        if s.phase == Move {
+                            self.input_state
+                                .gestures
+                                .velocity
+                                .record(s.timestamp, s.position);
                         }
                     }
-                } else if dt >= 0.08 || (s.phase == Move && travel == (0., 0.)) {
-                    velocity = (0., 0.);
                 }
                 if terminal {
                     if let Some(h) = one.handler {
@@ -414,7 +408,11 @@ impl Viewport {
                     if let Some(target) = scroll
                         && s.phase == Up
                         && self.gesture_config.inertia
-                        && length(velocity) > 40.
+                        && let Some(velocity) = self.input_state.gestures.velocity.release(
+                            s.timestamp,
+                            mask,
+                            self.gesture_config.touch_slop,
+                        )
                     {
                         self.input_state.gestures.fling = Some(Fling {
                             target,
@@ -423,12 +421,6 @@ impl Viewport {
                         });
                         self.request_redraw();
                     }
-                } else {
-                    one.winner = Winner::Pan {
-                        scroll,
-                        mask,
-                        velocity,
-                    };
                 }
             }
             _ => {}

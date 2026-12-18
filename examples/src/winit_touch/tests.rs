@@ -2,6 +2,7 @@ use super::*;
 use rfgui::app::{App, AppContext, AppEvent};
 use rfgui::platform::HeadlessBackend;
 use rfgui::platform::{PlatformPointerEvent, PlatformPointerEventKind as Kind};
+use rfgui::time::{Duration, Instant};
 use rfgui::ui::RsxNode;
 use std::{cell::RefCell, rc::Rc};
 use winit::dpi::PhysicalPosition;
@@ -22,6 +23,9 @@ impl Harness {
         }
     }
     fn send(&mut self, phase: TouchPhase, id: u64, x: f64) {
+        self.send_at(phase, id, x, Instant::now());
+    }
+    fn send_at(&mut self, phase: TouchPhase, id: u64, x: f64, timestamp: Instant) {
         self.touch.dispatch(
             &mut self.view,
             Touch {
@@ -31,6 +35,7 @@ impl Harness {
                 force: Some(Force::Normalized(0.75)),
                 id,
             },
+            timestamp,
             self.backend.services(),
         );
     }
@@ -173,6 +178,34 @@ fn both_touches_reach_the_same_host_with_logical_positions_and_separate_capture(
         ]
     );
     assert_eq!(host.view.active_contact_count(), 0);
+}
+
+#[test]
+fn host_batch_timestamps_reach_contacts_unchanged() {
+    use rfgui::{
+        style::Length,
+        ui::{ContactEvent, rsx},
+        view::Element,
+    };
+    let mut host = Harness::new();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    host.view.set_size(100, 100);
+    host.view
+        .render_rsx(&rsx! {
+            <Element style={{width:Length::px(100.),height:Length::px(100.)}}
+                on_contact={move |e:&mut ContactEvent|sink.borrow_mut().push(e.sample.timestamp)}/>
+        })
+        .unwrap();
+    host.view.layout_for_test();
+    let start = Instant::now();
+    let batch = start + Duration::from_millis(32);
+    let end = batch + Duration::from_millis(3);
+    host.send_at(Started, 7, 10., start);
+    host.send_at(Moved, 7, 25., batch);
+    host.send_at(Moved, 7, 42., batch);
+    host.send_at(Ended, 7, 42., end);
+    assert_eq!(log.take(), [start, batch, batch, end]);
 }
 
 #[test]
