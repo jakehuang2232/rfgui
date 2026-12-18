@@ -126,6 +126,30 @@ fn text_and_inline_roots_report_their_first_line_baseline() {
 }
 
 #[test]
+fn an_inline_root_holding_only_a_box_reports_the_text_inside_it() {
+    let tree = rsx! {
+        <HostElement style={{
+            width: Length::px(800.0),
+            layout: Layout::flow().column().no_wrap(),
+        }}>
+            <HostElement style={{ padding: Padding::uniform(Length::px(10.0)) }}>
+                <HostElement style={{ layout: Layout::flex().row().align(Align::Center) }}>
+                    {block(60.0)}
+                    <Text>{SENTENCE}</Text>
+                </HostElement>
+            </HostElement>
+        </HostElement>
+    };
+    let (arena, root) = commit(&tree);
+    let cell = child_key(&arena, root, 0);
+    let text_key = child_key(&arena, child_key(&arena, cell, 0), 1);
+    let placed_y = child_snapshot(&arena, text_key).y - child_snapshot(&arena, cell).y;
+    let expected = placed_y + baseline(&arena, text_key).expect("text has a baseline");
+    let reported = baseline(&arena, cell).expect("cell has a baseline");
+    assert!((reported - expected).abs() < 0.01, "{reported} {expected}");
+}
+
+#[test]
 fn a_column_skips_children_without_text() {
     let tree = rsx! {
         <HostElement style={{ layout: Layout::flex().column(), gap: Length::px(5.0) }}>

@@ -201,7 +201,7 @@ impl Element {
         let proposal = self.last_layout_proposal?;
         let baseline = if self.is_owning_inline_ifc_root_role() {
             let (width, height) = self.measured_size();
-            self.inline_root_first_baseline()?
+            self.inline_root_first_baseline(arena)?
                 + self.local_inner_rect_for_frame_size(width, height).y
         } else if matches!(
             self.computed_style.layout,
@@ -215,15 +215,44 @@ impl Element {
     }
 
     /// The first line's baseline in this inline root's content box.
-    fn inline_root_first_baseline(&self) -> Option<f32> {
+    ///
+    /// Inline layout sits an atomic box with its bottom edge on the line's
+    /// baseline. A first line of atomic boxes only therefore has no text of
+    /// its own, and the baseline is that of the first box that reports one,
+    /// where the line put it.
+    fn inline_root_first_baseline(&self, arena: &NodeArena) -> Option<f32> {
         let site = &self.inline_ifc_layout_call_site;
         // A measure that reshaped leaves its plan pending until place.
-        let (cache_key, top_offset) = match (site.pending.as_ref(), site.current.as_ref()) {
-            (Some(pending), _) => (&pending.cache_key, pending.content_top_offset),
-            (None, Some(install)) => (&install.cache_key, install.content_top_offset),
+        let (cache_key, plan, top_offset) = match (site.pending.as_ref(), site.current.as_ref()) {
+            (Some(pending), _) => (
+                &pending.cache_key,
+                &pending.plan,
+                pending.content_top_offset,
+            ),
+            (None, Some(install)) => (
+                &install.cache_key,
+                &install.plan,
+                install.content_top_offset,
+            ),
             (None, None) => return None,
         };
-        Some(site.cache.context_for(cache_key)?.first_baseline()? - top_offset)
+        let context = site.cache.context_for(cache_key)?;
+        if let Some(line_bottom) = context.first_line_bottom_without_text() {
+            let boxed = plan.iter().find_map(|op| {
+                let InlineIfcNodeInstallOp::Atomic { atomic } = op else {
+                    return None;
+                };
+                if atomic.aligned_rect.y >= line_bottom {
+                    return None;
+                }
+                let baseline = arena.get(atomic.node_key)?.element.first_baseline(arena)?;
+                Some(atomic.aligned_rect.y + baseline)
+            });
+            if let Some(baseline) = boxed {
+                return Some(baseline - top_offset);
+            }
+        }
+        Some(context.first_baseline()? - top_offset)
     }
 
     /// The baseline of the first in-flow child that reports one (in a row,

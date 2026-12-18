@@ -1868,6 +1868,20 @@ impl InlineFormattingContext {
         baseline.is_finite().then_some(baseline)
     }
 
+    /// The bottom edge of the first line when it holds no glyphs, only
+    /// atomic boxes; `None` when it has text or there is no line.
+    pub(crate) fn first_line_bottom_without_text(&self) -> Option<f32> {
+        let line = self.layout.lines().next()?;
+        if line
+            .items()
+            .any(|item| matches!(item, PositionedLayoutItem::GlyphRun(_)))
+        {
+            return None;
+        }
+        let metrics = line.metrics();
+        Some(metrics.block_min_coord + metrics.line_height)
+    }
+
     #[cfg(test)]
     pub(crate) fn holds_derived_caches_for_test(&self) -> bool {
         self.glyph_items_cache.get().is_some()
