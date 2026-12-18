@@ -305,7 +305,7 @@ cargo test --locked -p rfgui-components --test retained_controls -- --ignored --
 
 - 重新掛載相同目標或返回對話框開啟者使用 `FocusReason::Restoration`，避免將畫面捲回目標。下游窮舉此列舉時須補上新分支。指標自然聚焦仍使用 Pointer，事件回呼主動要求焦點使用 Programmatic，會捲動至目標。
 - 切換 Modal 前先對原範圍發出 Leave 和 Cancel。視窗層的移動、放開 hook 可以結束跨越對話框範圍的操作。失效按壓的滑鼠放開只通知觀察器，不送進新對話框。
-- disabled 子節點上的懸停、移動和滾輪可由最近可互動的祖先接收。停用節點仍可被捲入畫面，隱藏與 inert 目標除外。
+- disabled 子節點會擋下 PointerDown，避免誤觸祖先或移走焦點。懸停、移動、滾輪和未捕捉的 PointerUp 會退回最近可互動的祖先。因此祖先可能只收到 PointerUp，處理放開事件時應先確認自己曾開始按壓或拖曳。停用節點仍可被捲入畫面，隱藏與 inert 目標除外。
 - 目前 `refresh_roving` 在拓撲或導覽版本改變後會重新掃描所有 roving 群組。未變動的版本直接沿用上次結果。含大量群組且經常增刪節點的頁面仍有此成本。
 
 ## F7.4 Select

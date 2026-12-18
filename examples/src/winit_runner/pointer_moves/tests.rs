@@ -16,9 +16,13 @@ impl App for ObserveMoves {
         }
     }
 }
-fn runner() -> (Runner, Rc<RefCell<Vec<(f32, f32)>>>) {
+fn runner() -> (Runner<()>, Rc<RefCell<Vec<(f32, f32)>>>) {
     let log = Rc::new(RefCell::new(Vec::new()));
-    let mut runner = Runner::new(Box::new(ObserveMoves(log.clone())), AppConfig::default());
+    let mut runner = Runner::new(
+        Box::new(ObserveMoves(log.clone())),
+        AppConfig::default(),
+        (),
+    );
     let mut viewport = Viewport::new();
     viewport.set_app(runner.pending_app.take().unwrap());
     runner.viewport = Some(viewport);

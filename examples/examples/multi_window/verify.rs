@@ -15,15 +15,16 @@ pub(super) fn run(
     shutdowns: [Rc<Cell<usize>>; 2],
     routing_only: bool,
 ) {
+    let event_loop = EventLoop::new().unwrap();
     let mut check = Check {
-        windows: WindowGroup::new(apps),
+        windows: WindowGroup::new(&event_loop, apps),
         shutdowns,
         deadline: Instant::now() + Duration::from_secs(8),
         phase: 0,
         routing_only,
         before: [0; 2],
     };
-    EventLoop::new().unwrap().run_app(&mut check).unwrap();
+    event_loop.run_app(&mut check).unwrap();
     assert_eq!(check.phase, 4, "incomplete two-window run");
     assert!(check.shutdowns.iter().all(|n| n.get() == 1));
     println!(

@@ -140,7 +140,7 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 
 ### 原生非同步資源
 
-範例 runner 的載入執行緒只更新重繪旗標並透過 `EventLoopProxy` 喚醒主執行緒，由事件迴圈呼叫 `Window::request_redraw`。直接使用 `WindowGroup` 的自訂 host 應在 `run_app` 前呼叫 `connect_redraws(&event_loop)`。使用 `run_windows` 時由 runner 自動處理。
+自訂 host 先建立 `EventLoop<()>`，再用 `WindowGroup::new(&event_loop, apps)` 建立視窗群組，最後以同一個事件迴圈執行 `run_app`。建構時只建立一次 `EventLoopProxy`，每個視窗各持有一份副本。資源載入完成時，載入執行緒設定該視窗的重繪旗標並喚醒事件迴圈，由主執行緒呼叫 `Window::request_redraw`。使用 `run_windows` 或 `run_android` 時由 runner 自動處理。
 
 ### 輸入與生命週期
 

@@ -20,7 +20,7 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, MouseButton as WinitMouseButton,
     WindowEvent,
 };
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 #[cfg(feature = "accessibility")]
 mod accessibility;
@@ -41,7 +41,8 @@ pub fn run<A: App + 'static>(app: A, config: AppConfig) {
 /// Run all windows on one event loop until the last one closes.
 pub fn run_windows(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) {
     let event_loop = EventLoop::new().expect("failed to create winit event loop");
-    run_group(event_loop, WindowGroup::new(apps));
+    let group = WindowGroup::new(&event_loop, apps);
+    run_group(event_loop, group);
 }
 
 /// Called from android_main with the activity supplied by Android.
@@ -56,21 +57,20 @@ pub fn run_android<A: App + 'static>(
         .with_android_app(activity)
         .build()
         .expect("failed to create Android event loop");
-    run_group(
-        event_loop,
-        WindowGroup::new([(Box::new(app) as Box<dyn App>, config)]),
-    );
+    let group = WindowGroup::new(&event_loop, [(Box::new(app) as Box<dyn App>, config)]);
+    run_group(event_loop, group);
 }
 
 fn run_group(event_loop: EventLoop<()>, mut handler: WindowGroup) {
-    handler.connect_redraws(&event_loop);
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop
         .run_app(&mut handler)
         .expect("winit event loop exited with error");
 }
 
-struct Runner {
+// Only the proxy-backed runner can open a window. Headless pointer tests
+// exercise the input queue without creating a native event loop.
+struct Runner<Wake = EventLoopProxy<()>> {
     // Drop the adapter before the native window.
     #[cfg(feature = "accessibility")]
     accessibility: Option<accessibility::Bridge>,
@@ -91,7 +91,7 @@ struct Runner {
     /// Shared cell that the redraw closure writes into. Picked up each
     /// tick and converted into `Window::request_redraw`.
     redraw_flag: Arc<Mutex<bool>>,
-    resource_wake: Option<winit::event_loop::EventLoopProxy<()>>,
+    resource_wake: Wake,
     last_mouse: Option<PhysicalPosition<f64>>,
     pending_pointer_move: Option<(f32, f32, bool)>,
     /// Last cursor position in logical (scale-factor-adjusted) viewport
@@ -111,8 +111,8 @@ struct Runner {
     closing: bool,
 }
 
-impl Runner {
-    fn new(app: Box<dyn App>, config: AppConfig) -> Self {
+impl<Wake> Runner<Wake> {
+    fn new(app: Box<dyn App>, config: AppConfig, resource_wake: Wake) -> Self {
         let clipboard: Box<dyn Clipboard + Send> = Box::new(NullClipboard::default());
         #[cfg(all(
             feature = "desktop-clipboard",
@@ -148,7 +148,7 @@ impl Runner {
             cursor,
             redraw,
             redraw_flag,
-            resource_wake: None,
+            resource_wake,
             last_mouse: None,
             pending_pointer_move: None,
             last_mouse_logical: None,
@@ -158,7 +158,9 @@ impl Runner {
             closing: false,
         }
     }
+}
 
+impl Runner {
     fn ensure_viewport(&mut self) {
         if self.viewport.is_some() {
             return;
@@ -178,9 +180,7 @@ impl Runner {
         viewport.set_resource_redraw_callback(move || {
             if let Some(flag) = resource_flag.upgrade() {
                 *flag.lock().unwrap() = true;
-                if let Some(proxy) = &wake {
-                    let _ = proxy.send_event(());
-                }
+                let _ = wake.send_event(());
             }
         });
         let state_redraw = Arc::downgrade(&self.redraw_flag);
@@ -498,7 +498,9 @@ impl Runner {
             window.request_redraw();
         }
     }
+}
 
+impl<Wake> Runner<Wake> {
     fn suspend(&mut self) {
         self.touch = Default::default();
         self.pending_pointer_move = None;
@@ -517,7 +519,9 @@ impl Runner {
             viewport.detach_surface();
         }
     }
+}
 
+impl Runner {
     fn resume_surface(&mut self) {
         let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
             return;

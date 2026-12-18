@@ -301,6 +301,48 @@ fn unclaimed_hold_can_still_scroll_and_a_braking_press_never_clicks() {
 }
 
 #[test]
+fn touch_brakes_smooth_scroll_once_and_leaves_sibling_tracks_running() {
+    let log = Log::default();
+    let events = log.events.clone();
+    let clicks = log.clicks.clone();
+    let mut v = mount(rsx! {
+        <Host style={{width:Length::px(180.),height:Length::px(180.),layout:Layout::flow().column()}}>
+            <Host style={{width:Length::px(160.),height:Length::px(80.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Both}}
+                on_gesture={move |e:&mut GestureEvent|events.borrow_mut().push((e.gesture,e.phase))}
+                on_click={move |_:&mut ClickEvent|clicks.set(clicks.get()+1)}>
+                <Host style={{width:Length::px(300.),height:Length::px(300.)}}/>
+            </Host>
+            <Host style={{width:Length::px(160.),height:Length::px(80.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+                <Host style={{width:Length::px(150.),height:Length::px(300.)}}/>
+            </Host>
+        </Host>
+    });
+    let arena = v.node_arena();
+    let children = arena.children_of(arena.roots()[0]);
+    let (first, sibling) = (children[0], children[1]);
+    let first_id = arena.get(first).unwrap().element.stable_id();
+    let sibling_id = arena.get(sibling).unwrap().element.stable_id();
+    assert!(v.scroll_chain(first, (20., 30.), true));
+    assert!(v.scroll_chain(sibling, (0., 40.), true));
+    let t = Instant::now();
+    send(&mut v, t, 0, 1, Down, (20., 20.));
+    let tracks = &v.transitions.scroll_transition_plugin;
+    assert_eq!(tracks.destination(first_id, ScrollAxis::X), None);
+    assert_eq!(tracks.destination(first_id, ScrollAxis::Y), None);
+    assert_eq!(tracks.destination(sibling_id, ScrollAxis::Y), Some(40.));
+    send(&mut v, t, 20, 1, Up, (20., 20.));
+    assert!(log.events.borrow().is_empty());
+    assert_eq!(log.clicks.get(), 0);
+    send(&mut v, t, 40, 2, Down, (20., 20.));
+    send(&mut v, t, 60, 2, Up, (20., 20.));
+    assert_eq!(
+        &*log.events.borrow(),
+        &[(Gesture::Tap, GesturePhase::Recognized)]
+    );
+    assert_eq!(log.clicks.get(), 1);
+}
+
+#[test]
 fn inertia_stops_at_inner_edge() {
     let mut v = mount(
         rsx! {<Host style={{width:Length::px(180.),height:Length::px(120.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>

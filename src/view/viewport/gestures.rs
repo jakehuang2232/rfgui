@@ -228,7 +228,13 @@ impl Viewport {
         use ContactPhase::*;
         use GesturePhase::*;
         let s = c.sample;
-        let braking = s.phase == Down && self.input_state.gestures.fling.take().is_some();
+        let mut braking = s.phase == Down && self.input_state.gestures.fling.take().is_some();
+        if s.phase == Down
+            && s.id.pointer_type == PointerType::Touch
+            && let Some(target) = c.origin
+        {
+            braking |= self.brake_smooth_scroll(target);
+        }
         if braking {
             self.input_state.gestures.tap = None;
         }
