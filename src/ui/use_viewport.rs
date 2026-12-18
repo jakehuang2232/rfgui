@@ -110,6 +110,11 @@ impl ViewportHandle {
         self.owner.push(ViewportAction::SetCursor(cursor));
     }
 
+    /// Wake the owning viewport and request a redraw. With an attached
+    /// App, a pending request at the start of `Viewport::render_frame`
+    /// also runs `App::build`, even when no reactive state changed.
+    /// Multiple requests before the same frame cause a single build.
+    /// Hosts that only need to repaint can call `Viewport::request_redraw`.
     pub fn request_redraw(&self) {
         self.owner.push(ViewportAction::RequestRedraw);
     }

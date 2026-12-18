@@ -1,6 +1,6 @@
 use super::*;
 
-impl Runner {
+impl<Wake> Runner<Wake> {
     pub(super) fn queue_pointer_move(&mut self, x: f32, y: f32, notify_app: bool) {
         self.pending_pointer_move = Some((x, y, notify_app));
         // Queue a host redraw even if the final move will not change pixels.

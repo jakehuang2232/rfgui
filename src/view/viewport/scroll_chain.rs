@@ -67,6 +67,37 @@ impl Viewport {
         })
     }
 
+    fn cancel_active_scroll_track(&mut self, id: TrackTarget, axis: ScrollAxis) -> bool {
+        if self
+            .transitions
+            .scroll_transition_plugin
+            .destination(id, axis)
+            .is_none()
+        {
+            return false;
+        }
+        self.cancel_scroll_track(id, axis);
+        true
+    }
+
+    // Touching the surface stops both axes of the hit chain, even when
+    // no movement has been sampled yet. Leave sibling animations alone.
+    pub(super) fn brake_smooth_scroll(&mut self, target: NodeId) -> bool {
+        let mut current = Some(target);
+        let mut stopped = false;
+        while let Some(key) = current {
+            let arena = &self.scene.node_arena;
+            current = arena.scroll_parent(key);
+            let Some(id) = arena.get(key).map(|node| node.element.stable_id()) else {
+                break;
+            };
+            for axis in [ScrollAxis::X, ScrollAxis::Y] {
+                stopped |= self.cancel_active_scroll_track(id, axis);
+            }
+        }
+        stopped
+    }
+
     // Direct motion supersedes a smooth track only on axes that actually
     // moved. An inertial sample cannot acquire a different scroll owner.
     pub(super) fn scroll_motion(&mut self, target: NodeId, mut delta: Delta, chain: bool) -> bool {
@@ -86,14 +117,8 @@ impl Viewport {
                     (ScrollAxis::X, before.0 != delta.0),
                     (ScrollAxis::Y, before.1 != delta.1),
                 ] {
-                    if used
-                        && self
-                            .transitions
-                            .scroll_transition_plugin
-                            .destination(id, axis)
-                            .is_some()
-                    {
-                        self.cancel_scroll_track(id, axis);
+                    if used {
+                        self.cancel_active_scroll_track(id, axis);
                     }
                 }
             }

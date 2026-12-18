@@ -285,6 +285,25 @@ fn explicit_redraw_in_a_batch_wakes_only_the_selected_window() {
 }
 
 #[test]
+fn explicit_handle_redraw_rebuilds_only_the_owning_app_once_per_frame() {
+    let (mut a, builds_a) = probe(1);
+    let (mut b, builds_b) = probe(2);
+    let mut host = HeadlessBackend::default();
+    a.render_frame(services(&mut host));
+    b.render_frame(services(&mut host));
+    let handle = a.with_ui_runtime(ui::use_viewport);
+    b.with_ui_runtime(|| {
+        handle.request_redraw();
+        handle.request_redraw();
+    });
+    b.render_frame(services(&mut host));
+    a.render_frame(services(&mut host));
+    a.render_frame(services(&mut host));
+    assert_eq!(*builds_a.borrow(), [1, 1]);
+    assert_eq!(*builds_b.borrow(), [2]);
+}
+
+#[test]
 fn collecting_one_windows_transition_requests_keeps_the_other_pending() {
     use crate::view::base_component::{
         mark_transition_requests_pending, take_transition_requests_pending,

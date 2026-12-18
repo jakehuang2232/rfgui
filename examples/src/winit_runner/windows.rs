@@ -13,23 +13,21 @@ pub struct WindowGroup {
 }
 
 impl WindowGroup {
-    pub fn new(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) -> Self {
+    /// Pass the event loop that will run this group so asynchronous resource
+    /// completions can wake it even when every window is idle.
+    pub fn new(
+        event_loop: &EventLoop<()>,
+        apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>,
+    ) -> Self {
+        let resource_wake = event_loop.create_proxy();
         Self {
             suspended: false,
             pending: apps
                 .into_iter()
-                .map(|(app, config)| Runner::new(app, config))
+                .map(|(app, config)| Runner::new(app, config, resource_wake.clone()))
                 .collect(),
             live: HashMap::new(),
             pointer_owner: None,
-        }
-    }
-
-    /// Wake a sleeping event loop for asynchronous resource completions.
-    /// Call before run_app if driving a WindowGroup from a custom host.
-    pub fn connect_redraws(&mut self, event_loop: &EventLoop<()>) {
-        for runner in &mut self.pending {
-            runner.resource_wake = Some(event_loop.create_proxy());
         }
     }
 
