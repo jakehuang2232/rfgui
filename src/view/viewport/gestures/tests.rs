@@ -224,6 +224,89 @@ fn cancelled_or_stationary_release_does_not_start_inertia() {
     }
 }
 
+// Times in microseconds so this also exercises JS tasks with sub-ms gaps.
+fn release(samples: &[(u64, f32)], up: (u64, f32)) -> (f32, f32) {
+    let t = Instant::now();
+    let mut v = scrollable();
+    send(&mut v, t, 0, 1, Down, (20., 95.));
+    for &(us, distance) in samples {
+        send(
+            &mut v,
+            t + Duration::from_micros(us),
+            0,
+            1,
+            Move,
+            (20., 95. - distance),
+        );
+    }
+    send(
+        &mut v,
+        t + Duration::from_micros(up.0),
+        0,
+        1,
+        Up,
+        (20., 95. - up.1),
+    );
+    let velocity = v.input_state.gestures.fling.map_or(0., |f| f.velocity.1);
+    (y(&v), velocity)
+}
+
+#[test]
+fn coalesced_moves_preserve_distance_without_using_the_last_interval() {
+    let regular = release(
+        &[(16_000, 16.), (32_000, 32.), (48_000, 48.)],
+        (50_000, 48.),
+    );
+    assert!((regular.1 - 1000.).abs() < 0.1);
+    for gap in [0, 100] {
+        let batched = release(
+            &[(16_000, 16.), (48_000 - gap, 32.), (48_000, 48.)],
+            (50_000, 48.),
+        );
+        assert_eq!(batched.0, regular.0);
+        assert!((batched.1 - regular.1).abs() < 1., "{gap} us: {batched:?}");
+    }
+}
+
+#[test]
+fn pressure_only_moves_neither_stop_a_swipe_nor_extend_it_through_a_pause() {
+    let moving = [(16_000, 16.), (32_000, 32.), (33_000, 32.)];
+    assert!((release(&moving, (35_000, 32.)).1 - 1000.).abs() < 0.1);
+    let paused = [(16_000, 16.), (32_000, 32.), (68_000, 32.), (108_000, 32.)];
+    assert_eq!(release(&paused, (112_000, 32.5)), (32.5, 0.));
+}
+
+#[test]
+fn up_applies_final_displacement_but_does_not_set_release_velocity() {
+    let moves = [(16_000, 16.), (32_000, 32.)];
+    for (us, end) in [(32_000, 32.5), (32_100, 31.), (39_000, 32.125)] {
+        let (offset, speed) = release(&moves, (us, end));
+        assert_eq!(offset, end);
+        assert!((speed - 1000.).abs() < 0.1, "{us} us: {speed}");
+    }
+}
+
+#[test]
+fn release_follows_a_reversal_without_treating_a_wobble_as_a_turn() {
+    let reversed = [(16_000, 32.), (32_000, 48.), (48_000, 32.), (64_000, 16.)];
+    assert!((release(&reversed, (65_000, 16.)).1 + 1000.).abs() < 0.1);
+    let wobble = [(16_000, 16.), (32_000, 32.), (35_000, 31.), (48_000, 48.)];
+    assert!((release(&wobble, (50_000, 48.)).1 - 1000.).abs() < 0.1);
+}
+
+#[test]
+fn release_uses_recent_motion_and_requires_a_measurable_time_span() {
+    assert_eq!(release(&[(100, 12.)], (200, 12.)).1, 0.);
+    let moves = [
+        (20_000, 40.),
+        (140_000, 50.),
+        (160_000, 54.),
+        (180_000, 62.),
+    ];
+    assert!((release(&moves, (183_000, 62.)).1 - 300.).abs() < 0.1);
+    assert!((release(&[(10_000, 80.)], (11_000, 80.)).1 - 5000.).abs() < 0.1);
+}
+
 #[test]
 fn raw_route_survives_scroll_takeover_and_pan_can_override_the_default() {
     use crate::ui::ContactEvent;

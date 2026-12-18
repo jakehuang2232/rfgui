@@ -82,6 +82,7 @@ web-sys = { version = "0.3.85", features = [
     "Response",
     "KeyboardEvent",
     "MouseEvent",
+    "Performance",
     "PointerEvent",
     "WheelEvent",
     "Window",
