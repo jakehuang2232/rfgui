@@ -20,4 +20,5 @@ pub use policy::{
     Size,
 };
 
-pub(crate) use types::{ContentWidths, FlexLayoutInfo, LayoutState};
+pub use types::ContentWidths;
+pub(crate) use types::{FlexLayoutInfo, LayoutState};

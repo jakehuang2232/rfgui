@@ -20,6 +20,28 @@ fn auto_size_uses_intrinsic_dimensions_when_loaded() {
 }
 
 #[test]
+fn auto_width_reports_the_intrinsic_width_however_narrow_it_was_measured() {
+    let mut image = Image::new_with_id(1, rgba_source(80, 40));
+    image.apply_style(Style::new());
+    let mut arena = new_test_arena();
+    assert_eq!(image.content_widths(&arena), None, "not measured yet");
+    image.measure(
+        LayoutConstraints {
+            max_width: 30.0,
+            max_height: 500.0,
+            viewport_width: 500.0,
+            viewport_height: 500.0,
+            percent_base_width: None,
+            percent_base_height: None,
+        },
+        &mut arena,
+    );
+    assert_eq!(image.measured_size().0, 30.0);
+    let widths = image.content_widths(&arena).expect("measured image");
+    assert_eq!((widths.min, widths.max), (1.0, 80.0));
+}
+
+#[test]
 fn texture_bounds_apply_host_paint_offset_without_changing_size() {
     let element = Element::new(10.25, 20.75, 100.0, 50.0);
     let parent_paint_offset = [0.2, -0.3];

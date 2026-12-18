@@ -528,7 +528,6 @@ impl Text {
 }
 
 impl ElementTrait for Text {
-    #[allow(private_interfaces)]
     fn content_widths(
         &self,
         _arena: &crate::view::node_arena::NodeArena,

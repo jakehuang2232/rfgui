@@ -3255,8 +3255,6 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     /// Reads only: it never measures, marks dirty or changes a size.
     /// `None` when the node cannot tell, for example when its width
     /// follows the space it is measured in.
-    #[allow(private_interfaces)]
-    #[doc(hidden)]
     fn content_widths(
         &self,
         _arena: &crate::view::node_arena::NodeArena,
@@ -7055,7 +7053,6 @@ impl ElementTrait for Element {
         self.layout_data.as_ref()
     }
 
-    #[allow(private_interfaces)]
     fn content_widths(
         &self,
         arena: &crate::view::node_arena::NodeArena,

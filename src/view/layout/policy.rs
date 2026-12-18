@@ -110,6 +110,30 @@ pub trait LayoutPolicy: PartialEq + 'static {
     /// the engine. A child left unplaced goes to the origin at its measured
     /// size.
     fn place(&self, children: &mut LayoutChildren<'_>, bounds: Size, cache: &mut Self::Cache);
+
+    /// The widths the content can take, without the container's padding
+    /// and border, read from the `cache` the latest `measure` wrote. A
+    /// parent with a custom layout reads them through
+    /// [`LayoutChild::min_content_width`] and
+    /// [`LayoutChild::max_content_width`].
+    ///
+    /// The answer must not depend on the space that `measure` was given:
+    /// keep the children's own content widths in the cache and combine
+    /// them here. Return `None`, the default, when the policy cannot tell,
+    /// for example when one of its children could not.
+    fn content_widths(&self, cache: &Self::Cache) -> Option<ContentWidths> {
+        let _ = cache;
+        None
+    }
+
+    /// The distance from the top of the content box to the baseline of the
+    /// first line of text, read from the `cache` the latest `measure` or
+    /// `place` wrote; see [`LayoutChild::first_baseline`]. `None`, the
+    /// default, when the content has no text or the policy cannot tell.
+    fn first_baseline(&self, cache: &Self::Cache) -> Option<f32> {
+        let _ = cache;
+        None
+    }
 }
 
 /// The space a container offers its content during [`LayoutPolicy::measure`].
@@ -242,6 +266,21 @@ impl CustomLayout {
     /// Whether `cache` holds this policy's cache type.
     pub(crate) fn cache_matches(&self, cache: &Option<Box<dyn Any>>) -> bool {
         self.0.cache_matches(cache)
+    }
+
+    /// The policy's content widths from `cache`; `None` without a cache of
+    /// its type or when it reports non-finite or negative widths.
+    pub(crate) fn content_widths(&self, cache: &Option<Box<dyn Any>>) -> Option<ContentWidths> {
+        let widths = self.0.content_widths_erased(cache.as_deref()?)?;
+        let valid = widths.min.is_finite() && widths.max.is_finite() && widths.min >= 0.0;
+        valid.then(|| ContentWidths::new(widths.min.min(widths.max), widths.max))
+    }
+
+    /// The policy's first baseline in its content box, from `cache`.
+    pub(crate) fn first_baseline(&self, cache: &Option<Box<dyn Any>>) -> Option<f32> {
+        self.0
+            .first_baseline_erased(cache.as_deref()?)
+            .filter(|baseline| baseline.is_finite() && *baseline >= 0.0)
     }
 }
 
@@ -738,6 +777,8 @@ trait ErasedPolicy {
         bounds: Size,
         cache: &mut Option<Box<dyn Any>>,
     );
+    fn content_widths_erased(&self, cache: &dyn Any) -> Option<ContentWidths>;
+    fn first_baseline_erased(&self, cache: &dyn Any) -> Option<f32>;
 }
 
 impl<P: LayoutPolicy> ErasedPolicy for P {
@@ -785,6 +826,14 @@ impl<P: LayoutPolicy> ErasedPolicy for P {
             return;
         };
         self.place(children, bounds, cache);
+    }
+
+    fn content_widths_erased(&self, cache: &dyn Any) -> Option<ContentWidths> {
+        self.content_widths(cache.downcast_ref::<P::Cache>()?)
+    }
+
+    fn first_baseline_erased(&self, cache: &dyn Any) -> Option<f32> {
+        self.first_baseline(cache.downcast_ref::<P::Cache>()?)
     }
 }
 

@@ -66,18 +66,25 @@ impl LayoutState {
     }
 }
 
-/// The widths a node can take, border box included: `min` is the narrowest
-/// width at which its content does not overflow (the longest unbreakable
-/// run of text), `max` the width at which nothing wraps.
+/// The widths content can take: `min` is the narrowest width at which it
+/// does not overflow (for text, the longest piece that cannot wrap), `max`
+/// the width at which nothing wraps.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ContentWidths {
+pub struct ContentWidths {
+    /// The narrowest width without overflow.
     pub min: f32,
+    /// The width when nothing wraps.
     pub max: f32,
 }
 
 impl ContentWidths {
-    /// A node that is exactly `width` wide whatever its content.
-    pub(crate) fn fixed(width: f32) -> Self {
+    /// Content between `min` and `max` wide.
+    pub fn new(min: f32, max: f32) -> Self {
+        Self { min, max }
+    }
+
+    /// Content that is exactly `width` wide however it is measured.
+    pub fn fixed(width: f32) -> Self {
         Self {
             min: width,
             max: width,

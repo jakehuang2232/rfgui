@@ -8,13 +8,10 @@ use crate::view::node_arena::NodeArena;
 
 impl Element {
     /// Border-box content widths from the latest measurement, or `None`
-    /// when this element cannot tell: never measured, a custom layout, an
-    /// inline element its root formats, a layout without a content-width
+    /// when this element cannot tell: never measured, a custom layout that
+    /// does not report them, an inline element its root formats, a layout without a content-width
     /// rule, or an in-flow child that cannot tell.
     pub(super) fn intrinsic_content_widths(&self, arena: &NodeArena) -> Option<ContentWidths> {
-        if self.custom_layout.is_some() {
-            return None;
-        }
         let proposal = self.last_layout_proposal?;
         if self.computed_style.width != SizeValue::Auto {
             return Some(ContentWidths::fixed(self.measured_size().0.max(0.0)));
@@ -27,7 +24,9 @@ impl Element {
             proposal.viewport_width,
             proposal.viewport_height,
         );
-        let content = if self.is_owning_inline_ifc_root_role() {
+        let content = if let Some(layout) = &self.custom_layout {
+            layout.content_widths(&self.custom_layout_cache)?
+        } else if self.is_owning_inline_ifc_root_role() {
             self.inline_root_content_widths(arena)?
         } else if matches!(
             self.computed_style.layout,
@@ -192,14 +191,18 @@ impl Element {
 impl Element {
     /// Distance from the top of the border box to the first text baseline,
     /// from the latest measurement, or `None` when this element has no
-    /// text or cannot tell: never measured, a custom layout, a grid, or an
-    /// inline element whose root formats it.
+    /// text or cannot tell: never measured, a custom layout that does not
+    /// report one, or an inline element whose root formats it.
     pub(super) fn intrinsic_first_baseline(&self, arena: &NodeArena) -> Option<f32> {
-        if self.custom_layout.is_some() || self.inline_ifc_owned_by_root {
+        if self.inline_ifc_owned_by_root {
             return None;
         }
         let proposal = self.last_layout_proposal?;
-        let baseline = if self.is_owning_inline_ifc_root_role() {
+        let baseline = if let Some(layout) = &self.custom_layout {
+            let (width, height) = self.measured_size();
+            layout.first_baseline(&self.custom_layout_cache)?
+                + self.local_inner_rect_for_frame_size(width, height).y
+        } else if self.is_owning_inline_ifc_root_role() {
             let (width, height) = self.measured_size();
             self.inline_root_first_baseline(arena)?
                 + self.local_inner_rect_for_frame_size(width, height).y

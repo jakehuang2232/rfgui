@@ -11,7 +11,8 @@
 //! ```
 use rfgui::ui::{Rect, RsxNode, component, rsx};
 use rfgui::view::layout::{
-    ChildSpace, CustomLayout, LayoutChildren, LayoutData, LayoutPolicy, LayoutSpace, Size,
+    ChildSpace, ContentWidths, CustomLayout, LayoutChildren, LayoutData, LayoutPolicy, LayoutSpace,
+    Size,
 };
 use rfgui::view::{Element, ElementStylePropSchema};
 
@@ -180,6 +181,24 @@ impl GridPolicy {
         for ((row, ascent), descent) in cache.rows.iter_mut().zip(&cache.ascents).zip(descents) {
             *row = row.max(ascent + descent);
         }
+        cache.first_baseline = cache
+            .cells
+            .iter()
+            .enumerate()
+            .take_while(|(_, cell)| cell.row == 0)
+            .find_map(|(index, _)| {
+                let child = children.get(index)?;
+                let baseline = child.first_baseline()?;
+                // Cells with text keep their measured height where they sit;
+                // `Fill` stretches them down from the top of the row.
+                let offset = self.row_offset(
+                    cache.rows[0],
+                    cache.ascents[0],
+                    child.size().height,
+                    Some(baseline),
+                );
+                Some(offset + baseline)
+            });
     }
 
     /// Where a cell of `height`, with `baseline` when it has one, sits below
@@ -202,6 +221,12 @@ pub struct GridCache {
     row_count: usize,
     /// Content widths per column, from its single-column cells.
     content: Vec<ColumnContent>,
+    /// Whether every cell behind `content` reported its content widths, so
+    /// `content` does not follow the space the grid was measured in.
+    content_known: bool,
+    /// The first row's baseline below the top of the grid: that of its
+    /// first cell with text, where its row puts it.
+    first_baseline: Option<f32>,
     widths: Vec<f32>,
     rows: Vec<f32>,
     /// Per row, the largest distance from a cell's top to its baseline;
@@ -248,10 +273,12 @@ impl LayoutPolicy for GridPolicy {
         cache
             .content
             .resize(self.columns.len(), ColumnContent::default());
+        cache.content_known = true;
         if self.columns.is_empty() {
             cache.widths.clear();
             cache.rows.clear();
             cache.ascents.clear();
+            cache.first_baseline = None;
             cache.solved_for = None;
             return Size::ZERO;
         }
@@ -276,6 +303,7 @@ impl LayoutPolicy for GridPolicy {
                     // its natural width, with no content minimum.
                     let natural = child.measure(ChildSpace::new(space.width(), f32::INFINITY));
                     cache.cell_widths[index] = Some(space.width());
+                    cache.content_known = false;
                     (natural.width, 0.0)
                 }
             };
@@ -349,6 +377,26 @@ impl LayoutPolicy for GridPolicy {
             let offset = self.row_offset(row, cache.ascents[cell.row], height, baseline);
             child.place(Rect::new(x, row_y[cell.row] + offset, width, height));
         }
+    }
+
+    /// The columns' natural widths and lower bounds added up with the
+    /// gaps. Cells that span several columns do not widen the grid, as
+    /// they do not widen its columns.
+    fn content_widths(&self, cache: &GridCache) -> Option<ContentWidths> {
+        if !cache.content_known || self.columns.is_empty() {
+            return None;
+        }
+        let natural = solve_columns(&self.columns, &cache.content, None);
+        // No width fits every column: each takes its lower bound.
+        let lower = solve_columns(&self.columns, &cache.content, Some(0.0));
+        Some(ContentWidths::new(
+            total(&lower, self.column_gap),
+            total(&natural, self.column_gap),
+        ))
+    }
+
+    fn first_baseline(&self, cache: &GridCache) -> Option<f32> {
+        cache.first_baseline
     }
 }
 

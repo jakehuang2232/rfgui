@@ -4,6 +4,7 @@ use rfgui::{
     platform::HeadlessBackend,
     style::{CrossSize, Layout, Length, ScrollDirection},
     ui::{RsxNode, profile_ui_work, rsx},
+    view::layout::{ChildSpace, CustomLayout, LayoutChildren, LayoutPolicy, LayoutSpace, Size},
     view::{Element, ElementStylePropSchema, Text, Viewport},
 };
 use rfgui_components::{Grid, GridCell, GridColumn, GridRowAlign};
@@ -167,28 +168,74 @@ fn grid_narrow_content_columns_keep_their_longest_word() {
     assert!(narrow[1].3 > narrow[3].3, "the long text wraps");
 }
 
-fn nested_table(width: f32) -> RsxNode {
-    const LONG: &str = "a long description that wraps once the table gets narrow";
+/// Stacks its children; reports neither content widths nor a baseline.
+#[derive(PartialEq)]
+struct Opaque;
+
+impl LayoutPolicy for Opaque {
+    type Cache = ();
+
+    fn measure(&self, children: &mut LayoutChildren<'_>, space: LayoutSpace, _: &mut ()) -> Size {
+        children.iter().fold(Size::ZERO, |size, child| {
+            let child = child.measure(ChildSpace::new(space.width(), f32::INFINITY));
+            Size::new(size.width.max(child.width), size.height + child.height)
+        })
+    }
+
+    fn place(&self, children: &mut LayoutChildren<'_>, _: Size, _: &mut ()) {
+        for child in children.iter() {
+            child.place_at(0.0, 0.0);
+        }
+    }
+}
+
+const LONG: &str = "extraordinarily long text that wraps once the table gets narrow";
+
+fn table_holding(width: f32, cell: RsxNode) -> RsxNode {
     rsx! {
         <Grid columns={vec![GridColumn::fit(), GridColumn::fit()]} column_gap={10.0}
               style={sized(width)}>
             <Text>"Name"</Text>
-            <Grid columns={vec![GridColumn::fit()]}><Text>{LONG}</Text></Grid>
+            {cell}
         </Grid>
     }
 }
 
 #[test]
 fn grid_columns_of_cells_that_cannot_report_widths_grow_back() {
-    // A nested grid cannot report its content widths; its column must not
+    // The cell's last width is not its natural width: its column must not
     // keep the narrow width it was last measured at.
+    let opaque = |width: f32| {
+        table_holding(
+            width,
+            rsx! { <Element custom_layout={CustomLayout::new(Opaque)}><Text>{LONG}</Text></Element> },
+        )
+    };
     let mut view = viewport();
-    mount(&mut view, || nested_table(600.0));
+    mount(&mut view, move || opaque(600.0));
     let wide = cells(&view, &[])[1].2;
-    mount(&mut view, || nested_table(150.0));
+    mount(&mut view, move || opaque(150.0));
     assert!(cells(&view, &[])[1].2 < wide);
-    mount(&mut view, || nested_table(600.0));
+    mount(&mut view, move || opaque(600.0));
     assert_eq!(cells(&view, &[])[1].2, wide);
+}
+
+#[test]
+fn grid_nested_in_a_cell_reports_its_columns_to_the_outer_grid() {
+    let nested = |width: f32| {
+        table_holding(
+            width,
+            rsx! { <Grid columns={vec![GridColumn::fit()]}><Text>{LONG}</Text></Grid> },
+        )
+    };
+    let mut view = viewport();
+    mount(&mut view, || text_table(600.0, "extraordinarily"));
+    let word = cells(&view, &[])[1].2;
+    // An even share of the 160 left after the gap would cut the first word
+    // of the nested grid's column.
+    mount(&mut view, move || nested(170.0));
+    let narrow = cells(&view, &[])[1].2;
+    assert!(narrow >= word - 0.01 && narrow < 160.0, "{narrow} {word}");
 }
 
 fn row_table(edited: &'static str) -> RsxNode {

@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::{
-    ChildSpace, CustomLayout, LayoutChildren, LayoutData, LayoutPolicy, LayoutSpace, Size,
+    ChildSpace, ContentWidths, CustomLayout, LayoutChildren, LayoutData, LayoutPolicy, LayoutSpace,
+    Size,
 };
 use crate::style::{Length, Padding, Position, ScrollDirection, TextWrap};
 use crate::ui::{IntoPropValue, RsxNode, rsx};
@@ -514,4 +515,38 @@ fn inline_root_widths_follow_atomic_children_not_their_measured_width() {
     let (narrow, wide) = (narrow.borrow()[0].unwrap(), wide.borrow()[0].unwrap());
     assert_eq!(narrow, wide);
     assert!(narrow.0 < narrow.1 && narrow.1 > 60.0, "{narrow:?}");
+}
+
+#[test]
+fn a_policy_reports_its_content_widths_and_baseline_inside_the_insets() {
+    #[derive(PartialEq)]
+    struct Reporting;
+    impl LayoutPolicy for Reporting {
+        type Cache = ();
+        fn measure(&self, _: &mut LayoutChildren<'_>, _: LayoutSpace, _: &mut ()) -> Size {
+            Size::new(60.0, 20.0)
+        }
+        fn place(&self, _: &mut LayoutChildren<'_>, _: Size, _: &mut ()) {}
+        fn content_widths(&self, _: &()) -> Option<ContentWidths> {
+            Some(ContentWidths::new(30.0, 90.0))
+        }
+        fn first_baseline(&self, _: &()) -> Option<f32> {
+            Some(12.0)
+        }
+    }
+    let tree = rsx! {
+        <HostElement style={{ width: Length::px(400.0) }}>
+            <HostElement
+                custom_layout={CustomLayout::new(Reporting)}
+                style={{ padding: Padding::uniform(Length::px(10.0)) }}
+            />
+        </HostElement>
+    };
+    let (arena, root) = commit(&tree);
+    let node = arena.get(child_key(&arena, root, 0)).unwrap();
+    assert_eq!(
+        node.element.content_widths(&arena),
+        Some(ContentWidths::new(50.0, 110.0))
+    );
+    assert_eq!(node.element.first_baseline(&arena), Some(22.0));
 }

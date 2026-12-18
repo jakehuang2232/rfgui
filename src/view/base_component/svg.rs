@@ -1004,18 +1004,34 @@ impl ComputedStyleConsumer for Svg {
 }
 
 impl ElementTrait for Svg {
-    /// Rigid only with an explicit width: an automatic width is the
-    /// intrinsic width capped by the space it is measured in, so it cannot
-    /// tell.
-    #[allow(private_interfaces)]
+    /// With an explicit width, that width. With an automatic one, the
+    /// intrinsic width (or the height times the aspect ratio), capped by
+    /// the space it is measured in, so it can shrink to nothing.
     fn content_widths(
         &self,
         arena: &crate::view::node_arena::NodeArena,
     ) -> Option<crate::view::layout::ContentWidths> {
-        if self.element.width_is_auto() {
-            return None;
+        // `None` until the first measurement.
+        let measured = self.element.content_widths(arena)?;
+        if !self.element.width_is_auto() {
+            return Some(measured);
         }
-        self.element.content_widths(arena)
+        let snapshot = self
+            .frozen_document
+            .clone()
+            .unwrap_or(SvgDocumentSnapshot::Loading);
+        let intrinsic = Self::intrinsic_size(&snapshot);
+        let natural = if self.element.height_is_auto() {
+            intrinsic.0
+        } else {
+            let ratio = if intrinsic.1 <= 0.0 {
+                1.0
+            } else {
+                (intrinsic.0 / intrinsic.1).max(0.0001)
+            };
+            self.element.measured_size().1.max(1.0) * ratio
+        };
+        Some(crate::view::layout::ContentWidths::new(1.0, natural.max(1.0)))
     }
 
     fn supports_retained_command_replay(&self) -> bool {
