@@ -1,6 +1,10 @@
 use super::*;
 use crate::ui::DispatchOutcome;
 
+mod shortcuts;
+#[cfg(test)]
+mod tests;
+
 impl Viewport {
     /// Compatibility entry point. Returns whether the event reached the tree.
     pub fn dispatch_platform_key_event(&mut self, event: &PlatformKeyEvent) -> bool {
@@ -69,10 +73,14 @@ impl Viewport {
                 .modifiers
                 .intersects(Modifiers::CTRL | Modifiers::META | Modifiers::ALT);
         let Some(target) = self.keyboard_dispatch_target() else {
-            return DispatchOutcome {
+            let mut outcome = DispatchOutcome {
                 handled: tab && self.active_modal_node_id().is_some(),
                 ..Default::default()
             };
+            if pressed && !tab {
+                self.dispatch_shortcut(None, data, &mut outcome);
+            }
+            return outcome;
         };
         let activation = self.prepare_activation(target, &data, pressed);
         let backwards = data.modifiers.shift();
@@ -80,10 +88,16 @@ impl Viewport {
         let dispatched = self.dispatch_scope(|scene, control| {
             let meta = meta.in_scene(scene);
             if pressed {
-                let mut event = KeyDownEvent { meta, key: data };
+                let mut event = KeyDownEvent {
+                    meta,
+                    key: data.clone(),
+                };
                 dispatch::dispatch_key_down_bubble(scene.arena(), target, &mut event, control)
             } else {
-                let mut event = KeyUpEvent { meta, key: data };
+                let mut event = KeyUpEvent {
+                    meta,
+                    key: data.clone(),
+                };
                 dispatch::dispatch_key_up_bubble(scene.arena(), target, &mut event, control)
             }
         });
@@ -113,6 +127,9 @@ impl Viewport {
                     self.focus_next()
                 }
                 || self.active_modal_node_id().is_some();
+        }
+        if pressed && !tab && !requested {
+            self.dispatch_shortcut(Some(target), data, &mut outcome);
         }
         if dispatched {
             self.request_redraw();

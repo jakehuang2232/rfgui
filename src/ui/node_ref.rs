@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 /// Points at the node of the host element that carries it as `node_ref`.
 ///
-/// Create one with [`use_node_ref`](crate::ui::use_node_ref) and pass it to
+/// Components use [`use_node_ref`](crate::ui::use_node_ref). An App can
+/// store [`NodeRef::new()`] in a field before its first build. Pass it to
 /// `<Element>`, `<Text>`, `<TextArea>`, `<Image>` or `<Svg>`:
 ///
 /// ```ignore
@@ -38,8 +39,16 @@ struct NodeRefInner {
     conflict_reported: Cell<bool>,
 }
 
+impl Default for NodeRef {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NodeRef {
-    pub(crate) fn new() -> Self {
+    /// Create an unbound handle for an owner outside the component hook stack.
+    /// Keep the same handle across builds. Only a committed host can bind it.
+    pub fn new() -> Self {
         Self {
             inner: Rc::new(NodeRefInner {
                 binding: RefCell::new(None),

@@ -1,14 +1,15 @@
 //! Tab and Shift+Tab move between the two fields, skipping the disabled one.
 //! F2 opens a modal. Escape dismisses it. Enter or Space activates a button.
 //! F4 opens the controls example. Apply reports the current field values.
+//! The application shortcut Cmd/Ctrl+K focuses Name outside a modal.
 //! The desktop loops. In a browser the host page gets Tab at the boundary.
 use rfgui::{
     app::{App, AppConfig, AppContext},
     platform::Key,
     style::{Color, Layout, Length, Padding, Position},
     ui::{
-        AriaRole, Binding, ClickEvent, FocusEvent, FocusRing, KeyDownEvent, KeyboardActivation,
-        RsxNode, Semantics, TextAreaFocusEvent, TextChangeEvent, global_state, rsx,
+        AriaRole, Binding, ClickEvent, FocusEvent, FocusRing, KeyboardActivation, RsxNode,
+        Semantics, Shortcut, ShortcutMap, TextAreaFocusEvent, TextChangeEvent, global_state, rsx,
     },
     view::{Element, Text, TextArea},
 };
@@ -29,6 +30,8 @@ fn label(value: &String, _: usize) -> String {
 struct Form {
     name: Binding<String>,
     email: Binding<String>,
+    name_ref: rfgui::ui::NodeRef,
+    commands: ShortcutMap,
 }
 
 fn report(field: &str) {
@@ -41,20 +44,21 @@ fn report(field: &str) {
 }
 
 impl App for Form {
+    fn shortcuts(&self) -> Option<&ShortcutMap> {
+        Some(&self.commands)
+    }
+
     fn build(&mut self, _: &mut AppContext<'_>) -> RsxNode {
         let dialog = global_state(|| Dialog::Closed);
         let open = dialog.clone();
+        let controls = dialog.clone();
+        let shortcuts = ShortcutMap::new()
+            .bind(Shortcut::plain(Key::F2), move |_| open.set(Dialog::Help))
+            .bind(Shortcut::plain(Key::F4), move |_| {
+                controls.set(Dialog::Controls)
+            });
         let form = rsx! {
-            <Element on_key_down={move |e: &mut KeyDownEvent| {
-                if e.key.is_composing { return; }
-                let next = match e.key.key {
-                    Key::F2 => Dialog::Help,
-                    Key::F4 => Dialog::Controls,
-                    _ => return,
-                };
-                e.meta.mark_handled();
-                open.set(next);
-            }} focus_within_ring={FocusRing::new(Color::rgb(82, 130, 171), 2)} style={{
+            <Element shortcuts={shortcuts} focus_within_ring={FocusRing::new(Color::rgb(82, 130, 171), 2)} style={{
                 width: Length::percent(100.), height: Length::percent(100.),
                 layout: Layout::flow().column(), padding: Padding::uniform(Length::px(20.)),
                 gap: Length::px(10.), background: Color::hex("#F1F5F9"),
@@ -62,7 +66,7 @@ impl App for Form {
             }}>
                 <Text>"Focus navigation"</Text>
                 <Text>"Tab / Shift+Tab   •   F2 Help   •   F4 Controls"</Text>
-                <TextArea binding={self.name.clone()} multiline={false} placeholder={"Name"}
+                <TextArea node_ref={self.name_ref.clone()} binding={self.name.clone()} multiline={false} placeholder={"Name"}
                     on_focus={|_: &mut TextAreaFocusEvent| report("Name")}
                     on_change={|e: &mut TextChangeEvent| report(&format!("Name length {}", e.value.chars().count()))}
                     style={{width:Length::px(260.), height:Length::px(38.), background:Color::hex("#FFFFFF")}} />
@@ -81,12 +85,7 @@ impl App for Form {
             let dismiss = dialog.clone();
             let done = dialog.clone();
             roots.push(rsx! {
-                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Keyboard help")} on_key_down={move |e: &mut KeyDownEvent| {
-                    if !e.key.is_composing && e.key.key == Key::Escape {
-                        e.meta.mark_handled();
-                        dialog.set(Dialog::Closed);
-                    }
-                }} style={{
+                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Keyboard help")} shortcuts={ShortcutMap::new().bind(Shortcut::plain(Key::Escape),move |_|dialog.set(Dialog::Closed))} style={{
                     position: Position::absolute().left(Length::px(20.)).top(Length::px(32.)),
                     width:Length::px(300.), height:Length::px(212.),
                     background:Color::hex("#163049"),color:Color::hex("#FFFFFF"),
@@ -127,12 +126,7 @@ impl App for Form {
                 }
             };
             roots.push(rsx! {
-                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Controls")} on_key_down={move |e:&mut KeyDownEvent| {
-                    if !e.key.is_composing && e.key.key == Key::Escape {
-                        e.meta.mark_handled();
-                        dialog.set(Dialog::Closed);
-                    }
-                }} style={{
+                <Element modal semantics={Semantics::new(AriaRole::Dialog).label("Controls")} shortcuts={ShortcutMap::new().bind(Shortcut::plain(Key::Escape),move |_|dialog.set(Dialog::Closed))} style={{
                     position: Position::absolute().left(Length::px(10.)).top(Length::px(10.)),
                     width:Length::px(320.), height:Length::px(260.),
                     background:Color::hex("#FFFFFF"), color:Color::hex("#163049"),
@@ -195,7 +189,13 @@ impl App for Form {
 }
 
 fn main() {
+    let name_ref = rfgui::ui::NodeRef::new();
+    let target = name_ref.clone();
     let form = Form {
+        name_ref,
+        commands: ShortcutMap::new().bind(Shortcut::primary(Key::KeyK), move |event| {
+            event.meta.viewport().request_focus(&target);
+        }),
         name: Binding::new(String::new()),
         email: Binding::new(String::new()),
     };

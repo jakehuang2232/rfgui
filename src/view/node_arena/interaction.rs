@@ -6,6 +6,7 @@ use crate::ui::{FocusRing, NodeState, PropValue};
 /// Local interaction properties before ancestor restrictions are applied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InteractionProperties {
+    pub shortcuts: Option<std::rc::Rc<crate::ui::ShortcutMap>>,
     pub semantics: Option<std::rc::Rc<crate::ui::Semantics>>,
     pub on_gesture: Option<std::rc::Rc<crate::ui::GestureHandler>>,
     pub on_pointer_cancel: Option<std::rc::Rc<crate::ui::PointerCancelHandler>>,
@@ -39,6 +40,7 @@ pub(crate) fn is_interaction_prop(name: &str) -> bool {
     matches!(
         name,
         "semantics"
+            | "shortcuts"
             | "on_gesture"
             | "on_pointer_cancel"
             | "on_contact"
@@ -65,6 +67,13 @@ impl InteractionProperties {
     }
 
     pub(crate) fn apply(&mut self, name: &str, value: Option<&PropValue>) -> Result<(), String> {
+        if name == "shortcuts" {
+            self.shortcuts = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
         if name == "on_gesture" {
             self.on_gesture = value
                 .cloned()
@@ -325,6 +334,10 @@ impl NodeArena {
 
     pub(crate) fn interactive(&self, key: NodeKey) -> bool {
         self.interaction_state(key).interactive()
+    }
+
+    pub(crate) fn text_input_host(&self, key: NodeKey) -> bool {
+        self.slots.get(key).is_some_and(|node| node.text_input_host)
     }
 
     // Preserve root key listeners without sending edits to an unfocusable editor.

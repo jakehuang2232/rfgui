@@ -148,6 +148,12 @@ bitflags! {
 }
 
 impl Modifiers {
+    /// The native command modifier. Browser adapters can select Meta explicitly.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub const PRIMARY: Self = Self::META;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub const PRIMARY: Self = Self::CTRL;
+
     #[inline]
     pub fn shift(&self) -> bool {
         self.contains(Self::SHIFT)
@@ -181,14 +187,13 @@ impl Modifiers {
     /// Uses Cmd on macOS and iOS, Ctrl on other targets.
     #[inline]
     pub fn command(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            self.meta()
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        {
-            self.ctrl()
-        }
+        self.contains(Self::PRIMARY)
+    }
+
+    /// Exact command modifier, ignoring lock state. A WASM build runs on
+    /// systems using either Ctrl or Cmd. Never treat Ctrl+Meta as a command.
+    pub fn primary_only(self) -> bool {
+        self.exactly(Self::PRIMARY) || (cfg!(target_arch = "wasm32") && self.exactly(Self::META))
     }
 
     /// True if any non-lock modifier held.

@@ -3,17 +3,15 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
+use crate::winit_key_map::winit_modifiers_to_rf;
 use rfgui::app::{App, AppConfig, AppEvent};
 use rfgui::platform::{
-    CallbackCursorSink, CallbackRedrawRequester, Clipboard, NullClipboard, PlatformKeyEvent,
-    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PlatformServices,
-    PlatformTextInput, PointerType,
+    CallbackCursorSink, CallbackRedrawRequester, Clipboard, NullClipboard, PlatformPointerButton,
+    PlatformPointerEvent, PlatformPointerEventKind, PlatformServices, PointerType,
 };
 use rfgui::time::Instant;
 use rfgui::ui::{next_timer_deadline, run_due_timers};
 use rfgui::view::viewport::{RenderFrameResult, Viewport};
-use smol_str::SmolStr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use winit::application::ApplicationHandler;
@@ -202,117 +200,30 @@ impl Runner {
     }
 
     fn handle_keyboard(&mut self, event: KeyEvent) {
-        // Snapshot ingest time first — winit does not carry a hardware event
-        // timestamp, so we record the earliest moment the runner observes the
-        // event. Taken before any decode work so queued events keep ordering.
-        let timestamp = rfgui::time::Instant::now();
-        let pressed = matches!(event.state, ElementState::Pressed);
-        let rf_key = physical_key_to_rf(&event.physical_key);
-        let characters: Option<SmolStr> = event
-            .text
-            .as_ref()
-            .filter(|t| !t.is_empty())
-            .map(|t| SmolStr::new(t.as_str()));
-        let Some((modifiers, composing)) = self
-            .viewport
-            .as_ref()
-            .filter(|viewport| viewport.has_host_focus())
-            .map(|viewport| (viewport.modifiers(), viewport.is_ime_composing()))
-        else {
+        let Some(view) = self.viewport.as_mut() else {
             return;
         };
-        let platform_event = PlatformKeyEvent {
-            key: rf_key,
-            characters,
-            modifiers,
-            repeat: event.repeat,
-            is_composing: composing,
-            pressed,
-            timestamp,
-        };
-        // F9 prints what the surface cache did with each surface in the next
-        // frame. Purely observational; it never changes what is painted.
-        if pressed
-            && !composing
-            && rf_key == rfgui::platform::input::Key::F9
-            && let Some(viewport) = self.viewport.as_mut()
+        let input = crate::winit_keyboard::translate(view, event);
+        let outcome = crate::winit_keyboard::dispatch(
+            view,
+            &input,
+            PlatformServices {
+                clipboard: self.clipboard.as_mut(),
+                cursor: &mut self.cursor,
+                redraw: &self.redraw,
+            },
+            false,
+        );
+        // Leave the diagnostic key available to application shortcuts first.
+        if outcome.allows_default()
+            && view.has_host_focus()
+            && input.pressed
+            && !input.is_composing
+            && !input.repeat
+            && input.key == rfgui::platform::Key::F9
+            && input.modifiers.none()
         {
-            viewport.request_retained_auto_report();
-        }
-        let app_event = AppEvent::Key(platform_event.clone());
-        if let Some(viewport) = self.viewport.as_mut() {
-            viewport.dispatch_app_event(
-                &app_event,
-                PlatformServices {
-                    clipboard: self.clipboard.as_mut(),
-                    cursor: &mut self.cursor,
-                    redraw: &self.redraw,
-                },
-            );
-            let outcome = viewport.dispatch_platform_key_event_outcome(&platform_event);
-            if !outcome.allows_default() {
-                return;
-            }
-        }
-        // Clipboard shortcuts: Cmd/Ctrl+C/X/V on key-down. Translate the
-        // raw key into the matching semantic event so apps can handle
-        // either path. Skip during IME composition to avoid stepping on
-        // conversion gestures. Shift / Alt disqualify so paired shortcuts
-        // (Ctrl+Shift+C devtools, Cmd+Alt+V format-paste) keep their
-        // meaning for handlers that listen for the raw key.
-        if pressed && !composing && modifiers.command() && !modifiers.shift() && !modifiers.alt() {
-            use rfgui::platform::input::Key;
-            match rf_key {
-                Key::KeyC => {
-                    if let Some(viewport) = self.viewport.as_mut() {
-                        let _ = viewport.dispatch_copy_event();
-                    }
-                }
-                Key::KeyX => {
-                    if let Some(viewport) = self.viewport.as_mut() {
-                        let _ = viewport.dispatch_cut_event();
-                    }
-                }
-                Key::KeyV => {
-                    if let Some(text) = self.clipboard.get() {
-                        if !text.is_empty() {
-                            if let Some(viewport) = self.viewport.as_mut() {
-                                let _ = viewport.dispatch_paste_event(text);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if pressed && !composing {
-            if let Some(text) = event.text.as_ref() {
-                if !text.is_empty()
-                    && self
-                        .viewport
-                        .as_ref()
-                        .map(|v| should_dispatch_text(v, text))
-                        .unwrap_or(true)
-                {
-                    let ti = PlatformTextInput {
-                        text: text.to_string(),
-                        input_type: rfgui::platform::PlatformInputType::Typing,
-                        is_composing: false,
-                    };
-                    let ti_event = AppEvent::TextInput(ti.clone());
-                    if let Some(viewport) = self.viewport.as_mut() {
-                        viewport.dispatch_app_event(
-                            &ti_event,
-                            PlatformServices {
-                                clipboard: self.clipboard.as_mut(),
-                                cursor: &mut self.cursor,
-                                redraw: &self.redraw,
-                            },
-                        );
-                        let _ = viewport.dispatch_platform_text_input(&ti);
-                    }
-                }
-            }
+            view.request_retained_auto_report();
         }
     }
 
@@ -1010,34 +921,6 @@ fn apply_macos_shadow(window: &Window, has_shadow: bool) {
 
 #[cfg(not(target_os = "macos"))]
 fn apply_macos_shadow(_window: &Window, _has_shadow: bool) {}
-
-/// Return true when a `KeyEvent::text` payload should also be sent down
-/// the text-input path. Drops named-key sentinel chars, control
-/// characters, and any character typed with a modifier combo so shortcut
-/// chords don't insert their literal key as text.
-fn should_dispatch_text(viewport: &Viewport, text: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let mut chars = text.chars();
-    let Some(ch) = chars.next() else {
-        return false;
-    };
-    if chars.next().is_some() {
-        return false;
-    }
-    // Winit named-key sentinels live in the Unicode PUA range; skip them.
-    if matches!(ch as u32, 0xF700..=0xF8FF) {
-        return false;
-    }
-    if ch.is_control() {
-        return false;
-    }
-    // Shift is a text-producing modifier (uppercase, symbols); only
-    // Ctrl/Alt/Meta combos should suppress typing.
-    let m = viewport.modifiers();
-    !(m.ctrl() || m.alt() || m.meta())
-}
 
 /// Map winit's `DeviceEvent::Button` numeric code onto the platform enum
 /// used by the rest of the pipeline. Only the standard five-button
