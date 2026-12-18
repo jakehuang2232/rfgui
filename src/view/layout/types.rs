@@ -66,6 +66,33 @@ impl LayoutState {
     }
 }
 
+/// The widths a node can take, border box included: `min` is the narrowest
+/// width at which its content does not overflow (the longest unbreakable
+/// run of text), `max` the width at which nothing wraps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ContentWidths {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl ContentWidths {
+    /// A node that is exactly `width` wide whatever its content.
+    pub(crate) fn fixed(width: f32) -> Self {
+        Self {
+            min: width,
+            max: width,
+        }
+    }
+
+    /// Adds `extra` (insets, gaps) to both widths.
+    pub(crate) fn grown_by(self, extra: f32) -> Self {
+        Self {
+            min: self.min + extra,
+            max: self.max + extra,
+        }
+    }
+}
+
 /// Output of the axis-layout solver (`flex_solver::compute_flex_info`).
 ///
 /// One `FlexLayoutInfo` per axis-layout container (Inline / Flex / Flow).

@@ -116,6 +116,44 @@ impl Element {
         if stretch && self.flex_props().allows_cross_stretch(is_row) {
             next[usize::from(is_row)] = Some(cross.max(0.0));
         }
+        self.restore_reusable_assignment_exactly(previous, next);
+    }
+
+    /// [`Self::restore_reusable_axis_assignment`] for a layout that assigns
+    /// both dimensions itself, as a custom layout policy does.
+    pub(crate) fn restore_reusable_assignment(&mut self, next: [Option<f32>; 2]) {
+        let Some(previous) = self.reusable_measure_assignment.take() else {
+            return;
+        };
+        if self.layout_dirty
+            || self.active_layout_transition_runtime_state()
+            || self
+                .dirty_flags
+                .intersects(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT))
+        {
+            return;
+        }
+        self.restore_reusable_assignment_exactly(previous, next.map(|v| v.map(|v| v.max(0.0))));
+    }
+
+    /// For a layout that leaves this element at its measured size. An
+    /// assignment cleared by measure-output reuse is then a removal, not
+    /// bookkeeping: when the placed size no longer matches, placement is
+    /// dirty so a clean-subtree skip cannot keep the stale size.
+    pub(crate) fn release_reusable_assignment(&mut self) {
+        self.reusable_measure_assignment = None;
+        let (width, height) = self.current_layout_target_size();
+        let placed = self.layout_state.layout_size;
+        if !approx_eq(placed.width, width) || !approx_eq(placed.height, height) {
+            self.mark_place_dirty();
+        }
+    }
+
+    fn restore_reusable_assignment_exactly(
+        &mut self,
+        previous: [Option<f32>; 2],
+        next: [Option<f32>; 2],
+    ) {
         if previous.map(|v| v.map(f32::to_bits)) != next.map(|v| v.map(f32::to_bits)) {
             return;
         }
@@ -237,7 +275,9 @@ impl Layoutable for Element {
             self.computed_style.layout,
             Layout::Flex { .. } | Layout::Flow { .. }
         );
-        if is_axis_layout {
+        if self.custom_layout.is_some() {
+            self.measure_custom_children(proposal, arena);
+        } else if is_axis_layout {
             self.measure_flex_children(proposal, arena);
         } else {
             let insets = resolve_layout_insets(
@@ -485,10 +525,12 @@ impl Layoutable for Element {
             height: (self.layout_state.layout_size.height - inset_top - inset_bottom).max(0.0),
         };
 
-        let is_axis_layout = matches!(
-            self.computed_style.layout,
-            Layout::Inline | Layout::Flex { .. } | Layout::Flow { .. }
-        );
+        // A custom layout sizes its content box like the axis layouts do.
+        let is_axis_layout = self.custom_layout.is_some()
+            || matches!(
+                self.computed_style.layout,
+                Layout::Inline | Layout::Flex { .. } | Layout::Flow { .. }
+            );
         let child_layout_inner_size = if is_axis_layout {
             let sizes = self.resolve_layout_sizes(proposal);
             Size {

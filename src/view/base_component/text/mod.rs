@@ -528,6 +528,27 @@ impl Text {
 }
 
 impl ElementTrait for Text {
+    #[allow(private_interfaces)]
+    fn content_widths(
+        &self,
+        _arena: &crate::view::node_arena::NodeArena,
+    ) -> Option<crate::view::layout::ContentWidths> {
+        self.last_layout_constraints?;
+        Some(self.intrinsic_content_widths())
+    }
+
+    /// Text paints its shaped lines from its own top edge, so the first
+    /// line's baseline in layout coordinates is its distance from the top.
+    /// Text whose glyphs an inline formatting context root shaped reports
+    /// nothing; the root does.
+    fn first_baseline(&self, _arena: &crate::view::node_arena::NodeArena) -> Option<f32> {
+        if self.inline_ifc_owned.is_some() {
+            return None;
+        }
+        self.last_layout_constraints?;
+        self.shaped_context.as_ref()?.first_baseline()
+    }
+
     fn default_role(&self) -> Option<crate::ui::AriaRole> {
         Some(crate::ui::AriaRole::StaticText)
     }

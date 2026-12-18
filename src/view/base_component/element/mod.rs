@@ -73,6 +73,7 @@ mod paint_recording_inputs;
 include!("impl_layout.rs");
 include!("helpers.rs");
 include!("event_handler_props.rs");
+mod intrinsic;
 #[cfg(test)]
 mod inactive_scroll_paint_tests;
 #[cfg(test)]
@@ -710,6 +711,7 @@ pub(crate) struct LayoutPlaceProfile {
     pub place_layout_inline_ms: f64,
     pub place_layout_flex_ms: f64,
     pub place_layout_flow_ms: f64,
+    pub place_layout_custom_ms: f64,
     pub non_axis_child_place_ms: f64,
     pub absolute_child_place_ms: f64,
     pub child_place_calls: usize,
@@ -947,6 +949,7 @@ pub(crate) enum LayoutPlaceTiming {
     PlaceLayoutInline,
     PlaceLayoutFlex,
     PlaceLayoutFlow,
+    PlaceLayoutCustom,
     ChildPlace,
     AbsoluteChildPlace,
     InlineIfcRootInstall,
@@ -1019,6 +1022,7 @@ impl Drop for LayoutPlaceTimingGuard {
             LayoutPlaceTiming::PlaceLayoutInline => profile.place_layout_inline_ms += exclusive_ms,
             LayoutPlaceTiming::PlaceLayoutFlex => profile.place_layout_flex_ms += exclusive_ms,
             LayoutPlaceTiming::PlaceLayoutFlow => profile.place_layout_flow_ms += exclusive_ms,
+            LayoutPlaceTiming::PlaceLayoutCustom => profile.place_layout_custom_ms += exclusive_ms,
             LayoutPlaceTiming::ChildPlace => profile.non_axis_child_place_ms += exclusive_ms,
             LayoutPlaceTiming::AbsoluteChildPlace => {
                 profile.absolute_child_place_ms += exclusive_ms
@@ -3239,6 +3243,37 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     }
 
     fn clear_local_dirty_flags(&mut self, _flags: DirtyFlags) {}
+
+    /// Data this node carries for its parent's custom layout policy; see
+    /// [`crate::view::layout::LayoutChild::data`].
+    fn layout_data(&self) -> Option<&crate::view::layout::LayoutData> {
+        None
+    }
+
+    /// The widths this node can take from its latest measurement, border
+    /// box included; see [`crate::view::layout::LayoutChild::min_content_width`].
+    /// Reads only: it never measures, marks dirty or changes a size.
+    /// `None` when the node cannot tell, for example when its width
+    /// follows the space it is measured in.
+    #[allow(private_interfaces)]
+    #[doc(hidden)]
+    fn content_widths(
+        &self,
+        _arena: &crate::view::node_arena::NodeArena,
+    ) -> Option<crate::view::layout::ContentWidths> {
+        None
+    }
+
+    /// The distance from the top of this node's border box to the baseline
+    /// of its first line of text, from its latest measurement; see
+    /// [`crate::view::layout::LayoutChild::first_baseline`].
+    ///
+    /// Reads only: it never measures, marks dirty or changes a size. The
+    /// default is `None`, for a node without text; a custom host that
+    /// draws text can report where its first line sits.
+    fn first_baseline(&self, _arena: &crate::view::node_arena::NodeArena) -> Option<f32> {
+        None
+    }
 
     /// Placement-skip eligibility this node contributes to its own subtree
     /// aggregate. The default is a transparent leaf — no blockers — so a
@@ -5474,6 +5509,12 @@ pub struct Element {
     opacity: f32,
     scroll_direction: ScrollDirection,
     scroll_window: Option<crate::ui::VerticalScrollWindow>,
+    /// Lays out the in-flow children in place of `computed_style.layout`.
+    custom_layout: Option<crate::view::layout::CustomLayout>,
+    /// The policy cache written by the latest custom-layout measure.
+    custom_layout_cache: Option<Box<dyn std::any::Any>>,
+    /// Read by the parent's custom layout policy.
+    layout_data: Option<crate::view::layout::LayoutData>,
     /// The offset scrolling asked for. It stays exact, so that deltas
     /// smaller than a device pixel still add up.
     requested_scroll_offset: Position,
@@ -6420,6 +6461,7 @@ impl Element {
 
     fn is_fragmentable_inline_element(&self) -> bool {
         self.computed_style.layout == Layout::Inline
+            && self.custom_layout.is_none()
             && self.computed_style.width == SizeValue::Auto
             && self.computed_style.height == SizeValue::Auto
     }
@@ -6430,6 +6472,7 @@ impl Element {
     /// ancestor IFC remain on the M7B span path.
     fn is_owning_inline_ifc_root_role(&self) -> bool {
         self.computed_style.layout == Layout::Inline
+            && self.custom_layout.is_none()
             && !self.inline_ifc_owned_by_root
             && !self.children.is_empty()
     }
@@ -7008,6 +7051,22 @@ impl ElementTrait for Element {
         self.local_placement_eligibility_metadata()
     }
 
+    fn layout_data(&self) -> Option<&crate::view::layout::LayoutData> {
+        self.layout_data.as_ref()
+    }
+
+    #[allow(private_interfaces)]
+    fn content_widths(
+        &self,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> Option<crate::view::layout::ContentWidths> {
+        self.intrinsic_content_widths(arena)
+    }
+
+    fn first_baseline(&self, arena: &crate::view::node_arena::NodeArena) -> Option<f32> {
+        self.intrinsic_first_baseline(arena)
+    }
+
     fn last_placement(&self) -> Option<LayoutPlacement> {
         self.last_layout_placement
     }
@@ -7406,6 +7465,12 @@ impl ElementTrait for Element {
                     self.scroll_window =
                         Some(crate::ui::VerticalScrollWindow::from_prop_value(value.clone())?);
                 }
+                "custom_layout" => self.set_custom_layout(Some(
+                    crate::view::layout::CustomLayout::from_prop_value(value.clone())?,
+                )),
+                "layout_data" => self.set_layout_data(Some(
+                    crate::view::layout::LayoutData::from_prop_value(value.clone())?,
+                )),
                 "debug_type" => self.set_debug_type(DebugType::from_prop_value(value.clone())?),
                 "padding" => self.set_padding(as_f32(value, key)?),
                 "padding_x" => self.set_padding_x(as_f32(value, key)?),
@@ -7487,6 +7552,20 @@ impl ElementTrait for Element {
                 self.mark_place_dirty();
                 PropApplyOutcome::Applied
             }
+            "custom_layout" => {
+                let Ok(layout) = crate::view::layout::CustomLayout::from_prop_value(value) else {
+                    return PropApplyOutcome::DecodeFailed(name);
+                };
+                self.set_custom_layout(Some(layout));
+                PropApplyOutcome::Applied
+            }
+            "layout_data" => {
+                let Ok(data) = crate::view::layout::LayoutData::from_prop_value(value) else {
+                    return PropApplyOutcome::DecodeFailed(name);
+                };
+                self.set_layout_data(Some(data));
+                PropApplyOutcome::Applied
+            }
             "debug_type" => {
                 let Ok(debug_type) = DebugType::from_prop_value(value) else {
                     return PropApplyOutcome::DecodeFailed(name);
@@ -7550,6 +7629,14 @@ impl ElementTrait for Element {
             "scroll_window" => {
                 self.scroll_window = None;
                 self.mark_place_dirty();
+                PropApplyOutcome::Applied
+            }
+            "custom_layout" => {
+                self.set_custom_layout(None);
+                PropApplyOutcome::Applied
+            }
+            "layout_data" => {
+                self.set_layout_data(None);
                 PropApplyOutcome::Applied
             }
             "debug_type" => {

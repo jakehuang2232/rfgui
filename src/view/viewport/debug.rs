@@ -391,6 +391,7 @@ pub(super) fn build_layout_place_trace_nodes(
     let place_flex_children_total_ms = profile.place_flex_children_ms + place_layout_total_ms;
     let place_children_total_ms = profile.place_children_ms
         + place_flex_children_total_ms
+        + profile.place_layout_custom_ms
         + profile.non_axis_child_place_ms
         + profile.absolute_child_place_ms
         + profile.inline_ifc_root_install_ms
@@ -411,6 +412,7 @@ pub(super) fn build_layout_place_trace_nodes(
         place_children_total_ms,
         vec![
             place_flex_children,
+            TraceRenderNode::new("place_layout_custom", profile.place_layout_custom_ms),
             TraceRenderNode::new(
                 format!("child_place (calls={})", profile.child_place_calls),
                 profile.non_axis_child_place_ms,

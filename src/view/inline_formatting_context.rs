@@ -1767,6 +1767,9 @@ pub(crate) struct InlineFormattingContext {
     /// and paint validation asks once per atomic child.
     atomic_placements_cache:
         std::cell::OnceCell<HashMap<InlineIfcSourceId, Vec<InlineIfcAtomicBoxPlacement>>>,
+    /// Min/max content widths. They depend on the shaping only, not on the
+    /// width lines were broken at.
+    content_widths_cache: std::cell::OnceCell<crate::view::layout::ContentWidths>,
 }
 
 impl InlineFormattingContext {
@@ -1827,7 +1830,42 @@ impl InlineFormattingContext {
             source_line_rects_cache: std::cell::OnceCell::new(),
             source_text_line_rects_cache: std::cell::OnceCell::new(),
             atomic_placements_cache: std::cell::OnceCell::new(),
+            content_widths_cache: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Whether this context was shaped with wrapping allowed. Without it
+    /// the minimum content width equals the maximum.
+    pub(crate) fn allows_wrap(&self) -> bool {
+        self.cache_key.layout.allow_wrap
+    }
+
+    /// Content box widths of this formatting context: the longest piece
+    /// that cannot break and the width of the unbroken lines. Independent
+    /// of the width lines were broken at; computed once per context.
+    pub(crate) fn content_widths(&self) -> crate::view::layout::ContentWidths {
+        *self.content_widths_cache.get_or_init(|| {
+            let widths = self.layout.calculate_content_widths();
+            let max = if widths.max.is_finite() {
+                widths.max.max(0.0)
+            } else {
+                0.0
+            };
+            let min = if widths.min.is_finite() {
+                widths.min.clamp(0.0, max)
+            } else {
+                0.0
+            };
+            crate::view::layout::ContentWidths { min, max }
+        })
+    }
+
+    /// The baseline of the first line, in layout coordinates (the same
+    /// coordinates as the lines' `y`). Reads the line metrics only; `None`
+    /// without lines.
+    pub(crate) fn first_baseline(&self) -> Option<f32> {
+        let baseline = self.layout.lines().next()?.metrics().baseline;
+        baseline.is_finite().then_some(baseline)
     }
 
     #[cfg(test)]
@@ -1848,6 +1886,7 @@ impl InlineFormattingContext {
         self.source_line_rects_cache.take();
         self.source_text_line_rects_cache.take();
         self.atomic_placements_cache.take();
+        self.content_widths_cache.take();
     }
 
     pub(crate) fn build(input: InlineIfcInput) -> Self {

@@ -97,6 +97,62 @@ impl Text {
         measured
     }
 
+    /// Border-box content widths from the latest measurement. Reads only:
+    /// a shaping this node does not hold comes from the shared measure
+    /// cache, never from this node's own caches.
+    pub(super) fn intrinsic_content_widths(&self) -> crate::view::layout::ContentWidths {
+        use crate::view::layout::ContentWidths;
+        if !self.auto_width {
+            return ContentWidths::fixed(self.size.width.max(0.0));
+        }
+        let natural = self.natural_width();
+        if self.text_wrap != crate::style::TextWrap::Wrap {
+            return ContentWidths::fixed(natural);
+        }
+        // Content widths do not depend on the width lines were broken at,
+        // so any shaping that allows wrapping answers.
+        let min = match self
+            .shaped_context
+            .as_ref()
+            .filter(|context| context.allows_wrap())
+        {
+            Some(context) => context.content_widths().min,
+            None => match self.layout_cache.peek_wrapped() {
+                Some(measured) => measured.context.content_widths().min,
+                None => self.shape_unconstrained(true).context.content_widths().min,
+            },
+        };
+        ContentWidths {
+            min: min.clamp(0.0, natural),
+            max: natural,
+        }
+    }
+
+    /// The width this text measures to on one unbroken line.
+    fn natural_width(&self) -> f32 {
+        let key = TextLayoutCacheKey {
+            width_milli: -1,
+            allow_wrap: false,
+        };
+        match self.layout_cache.peek(&key) {
+            Some(measured) => measured.width,
+            None => self.shape_unconstrained(false).width,
+        }
+    }
+
+    fn shape_unconstrained(&self, allow_wrap: bool) -> MeasuredTextIfc {
+        measure_text_layout(
+            self.content.as_str(),
+            None,
+            allow_wrap,
+            self.font_size,
+            self.line_height,
+            self.font_weight,
+            self.align,
+            self.font_families.as_slice(),
+        )
+    }
+
     pub(super) fn clear_layout_caches(&mut self) {
         self.layout_cache.clear();
         self.shaped_context = None;

@@ -78,6 +78,12 @@ pub enum SvgSource {
 pub struct ElementPropSchema {
     /// Optional mounted interval for a virtualized vertical scroll owner.
     pub scroll_window: Option<crate::ui::VerticalScrollWindow>,
+    /// Lays out the in-flow children with a custom algorithm instead of the
+    /// `layout` style; see [`crate::view::layout::LayoutPolicy`].
+    pub custom_layout: Option<crate::view::layout::CustomLayout>,
+    /// Data for the parent's custom layout, read with
+    /// [`crate::view::layout::LayoutChild::data`].
+    pub layout_data: Option<crate::view::layout::LayoutData>,
     /// Direct contacts, including secondary touches. Use meta.request_pointer_capture()
     /// to retain an individual contact on this element.
     pub on_contact: Option<crate::ui::ContactHandler>,
@@ -837,6 +843,12 @@ impl Element {
         }
         if let Some(window) = props.scroll_window {
             node = node.with_prop("scroll_window", window.into_prop_value());
+        }
+        if let Some(layout) = props.custom_layout {
+            node = node.with_prop("custom_layout", layout.into_prop_value());
+        }
+        if let Some(data) = props.layout_data {
+            node = node.with_prop("layout_data", data.into_prop_value());
         }
         if let Some(adjust) = props.on_adjust {
             node = node.with_prop("on_adjust", std::rc::Rc::new(adjust).into_prop_value());

@@ -1,12 +1,23 @@
-//! Layout primitives shared across components.
+//! Layout protocol for custom layout algorithms.
 //!
-//! See `docs/design/layout-functional-refactor.md` for the design rationale.
-//! Free-function layout algorithms (axis solver, place pipelines) live in
-//! submodules; the data types they exchange live in `types`.
+//! A [`LayoutPolicy`] measures and places the in-flow children of an
+//! `<Element>` given its `custom_layout` prop; see
+//! `docs/design/layout-protocol.md`. The engine's built-in layouts (axis
+//! solver, place pipelines) live in crate-private submodules.
 
 pub(crate) mod flex_solver;
 pub(crate) mod measure;
 pub(crate) mod place;
+pub(crate) mod policy;
 mod types;
 
-pub(crate) use types::{FlexLayoutInfo, LayoutState};
+/// The extent a scrolling axis offers its content: large enough to be
+/// unbounded in practice while staying finite for the solvers.
+pub(crate) const SCROLL_EXPANDED_LIMIT: f32 = 1_000_000.0;
+
+pub use policy::{
+    ChildSpace, CustomLayout, LayoutChild, LayoutChildren, LayoutData, LayoutPolicy, LayoutSpace,
+    Size,
+};
+
+pub(crate) use types::{ContentWidths, FlexLayoutInfo, LayoutState};

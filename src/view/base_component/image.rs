@@ -446,6 +446,20 @@ impl ComputedStyleConsumer for Image {
 }
 
 impl ElementTrait for Image {
+    /// Rigid only with an explicit width: an automatic width is the
+    /// intrinsic width capped by the space it is measured in, so it cannot
+    /// tell.
+    #[allow(private_interfaces)]
+    fn content_widths(
+        &self,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> Option<crate::view::layout::ContentWidths> {
+        if self.element.width_is_auto() {
+            return None;
+        }
+        self.element.content_widths(arena)
+    }
+
     fn supports_retained_command_replay(&self) -> bool {
         true
     }

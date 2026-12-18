@@ -686,6 +686,9 @@ impl Element {
             opacity: 1.0,
             scroll_direction: ScrollDirection::None,
             scroll_window: None,
+            custom_layout: None,
+            custom_layout_cache: None,
+            layout_data: None,
             requested_scroll_offset: Position { x: 0.0, y: 0.0 },
             scroll_offset: Position { x: 0.0, y: 0.0 },
             device_scale: 1.0,
@@ -914,6 +917,28 @@ impl Element {
 
     pub fn set_height(&mut self, height: f32) {
         self.core.set_height(height);
+        self.mark_layout_dirty();
+    }
+
+    /// Lays out the in-flow children with `layout` instead of the `layout`
+    /// style; `None` returns them to the style. An equal value keeps the
+    /// current layout.
+    pub fn set_custom_layout(&mut self, layout: Option<crate::view::layout::CustomLayout>) {
+        if self.custom_layout == layout {
+            return;
+        }
+        self.custom_layout = layout;
+        self.custom_layout_cache = None;
+        self.mark_layout_dirty();
+    }
+
+    /// Data for the parent's custom layout policy. Changing it measures the
+    /// parent again; an equal value does not.
+    pub fn set_layout_data(&mut self, data: Option<crate::view::layout::LayoutData>) {
+        if self.layout_data == data {
+            return;
+        }
+        self.layout_data = data;
         self.mark_layout_dirty();
     }
 

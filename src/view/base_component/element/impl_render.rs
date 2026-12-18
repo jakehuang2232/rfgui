@@ -308,6 +308,103 @@ impl Element {
         self.flex_info = Some(Box::new(outputs.flex_info));
     }
 
+    /// Measures the children through the custom layout policy. Insets,
+    /// available space, percentage bases and scrolling axes resolve as in
+    /// [`Self::measure_flex_children`]; the policy's content size becomes
+    /// the auto width and height.
+    fn measure_custom_children(
+        &mut self,
+        proposal: LayoutProposal,
+        arena: &mut crate::view::node_arena::NodeArena,
+    ) {
+        let Some(layout) = self.custom_layout.clone() else {
+            return;
+        };
+        let insets = resolve_layout_insets(
+            &self.box_lengths.border_widths,
+            &self.box_lengths.padding,
+            proposal.percent_base_width,
+            proposal.percent_base_height,
+            proposal.viewport_width,
+            proposal.viewport_height,
+        );
+
+        let sizes = self.resolve_layout_sizes(proposal);
+        let measure_w = if self.computed_style.width == SizeValue::Auto
+            && proposal.percent_base_width.is_some()
+        {
+            proposal.width.max(0.0)
+        } else {
+            sizes.axis_measure_constraint.width
+        };
+        let measure_h = if self.computed_style.height == SizeValue::Auto {
+            proposal.height.max(0.0)
+        } else {
+            sizes.axis_measure_constraint.height
+        };
+        let inner_w = (measure_w - insets.horizontal()).max(0.0);
+        let inner_h = (measure_h - insets.vertical()).max(0.0);
+        let (child_available_width, child_available_height) =
+            self.child_layout_limits_for_inner_size(inner_w, inner_h);
+        let child_percent_base_width = self.width_is_known(proposal).then_some(inner_w);
+        let child_percent_base_height = self.height_is_known(proposal).then_some(inner_h);
+
+        // Absolutely positioned children are measured as in the axis
+        // layouts; the policy never sees them.
+        let absolute_mask = self.compute_children_absolute_mask(arena);
+        let child_constraints = LayoutConstraints {
+            max_width: child_available_width,
+            max_height: child_available_height,
+            viewport_width: proposal.viewport_width,
+            viewport_height: proposal.viewport_height,
+            percent_base_width: child_percent_base_width,
+            percent_base_height: child_percent_base_height,
+        };
+        for (&child_key, _) in self
+            .children
+            .iter()
+            .zip(&absolute_mask)
+            .filter(|(_, absolute)| **absolute)
+        {
+            crate::view::layout::measure::measure_child_if_needed(
+                arena,
+                child_key,
+                child_constraints,
+            );
+        }
+
+        let in_flow = self.in_flow_children(&absolute_mask);
+        let (width_is_definite, height_is_definite) = self.custom_layout_definite_axes();
+        let mut cache = self.custom_layout_cache.take();
+        let content = crate::view::layout::policy::measure_children(
+            &layout,
+            &mut cache,
+            arena,
+            &in_flow,
+            crate::view::layout::LayoutSpace::new(
+                child_available_width,
+                child_available_height,
+                width_is_definite,
+                height_is_definite,
+                crate::view::layout::Size::new(proposal.viewport_width, proposal.viewport_height),
+                child_percent_base_width,
+                child_percent_base_height,
+            ),
+        );
+        self.custom_layout_cache = cache;
+
+        if self.computed_style.width == SizeValue::Auto {
+            self.core.set_width(content.width + insets.horizontal());
+        }
+        if self.computed_style.height == SizeValue::Auto {
+            self.core.set_height(content.height + insets.vertical());
+        }
+        self.layout_state.content_size = Size {
+            width: content.width,
+            height: content.height,
+        };
+    }
+
     pub(super) fn self_decoration_paint_ops(
         &self,
         opacity: f32,

@@ -1004,7 +1004,7 @@ impl Element {
         inner_width: f32,
         inner_height: f32,
     ) -> (f32, f32) {
-        const SCROLL_EXPANDED_LIMIT: f32 = 1_000_000.0;
+        use crate::view::layout::SCROLL_EXPANDED_LIMIT;
         match self.scroll_direction {
             ScrollDirection::None => (inner_width, inner_height),
             ScrollDirection::Vertical => (inner_width, SCROLL_EXPANDED_LIMIT),
@@ -1783,7 +1783,23 @@ impl Element {
         let Some(child_node) = arena.get(child_key) else {
             return Some(PlacementSkipFailureReason::NonBaseElement);
         };
-        let Some(child) = child_node.element.as_any().downcast_ref::<Element>() else {
+        Self::in_flow_placement_skip_failure(&**child_node.element, child_key, arena, placement)
+    }
+
+    /// Why `child`, taken out of the arena at `child_key`, must be placed
+    /// again at `placement`; `None` when its whole subtree can keep its
+    /// placement. The child's own dirty flags count, so layout setters
+    /// applied just before are seen.
+    pub(crate) fn in_flow_placement_skip_failure(
+        child: &dyn ElementTrait,
+        child_key: crate::view::node_arena::NodeKey,
+        arena: &crate::view::node_arena::NodeArena,
+        placement: LayoutPlacement,
+    ) -> Option<PlacementSkipFailureReason> {
+        if arena.subtree_dirty_intersects(child_key, DirtyPassMask::PLACEMENT) {
+            return Some(PlacementSkipFailureReason::DirtySubtree);
+        }
+        let Some(child) = child.as_any().downcast_ref::<Element>() else {
             return Some(PlacementSkipFailureReason::NonBaseElement);
         };
         if let Some(reason) = child.clean_placement_skip_self_failure(placement) {
@@ -1889,7 +1905,22 @@ impl Element {
             self.computed_style.layout,
             Layout::Flex { .. } | Layout::Flow { .. }
         );
-        if is_axis_layout {
+        if self.custom_layout.is_some() {
+            profile_layout_place_time(LayoutPlaceTiming::PlaceLayoutCustom, || {
+                self.place_custom_children(
+                    child_inner_width,
+                    child_inner_height,
+                    child_available_width,
+                    child_available_height,
+                    viewport_width,
+                    viewport_height,
+                    child_percent_base_width,
+                    child_percent_base_height,
+                    &absolute_mask,
+                    arena,
+                );
+            });
+        } else if is_axis_layout {
             let layout_timing = match self.computed_style.layout {
                 Layout::Inline => LayoutPlaceTiming::PlaceLayoutInline,
                 Layout::Flex { .. } => LayoutPlaceTiming::PlaceLayoutFlex,
@@ -2132,6 +2163,114 @@ impl Element {
             },
             arena,
         );
+    }
+
+    /// Places the in-flow children through the custom layout policy, then
+    /// the absolutely positioned ones as the axis layouts do.
+    fn place_custom_children(
+        &mut self,
+        child_inner_width: f32,
+        child_inner_height: f32,
+        child_available_width: f32,
+        child_available_height: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+        child_percent_base_width: Option<f32>,
+        child_percent_base_height: Option<f32>,
+        absolute_mask: &[bool],
+        arena: &mut crate::view::node_arena::NodeArena,
+    ) {
+        let Some(layout) = self.custom_layout.clone() else {
+            return;
+        };
+        let origin_x = self.layout_state.layout_flow_inner_position.x;
+        let origin_y = self.layout_state.layout_flow_inner_position.y;
+        let visual_offset_x =
+            self.layout_state.layout_position.x - self.layout_state.layout_flow_position.x;
+        let visual_offset_y =
+            self.layout_state.layout_position.y - self.layout_state.layout_flow_position.y;
+        let in_flow = self.in_flow_children(absolute_mask);
+        let (width_is_definite, height_is_definite) = self.custom_layout_definite_axes();
+        // Measures first only when no measure has left a cache, as the axis
+        // layouts solve again without a retained plan.
+        let space = crate::view::layout::LayoutSpace::new(
+            child_available_width,
+            child_available_height,
+            width_is_definite,
+            height_is_definite,
+            crate::view::layout::Size::new(viewport_width, viewport_height),
+            child_percent_base_width,
+            child_percent_base_height,
+        );
+        let mut cache = self.custom_layout_cache.take();
+        crate::view::layout::policy::place_children(
+            &layout,
+            &mut cache,
+            arena,
+            &in_flow,
+            space,
+            crate::view::layout::Size::new(child_inner_width, child_inner_height),
+            LayoutPlacement {
+                parent_x: origin_x,
+                parent_y: origin_y,
+                visual_offset_x,
+                visual_offset_y,
+                available_width: child_available_width,
+                available_height: child_available_height,
+                viewport_width,
+                viewport_height,
+                percent_base_width: child_percent_base_width,
+                percent_base_height: child_percent_base_height,
+            },
+        );
+        self.custom_layout_cache = cache;
+
+        crate::view::layout::place::place_absolute_children(
+            crate::view::layout::place::PlaceAbsoluteChildrenInputs {
+                children: &self.children,
+                absolute_mask,
+                origin_x,
+                origin_y,
+                visual_offset_x,
+                visual_offset_y,
+                child_available_width,
+                child_available_height,
+                viewport_width,
+                viewport_height,
+                child_percent_base_width,
+                child_percent_base_height,
+            },
+            arena,
+        );
+    }
+
+    /// The children a custom layout policy sees: all but the absolutely
+    /// positioned ones, in order.
+    fn in_flow_children(&self, absolute_mask: &[bool]) -> Vec<crate::view::node_arena::NodeKey> {
+        self.children
+            .iter()
+            .zip(absolute_mask)
+            .filter(|(_, absolute)| !**absolute)
+            .map(|(key, _)| *key)
+            .collect()
+    }
+
+    /// Whether this container's content width and height are fixed rather
+    /// than derived from its content: an explicit size on an axis that does
+    /// not scroll.
+    fn custom_layout_definite_axes(&self) -> (bool, bool) {
+        let scrolls_x = matches!(
+            self.scroll_direction,
+            ScrollDirection::Horizontal | ScrollDirection::Both
+        );
+        let scrolls_y = matches!(
+            self.scroll_direction,
+            ScrollDirection::Vertical | ScrollDirection::Both
+        );
+        (
+            !scrolls_x && self.computed_style.width != SizeValue::Auto,
+            !scrolls_y && self.computed_style.height != SizeValue::Auto,
+        )
     }
 }
 

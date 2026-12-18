@@ -54,6 +54,24 @@ impl TextLayoutCache {
         self.entries.push((key, value));
     }
 
+    /// The entry for `key` without touching the recency order.
+    pub(super) fn peek(&self, key: &TextLayoutCacheKey) -> Option<&MeasuredTextIfc> {
+        self.entries
+            .iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value)
+    }
+
+    /// Any entry shaped with wrapping allowed, without touching the
+    /// recency order.
+    pub(super) fn peek_wrapped(&self) -> Option<&MeasuredTextIfc> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(candidate, _)| candidate.allow_wrap)
+            .map(|(_, value)| value)
+    }
+
     pub(super) fn clear(&mut self) {
         self.entries.clear();
     }
