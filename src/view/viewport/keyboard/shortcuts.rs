@@ -10,40 +10,82 @@ struct Binding {
     handler: KeyDownHandlerProp,
 }
 
-fn reserved_for_editor(key: Key, modifiers: Modifiers) -> bool {
+fn reserved_for_editor(key: Key, mods: Modifiers, read_only: bool) -> bool {
     use Key::*;
-    if modifiers.meta() || (modifiers.ctrl() && !modifiers.alt()) {
+    if mods.primary_only() && matches!(key, KeyC | KeyX | KeyV) {
+        return true;
+    }
+    if read_only || mods.meta() || (mods.ctrl() && !mods.alt()) {
         return false;
     }
-    // Letters can generate text with Shift, Option, AltGr or dead keys,
-    // even when the current sample has no characters yet.
-    !matches!(
+    matches!(
         key,
-        Escape
-            | F1
-            | F2
-            | F3
-            | F4
-            | F5
-            | F6
-            | F7
-            | F8
-            | F9
-            | F10
-            | F11
-            | F12
-            | F13
-            | F14
-            | F15
-            | F16
-            | F17
-            | F18
-            | F19
-            | F20
-            | F21
-            | F22
-            | F23
-            | F24
+        KeyA | KeyB
+            | KeyC
+            | KeyD
+            | KeyE
+            | KeyF
+            | KeyG
+            | KeyH
+            | KeyI
+            | KeyJ
+            | KeyK
+            | KeyL
+            | KeyM
+            | KeyN
+            | KeyO
+            | KeyP
+            | KeyQ
+            | KeyR
+            | KeyS
+            | KeyT
+            | KeyU
+            | KeyV
+            | KeyW
+            | KeyX
+            | KeyY
+            | KeyZ
+            | Digit0
+            | Digit1
+            | Digit2
+            | Digit3
+            | Digit4
+            | Digit5
+            | Digit6
+            | Digit7
+            | Digit8
+            | Digit9
+            | NumberPad0
+            | NumberPad1
+            | NumberPad2
+            | NumberPad3
+            | NumberPad4
+            | NumberPad5
+            | NumberPad6
+            | NumberPad7
+            | NumberPad8
+            | NumberPad9
+            | NumberPadAdd
+            | NumberPadSubtract
+            | NumberPadMultiply
+            | NumberPadDivide
+            | NumberPadDecimal
+            | NumberPadEqual
+            | Space
+            | Backquote
+            | Minus
+            | Equal
+            | BracketLeft
+            | BracketRight
+            | Backslash
+            | Semicolon
+            | Quote
+            | Comma
+            | Period
+            | Slash
+            | IntlYen
+            | IntlRo
+            | IntlBackslash
     )
 }
 
@@ -60,14 +102,25 @@ impl Viewport {
             || matches!(key, Key::Unidentified(_))
             || (key == Key::Tab
                 && !modifiers.intersects(Modifiers::CTRL | Modifiers::META | Modifiers::ALT))
-            || (self
-                .focused_node_id()
-                .is_some_and(|id| arena.text_input_host(id))
-                && reserved_for_editor(key, modifiers))
         {
             return None;
         }
-        let capture = self.keyboard_capture_node_id();
+        if let Some(id) = target.filter(|&id| arena.text_input_host(id)) {
+            let node = arena.get(id)?;
+            let read_only = matches!(
+                node.element.semantic_text(),
+                Some(crate::ui::SemanticText::Editor {
+                    read_only: true,
+                    ..
+                })
+            );
+            if reserved_for_editor(key, modifiers, read_only) {
+                return None;
+            }
+        }
+        let capture = self
+            .keyboard_capture_node_id()
+            .filter(|&id| arena.interactive(id));
         let mut current = target;
         while let Some(id) = current {
             let node = arena.get(id)?;
@@ -106,6 +159,17 @@ impl Viewport {
             .is_some()
     }
 
+    pub(super) fn accepts_command_repeat(&self, data: &KeyEventData) -> bool {
+        let Some((target, mods)) = self.input_state.shortcut_keys.get(&data.key) else {
+            return true;
+        };
+        self.keyboard_dispatch_target() == *target
+            && data.modifiers.exactly(*mods)
+            && self
+                .resolve_shortcut(*target, data.key, data.modifiers)
+                .is_some_and(|binding| binding.repeat)
+    }
+
     pub(super) fn dispatch_shortcut(
         &mut self,
         target: Option<NodeId>,
@@ -123,6 +187,11 @@ impl Viewport {
             return;
         };
         outcome.handled = true;
+        if !data.repeat {
+            self.input_state
+                .shortcut_keys
+                .insert(data.key, (target, data.modifiers));
+        }
         if data.repeat && !binding.repeat {
             return;
         }

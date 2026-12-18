@@ -301,9 +301,16 @@ cargo test --locked -p rfgui-components --test retained_controls -- --ignored --
 - TextArea 新增 `on_key_down`。IME 組字期間略過這個回呼。其餘按鍵先交給回呼，若已 `mark_handled()` 或 `prevent_default()` 就略過內建編輯。只呼叫 `stop_propagation()` 仍會執行編輯。
 - 元件的方向鍵命令只在具有焦點且沒有 Ctrl、Alt、Meta 或 Shift 時執行。按鍵回呼要求的焦點移動使用 `FocusReason::Keyboard`。
 
+### 焦點還原與指標邊界
+
+- 重新掛載相同目標或返回對話框開啟者使用 `FocusReason::Restoration`，避免將畫面捲回目標。下游窮舉此列舉時須補上新分支。指標自然聚焦仍使用 Pointer，事件回呼主動要求焦點使用 Programmatic，會捲動至目標。
+- 切換 Modal 前先對原範圍發出 Leave 和 Cancel。視窗層的移動、放開 hook 可以結束跨越對話框範圍的操作。失效按壓的滑鼠放開只通知觀察器，不送進新對話框。
+- disabled 子節點上的懸停、移動和滾輪可由最近可互動的祖先接收。停用節點仍可被捲入畫面，隱藏與 inert 目標除外。
+- 目前 `refresh_roving` 在拓撲或導覽版本改變後會重新掃描所有 roving 群組。未變動的版本直接沿用上次結果。含大量群組且經常增刪節點的頁面仍有此成本。
+
 ## F7.4 Select
 
-焦點留在觸發器上。Tab 進入即開啟選單。已選取且可用的項目是初始候選項，否則從第一筆可用項目開始。
+焦點留在觸發器上。Tab、Shift+Tab、視窗重新啟用與對話框關閉後的焦點還原都保持選單關閉。以指標取得焦點或明確啟動才開啟。已選取且可用的項目是初始候選項，否則從第一筆可用項目開始。
 
 | 操作 | 結果 |
 | --- | --- |

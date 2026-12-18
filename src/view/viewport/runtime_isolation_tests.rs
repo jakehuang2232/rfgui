@@ -299,3 +299,46 @@ fn collecting_one_windows_transition_requests_keeps_the_other_pending() {
     assert!(a.with_ui_runtime(take_transition_requests_pending));
     assert!(!a.with_ui_runtime(transition_requests_pending));
 }
+
+#[test]
+fn thread_pump_settles_unmounted_host_bindings_without_entering_a_viewport() {
+    let pending = ui::Binding::new(1);
+    pending.set(7);
+    ui::run_due_timers(crate::time::Instant::now());
+    assert_eq!(pending.get_committed(), 7);
+}
+
+#[test]
+fn explicit_shared_binding_invalidates_the_other_windows_cached_tree() {
+    struct Reader(ui::Binding<u32>, Rc<RefCell<Vec<u32>>>);
+    impl App for Reader {
+        fn build(&mut self, _: &mut AppContext<'_>) -> RsxNode {
+            let value = self.0.snapshot().get();
+            self.1.borrow_mut().push(value);
+            RsxNode::text(value.to_string())
+        }
+    }
+    let mut a = Viewport::new();
+    let mut b = Viewport::new();
+    let value = ui::Binding::new(4);
+    let (log_a, log_b) = (
+        Rc::new(RefCell::new(Vec::new())),
+        Rc::new(RefCell::new(Vec::new())),
+    );
+    a.set_app(Box::new(Reader(value.clone(), log_a.clone())));
+    b.set_app(Box::new(Reader(value.clone(), log_b.clone())));
+    let mut host = HeadlessBackend::default();
+    a.render_frame(services(&mut host));
+    b.render_frame(services(&mut host));
+    let wakes = observe_wakes(&b);
+    a.with_ui_runtime(|| ui::batch_state_updates(|| value.set(9)));
+    assert_eq!(wakes.get(), 1);
+    b.render_frame(services(&mut host));
+    assert_eq!(*log_b.borrow(), [4, 9]);
+    assert_eq!(*log_a.borrow(), [4]);
+    a.render_frame(services(&mut host));
+    assert_eq!(*log_a.borrow(), [4, 9]);
+    drop(b);
+    a.with_ui_runtime(|| ui::batch_state_updates(|| value.set(10)));
+    assert_eq!(value.get_committed(), 10);
+}

@@ -1934,6 +1934,7 @@ impl Viewport {
         &mut self,
         services: crate::platform::PlatformServices<'_>,
     ) -> super::RenderFrameResult {
+        crate::ui::flush_host_updates();
         let _runtime = self.runtime.enter();
         let _capture = crate::ui::work_profile::capture(
             self.debug_options.trace_render_time
@@ -1953,7 +1954,7 @@ impl Viewport {
             return super::RenderFrameResult::Ok;
         }
 
-        if peek_state_dirty().needs_rebuild() {
+        if peek_state_dirty().needs_rebuild() || crate::ui::app_redraw_pending() {
             self.needs_rebuild = true;
         }
 

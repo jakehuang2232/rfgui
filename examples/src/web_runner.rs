@@ -138,6 +138,7 @@ impl Runner {
         let (physical_size, scale) =
             sync_canvas_size(lookup_app_canvas().as_ref(), window.scale_factor() as f32);
         let clear_color = self.config.clear_color;
+        let wheel = self.config.wheel;
         let viewport_slot = self.viewport.clone();
         let pending_app = self.pending_app.clone();
         let state_redraw = Rc::downgrade(&self.redraw.flag);
@@ -149,6 +150,7 @@ impl Runner {
             }
 
             let mut viewport = Viewport::with_asset_loader(browser_asset_loader());
+            viewport.set_wheel_config(wheel);
             viewport.set_focus_boundary(rfgui::view::FocusBoundary::Release);
             let resource_window = Arc::downgrade(&window);
             viewport.set_resource_redraw_callback(move || {
@@ -222,6 +224,20 @@ impl Runner {
     // Unmatched keys still take the winit path, including text entry.
     fn install_key_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
         use rfgui::platform::{Key, Modifiers};
+        // Do not deliver an orphaned release when the page owned keydown.
+        let blocked = Rc::new(RefCell::new(std::collections::HashSet::<String>::new()));
+        let released = blocked.clone();
+        let up = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
+            if let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>()
+                && released.borrow_mut().remove(&key.code())
+            {
+                event.stop_immediate_propagation();
+            }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        canvas
+            .add_event_listener_with_callback_and_bool("keyup", up.as_ref().unchecked_ref(), true)
+            .expect("install canvas key release filter");
+        self.dom_input_listeners.push(up);
         let slot = self.viewport.clone();
         let mut clipboard = self.clipboard.clone();
         let mut cursor = CanvasCursorSink::new(canvas.clone());
@@ -234,7 +250,11 @@ impl Runner {
                 let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
                     return;
                 };
-                if event.default_prevented() {
+                if !key.repeat() {
+                    blocked.borrow_mut().remove(&key.code());
+                }
+                if event.default_prevented() || blocked.borrow().contains(&key.code()) {
+                    blocked.borrow_mut().insert(key.code());
                     event.stop_immediate_propagation();
                     return;
                 }
@@ -257,8 +277,15 @@ impl Runner {
                 modifiers.set(Modifiers::CTRL, key.ctrl_key());
                 modifiers.set(Modifiers::ALT, key.alt_key());
                 modifiers.set(Modifiers::META, key.meta_key());
+                if tab && !viewport.has_host_focus() {
+                    blocked.borrow_mut().insert(key.code());
+                    event.stop_immediate_propagation();
+                    return;
+                }
                 if !viewport.has_host_focus()
-                    || (!tab && !viewport.has_shortcut(physical, modifiers))
+                    || (!tab
+                        && !key.get_modifier_state("AltGraph")
+                        && !viewport.has_shortcut(physical, modifiers))
                 {
                     return;
                 }
@@ -266,8 +293,12 @@ impl Runner {
                 viewport.set_modifiers(modifiers);
                 let input = PlatformKeyEvent {
                     key: physical,
-                    characters: (!tab && key.key().chars().count() == 1)
-                        .then(|| SmolStr::new(key.key())),
+                    characters: (!tab
+                        && key.key().chars().count() == 1
+                        && (!key.ctrl_key()
+                            || !key.alt_key()
+                            || key.get_modifier_state("AltGraph")))
+                    .then(|| SmolStr::new(key.key())),
                     modifiers,
                     repeat: key.repeat(),
                     is_composing: viewport.is_ime_composing() || key.is_composing(),
@@ -283,8 +314,9 @@ impl Runner {
                         redraw: &redraw,
                     },
                     true,
+                    key.get_modifier_state("AltGraph"),
                 );
-                if input.is_composing || !outcome.allows_default() {
+                if !tab || input.is_composing || !outcome.allows_default() {
                     event.prevent_default();
                 } else if tab
                     && !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
@@ -501,7 +533,7 @@ impl Runner {
     fn handle_keyboard(&mut self, event: KeyEvent) {
         let mut slot = self.viewport.borrow_mut();
         let Some(view) = slot.as_mut() else { return };
-        let input = crate::winit_keyboard::translate(view, event);
+        let (input, alt_graph) = crate::winit_keyboard::translate(view, event);
         crate::winit_keyboard::dispatch(
             view,
             &input,
@@ -511,6 +543,7 @@ impl Runner {
                 redraw: &self.redraw,
             },
             !self.dom_input_listeners.is_empty(),
+            alt_graph,
         );
     }
 
@@ -694,7 +727,7 @@ impl ApplicationHandler for Runner {
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_in_window = false;
                 if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    viewport.clear_pointer_position_viewport();
+                    viewport.pointer_left_viewport();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {

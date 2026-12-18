@@ -679,6 +679,7 @@ impl EventTarget for TextArea {
             }
             Key::Escape if indent && modifiers.none() => {
                 self.navigate_next_tab = true;
+                handled = false;
             }
             Key::Tab if indent && !escape_tab && !shortcut && !modifiers.alt() => {
                 if shift {
@@ -689,10 +690,7 @@ impl EventTarget for TextArea {
             }
             // Ctrl+Alt can be AltGr. Only the unambiguous select-all
             // chord may replace an editor selection.
-            Key::KeyA
-                if modifiers.exactly(crate::platform::Modifiers::CTRL)
-                    || modifiers.exactly(crate::platform::Modifiers::META) =>
-            {
+            Key::KeyA if modifiers.primary_only() => {
                 self.select_all();
             }
             // Vertical motion + clipboard punted to a follow-up pass.

@@ -267,6 +267,7 @@ try {
   await tab(false,'app-canvas','Volume');
   await press('ArrowRight',39);
   await tab(false,'app-canvas','Mode');
+  await press('Enter',13);
   await press('ArrowDown',40);
   await press('Enter',13);
   await tab(false,'app-canvas','Side');
@@ -297,6 +298,7 @@ try {
   const second = {...touchPoint, id:12, x:touchPoint.x+30};
   await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint, second]}, sessionId);
   await call('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:[touchPoint, {...second, x:second.x+12}]}, sessionId);
+  await expectModalFocus('two device ids on one surface','Pinch');
   await checkTree('two touches', [['dialog','Keyboard help'],['button','Done']]);
   await call('Input.dispatchTouchEvent', {type:'touchCancel', touchPoints:[]}, sessionId);
   await checkTree('touch cancelled', [['dialog','Keyboard help'],['button','Done']]);

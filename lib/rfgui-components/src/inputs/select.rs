@@ -136,7 +136,9 @@ fn SelectView(
         let open = open.clone();
         let active = active.clone();
         FocusHandlerProp::new(move |event| {
-            if event.meta.target_id() == event.meta.current_target_id() {
+            if event.reason == rfgui::ui::FocusReason::Pointer
+                && event.meta.target_id() == event.meta.current_target_id()
+            {
                 active.set(None);
                 open.set(true);
             }

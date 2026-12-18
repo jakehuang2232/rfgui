@@ -26,6 +26,7 @@ pub(super) struct ChangedState {
     pub target: StateTargetId,
     pub dirty: UiDirtyState,
     pub owner: Option<ComponentKey>,
+    pub readers: Vec<Weak<RuntimeData>>,
 }
 
 impl StateStore {

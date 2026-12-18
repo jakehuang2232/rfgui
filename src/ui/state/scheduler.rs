@@ -53,6 +53,7 @@ impl<T: Clone + PartialEq + 'static> PendingState for BindingPropPayload<T> {
                     target: self.target,
                     dirty: self.dirty_state,
                     owner: self.owner_component.clone(),
+                    readers: self.readers.borrow().clone(),
                 });
             }
             None
@@ -106,6 +107,24 @@ pub fn flush_state_updates() {
             // already committed must still invalidate their old memo output.
             dependencies::publish_changes(&self.changes);
             FLUSHING_STATE.set(false);
+            // Cross-window readers have different memo stores. Never publish
+            // an owner component key from one tree into a different tree.
+            for change in &self.changes {
+                for reader in &change.readers {
+                    if let Some(runtime) = reader.upgrade().filter(|r| !r.closed.get()) {
+                        let _scope = runtime.enter();
+                        dependencies::publish_changes(&[ChangedState {
+                            target: change.target,
+                            dirty: change.dirty,
+                            owner: None,
+                            readers: Vec::new(),
+                        }]);
+                        if !std::thread::panicking() {
+                            request_state_wakeup();
+                        }
+                    }
+                }
+            }
         }
     }
     let mut guard = Guard {

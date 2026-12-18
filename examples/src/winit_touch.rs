@@ -10,6 +10,25 @@ use winit::event::{DeviceId, Touch, TouchPhase};
 #[derive(Default)]
 pub(crate) struct TouchDevices(Vec<DeviceId>);
 
+fn device_index<D: PartialEq>(
+    devices: &mut Vec<D>,
+    id: D,
+    phase: ContactPhase,
+    web: bool,
+) -> Option<usize> {
+    if web {
+        return Some(0);
+    }
+    if let Some(index) = devices.iter().position(|d| *d == id) {
+        return Some(index);
+    }
+    if phase != ContactPhase::Down {
+        return None;
+    }
+    devices.push(id);
+    Some(devices.len() - 1)
+}
+
 impl TouchDevices {
     pub(crate) fn dispatch(
         &mut self,
@@ -23,13 +42,15 @@ impl TouchDevices {
             TouchPhase::Ended => ContactPhase::Up,
             TouchPhase::Cancelled => ContactPhase::Cancel,
         };
-        let device = match self.0.iter().position(|id| *id == touch.device_id) {
-            Some(device) => device,
-            None if phase == ContactPhase::Down => {
-                self.0.push(touch.device_id);
-                self.0.len() - 1
-            }
-            None => return,
+        // On Web winit exposes pointerId as both DeviceId and Touch::id.
+        // Only the latter identifies a finger, the canvas has one surface.
+        let Some(device) = device_index(
+            &mut self.0,
+            touch.device_id,
+            phase,
+            cfg!(target_arch = "wasm32"),
+        ) else {
+            return;
         };
         let position =
             view.physical_to_logical_point(touch.location.x as f32, touch.location.y as f32);

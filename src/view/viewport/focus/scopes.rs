@@ -104,7 +104,7 @@ impl Viewport {
             }
         }
         let top = scopes.last().map(|scope| scope.root.key);
-        arena.set_active_modal(top);
+        // Leave and Cancel must traverse the previous input scope.
         if switched || top != old_top {
             self.focus.capture = None;
             self.input_state.keyboard_press = None;
@@ -112,24 +112,43 @@ impl Viewport {
             self.input_state.pending_click = None;
             self.input_state.last_click = None;
             self.cancel_all_contacts();
+            if let Some((PointerType::Mouse, id)) = self.input_state.pointer_owner {
+                self.input_state.cancelled_mouse_buttons.extend(
+                    self.input_state
+                        .pressed_pointer_buttons
+                        .iter()
+                        .map(|&b| (id, b)),
+                );
+            }
             self.input_state.pointer_owner = None;
             self.cancel_active_drag();
             self.pending_platform_requests.request_paste = false;
             self.input_state.pressed_pointer_buttons.clear();
-            let position = self.pointer_position_viewport();
+            let position = if self.input_state.pointer.kind == PointerType::Touch {
+                None
+            } else {
+                self.pointer_position_viewport()
+            };
             self.clear_pointer_position_viewport();
             self.input_state.pointer_position_viewport = position;
             self.frame.pointer_hover_resync_pending = true;
         }
+        self.scene.node_arena.set_active_modal(top);
         let arena = &self.scene.node_arena;
         let allowed = |&id: &NodeId| arena.interaction_state(id).focusable;
         if !switched && !lost_target && current.is_none_or(|id| allowed(&id)) {
             return;
         }
-        let target = next.filter(allowed).or_else(|| self.modal_entry_target());
+        let opener = next.filter(allowed);
+        let reason = if opener.is_some() {
+            FocusReason::Restoration
+        } else {
+            FocusReason::Programmatic
+        };
+        let target = opener.or_else(|| self.modal_entry_target());
         match &mut self.focus.host {
             HostFocus::Suspended(saved) => *saved = target,
-            HostFocus::Active => self.queue_focus(target, FocusReason::Programmatic),
+            HostFocus::Active => self.queue_focus(target, reason),
         }
     }
 }

@@ -290,3 +290,110 @@ fn duplicate_commands_are_deterministic_and_listener_redirect_cannot_replay() {
     v.dispatch_platform_key_event_outcome(&key(Key::F2));
     assert_eq!((first.get(), last.get()), (0, 1));
 }
+
+#[test]
+fn multiline_escape_arms_tab_escape_and_reaches_dialog_shortcut() {
+    let calls = Counter::default();
+    let mut v = Viewport::new();
+    mount(
+        &mut v,
+        rsx! {<Host modal shortcuts={map(Shortcut::plain(Key::Escape),&calls)}>
+        <TextArea auto_focus multiline/><Host focusable/></Host>},
+    );
+    let editor = v.focused_node_id().unwrap();
+    v.dispatch_platform_key_event_outcome(&key(Key::Escape));
+    assert_eq!(calls.get(), 1);
+    v.dispatch_platform_key_event_outcome(&key(Key::Tab));
+    assert_ne!(v.focused_node_id(), Some(editor));
+}
+
+#[test]
+fn held_command_cannot_type_after_focus_redirect() {
+    let next = NodeRef::new();
+    let dest = next.clone();
+    let map = ShortcutMap::new().bind(Shortcut::plain(Key::KeyK), move |e| {
+        e.meta.viewport().request_focus(&dest)
+    });
+    let mut v = Viewport::new();
+    mount(
+        &mut v,
+        rsx! {<Host shortcuts={map}><Host focusable auto_focus/><TextArea node_ref={next.clone()}/></Host>},
+    );
+    let mut input = key(Key::KeyK);
+    assert!(v.dispatch_platform_key_event_outcome(&input).handled);
+    input.repeat = true;
+    assert!(v.dispatch_platform_key_event_outcome(&input).handled);
+    input.pressed = false;
+    v.dispatch_platform_key_event_outcome(&input);
+    assert!(
+        v.dispatch_platform_key_event_outcome(&key(Key::KeyK))
+            .allows_default()
+    );
+}
+
+#[test]
+fn shortcut_reservations_follow_live_capture_and_editor_capabilities() {
+    let mut v = Viewport::new();
+    let calls = Counter::default();
+    let key_a = Shortcut::plain(Key::KeyA);
+    let mut bindings = map(key_a, &calls);
+    for k in [Key::KeyC, Key::KeyV, Key::KeyX] {
+        bindings = bindings.bind(Shortcut::primary(k), |_| {});
+    }
+    bindings = bindings.bind(Shortcut::plain(Key::Enter), |_| {});
+    mount(
+        &mut v,
+        rsx! {<Host shortcuts={bindings}>
+            <TextArea auto_focus multiline={false}/>
+            <TextArea read_only focusable/>
+            <Host focusable shortcuts={map(key_a,&calls)}/>
+        </Host>},
+    );
+    let children = v.node_arena().children_of(v.node_arena().roots()[0]);
+    for k in [Key::KeyC, Key::KeyV, Key::KeyX] {
+        assert!(!v.has_shortcut(k, Modifiers::PRIMARY));
+    }
+    assert!(v.has_shortcut(Key::Enter, Modifiers::empty()));
+    assert!(!v.has_shortcut(Key::KeyA, Modifiers::empty()));
+    v.set_keyboard_capture(Some(children[2]));
+    assert!(
+        v.dispatch_platform_key_event_outcome(&key(Key::KeyA))
+            .handled
+    );
+    v.set_keyboard_capture(None);
+    v.set_focused_node_id(Some(children[1]));
+    assert!(
+        v.dispatch_platform_key_event_outcome(&key(Key::KeyA))
+            .handled
+    );
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn only_primary_a_selects_all() {
+    let mut v = Viewport::new();
+    mount(&mut v, rsx! {<TextArea content="abc" auto_focus/>});
+    let selection = |v: &Viewport| {
+        v.semantic_tree()
+            .nodes()
+            .iter()
+            .find_map(|n| n.editor.as_ref().map(|ed| ed.anchor.abs_diff(ed.focus)))
+            .unwrap()
+    };
+    for modifiers in [
+        Modifiers::CTRL | Modifiers::ALT,
+        Modifiers::CTRL | Modifiers::META,
+        (Modifiers::CTRL | Modifiers::META) - Modifiers::PRIMARY,
+    ] {
+        v.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
+            modifiers,
+            ..key(Key::KeyA)
+        });
+        assert_eq!(selection(&v), 0);
+    }
+    v.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
+        modifiers: Modifiers::PRIMARY,
+        ..key(Key::KeyA)
+    });
+    assert_eq!(selection(&v), 3);
+}

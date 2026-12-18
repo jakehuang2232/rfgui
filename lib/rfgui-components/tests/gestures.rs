@@ -119,7 +119,7 @@ fn virtual_list_keeps_the_scroll_host_when_original_rows_are_replaced() {
 }
 
 #[test]
-fn slider_and_editor_capture_before_the_parent_can_pan() {
+fn horizontal_slider_drag_and_editor_capture_precede_parent_pan() {
     let value = Binding::new(12.);
     let form = || {
         rsx! {
@@ -134,10 +134,12 @@ fn slider_and_editor_capture_before_the_parent_can_pan() {
     draw(&mut v, form);
     for start in [12., 28.] {
         send(&mut v, Down, 15., start);
-        assert!(
-            v.pointer_capture_node_id().is_some(),
-            "no capture at {start}"
-        );
+        if start == 12. {
+            assert!(v.pointer_capture_node_id().is_none());
+            assert_eq!(value.get_committed(), 12.);
+        } else {
+            assert!(v.pointer_capture_node_id().is_some());
+        }
         draw(&mut v, form);
         send(&mut v, Move, 195., start - 50.);
         send(&mut v, Cancel, 195., start - 50.);
@@ -273,4 +275,50 @@ fn hold_repeats_until_cancel_or_lift_without_an_extra_click() {
         advance(&v);
         assert_eq!(clicks.get(), after);
     }
+}
+
+#[test]
+fn pointer_focus_keeps_virtual_active_row_without_revealing_it() {
+    let row: VirtualRowBuilder = Rc::new(|_| rsx! {<Element style={{height:Length::px(20.)}}/>});
+    let form = || rsx! {<VirtualList item_count={100} height={100.} row_height={20.} overscan={4} render_row={row.clone()}/>};
+    let mut v = view();
+    draw(&mut v, form);
+    send(&mut v, Down, 30., 70.);
+    send(&mut v, Move, 30., 30.);
+    send(&mut v, Up, 30., 30.);
+    draw(&mut v, form);
+    for restore in [false, true] {
+        if restore {
+            v.set_host_focus(false);
+            draw(&mut v, form);
+            v.set_host_focus(true);
+            draw(&mut v, form);
+        }
+        let tree = v.semantic_tree();
+        assert!(
+            tree.get(tree.focused().unwrap())
+                .unwrap()
+                .active_descendant
+                .is_some()
+        );
+        assert_eq!(y(&v), 40.);
+    }
+}
+
+#[test]
+fn vertical_swipe_on_slider_keeps_value_and_moves_page() {
+    let value = Binding::new(42.);
+    let mut v = view();
+    draw(&mut v, || {
+        rsx! {
+        <Element style={{width:Length::px(260.),height:Length::px(120.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+            <Slider binding={value.clone()}/>
+            <Element style={{height:Length::px(500.)}}/>
+        </Element>}
+    });
+    send(&mut v, Down, 70., 10.);
+    send(&mut v, Move, 71., -40.);
+    send(&mut v, Up, 71., -40.);
+    assert_eq!(value.get_committed(), 42.);
+    assert_eq!(y(&v), 50.);
 }

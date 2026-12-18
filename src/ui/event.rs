@@ -1147,6 +1147,8 @@ pub enum FocusReason {
     /// Focus restored automatically after the app regained host focus
     /// (e.g. window was re-activated).
     WindowActivation,
+    /// Restore a remounted target or return to a modal opener without scrolling.
+    Restoration,
 }
 
 #[derive(Debug, Clone)]

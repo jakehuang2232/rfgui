@@ -33,8 +33,7 @@ pub(crate) fn wheel_event(
         TouchPhase::Moved => WheelPhase::Changed,
         TouchPhase::Ended | TouchPhase::Cancelled => WheelPhase::Ended,
     };
-    if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0. && phase == WheelPhase::Changed)
-    {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0.) {
         return None;
     }
     Some(PlatformWheelEvent {

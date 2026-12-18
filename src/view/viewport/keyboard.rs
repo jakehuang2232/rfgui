@@ -45,6 +45,16 @@ impl Viewport {
         if !self.has_host_focus() {
             return DispatchOutcome::default();
         }
+        // After a command redirects focus, repeats still belong to that
+        // press. Only an explicit repeatable binding may run again.
+        if !pressed || !data.repeat {
+            self.input_state.shortcut_keys.remove(&data.key);
+        } else if !self.accepts_command_repeat(&data) {
+            return DispatchOutcome {
+                handled: true,
+                ..Default::default()
+            };
+        }
         data.is_composing |= self.is_ime_composing();
         let _batch = self.runtime.begin_batch();
         if pressed {

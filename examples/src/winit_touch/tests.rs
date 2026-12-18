@@ -174,3 +174,23 @@ fn both_touches_reach_the_same_host_with_logical_positions_and_separate_capture(
     );
     assert_eq!(host.view.active_contact_count(), 0);
 }
+
+#[test]
+fn web_pointer_device_ids_share_one_surface_without_growing_the_native_table() {
+    // DeviceId is opaque on desktop. Model the distinct web pointerId values.
+    let mut devices = Vec::new();
+    for id in [7_u64, 12, 98] {
+        for phase in [ContactPhase::Down, ContactPhase::Move, ContactPhase::Up] {
+            assert_eq!(device_index(&mut devices, id, phase, true), Some(0));
+        }
+    }
+    assert!(devices.is_empty());
+    assert_eq!(
+        device_index(&mut devices, 7, ContactPhase::Down, false),
+        Some(0)
+    );
+    assert_eq!(
+        device_index(&mut devices, 12, ContactPhase::Down, false),
+        Some(1)
+    );
+}

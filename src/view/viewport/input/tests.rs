@@ -306,3 +306,178 @@ fn contact_timestamp_reaches_primary_pointer_handlers() {
     assert_eq!(v.active_contact_count(), 0);
     assert!(!v.is_pointer_button_pressed(Left));
 }
+
+#[test]
+fn compatibility_capture_survives_recycling_a_pressed_leaf() {
+    let ups = Rc::new(Cell::new(0));
+    let tree = |leaf: bool| {
+        let calls = ups.clone();
+        let children = if leaf {
+            vec![rsx! {<Host style={{width:Length::px(100.),height:Length::px(50.)}}/>}]
+        } else {
+            vec![]
+        };
+        rsx! {<Host style={{width:Length::px(120.),height:Length::px(60.)}}
+            on_pointer_down={|e:&mut PointerDownEvent|e.meta.request_pointer_capture()}
+            on_pointer_up={move |_:&mut PointerUpEvent|calls.set(calls.get()+1)}>
+            {children}
+        </Host>}
+    };
+    let mut v = mount(tree(true));
+    v.set_use_incremental_commit(true);
+    assert!(contact(&mut v, touch(1), Down, 8.));
+    let owner = v.pointer_capture_node_id().unwrap();
+    assert_eq!(owner, v.node_arena().roots()[0]);
+    v.render_rsx(&tree(false)).unwrap();
+    v.run_layout_pass();
+    assert_eq!(v.pointer_capture_node_id(), Some(owner));
+    assert!(contact(&mut v, touch(1), Up, 185.));
+    assert_eq!(ups.get(), 1);
+}
+
+#[test]
+fn cursor_leave_preserves_editor_capture_until_real_cancel() {
+    let mut v = mount(
+        rsx! {<TextArea content="selection" style={{width:Length::px(220.),height:Length::px(70.)}}/>},
+    );
+    down(&mut v);
+    let owner = v.pointer_capture_node_id().unwrap();
+    v.pointer_left_viewport();
+    assert_eq!(v.pointer_capture_node_id(), Some(owner));
+    assert!(send(&mut v, 1, Kind::Cancel));
+    assert!(v.pointer_capture_node_id().is_none());
+}
+
+#[test]
+fn recycled_leaf_cancels_original_raw_ancestor_but_application_pan_continues() {
+    use crate::ui::{GestureEvent, GesturePhase};
+    let raw = Rc::new(RefCell::new(Vec::new()));
+    let pans = Rc::new(RefCell::new(Vec::new()));
+    let tree = |leaf: bool| {
+        let raw = raw.clone();
+        let pans = pans.clone();
+        let children = if leaf {
+            vec![rsx! {<Host style={{width:Length::px(100.),height:Length::px(50.)}}/>}]
+        } else {
+            vec![]
+        };
+        rsx! {<Host style={{width:Length::px(120.),height:Length::px(60.)}}
+            on_contact={move |e:&mut ContactEvent|raw.borrow_mut().push(e.sample.phase)}
+            on_gesture={move |e:&mut GestureEvent|{e.meta.prevent_default();pans.borrow_mut().push(e.phase);}}>
+            {children}
+        </Host>}
+    };
+    let mut v = mount(tree(true));
+    v.set_use_incremental_commit(true);
+    assert!(contact(&mut v, touch(1), Down, 8.));
+    assert!(contact(&mut v, touch(1), Move, 22.));
+    v.render_rsx(&tree(false)).unwrap();
+    v.run_layout_pass();
+    assert!(contact(&mut v, touch(1), Move, 60.));
+    assert!(contact(&mut v, touch(1), Up, 60.));
+    assert_eq!(&*raw.borrow(), &[Down, Move, Cancel]);
+    assert_eq!(
+        &*pans.borrow(),
+        &[
+            GesturePhase::Started,
+            GesturePhase::Changed,
+            GesturePhase::Ended
+        ]
+    );
+}
+
+#[test]
+fn opening_modal_delivers_leave_and_contact_cancel_before_isolation() {
+    let leaves = Rc::new(Cell::new(0));
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let page = |open: bool| {
+        let count = leaves.clone();
+        let got = phases.clone();
+        let modal = if open {
+            vec![rsx! {<Host modal/>}]
+        } else {
+            vec![]
+        };
+        rsx! {<Host style={{width:Length::px(120.),height:Length::px(80.)}}
+            on_pointer_leave={move |_:&mut crate::ui::PointerLeaveEvent|count.set(count.get()+1)}
+            on_contact={move |e:&mut ContactEvent|got.borrow_mut().push(e.sample.phase)}>
+            {modal}
+        </Host>}
+    };
+    let mut v = mount(page(false));
+    v.set_use_incremental_commit(true);
+    assert!(contact(&mut v, touch(1), Down, 10.));
+    assert!(contact(&mut v, touch(1), Move, 12.));
+    v.render_rsx(&page(true)).unwrap();
+    assert_eq!(&*phases.borrow(), &[Down, Move, Cancel]);
+    assert_eq!(leaves.get(), 1);
+    assert_eq!(v.pointer_position_viewport(), None);
+    assert_eq!(v.active_contact_count(), 0);
+}
+
+#[test]
+fn modal_opened_on_press_keeps_physical_release_out_of_new_tree() {
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    let mut v = mount(rsx! {<Host style={{width:Length::px(180.),height:Length::px(100.)}}/>});
+    let send_mouse = |v: &mut Viewport, kind| {
+        v.dispatch_platform_pointer_event(&PlatformPointerEvent {
+            pointer_id: 0,
+            pointer_type: PointerType::Mouse,
+            kind,
+            pressure: 0.,
+        })
+    };
+    v.set_pointer_position_viewport(15., 15.);
+    v.set_pointer_button_pressed(Left, true);
+    assert!(send_mouse(&mut v, Kind::Down(Left)));
+    v.render_rsx(&rsx!{<Host modal style={{width:Length::px(180.),height:Length::px(100.)}} on_pointer_up={move |_:&mut PointerUpEvent|count.set(count.get()+1)}/>}).unwrap();
+    v.run_layout_pass();
+    assert!(send_mouse(&mut v, Kind::Up(Left)));
+    assert!(!send_mouse(&mut v, Kind::Up(Left)));
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
+fn lost_contact_recovery_does_not_leave_mouse_locked_out() {
+    let mut v = mount(rsx! {<Host style={{width:Length::px(170.),height:Length::px(70.)}}/>});
+    assert!(contact(&mut v, touch(1), Down, 10.));
+    v.cancel_platform_contacts();
+    assert_eq!(v.active_contact_count(), 0);
+    assert!(v.dispatch_platform_pointer_event(&PlatformPointerEvent {
+        pointer_id: 0,
+        pointer_type: PointerType::Mouse,
+        kind: Kind::Move { x: 10., y: 12. },
+        pressure: 0.,
+    }));
+}
+
+#[test]
+fn viewport_observers_receive_motion_and_release_outside_modal() {
+    use crate::ui;
+    struct Observers;
+    let mut v = mount(rsx! {<Host modal style={{width:Length::px(80.),height:Length::px(60.)}}/>});
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    v.with_ui_runtime(|| {
+        ui::build_scope(|| {
+            ui::render_component::<Observers, _>(|| {
+                let moves = seen.clone();
+                let ups = seen.clone();
+                ui::use_viewport_pointer_move(move |e| {
+                    moves.borrow_mut().push(("move", e.pointer.viewport_x))
+                });
+                ui::use_viewport_pointer_up(move |e| {
+                    ups.borrow_mut().push(("up", e.pointer.viewport_x))
+                });
+            })
+        })
+    });
+    v.set_pointer_position_viewport(10., 12.);
+    v.set_pointer_button_pressed(Left, true);
+    assert!(v.dispatch_pointer_down_event(Left));
+    v.set_pointer_position_viewport(180., 12.);
+    v.dispatch_pointer_move_event();
+    v.set_pointer_button_pressed(Left, false);
+    v.dispatch_pointer_up_event(Left);
+    assert_eq!(&*seen.borrow(), &[("move", 180.), ("up", 180.)]);
+}

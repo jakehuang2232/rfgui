@@ -67,26 +67,45 @@ impl Viewport {
         })
     }
 
-    pub(super) fn stop_scroll_at(&mut self, target: NodeId, delta: Delta) {
+    // Direct motion supersedes a smooth track only on axes that actually
+    // moved. An inertial sample cannot acquire a different scroll owner.
+    pub(super) fn scroll_motion(&mut self, target: NodeId, mut delta: Delta, chain: bool) -> bool {
+        if !self.scene.node_arena.interactive(target) {
+            return false;
+        }
         let mut current = Some(target);
+        let mut changed = false;
         while let Some(key) = current {
             let arena = &self.scene.node_arena;
             current = arena.scroll_parent(key);
-            let Some(node) = arena.get(key) else { break };
-            let id = node.element.stable_id();
-            drop(node);
-            for (axis, d) in [(ScrollAxis::X, delta.0), (ScrollAxis::Y, delta.1)] {
-                if d != 0.
-                    && self
-                        .transitions
-                        .scroll_transition_plugin
-                        .destination(id, axis)
-                        .is_some()
-                {
-                    self.cancel_scroll_track(id, axis);
+            let before = delta;
+            if apply_one(arena, key, &mut delta) {
+                changed = true;
+                let id = arena.get(key).unwrap().element.stable_id();
+                for (axis, used) in [
+                    (ScrollAxis::X, before.0 != delta.0),
+                    (ScrollAxis::Y, before.1 != delta.1),
+                ] {
+                    if used
+                        && self
+                            .transitions
+                            .scroll_transition_plugin
+                            .destination(id, axis)
+                            .is_some()
+                    {
+                        self.cancel_scroll_track(id, axis);
+                    }
                 }
             }
+            if !chain || delta == (0., 0.) {
+                break;
+            }
         }
+        if changed {
+            self.frame.pointer_hover_resync_pending = true;
+            self.request_redraw();
+        }
+        changed
     }
 
     pub(super) fn scroll_chain(&mut self, target: NodeId, mut delta: Delta, animate: bool) -> bool {
@@ -94,13 +113,7 @@ impl Viewport {
             return false;
         }
         if !animate {
-            self.stop_scroll_at(target, delta);
-            let changed = apply_direct(&self.scene.node_arena, target, delta);
-            if changed {
-                self.frame.pointer_hover_resync_pending = true;
-                self.request_redraw();
-            }
-            return changed;
+            return self.scroll_motion(target, delta, true);
         }
         let mut current = Some(target);
         let mut changed = false;

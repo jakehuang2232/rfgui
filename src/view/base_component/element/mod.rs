@@ -2651,6 +2651,10 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     fn is_text_input_host(&self) -> bool {
         false
     }
+    /// Keep semantic focus without scrolling during pointer focus and restoration.
+    fn suppress_active_reveal(&self) -> bool {
+        false
+    }
 
     /// Returns immutable cross-frame identity for this live component.
     ///
@@ -6661,6 +6665,12 @@ impl ElementStyleSnapshot {
 }
 
 impl ElementTrait for Element {
+    fn suppress_active_reveal(&self) -> bool {
+        self.scroll_window
+            .as_ref()
+            .is_some_and(|window| !window.allows_active_reveal())
+    }
+
     fn supports_activation(&self) -> bool {
         self.event_handlers
             .as_ref()

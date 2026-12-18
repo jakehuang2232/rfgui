@@ -71,6 +71,13 @@ pub fn use_fixed_rows(
 }
 
 impl VerticalScrollWindow {
+    pub(crate) fn allows_active_reveal(&self) -> bool {
+        match &*self.0 {
+            Window::Fixed(window) => window.reveal.is_some(),
+            Window::Measured(window) => window.reveal.is_some(),
+        }
+    }
+
     pub(crate) fn measure_rows(
         &self,
         width: f32,

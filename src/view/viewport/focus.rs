@@ -235,6 +235,14 @@ impl Viewport {
             let mut parent = arena.input_parent(key);
             while let Some(id) = parent {
                 if id == focused {
+                    // A virtual window owns reveal by request serial. Mounting
+                    // its active row while panning is not a reveal request.
+                    if arena
+                        .get(id)
+                        .is_some_and(|n| n.element.suppress_active_reveal())
+                    {
+                        break;
+                    }
                     if dispatch::scroll_into_view_impl(
                         arena,
                         &self.scene.ui_root_keys,
@@ -517,7 +525,7 @@ impl Viewport {
             self.focus.pending_reveal = next.target.filter(|_| {
                 !matches!(
                     next.reason,
-                    FocusReason::Pointer | FocusReason::WindowActivation
+                    FocusReason::Pointer | FocusReason::WindowActivation | FocusReason::Restoration
                 )
             });
             if let Some(target) = next.target {
@@ -600,13 +608,21 @@ impl Viewport {
             match &mut self.focus.host {
                 HostFocus::Suspended(saved) => *saved = restored,
                 HostFocus::Active => {
-                    self.focus.notified = None;
+                    // A removed pending request does not detach a different,
+                    // still-live notified editor or its IME session.
+                    if self
+                        .focus
+                        .notified
+                        .is_some_and(|key| !arena.contains_key(key))
+                    {
+                        self.focus.notified = None;
+                        self.end_text_input();
+                    }
                     self.focus.pending = Some(Request {
-                        target: restored,
-                        reason: FocusReason::Programmatic,
+                        target: restored.or(self.focus.notified),
+                        reason: FocusReason::Restoration,
                         source: EventSource::Synthetic,
                     });
-                    self.end_text_input();
                 }
             }
         }

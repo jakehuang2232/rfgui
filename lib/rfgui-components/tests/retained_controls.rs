@@ -560,6 +560,9 @@ fn select_scrolls_its_preview_without_moving_focus_or_committing() -> Result<(),
     draw(&mut v)?;
     tap(&mut v, Key::Tab);
     let trigger = v.focused_node_id().unwrap();
+    draw(&mut v)?;
+    assert_eq!(v.node_arena().children_of(trigger).len(), 1);
+    tap(&mut v, Key::Enter);
     let initial = draw(&mut v)?;
     let offset = |v: &Viewport| {
         let arena = v.node_arena();

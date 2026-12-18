@@ -84,6 +84,12 @@ fn combo_box_keeps_focus_on_trigger_and_exposes_active_option() {
     let trigger = named(&closed, "Mode");
     assert_eq!(trigger.properties.expanded, Some(false));
     assert!(view.dispatch_semantic_action(&trigger.id, SemanticAction::Focus));
+    let focused = draw(&mut view, form);
+    assert_eq!(
+        focused.get(&trigger.id).unwrap().properties.expanded,
+        Some(false)
+    );
+    assert!(view.dispatch_semantic_action(&trigger.id, SemanticAction::Activate));
     let open = draw(&mut view, form);
     let combo = open.get(&trigger.id).unwrap();
     assert_eq!(combo.properties.expanded, Some(true));

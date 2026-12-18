@@ -47,6 +47,17 @@ fn tab_closes_select_and_skips_disabled_button_without_changing_selection() {
     };
     assert!(view.dispatch_platform_key_event_outcome(&tab).handled);
     draw(&mut view, &selected);
+    assert!(!has_option(&view));
+    let open = PlatformKeyEvent {
+        key: Key::Enter,
+        ..tab.clone()
+    };
+    assert!(view.dispatch_platform_key_event_outcome(&open).handled);
+    view.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
+        pressed: false,
+        ..open
+    });
+    draw(&mut view, &selected);
     assert!(has_option(&view));
     let select = view.focused_node_id().unwrap();
     let controls = view.node_arena().children_of(view.node_arena().roots()[0]);
@@ -59,4 +70,11 @@ fn tab_closes_select_and_skips_disabled_button_without_changing_selection() {
     tab.modifiers = Modifiers::SHIFT;
     assert!(view.dispatch_platform_key_event_outcome(&tab).handled);
     assert_eq!(view.focused_node_id(), Some(select));
+    draw(&mut view, &selected);
+    assert!(!has_option(&view));
+    view.set_host_focus(false);
+    draw(&mut view, &selected);
+    view.set_host_focus(true);
+    draw(&mut view, &selected);
+    assert!(!has_option(&view));
 }
