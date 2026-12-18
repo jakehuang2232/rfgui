@@ -5,6 +5,8 @@ mod context;
 mod error_boundary;
 mod event;
 mod focus;
+mod shortcut;
+pub use shortcut::{Shortcut, ShortcutMap};
 pub use focus::{FocusRing, InputModality, KeyboardActivation, RovingFocus};
 mod node_id;
 mod semantics;

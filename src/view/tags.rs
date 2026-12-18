@@ -81,6 +81,8 @@ pub struct ElementPropSchema {
     /// Direct contacts, including secondary touches. Use meta.request_pointer_capture()
     /// to retain an individual contact on this element.
     pub on_contact: Option<crate::ui::ContactHandler>,
+    /// Commands available when the keyboard target is within this input scope.
+    pub shortcuts: Option<crate::ui::ShortcutMap>,
     pub on_gesture: Option<crate::ui::GestureHandler>,
     pub on_pointer_cancel: Option<crate::ui::PointerCancelHandler>,
     pub on_wheel: Option<crate::ui::WheelHandlerProp>,
@@ -818,6 +820,9 @@ impl Element {
     pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
+        if let Some(shortcuts) = props.shortcuts {
+            node = node.with_prop("shortcuts", Rc::new(shortcuts).into_prop_value());
+        }
         if let Some(handler) = props.on_gesture {
             node = node.with_prop("on_gesture", Rc::new(handler).into_prop_value());
         }

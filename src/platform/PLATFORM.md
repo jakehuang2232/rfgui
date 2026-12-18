@@ -140,6 +140,8 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 
 ### 輸入與生命週期
 
+- [F13 鍵盤轉接](../../examples/src/winit_keyboard.rs)共用按鍵轉換、派送與預設動作判斷。自訂 host 應使用 `dispatch_platform_key_event_outcome` 的 `allows_default()` 判斷是否繼續送文字或剪貼簿動作。詳見[快捷鍵與作用域](../view/viewport/SHORTCUTS.md)。
+
 - Android host 在 `android_main` 將系統提供的 `AndroidApp` 傳給 `examples::winit_runner::run_android`。原生 runner 在暫停時停止分派輸入、釋放按鍵與指標捕捉並呼叫 `Viewport::detach_surface()`。恢復時重新取得尺寸與縮放係數、呼叫 `attach` 並重畫。可透過 `has_surface()` 檢查建立結果。
 - 原生及 Web runner 共用[觸控轉接](../../examples/src/winit_touch.rs)。每個接觸都送入所屬 Viewport。元件可用 `on_contact` 分別捕捉各指。既有指標事件與拖放仍由第一指驅動，其他手指不會遞補。詳見 [F12 輸入契約](../view/viewport/GESTURES.md)。
 - F12 的 `on_gesture` 處理點按、長按、平移、縮放及旋轉，`on_pointer_cancel` 讓控制項結束未完成的按壓。觸控捲動、慣性和滾輪共用巢狀捲動規則。host 可透過 `GestureConfig` 關閉慣性及平滑滾輪。

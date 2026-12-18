@@ -30,7 +30,7 @@ use rfgui::app::{App, AppConfig, AppEvent};
 use rfgui::platform::NullClipboard;
 use rfgui::platform::{
     Clipboard, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
-    PlatformPointerEventKind, PlatformServices, PlatformTextInput, PointerType, RedrawRequester,
+    PlatformPointerEventKind, PlatformServices, PointerType, RedrawRequester,
 };
 use rfgui::ui::{next_timer_deadline, run_due_timers};
 use rfgui::view::set_default_font_families;
@@ -210,7 +210,7 @@ impl Runner {
             return;
         }
 
-        self.install_tab_listener(canvas, &window);
+        self.install_key_listener(canvas, &window);
         self.install_clipboard_listener(canvas, &window, "copy");
         self.install_clipboard_listener(canvas, &window, "cut");
         self.install_paste_listener(canvas, &window);
@@ -218,9 +218,9 @@ impl Runner {
     }
 
     // Winit cancels every keydown before handing the key to the runner.
-    // Route Tab once, before that listener, and leave browser traversal
-    // available at either end of the viewport.
-    fn install_tab_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
+    // Route Tab and registered commands once, ahead of that listener.
+    // Unmatched keys still take the winit path, including text entry.
+    fn install_key_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
         use rfgui::platform::{Key, Modifiers};
         let slot = self.viewport.clone();
         let mut clipboard = self.clipboard.clone();
@@ -234,13 +234,18 @@ impl Runner {
                 let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
                     return;
                 };
-                if key.key() != "Tab" {
-                    return;
-                }
-                event.stop_immediate_propagation();
                 if event.default_prevented() {
+                    event.stop_immediate_propagation();
                     return;
                 }
+                let tab = key.key() == "Tab";
+                let physical = if tab {
+                    Key::Tab
+                } else {
+                    physical_key_to_rf(
+                        &winit::keyboard::PhysicalKey::from_key_code_attribute_value(&key.code()),
+                    )
+                };
                 let Ok(mut borrowed) = slot.try_borrow_mut() else {
                     return;
                 };
@@ -252,28 +257,37 @@ impl Runner {
                 modifiers.set(Modifiers::CTRL, key.ctrl_key());
                 modifiers.set(Modifiers::ALT, key.alt_key());
                 modifiers.set(Modifiers::META, key.meta_key());
+                if !viewport.has_host_focus()
+                    || (!tab && !viewport.has_shortcut(physical, modifiers))
+                {
+                    return;
+                }
+                event.stop_immediate_propagation();
                 viewport.set_modifiers(modifiers);
                 let input = PlatformKeyEvent {
-                    key: Key::Tab,
-                    characters: None,
+                    key: physical,
+                    characters: (!tab && key.key().chars().count() == 1)
+                        .then(|| SmolStr::new(key.key())),
                     modifiers,
                     repeat: key.repeat(),
                     is_composing: viewport.is_ime_composing() || key.is_composing(),
                     pressed: true,
                     timestamp: rfgui::time::Instant::now(),
                 };
-                viewport.dispatch_app_event(
-                    &AppEvent::Key(input.clone()),
+                let outcome = crate::winit_keyboard::dispatch(
+                    viewport,
+                    &input,
                     PlatformServices {
                         clipboard: &mut clipboard,
                         cursor: &mut cursor,
                         redraw: &redraw,
                     },
+                    true,
                 );
-                let outcome = viewport.dispatch_platform_key_event_outcome(&input);
                 if input.is_composing || !outcome.allows_default() {
                     event.prevent_default();
-                } else if !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
+                } else if tab
+                    && !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
                 {
                     // Tab at the canvas boundary leaves the form. A later
                     // Shift+Tab should enter from the opposite end.
@@ -288,7 +302,7 @@ impl Runner {
                 listener.as_ref().unchecked_ref(),
                 true,
             )
-            .expect("install canvas Tab handler");
+            .expect("install canvas key handler");
         self.dom_input_listeners.push(listener);
     }
 
@@ -485,122 +499,19 @@ impl Runner {
     }
 
     fn handle_keyboard(&mut self, event: KeyEvent) {
-        // Snapshot ingest time first — winit does not carry a hardware event
-        // timestamp, so we record the earliest moment the runner observes the
-        // event. Taken before any decode work so queued events keep ordering.
-        let timestamp = rfgui::time::Instant::now();
-        let pressed = matches!(event.state, ElementState::Pressed);
-        let rf_key = physical_key_to_rf(&event.physical_key);
-        let characters: Option<SmolStr> = event
-            .text
-            .as_ref()
-            .filter(|t| !t.is_empty())
-            .map(|t| SmolStr::new(t.as_str()));
-        let Some((modifiers, composing)) = self
-            .viewport
-            .borrow()
-            .as_ref()
-            .filter(|viewport| viewport.has_host_focus())
-            .map(|viewport| (viewport.modifiers(), viewport.is_ime_composing()))
-        else {
-            return;
-        };
-        let platform_event = PlatformKeyEvent {
-            key: rf_key,
-            characters,
-            modifiers,
-            repeat: event.repeat,
-            is_composing: composing,
-            pressed,
-            timestamp,
-        };
-        let app_event = AppEvent::Key(platform_event.clone());
-        {
-            let mut vp = self.viewport.borrow_mut();
-            if let Some(viewport) = vp.as_mut() {
-                viewport.dispatch_app_event(
-                    &app_event,
-                    PlatformServices {
-                        clipboard: &mut self.clipboard,
-                        cursor: &mut self.cursor_sink,
-                        redraw: &self.redraw,
-                    },
-                );
-                let outcome = viewport.dispatch_platform_key_event_outcome(&platform_event);
-                if !outcome.allows_default() {
-                    return;
-                }
-            }
-        }
-        // Clipboard shortcuts: Cmd/Ctrl+C/X/V. Shift / Alt disqualify so
-        // Ctrl+Shift+C (devtools) and Cmd+Alt+V (format-paste) keep their
-        // raw-key semantics.
-        if pressed
-            && self.dom_input_listeners.is_empty()
-            && !composing
-            && modifiers.command()
-            && !modifiers.shift()
-            && !modifiers.alt()
-        {
-            use rfgui::platform::input::Key;
-            match rf_key {
-                Key::KeyC => {
-                    let mut vp = self.viewport.borrow_mut();
-                    if let Some(viewport) = vp.as_mut() {
-                        let _ = viewport.dispatch_copy_event();
-                    }
-                }
-                Key::KeyX => {
-                    let mut vp = self.viewport.borrow_mut();
-                    if let Some(viewport) = vp.as_mut() {
-                        let _ = viewport.dispatch_cut_event();
-                    }
-                }
-                Key::KeyV => {
-                    let text = self.clipboard.get();
-                    if let Some(text) = text {
-                        if !text.is_empty() {
-                            let mut vp = self.viewport.borrow_mut();
-                            if let Some(viewport) = vp.as_mut() {
-                                let _ = viewport.dispatch_paste_event(text);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if pressed && !composing {
-            if let Some(text) = event.text.as_ref() {
-                if !text.is_empty()
-                    && self
-                        .viewport
-                        .borrow()
-                        .as_ref()
-                        .map(|v| should_dispatch_text(v, text))
-                        .unwrap_or(true)
-                {
-                    let ti = PlatformTextInput {
-                        text: text.to_string(),
-                        input_type: rfgui::platform::PlatformInputType::Typing,
-                        is_composing: false,
-                    };
-                    let ti_event = AppEvent::TextInput(ti.clone());
-                    let mut vp = self.viewport.borrow_mut();
-                    if let Some(viewport) = vp.as_mut() {
-                        viewport.dispatch_app_event(
-                            &ti_event,
-                            PlatformServices {
-                                clipboard: &mut self.clipboard,
-                                cursor: &mut self.cursor_sink,
-                                redraw: &self.redraw,
-                            },
-                        );
-                        let _ = viewport.dispatch_platform_text_input(&ti);
-                    }
-                }
-            }
-        }
+        let mut slot = self.viewport.borrow_mut();
+        let Some(view) = slot.as_mut() else { return };
+        let input = crate::winit_keyboard::translate(view, event);
+        crate::winit_keyboard::dispatch(
+            view,
+            &input,
+            PlatformServices {
+                clipboard: &mut self.clipboard,
+                cursor: &mut self.cursor_sink,
+                redraw: &self.redraw,
+            },
+            !self.dom_input_listeners.is_empty(),
+        );
     }
 
     fn handle_ime(&mut self, ime: Ime) {
@@ -972,30 +883,6 @@ fn lookup_app_canvas() -> Option<HtmlCanvasElement> {
     let document = window()?.document()?;
     let element = document.get_element_by_id("app-canvas")?;
     element.dyn_into::<HtmlCanvasElement>().ok()
-}
-
-/// Return true when a `KeyEvent::text` payload should also be sent down
-/// the text-input path. Shift is allowed because it produces uppercase
-/// letters / symbols; Ctrl, Alt, and Meta remain shortcut modifiers.
-fn should_dispatch_text(viewport: &Viewport, text: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let mut chars = text.chars();
-    let Some(ch) = chars.next() else {
-        return false;
-    };
-    if chars.next().is_some() {
-        return false;
-    }
-    if matches!(ch as u32, 0xF700..=0xF8FF) {
-        return false;
-    }
-    if ch.is_control() {
-        return false;
-    }
-    let modifiers = viewport.modifiers();
-    !(modifiers.ctrl() || modifiers.alt() || modifiers.meta())
 }
 
 /// Read the canvas's CSS box, multiply by the device pixel ratio, and write

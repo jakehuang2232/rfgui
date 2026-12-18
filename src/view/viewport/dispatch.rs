@@ -2702,8 +2702,7 @@ fn dispatch_click_bubble(
     dispatched
 }
 
-/// Bubble a scroll event from `target_key` upward, letting the deepest
-/// ancestor that can scroll consume the delta.
+/// Route focused events through logical input parents up to the modal boundary.
 macro_rules! define_focused_target_bubble {
     ($vis:vis $impl_fn:ident, $event_ty:ty, $dispatch_method:ident) => {
         $vis fn $impl_fn(

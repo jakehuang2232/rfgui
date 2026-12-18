@@ -181,6 +181,12 @@ pub trait App {
 
     fn on_event(&mut self, _event: &AppEvent, _ctx: &mut AppContext<'_>) {}
 
+    /// Fallback commands for this window when no local binding matched.
+    /// Never queried through a modal or exclusive keyboard capture.
+    fn shortcuts(&self) -> Option<&crate::ui::ShortcutMap> {
+        None
+    }
+
     /// Called once after the surface is created and the viewport is ready
     /// to render the first frame. Hooks that need the GPU (texture upload,
     /// font preloading, …) go here.

@@ -687,7 +687,12 @@ impl EventTarget for TextArea {
                     self.insert_text("    ");
                 }
             }
-            Key::KeyA if shortcut => {
+            // Ctrl+Alt can be AltGr. Only the unambiguous select-all
+            // chord may replace an editor selection.
+            Key::KeyA
+                if modifiers.exactly(crate::platform::Modifiers::CTRL)
+                    || modifiers.exactly(crate::platform::Modifiers::META) =>
+            {
                 self.select_all();
             }
             // Vertical motion + clipboard punted to a follow-up pass.

@@ -177,6 +177,20 @@ try {
   await checkComposition(`send('start',''); send('update','${lastPreedit}'); send('end','${last}')`, 'Email length 3');
   const edited = [['textbox','Name',{value:'音'}],['textbox','Email',{value:word + last}]];
   await checkTree('composed', edited);
+  // The same WASM must handle both desktop accelerator conventions.
+  async function focusName(modifier) {
+    await evaluate("document.title = 'No field event'");
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', {
+        type, key:'k', code:'KeyK', windowsVirtualKeyCode:75, modifiers:modifier
+      }, sessionId);
+    }
+    await expectModalFocus('focus Name', 'Name');
+    await tab(false,'app-canvas','Email');
+  }
+  await focusName(2);
+  await focusName(4);
+  await checkTree('shortcut focus', edited);
   // Opening and closing require an RSX commit. Wait for the actual focus
   // notification, without relying on a specific GPU frame duration.
   async function modalKey(key, code, expected) {
@@ -200,6 +214,11 @@ try {
   }
   await modalKey('F2',113,'Back');
   await checkTree('modal', [['dialog','Keyboard help'],['button','Back'],['button','Done']], fields);
+  // The underlying form must not switch the active dialog on F4.
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await call('Input.dispatchKeyEvent', {type, key:'F4', code:'F4', windowsVirtualKeyCode:115}, sessionId);
+  }
+  await checkTree('shortcut scope', [['dialog','Keyboard help']], [['dialog','Controls']]);
   await tab(true,'app-canvas','Done');
   await tab(false,'app-canvas','Back');
   // Click the page margin outside the dialog but inside the canvas. If
