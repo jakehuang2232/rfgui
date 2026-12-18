@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.11"
 dependencies = [
  "bitflags 2.11.0",
  "bytemuck",
@@ -3067,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui-rsx"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
