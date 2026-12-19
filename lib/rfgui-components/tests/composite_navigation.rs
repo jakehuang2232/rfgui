@@ -80,9 +80,10 @@ fn select_previews_enabled_choices_then_commits_or_cancels_without_blur() {
     tap(&mut v, Key::Tab);
     let trigger = focus(&v);
     draw(&mut v, tree);
-    assert_eq!(children(&v, trigger).len(), 2);
+    assert_eq!(children(&v, trigger).len(), 1);
     tap(&mut v, Key::ArrowDown);
     draw(&mut v, tree);
+    assert_eq!(children(&v, trigger).len(), 2);
     assert_eq!(value.snapshot().get(), "A");
     assert_eq!(focus(&v), trigger);
     tap(&mut v, Key::Escape);
