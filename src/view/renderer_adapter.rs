@@ -786,14 +786,10 @@ pub fn commit_descriptor_tree(
     key
 }
 
-/// Walk `path` indices through `arena.children_of` to resolve the target key.
+/// Follow one child per path step without copying the sibling list.
 pub(crate) fn resolve_path(arena: &NodeArena, root: NodeKey, path: &[usize]) -> Option<NodeKey> {
-    let mut current = root;
-    for &idx in path {
-        let children = arena.children_of(current);
-        current = *children.get(idx)?;
-    }
-    Some(current)
+    path.iter()
+        .try_fold(root, |parent, &index| arena.child_key_at(parent, index))
 }
 
 /// Commit `desc` as a new child of `parent` at `index`, keeping both

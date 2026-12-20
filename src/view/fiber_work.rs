@@ -76,83 +76,21 @@ pub struct DescriptorContext<'a> {
     pub viewport_height: f32,
 }
 
-/// Walk `root` along `index_path` (OLD-tree child indices from the
-/// reconciler). Returns `None` if any index is out of bounds or the
-/// reached node doesn't have a `children()` slot (text leaves).
-///
-/// M5 #5/#6 happy-path assumption: the NEW tree has the same index
-/// structure above the insertion point as the OLD tree. If that
-/// breaks (structural change higher up), the walk silently misaligns;
-/// the resulting descriptor would be wrong. We guard by returning
-/// `None` when indices don't exist, but **do not** currently validate
-/// node identity along the way. Callers should downgrade to the full
-/// rebuild on any irregular patch shape.
-/// Count this node's flattened arena-leaf descendants. Fragments are
-/// transparent — they contribute the sum of their children. Element /
-/// Count this node's flattened arena-leaf descendants. Fragments are
-/// transparent — they contribute the sum of their children. Element /
-/// Text nodes contribute exactly one leaf. Used by `rsx_to_arena_path`
-/// to skip Fragment indices that reconciler paths retain but the arena
-/// flattens away.
-fn count_arena_leaves(node: &RsxNode) -> usize {
-    match node {
-        RsxNode::Fragment(frag) => frag.children.iter().map(count_arena_leaves).sum(),
-        _ => 1,
-    }
-}
+mod arena_paths;
+pub(crate) use arena_paths::ArenaPathIndex;
 
-/// Translate a reconciler-space `rsx_path` (indices through rsx
-/// children including Fragment nodes) to an arena-space path (indices
-/// through the flattened arena children). Walks `root` rsx tree,
-/// summing flattened leaf counts for preceding siblings whenever
-/// descending past a Fragment.
-///
-/// Returns `None` if the path strays off the rsx tree (out-of-bounds
-/// or hits a childless node too early). Terminates on rsx-leaf targets
-/// (Elements) by emitting a final arena step and stopping; terminates
-/// on Fragment targets without emitting a final step (Fragment has no
-/// arena presence of its own).
-///
-/// Resolution of an rsx-space path against the arena-flattened tree.
+#[cfg(test)]
 pub(crate) enum ArenaPathResolution {
-    /// Path resolves to an arena node at this index chain.
     Arena(Vec<usize>),
-    /// Path is malformed (out of bounds / hits a childless node
-    /// prematurely).
     Invalid,
 }
 
+#[cfg(test)]
 pub(crate) fn rsx_to_arena_path(root: &RsxNode, rsx_path: &[usize]) -> ArenaPathResolution {
-    let mut arena_path = Vec::with_capacity(rsx_path.len());
-    let mut node = root;
-    let mut offset: usize = 0;
-    for &rsx_idx in rsx_path {
-        let Some(children) = node.children() else {
-            return ArenaPathResolution::Invalid;
-        };
-        if rsx_idx >= children.len() {
-            return ArenaPathResolution::Invalid;
-        }
-        for child in &children[..rsx_idx] {
-            offset += count_arena_leaves(child);
-        }
-        let target = &children[rsx_idx];
-        match target {
-            RsxNode::Fragment(_) => {
-                // Fragment is arena-transparent: stay at the same
-                // arena level, carrying `offset` forward so subsequent
-                // rsx siblings inside this Fragment resolve into the
-                // parent's flattened arena child list.
-                node = target;
-            }
-            _ => {
-                arena_path.push(offset);
-                offset = 0;
-                node = target;
-            }
-        }
+    match ArenaPathIndex::new(root).translate(rsx_path) {
+        Some(path) => ArenaPathResolution::Arena(path.to_vec()),
+        None => ArenaPathResolution::Invalid,
     }
-    ArenaPathResolution::Arena(arena_path)
 }
 
 fn walk_rsx_by_index_path<'a>(root: &'a RsxNode, index_path: &[usize]) -> Option<&'a RsxNode> {
@@ -322,7 +260,7 @@ pub fn patch_to_fiber_work(
 /// Track 1 #10 extension: same as `patch_to_fiber_work` but accepts
 /// the per-root OLD rsx tree so the dispatcher can:
 /// (a) translate rsx-space paths to arena-space via
-///     `rsx_to_arena_path` before `resolve_path`, and
+///     `ArenaPathIndex` before `resolve_path`, and
 /// (b) keep the rsx-space path for `walk_rsx_by_index_path*`
 ///     (which walks the rsx tree, not the arena).
 ///
@@ -337,13 +275,14 @@ pub fn patch_to_fiber_work_with_rsx(
     per_root_old_rsx: Option<&RsxNode>,
     per_root_new_rsx: Option<&RsxNode>,
 ) -> Option<FiberWork> {
+    let mut paths = per_root_old_rsx.map(ArenaPathIndex::new);
     patch_to_fiber_work_with_rsx_at_root(
         patch,
         _id_to_key,
         arena,
         root,
         ctx,
-        per_root_old_rsx,
+        paths.as_mut(),
         per_root_new_rsx,
         None,
     )
@@ -355,14 +294,13 @@ fn patch_to_fiber_work_with_rsx_at_root(
     arena: &NodeArena,
     root: NodeKey,
     ctx: Option<&DescriptorContext<'_>>,
-    per_root_old_rsx: Option<&RsxNode>,
+    mut paths: Option<&mut ArenaPathIndex<'_>>,
     per_root_new_rsx: Option<&RsxNode>,
     new_root_index: Option<usize>,
 ) -> Option<FiberWork> {
     // When per-root rsx is available, map rsx paths → arena paths for
     // the `resolve_path` calls below. rsx-path is still passed to
     // `walk_rsx_by_index_path*` which needs rsx-space indices.
-    let arena_path_for = |rsx_path: &[usize]| old_rsx_arena_path(per_root_old_rsx, rsx_path);
     match patch {
         Patch::ReplaceRoot(new_node) => {
             // Need DescriptorContext — without it we can't build the
@@ -439,7 +377,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 arena,
                 root,
                 ctx,
-                per_root_old_rsx,
+                paths.as_deref_mut(),
                 new_root_index,
             )?;
             // 軌 1 #5: Fragment new-node → N descriptors at the replaced
@@ -450,13 +388,17 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 // Resolve the target the same way the sibling `Update` arm
                 // does, then take its parent from the arena. Deriving the
                 // parent by splitting the translated path instead can name a
-                // different node than `parent_key`: `arena_path_for` is an
+                // different node than `parent_key`: `old_rsx_arena_path` is an
                 // rsx-to-arena translation that may not preserve length, so
                 // splitting after translating is not the same as translating
                 // the already-split parent. When the target is itself an
                 // arena root the split leaves an empty parent path, which
                 // resolves back to the root and selects one of its children.
-                let key = resolve_path(arena, root, &arena_path_for(&path)?)?;
+                let key = resolve_path(
+                    arena,
+                    root,
+                    old_rsx_arena_path(paths.as_deref_mut(), &path)?,
+                )?;
                 return Some(FiberWork::Delete {
                     parent: arena.parent_of(key),
                     key,
@@ -473,8 +415,8 @@ fn patch_to_fiber_work_with_rsx_at_root(
             changed,
             removed,
         } => {
-            let arena_path = arena_path_for(&path)?;
-            let key = resolve_path(arena, root, &arena_path)?;
+            let arena_path = old_rsx_arena_path(paths.as_deref_mut(), &path)?;
+            let key = resolve_path(arena, root, arena_path)?;
             Some(FiberWork::Update {
                 key,
                 changed,
@@ -492,8 +434,8 @@ fn patch_to_fiber_work_with_rsx_at_root(
             // parent path: if the parent arena node is a Text or
             // TextArea host, route the SetText to *that* key so
             // `apply_set_text_work` can call `set_text` on the host.
-            let arena_path = arena_path_for(&path)?;
-            if let Some(key) = resolve_path(arena, root, &arena_path) {
+            let arena_path = old_rsx_arena_path(paths.as_deref_mut(), &path)?;
+            if let Some(key) = resolve_path(arena, root, arena_path) {
                 Some(FiberWork::SetText { key, text })
             } else if !arena_path.is_empty() {
                 let parent_arena_path = &arena_path[..arena_path.len() - 1];
@@ -517,7 +459,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 arena,
                 root,
                 ctx,
-                per_root_old_rsx,
+                paths.as_deref_mut(),
                 per_root_new_rsx,
                 new_root_index,
             )?;
@@ -547,10 +489,9 @@ fn patch_to_fiber_work_with_rsx_at_root(
         // taken as the arena index; batches translate through
         // `translate_rooted_patches_all_or_nothing`, which keeps one.
         Patch::RemoveChild { parent_path, index } => {
-            let parent_arena_path = arena_path_for(&parent_path)?;
-            let parent = resolve_path(arena, root, &parent_arena_path)?;
-            let children = arena.children_of(parent);
-            let key = *children.get(index)?;
+            let parent_arena_path = old_rsx_arena_path(paths.as_deref_mut(), &parent_path)?;
+            let parent = resolve_path(arena, root, parent_arena_path)?;
+            let key = arena.child_key_at(parent, index)?;
             Some(FiberWork::Delete {
                 parent: Some(parent),
                 key,
@@ -561,10 +502,9 @@ fn patch_to_fiber_work_with_rsx_at_root(
             from,
             to,
         } => {
-            let parent_arena_path = arena_path_for(&parent_path)?;
-            let parent = resolve_path(arena, root, &parent_arena_path)?;
-            let children = arena.children_of(parent);
-            let key = *children.get(from)?;
+            let parent_arena_path = old_rsx_arena_path(paths.as_deref_mut(), &parent_path)?;
+            let parent = resolve_path(arena, root, parent_arena_path)?;
+            let key = arena.child_key_at(parent, from)?;
             Some(FiberWork::Move {
                 parent,
                 key,
@@ -577,16 +517,13 @@ fn patch_to_fiber_work_with_rsx_at_root(
 
 /// `rsx_path` through the per-root old tree, as a path through the arena.
 /// Without an old tree the two coincide.
-fn old_rsx_arena_path(
-    per_root_old_rsx: Option<&RsxNode>,
-    rsx_path: &[usize],
-) -> Option<Vec<usize>> {
-    match per_root_old_rsx {
-        None => Some(rsx_path.to_vec()),
-        Some(old) => match rsx_to_arena_path(old, rsx_path) {
-            ArenaPathResolution::Arena(path) => Some(path),
-            ArenaPathResolution::Invalid => None,
-        },
+fn old_rsx_arena_path<'a>(
+    paths: Option<&'a mut ArenaPathIndex<'_>>,
+    rsx_path: &'a [usize],
+) -> Option<&'a [usize]> {
+    match paths {
+        None => Some(rsx_path),
+        Some(index) => index.translate(rsx_path),
     }
 }
 
@@ -658,7 +595,7 @@ fn inserted_child_descriptors(
     arena: &NodeArena,
     root: NodeKey,
     ctx: Option<&DescriptorContext<'_>>,
-    per_root_old_rsx: Option<&RsxNode>,
+    paths: Option<&mut ArenaPathIndex<'_>>,
     per_root_new_rsx: Option<&RsxNode>,
     new_root_index: Option<usize>,
 ) -> Option<(NodeKey, Vec<ElementDescriptor>)> {
@@ -668,11 +605,13 @@ fn inserted_child_descriptors(
     // wrapper `patches_to_fiber_works`) thus keep the pre-M5 behaviour.
     let ctx = ctx?;
 
+    let walk_old_root = paths.as_ref().map(|index| index.root).or(ctx.old_rsx_root);
+
     // 1) Resolve the arena parent. parent_path is rsx-space from the
     //    reconciler; translate it so Fragment mid-tree parents land on the
     //    right arena key.
-    let parent_arena_path = old_rsx_arena_path(per_root_old_rsx, parent_path)?;
-    let parent_key = resolve_path(arena, root, &parent_arena_path)?;
+    let parent_arena_path = old_rsx_arena_path(paths, parent_path)?;
+    let parent_key = resolve_path(arena, root, parent_arena_path)?;
 
     // 2) Walk the NEW rsx tree along the SAME OLD rsx-space path to find
     //    the parent node. 軌 1 #6: when an old-tree snapshot is available,
@@ -683,7 +622,6 @@ fn inserted_child_descriptors(
     //    but reconcile_multi emits paths relative to each root_index
     //    subtree; walking from the full root misaligns by one level for
     //    root_index > 0.
-    let walk_old_root: Option<&RsxNode> = per_root_old_rsx.or(ctx.old_rsx_root);
     let walk_new_root: &RsxNode = per_root_new_rsx.unwrap_or(ctx.new_rsx_root);
     let new_parent_rsx = match walk_old_root {
         Some(old) => walk_rsx_by_index_path_validated(old, walk_new_root, parent_path)?,
@@ -730,14 +668,14 @@ fn replacement_descriptors(
     arena: &NodeArena,
     root: NodeKey,
     ctx: Option<&DescriptorContext<'_>>,
-    per_root_old_rsx: Option<&RsxNode>,
+    paths: Option<&mut ArenaPathIndex<'_>>,
     new_root_index: Option<usize>,
 ) -> Option<(NodeKey, Vec<ElementDescriptor>)> {
     let ctx = ctx?;
     // Non-empty path: reconciler emits ReplaceRoot for path==[].
     let (_, parent_path) = path.split_last()?;
-    let parent_arena_path = old_rsx_arena_path(per_root_old_rsx, parent_path)?;
-    let parent_key = resolve_path(arena, root, &parent_arena_path)?;
+    let parent_arena_path = old_rsx_arena_path(paths, parent_path)?;
+    let parent_key = resolve_path(arena, root, parent_arena_path)?;
     // Rebuild the inherited cascade at the arena parent so the new subtree
     // sees the same ancestor style the cold path would.
     let inherited = crate::view::renderer_adapter::style_cascade_at_parent(
@@ -840,21 +778,25 @@ pub fn translate_rooted_patches_all_or_nothing(
     // dispatcher resolves to the right currently-live NodeKey.
     let mut permutation: Option<Vec<usize>> = None;
     let mut slots = child_slots::ChildSlotTracker::default();
+    let mut path_indices = old_roots
+        .iter()
+        .map(|&root| ArenaPathIndex::new(root))
+        .collect::<Vec<_>>();
     for rp in patches {
         let old_index = |root_index: usize| match &permutation {
             Some(perm) => perm.get(root_index).copied(),
             None => Some(root_index),
         };
-        let root = match &rp.patch {
-            Patch::ReplaceAllRoots(_) => roots.first().copied().unwrap_or(NodeKey::default()),
+        let (root, mut paths) = match &rp.patch {
+            Patch::ReplaceAllRoots(_) => (roots.first().copied().unwrap_or_default(), None),
             Patch::ReorderRoots(mapping) => {
                 // The permutation moves whole roots, so every root must
                 // hold exactly one arena root.
-                if !one_to_one {
+                if !one_to_one || mapping.iter().any(|&index| index >= runs.len()) {
                     return None;
                 }
                 permutation = Some(mapping.clone());
-                roots.first().copied().unwrap_or(NodeKey::default())
+                (roots.first().copied().unwrap_or_default(), None)
             }
             Patch::ReplaceRoot(new_node) => {
                 if last_replaced.is_some_and(|last| last >= rp.root_index) {
@@ -863,14 +805,14 @@ pub fn translate_rooted_patches_all_or_nothing(
                 last_replaced = Some(rp.root_index);
                 let run = runs.get(old_index(rp.root_index)?)?.clone();
                 let descriptors = replace_root_descriptors(ctx?, Some(rp.root_index), new_node)?;
-                // The run sits after the runs of the roots before it, in
-                // the order any leading ReorderRoots left them, as earlier
-                // replacements resized them.
-                let mut position = 0;
-                for index in 0..rp.root_index {
-                    position += runs.get(old_index(index)?)?.len();
-                }
-                position = position + root_count - roots.len();
+                // Runs already contain the flattened prefix. A permutation
+                // is only admitted for unit runs, in their new order.
+                let start = if permutation.is_some() {
+                    rp.root_index
+                } else {
+                    run.start
+                };
+                let position = start + root_count - roots.len();
                 root_count = root_count + descriptors.len() - run.len();
                 // An empty root set leaves nothing for the dispatch loop.
                 if root_count == 0 {
@@ -884,13 +826,17 @@ pub fn translate_rooted_patches_all_or_nothing(
                 continue;
             }
             _ => {
-                let run = runs.get(old_index(rp.root_index)?)?;
+                let old_root_index = old_index(rp.root_index)?;
+                let run = runs.get(old_root_index)?;
                 // Paths inside a Fragment root are not mapped onto its
                 // run of arena roots.
                 if run.len() != 1 {
                     return None;
                 }
-                roots[run.start]
+                (
+                    roots[run.start],
+                    Some(path_indices.get_mut(old_root_index)?),
+                )
             }
         };
         // Rewrite patch paths from rsx-space (reconciler emits paths
@@ -899,16 +845,7 @@ pub fn translate_rooted_patches_all_or_nothing(
         // this translation `resolve_path` walks the wrong arena
         // children for any subtree whose ancestors contain mid-tree
         // Fragments.
-        let per_root_old_rsx: Option<&RsxNode> = match &rp.patch {
-            Patch::ReplaceAllRoots(_) | Patch::ReorderRoots(_) | Patch::ReplaceRoot(_) => None,
-            _ => {
-                let old_root_idx = match &permutation {
-                    Some(perm) => *perm.get(rp.root_index)?,
-                    None => rp.root_index,
-                };
-                old_roots.get(old_root_idx).copied()
-            }
-        };
+        let per_root_old_rsx = paths.as_ref().map(|index| index.root);
         // NEW-side per-root tree (post-reorder index). InsertChild walks
         // NEW rsx by parent_path; patch paths are root_index-relative,
         // so use per-root NEW subtree, not ctx.new_rsx_root (full root).
@@ -919,11 +856,11 @@ pub fn translate_rooted_patches_all_or_nothing(
         // Track 1 #10 fix: do NOT pre-translate paths. The dispatcher
         // (`patch_to_fiber_work_with_rsx`) needs the rsx-space path
         // for NEW-tree walks (InsertChild) and internally maps
-        // rsx → arena via `rsx_to_arena_path` for `resolve_path`.
+        // rsx → arena via `ArenaPathIndex` for `resolve_path`.
         let mut translate = |patch: &Patch| -> Option<Vec<FiberWork>> {
             // Structural patches go through the slot image of their child
             // list, which knows the arena run each rsx child holds.
-            if let Some(old_rsx) = per_root_old_rsx
+            if let Some(old_paths) = paths.as_deref_mut()
                 && matches!(
                     patch,
                     Patch::InsertChild { .. }
@@ -932,15 +869,15 @@ pub fn translate_rooted_patches_all_or_nothing(
                         | Patch::ReplaceNode { .. }
                 )
             {
-                let scope = child_slots::RootScope {
+                let mut scope = child_slots::RootScope {
                     arena,
                     root,
                     ctx,
-                    old_rsx,
+                    old_paths,
                     new_rsx: per_root_new_rsx,
                     new_root_index: Some(rp.root_index),
                 };
-                return slots.translate(patch, &scope);
+                return slots.translate(patch, &mut scope);
             }
             patch_to_fiber_work_with_rsx_at_root(
                 patch.clone(),
@@ -948,7 +885,7 @@ pub fn translate_rooted_patches_all_or_nothing(
                 arena,
                 root,
                 ctx,
-                per_root_old_rsx,
+                paths.as_deref_mut(),
                 per_root_new_rsx,
                 Some(rp.root_index),
             )
@@ -1109,12 +1046,9 @@ const TEXT_CASCADING_PROPS: &[crate::style::PropertyId] = &[
     crate::style::PropertyId::VerticalAlign,
 ];
 
-/// Does `key`'s arena node have any descendant? Cheap check:
-/// `children_of(key).is_empty()` — enough to decide whether a
-/// text-cascading style change could reach a Text/TextArea leaf and
-/// therefore needs the full-rebuild fallback.
+/// A text-cascading style change can reach a descendant only if a child exists.
 fn arena_has_descendants(arena: &NodeArena, key: NodeKey) -> bool {
-    !arena.children_of(key).is_empty()
+    arena.child_key_at(key, 0).is_some()
 }
 
 /// Peek at the Element at `key` (if any) and report whether its

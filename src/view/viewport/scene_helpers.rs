@@ -281,6 +281,7 @@ impl Viewport {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn arena_key_for_rsx_path(
         arena: &crate::view::node_arena::NodeArena,
         root_keys: &[crate::view::node_arena::NodeKey],
@@ -330,6 +331,12 @@ impl Viewport {
         if old_roots.len() != self.scene.ui_root_keys.len() || new_roots.len() != old_roots.len() {
             return Ok(false);
         }
+        // Patches are already root-relative. Reuse the flattened child
+        // offsets across the batch, keeping the new tree for placement.
+        let mut paths = new_roots
+            .into_iter()
+            .map(crate::view::fiber_work::ArenaPathIndex::new)
+            .collect::<Vec<_>>();
         let mut updates = Vec::with_capacity(patches.len());
         for rooted in patches {
             let Patch::UpdateElementProps {
@@ -355,20 +362,13 @@ impl Viewport {
                 return Ok(false);
             };
             let style = style.unwrap_or_default();
-            let full_path;
-            let path = if matches!(root, RsxNode::Fragment(_)) {
-                full_path = std::iter::once(rooted.root_index)
-                    .chain(path.iter().copied())
-                    .collect::<Vec<_>>();
-                &full_path
-            } else {
-                path
+            let Some(arena_path) = paths[rooted.root_index].translate(path) else {
+                return Ok(false);
             };
-            let Some(target_key) = Self::arena_key_for_rsx_path(
+            let Some(target_key) = crate::view::renderer_adapter::resolve_path(
                 &self.scene.node_arena,
-                &self.scene.ui_root_keys,
-                root,
-                path,
+                self.scene.ui_root_keys[rooted.root_index],
+                arena_path,
             ) else {
                 return Ok(false);
             };

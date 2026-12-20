@@ -12,18 +12,17 @@
 //! holding it, so that list is still in its old order while they apply.
 
 use super::{
-    ArenaPathResolution, DescriptorContext, FiberWork, NodeArena, NodeKey, Patch, RsxNode,
-    inserted_child_descriptors, replacement_descriptors, resolve_path, rsx_to_arena_path,
-    walk_rsx_by_index_path,
+    ArenaPathIndex, DescriptorContext, FiberWork, NodeArena, NodeKey, Patch, RsxNode,
+    inserted_child_descriptors, replacement_descriptors, resolve_path, walk_rsx_by_index_path,
 };
 use rustc_hash::FxHashMap;
 
 /// One root's trees and arena handle for the patches being translated.
-pub(super) struct RootScope<'a, 'c> {
+pub(super) struct RootScope<'a, 'c, 'tree> {
     pub(super) arena: &'a NodeArena,
     pub(super) root: NodeKey,
     pub(super) ctx: Option<&'a DescriptorContext<'c>>,
-    pub(super) old_rsx: &'a RsxNode,
+    pub(super) old_paths: &'a mut ArenaPathIndex<'tree>,
     pub(super) new_rsx: Option<&'a RsxNode>,
     pub(super) new_root_index: Option<usize>,
 }
@@ -53,7 +52,7 @@ impl ChildSlotTracker {
     pub(super) fn translate(
         &mut self,
         patch: &Patch,
-        scope: &RootScope<'_, '_>,
+        scope: &mut RootScope<'_, '_, '_>,
     ) -> Option<Vec<FiberWork>> {
         match patch {
             Patch::RemoveChild { parent_path, index } => {
@@ -117,7 +116,7 @@ impl ChildSlotTracker {
                     scope.arena,
                     scope.root,
                     scope.ctx,
-                    Some(scope.old_rsx),
+                    Some(&mut *scope.old_paths),
                     scope.new_rsx,
                     scope.new_root_index,
                 )?;
@@ -159,7 +158,7 @@ impl ChildSlotTracker {
                     scope.arena,
                     scope.root,
                     scope.ctx,
-                    Some(scope.old_rsx),
+                    Some(&mut *scope.old_paths),
                     scope.new_root_index,
                 )?;
                 let base = self.offset(scope, parent_path)?;
@@ -200,14 +199,18 @@ impl ChildSlotTracker {
     }
 
     /// The key of the list at `path`, read from the arena on first use.
-    fn list(&mut self, scope: &RootScope<'_, '_>, path: &[usize]) -> Option<(NodeKey, Vec<usize>)> {
+    fn list(
+        &mut self,
+        scope: &mut RootScope<'_, '_, '_>,
+        path: &[usize],
+    ) -> Option<(NodeKey, Vec<usize>)> {
         let list_key = (scope.root, path.to_vec());
         if self.lists.contains_key(&list_key) {
             return Some(list_key);
         }
         // The deepest element on the path owns the arena children of every
         // fragment list below it; read them all at once.
-        let mut node = scope.old_rsx;
+        let mut node = scope.old_paths.root;
         let mut owner_len = 0;
         for (depth, &index) in path.iter().enumerate() {
             node = node.children()?.get(index)?;
@@ -217,13 +220,9 @@ impl ChildSlotTracker {
         }
         let owner_path = &path[..owner_len];
         if !self.lists.contains_key(&(scope.root, owner_path.to_vec())) {
-            let owner = walk_rsx_by_index_path(scope.old_rsx, owner_path)?;
-            let ArenaPathResolution::Arena(arena_path) =
-                rsx_to_arena_path(scope.old_rsx, owner_path)
-            else {
-                return None;
-            };
-            let parent = resolve_path(scope.arena, scope.root, &arena_path)?;
+            let owner = walk_rsx_by_index_path(scope.old_paths.root, owner_path)?;
+            let arena_path = scope.old_paths.translate(owner_path)?;
+            let parent = resolve_path(scope.arena, scope.root, arena_path)?;
             let keys = scope.arena.children_of(parent);
             let mut lists = FxHashMap::default();
             let mut next = 0;
@@ -247,8 +246,8 @@ impl ChildSlotTracker {
     }
 
     /// The arena index, within its arena parent, of the list's first child.
-    fn offset(&self, scope: &RootScope<'_, '_>, path: &[usize]) -> Option<usize> {
-        let node = walk_rsx_by_index_path(scope.old_rsx, path)?;
+    fn offset(&self, scope: &RootScope<'_, '_, '_>, path: &[usize]) -> Option<usize> {
+        let node = walk_rsx_by_index_path(scope.old_paths.root, path)?;
         if !matches!(node, RsxNode::Fragment(_)) {
             return Some(0);
         }
