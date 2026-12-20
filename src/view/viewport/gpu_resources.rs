@@ -599,60 +599,59 @@ impl Viewport {
             .frame
             .frame_buffer_pool
             .iter()
-            .map(|(&(allocation, _), entry)| (allocation, entry.buffer.clone()))
+            .map(|(&(slot, _), entry)| {
+                let index = match slot {
+                    BufferPoolSlot::Compiled(index)
+                    | BufferPoolSlot::External(AllocationId(index)) => index,
+                };
+                (index, entry.buffer.clone())
+            })
             .collect::<Vec<_>>();
-        buffers.sort_by_key(|(allocation, _)| *allocation);
+        buffers.sort_by_key(|(slot, _)| *slot);
         buffers
     }
 
     pub(crate) fn acquire_frame_buffer(
         &mut self,
-        allocation_id: AllocationId,
+        slot: BufferPoolSlot,
         desc: BufferDesc,
     ) -> Option<wgpu::Buffer> {
         let device = self.gpu.device.as_ref()?;
-        // Allocation ids move between passes, and between uniform, storage
-        // and vertex use, when the scene changes, so a pool keyed by id with
-        // an exact size recreated most buffers whenever a page mounted. Key
-        // by id and usage, keep a buffer while it is large enough, but not
-        // one far larger, so a spike does not pin its memory. Users bind
-        // whole buffers and draw explicit counts; uploads are still bounded
-        // by `desc.size`.
-        let key = (allocation_id.0, desc.usage);
+        // Reuse capacity across size changes within a usage, but avoid
+        // pinning a large spike. Uploads remain bounded by the declared size.
+        let key = (slot, desc.usage);
         let capacity = desc.size.max(1).next_power_of_two();
         let frame_number = self.frame.frame_number;
-        let reuse = match self.frame.frame_buffer_pool.get_mut(&key) {
-            Some(entry) if entry.size >= desc.size.max(1) && entry.size <= capacity * 4 => {
-                entry.last_used_frame = frame_number;
-                true
+        if let Some(entry) = self.frame.frame_buffer_pool.get_mut(&key)
+            && entry.size >= desc.size.max(1)
+            && entry.size <= capacity.saturating_mul(4)
+        {
+            entry.last_used_frame = frame_number;
+            #[cfg(test)]
+            {
+                entry.label = desc.label;
             }
-            _ => false,
-        };
-        if !reuse {
-            let usage = desc.usage | wgpu::BufferUsages::COPY_DST;
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: desc.label,
-                size: capacity,
-                usage,
-                mapped_at_creation: false,
-            });
-            if let Some(old) = self.frame.frame_buffer_pool.insert(
-                key,
-                FrameBufferEntry {
-                    buffer: buffer.clone(),
-                    size: capacity,
-                    last_used_frame: frame_number,
-                    #[cfg(test)]
-                    label: desc.label,
-                },
-            ) {
-                old.buffer.destroy();
-            }
+            return Some(entry.buffer.clone());
         }
-        self.frame
-            .frame_buffer_pool
-            .get(&key)
-            .map(|entry| entry.buffer.clone())
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: desc.label,
+            size: capacity,
+            usage: desc.usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if let Some(old) = self.frame.frame_buffer_pool.insert(
+            key,
+            FrameBufferEntry {
+                buffer: buffer.clone(),
+                size: capacity,
+                last_used_frame: frame_number,
+                #[cfg(test)]
+                label: desc.label,
+            },
+        ) {
+            old.buffer.destroy();
+        }
+        Some(buffer)
     }
 
     /// Releases pooled frame buffers no frame has used for a while.
@@ -670,7 +669,7 @@ impl Viewport {
 
     pub(crate) fn upload_frame_buffer(
         &mut self,
-        allocation_id: AllocationId,
+        slot: BufferPoolSlot,
         desc: BufferDesc,
         offset: u64,
         data: &[u8],
@@ -681,7 +680,7 @@ impl Viewport {
         if offset % wgpu::COPY_BUFFER_ALIGNMENT != 0 {
             return false;
         }
-        let Some(buffer) = self.acquire_frame_buffer(allocation_id, desc) else {
+        let Some(buffer) = self.acquire_frame_buffer(slot, desc) else {
             return false;
         };
         let align = wgpu::COPY_BUFFER_ALIGNMENT as usize;

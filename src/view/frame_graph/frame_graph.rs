@@ -1,4 +1,5 @@
 mod depth_stencil_store;
+mod texture_slots;
 use depth_stencil_store::DepthStencilStores;
 
 #[cfg(test)]
@@ -23,7 +24,7 @@ use crate::view::render_pass::{
     ComputeCtx, ComputePass, ComputePassWrapper, GraphicsCtx, GraphicsPass, GraphicsPassWrapper,
     PassNodeDyn, TransferCtx, TransferPass, TransferPassWrapper,
 };
-use crate::view::viewport::Viewport;
+use crate::view::viewport::{BufferPoolSlot, Viewport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceHandle {
@@ -33,6 +34,16 @@ pub enum ResourceHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AllocationId(pub u32);
+
+/// Graph identity is global across resource kinds. Pool slots count live
+/// buffers of one usage only, independently of texture and other usage counts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BufferAllocation {
+    id: AllocationId,
+    slot: u32,
+}
+
+type BufferAllocations = FxHashMap<BufferHandle, BufferAllocation>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
@@ -1025,7 +1036,7 @@ pub struct CompiledGraph {
     pub resource_transitions: Vec<CompiledResourceTransition>,
     pub resource_timelines: Vec<CompiledResourceTimeline>,
     texture_allocation_ids: FxHashMap<TextureHandle, AllocationId>,
-    buffer_allocation_ids: FxHashMap<BufferHandle, AllocationId>,
+    buffer_bindings: BufferAllocations,
     texture_stable_keys: FxHashMap<TextureHandle, PersistentTextureKey>,
     depth_stencil_stores: DepthStencilStores,
 }
@@ -1811,7 +1822,7 @@ impl FrameGraph {
             &buffers,
             &compiled_graph.texture_allocation_ids,
             &compiled_graph.texture_stable_keys,
-            &compiled_graph.buffer_allocation_ids,
+            &compiled_graph.buffer_bindings,
         );
         let prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
         let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
@@ -1896,7 +1907,7 @@ impl FrameGraph {
             &buffers,
             &compiled_graph.texture_allocation_ids,
             &compiled_graph.texture_stable_keys,
-            &compiled_graph.buffer_allocation_ids,
+            &compiled_graph.buffer_bindings,
         );
         profile.prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
         let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
@@ -2368,7 +2379,7 @@ impl FrameGraph {
             * 1000.0;
 
         let build_compiled_resources_started_at = Instant::now();
-        let (resources, allocation_plan, texture_allocation_ids, buffer_allocation_ids) =
+        let (resources, allocation_plan, texture_allocation_ids, buffer_bindings) =
             self.build_compiled_resources(&live_passes, &ordered_passes);
         let build_compiled_resources_ms =
             build_compiled_resources_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -2425,7 +2436,7 @@ impl FrameGraph {
             resource_transitions,
             resource_timelines,
             texture_allocation_ids,
-            buffer_allocation_ids,
+            buffer_bindings,
             texture_stable_keys,
         };
         let profile = CompileGraphProfile {
@@ -2889,7 +2900,7 @@ impl FrameGraph {
         Vec<CompiledResource>,
         AllocationPlan,
         FxHashMap<TextureHandle, AllocationId>,
-        FxHashMap<BufferHandle, AllocationId>,
+        BufferAllocations,
     ) {
         let ordered_positions = ordered_passes
             .iter()
@@ -2939,7 +2950,7 @@ impl FrameGraph {
             ResourceHandle::Texture(handle) => (0, handle.0),
             ResourceHandle::Buffer(handle) => (1, handle.0),
         });
-        let (allocation_plan, texture_allocation_ids, buffer_allocation_ids) =
+        let (allocation_plan, texture_allocation_ids, buffer_bindings) =
             build_allocation_plan(&ordered, ordered_passes, self);
 
         for resource in &mut ordered {
@@ -2948,7 +2959,7 @@ impl FrameGraph {
                     resource.allocation_id = texture_allocation_ids.get(&handle).copied();
                 }
                 ResourceHandle::Buffer(handle) => {
-                    resource.allocation_id = buffer_allocation_ids.get(&handle).copied();
+                    resource.allocation_id = buffer_bindings.get(&handle).map(|binding| binding.id);
                 }
             }
             if resource.lifetime == ResourceLifetime::Imported {
@@ -2960,7 +2971,7 @@ impl FrameGraph {
             ordered,
             allocation_plan,
             texture_allocation_ids,
-            buffer_allocation_ids,
+            buffer_bindings,
         )
     }
 
@@ -3194,7 +3205,7 @@ impl FrameGraph {
             &buffers,
             &compiled_graph.texture_allocation_ids,
             &compiled_graph.texture_stable_keys,
-            &compiled_graph.buffer_allocation_ids,
+            &compiled_graph.buffer_bindings,
             &compiled_graph.depth_stencil_stores,
         );
         // Take execute_steps out of self so we can call &mut self methods while iterating,
@@ -4680,31 +4691,20 @@ fn build_allocation_plan(
 ) -> (
     AllocationPlan,
     FxHashMap<TextureHandle, AllocationId>,
-    FxHashMap<BufferHandle, AllocationId>,
+    BufferAllocations,
 ) {
-    #[derive(Clone)]
-    struct TextureSlot {
-        id: AllocationId,
-        desc: TextureDesc,
-        last_use_pass_index: usize,
-    }
-
-    #[derive(Clone)]
-    struct TextureCandidate {
+    struct TextureCandidate<'a> {
         handle: TextureHandle,
-        desc: TextureDesc,
+        desc: &'a TextureDesc,
         first_use_pass_index: usize,
         last_use_pass_index: usize,
     }
 
-    let mut next_id = 0u32;
-    let mut texture_slots: Vec<TextureSlot> = Vec::new();
+    let mut texture_slots = texture_slots::TextureSlots::default();
     let mut texture_allocations: Vec<TextureAllocationPlanEntry> = Vec::new();
-    // Index from AllocationId → position in texture_allocations for O(1) lookup.
-    let mut texture_allocation_index: FxHashMap<AllocationId, usize> = FxHashMap::default();
-    let mut buffer_allocations: Vec<BufferAllocationPlanEntry> = Vec::new();
+    let mut buffer_allocations = Vec::new();
     let mut texture_allocation_ids = FxHashMap::default();
-    let mut buffer_allocation_ids = FxHashMap::default();
+    let mut buffer_bindings = BufferAllocations::default();
 
     let mut texture_candidates = resources
         .iter()
@@ -4715,7 +4715,7 @@ fn build_allocation_plan(
             let ResourceHandle::Texture(handle) = resource.handle else {
                 return None;
             };
-            let desc = graph.textures.get(handle.0 as usize).cloned()?;
+            let desc = graph.textures.get(handle.0 as usize)?;
             Some(TextureCandidate {
                 handle,
                 desc,
@@ -4737,89 +4737,46 @@ fn build_allocation_plan(
     });
 
     for candidate in texture_candidates {
-        let desc = candidate.desc.clone();
-        let chosen = texture_slots
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, slot)| {
-                slot.last_use_pass_index < candidate.first_use_pass_index
-                    && slot.desc.format() == desc.format()
-                    && slot.desc.dimension() == desc.dimension()
-                    && slot.desc.usage() == desc.usage()
-                    && slot.desc.sample_count() == desc.sample_count()
-                    && slot.desc.label() == desc.label()
-                    && slot.desc.requires_exact_extent() == desc.requires_exact_extent()
-                    && if desc.requires_exact_extent() {
-                        slot.desc.width() == desc.width() && slot.desc.height() == desc.height()
-                    } else {
-                        slot.desc.width() >= desc.width() && slot.desc.height() >= desc.height()
-                    }
-            })
-            .min_by(|(_, a), (_, b)| {
-                let a_area = a.desc.width() as u64 * a.desc.height() as u64;
-                let b_area = b.desc.width() as u64 * b.desc.height() as u64;
-                a_area
-                    .cmp(&b_area)
-                    .then_with(|| a.desc.width().cmp(&b.desc.width()))
-                    .then_with(|| a.desc.height().cmp(&b.desc.height()))
-            })
-            .map(|(index, _)| index)
-            .map(|index| {
-                let slot = &mut texture_slots[index];
-                slot.last_use_pass_index = candidate.last_use_pass_index;
-                slot.id
-            })
-            .unwrap_or_else(|| {
-                let id = AllocationId(next_id);
-                next_id = next_id.saturating_add(1);
-                texture_slots.push(TextureSlot {
-                    id,
-                    desc: desc.clone(),
-                    last_use_pass_index: candidate.last_use_pass_index,
-                });
-                texture_allocation_index.insert(id, texture_allocations.len());
-                texture_allocations.push(TextureAllocationPlanEntry {
-                    allocation_id: id,
-                    owner: AllocationOwner::AllocatorManaged,
-                    resources: Vec::new(),
-                });
-                id
+        let index = texture_slots.assign(
+            candidate.desc,
+            candidate.first_use_pass_index,
+            candidate.last_use_pass_index,
+            texture_allocations.len(),
+        );
+        if index == texture_allocations.len() {
+            texture_allocations.push(TextureAllocationPlanEntry {
+                allocation_id: AllocationId(index as u32),
+                owner: AllocationOwner::AllocatorManaged,
+                resources: Vec::new(),
             });
-        texture_allocation_ids.insert(candidate.handle, chosen);
-        if let Some(&idx) = texture_allocation_index.get(&chosen) {
-            texture_allocations[idx].resources.push(candidate.handle);
         }
+        let allocation = &mut texture_allocations[index];
+        allocation.resources.push(candidate.handle);
+        texture_allocation_ids.insert(candidate.handle, allocation.allocation_id);
     }
 
+    // Resources are in handle order. Compute slots once so prepare uploads
+    // and all record paths agree even if they visit buffers in different orders.
+    let mut next_slot = FxHashMap::<wgpu::BufferUsages, u32>::default();
     for resource in resources {
-        match resource.handle {
-            ResourceHandle::Texture(_) => {}
-            ResourceHandle::Buffer(handle) => {
-                if resource.lifetime != ResourceLifetime::Transient {
-                    continue;
-                }
-                let Some(_desc) = graph.buffers.get(handle.0 as usize).copied() else {
-                    continue;
-                };
-                let chosen = {
-                    let id = AllocationId(next_id);
-                    next_id = next_id.saturating_add(1);
-                    buffer_allocations.push(BufferAllocationPlanEntry {
-                        allocation_id: id,
-                        owner: AllocationOwner::AllocatorManaged,
-                        resources: Vec::new(),
-                    });
-                    id
-                };
-                buffer_allocation_ids.insert(handle, chosen);
-                if let Some(entry) = buffer_allocations
-                    .iter_mut()
-                    .find(|entry| entry.allocation_id == chosen)
-                {
-                    entry.resources.push(handle);
-                }
-            }
+        let ResourceHandle::Buffer(handle) = resource.handle else {
+            continue;
+        };
+        if resource.lifetime != ResourceLifetime::Transient {
+            continue;
         }
+        let Some(desc) = graph.buffers.get(handle.0 as usize) else {
+            continue;
+        };
+        let id = AllocationId((texture_allocations.len() + buffer_allocations.len()) as u32);
+        let slot = next_slot.entry(desc.usage).or_default();
+        buffer_bindings.insert(handle, BufferAllocation { id, slot: *slot });
+        *slot += 1;
+        buffer_allocations.push(BufferAllocationPlanEntry {
+            allocation_id: id,
+            owner: AllocationOwner::AllocatorManaged,
+            resources: vec![handle],
+        });
     }
 
     let uses_surface = ordered_passes.iter().any(|&pass_index| {
@@ -4850,7 +4807,7 @@ fn build_allocation_plan(
             external_resources,
         },
         texture_allocation_ids,
-        buffer_allocation_ids,
+        buffer_bindings,
     )
 }
 
@@ -5027,8 +4984,9 @@ pub trait FrameResourceContext {
 
     fn acquire_buffer(&mut self, handle: BufferHandle) -> Option<wgpu::Buffer> {
         let desc = self.buffer_desc(handle)?;
-        let allocation_id = self.buffer_allocation_id(handle)?;
-        self.viewport().acquire_frame_buffer(allocation_id, desc)
+        // Custom contexts without a compiled plan retain allocation-based lookup.
+        let slot = BufferPoolSlot::External(self.buffer_allocation_id(handle)?);
+        self.viewport().acquire_frame_buffer(slot, desc)
     }
 
     /// The description `handle` was declared with: its format, sample count
@@ -5067,7 +5025,7 @@ pub struct PrepareContext<'a, 'b> {
     pub(crate) buffers: &'b [BufferDesc],
     texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
-    buffer_allocation_ids: &'b FxHashMap<BufferHandle, AllocationId>,
+    buffer_bindings: &'b BufferAllocations,
 }
 
 impl<'a, 'b> PrepareContext<'a, 'b> {
@@ -5077,7 +5035,7 @@ impl<'a, 'b> PrepareContext<'a, 'b> {
         buffers: &'b [BufferDesc],
         texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
         texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
-        buffer_allocation_ids: &'b FxHashMap<BufferHandle, AllocationId>,
+        buffer_bindings: &'b BufferAllocations,
     ) -> Self {
         Self {
             viewport,
@@ -5085,7 +5043,7 @@ impl<'a, 'b> PrepareContext<'a, 'b> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
         }
     }
 
@@ -5093,39 +5051,57 @@ impl<'a, 'b> PrepareContext<'a, 'b> {
         let Some(desc) = self.buffer_desc(handle) else {
             return false;
         };
-        let Some(allocation_id) = self.buffer_allocation_id(handle) else {
+        let Some(binding) = self.buffer_bindings.get(&handle) else {
             return false;
         };
-        self.viewport
-            .upload_frame_buffer(allocation_id, desc, offset, data)
+        self.viewport.upload_frame_buffer(
+            BufferPoolSlot::Compiled(binding.slot),
+            desc,
+            offset,
+            data,
+        )
     }
 }
 
-impl FrameResourceContext for PrepareContext<'_, '_> {
-    fn viewport(&mut self) -> &mut Viewport {
-        self.viewport
-    }
+// Every built-in context resolves the same compiled bindings. Keep the
+// public allocation query separate from the usage-local slot used on the GPU.
+macro_rules! impl_frame_resource_context {
+    ($context:ident) => {
+        impl FrameResourceContext for $context<'_, '_> {
+            fn viewport(&mut self) -> &mut Viewport {
+                self.viewport
+            }
 
-    fn textures(&self) -> &[TextureDesc] {
-        self.textures
-    }
+            fn textures(&self) -> &[TextureDesc] {
+                self.textures
+            }
 
-    fn buffers(&self) -> &[BufferDesc] {
-        self.buffers
-    }
+            fn buffers(&self) -> &[BufferDesc] {
+                self.buffers
+            }
 
-    fn texture_allocation_id(&self, handle: TextureHandle) -> Option<AllocationId> {
-        self.texture_allocation_ids.get(&handle).copied()
-    }
+            fn texture_allocation_id(&self, handle: TextureHandle) -> Option<AllocationId> {
+                self.texture_allocation_ids.get(&handle).copied()
+            }
 
-    fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey> {
-        self.texture_stable_keys.get(&handle).copied()
-    }
+            fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey> {
+                self.texture_stable_keys.get(&handle).copied()
+            }
 
-    fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
-        self.buffer_allocation_ids.get(&handle).copied()
-    }
+            fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
+                self.buffer_bindings.get(&handle).map(|binding| binding.id)
+            }
+
+            fn acquire_buffer(&mut self, handle: BufferHandle) -> Option<wgpu::Buffer> {
+                let desc = self.buffer_desc(handle)?;
+                let slot = BufferPoolSlot::Compiled(self.buffer_bindings.get(&handle)?.slot);
+                self.viewport.acquire_frame_buffer(slot, desc)
+            }
+        }
+    };
 }
+
+impl_frame_resource_context!(PrepareContext);
 
 pub struct RecordContext<'a, 'b> {
     pub(crate) viewport: &'a mut Viewport,
@@ -5133,7 +5109,7 @@ pub struct RecordContext<'a, 'b> {
     pub(crate) buffers: &'b [BufferDesc],
     texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
-    buffer_allocation_ids: &'b FxHashMap<BufferHandle, AllocationId>,
+    buffer_bindings: &'b BufferAllocations,
     depth_stencil_stores: &'b DepthStencilStores,
     detail_timings: FxHashMap<&'static str, f64>,
     detail_counts: FxHashMap<&'static str, usize>,
@@ -5148,7 +5124,7 @@ impl<'a, 'b> RecordContext<'a, 'b> {
         buffers: &'b [BufferDesc],
         texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
         texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
-        buffer_allocation_ids: &'b FxHashMap<BufferHandle, AllocationId>,
+        buffer_bindings: &'b BufferAllocations,
         depth_stencil_stores: &'b DepthStencilStores,
     ) -> Self {
         Self {
@@ -5157,7 +5133,7 @@ impl<'a, 'b> RecordContext<'a, 'b> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             depth_stencil_stores,
             detail_timings: FxHashMap::default(),
             detail_counts: FxHashMap::default(),
@@ -5179,31 +5155,7 @@ impl<'a, 'b> RecordContext<'a, 'b> {
     }
 }
 
-impl FrameResourceContext for RecordContext<'_, '_> {
-    fn viewport(&mut self) -> &mut Viewport {
-        self.viewport
-    }
-
-    fn textures(&self) -> &[TextureDesc] {
-        self.textures
-    }
-
-    fn buffers(&self) -> &[BufferDesc] {
-        self.buffers
-    }
-
-    fn texture_allocation_id(&self, handle: TextureHandle) -> Option<AllocationId> {
-        self.texture_allocation_ids.get(&handle).copied()
-    }
-
-    fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey> {
-        self.texture_stable_keys.get(&handle).copied()
-    }
-
-    fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
-        self.buffer_allocation_ids.get(&handle).copied()
-    }
-}
+impl_frame_resource_context!(RecordContext);
 
 pub struct GraphicsRecordContext<'ctx, 'res> {
     pub(crate) viewport: &'ctx mut Viewport,
@@ -5211,7 +5163,7 @@ pub struct GraphicsRecordContext<'ctx, 'res> {
     pub(crate) buffers: &'res [BufferDesc],
     texture_allocation_ids: &'res FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'res FxHashMap<TextureHandle, PersistentTextureKey>,
-    buffer_allocation_ids: &'res FxHashMap<BufferHandle, AllocationId>,
+    buffer_bindings: &'res BufferAllocations,
     detail_timings: &'ctx mut FxHashMap<&'static str, f64>,
     detail_counts: &'ctx mut FxHashMap<&'static str, usize>,
     detail_order: &'ctx mut Vec<&'static str>,
@@ -5226,7 +5178,7 @@ impl<'ctx, 'res> GraphicsRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             detail_timings,
             detail_counts,
             detail_order,
@@ -5239,7 +5191,7 @@ impl<'ctx, 'res> GraphicsRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             detail_timings,
             detail_counts,
             detail_order,
@@ -5282,31 +5234,7 @@ impl<'ctx, 'res> GraphicsRecordContext<'ctx, 'res> {
     }
 }
 
-impl FrameResourceContext for GraphicsRecordContext<'_, '_> {
-    fn viewport(&mut self) -> &mut Viewport {
-        self.viewport
-    }
-
-    fn textures(&self) -> &[TextureDesc] {
-        self.textures
-    }
-
-    fn buffers(&self) -> &[BufferDesc] {
-        self.buffers
-    }
-
-    fn texture_allocation_id(&self, handle: TextureHandle) -> Option<AllocationId> {
-        self.texture_allocation_ids.get(&handle).copied()
-    }
-
-    fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey> {
-        self.texture_stable_keys.get(&handle).copied()
-    }
-
-    fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
-        self.buffer_allocation_ids.get(&handle).copied()
-    }
-}
+impl_frame_resource_context!(GraphicsRecordContext);
 
 pub struct ComputeRecordContext<'ctx, 'res> {
     pub(crate) viewport: &'ctx mut Viewport,
@@ -5314,7 +5242,7 @@ pub struct ComputeRecordContext<'ctx, 'res> {
     pub(crate) buffers: &'res [BufferDesc],
     texture_allocation_ids: &'res FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'res FxHashMap<TextureHandle, PersistentTextureKey>,
-    buffer_allocation_ids: &'res FxHashMap<BufferHandle, AllocationId>,
+    buffer_bindings: &'res BufferAllocations,
     detail_timings: &'ctx mut FxHashMap<&'static str, f64>,
     detail_counts: &'ctx mut FxHashMap<&'static str, usize>,
     detail_order: &'ctx mut Vec<&'static str>,
@@ -5328,7 +5256,7 @@ impl<'ctx, 'res> ComputeRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             detail_timings,
             detail_counts,
             detail_order,
@@ -5341,7 +5269,7 @@ impl<'ctx, 'res> ComputeRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             detail_timings,
             detail_counts,
             detail_order,
@@ -5375,31 +5303,7 @@ impl<'ctx, 'res> ComputeRecordContext<'ctx, 'res> {
     }
 }
 
-impl FrameResourceContext for ComputeRecordContext<'_, '_> {
-    fn viewport(&mut self) -> &mut Viewport {
-        self.viewport
-    }
-
-    fn textures(&self) -> &[TextureDesc] {
-        self.textures
-    }
-
-    fn buffers(&self) -> &[BufferDesc] {
-        self.buffers
-    }
-
-    fn texture_allocation_id(&self, handle: TextureHandle) -> Option<AllocationId> {
-        self.texture_allocation_ids.get(&handle).copied()
-    }
-
-    fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey> {
-        self.texture_stable_keys.get(&handle).copied()
-    }
-
-    fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
-        self.buffer_allocation_ids.get(&handle).copied()
-    }
-}
+impl_frame_resource_context!(ComputeRecordContext);
 
 pub struct TransferRecordContext<'ctx, 'res> {
     pub(crate) viewport: &'ctx mut Viewport,
@@ -5407,7 +5311,7 @@ pub struct TransferRecordContext<'ctx, 'res> {
     pub(crate) buffers: &'res [BufferDesc],
     texture_allocation_ids: &'res FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'res FxHashMap<TextureHandle, PersistentTextureKey>,
-    buffer_allocation_ids: &'res FxHashMap<BufferHandle, AllocationId>,
+    buffer_bindings: &'res BufferAllocations,
     detail_timings: &'ctx mut FxHashMap<&'static str, f64>,
     detail_counts: &'ctx mut FxHashMap<&'static str, usize>,
     detail_order: &'ctx mut Vec<&'static str>,
@@ -5421,7 +5325,7 @@ impl<'ctx, 'res> TransferRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             detail_timings,
             detail_counts,
             detail_order,
@@ -5434,7 +5338,7 @@ impl<'ctx, 'res> TransferRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
-            buffer_allocation_ids,
+            buffer_bindings,
             detail_timings,
             detail_counts,
             detail_order,
@@ -5468,31 +5372,7 @@ impl<'ctx, 'res> TransferRecordContext<'ctx, 'res> {
     }
 }
 
-impl FrameResourceContext for TransferRecordContext<'_, '_> {
-    fn viewport(&mut self) -> &mut Viewport {
-        self.viewport
-    }
-
-    fn textures(&self) -> &[TextureDesc] {
-        self.textures
-    }
-
-    fn buffers(&self) -> &[BufferDesc] {
-        self.buffers
-    }
-
-    fn texture_allocation_id(&self, handle: TextureHandle) -> Option<AllocationId> {
-        self.texture_allocation_ids.get(&handle).copied()
-    }
-
-    fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey> {
-        self.texture_stable_keys.get(&handle).copied()
-    }
-
-    fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
-        self.buffer_allocation_ids.get(&handle).copied()
-    }
-}
+impl_frame_resource_context!(TransferRecordContext);
 
 #[derive(Debug)]
 pub enum FrameGraphError {

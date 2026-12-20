@@ -361,9 +361,8 @@ struct FrameRuntime {
     sampled_texture_cache:
         FxHashMap<crate::view::sampled_texture::SampledTextureId, SampledTextureEntry>,
     sampled_texture_upload_count: u64,
-    /// Keyed by allocation id and usage: the same id can hold a uniform in
-    /// one frame and a storage buffer in the next.
-    frame_buffer_pool: FxHashMap<(u32, wgpu::BufferUsages), FrameBufferEntry>,
+    /// Each usage has an independent sequence of reusable slots.
+    frame_buffer_pool: FxHashMap<(BufferPoolSlot, wgpu::BufferUsages), FrameBufferEntry>,
     rect_instances: rect_instances::RectInstanceFrame,
     composite_layer_geometry: composite_layer_geometry::CompositeLayerGeometryFrame,
     text_globals: text_globals::TextGlobalsFrame,
@@ -662,6 +661,13 @@ impl CompositorState {
 struct CachedCompiledGraph {
     topology_key: crate::view::frame_graph::TopologyCacheKey,
     graph: super::frame_graph::CompiledGraph,
+}
+
+/// Keep custom resource contexts separate from compiled graph slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BufferPoolSlot {
+    Compiled(u32),
+    External(AllocationId),
 }
 
 #[derive(Clone)]
