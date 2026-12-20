@@ -10,6 +10,9 @@ publish = false
 name = "bench-rfgui"
 path = "src/main.rs"
 
+[features]
+fixed-cost = ["rfgui/frame-profiling"]
+
 [dependencies]
 bench-harness = { path = "../harness" }
 rfgui = { path = "../.." }

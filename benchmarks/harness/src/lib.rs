@@ -62,13 +62,28 @@ fn epoch_ns() -> u128 {
 }
 
 /// CPU time of every thread of this process, in nanoseconds.
-fn process_cpu_ns() -> u64 {
+pub fn process_cpu_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// CPU consumed by the calling thread, when the host exposes this clock.
+pub fn thread_cpu_ns() -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        return (rc == 0).then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    None
 }
 
 struct Usage {
@@ -158,6 +173,16 @@ pub fn config() -> &'static Config {
 /// producing it and before the app changes any state for it. Exits the
 /// process once the measurement window has closed.
 pub fn tick() -> Tick {
+    tick_with_observer(|_, _| {}, || None)
+}
+
+/// Observe exactly the same boundaries as the measured tick-to-tick intervals.
+/// Warmup ticks are excluded. On the closing tick, collect an optional JSON
+/// object with diagnostic results after the memory sample.
+pub fn tick_with_observer(
+    observe: impl FnOnce(Instant, u64),
+    finish: impl FnOnce() -> Option<String>,
+) -> Tick {
     let now = Instant::now();
     let cpu = process_cpu_ns();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -181,13 +206,18 @@ pub fn tick() -> Tick {
         _ => {}
     }
     if frame >= config.warmup_frames {
+        observe(now, cpu);
         if rec.measure_from.is_none() {
             rec.measure_from = Some(now);
             rec.footprint_at_start_mb = usage().footprint_mb;
         }
         rec.samples.push((now, cpu));
         if now - rec.measure_from.unwrap() >= Duration::from_secs_f64(config.seconds) {
-            let report = frame_report(config, rec);
+            let mut report = frame_report(config, rec);
+            if let Some(profile) = finish() {
+                report.pop();
+                let _ = write!(report, ",\"profile\":{profile}}}");
+            }
             write_report(&report);
             std::process::exit(0);
         }

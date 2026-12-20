@@ -41,6 +41,105 @@ Startup is the time from spawn to the second tick, and the CPU time used up to i
 
 GPU time is not measured. A scene that is limited by the GPU shows up as a lower frame rate and late frames.
 
+## P6.1 RFGUI fixed costs
+
+This opt-in diagnostic is separate from the cross-framework matrix. From the
+repository root, use a fresh output directory for each comparison.
+
+```sh
+cargo build --release --manifest-path benchmarks/rfgui-bench/Cargo.toml --features fixed-cost
+python3 benchmarks/run.py --suite fixed
+```
+
+The default suite excludes these cases. Rebuild without `fixed-cost` for the
+normal comparison. The feature enables per-viewport phase boundaries without
+enabling renderer test support or verbose tracing.
+
+| Case | Work per frame after warmup |
+|---|---|
+| `empty 0` | Repaint an empty fragment, including the clear and presentation |
+| `redraw 1`, `redraw 100` | Repaint a cached scene with one or 100 stationary opaque rectangles |
+| `move 1`, `move 100` | Advance the same scene through application state, matching `anim opaque` |
+
+Each case runs three pairs of five seconds after 120 warmup frames per run.
+The control counts calls with phase clocks off. The timed run also records
+boundaries. Both use the same release binary. The order alternates by pair.
+The runner rejects intervals missing a submission or presentation, duplicate
+calls, unexpected app builds (one for movement, zero for pure redraw), and
+timing totals that disagree with the harness. Failed runs remain in `raw.jsonl`.
+
+Read `summary.md` alongside the per-run `profile` in `raw.jsonl`.
+
+- Start with control CPU and the paired change from turning on the clocks.
+  Compare empty with one rectangle, then compare redraw and movement at the
+  same size. These differences include any changes to the render plan.
+- Process CPU includes background work concurrent with each interval.
+  Render thread CPU is a subset, available on macOS and Linux. Wall time
+  includes blocking. A long `acquire`, `present` or `poll` interval with little
+  thread CPU indicates waiting. None of these clocks measures GPU execution.
+- `host` includes tick bookkeeping, input, state changes and request draining.
+  `between_redraws` covers the event loop until the next tick. Both belong
+  to the same tick interval as the renderer phases.
+- `record` and `plan` cover artifact recording and surface planning.
+  `graph` includes pass construction. `compile` excludes pass preparation
+  and the batched upload flush. `execute` excludes surface acquisition and
+  `surface_draw` (binding and encoding the final full-screen draw).
+  `present` is the queue presentation call.
+- Repeated visits to a phase are added within a frame. Missing phases count
+  as zero. Only per-run means add up to the complete interval. Percentiles
+  and medians across runs cannot be added.
+
+### P6.2 submission and background CPU
+
+Use the same `fixed` suite. Run `python3 benchmarks/run.py --suite fixed --compact`
+to work alongside the diagnostic window. The compact host requests an inactive,
+click-through window in the lower right above ordinary windows. On macOS it
+also disables activation over another app and runs without a Dock icon.
+It waits for a first presentation before starting warmup and exits if the
+window gains keyboard focus. The fixed suite exits on occlusion after its
+first presentation. Keep each retry in a fresh directory.
+
+Compact mode keeps the standard window's surface size and scale. Only the
+layer that shows it on screen is small. The report records the surface's
+physical pixel dimensions. Compare runs with matching window modes and
+sizes. Other activity on the host can change scheduling and clock speeds.
+Treat compact numbers as diagnostics.
+
+`--suite frames --compact` runs the frame scenarios in the same window,
+RFGUI only. It needs the `fixed-cost` build, which reports the first
+presentation.
+
+The previous `finish` interval now spans three exclusive buckets. Add
+`finish` (bookkeeping), `staging_finish` (only with an active staging belt)
+and `encoder_finish` (wgpu command encoding) within each timed run to
+compare it with P6.1. `submit`, `present`, `cleanup` and `poll` stay separate.
+
+For each timed run, subtract the sum of the render thread CPU means from
+the process CPU mean to estimate other threads' CPU per frame. This requires
+a valid thread clock for every phase. A background task can overlap any
+renderer phase. Use separate on-CPU stack samples to identify that work.
+
+For example, from the repository root on macOS with Xcode installed, use
+a fresh output directory and capture only the launched benchmark process.
+
+```sh
+mkdir -p benchmarks/results
+out=$(mktemp -d "$PWD/benchmarks/results/p6-2-XXXXXX")
+xcrun xctrace record --template 'Time Profiler' --output "$out/rect.trace" \
+  --time-limit 25s --env BENCH_OUT="$out/rect.json" --env BENCH_PHASES=0 \
+  --env BENCH_SECONDS=12 --env BENCH_WARMUP=120 --env BENCH_FIXED_COMPACT=1 \
+  --launch -- "$PWD/benchmarks/rfgui-bench/target/release/bench-rfgui" fixed --variant redraw --n 1
+xcrun xctrace export --input "$out/rect.trace" \
+  --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' \
+  --output "$out/rect.xml"
+```
+
+Check that `profile.invalid_frames` is zero and that submissions and
+presents both match the frame count. Exclude startup and shutdown from
+the trace. Count each running stack once within each thread group. Keep
+unresolved worker samples separate. Stack proportions are statistical
+estimates and do not measure GPU execution or count command buffers.
+
 ## Rules
 
 - Release build with Cargo's default release profile. No profile overrides.
