@@ -2035,8 +2035,36 @@ pub(crate) fn resolve_artifact_surface_clip_for_test(
         .map(|(resolved, chain)| artifact_surface_terminal_clip(resolved, &chain, incoming_scissor))
 }
 
+/// An artifact's owner snapshots by owner. Every surface span of a plan walks
+/// owner chains through it, so it is built once, on first use, rather than
+/// once per span.
+struct ArtifactOwnerIndex<'a> {
+    nodes: &'a [PaintOwnerSnapshot],
+    by_owner: std::cell::OnceCell<FxHashMap<NodeKey, PaintOwnerSnapshot>>,
+}
+
+impl<'a> ArtifactOwnerIndex<'a> {
+    fn new(artifact: &'a PaintArtifact) -> Self {
+        Self {
+            nodes: &artifact.owner_nodes,
+            by_owner: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// `None` when two snapshots name the same owner.
+    fn by_owner(&self) -> Option<&FxHashMap<NodeKey, PaintOwnerSnapshot>> {
+        let by_owner = self.by_owner.get_or_init(|| {
+            self.nodes
+                .iter()
+                .map(|snapshot| (snapshot.owner, *snapshot))
+                .collect()
+        });
+        (by_owner.len() == self.nodes.len()).then_some(by_owner)
+    }
+}
+
 fn artifact_surface_span_owner_topology(
-    artifact: &PaintArtifact,
+    owner_index: &ArtifactOwnerIndex<'_>,
     target: ArtifactSurfaceRasterTargetId,
     boundary_root: Option<NodeKey>,
     chunk_owners: impl IntoIterator<Item = NodeKey>,
@@ -2044,18 +2072,12 @@ fn artifact_surface_span_owner_topology(
     let Some(boundary_root) = boundary_root else {
         return Ok(Vec::new());
     };
-    let owners = artifact
-        .owner_nodes
-        .iter()
-        .copied()
-        .map(|snapshot| (snapshot.owner, snapshot))
-        .collect::<FxHashMap<_, _>>();
-    if owners.len() != artifact.owner_nodes.len() {
+    let Some(owners) = owner_index.by_owner() else {
         return Err(ArtifactSurfaceRasterPlanError::InvalidOwnerTopology {
             target,
             owner: boundary_root,
         });
-    }
+    };
     let mut required = FxHashSet::default();
     let mut emitted = FxHashSet::default();
     let mut topology = Vec::new();
@@ -2063,7 +2085,7 @@ fn artifact_surface_span_owner_topology(
         let mut chain = Vec::new();
         let mut cursor = chunk_owner;
         let mut reached_boundary = false;
-        for _ in 0..=artifact.owner_nodes.len() {
+        for _ in 0..=owner_index.nodes.len() {
             let snapshot = owners.get(&cursor).copied().ok_or(
                 ArtifactSurfaceRasterPlanError::InvalidOwnerTopology {
                     target,
@@ -2295,6 +2317,7 @@ impl<'a> ArtifactSurfaceSpanPlacement<'a> {
 
 fn prepare_artifact_surface_span(
     artifact: &PaintArtifact,
+    owner_index: &ArtifactOwnerIndex<'_>,
     target: ArtifactSurfaceRasterTargetId,
     span: &ArtifactSurfaceCoverageSpan,
     placement: ArtifactSurfaceSpanPlacement<'_>,
@@ -2320,7 +2343,7 @@ fn prepare_artifact_surface_span(
     }
 
     let owner_topology = artifact_surface_span_owner_topology(
-        artifact,
+        owner_index,
         target,
         placement.boundary_root(),
         chunks.iter().map(|chunk| chunk.owner),
@@ -3104,6 +3127,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
         &clips,
     );
     let raster_scales = surface_raster_scales(&program, context, &scrolls);
+    let owner_index = ArtifactOwnerIndex::new(&program.artifact);
     let mut prepared_nodes: Vec<Option<PreparedArtifactSurfaceRasterNode>> =
         vec![None; program.execution_order.nodes().len()];
     // The cache budget: GPU source outputs and surface rasters it can hold are
@@ -3371,6 +3395,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                     steps.push(PreparedArtifactSurfaceRasterStep::ArtifactSpan(
                         prepare_artifact_surface_span(
                             &program.artifact,
+                            &owner_index,
                             target_id,
                             span,
                             ArtifactSurfaceSpanPlacement::Surface {
@@ -3559,6 +3584,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                 ArtifactSurfaceCoverageStep::ArtifactSpan(span) => steps.push(
                     PreparedArtifactSurfaceRasterStep::ArtifactSpan(prepare_artifact_surface_span(
                         &program.artifact,
+                        &owner_index,
                         target,
                         span,
                         ArtifactSurfaceSpanPlacement::SceneRoot(&host_placement),
