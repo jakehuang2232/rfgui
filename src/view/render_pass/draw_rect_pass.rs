@@ -413,7 +413,7 @@ impl DrawRectPass {
     }
 
     pub fn is_opaque_candidate(&self) -> bool {
-        const OPAQUE_THRESHOLD: f32 = 0.999;
+        const COLOR_ALPHA_THRESHOLD: f32 = 0.999;
         if !self.color_write_enabled {
             return false;
         }
@@ -423,12 +423,13 @@ impl DrawRectPass {
         ) {
             return false;
         }
-        let opacity = self.params.opacity.clamp(0.0, 1.0);
-        if opacity < OPAQUE_THRESHOLD {
+        // Match the property tree's identity opacity. Even a nearly opaque
+        // group must blend in painter order when its fill is drawn directly.
+        if self.params.opacity.clamp(0.0, 1.0) != 1.0 {
             return false;
         }
         if !matches!(self.render_mode, RectRenderMode::BorderOnly)
-            && self.params.fill_color[3].clamp(0.0, 1.0) < OPAQUE_THRESHOLD
+            && self.params.fill_color[3].clamp(0.0, 1.0) < COLOR_ALPHA_THRESHOLD
         {
             return false;
         }
@@ -443,7 +444,7 @@ impl DrawRectPass {
                 if side_widths[i] <= 0.0 {
                     continue;
                 }
-                if side_colors[i][3].clamp(0.0, 1.0) < OPAQUE_THRESHOLD {
+                if side_colors[i][3].clamp(0.0, 1.0) < COLOR_ALPHA_THRESHOLD {
                     return false;
                 }
             }
