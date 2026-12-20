@@ -6,8 +6,8 @@ use std::collections::hash_map::Entry;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::view::compositor::property_tree::{
-    ClipNodeSnapshot, EffectNodeId, LayoutPositionNodeId, LayoutPositionNodeSnapshot,
-    PropertyTreeState, ScrollNodeId, ScrollNodeSnapshot, SpatialPositionReference, TransformNodeId,
+    ClipNodeSnapshot, LayoutPositionNodeId, LayoutPositionNodeSnapshot, PropertyTreeState,
+    ScrollNodeId, ScrollNodeSnapshot, SpatialPositionReference, TransformNodeId,
     TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::compositor::{PaintGenerationTracker, PropertyTrees};

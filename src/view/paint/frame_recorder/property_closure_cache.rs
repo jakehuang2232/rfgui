@@ -1,12 +1,12 @@
 use super::*;
 use crate::view::compositor::property_tree::{
-    ClipNodeId, ClipNodeSnapshot, EffectNodeSnapshot, PropertyTreeState,
+    ClipNodeSnapshot, EffectNodeSnapshot, PropertyTreeState,
 };
 
 struct Inputs {
     seeds: Vec<(NodeKey, PropertyTreeState)>,
-    clips: Vec<ClipNodeId>,
-    effects: Vec<EffectNodeId>,
+    supplied_clips: usize,
+    supplied_effects: usize,
 }
 fn seeds(artifact: &PaintArtifact) -> impl Iterator<Item = (NodeKey, PropertyTreeState)> + '_ {
     artifact
@@ -24,22 +24,14 @@ impl Inputs {
     fn new(artifact: &PaintArtifact) -> Self {
         Self {
             seeds: seeds(artifact).collect(),
-            clips: artifact.clip_nodes.iter().map(|node| node.id).collect(),
-            effects: artifact.effect_nodes.iter().map(|node| node.id).collect(),
+            supplied_clips: artifact.clip_nodes.len(),
+            supplied_effects: artifact.effect_nodes.len(),
         }
     }
     fn matches(&self, artifact: &PaintArtifact) -> bool {
-        self.seeds.iter().copied().eq(seeds(artifact))
-            && self
-                .clips
-                .iter()
-                .copied()
-                .eq(artifact.clip_nodes.iter().map(|n| n.id))
-            && self
-                .effects
-                .iter()
-                .copied()
-                .eq(artifact.effect_nodes.iter().map(|n| n.id))
+        self.supplied_clips == artifact.clip_nodes.len()
+            && self.supplied_effects == artifact.effect_nodes.len()
+            && self.seeds.iter().copied().eq(seeds(artifact))
     }
 }
 
@@ -55,8 +47,6 @@ pub(in super::super) struct PropertyClosureCache {
     positions: Vec<LayoutPositionNodeSnapshot>,
     visuals: Vec<VisualOffsetNodeSnapshot>,
     scrolls: Vec<ScrollNodeSnapshot>,
-    supplied_clip_indices: Vec<usize>,
-    supplied_effect_indices: Vec<usize>,
 }
 fn refresh<S: Copy>(
     old: &[S],
@@ -101,18 +91,10 @@ impl PropertyClosureCache {
             |n| trees.effect_node_snapshot_for(n.id),
             |a, b| a.id == b.id && a.owner == b.owner && a.parent == b.parent,
         )?;
-        // Supplied observations must equal this frame's live values for the
-        // cached closure to describe them.
-        if !self
-            .supplied_clip_indices
-            .iter()
-            .zip(&artifact.clip_nodes)
-            .all(|(&index, supplied)| clips.get(index) == Some(supplied))
-            || !self
-                .supplied_effect_indices
-                .iter()
-                .zip(&artifact.effect_nodes)
-                .all(|(&index, supplied)| effects.get(index) == Some(supplied))
+        // Closure construction only appends missing ancestors. The supplied
+        // counts were checked above, so comparing the prefixes validates
+        // every supplied ID, its order and its current value in one pass.
+        if !clips.starts_with(&artifact.clip_nodes) || !effects.starts_with(&artifact.effect_nodes)
         {
             return None;
         }
@@ -187,28 +169,9 @@ pub(super) fn populate(
     }
     let inputs = Inputs::new(artifact);
     populate_referenced_property_snapshots(artifact, trees)?;
-    // The closure only appends, so every supplied node keeps a position.
-    let supplied_clip_indices = inputs
-        .clips
-        .iter()
-        .map(|id| artifact.clip_nodes.iter().position(|n| n.id == *id))
-        .collect::<Option<Vec<_>>>();
-    let supplied_effect_indices = inputs
-        .effects
-        .iter()
-        .map(|id| artifact.effect_nodes.iter().position(|n| n.id == *id))
-        .collect::<Option<Vec<_>>>();
-    let (Some(supplied_clip_indices), Some(supplied_effect_indices)) =
-        (supplied_clip_indices, supplied_effect_indices)
-    else {
-        cache.property_closure = None;
-        return Ok(());
-    };
     cache.property_closure = Some(PropertyClosureCache {
         stamp: trees.property_store_stamp(),
         inputs,
-        supplied_clip_indices,
-        supplied_effect_indices,
         clips: artifact.clip_nodes.clone(),
         effects: artifact.effect_nodes.clone(),
         transforms: artifact.transform_nodes.clone(),
