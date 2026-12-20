@@ -342,6 +342,7 @@ impl Viewport {
 
     pub(crate) fn reclaim_idle_frame_gpu_pools(&mut self) {
         self.reclaim_idle_rect_instance_buffers();
+        self.reclaim_idle_composite_layer_geometry_buffers();
         self.reclaim_idle_text_globals_buffers();
     }
 
@@ -750,6 +751,7 @@ impl Viewport {
         }
         self.frame.frame_buffer_pool.clear();
         self.release_rect_instance_buffers();
+        self.release_composite_layer_geometry_buffers();
         self.release_text_globals_buffers();
         self.gpu.upload_staging_belt = None;
         #[cfg(not(target_arch = "wasm32"))]

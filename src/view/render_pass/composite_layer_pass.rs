@@ -2,10 +2,8 @@ use crate::view::frame_graph::slot::{InSlot, OutSlot};
 #[cfg(test)]
 use crate::view::frame_graph::texture_resource::TextureHandle;
 use crate::view::frame_graph::texture_resource::TextureResource;
-use crate::view::frame_graph::{BufferDesc, BufferReadUsage, BufferResource};
 use crate::view::frame_graph::{
-    FrameResourceContext, GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
-    PrepareContext,
+    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, PrepareContext,
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
@@ -26,8 +24,8 @@ pub struct CompositeLayerPass {
     params: CompositeLayerParams,
     #[cfg(test)]
     explicit_scissor_rect: Option<[u32; 4]>,
-    vertex_buffer: CompositeVertexBufferOut,
-    index_buffer: CompositeIndexBufferOut,
+    /// Where this composite's geometry sits in the frame's shared buffers.
+    prepared_draw: Option<CompositeLayerDraw>,
     prepared_vertices: Vec<CompositeVertex>,
     prepared_indices: Vec<u32>,
     input: CompositeLayerInput,
@@ -43,12 +41,13 @@ pub struct CompositeLayerParams {
     pub clear_target: bool,
 }
 
-#[derive(Clone, Copy)]
-pub struct CompositeVertexBufferTag;
-pub type CompositeVertexBufferOut = OutSlot<BufferResource, CompositeVertexBufferTag>;
-#[derive(Clone, Copy)]
-pub struct CompositeIndexBufferTag;
-pub type CompositeIndexBufferOut = OutSlot<BufferResource, CompositeIndexBufferTag>;
+/// One composite's range in the frame's shared vertex and index buffers.
+/// Its indices count from `base_vertex`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompositeLayerDraw {
+    pub(crate) base_vertex: i32,
+    pub(crate) indices: std::ops::Range<u32>,
+}
 
 #[derive(Default)]
 pub struct CompositeLayerInput {
@@ -68,7 +67,7 @@ pub struct CompositeLayerOutput {
 
 #[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-struct CompositeVertex {
+pub(crate) struct CompositeVertex {
     position: [f32; 2],
     screen_uv: [f32; 2],
     alpha: f32,
@@ -140,8 +139,7 @@ impl CompositeLayerPass {
             params,
             #[cfg(test)]
             explicit_scissor_rect,
-            vertex_buffer: CompositeVertexBufferOut::default(),
-            index_buffer: CompositeIndexBufferOut::default(),
+            prepared_draw: None,
             prepared_vertices: Vec::new(),
             prepared_indices: Vec::new(),
             input,
@@ -199,18 +197,6 @@ pub(crate) struct CompositeLayerPassTestSnapshot {
 impl GraphicsPass for CompositeLayerPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
-        self.vertex_buffer = builder.create_buffer(BufferDesc {
-            size: 256 * 1024,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-            label: Some("CompositeLayer Vertex Buffer"),
-        });
-        self.index_buffer = builder.create_buffer(BufferDesc {
-            size: 256 * 1024,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDEX,
-            label: Some("CompositeLayer Index Buffer"),
-        });
-        builder.read_buffer(&self.vertex_buffer, BufferReadUsage::Vertex);
-        builder.read_buffer(&self.index_buffer, BufferReadUsage::Index);
         if let Some(source) = self.input.layer.handle().map(OutSlot::with_handle) {
             builder.read_texture(&mut self.input.layer, &source);
         }
@@ -289,14 +275,14 @@ impl GraphicsPass for CompositeLayerPass {
                 target_origin.1 as f32 - layer_origin[1] + layer_meta.logical_origin.1 as f32,
             ],
         );
+        self.prepared_draw = (!vertices.is_empty() && !indices.is_empty())
+            .then(|| {
+                ctx.viewport
+                    .push_composite_layer_geometry(&vertices, &indices)
+            })
+            .flatten();
         self.prepared_vertices = vertices;
         self.prepared_indices = indices;
-        if let Some(handle) = self.vertex_buffer.handle() {
-            let _ = ctx.upload_buffer(handle, 0, bytemuck::cast_slice(&self.prepared_vertices));
-        }
-        if let Some(handle) = self.index_buffer.handle() {
-            let _ = ctx.upload_buffer(handle, 0, bytemuck::cast_slice(&self.prepared_indices));
-        }
     }
 
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
@@ -351,18 +337,10 @@ impl GraphicsPass for CompositeLayerPass {
             if self.prepared_vertices.is_empty() || self.prepared_indices.is_empty() {
                 return;
             }
-            let Some(vertex_buffer) = self
-                .vertex_buffer
-                .handle()
-                .and_then(|h| ctx.frame_resources().acquire_buffer(h))
-            else {
-                ctx.mark_execution_failed();
-                return;
-            };
-            let Some(index_buffer) = self
-                .index_buffer
-                .handle()
-                .and_then(|h| ctx.frame_resources().acquire_buffer(h))
+            let Some((draw, (vertex_buffer, index_buffer))) = self
+                .prepared_draw
+                .clone()
+                .zip(ctx.viewport().composite_layer_geometry_buffers())
             else {
                 ctx.mark_execution_failed();
                 return;
@@ -402,7 +380,7 @@ impl GraphicsPass for CompositeLayerPass {
             ctx.set_bind_group(0, &bind_group, &[]);
             ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
             ctx.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            ctx.draw_indexed(0..self.prepared_indices.len() as u32, 0, 0..1);
+            ctx.draw_indexed(draw.indices, draw.base_vertex, 0..1);
 
             if debug_geometry_overlay {
                 let (overlay_w, overlay_h) = ctx.viewport().surface_size();

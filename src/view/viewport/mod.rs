@@ -9,6 +9,7 @@ pub(crate) use artifact_style_pipeline_test_support::layout_artifact_style_scene
 mod asset_loader_tests;
 #[cfg(test)]
 mod clipboard_tests;
+mod composite_layer_geometry;
 mod compositor_sync;
 mod contacts;
 mod gestures;
@@ -364,6 +365,7 @@ struct FrameRuntime {
     /// one frame and a storage buffer in the next.
     frame_buffer_pool: FxHashMap<(u32, wgpu::BufferUsages), FrameBufferEntry>,
     rect_instances: rect_instances::RectInstanceFrame,
+    composite_layer_geometry: composite_layer_geometry::CompositeLayerGeometryFrame,
     text_globals: text_globals::TextGlobalsFrame,
     frame_stats: FrameStats,
     frame_presented: bool,
@@ -423,6 +425,8 @@ impl FrameRuntime {
             retained_auto_report_pending: false,
             frame_buffer_pool: FxHashMap::default(),
             rect_instances: rect_instances::RectInstanceFrame::default(),
+            composite_layer_geometry:
+                composite_layer_geometry::CompositeLayerGeometryFrame::default(),
             text_globals: text_globals::TextGlobalsFrame::default(),
             frame_stats: FrameStats::new(trace_fps),
             frame_presented: false,

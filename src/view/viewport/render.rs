@@ -2149,6 +2149,7 @@ impl Viewport {
         self.frame.offscreen_render_target_pool.begin_frame();
         self.reclaim_idle_frame_gpu_pools();
         self.reset_rect_instance_frame();
+        self.reset_composite_layer_geometry_frame();
         self.reset_text_globals_frame();
         crate::view::render_pass::draw_rect_pass::begin_draw_rect_resources_frame();
         crate::view::render_pass::composite_layer_pass::begin_composite_layer_resources_frame(
@@ -2217,6 +2218,7 @@ impl Viewport {
 
         self.frame.offscreen_render_target_pool.begin_frame();
         self.reset_rect_instance_frame();
+        self.reset_composite_layer_geometry_frame();
         self.reset_text_globals_frame();
         crate::view::render_pass::draw_rect_pass::begin_draw_rect_resources_frame();
         crate::view::render_pass::composite_layer_pass::begin_composite_layer_resources_frame(
