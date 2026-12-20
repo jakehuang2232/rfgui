@@ -1,6 +1,8 @@
 use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
 use crate::view::frame_graph::{AllocationId, FrameResourceContext, PersistentTextureKey};
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphicsPassContext {
@@ -39,17 +41,12 @@ struct RenderTargetEntry {
     view: wgpu::TextureView,
     msaa_texture: Option<wgpu::Texture>,
     msaa_view: Option<wgpu::TextureView>,
-    label: String,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    dimension: wgpu::TextureDimension,
-    msaa_sample_count: u32,
-    frame_busy_epoch: u64,
-    last_used_epoch: u64,
+    compatibility: RenderTargetCompatibility,
+    // Persistent touches extend residency without acquiring an attachment.
+    last_acquired_epoch: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RenderTargetCompatibility {
     width: u32,
     height: u32,
@@ -71,15 +68,8 @@ impl RenderTargetCompatibility {
         }
     }
 
-    fn from_entry(entry: &RenderTargetEntry) -> Self {
-        Self {
-            width: entry.width,
-            height: entry.height,
-            format: entry.format,
-            dimension: entry.dimension,
-            sample_count: entry.msaa_sample_count,
-            label: entry.label.clone(),
-        }
+    fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
     }
 }
 
@@ -185,8 +175,12 @@ pub(crate) struct RenderTargetBundle {
 pub(crate) struct OffscreenRenderTargetPool {
     entries: FxHashMap<u32, RenderTargetEntry>,
     retired_frame_entries: Vec<RenderTargetEntry>,
+    // Each resident belongs to exactly one of these three indexes. Only
+    // transient allocations move between frame_bindings and available.
     frame_bindings: FxHashMap<u32, u32>,
+    available: FxHashMap<RenderTargetCompatibility, Vec<u32>>,
     persistent_bindings: FxHashMap<PersistentTextureKey, PersistentRenderTargetBinding>,
+    resident_pixels: u64,
     frame_epoch: u64,
     next_entry_id: u32,
     #[cfg(any(test, feature = "renderer-test-support"))]
@@ -222,7 +216,9 @@ impl OffscreenRenderTargetPool {
             entries: FxHashMap::default(),
             retired_frame_entries: Vec::new(),
             frame_bindings: FxHashMap::default(),
+            available: FxHashMap::default(),
             persistent_bindings: FxHashMap::default(),
+            resident_pixels: 0,
             frame_epoch: 0,
             next_entry_id: 0,
             #[cfg(any(test, feature = "renderer-test-support"))]
@@ -240,11 +236,16 @@ impl OffscreenRenderTargetPool {
             }
         }
         self.frame_epoch = self.frame_epoch.saturating_add(1);
-        self.frame_bindings.clear();
-        let frame_epoch = self.frame_epoch;
-        self.persistent_bindings.retain(|_, binding| {
-            frame_epoch.saturating_sub(binding.last_used_epoch) < Self::EVICT_UNUSED_AFTER_FRAMES
-        });
+        // Only allocations from the previous frame become available here.
+        // Older idle entries are already indexed by physical compatibility.
+        for (_, id) in self.frame_bindings.drain() {
+            let key = &self.entries[&id].compatibility;
+            if let Some(bucket) = self.available.get_mut(key) {
+                bucket.push(id);
+            } else {
+                self.available.insert(key.clone(), vec![id]);
+            }
+        }
         self.evict_stale();
     }
 
@@ -255,13 +256,43 @@ impl OffscreenRenderTargetPool {
     /// protected. Unused entries are trimmed here; idle expiry still runs at begin.
     /// Call after the frame encoder has been submitted or discarded.
     pub fn finish_frame(&mut self) {
-        while self.entries.len() > Self::MAX_ENTRIES || self.total_pixels() > Self::MAX_TOTAL_PIXELS
-        {
-            let Some(entry_id) = self.pick_lru_evictable() else {
+        if !self.over_budget() {
+            return;
+        }
+
+        // Build once under pressure. Evict oldest first, larger first on ties.
+        let candidates: Vec<_> = self
+            .available
+            .values()
+            .flatten()
+            .map(|&id| {
+                let entry = &self.entries[&id];
+                (
+                    Reverse(entry.last_acquired_epoch),
+                    entry.compatibility.pixels(),
+                    id,
+                )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let mut candidates = BinaryHeap::from(candidates);
+        while self.over_budget() {
+            let Some((_, _, id)) = candidates.pop() else {
                 break;
             };
-            self.remove_entry(entry_id);
+            self.remove_entry(id);
         }
+        // Keep empty buckets for the allocations returned at begin_frame.
+        // Idle expiry prunes any buckets that remain empty after that.
+        for ids in self.available.values_mut() {
+            ids.retain(|id| self.entries.contains_key(id));
+        }
+    }
+
+    fn over_budget(&self) -> bool {
+        self.entries.len() > Self::MAX_ENTRIES || self.total_pixels() > Self::MAX_TOTAL_PIXELS
     }
 
     pub fn touch_persistent(&mut self, stable_key: PersistentTextureKey) {
@@ -282,8 +313,8 @@ impl OffscreenRenderTargetPool {
             .persistent_bindings
             .get(&stable_key)
             .and_then(|binding| self.entries.get(&binding.entry_id))
-            .map(RenderTargetCompatibility::from_entry);
-        persistent_compatibility_matches(actual.as_ref(), &expected)
+            .map(|entry| &entry.compatibility);
+        persistent_compatibility_matches(actual, &expected)
     }
 
     pub fn release_persistent_pair(&mut self, color_key: PersistentTextureKey) -> bool {
@@ -304,11 +335,11 @@ impl OffscreenRenderTargetPool {
                 let entry = self.entries.get(&binding.entry_id)?;
                 Some(PersistentRenderTargetObservation {
                     stable_key,
-                    width: entry.width,
-                    height: entry.height,
-                    format: entry.format,
-                    dimension: entry.dimension,
-                    sample_count: entry.msaa_sample_count,
+                    width: entry.compatibility.width,
+                    height: entry.compatibility.height,
+                    format: entry.compatibility.format,
+                    dimension: entry.compatibility.dimension,
+                    sample_count: entry.compatibility.sample_count,
                     last_used_epoch: binding.last_used_epoch,
                 })
             })
@@ -327,6 +358,8 @@ impl OffscreenRenderTargetPool {
             }
         }
         self.entries.clear();
+        self.available.clear();
+        self.resident_pixels = 0;
         self.retired_frame_entries.clear();
         self.frame_bindings.clear();
         self.persistent_bindings.clear();
@@ -345,60 +378,18 @@ impl OffscreenRenderTargetPool {
             return self.bundle_for_entry(entry_id, &desc);
         }
 
-        let logical_width = desc.width().max(1);
-        let logical_height = desc.height().max(1);
-        let physical_width = if desc.requires_exact_extent() {
-            logical_width
-        } else {
-            round_up_to_power_of_two(logical_width)
-        };
-        let physical_height = if desc.requires_exact_extent() {
-            logical_height
-        } else {
-            round_up_to_power_of_two(logical_height)
-        };
-        let format = desc.format();
-        let dimension = desc.dimension();
-        let label = color_texture_label(&desc);
-
-        let mut best_fit: Option<u32> = None;
-        for (&entry_id, entry) in &self.entries {
-            if entry.frame_busy_epoch == self.frame_epoch
-                || self
-                    .persistent_bindings
-                    .values()
-                    .any(|binding| binding.entry_id == entry_id)
-                || entry.format != format
-                || entry.dimension != dimension
-                || entry.msaa_sample_count != msaa_sample_count
-                || entry.width != physical_width
-                || entry.height != physical_height
-                || entry.label != label
-            {
-                continue;
+        let mut key = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
+        if !desc.requires_exact_extent() {
+            key.width = round_up_to_power_of_two(key.width);
+            key.height = round_up_to_power_of_two(key.height);
+        }
+        let entry_id = match self.available.get_mut(&key).and_then(Vec::pop) {
+            Some(id) => {
+                self.entries.get_mut(&id)?.last_acquired_epoch = self.frame_epoch;
+                id
             }
-            best_fit = Some(entry_id);
-            break;
-        }
-
-        let entry_id = if let Some(entry_id) = best_fit {
-            entry_id
-        } else {
-            let entry_id = self.next_entry_id;
-            self.next_entry_id = self.next_entry_id.saturating_add(1);
-            let physical_desc = desc.clone().with_size(physical_width, physical_height);
-            self.note_texture_creation(msaa_sample_count);
-            self.entries.insert(
-                entry_id,
-                Self::create_entry(device, &physical_desc, msaa_sample_count),
-            );
-            entry_id
+            None => self.insert_entry(device, &desc, key),
         };
-
-        if let Some(entry) = self.entries.get_mut(&entry_id) {
-            entry.frame_busy_epoch = self.frame_epoch;
-            entry.last_used_epoch = self.frame_epoch;
-        }
         self.frame_bindings.insert(allocation_id.0, entry_id);
         self.bundle_for_entry(entry_id, &desc)
     }
@@ -412,65 +403,25 @@ impl OffscreenRenderTargetPool {
     ) -> Option<RenderTargetBundle> {
         let expected = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
 
-        let entry_id = match self
-            .persistent_bindings
-            .get(&stable_key)
-            .map(|binding| binding.entry_id)
-        {
-            Some(entry_id) => {
-                let actual = self
-                    .entries
-                    .get(&entry_id)
-                    .map(RenderTargetCompatibility::from_entry);
-                let recreate = !persistent_compatibility_matches(actual.as_ref(), &expected);
-                if recreate {
-                    self.remove_entry(entry_id);
-                    let new_entry_id = self.next_entry_id;
-                    self.next_entry_id = self.next_entry_id.saturating_add(1);
-                    self.note_texture_creation(msaa_sample_count);
-                    self.entries.insert(
-                        new_entry_id,
-                        Self::create_entry(device, &desc, msaa_sample_count),
-                    );
-                    self.persistent_bindings.insert(
-                        stable_key,
-                        PersistentRenderTargetBinding {
-                            entry_id: new_entry_id,
-                            last_used_epoch: self.frame_epoch,
-                        },
-                    );
-                    new_entry_id
-                } else {
-                    entry_id
-                }
-            }
-            None => {
-                let new_entry_id = self.next_entry_id;
-                self.next_entry_id = self.next_entry_id.saturating_add(1);
-                self.note_texture_creation(msaa_sample_count);
-                self.entries.insert(
-                    new_entry_id,
-                    Self::create_entry(device, &desc, msaa_sample_count),
-                );
-                self.persistent_bindings.insert(
-                    stable_key,
-                    PersistentRenderTargetBinding {
-                        entry_id: new_entry_id,
-                        last_used_epoch: self.frame_epoch,
-                    },
-                );
-                new_entry_id
-            }
-        };
-
         if let Some(binding) = self.persistent_bindings.get_mut(&stable_key) {
-            binding.last_used_epoch = self.frame_epoch;
+            let id = binding.entry_id;
+            if let Some(entry) = self.entries.get_mut(&id)
+                && entry.compatibility == expected
+            {
+                binding.last_used_epoch = self.frame_epoch;
+                entry.last_acquired_epoch = self.frame_epoch;
+                return self.bundle_for_entry(id, &desc);
+            }
+            self.release_persistent(stable_key);
         }
-
-        if let Some(entry) = self.entries.get_mut(&entry_id) {
-            entry.frame_busy_epoch = self.frame_epoch;
-            entry.last_used_epoch = self.frame_epoch;
-        }
+        let entry_id = self.insert_entry(device, &desc, expected);
+        self.persistent_bindings.insert(
+            stable_key,
+            PersistentRenderTargetBinding {
+                entry_id,
+                last_used_epoch: self.frame_epoch,
+            },
+        );
         self.bundle_for_entry(entry_id, &desc)
     }
 
@@ -480,7 +431,6 @@ impl OffscreenRenderTargetPool {
         logical_desc: &TextureDesc,
     ) -> Option<RenderTargetBundle> {
         let entry = self.entries.get(&entry_id)?;
-        let _ = (&entry.texture, &entry.msaa_texture);
         Some(RenderTargetBundle {
             texture_ref: TextureRef {
                 texture: TextureHandle(0),
@@ -488,8 +438,8 @@ impl OffscreenRenderTargetPool {
                 logical_origin_y: 0,
                 logical_width: logical_desc.width().max(1),
                 logical_height: logical_desc.height().max(1),
-                physical_width: entry.width,
-                physical_height: entry.height,
+                physical_width: entry.compatibility.width,
+                physical_height: entry.compatibility.height,
             },
             view: entry.view.clone(),
             msaa_view: entry.msaa_view.clone(),
@@ -508,18 +458,19 @@ impl OffscreenRenderTargetPool {
         self.created_textures
     }
 
-    fn create_entry(
+    fn insert_entry(
+        &mut self,
         device: &wgpu::Device,
         desc: &TextureDesc,
-        msaa_sample_count: u32,
-    ) -> RenderTargetEntry {
-        let width = desc.width().max(1);
-        let height = desc.height().max(1);
-        let format = desc.format();
-        let dimension = desc.dimension();
-        let color_label = color_texture_label(desc);
+        compatibility: RenderTargetCompatibility,
+    ) -> u32 {
+        let width = compatibility.width;
+        let height = compatibility.height;
+        let format = compatibility.format;
+        let dimension = compatibility.dimension;
+        let msaa_sample_count = compatibility.sample_count;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(&color_label),
+            label: Some(&compatibility.label),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -557,92 +508,69 @@ impl OffscreenRenderTargetPool {
         } else {
             (None, None)
         };
-        RenderTargetEntry {
-            texture,
-            view,
-            msaa_texture,
-            msaa_view,
-            label: color_label,
-            width,
-            height,
-            format,
-            dimension,
-            msaa_sample_count,
-            frame_busy_epoch: 0,
-            last_used_epoch: 0,
+        // A long-lived viewport may wrap the counter. Never replace a live ID.
+        while self.entries.contains_key(&self.next_entry_id) {
+            self.next_entry_id = self.next_entry_id.wrapping_add(1);
         }
+        let id = self.next_entry_id;
+        self.next_entry_id = id.wrapping_add(1);
+        self.note_texture_creation(msaa_sample_count);
+        self.resident_pixels += compatibility.pixels();
+        self.entries.insert(
+            id,
+            RenderTargetEntry {
+                texture,
+                view,
+                msaa_texture,
+                msaa_view,
+                compatibility,
+                last_acquired_epoch: self.frame_epoch,
+            },
+        );
+        id
     }
 
     fn evict_stale(&mut self) {
-        if self.entries.is_empty() {
-            return;
-        }
-
-        let stale_before = self
+        let Some(cutoff) = self
             .frame_epoch
-            .saturating_sub(Self::EVICT_UNUSED_AFTER_FRAMES);
-        let stale_ids: Vec<u32> = self
-            .entries
-            .iter()
-            .filter_map(|(&entry_id, entry)| {
-                if entry.frame_busy_epoch == self.frame_epoch {
-                    return None;
+            .checked_sub(Self::EVICT_UNUSED_AFTER_FRAMES)
+        else {
+            return;
+        };
+        let mut expired = Vec::new();
+        self.persistent_bindings.retain(|_, binding| {
+            if binding.last_used_epoch <= cutoff {
+                expired.push(binding.entry_id);
+                return false;
+            }
+            true
+        });
+        self.available.retain(|_, ids| {
+            ids.retain(|id| {
+                if self.entries[id].last_acquired_epoch <= cutoff {
+                    expired.push(*id);
+                    return false;
                 }
-                if self
-                    .persistent_bindings
-                    .values()
-                    .any(|binding| binding.entry_id == entry_id)
-                {
-                    return None;
-                }
-                if entry.last_used_epoch <= stale_before {
-                    return Some(entry_id);
-                }
-                None
-            })
-            .collect();
-        for entry_id in stale_ids {
-            self.remove_entry(entry_id);
+                true
+            });
+            !ids.is_empty()
+        });
+        for id in expired {
+            self.remove_entry(id);
         }
     }
 
     fn total_pixels(&self) -> u64 {
-        self.entries
-            .values()
-            .map(|entry| entry.width as u64 * entry.height as u64)
-            .sum()
+        self.resident_pixels
     }
 
-    fn pick_lru_evictable(&self) -> Option<u32> {
-        self.entries
-            .iter()
-            .filter(|(entry_id, entry)| {
-                entry.frame_busy_epoch != self.frame_epoch
-                    && !self
-                        .persistent_bindings
-                        .values()
-                        .any(|binding| binding.entry_id == **entry_id)
-            })
-            .min_by(|a, b| {
-                let (_, a_entry) = a;
-                let (_, b_entry) = b;
-                a_entry
-                    .last_used_epoch
-                    .cmp(&b_entry.last_used_epoch)
-                    .then_with(|| {
-                        let a_pixels = a_entry.width as u64 * a_entry.height as u64;
-                        let b_pixels = b_entry.width as u64 * b_entry.height as u64;
-                        b_pixels.cmp(&a_pixels)
-                    })
-            })
-            .map(|(&entry_id, _)| entry_id)
-    }
-
+    // Callers unlink the owning binding or batch-prune the idle buckets.
     fn remove_entry(&mut self, entry_id: u32) {
         if let Some(entry) = self.entries.remove(&entry_id) {
+            self.resident_pixels -= entry.compatibility.pixels();
             // Removing residency must be immediate, but an attachment used
             // this frame may still be referenced by an unsubmitted encoder.
-            if entry.frame_busy_epoch == self.frame_epoch {
+            if entry.last_acquired_epoch == self.frame_epoch {
                 self.retired_frame_entries.push(entry);
             } else {
                 entry.texture.destroy();
@@ -651,21 +579,13 @@ impl OffscreenRenderTargetPool {
                 }
             }
         }
-        self.frame_bindings
-            .retain(|_, bound_id| *bound_id != entry_id);
-        self.persistent_bindings
-            .retain(|_, binding| binding.entry_id != entry_id);
     }
 
     fn release_persistent(&mut self, stable_key: PersistentTextureKey) -> bool {
-        let Some(entry_id) = self
-            .persistent_bindings
-            .get(&stable_key)
-            .map(|binding| binding.entry_id)
-        else {
+        let Some(binding) = self.persistent_bindings.remove(&stable_key) else {
             return false;
         };
-        self.remove_entry(entry_id);
+        self.remove_entry(binding.entry_id);
         true
     }
 }
