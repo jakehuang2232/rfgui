@@ -131,6 +131,12 @@ impl Viewport {
         }
     }
 
+    /// Present offscreen frames as a premultiplied surface receives them, in
+    /// place of the straight alpha the readback harness defaults to.
+    pub fn present_premultiplied_for_test(&mut self) {
+        self.gpu.surface_alpha = SurfaceAlpha::Premultiplied;
+    }
+
     /// Fail the next offscreen surface acquisition at the production pass boundary.
     pub fn fail_next_surface_acquisition_for_test(&mut self) {
         self.frame.fail_next_surface_acquisition = true;

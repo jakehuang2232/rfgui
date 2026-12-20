@@ -31,10 +31,21 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
     return out;
 }
 
+fn source_texel(in: VsOut) -> vec4<f32> {
+    return textureSample(src_tex, src_sampler, params.uv_offset + in.uv * params.uv_scale);
+}
+
+// The source holds premultiplied color. A surface composited as
+// premultiplied takes it unchanged.
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let uv = params.uv_offset + in.uv * params.uv_scale;
-    let c = textureSample(src_tex, src_sampler, uv);
+fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
+    return source_texel(in);
+}
+
+// A surface composited as straight alpha takes `rgb / a`.
+@fragment
+fn fs_unpremultiply(in: VsOut) -> @location(0) vec4<f32> {
+    let c = source_texel(in);
     if c.a <= 0.000001 {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }

@@ -141,9 +141,11 @@ impl Viewport {
     pub(super) fn alpha_mode_from_capabilities(
         alpha_modes: &[wgpu::CompositeAlphaMode],
     ) -> wgpu::CompositeAlphaMode {
+        // Premultiplied first: it is what the root target holds, so the frame
+        // needs no conversion on the way to the surface.
         for preferred in [
-            wgpu::CompositeAlphaMode::PostMultiplied,
             wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
             wgpu::CompositeAlphaMode::Inherit,
             wgpu::CompositeAlphaMode::Auto,
             wgpu::CompositeAlphaMode::Opaque,

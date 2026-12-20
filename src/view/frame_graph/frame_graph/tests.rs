@@ -291,7 +291,9 @@ fn test_buffer_desc() -> BufferDesc {
 
 fn make_present_pass(texture: &OutSlot<TextureResource, ()>) -> PresentSurfacePass {
     PresentSurfacePass::new(
-        PresentSurfaceParams,
+        PresentSurfaceParams {
+            conversion: CopyConversion::Unpremultiply,
+        },
         PresentSurfaceInput {
             source: RenderTargetIn::with_handle(
                 texture.handle().expect("test texture should have handle"),

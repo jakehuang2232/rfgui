@@ -16,8 +16,11 @@ pub struct PresentSurfacePass {
     uniform: PresentSurfaceUniform,
 }
 
-#[derive(Default)]
-pub struct PresentSurfaceParams;
+pub struct PresentSurfaceParams {
+    /// What the surface receives for each root texel, which holds
+    /// premultiplied color.
+    pub conversion: CopyConversion,
+}
 
 #[derive(Default)]
 pub struct PresentSurfaceInput {
@@ -68,7 +71,7 @@ impl GraphicsPass for PresentSurfacePass {
         if let Some(handle) = self.input.source.handle() {
             let source: OutSlot<TextureResource, RenderTargetTag> = OutSlot::with_handle(handle);
             builder.read_texture(&mut self.input.source, &source);
-            builder.declare_full_target_copy(handle, CopyConversion::Unpremultiply);
+            builder.declare_full_target_copy(handle, self.params.conversion);
         }
         builder.write_surface_color(GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0]));
     }
@@ -87,7 +90,6 @@ impl GraphicsPass for PresentSurfacePass {
     }
 
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        let _ = &self.params;
         let Some(input_handle) = self.input.source.handle() else {
             return;
         };
@@ -98,16 +100,17 @@ impl GraphicsPass for PresentSurfacePass {
             return;
         };
         let format = ctx.viewport().surface_format();
+        let conversion = self.params.conversion;
         #[cfg(feature = "frame-profiling")]
         ctx.viewport().profile_frame_phase("surface_draw");
         with_present_surface_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport().render_resource_scope_id(),
                 PRESENT_SURFACE_RESOURCES,
-                || PresentSurfaceResources::new(&device, format),
+                || PresentSurfaceResources::new(&device, format, conversion),
             );
-            if resources.pipeline_format != format {
-                *resources = PresentSurfaceResources::new(&device, format);
+            if resources.pipeline_format != format || resources.pipeline_conversion != conversion {
+                *resources = PresentSurfaceResources::new(&device, format, conversion);
             }
 
             let bind_group = resources.binding(&device, &src_view, self.uniform);
@@ -125,6 +128,7 @@ struct PresentSurfaceResources {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pipeline_format: wgpu::TextureFormat,
+    pipeline_conversion: CopyConversion,
     bindings: Vec<PresentSurfaceBinding>,
 }
 
@@ -197,7 +201,7 @@ impl PresentSurfaceResources {
         group
     }
 
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, conversion: CopyConversion) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Present Surface Shader"),
             source: wgpu::ShaderSource::Wgsl(present_surface_shader_source().into()),
@@ -255,7 +259,10 @@ impl PresentSurfaceResources {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(match conversion {
+                    CopyConversion::Identity => "fs_copy",
+                    CopyConversion::Unpremultiply => "fs_unpremultiply",
+                }),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
@@ -291,6 +298,7 @@ impl PresentSurfaceResources {
             bind_group_layout,
             sampler,
             pipeline_format: format,
+            pipeline_conversion: conversion,
             bindings: Vec::new(),
         }
     }

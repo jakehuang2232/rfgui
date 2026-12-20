@@ -295,6 +295,10 @@ impl Viewport {
             self.gpu.surface_target_format = target_format;
             self.gpu.surface_config.alpha_mode =
                 Self::alpha_mode_from_capabilities(&caps.alpha_modes);
+            self.gpu.surface_alpha = SurfaceAlpha::of_surface(
+                self.gpu.surface_config.alpha_mode,
+                adapter.get_info().backend,
+            );
             self.gpu.surface_config.view_formats = if storage_format == target_format {
                 vec![storage_format]
             } else {

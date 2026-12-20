@@ -510,6 +510,38 @@ impl TransitionRuntime {
     }
 }
 
+/// How whatever consumes a presented frame reads its color channels. The
+/// root target always holds premultiplied color; the present step converts
+/// it to this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceAlpha {
+    /// Color is already multiplied by alpha. Also right where alpha is
+    /// ignored: the frame then shows its content composited over black.
+    Premultiplied,
+    /// The consumer multiplies color by alpha itself.
+    Straight,
+}
+
+impl SurfaceAlpha {
+    fn of_surface(alpha_mode: wgpu::CompositeAlphaMode, backend: wgpu::Backend) -> Self {
+        match alpha_mode {
+            // Core Animation composites a non-opaque `CAMetalLayer` as
+            // premultiplied, which wgpu 30 reports as `PostMultiplied`.
+            wgpu::CompositeAlphaMode::PostMultiplied if backend != wgpu::Backend::Metal => {
+                Self::Straight
+            }
+            _ => Self::Premultiplied,
+        }
+    }
+
+    fn present_conversion(self) -> crate::view::frame_graph::CopyConversion {
+        match self {
+            Self::Premultiplied => crate::view::frame_graph::CopyConversion::Identity,
+            Self::Straight => crate::view::frame_graph::CopyConversion::Unpremultiply,
+        }
+    }
+}
+
 /// Phase-7 extraction. Groups the wgpu surface / device / queue / attachments
 /// plus their configuration knobs. Everything the renderer needs to talk to
 /// the GPU lives here. No public API depends on the struct — accessor methods
@@ -518,6 +550,7 @@ struct GpuContext {
     render_resource_scope_id: u64,
     surface: Option<wgpu::Surface<'static>>,
     surface_config: wgpu::SurfaceConfiguration,
+    surface_alpha: SurfaceAlpha,
     /// Format pipelines writing to the surface compile against and that the
     /// per-frame surface view is created with. Equals `surface_config.format`
     /// when the adapter advertises an sRGB format directly (native path); on
@@ -756,6 +789,9 @@ impl Viewport {
                     view_formats: vec![],
                     color_space: wgpu::SurfaceColorSpace::Auto,
                 },
+                // Until a surface is attached, frames are read back rather
+                // than composited, as straight alpha.
+                surface_alpha: SurfaceAlpha::Straight,
                 surface_target_format: wgpu::TextureFormat::Bgra8Unorm,
                 device: None,
                 instance: None,

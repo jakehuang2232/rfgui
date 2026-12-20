@@ -213,7 +213,9 @@ fn add_present(graph: &mut FrameGraph, target: &RenderTargetOut) -> Result<(), S
         .handle()
         .ok_or_else(|| "pixel parity target has no texture handle".to_string())?;
     let present = PresentSurfacePass::new(
-        PresentSurfaceParams,
+        PresentSurfaceParams {
+            conversion: crate::view::frame_graph::CopyConversion::Unpremultiply,
+        },
         PresentSurfaceInput {
             source: RenderTargetIn::with_handle(handle),
         },

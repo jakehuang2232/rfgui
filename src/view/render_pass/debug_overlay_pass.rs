@@ -22,11 +22,9 @@ pub struct DebugOverlayVertex {
 ///
 /// The overlay's straight-alpha colors are composited source-over into the
 /// premultiplied root target (`rgb = c * a + dst * (1 - a)`,
-/// `alpha = a + dst_alpha * (1 - a)`), and the presented pixel is that result
-/// unpremultiplied. On an opaque target the presented pixel is the overlay
-/// blended onto the presented content. This assumes the root target holds
-/// premultiplied color, which the viewport's clear guarantees for
-/// `PostMultiplied` and `PreMultiplied` surfaces.
+/// `alpha = a + dst_alpha * (1 - a)`), so the overlay is presented like the
+/// rest of the frame. On an opaque target the presented pixel is the overlay
+/// blended onto the presented content.
 pub(crate) struct DebugOverlayPass {
     target: RenderTargetOut,
     uses_depth_stencil: bool,

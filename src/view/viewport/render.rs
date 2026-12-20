@@ -1212,18 +1212,11 @@ impl Viewport {
         let (recorded_chunks, recorded_ops) = recorded
             .as_ref()
             .map_or((0, 0), |recorded| (recorded.chunk_count, recorded.op_count));
-        let clear_uses_premultiplied_alpha = matches!(
-            self.gpu.surface_config.alpha_mode,
-            wgpu::CompositeAlphaMode::PostMultiplied | wgpu::CompositeAlphaMode::PreMultiplied
-        );
-        let mut clear_rgba = self.clear_color.to_rgba_f32();
-        if clear_uses_premultiplied_alpha {
-            let a = clear_rgba[3].clamp(0.0, 1.0);
-            clear_rgba[0] *= a;
-            clear_rgba[1] *= a;
-            clear_rgba[2] *= a;
-            clear_rgba[3] = a;
-        }
+        // The root target holds premultiplied color, like everything drawn
+        // into it.
+        let [r, g, b, a] = self.clear_color.to_rgba_f32();
+        let a = a.clamp(0.0, 1.0);
+        let clear_rgba = [r * a, g * a, b * a, a];
         {
             let output = ctx.allocate_target(&mut graph);
             let output_handle = output.handle();
@@ -1275,7 +1268,9 @@ impl Viewport {
         if let Some(dep_handle) = dependency_handle {
             let present_pass =
                 crate::view::render_pass::present_surface_pass::PresentSurfacePass::new(
-                    crate::view::render_pass::present_surface_pass::PresentSurfaceParams,
+                    crate::view::render_pass::present_surface_pass::PresentSurfaceParams {
+                        conversion: self.gpu.surface_alpha.present_conversion(),
+                    },
                     crate::view::render_pass::present_surface_pass::PresentSurfaceInput {
                         source:
                             crate::view::render_pass::draw_rect_pass::RenderTargetIn::with_handle(
