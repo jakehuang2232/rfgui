@@ -106,6 +106,8 @@ fn record(
         raster_context,
         Some(&mut caches.recording),
         Some(&mut caches.planning),
+        #[cfg(feature = "frame-profiling")]
+        None,
     )
     .expect("the frame plans")
 }

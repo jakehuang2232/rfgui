@@ -1,3 +1,14 @@
+// Boundaries are synchronous and exclusive. Leave the choice of clock
+// (including platform-specific CPU clocks) and aggregation to the host.
+macro_rules! phase {
+    ($observer:expr, $name:literal) => {
+        #[cfg(feature = "frame-profiling")]
+        if let Some(observe) = $observer {
+            observe($name);
+        }
+    };
+}
+
 mod surface_acquisition;
 #[cfg(test)]
 mod attempts;
@@ -106,9 +117,11 @@ fn record_frame(
     raster_context: crate::view::paint::ArtifactSurfaceRasterContext,
     mut recording_cache: Option<&mut crate::view::paint::RecordingCache>,
     mut planning_cache: Option<&mut crate::view::paint::PlanningCache>,
+    #[cfg(feature = "frame-profiling")] observer: Option<fn(&'static str)>,
 ) -> Option<RecordedFrame> {
     #[cfg(test)]
     attempts::record("generic-record");
+    phase!(observer, "record");
     let mut left_out = FxHashSet::default();
     let mut artifact = crate::view::paint::record_frame_artifact(
         arena,
@@ -123,6 +136,7 @@ fn record_frame(
         cache.observe_recording_changes(arena);
     }
     loop {
+        phase!(observer, "plan");
         let error =
             match plan_recorded_frame(artifact, raster_context, planning_cache.as_deref_mut()) {
                 Ok(mut recorded) => {
@@ -143,6 +157,7 @@ fn record_frame(
             }
             return None;
         }
+        phase!(observer, "record");
         artifact = crate::view::paint::record_frame_artifact(
             arena,
             roots,
@@ -173,6 +188,8 @@ fn record_frame_for_test(
             ARTIFACT_SURFACE_AGGREGATE_BUDGET_BYTES,
         ),
         None,
+        None,
+        #[cfg(feature = "frame-profiling")]
         None,
     )
     .expect("the test frame plans")
@@ -382,6 +399,27 @@ fn build_layout_pass_trace_children(
 }
 
 impl Viewport {
+    /// Observe the start of each phase on the rendering thread. A phase lasts
+    /// until the next boundary or the return to the host. Names are diagnostic.
+    #[cfg(feature = "frame-profiling")]
+    pub fn set_frame_phase_observer(&mut self, observer: Option<fn(&'static str)>) {
+        self.frame.phase_observer = observer;
+    }
+
+    #[cfg(feature = "frame-profiling")]
+    pub(crate) fn profile_frame_phase(&self, name: &'static str) {
+        if let Some(observe) = self.frame.phase_observer {
+            observe(name);
+        }
+    }
+
+    /// Repaint the cached scene on the next render call without requesting an
+    /// app rebuild or introducing a synthetic property change.
+    #[cfg(feature = "frame-profiling")]
+    pub fn invalidate_frame_for_profiling(&mut self) {
+        self.frame.render_required = true;
+    }
+
     /// Run a single layout pass: measure → place → invalidate_box_models.
     /// Returns profiling data for the pass.
     #[cfg(test)]
@@ -952,6 +990,7 @@ impl Viewport {
     ) -> bool {
         // Registered hosts may hold deferred arena edits. Observe them before
         // proving the tree clean, and do not sync them again during layout.
+        phase!(self.frame.phase_observer, "admission");
         let (_reader, resource_dirty) = self.resource_redraw.begin_frame();
         self.scene.node_arena.sync_registered_elements();
         self.sync_interaction();
@@ -994,6 +1033,7 @@ impl Viewport {
         let mut phase_clock = super::frame::FramePhaseClock::new(profile_start);
         self.frame.frame_number = self.frame.frame_number.saturating_add(1);
         let frame_number = self.frame.frame_number;
+        phase!(self.frame.phase_observer, "begin");
         let begin_frame_profile = match self.begin_frame() {
             Some(profile) => profile,
             None => {
@@ -1009,6 +1049,7 @@ impl Viewport {
             ..Default::default()
         };
 
+        phase!(self.frame.phase_observer, "layout");
         // --- Layout ---
         crate::view::base_component::set_text_measure_profile_enabled(
             self.debug_options.trace_render_time,
@@ -1082,6 +1123,7 @@ impl Viewport {
             self.frame.pointer_hover_resync_pending = true;
         }
 
+        phase!(self.frame.phase_observer, "resources");
         // Scrollbar visibility depends on final scroll geometry. Resolve it
         // only after layout/relayout, using the viewport entry's sole
         // semantic time sample, before any property or paint observation.
@@ -1116,6 +1158,7 @@ impl Viewport {
         self.prune_gpu_paint_sources();
         timings.prepare_paint_ms = phase_clock.checkpoint_ms();
 
+        phase!(self.frame.phase_observer, "properties");
         // Freeze the final state after transition sampling and relayout.
         // Property changes survive layout dirty consumption and select CPU
         // planning work; complete recorded inputs still certify cache reuse.
@@ -1123,6 +1166,7 @@ impl Viewport {
         let render_changes = self.scene.node_arena.capture_render_changes();
         timings.sync_properties_ms = phase_clock.checkpoint_ms();
 
+        phase!(self.frame.phase_observer, "graph");
         // --- Build frame graph ---
         crate::view::paint::work_profile::begin();
         self.clear_debug_overlay_geometry();
@@ -1154,7 +1198,10 @@ impl Viewport {
             raster_context,
             Some(&mut self.compositor.recording_cache),
             Some(&mut self.compositor.planning_cache),
+            #[cfg(feature = "frame-profiling")]
+            self.frame.phase_observer,
         );
+        phase!(self.frame.phase_observer, "graph");
         if let Some(started) = paint_select_started {
             timings.paint_select_ms = started.elapsed().as_secs_f64() * 1000.0;
         }
@@ -1289,6 +1336,7 @@ impl Viewport {
         timings.build_graph_ms = phase_clock.checkpoint_ms();
         crate::view::paint::work_profile::finish(frame_number as u64, timings.build_graph_ms);
 
+        phase!(self.frame.phase_observer, "compile");
         // --- Compile ---
         // Take the cache out (moves ownership) so we can pass self mutably to compile.
         // On cache hit the graph is reused in-place; on miss it is dropped. Either way
@@ -1322,6 +1370,7 @@ impl Viewport {
         // when compilation fails without returning an internal profile.
         timings.compile_ms = phase_clock.checkpoint_ms();
 
+        phase!(self.frame.phase_observer, "execute");
         // --- Execute ---
         let mut executed = false;
         if compiled {
@@ -1339,6 +1388,7 @@ impl Viewport {
                 }
             }
         }
+        phase!(self.frame.phase_observer, "commit");
         // Failed execution still consumes this phase; a missing profile
         // must not turn the time spent into a zero-duration attempt.
         timings.execute_ms = phase_clock.checkpoint_ms();
@@ -1394,7 +1444,9 @@ impl Viewport {
         // either submitted or discarded. A terminal compile/execute failure
         // never submits a partially recorded encoder and never presents its
         // surface image.
+        phase!(self.frame.phase_observer, "finish");
         let end_frame_profile = self.complete_frame(frame_disposition(compiled, executed));
+        phase!(self.frame.phase_observer, "post_render");
         timings.end_frame_ms = phase_clock.checkpoint_ms();
         timings.end_frame = end_frame_profile;
         timings.total_ms = phase_clock.total_ms();
@@ -1586,6 +1638,7 @@ impl Viewport {
                 scene_start,
             )
         };
+        phase!(self.frame.phase_observer, "scene");
         let state_dirty = take_state_dirty();
         // Apply any viewport mutations that component event handlers
         // enqueued via `use_viewport()` during the previous tick. Must
@@ -1934,6 +1987,7 @@ impl Viewport {
         &mut self,
         services: crate::platform::PlatformServices<'_>,
     ) -> super::RenderFrameResult {
+        phase!(self.frame.phase_observer, "frontend");
         crate::ui::flush_host_updates();
         let _runtime = self.runtime.enter();
         let _capture = crate::ui::work_profile::capture(
@@ -1960,6 +2014,7 @@ impl Viewport {
 
         let mut scene_start = build_start;
         if self.needs_rebuild || self.cached_rsx.is_none() {
+            phase!(self.frame.phase_observer, "build");
             let rsx = self.with_app(services, |app, ctx| {
                 crate::ui::render_root(|| app.build(ctx))
             });
@@ -2347,17 +2402,23 @@ impl Viewport {
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(staging_belt) = self.gpu.upload_staging_belt.as_mut() {
+            phase!(self.frame.phase_observer, "staging_finish");
             staging_belt.finish();
+            phase!(self.frame.phase_observer, "finish");
         }
 
         let mut profile = EndFrameProfile {
             staging_finish_ms: clock.checkpoint_ms(),
             ..Default::default()
         };
+        phase!(self.frame.phase_observer, "encoder_finish");
         let command_buffer = frame.encoder.finish();
+        phase!(self.frame.phase_observer, "finish");
         profile.encoder_finish_ms = clock.checkpoint_ms();
         let queue = self.gpu.queue.as_ref().unwrap();
+        phase!(self.frame.phase_observer, "submit");
         let _submission_index = queue.submit(Some(command_buffer));
+        phase!(self.frame.phase_observer, "cleanup");
         profile.submit_ms = clock.checkpoint_ms();
         #[cfg(any(test, feature = "renderer-test-support"))]
         {
@@ -2374,6 +2435,7 @@ impl Viewport {
         profile.resource_cleanup_ms = clock.checkpoint_ms();
 
         if let Some(render_texture) = frame.render_texture {
+            phase!(self.frame.phase_observer, "present");
             queue.present(render_texture);
             #[cfg(any(test, feature = "renderer-test-support"))]
             {
@@ -2381,6 +2443,7 @@ impl Viewport {
                     self.frame.completion_counts.presents.saturating_add(1);
             }
         }
+        phase!(self.frame.phase_observer, "cleanup");
         profile.present_ms = clock.checkpoint_ms();
         self.finish_gpu_paint_frame(true);
         self.finish_shadow_template_frame(true);
@@ -2402,11 +2465,13 @@ impl Viewport {
                     .pop_front()
                     .expect("submission queue exceeded its non-zero limit");
                 if let Some(device) = self.gpu.device.as_ref() {
+                    phase!(self.frame.phase_observer, "poll");
                     let wait_started_at = Instant::now();
                     let _ = device.poll(wgpu::PollType::Wait {
                         submission_index: Some(oldest),
                         timeout: None,
                     });
+                    phase!(self.frame.phase_observer, "cleanup");
                     profile.gpu_wait_ms = wait_started_at.elapsed().as_secs_f64() * 1000.0;
                     profile.gpu_waited = true;
                 }

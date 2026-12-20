@@ -24,6 +24,8 @@ filesystem-assets = []
 background-workers = []
 # Opt-in native integration-test observation; disabled for normal consumers.
 renderer-test-support = []
+# Per-viewport phase boundaries. The host supplies the profiling clocks.
+frame-profiling = []
 
 [dependencies]
 wgpu = { version = "30.0.0", features = ["naga-ir"] }

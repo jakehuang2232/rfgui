@@ -15,6 +15,7 @@ impl Viewport {
             return self.acquire_offscreen_surface();
         }
         let started = Instant::now();
+        phase!(self.frame.phase_observer, "acquire");
         let texture = (|| {
             let surface = self.gpu.surface.as_ref()?;
             let device = self.gpu.device.as_ref()?;
@@ -58,6 +59,7 @@ impl Viewport {
             ..Default::default()
         }));
         frame.surface_create_view_ms = started.elapsed().as_secs_f64() * 1000.;
+        phase!(self.frame.phase_observer, "execute");
         frame.render_texture = Some(texture);
         true
     }

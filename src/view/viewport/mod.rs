@@ -335,6 +335,8 @@ impl SceneState {
 /// overlay geometry buffers. Non-pub; the viewport re-exposes whatever the
 /// outside world needs through existing accessor methods.
 struct FrameRuntime {
+    #[cfg(feature = "frame-profiling")]
+    phase_observer: Option<fn(&'static str)>,
     #[cfg(feature = "renderer-test-support")]
     offscreen_redraw_target: Option<render::downstream_test_support::OffscreenRedrawTarget>,
     #[cfg(feature = "renderer-test-support")]
@@ -406,6 +408,8 @@ impl FrameRuntime {
         Self {
             #[cfg(feature = "renderer-test-support")]
             offscreen_redraw_target: None,
+            #[cfg(feature = "frame-profiling")]
+            phase_observer: None,
             #[cfg(feature = "renderer-test-support")]
             fail_next_surface_acquisition: false,
             #[cfg(feature = "renderer-test-support")]

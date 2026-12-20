@@ -97,6 +97,8 @@ impl GraphicsPass for PresentSurfacePass {
             return;
         };
         let format = ctx.viewport().surface_format();
+        #[cfg(feature = "frame-profiling")]
+        ctx.viewport().profile_frame_phase("surface_draw");
         with_present_surface_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport().render_resource_scope_id(),
@@ -113,6 +115,8 @@ impl GraphicsPass for PresentSurfacePass {
             ctx.draw(0..3, 0..1);
             crate::view::render_pass::debug_overlay_pass::draw_debug_overlay(ctx, None);
         });
+        #[cfg(feature = "frame-profiling")]
+        ctx.viewport().profile_frame_phase("execute");
     }
 }
 

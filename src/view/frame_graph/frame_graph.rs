@@ -1809,6 +1809,8 @@ impl FrameGraph {
         self.compiled = true;
 
         // Prepare phase
+        #[cfg(feature = "frame-profiling")]
+        viewport.profile_frame_phase("prepare");
         let textures = std::mem::take(&mut self.textures);
         let buffers = std::mem::take(&mut self.buffers);
         let compiled_graph = self
@@ -1825,9 +1827,13 @@ impl FrameGraph {
             &compiled_graph.buffer_bindings,
         );
         let prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
+        #[cfg(feature = "frame-profiling")]
+        ctx.viewport.profile_frame_phase("upload");
         let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
         let layer_uploads_flushed = ctx.viewport.flush_composite_layer_geometry_uploads();
         let text_uploads_flushed = ctx.viewport.flush_text_globals_uploads();
+        #[cfg(feature = "frame-profiling")]
+        ctx.viewport.profile_frame_phase("compile");
         let prepare_upload_ms = prepare_started_at.elapsed().as_secs_f64() * 1000.0;
         self.textures = textures;
         self.buffers = buffers;
