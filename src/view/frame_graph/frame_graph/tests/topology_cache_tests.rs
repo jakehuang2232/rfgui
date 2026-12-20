@@ -259,6 +259,25 @@ fn topology_live_comparison_preserves_every_signature_input() {
                 .requirements
                 .uses_depth = true
         }),
+        ("alpha effect", |g| {
+            g.passes[0].descriptor.graphics_mut().color_alpha_effect =
+                ColorAlphaEffect::PreservesOpaque
+        }),
+        ("full target copy", |g| {
+            g.passes[0].descriptor.graphics_mut().full_target_copy = Some(FullTargetCopy {
+                source: TextureHandle(0),
+                conversion: CopyConversion::Identity,
+            })
+        }),
+        ("surface", |g| {
+            g.set_surface_desc(Some(SurfaceDesc {
+                width: 1,
+                height: 1,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                sample_count: 1,
+                depth_stencil_format: None,
+            }))
+        }),
         ("sinks", |g| g.external_sinks.clear()),
         ("texture descriptor", |g| {
             g.textures[0] = g.textures[0].clone().with_size(31, 43)

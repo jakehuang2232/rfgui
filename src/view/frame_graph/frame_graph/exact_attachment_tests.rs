@@ -28,9 +28,10 @@ fn allocations(exact: bool, second_size: [u32; 2]) -> (AllocationId, AllocationI
             consumer_passes: Vec::new(),
             allocation_id: None,
             allocation_owner: AllocationOwner::AllocatorManaged,
+            external_binding: None,
         })
         .collect::<Vec<_>>();
-    let (_, ids, _) = build_allocation_plan(&resources, &[], &graph);
+    let (_, ids, _) = build_allocation_plan(&resources, &[], &[], &TextureBindings::default(), &graph);
     (ids[&TextureHandle(0)], ids[&TextureHandle(1)])
 }
 

@@ -1,7 +1,7 @@
 use crate::view::frame_graph::slot::OutSlot;
 use crate::view::frame_graph::texture_resource::TextureResource;
 use crate::view::frame_graph::{
-    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
+    CopyConversion, GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
 };
 use crate::view::render_pass::draw_rect_pass::{RenderTargetIn, RenderTargetTag};
 use crate::view::render_pass::render_target::{render_target_ref, render_target_view};
@@ -68,6 +68,7 @@ impl GraphicsPass for PresentSurfacePass {
         if let Some(handle) = self.input.source.handle() {
             let source: OutSlot<TextureResource, RenderTargetTag> = OutSlot::with_handle(handle);
             builder.read_texture(&mut self.input.source, &source);
+            builder.declare_full_target_copy(handle, CopyConversion::Unpremultiply);
         }
         builder.write_surface_color(GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0]));
     }
@@ -113,7 +114,6 @@ impl GraphicsPass for PresentSurfacePass {
             ctx.set_pipeline(&resources.pipeline);
             ctx.set_bind_group(0, &bind_group, &[]);
             ctx.draw(0..3, 0..1);
-            crate::view::render_pass::debug_overlay_pass::draw_debug_overlay(ctx, None);
         });
         #[cfg(feature = "frame-profiling")]
         ctx.viewport().profile_frame_phase("execute");

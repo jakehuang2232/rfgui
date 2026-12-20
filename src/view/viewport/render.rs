@@ -1173,6 +1173,7 @@ impl Viewport {
         let mut graph = FrameGraph::new();
         graph.set_max_texture_dimension_2d(self.max_texture_dimension_2d());
         graph.set_resident_shadow_templates(self.resident_shadow_templates());
+        graph.set_surface_desc(self.frame_surface_desc());
         let mut ctx = crate::view::base_component::UiBuildContext::new(
             self.gpu.surface_config.width,
             self.gpu.surface_config.height,
@@ -1260,6 +1261,17 @@ impl Viewport {
         }
         self.push_retained_auto_debug_overlay();
         let dependency_handle = ctx.current_target().and_then(|target| target.handle());
+        if self.debug_overlay_enabled()
+            && let Some(target) = ctx.current_target()
+            && target.handle().is_some()
+        {
+            graph.add_graphics_pass(
+                crate::view::render_pass::debug_overlay_pass::DebugOverlayPass::new(
+                    target,
+                    ctx.graphics_pass_context().uses_depth_stencil,
+                ),
+            );
+        }
         if let Some(dep_handle) = dependency_handle {
             let present_pass =
                 crate::view::render_pass::present_surface_pass::PresentSurfacePass::new(
@@ -2240,6 +2252,47 @@ impl Viewport {
         Some(BeginFrameProfile { create_encoder_ms })
     }
 
+    /// The surface this frame presents to, with the depth/stencil attachment
+    /// the frame records with when it covers the whole surface.
+    fn frame_surface_desc(&self) -> Option<crate::view::frame_graph::SurfaceDesc> {
+        #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
+        if self.frame.surface_forwarding_disabled {
+            return None;
+        }
+        let width = self.gpu.surface_config.width;
+        let height = self.gpu.surface_config.height;
+        let frame_depth_view = self
+            .frame
+            .frame_state
+            .as_ref()
+            .is_some_and(|frame| frame.depth_view.is_some());
+        let depth_stencil_format = self
+            .gpu
+            .depth_texture
+            .as_ref()
+            .filter(|texture| {
+                frame_depth_view
+                    && texture.width() == width
+                    && texture.height() == height
+                    && texture.sample_count() == 1
+            })
+            .map(|texture| texture.format());
+        Some(crate::view::frame_graph::SurfaceDesc {
+            width,
+            height,
+            format: self.gpu.surface_target_format,
+            sample_count: 1,
+            depth_stencil_format,
+        })
+    }
+
+    /// Turn the compiler's rendering into the surface in place of the root
+    /// target on or off, to compare both plans.
+    #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
+    pub fn set_surface_forwarding_enabled(&mut self, enabled: bool) {
+        self.frame.surface_forwarding_disabled = !enabled;
+    }
+
     #[cfg(any(test, feature = "renderer-test-support"))]
     pub(super) fn prepare_offscreen_test_frame(
         &mut self,
@@ -2254,6 +2307,7 @@ impl Viewport {
         }
         let width = width.max(1);
         let height = height.max(1);
+        let device_changed = self.gpu.device.as_ref() != Some(&device);
         self.gpu.device = Some(device.clone());
         self.gpu.queue = Some(queue);
         self.gpu.surface = None;
@@ -2265,8 +2319,14 @@ impl Viewport {
         self.gpu.surface_config.view_formats.clear();
         self.gpu.surface_target_format = format;
         self.gpu.msaa_sample_count = 1;
-        self.gpu.depth_texture = None;
-        self.gpu.depth_view = None;
+        // A surface-sized depth/stencil attachment, as a window frame has.
+        if device_changed
+            || !self.gpu.depth_texture.as_ref().is_some_and(|texture| {
+                texture.width() == width && texture.height() == height
+            })
+        {
+            self.create_frame_attachments();
+        }
         self.scale_factor = 1.0;
         self.logical_width = width as f32;
         self.logical_height = height as f32;
@@ -2297,7 +2357,7 @@ impl Viewport {
             surface_create_view_ms: 0.,
             resolve_view: None,
             encoder,
-            depth_view: None,
+            depth_view: self.gpu.depth_view.clone(),
         });
         Ok(())
     }

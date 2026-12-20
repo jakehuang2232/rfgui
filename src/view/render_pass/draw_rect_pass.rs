@@ -765,6 +765,9 @@ enum RectStencilClass {
 impl GraphicsPass for DrawRectPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        // Premultiplied source-over (alpha One, OneMinusSrcAlpha) in every
+        // rect pipeline keeps alpha at 1.0 on an opaque target.
+        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
         self.inherit_stencil_clip_if_needed();
         if let Some(target) = builder.texture_target(&self.output.render_target) {
             let _ = target;
@@ -810,6 +813,9 @@ impl GraphicsPass for DrawRectPass {
 impl GraphicsPass for OpaqueRectPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        // Premultiplied source-over (alpha One, OneMinusSrcAlpha) in every
+        // rect pipeline keeps alpha at 1.0 on an opaque target.
+        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
         self.inner.inherit_stencil_clip_if_needed();
         if let Some(target) = builder.texture_target(&self.inner.output.render_target) {
             let _ = target;

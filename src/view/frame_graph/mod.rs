@@ -12,7 +12,8 @@ pub use builder::{BufferReadUsage, ComputePassBuilder, GraphicsPassBuilder, Tran
 pub(crate) use frame_graph::{TopologyCacheKey, FrameGraphError};
 pub use frame_graph::{
     AllocationId, AttachmentLoadOp, AttachmentTarget, CacheStatSnapshot, CacheStats,
-    CompileProfile, CompiledGraph, ComputeRecordContext, ExternalSinkKind, FrameGraph,
+    ColorAlphaEffect, CompileProfile, CompiledGraph, CopyConversion, ExternalTextureBinding,
+    FullTargetCopy, SurfaceDesc, ComputeRecordContext, ExternalSinkKind, FrameGraph,
     FrameResourceContext, GraphicsColorAttachmentOps, GraphicsPassMergePolicy,
     GraphicsRecordContext, PersistentTextureKey, PrepareContext, ResourceCache, ResourceLifetime,
     RetainedTextureRole, SampleCountPolicy, TransferRecordContext, dump_cache_stats,

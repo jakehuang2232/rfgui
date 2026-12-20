@@ -64,6 +64,8 @@ pub(crate) struct ClearPassTestSnapshot {
 impl GraphicsPass for ClearPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        // Draws nothing; only its attachment clear writes alpha.
+        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
         let _ = self.input.pass_context;
         let color = [
             self.params.color[0] as f64,

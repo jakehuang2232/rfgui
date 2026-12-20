@@ -423,6 +423,8 @@ pub(crate) struct TextureCompositePassTestSnapshot {
 impl GraphicsPass for TextureCompositePass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        // Premultiplied source-over keeps alpha at 1.0 on an opaque target.
+        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
         self.uniform_buffer = builder.create_buffer(BufferDesc {
             size: std::mem::size_of::<TextureCompositeUniform>() as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,

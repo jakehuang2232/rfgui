@@ -35,6 +35,7 @@ pub(crate) fn release_scoped_resources(scope: u64) {
     shadow_module::release_scope(scope);
     blur_module::release_scope(scope);
     composite_layer_pass::release_scope(scope);
+    debug_overlay_pass::release_scope(scope);
     present_surface_pass::release_scope(scope);
     text_pass::release_scope(scope);
 }

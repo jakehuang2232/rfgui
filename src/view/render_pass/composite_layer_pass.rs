@@ -197,6 +197,10 @@ pub(crate) struct CompositeLayerPassTestSnapshot {
 impl GraphicsPass for CompositeLayerPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        // Premultiplied source-over for layers and straight-alpha
+        // source-over for debug outlines both keep alpha at 1.0 on an opaque
+        // target.
+        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
         if let Some(source) = self.input.layer.handle().map(OutSlot::with_handle) {
             builder.read_texture(&mut self.input.layer, &source);
         }
@@ -383,13 +387,14 @@ impl GraphicsPass for CompositeLayerPass {
             ctx.draw_indexed(draw.indices, draw.base_vertex, 0..1);
 
             if debug_geometry_overlay {
-                let (overlay_w, overlay_h) = ctx.viewport().surface_size();
+                // Drawn into this pass's target, so clip space spans the
+                // target's physical size.
                 let (debug_vertices, debug_indices) = build_debug_overlay_geometry(
                     &self.prepared_vertices,
                     &self.prepared_indices,
                     [target_origin.0 as f32, target_origin.1 as f32],
-                    overlay_w as f32,
-                    overlay_h as f32,
+                    target_w as f32,
+                    target_h as f32,
                     [0.2, 1.0, 0.95, 0.95],
                     [0.2, 1.0, 0.35, 0.95],
                 );

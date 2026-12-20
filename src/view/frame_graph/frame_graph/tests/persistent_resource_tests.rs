@@ -30,6 +30,50 @@ fn compiler_clears_first_transient_color_load_attachment() {
     );
 }
 
+struct CopyIntoPass {
+    target: OutSlot<TextureResource, ()>,
+}
+
+impl TransferPass for CopyIntoPass {
+    fn setup(&mut self, builder: &mut TransferPassBuilder<'_, '_>) {
+        builder.copy_dst(&self.target);
+    }
+
+    fn execute(&mut self, _ctx: &mut TransferCtx<'_, '_, '_>) {}
+}
+
+#[test]
+fn compiler_keeps_color_load_after_a_copy_into_the_transient() {
+    let mut graph = FrameGraph::new();
+    let texture = graph.declare_texture::<()>(test_texture_desc());
+    graph.add_transfer_pass(CopyIntoPass {
+        target: texture.clone(),
+    });
+    let writer = graph.add_graphics_pass(ModifyPass {
+        target: texture.clone(),
+    });
+    let present = graph.add_graphics_pass(make_present_pass(&texture));
+    graph
+        .add_pass_sink(present, ExternalSinkKind::SurfacePresent)
+        .expect("sink registration should succeed");
+
+    graph.compile().expect("compile should succeed");
+
+    let compiled = graph.compiled_graph().expect("graph should be compiled");
+    let writer_pass = compiled
+        .passes
+        .iter()
+        .find(|pass| pass.original_index == writer.0)
+        .expect("writer pass should be live");
+    let PassDetails::Graphics(graphics) = &writer_pass.descriptor.details else {
+        panic!("expected graphics pass details");
+    };
+    assert_eq!(
+        graphics.color_attachments[0].load_op,
+        AttachmentLoadOp::Load
+    );
+}
+
 #[test]
 fn compiler_keeps_first_persistent_color_load_attachment() {
     let mut graph = FrameGraph::new();

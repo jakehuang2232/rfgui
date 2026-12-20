@@ -48,6 +48,8 @@ pub struct UiWorkProfile {
     pub present_bind_group_creations: usize,
     /// Logical graphics passes actually recorded, excluding an aborted surface pass.
     pub graphics_passes_recorded: usize,
+    /// wgpu render passes begun; merged logical passes share one.
+    pub render_passes_begun: usize,
     /// Component scheduling hooks observed while aggregating animation requests.
     pub animation_request_observations: usize,
     /// Queue evaluation and state publication, including invalidation.
@@ -279,6 +281,9 @@ impl UiWorkProfile {
             graphics_passes_recorded: self
                 .graphics_passes_recorded
                 .saturating_sub(before.graphics_passes_recorded),
+            render_passes_begun: self
+                .render_passes_begun
+                .saturating_sub(before.render_passes_begun),
             present_bind_group_creations: self
                 .present_bind_group_creations
                 .saturating_sub(before.present_bind_group_creations),

@@ -28,6 +28,12 @@ impl TopologySignature {
         compare!(buffer_metadata);
         compare!(external_sinks);
         compare!(texture_attachment_pairs);
+        if self.surface_desc != current.surface_desc {
+            result.push(format!(
+                "surface_desc {:?} -> {:?}",
+                self.surface_desc, current.surface_desc
+            ));
+        }
         if let Some((index, (old, new))) = self
             .passes
             .iter()

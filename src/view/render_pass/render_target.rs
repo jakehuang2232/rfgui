@@ -1,5 +1,7 @@
 use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
-use crate::view::frame_graph::{AllocationId, FrameResourceContext, PersistentTextureKey};
+use crate::view::frame_graph::{
+    AllocationId, ExternalTextureBinding, FrameResourceContext, PersistentTextureKey,
+};
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -654,10 +656,41 @@ pub(crate) fn resolve_texture_ref(
     }
 }
 
+/// The size of a texture the compiler bound to an external target. The target
+/// is exactly the declared size, so content and allocation sizes agree. Needs
+/// no view, so it also answers before the target is acquired.
+fn bound_texture_ref(ctx: &impl FrameResourceContext, handle: TextureHandle) -> Option<TextureRef> {
+    ctx.texture_binding(handle)?;
+    let desc = texture_desc_for_handle(ctx, handle)?;
+    let (width, height) = (desc.width().max(1), desc.height().max(1));
+    Some(TextureRef {
+        texture: handle,
+        logical_origin_x: 0,
+        logical_origin_y: 0,
+        logical_width: width,
+        logical_height: height,
+        physical_width: width,
+        physical_height: height,
+    })
+}
+
 pub(crate) fn render_target_bundle(
     ctx: &mut impl FrameResourceContext,
     handle: TextureHandle,
 ) -> Option<RenderTargetBundle> {
+    if let Some(binding) = ctx.texture_binding(handle) {
+        let texture_ref = bound_texture_ref(ctx, handle)?;
+        let parts = ctx.viewport().frame_parts()?;
+        let view = match binding {
+            ExternalTextureBinding::SurfaceColor => parts.view?.clone(),
+            ExternalTextureBinding::SurfaceDepthStencil => parts.depth_view?.clone(),
+        };
+        return Some(RenderTargetBundle {
+            texture_ref,
+            view,
+            msaa_view: None,
+        });
+    }
     let desc = texture_desc_for_handle(ctx, handle)?;
     if let Some(allocation_id) = ctx.texture_allocation_id(handle) {
         let mut bundle = ctx
@@ -683,6 +716,9 @@ pub(crate) fn render_target_ref(
     ctx: &mut impl FrameResourceContext,
     handle: TextureHandle,
 ) -> Option<TextureRef> {
+    if ctx.texture_binding(handle).is_some() {
+        return bound_texture_ref(ctx, handle);
+    }
     Some(render_target_bundle(ctx, handle)?.texture_ref)
 }
 
@@ -691,11 +727,7 @@ pub(crate) fn render_target_logical_size(
     ctx: &mut impl FrameResourceContext,
     handle: TextureHandle,
 ) -> Option<(u32, u32)> {
-    Some(
-        render_target_bundle(ctx, handle)?
-            .texture_ref
-            .logical_size(),
-    )
+    Some(render_target_ref(ctx, handle)?.logical_size())
 }
 
 #[allow(dead_code)]
@@ -703,11 +735,7 @@ pub(crate) fn render_target_physical_size(
     ctx: &mut impl FrameResourceContext,
     handle: TextureHandle,
 ) -> Option<(u32, u32)> {
-    Some(
-        render_target_bundle(ctx, handle)?
-            .texture_ref
-            .physical_size(),
-    )
+    Some(render_target_ref(ctx, handle)?.physical_size())
 }
 
 pub(crate) fn render_target_origin(

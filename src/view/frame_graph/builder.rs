@@ -1,6 +1,7 @@
 use super::buffer_resource::{BufferDesc, BufferHandle, BufferResource};
 use super::frame_graph::{
-    AttachmentLoadOp, AttachmentTarget, FrameGraphError, GraphicsColorAttachmentDescriptor,
+    AttachmentLoadOp, AttachmentTarget, ColorAlphaEffect, CopyConversion, FrameGraphError,
+    FullTargetCopy, GraphicsColorAttachmentDescriptor,
     GraphicsColorAttachmentOps, GraphicsDepthAspectDescriptor,
     GraphicsDepthStencilAttachmentDescriptor, GraphicsPassMergePolicy,
     GraphicsStencilAspectDescriptor, PassDescriptor, PassResourceUsage, ResourceHandle,
@@ -487,6 +488,21 @@ impl<'a, 'b> GraphicsPassBuilder<'a, 'b> {
 
     pub fn set_graphics_merge_policy(&mut self, policy: GraphicsPassMergePolicy) {
         self.state.descriptor.graphics_mut().merge_policy = policy;
+    }
+
+    /// Declare what this pass's draws do to the alpha of its color targets.
+    /// Only declare `PreservesOpaque` when every pipeline the pass records
+    /// keeps alpha at 1.0 on a target that is already opaque.
+    pub fn set_color_alpha_effect(&mut self, effect: ColorAlphaEffect) {
+        self.state.descriptor.graphics_mut().color_alpha_effect = effect;
+    }
+
+    /// Declare that this pass only copies `source` over its whole color
+    /// target with `conversion`. The source must also be read through
+    /// `read_texture`.
+    pub fn declare_full_target_copy(&mut self, source: TextureHandle, conversion: CopyConversion) {
+        self.state.descriptor.graphics_mut().full_target_copy =
+            Some(FullTargetCopy { source, conversion });
     }
 
     pub fn write_color<Tag>(

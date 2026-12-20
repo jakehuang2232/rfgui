@@ -39,11 +39,19 @@ fn pixel_at(pixels: &[u8], size: [u32; 2], dpr: u32, [x, y]: [u32; 2]) -> [u8; 4
 
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn late_surface_acquisition_aborts_without_submit_and_retries_the_same_renderer()
+fn surface_acquisition_failure_aborts_without_submit_and_retries_the_same_renderer()
 -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
-    for dpr in [1, 2] {
+    let cases = [true, false]
+        .into_iter()
+        .flat_map(|forwarded| [1, 2].map(move |dpr| (forwarded, dpr)));
+    for (forwarded, dpr) in cases {
         let mut viewport = Viewport::new();
+        // An opaque clear lets the compiler forward the root straight into
+        // the surface; a translucent one keeps it offscreen behind a present
+        // blit.
+        let alpha = if forwarded { 255 } else { 0 };
+        viewport.set_clear_color(Box::new(Color::rgba(0, 0, 0, alpha)));
         let root = rsx! { <Element style={{
             width: Length::px(40.), height: Length::px(40.),
             background_color: Color::hex("#ff0000"),
@@ -55,10 +63,16 @@ fn late_surface_acquisition_aborts_without_submit_and_retries_the_same_renderer(
             redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)
         });
         assert!(failed?.is_none());
-        assert!(
-            work.graphics_passes_recorded > 0,
-            "offscreen passes precede acquisition"
-        );
+        if forwarded {
+            // The first pass already draws into the surface, so acquisition
+            // fails before any pass is recorded.
+            assert_eq!(work.graphics_passes_recorded, 0, "DPR {dpr}");
+        } else {
+            assert!(
+                work.graphics_passes_recorded > 0,
+                "offscreen passes precede acquisition"
+            );
+        }
         assert_eq!(viewport.frame_acquisition_count_for_test(), 1);
         assert_eq!(
             viewport.renderer_performance_sample().2.0,
@@ -89,7 +103,7 @@ fn late_surface_acquisition_aborts_without_submit_and_retries_the_same_renderer(
         assert_eq!(
             pixel_at(&recovered, size, dpr, [20, 20]),
             RED,
-            "recovered frame DPR {dpr}"
+            "recovered frame DPR {dpr}, forwarded {forwarded}"
         );
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
         assert_eq!(viewport.frame_acquisition_count_for_test(), 3);

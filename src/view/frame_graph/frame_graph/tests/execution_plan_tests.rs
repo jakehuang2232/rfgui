@@ -39,19 +39,8 @@ fn strict_test_snapshot_rejects_unknown_live_pass_payload() {
 #[test]
 fn graphics_execution_witness_fails_closed_and_stops_group_progress() {
     let mut viewport = Viewport::new();
-    let texture_allocations = FxHashMap::default();
-    let texture_keys = FxHashMap::default();
-    let buffer_allocations = FxHashMap::default();
-    let stores = DepthStencilStores::default();
-    let mut record = RecordContext::new(
-        &mut viewport,
-        &[],
-        &[],
-        &texture_allocations,
-        &texture_keys,
-        &buffer_allocations,
-        &stores,
-    );
+    let compiled = CompiledGraph::default();
+    let mut record = RecordContext::new(&mut viewport, &[], &[], &compiled);
     {
         let mut graphics = GraphicsRecordContext::new(&mut record);
         graphics.mark_execution_failed();
@@ -139,9 +128,9 @@ fn compile_groups_inline_graphics_passes_from_descriptor_compatibility() {
     assert!(matches!(
         &compiled.execution_plan.steps[..],
         [
-            CompiledExecuteStep::GraphicsPass { pass_index },
+            CompiledExecuteStep::GraphicsPass { pass_index, .. },
             CompiledExecuteStep::GraphicsPassGroup(RenderPassGroup { pass_indices, .. }),
-            CompiledExecuteStep::GraphicsPass { pass_index: present_index },
+            CompiledExecuteStep::GraphicsPass { pass_index: present_index, .. },
         ] if *pass_index == writer.0
             && *present_index == present.0
             && pass_indices == &vec![inline_a.0, inline_b.0]
@@ -199,8 +188,8 @@ fn compile_finishes_parallel_prep_before_final_target_batch() {
     assert!(matches!(
         &compiled.execution_plan.steps[..],
         [
-            CompiledExecuteStep::GraphicsPass { pass_index: prep_first },
-            CompiledExecuteStep::GraphicsPass { pass_index: prep_second },
+            CompiledExecuteStep::GraphicsPass { pass_index: prep_first, .. },
+            CompiledExecuteStep::GraphicsPass { pass_index: prep_second, .. },
             CompiledExecuteStep::GraphicsPassGroup(RenderPassGroup { pass_indices, .. }),
         ] if *prep_first == prep_a.0
             && *prep_second == prep_b.0

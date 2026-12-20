@@ -341,6 +341,10 @@ struct FrameRuntime {
     offscreen_redraw_target: Option<render::downstream_test_support::OffscreenRedrawTarget>,
     #[cfg(feature = "renderer-test-support")]
     fail_next_surface_acquisition: bool,
+    /// A/B switch: leave the surface undescribed, so the compiler never
+    /// renders into the surface in place of the root target.
+    #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
+    surface_forwarding_disabled: bool,
     #[cfg(feature = "renderer-test-support")]
     diagnostics_enabled: bool,
     #[cfg(feature = "renderer-test-support")]
@@ -412,6 +416,8 @@ impl FrameRuntime {
             phase_observer: None,
             #[cfg(feature = "renderer-test-support")]
             fail_next_surface_acquisition: false,
+            #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
+            surface_forwarding_disabled: false,
             #[cfg(feature = "renderer-test-support")]
             diagnostics_enabled: false,
             #[cfg(feature = "renderer-test-support")]

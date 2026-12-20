@@ -550,6 +550,8 @@ fn with_text_resources<R>(scope: u64, f: impl FnOnce(&mut TextResources) -> R) -
 impl GraphicsPass for TextPreparedInputPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        // Premultiplied source-over keeps alpha at 1.0 on an opaque target.
+        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
         if builder.texture_target(&self.output.render_target).is_some() {
             builder.write_color(
                 &self.output.render_target,

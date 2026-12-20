@@ -1,6 +1,9 @@
 mod depth_stencil_store;
+mod rewrite;
 mod texture_slots;
 use depth_stencil_store::DepthStencilStores;
+pub use rewrite::ExternalTextureBinding;
+use rewrite::TextureBindings;
 
 #[cfg(test)]
 pub(crate) mod execution_failure_test_support;
@@ -573,6 +576,11 @@ pub struct GraphicsPassDescriptor {
     pub scissor_policy: ScissorPolicy,
     pub merge_policy: GraphicsPassMergePolicy,
     pub requirements: GraphicsPipelineRequirements,
+    /// What the pass's draws do to the alpha of an opaque color target.
+    pub color_alpha_effect: ColorAlphaEffect,
+    /// Set when the pass's only effect is copying one sampled texture over
+    /// its whole color target.
+    pub full_target_copy: Option<FullTargetCopy>,
 }
 
 impl Default for GraphicsPassDescriptor {
@@ -585,8 +593,52 @@ impl Default for GraphicsPassDescriptor {
             scissor_policy: ScissorPolicy::Dynamic,
             merge_policy: GraphicsPassMergePolicy::RequiresOwnPass,
             requirements: GraphicsPipelineRequirements::default(),
+            color_alpha_effect: ColorAlphaEffect::Unknown,
+            full_target_copy: None,
         }
     }
+}
+
+/// How a graphics pass's draws affect the alpha channel of its color
+/// attachments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ColorAlphaEffect {
+    /// Nothing is known; the compiler assumes any alpha may be written.
+    #[default]
+    Unknown,
+    /// Every draw leaves alpha at 1.0 where it was 1.0 before (for example
+    /// premultiplied source-over blending), so an opaque target stays opaque.
+    PreservesOpaque,
+}
+
+/// The per-texel conversion a full-target copy applies to its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CopyConversion {
+    /// The destination receives the source texel unchanged.
+    Identity,
+    /// The destination receives `rgb / a, a`; identity where alpha is 1.0.
+    Unpremultiply,
+}
+
+/// Declares that a graphics pass copies `source` over its entire color
+/// target, sampling one source texel per target texel, and does nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FullTargetCopy {
+    pub source: TextureHandle,
+    pub conversion: CopyConversion,
+}
+
+/// The window surface the frame presents to, as the compiler needs it to
+/// decide whether a texture can be rendered into the surface directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SurfaceDesc {
+    pub width: u32,
+    pub height: u32,
+    pub format: wgpu::TextureFormat,
+    pub sample_count: u32,
+    /// Format of the frame's surface-sized depth/stencil attachment, if the
+    /// frame has one.
+    pub depth_stencil_format: Option<wgpu::TextureFormat>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -707,6 +759,8 @@ enum TopologyPassDetails {
         scissor_policy: ScissorPolicy,
         merge_policy: GraphicsPassMergePolicy,
         requirements: GraphicsPipelineRequirements,
+        color_alpha_effect: ColorAlphaEffect,
+        full_target_copy: Option<FullTargetCopy>,
     },
     Compute,
     Transfer,
@@ -736,6 +790,7 @@ pub(crate) struct TopologySignature {
     buffers: Vec<TopologyBufferDescriptor>,
     buffer_metadata: Vec<ResourceMetadata>,
     texture_attachment_pairs: Vec<(TextureHandle, AttachmentTarget)>,
+    surface_desc: Option<SurfaceDesc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -820,6 +875,8 @@ fn topology_pass_details(details: &PassDetails) -> TopologyPassDetails {
             scissor_policy: graphics.scissor_policy,
             merge_policy: graphics.merge_policy,
             requirements: graphics.requirements,
+            color_alpha_effect: graphics.color_alpha_effect,
+            full_target_copy: graphics.full_target_copy,
         },
         PassDetails::Compute(_) => TopologyPassDetails::Compute,
         PassDetails::Transfer(_) => TopologyPassDetails::Transfer,
@@ -838,6 +895,8 @@ impl TopologyPassDetails {
                     scissor_policy,
                     merge_policy,
                     requirements,
+                    color_alpha_effect,
+                    full_target_copy,
                 },
                 PassDetails::Graphics(GraphicsPassDescriptor {
                     color_attachments: live_colors,
@@ -847,6 +906,8 @@ impl TopologyPassDetails {
                     scissor_policy: live_scissor,
                     merge_policy: live_merge,
                     requirements: live_requirements,
+                    color_alpha_effect: live_alpha_effect,
+                    full_target_copy: live_full_target_copy,
                 }),
             ) => {
                 color_attachments.len() == live_colors.len()
@@ -861,6 +922,8 @@ impl TopologyPassDetails {
                     && scissor_policy == live_scissor
                     && merge_policy == live_merge
                     && requirements == live_requirements
+                    && color_alpha_effect == live_alpha_effect
+                    && full_target_copy == live_full_target_copy
             }
             (Self::Compute, PassDetails::Compute(_))
             | (Self::Transfer, PassDetails::Transfer(_)) => true,
@@ -882,8 +945,10 @@ impl TopologySignature {
             buffers,
             buffer_metadata,
             texture_attachment_pairs,
+            surface_desc,
         } = self;
-        passes.len() == graph.passes.len()
+        *surface_desc == graph.surface_desc
+            && passes.len() == graph.passes.len()
             && passes.iter().zip(&graph.passes).all(|(cached, live)| {
                 let TopologyPassSignature {
                     name,
@@ -943,6 +1008,9 @@ pub struct CompiledResource {
     pub consumer_passes: Vec<usize>,
     pub allocation_id: Option<AllocationId>,
     pub allocation_owner: AllocationOwner,
+    /// The external target this texture is rendered into instead of an
+    /// allocation of its own.
+    pub external_binding: Option<ExternalTextureBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1013,7 +1081,11 @@ pub(crate) struct RenderPassGroup {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CompiledExecuteStep {
-    GraphicsPass { pass_index: usize },
+    GraphicsPass {
+        pass_index: usize,
+        /// The pass's own render-pass shape, from its compiled descriptor.
+        compatibility: RenderPassCompatibilityKey,
+    },
     GraphicsPassGroup(RenderPassGroup),
     ComputePass { pass_index: usize },
     TransferPass { pass_index: usize },
@@ -1029,6 +1101,8 @@ pub(crate) struct ExecutionPlan {
 pub struct CompiledGraph {
     pub passes: Vec<CompiledPass>,
     pub resources: Vec<CompiledResource>,
+    /// The declared sinks as they apply after graph rewrites: a sink on an
+    /// eliminated pass targets the pass promoted in its place.
     pub external_sinks: Vec<ExternalSink>,
     pub allocation_plan: AllocationPlan,
     pub culled_passes: Vec<usize>,
@@ -1038,12 +1112,18 @@ pub struct CompiledGraph {
     texture_allocation_ids: FxHashMap<TextureHandle, AllocationId>,
     buffer_bindings: BufferAllocations,
     texture_stable_keys: FxHashMap<TextureHandle, PersistentTextureKey>,
+    /// Textures the compiler rendered into an external target instead of
+    /// allocating them.
+    texture_bindings: TextureBindings,
     depth_stencil_stores: DepthStencilStores,
 }
 
 #[derive(Clone)]
 enum ExecuteStep {
-    GraphicsPass { index: usize },
+    GraphicsPass {
+        index: usize,
+        compatibility: RenderPassCompatibilityKey,
+    },
     GraphicsPassGroup(RenderPassGroup),
     ComputePass { index: usize },
     TransferPass { index: usize },
@@ -1069,6 +1149,9 @@ pub struct FrameGraph {
     texture_metadata: Vec<ResourceMetadata>,
     buffer_metadata: Vec<ResourceMetadata>,
     external_sinks: Vec<ExternalSink>,
+    /// The surface this frame presents to; without it nothing is rendered
+    /// into the surface in place of a texture.
+    surface_desc: Option<SurfaceDesc>,
     compiled_graph: Option<CompiledGraph>,
     order: Vec<usize>,
     compiled: bool,
@@ -1218,12 +1301,20 @@ impl FrameGraph {
             texture_metadata: Vec::new(),
             buffer_metadata: Vec::new(),
             external_sinks: Vec::new(),
+            surface_desc: None,
             compiled_graph: None,
             order: Vec::new(),
             compiled: false,
             build_errors: Vec::new(),
             execute_steps: Vec::new(),
         }
+    }
+
+    /// Describe the surface the frame presents to. The compiler may then
+    /// render a texture that only feeds a full-surface copy directly into
+    /// the surface.
+    pub(crate) fn set_surface_desc(&mut self, surface_desc: Option<SurfaceDesc>) {
+        self.surface_desc = surface_desc;
     }
 
     pub(crate) fn max_texture_dimension_2d(&self) -> u32 {
@@ -1497,25 +1588,7 @@ impl FrameGraph {
         let build_compiled_graph_ms =
             build_compiled_graph_started_at.elapsed().as_secs_f64() * 1000.0;
         self.order = compiled_graph.execution_plan.ordered_passes.clone();
-        self.execute_steps = compiled_graph
-            .execution_plan
-            .steps
-            .iter()
-            .map(|step| match *step {
-                CompiledExecuteStep::GraphicsPass { pass_index } => {
-                    ExecuteStep::GraphicsPass { index: pass_index }
-                }
-                CompiledExecuteStep::GraphicsPassGroup(ref group) => {
-                    ExecuteStep::GraphicsPassGroup(group.clone())
-                }
-                CompiledExecuteStep::ComputePass { pass_index } => {
-                    ExecuteStep::ComputePass { index: pass_index }
-                }
-                CompiledExecuteStep::TransferPass { pass_index } => {
-                    ExecuteStep::TransferPass { index: pass_index }
-                }
-            })
-            .collect();
+        self.execute_steps = execute_steps_for(&compiled_graph);
 
         if batch_trace_enabled() {
             for (pos, &pass_index) in self.order.iter().enumerate() {
@@ -1571,6 +1644,7 @@ impl FrameGraph {
             }
         }
         self.external_sinks.hash(&mut hasher);
+        self.surface_desc.hash(&mut hasher);
         // Hash the (handle index → stable_key) mapping for persistent
         // resources. Pass-internal handle references compile down to a
         // `texture_stable_keys[handle]` lookup; if the mapping reshuffles
@@ -1635,6 +1709,7 @@ impl FrameGraph {
             buffers,
             buffer_metadata: self.buffer_metadata.clone(),
             texture_attachment_pairs,
+            surface_desc: self.surface_desc,
         }
     }
 
@@ -1771,25 +1846,7 @@ impl FrameGraph {
             };
 
         self.order = compiled_graph.execution_plan.ordered_passes.clone();
-        self.execute_steps = compiled_graph
-            .execution_plan
-            .steps
-            .iter()
-            .map(|step| match *step {
-                CompiledExecuteStep::GraphicsPass { pass_index } => {
-                    ExecuteStep::GraphicsPass { index: pass_index }
-                }
-                CompiledExecuteStep::GraphicsPassGroup(ref group) => {
-                    ExecuteStep::GraphicsPassGroup(group.clone())
-                }
-                CompiledExecuteStep::ComputePass { pass_index } => {
-                    ExecuteStep::ComputePass { index: pass_index }
-                }
-                CompiledExecuteStep::TransferPass { pass_index } => {
-                    ExecuteStep::TransferPass { index: pass_index }
-                }
-            })
-            .collect();
+        self.execute_steps = execute_steps_for(&compiled_graph);
 
         if batch_trace_enabled() {
             for (pos, &pass_index) in self.order.iter().enumerate() {
@@ -1818,14 +1875,7 @@ impl FrameGraph {
             .take()
             .expect("compiled graph should exist");
         let prepare_started_at = Instant::now();
-        let mut ctx = PrepareContext::new(
-            viewport,
-            &textures,
-            &buffers,
-            &compiled_graph.texture_allocation_ids,
-            &compiled_graph.texture_stable_keys,
-            &compiled_graph.buffer_bindings,
-        );
+        let mut ctx = PrepareContext::new(viewport, &textures, &buffers, &compiled_graph);
         let prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
         #[cfg(feature = "frame-profiling")]
         ctx.viewport.profile_frame_phase("upload");
@@ -1907,14 +1957,7 @@ impl FrameGraph {
             .take()
             .expect("compiled graph should exist");
         let prepare_started_at = Instant::now();
-        let mut ctx = PrepareContext::new(
-            viewport,
-            &textures,
-            &buffers,
-            &compiled_graph.texture_allocation_ids,
-            &compiled_graph.texture_stable_keys,
-            &compiled_graph.buffer_bindings,
-        );
+        let mut ctx = PrepareContext::new(viewport, &textures, &buffers, &compiled_graph);
         profile.prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
         let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
         let layer_uploads_flushed = ctx.viewport.flush_composite_layer_geometry_uploads();
@@ -2125,7 +2168,7 @@ impl FrameGraph {
     pub fn debug_graphics_split_reasons(&self) -> Vec<String> {
         fn step_label(step: &ExecuteStep, passes: &[PassNode]) -> Option<String> {
             match step {
-                ExecuteStep::GraphicsPass { index } => {
+                ExecuteStep::GraphicsPass { index, .. } => {
                     Some(format!("{}#{}", passes[*index].pass.name(), index))
                 }
                 ExecuteStep::GraphicsPassGroup(group) => {
@@ -2146,11 +2189,9 @@ impl FrameGraph {
             }
         }
 
-        fn step_key(step: &ExecuteStep, passes: &[PassNode]) -> Option<RenderPassCompatibilityKey> {
+        fn step_key(step: &ExecuteStep) -> Option<RenderPassCompatibilityKey> {
             match step {
-                ExecuteStep::GraphicsPass { index } => {
-                    render_pass_descriptor_compatibility(&passes[*index].descriptor)
-                }
+                ExecuteStep::GraphicsPass { compatibility, .. } => Some(compatibility.clone()),
                 ExecuteStep::GraphicsPassGroup(group) => Some(group.compatibility.clone()),
                 _ => None,
             }
@@ -2247,7 +2288,7 @@ impl FrameGraph {
                 previous = None;
                 continue;
             };
-            let Some(key) = step_key(step, &self.passes) else {
+            let Some(key) = step_key(step) else {
                 previous = None;
                 continue;
             };
@@ -2346,9 +2387,24 @@ impl FrameGraph {
             discover_sink_passes_started_at.elapsed().as_secs_f64() * 1000.0;
 
         let discover_live_passes_started_at = Instant::now();
-        let live_passes = self.discover_live_passes(&sink_passes, &version_producers)?;
+        let mut live_passes = self.discover_live_passes(&sink_passes, &version_producers)?;
         let discover_live_passes_ms =
             discover_live_passes_started_at.elapsed().as_secs_f64() * 1000.0;
+
+        let rewrite_plan =
+            self.plan_graph_rewrites(&live_passes, &version_producers, &latest_resource_versions);
+        for pass in &rewrite_plan.eliminated_passes {
+            live_passes.remove(pass);
+        }
+        let rewritten_descriptors = self
+            .passes
+            .iter()
+            .map(|node| {
+                let mut descriptor = node.descriptor.clone();
+                rewrite_plan.apply_to_descriptor(&mut descriptor);
+                descriptor
+            })
+            .collect::<Vec<_>>();
 
         let build_live_dependency_graph_started_at = Instant::now();
         let (graph_edges, indegree) =
@@ -2359,12 +2415,18 @@ impl FrameGraph {
             * 1000.0;
 
         let toposort_live_passes_started_at = Instant::now();
-        let ordered_passes = self.toposort_live_passes(&live_passes, &graph_edges, &indegree)?;
+        let ordered_passes = self.toposort_live_passes(
+            &live_passes,
+            &graph_edges,
+            &indegree,
+            &rewritten_descriptors,
+        )?;
         let toposort_live_passes_ms =
             toposort_live_passes_started_at.elapsed().as_secs_f64() * 1000.0;
 
         let resolve_compiler_managed_attachments_started_at = Instant::now();
-        let compiled_descriptors = self.resolve_compiler_managed_descriptors(&ordered_passes);
+        let compiled_descriptors =
+            self.resolve_compiler_managed_descriptors(rewritten_descriptors, &ordered_passes);
         let _resolve_compiler_managed_attachments_ms =
             resolve_compiler_managed_attachments_started_at
                 .elapsed()
@@ -2386,7 +2448,12 @@ impl FrameGraph {
 
         let build_compiled_resources_started_at = Instant::now();
         let (resources, allocation_plan, texture_allocation_ids, buffer_bindings) =
-            self.build_compiled_resources(&live_passes, &ordered_passes);
+            self.build_compiled_resources(
+                &live_passes,
+                &ordered_passes,
+                &compiled_descriptors,
+                &rewrite_plan.texture_bindings,
+            );
         let build_compiled_resources_ms =
             build_compiled_resources_started_at.elapsed().as_secs_f64() * 1000.0;
 
@@ -2418,21 +2485,22 @@ impl FrameGraph {
                         .get(&index)
                         .cloned()
                         .unwrap_or_default(),
-                    is_root: sink_passes.contains(&index),
+                    is_root: sink_passes.contains(&index)
+                        || rewrite_plan.promoted_roots.contains_key(&index),
                 }
             })
             .collect::<Vec<_>>();
         let assemble_compiled_passes_ms =
             assemble_compiled_passes_started_at.elapsed().as_secs_f64() * 1000.0;
 
-        let depth_stencil_stores = DepthStencilStores::compile(
-            &resources, &compiled_passes, &self.external_sinks,
-        );
+        let external_sinks = rewrite_plan.retarget_sinks(&self.external_sinks);
+        let depth_stencil_stores =
+            DepthStencilStores::compile(&resources, &compiled_passes, &external_sinks);
         let compiled_graph = CompiledGraph {
             depth_stencil_stores,
             passes: compiled_passes,
             resources,
-            external_sinks: self.external_sinks.clone(),
+            external_sinks,
             allocation_plan,
             culled_passes,
             execution_plan: ExecutionPlan {
@@ -2444,6 +2512,7 @@ impl FrameGraph {
             texture_allocation_ids,
             buffer_bindings,
             texture_stable_keys,
+            texture_bindings: rewrite_plan.texture_bindings,
         };
         let profile = CompileGraphProfile {
             total_ms: total_started_at.elapsed().as_secs_f64() * 1000.0,
@@ -2457,7 +2526,11 @@ impl FrameGraph {
             build_resource_state_timelines_ms,
             build_compiled_resources_ms,
             assemble_compiled_passes_ms,
-            sink_pass_count: sink_passes.len(),
+            sink_pass_count: sink_passes
+                .iter()
+                .filter(|pass| !rewrite_plan.eliminated_passes.contains(pass))
+                .count()
+                + rewrite_plan.promoted_roots.len(),
             live_pass_count: live_passes.len(),
             ordered_pass_count: compiled_graph.execution_plan.ordered_passes.len(),
             execution_step_count: compiled_graph.execution_plan.steps.len(),
@@ -2727,6 +2800,7 @@ impl FrameGraph {
         live_passes: &FxHashSet<usize>,
         graph_edges: &[FxHashSet<usize>],
         indegree: &[usize],
+        descriptors: &[PassDescriptor],
     ) -> Result<Vec<usize>, FrameGraphError> {
         let mut indegree = indegree.to_vec();
         let mut order = Vec::new();
@@ -2742,15 +2816,14 @@ impl FrameGraph {
             })
             .collect();
 
-        let compatibility_keys: Vec<Option<RenderPassCompatibilityKey>> = self
-            .passes
+        let compatibility_keys: Vec<Option<RenderPassCompatibilityKey>> = descriptors
             .iter()
             .enumerate()
-            .map(|(index, node)| {
+            .map(|(index, descriptor)| {
                 if !live_passes.contains(&index) {
                     return None;
                 }
-                render_pass_compatibility_key(&node.descriptor)
+                render_pass_compatibility_key(descriptor)
             })
             .collect();
         let batch_anchor_info = self.compute_batch_anchor_info(
@@ -2800,9 +2873,14 @@ impl FrameGraph {
             let index = order[cursor];
             match descriptors[index].kind {
                 PassKind::Graphics => {
+                    let single = |index: usize| CompiledExecuteStep::GraphicsPass {
+                        pass_index: index,
+                        compatibility: render_pass_descriptor_compatibility(&descriptors[index])
+                            .expect("a graphics pass has a render-pass shape"),
+                    };
                     let Some(current_key) = render_pass_compatibility_key(&descriptors[index])
                     else {
-                        steps.push(CompiledExecuteStep::GraphicsPass { pass_index: index });
+                        steps.push(single(index));
                         cursor += 1;
                         continue;
                     };
@@ -2842,7 +2920,7 @@ impl FrameGraph {
                         }));
                         cursor = end;
                     } else {
-                        steps.push(CompiledExecuteStep::GraphicsPass { pass_index: index });
+                        steps.push(single(index));
                         cursor += 1;
                     }
                 }
@@ -2861,24 +2939,33 @@ impl FrameGraph {
 
     fn resolve_compiler_managed_descriptors(
         &self,
+        mut descriptors: Vec<PassDescriptor>,
         ordered_passes: &[usize],
     ) -> Vec<PassDescriptor> {
-        let mut descriptors = self
-            .passes
-            .iter()
-            .map(|node| node.descriptor.clone())
-            .collect::<Vec<_>>();
         let mut seen_transient_color_targets = FxHashSet::<TextureHandle>::default();
 
         for &pass_index in ordered_passes {
+            // A copy or storage write gives a transient contents that a later
+            // attachment must load.
+            let mark_written = |seen: &mut FxHashSet<TextureHandle>| {
+                for usage in &self.passes[pass_index].usages {
+                    if let (
+                        ResourceHandle::Texture(handle),
+                        ResourceUsage::CopyDst | ResourceUsage::StorageWrite,
+                    ) = (usage.resource, usage.usage)
+                    {
+                        seen.insert(handle);
+                    }
+                }
+            };
             let PassDetails::Graphics(graphics) = &mut descriptors[pass_index].details else {
+                mark_written(&mut seen_transient_color_targets);
                 continue;
             };
 
+            // Only the first attachment use of a transient target has no
+            // contents to load; a pass clearing it counts as that use.
             for attachment in &mut graphics.color_attachments {
-                if attachment.load_op != AttachmentLoadOp::Load {
-                    continue;
-                }
                 let AttachmentTarget::Texture(handle) = attachment.target else {
                     continue;
                 };
@@ -2889,10 +2976,13 @@ impl FrameGraph {
                 {
                     continue;
                 }
-                if seen_transient_color_targets.insert(handle) {
+                if seen_transient_color_targets.insert(handle)
+                    && attachment.load_op == AttachmentLoadOp::Load
+                {
                     attachment.load_op = AttachmentLoadOp::Clear([0.0, 0.0, 0.0, 0.0]);
                 }
             }
+            mark_written(&mut seen_transient_color_targets);
         }
 
         descriptors
@@ -2902,6 +2992,8 @@ impl FrameGraph {
         &self,
         live_passes: &FxHashSet<usize>,
         ordered_passes: &[usize],
+        descriptors: &[PassDescriptor],
+        texture_bindings: &TextureBindings,
     ) -> (
         Vec<CompiledResource>,
         AllocationPlan,
@@ -2939,6 +3031,7 @@ impl FrameGraph {
                     consumer_passes: Vec::new(),
                     allocation_id: None,
                     allocation_owner: AllocationOwner::AllocatorManaged,
+                    external_binding: None,
                 });
                 compiled.first_use_pass_index = compiled.first_use_pass_index.min(order_index);
                 compiled.last_use_pass_index = compiled.last_use_pass_index.max(order_index);
@@ -2957,7 +3050,7 @@ impl FrameGraph {
             ResourceHandle::Buffer(handle) => (1, handle.0),
         });
         let (allocation_plan, texture_allocation_ids, buffer_bindings) =
-            build_allocation_plan(&ordered, ordered_passes, self);
+            build_allocation_plan(&ordered, ordered_passes, descriptors, texture_bindings, self);
 
         for resource in &mut ordered {
             match resource.handle {
@@ -2968,7 +3061,14 @@ impl FrameGraph {
                     resource.allocation_id = buffer_bindings.get(&handle).map(|binding| binding.id);
                 }
             }
-            if resource.lifetime == ResourceLifetime::Imported {
+            if let ResourceHandle::Texture(handle) = resource.handle
+                && let Some(binding) = texture_bindings.get(&handle)
+            {
+                resource.external_binding = Some(*binding);
+            }
+            if resource.lifetime == ResourceLifetime::Imported
+                || resource.external_binding.is_some()
+            {
                 resource.allocation_owner = AllocationOwner::ExternalOwned;
             }
         }
@@ -3141,17 +3241,46 @@ impl FrameGraph {
         dot.push_str("  node [fontname=\"Helvetica\"];\n");
         dot.push_str("  edge [fontname=\"Helvetica\"];\n");
         dot.push_str("  node [shape=box, style=rounded];\n");
+        // After compiling, show what the compiled plan does with the
+        // declared graph: passes that do not run and textures rendered into
+        // an external target.
+        let culled_passes = self
+            .compiled_graph
+            .as_ref()
+            .map(|compiled| compiled.culled_passes.iter().copied().collect::<FxHashSet<_>>())
+            .unwrap_or_default();
+        let texture_bindings = self
+            .compiled_graph
+            .as_ref()
+            .map(|compiled| &compiled.texture_bindings);
         for (index, node) in self.passes.iter().enumerate() {
             let label = escape_dot_label(&format!(
                 "{}\\n{:?}",
                 node.descriptor.name, node.descriptor.kind
             ));
-            dot.push_str(&format!("  p{index} [label=\"{index}: {label}\"];\n"));
+            let style = if culled_passes.contains(&index) {
+                ", style=\"rounded,dashed\", fontcolor=\"gray\""
+            } else {
+                ""
+            };
+            dot.push_str(&format!("  p{index} [label=\"{index}: {label}\"{style}];\n"));
         }
         dot.push_str("  node [shape=ellipse, style=solid];\n");
         for handle in &resource_nodes {
             let node_id = resource_node_id(*handle);
-            let label = escape_dot_label(&resource_label(*handle));
+            let binding = match handle {
+                ResourceHandle::Texture(texture) => {
+                    texture_bindings.and_then(|bindings| bindings.get(texture))
+                }
+                ResourceHandle::Buffer(_) => None,
+            };
+            let label = match binding {
+                Some(binding) => escape_dot_label(&format!(
+                    "{}\\nbound to {binding:?}",
+                    resource_label(*handle)
+                )),
+                None => escape_dot_label(&resource_label(*handle)),
+            };
             dot.push_str(&format!("  {node_id} [label=\"{label}\"];\n"));
         }
         if !self.passes.is_empty() {
@@ -3205,24 +3334,17 @@ impl FrameGraph {
             .compiled_graph
             .take()
             .expect("compiled graph should exist");
-        let mut ctx = RecordContext::new(
-            viewport,
-            &textures,
-            &buffers,
-            &compiled_graph.texture_allocation_ids,
-            &compiled_graph.texture_stable_keys,
-            &compiled_graph.buffer_bindings,
-            &compiled_graph.depth_stencil_stores,
-        );
+        let mut ctx = RecordContext::new(viewport, &textures, &buffers, &compiled_graph);
         // Take execute_steps out of self so we can call &mut self methods while iterating,
         // then restore it afterward — zero clones, no heap allocations.
         let execute_steps = std::mem::take(&mut self.execute_steps);
         let mut execution_error = None;
         for step in &execute_steps {
             let result = match step {
-                ExecuteStep::GraphicsPass { index } => {
-                    self.execute_graphics_pass(*index, &mut ctx, &mut timings)
-                }
+                ExecuteStep::GraphicsPass {
+                    index,
+                    compatibility,
+                } => self.execute_graphics_pass(*index, compatibility, &mut ctx, &mut timings),
                 ExecuteStep::ComputePass { index } => {
                     self.execute_compute_pass(*index, &mut ctx, &mut timings)
                 }
@@ -3270,6 +3392,34 @@ impl FrameGraph {
             detail_ordered,
         })
     }
+}
+
+/// Execution steps for a compiled plan. A lone graphics pass records with
+/// its compiled attachments, as a group does.
+fn execute_steps_for(compiled_graph: &CompiledGraph) -> Vec<ExecuteStep> {
+    compiled_graph
+        .execution_plan
+        .steps
+        .iter()
+        .map(|step| match step {
+            CompiledExecuteStep::GraphicsPass {
+                pass_index,
+                compatibility,
+            } => ExecuteStep::GraphicsPass {
+                index: *pass_index,
+                compatibility: compatibility.clone(),
+            },
+            CompiledExecuteStep::GraphicsPassGroup(group) => {
+                ExecuteStep::GraphicsPassGroup(group.clone())
+            }
+            CompiledExecuteStep::ComputePass { pass_index } => {
+                ExecuteStep::ComputePass { index: *pass_index }
+            }
+            CompiledExecuteStep::TransferPass { pass_index } => {
+                ExecuteStep::TransferPass { index: *pass_index }
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3363,12 +3513,11 @@ impl FrameGraph {
     fn execute_graphics_pass(
         &mut self,
         index: usize,
+        compatibility: &RenderPassCompatibilityKey,
         ctx: &mut RecordContext<'_, '_>,
         timings: &mut PassTimingCollector,
     ) -> Result<(), FrameGraphError> {
-        let compatibility = render_pass_descriptor_compatibility(&self.passes[index].descriptor)
-            .expect("graphics pass descriptor should produce render-pass compatibility");
-        acquire_surface_for_pass(ctx, &compatibility)?;
+        acquire_surface_for_pass(ctx, compatibility)?;
         let encoder_ptr = {
             let Some(parts) = ctx.viewport.frame_parts() else {
                 return Err(FrameGraphError::Execution(
@@ -3379,7 +3528,7 @@ impl FrameGraph {
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
             let encoder = unsafe { &mut *encoder_ptr };
-            self.execute_graphics_passes(&[index], &compatibility, ctx, encoder, timings);
+            self.execute_graphics_passes(&[index], compatibility, ctx, encoder, timings);
         }));
         result.map_err(|payload| {
             execution_panic_error("graphics", self.passes[index].pass.name(), payload)
@@ -3604,6 +3753,7 @@ impl FrameGraph {
             depth_stencil_attachment: depth_attachment,
             ..Default::default()
         });
+        crate::ui::work_profile::count(|p| p.render_passes_begun += 1);
 
         // Buffer bindings and the pending instanced rect draw persist across
         // logical passes in this one encoder render pass. Never carry this
@@ -4693,6 +4843,8 @@ fn batch_trace_enabled() -> bool {
 fn build_allocation_plan(
     resources: &[CompiledResource],
     ordered_passes: &[usize],
+    descriptors: &[PassDescriptor],
+    texture_bindings: &TextureBindings,
     graph: &FrameGraph,
 ) -> (
     AllocationPlan,
@@ -4721,6 +4873,9 @@ fn build_allocation_plan(
             let ResourceHandle::Texture(handle) = resource.handle else {
                 return None;
             };
+            if texture_bindings.contains_key(&handle) {
+                return None;
+            }
             let desc = graph.textures.get(handle.0 as usize)?;
             Some(TextureCandidate {
                 handle,
@@ -4786,7 +4941,7 @@ fn build_allocation_plan(
     }
 
     let uses_surface = ordered_passes.iter().any(|&pass_index| {
-        let PassDetails::Graphics(graphics) = &graph.passes[pass_index].descriptor.details else {
+        let PassDetails::Graphics(graphics) = &descriptors[pass_index].details else {
             return false;
         };
         graphics
@@ -4984,6 +5139,12 @@ pub trait FrameResourceContext {
     fn texture_stable_key(&self, handle: TextureHandle) -> Option<PersistentTextureKey>;
     fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId>;
 
+    /// The external target the compiler bound `handle` to in place of a
+    /// texture of its own, if any.
+    fn texture_binding(&self, _handle: TextureHandle) -> Option<ExternalTextureBinding> {
+        None
+    }
+
     fn buffer_desc(&self, handle: BufferHandle) -> Option<BufferDesc> {
         self.buffers().get(handle.0 as usize).copied()
     }
@@ -5031,6 +5192,7 @@ pub struct PrepareContext<'a, 'b> {
     pub(crate) buffers: &'b [BufferDesc],
     texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
+    texture_bindings: &'b TextureBindings,
     buffer_bindings: &'b BufferAllocations,
 }
 
@@ -5039,17 +5201,16 @@ impl<'a, 'b> PrepareContext<'a, 'b> {
         viewport: &'a mut Viewport,
         textures: &'b [TextureDesc],
         buffers: &'b [BufferDesc],
-        texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
-        texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
-        buffer_bindings: &'b BufferAllocations,
+        compiled_graph: &'b CompiledGraph,
     ) -> Self {
         Self {
             viewport,
             textures,
             buffers,
-            texture_allocation_ids,
-            texture_stable_keys,
-            buffer_bindings,
+            texture_allocation_ids: &compiled_graph.texture_allocation_ids,
+            texture_stable_keys: &compiled_graph.texture_stable_keys,
+            texture_bindings: &compiled_graph.texture_bindings,
+            buffer_bindings: &compiled_graph.buffer_bindings,
         }
     }
 
@@ -5094,6 +5255,10 @@ macro_rules! impl_frame_resource_context {
                 self.texture_stable_keys.get(&handle).copied()
             }
 
+            fn texture_binding(&self, handle: TextureHandle) -> Option<ExternalTextureBinding> {
+                self.texture_bindings.get(&handle).copied()
+            }
+
             fn buffer_allocation_id(&self, handle: BufferHandle) -> Option<AllocationId> {
                 self.buffer_bindings.get(&handle).map(|binding| binding.id)
             }
@@ -5115,6 +5280,7 @@ pub struct RecordContext<'a, 'b> {
     pub(crate) buffers: &'b [BufferDesc],
     texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
+    texture_bindings: &'b TextureBindings,
     buffer_bindings: &'b BufferAllocations,
     depth_stencil_stores: &'b DepthStencilStores,
     detail_timings: FxHashMap<&'static str, f64>,
@@ -5128,19 +5294,17 @@ impl<'a, 'b> RecordContext<'a, 'b> {
         viewport: &'a mut Viewport,
         textures: &'b [TextureDesc],
         buffers: &'b [BufferDesc],
-        texture_allocation_ids: &'b FxHashMap<TextureHandle, AllocationId>,
-        texture_stable_keys: &'b FxHashMap<TextureHandle, PersistentTextureKey>,
-        buffer_bindings: &'b BufferAllocations,
-        depth_stencil_stores: &'b DepthStencilStores,
+        compiled_graph: &'b CompiledGraph,
     ) -> Self {
         Self {
             viewport,
             textures,
             buffers,
-            texture_allocation_ids,
-            texture_stable_keys,
-            buffer_bindings,
-            depth_stencil_stores,
+            texture_allocation_ids: &compiled_graph.texture_allocation_ids,
+            texture_stable_keys: &compiled_graph.texture_stable_keys,
+            texture_bindings: &compiled_graph.texture_bindings,
+            buffer_bindings: &compiled_graph.buffer_bindings,
+            depth_stencil_stores: &compiled_graph.depth_stencil_stores,
             detail_timings: FxHashMap::default(),
             detail_counts: FxHashMap::default(),
             detail_order: Vec::new(),
@@ -5169,6 +5333,7 @@ pub struct GraphicsRecordContext<'ctx, 'res> {
     pub(crate) buffers: &'res [BufferDesc],
     texture_allocation_ids: &'res FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'res FxHashMap<TextureHandle, PersistentTextureKey>,
+    texture_bindings: &'res TextureBindings,
     buffer_bindings: &'res BufferAllocations,
     detail_timings: &'ctx mut FxHashMap<&'static str, f64>,
     detail_counts: &'ctx mut FxHashMap<&'static str, usize>,
@@ -5184,6 +5349,7 @@ impl<'ctx, 'res> GraphicsRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
+            texture_bindings,
             buffer_bindings,
             detail_timings,
             detail_counts,
@@ -5197,6 +5363,7 @@ impl<'ctx, 'res> GraphicsRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
+            texture_bindings,
             buffer_bindings,
             detail_timings,
             detail_counts,
@@ -5248,6 +5415,7 @@ pub struct ComputeRecordContext<'ctx, 'res> {
     pub(crate) buffers: &'res [BufferDesc],
     texture_allocation_ids: &'res FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'res FxHashMap<TextureHandle, PersistentTextureKey>,
+    texture_bindings: &'res TextureBindings,
     buffer_bindings: &'res BufferAllocations,
     detail_timings: &'ctx mut FxHashMap<&'static str, f64>,
     detail_counts: &'ctx mut FxHashMap<&'static str, usize>,
@@ -5262,6 +5430,7 @@ impl<'ctx, 'res> ComputeRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
+            texture_bindings,
             buffer_bindings,
             detail_timings,
             detail_counts,
@@ -5275,6 +5444,7 @@ impl<'ctx, 'res> ComputeRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
+            texture_bindings,
             buffer_bindings,
             detail_timings,
             detail_counts,
@@ -5317,6 +5487,7 @@ pub struct TransferRecordContext<'ctx, 'res> {
     pub(crate) buffers: &'res [BufferDesc],
     texture_allocation_ids: &'res FxHashMap<TextureHandle, AllocationId>,
     texture_stable_keys: &'res FxHashMap<TextureHandle, PersistentTextureKey>,
+    texture_bindings: &'res TextureBindings,
     buffer_bindings: &'res BufferAllocations,
     detail_timings: &'ctx mut FxHashMap<&'static str, f64>,
     detail_counts: &'ctx mut FxHashMap<&'static str, usize>,
@@ -5331,6 +5502,7 @@ impl<'ctx, 'res> TransferRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
+            texture_bindings,
             buffer_bindings,
             detail_timings,
             detail_counts,
@@ -5344,6 +5516,7 @@ impl<'ctx, 'res> TransferRecordContext<'ctx, 'res> {
             buffers,
             texture_allocation_ids,
             texture_stable_keys,
+            texture_bindings,
             buffer_bindings,
             detail_timings,
             detail_counts,
