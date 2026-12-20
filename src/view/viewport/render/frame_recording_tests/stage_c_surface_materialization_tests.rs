@@ -340,7 +340,8 @@ fn frozen_scroll_corpus_evaluates_and_retains_every_non_pass_through_target() {
                 | SurfaceMaterializationOutcome::RetainedClipTransfer => {
                     !decision.has_own_raster_content() && decision.nested_target_count() == 1
                 }
-                SurfaceMaterializationOutcome::EliminatedPassThrough => false,
+                SurfaceMaterializationOutcome::EliminatedPassThrough
+                | SurfaceMaterializationOutcome::DirectOpacity => false,
             }));
         }
     }
