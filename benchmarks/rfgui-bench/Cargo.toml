@@ -1,0 +1,24 @@
+[package]
+name = "rfgui-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "bench-rfgui"
+path = "src/main.rs"
+
+[dependencies]
+bench-harness = { path = "../harness" }
+rfgui = { path = "../.." }
+rfgui-components = { path = "../../lib/rfgui-components" }
+# The example runner hosts the `idle` scenario unchanged.
+examples = { path = "../../examples" }
+winit = "0.30.13"
+pollster = "0.4.0"
+
+# A patch only applies from the workspace root, so repeat the repo's own.
+[patch.crates-io]
+icu_segmenter = { path = "../../vendor/icu_segmenter_rfgui_shim" }

@@ -1,0 +1,19 @@
+[package]
+name = "slint-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "bench-slint"
+path = "src/main.rs"
+
+[dependencies]
+bench-harness = { path = "../harness" }
+slint = "1.19.1"
+
+[build-dependencies]
+bench-harness = { path = "../harness" }
+slint-build = "1.19.1"

@@ -1,0 +1,282 @@
+// One window component per benchmark scenario. See ../../README.md for the
+// scenario definitions. Colors and sizes come from the generated `Scene`
+// global (bench_harness::scene); row content comes from Rust as models.
+
+import { Button, ListView, ScrollView } from "std-widgets.slint";
+import { Scene } from "scene.slint";
+
+component BenchWindow inherits Window {
+    title: "bench-slint";
+    width: Scene.window-width;
+    height: Scene.window-height;
+    background: Scene.background;
+    default-font-size: 14px;
+}
+
+// ---- min -------------------------------------------------------------------
+
+export component MinWindow inherits BenchWindow {
+    VerticalLayout {
+        padding: 16px;
+        alignment: start;
+        cross-axis-alignment: start;
+
+        Text {
+            text: "Hello";
+            color: Scene.text;
+        }
+    }
+}
+
+// ---- medium / idle ---------------------------------------------------------
+
+export struct SettingEntry {
+    color: color,
+    label: string,
+    description: string,
+}
+
+component SettingRow inherits Rectangle {
+    in property <int> index;
+    in property <SettingEntry> entry;
+
+    height: Scene.medium-row-height;
+    background: mod(root.index, 2) == 0 ? Scene.row-even : Scene.row-odd;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            background: root.entry.color;
+        }
+
+        Text {
+            width: 140px;
+            text: root.entry.label;
+            color: Scene.text;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.entry.description;
+            color: Scene.text-dim;
+        }
+
+        Button {
+            text: "Edit";
+        }
+
+        Button {
+            text: "Reset";
+        }
+    }
+}
+
+export component MediumWindow inherits BenchWindow {
+    in property <[SettingEntry]> rows;
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+
+            HorizontalLayout {
+                height: 40px;
+                padding-left: 12px;
+                padding-right: 12px;
+
+                Text {
+                    text: "Settings";
+                    font-size: 20px;
+                    color: Scene.text;
+                    vertical-alignment: center;
+                }
+            }
+
+            for entry[i] in root.rows: SettingRow {
+                index: i;
+                entry: entry;
+            }
+        }
+    }
+}
+
+// ---- list ------------------------------------------------------------------
+
+export struct ListEntry {
+    color: color,
+    title: string,
+    subtitle: string,
+}
+
+component ListRow inherits Rectangle {
+    in property <int> index;
+    in property <ListEntry> entry;
+
+    height: Scene.list-row-height;
+    background: mod(root.index, 2) == 0 ? Scene.row-even : Scene.row-odd;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: Scene.list-icon;
+            height: Scene.list-icon;
+            border-radius: 4px;
+            background: root.entry.color;
+        }
+
+        VerticalLayout {
+            Text {
+                text: root.entry.title;
+                color: Scene.text;
+            }
+
+            Text {
+                text: root.entry.subtitle;
+                font-size: 12px;
+                color: Scene.text-dim;
+            }
+        }
+
+        // Spacer taking the remaining width.
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        Button {
+            text: "Open";
+        }
+    }
+}
+
+// `full`: every row is instantiated inside a plain scroll view.
+export component ListFullWindow inherits BenchWindow {
+    in property <[ListEntry]> rows;
+    // Negative scroll offset, set from Rust every frame.
+    in-out property <length> content-y <=> view.content-y;
+
+    view := ScrollView {
+        VerticalLayout {
+            for entry[i] in root.rows: ListRow {
+                index: i;
+                entry: entry;
+            }
+        }
+    }
+}
+
+// `virtual`: Slint's virtualizing ListView instantiates only the visible rows.
+export component ListVirtualWindow inherits BenchWindow {
+    in property <[ListEntry]> rows;
+    // Negative scroll offset, set from Rust every frame.
+    in-out property <length> content-y <=> view.content-y;
+
+    view := ListView {
+        for entry[i] in root.rows: ListRow {
+            index: i;
+            entry: entry;
+        }
+    }
+}
+
+// ---- partial ---------------------------------------------------------------
+
+export component PartialWindow inherits BenchWindow {
+    // Number of cells.
+    in property <int> count;
+    // Index of the highlighted cell, set from Rust every frame.
+    in property <int> active;
+
+    property <int> columns: Scene.partial-columns;
+    property <int> row-count: ceil(root.count / root.columns);
+
+    VerticalLayout {
+        padding: 4px;
+        spacing: Scene.partial-gap;
+        alignment: start;
+
+        for row in root.row-count: HorizontalLayout {
+            spacing: Scene.partial-gap;
+            alignment: start;
+
+            for column in min(root.columns, root.count - row * root.columns): Rectangle {
+                width: Scene.partial-cell;
+                height: Scene.partial-cell;
+                background: row * root.columns + column == root.active ? Scene.cell-active : Scene.cell;
+            }
+        }
+    }
+}
+
+// ---- text-layout -----------------------------------------------------------
+
+export component TextLayoutWindow inherits BenchWindow {
+    in property <[string]> paragraphs;
+
+    ScrollView {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            alignment: start;
+
+            for paragraph in root.paragraphs: Text {
+                text: paragraph;
+                wrap: word-wrap;
+                color: Scene.text;
+            }
+        }
+    }
+}
+
+// ---- text-recolor ----------------------------------------------------------
+
+export component TextRecolorWindow inherits BenchWindow {
+    in property <[string]> rows;
+    // Color of every row's text, set from Rust every frame.
+    in property <color> text-color;
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+
+            for row in root.rows: Text {
+                height: Scene.recolor-row-height;
+                text: row;
+                color: root.text-color;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// ---- anim ------------------------------------------------------------------
+
+export struct BoxState {
+    x: length,
+    y: length,
+    opacity: float,
+    color: color,
+}
+
+export component AnimWindow inherits BenchWindow {
+    // One entry per box; every row is rewritten from Rust every frame.
+    in property <[BoxState]> boxes;
+
+    for box in root.boxes: Rectangle {
+        x: box.x;
+        y: box.y;
+        width: Scene.anim-box;
+        height: Scene.anim-box;
+        background: box.color;
+        opacity: box.opacity;
+    }
+}

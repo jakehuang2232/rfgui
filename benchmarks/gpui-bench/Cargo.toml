@@ -1,0 +1,18 @@
+[package]
+name = "gpui-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "bench-gpui"
+path = "src/main.rs"
+
+[dependencies]
+bench-harness = { path = "../harness" }
+gpui = "0.3.0"
+# GPUI 0.3 ships its platform backends in a companion crate; `font-kit` is
+# the feature that enables the macOS text system (without it no text draws).
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
