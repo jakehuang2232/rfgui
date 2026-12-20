@@ -2277,10 +2277,13 @@ fn derive_surface_requests_from_inputs(
 
         let mut projected_paint = endpoint.paint;
         for path_owner in &owner_path {
-            for candidate in candidates
-                .iter()
+            // The index keeps each owner's candidates in candidate order.
+            for candidate in inputs
+                .candidates_by_owner
+                .get(path_owner)
+                .into_iter()
+                .flatten()
                 .copied()
-                .filter(|candidate| candidate.target() == *path_owner)
             {
                 if matches!(candidate.kind(), SurfaceDagNodeKind::ScrollContent {scroll,..} if excluded_scrolls.contains(&scroll))
                 {
