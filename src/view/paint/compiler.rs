@@ -23,9 +23,9 @@ use super::artifact::PaintChunkRasterIdentity;
 
 use super::surface_dag::{
     ArtifactSurfaceCoverageForest, ArtifactSurfaceCoverageSpan, ArtifactSurfaceCoverageStep,
-    LayerizationPolicy, SurfaceDag, SurfaceDagClipClosureProjection, SurfaceDagError,
-    SurfaceDagExecutionNodeId, SurfaceDagExecutionOrder, SurfaceDagExecutionTargetId,
-    SurfaceDagNodeId, SurfaceDagNodeKind,
+    DirectOpacity, LayerizationPolicy, SurfaceDag, SurfaceDagClipClosureProjection,
+    SurfaceDagError, SurfaceDagExecutionNodeId, SurfaceDagExecutionOrder,
+    SurfaceDagExecutionTargetId, SurfaceDagNodeId, SurfaceDagNodeKind,
 };
 use super::{
     PaintArtifact, PaintChunkRole, PaintContentRevision, PaintOp, PaintOwnerSnapshot,
@@ -390,6 +390,37 @@ impl ArtifactSurfaceRasterContext {
 
     fn scale_factor(self) -> f32 {
         f32::from_bits(self.scale_factor_bits)
+    }
+
+    fn needs_raster_window(self, [width, height]: [u32; 2]) -> bool {
+        const MAX_UNWINDOWED_BYTES: u64 = 32 * 1024 * 1024;
+        width.max(height) > self.max_texture_dimension_2d.min(8192)
+            || u64::from(width) * u64::from(height) * 12 > MAX_UNWINDOWED_BYTES
+    }
+
+    fn can_draw_opacity_fill(self, op: &super::DrawRectOp) -> bool {
+        // Intake has snapped the geometry for a zero host offset. A translated
+        // host can change that snap chain after materialization.
+        let p = &op.params;
+        if self.paint_offset() != [0.0; 2] || retained_surface_rect_is_opaque(p, op.mode) {
+            return false;
+        }
+        let [x, y] = p.position;
+        let [w, h] = p.size;
+        let Some(origin) = ArtifactSurfaceRasterOriginProjection::new(
+            [x, y, w, h].map(f32::to_bits),
+            self.scale_factor_bits,
+        ) else {
+            return false;
+        };
+        // Both paths must cover whole physical pixels, including at fractional
+        // DPR. Keep any resampling, windowing or downscaling in the layer path.
+        !self.needs_raster_window(origin.target_size)
+            && (0..2).all(|axis| {
+                f32::from_bits(origin.normalized_source_bounds_bits[axis]) == 0.0
+                    && p.position[axis] * self.scale_factor() == origin.physical_origin[axis] as f32
+                    && p.size[axis] * self.scale_factor() == origin.target_size[axis] as f32
+            })
     }
 
     /// The same facts for a raster drawn at `scale_factor`.
@@ -1463,7 +1494,7 @@ fn place_shared_chunk_blocks(
 
 fn derive_artifact_surface_dag_program(
     mut artifact: PaintArtifact,
-    scale_factor: f32,
+    context: ArtifactSurfaceRasterContext,
     mut cache: Option<&mut PlanningCache>,
 ) -> Result<ArtifactSurfaceDagProgram, SingleTargetSurfaceDagPrepareError> {
     let _profile = crate::view::paint::work_profile::scope("derive_artifact_surface_dag_program");
@@ -1475,13 +1506,14 @@ fn derive_artifact_surface_dag_program(
             ClipGeometry::Viewport(_) => None,
         })
         .collect();
-    let spatial = place_artifact_geometry(&mut artifact, scale_factor, cache.as_deref_mut())?;
+    let spatial =
+        place_artifact_geometry(&mut artifact, context.scale_factor(), cache.as_deref_mut())?;
     let resolved_clips = try_resolve_clip_values(&artifact)
         .map_err(SingleTargetSurfaceDagPrepareError::UnresolvedClip)?;
 
     if let Some(mut cached) = cache
         .as_deref_mut()
-        .and_then(|cache| cache.geometry(&artifact))
+        .and_then(|cache| cache.geometry(&artifact, context))
     {
         cached.artifact = artifact;
         cached.resolved_clips = resolved_clips;
@@ -1545,10 +1577,14 @@ fn derive_artifact_surface_dag_program(
         let graphs = inputs.graphs();
         (surface_dag, coverage, graphs)
     };
+    let direct = DirectOpacity::resolve(&surface_dag, &coverage, &artifact, |op| {
+        context.can_draw_opacity_fill(op)
+    });
     let execution_order = surface_dag
         .derive_materialized_execution_order(
             &coverage,
             LayerizationPolicy::ResolveMaterializedTargets,
+            &direct,
         )
         .map_err(SingleTargetSurfaceDagPrepareError::SurfaceDag)?;
     let host_placement = match cache
@@ -3324,16 +3360,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
         // proved finite receiver read can restrict the allocated raster
         // region. A device whose texture limit is below 8192 windows from its
         // own limit.
-        const MAX_UNWINDOWED_BYTES: u64 = 32 * 1024 * 1024;
-        let full_bytes =
-            u64::from(full_origin.target_size[0]) * u64::from(full_origin.target_size[1]) * 12;
-        let max_unwindowed_dimension = context.max_texture_dimension_2d.min(8192);
-        let window = if full_origin
-            .target_size
-            .iter()
-            .any(|n| *n > max_unwindowed_dimension)
-            || full_bytes > MAX_UNWINDOWED_BYTES
-        {
+        let window = if context.needs_raster_window(full_origin.target_size) {
             let geometry = geometry_for_bounds(
                 content_bounds_bits,
                 full_origin.normalized_source_bounds_bits,
@@ -3575,8 +3602,9 @@ fn prepare_artifact_surface_raster_plan_from_program(
             )
         })?;
 
-    let mut roots = Vec::with_capacity(program.coverage.roots().len());
-    for root in program.coverage.roots() {
+    let raster_roots = program.execution_order.raster_roots(&program.coverage);
+    let mut roots = Vec::with_capacity(raster_roots.len());
+    for root in raster_roots {
         let target = ArtifactSurfaceRasterTargetId::SceneRoot(root.scene_root());
         let mut steps = Vec::with_capacity(root.steps().len());
         for step in root.steps() {
@@ -3642,7 +3670,7 @@ pub(crate) fn prepare_artifact_surface_raster_plan(
     context: ArtifactSurfaceRasterContext,
 ) -> Result<PreparedArtifactSurfaceRasterPlan, ArtifactSurfaceRasterPlanError> {
     let _profile = crate::view::paint::work_profile::scope("prepare_artifact_surface_raster_plan");
-    let program = derive_artifact_surface_dag_program(artifact, context.scale_factor(), None)
+    let program = derive_artifact_surface_dag_program(artifact, context, None)
         .map_err(ArtifactSurfaceRasterPlanError::ArtifactProgram)?;
     prepare_artifact_surface_raster_plan_from_program(program, context, None)
 }
@@ -3654,12 +3682,11 @@ pub(crate) fn prepare_artifact_surface_raster_plan_cached(
 ) -> Result<PreparedArtifactSurfaceRasterPlan, ArtifactSurfaceRasterPlanError> {
     let _profile = crate::view::paint::work_profile::scope("prepare_artifact_surface_raster_plan");
     cache.begin();
-    let result =
-        derive_artifact_surface_dag_program(artifact, context.scale_factor(), Some(cache))
-            .map_err(ArtifactSurfaceRasterPlanError::ArtifactProgram)
-            .and_then(|program| {
-                prepare_artifact_surface_raster_plan_from_program(program, context, Some(cache))
-            });
+    let result = derive_artifact_surface_dag_program(artifact, context, Some(cache))
+        .map_err(ArtifactSurfaceRasterPlanError::ArtifactProgram)
+        .and_then(|program| {
+            prepare_artifact_surface_raster_plan_from_program(program, context, Some(cache))
+        });
     cache.finish(result.is_ok());
     result
 }

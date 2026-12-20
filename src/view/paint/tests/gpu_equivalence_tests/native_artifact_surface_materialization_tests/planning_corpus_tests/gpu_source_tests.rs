@@ -186,6 +186,17 @@ fn scene() -> (NodeArena, NodeKey, NodeKey, NodeKey) {
         root,
         Box::new(element(0x6e03, [16., 16.], native_style)),
     );
+    // Keep the independent native raster under group opacity. Leave its
+    // content-change probe at (44, 12) outside the overlap.
+    commit_child(
+        &mut a,
+        native,
+        Box::new(element(
+            0x6e0f,
+            [4., 4.],
+            style([4., 4.], Some([8., 8.]), Some(BLUE)),
+        )),
+    );
     (a, root, host, native)
 }
 #[test]

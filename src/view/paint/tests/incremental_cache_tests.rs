@@ -70,6 +70,17 @@ fn replay_preserves_full_recording_and_planning_across_content_and_geometry_edit
             format!("{fresh:?}"),
             "planning frame {frame}"
         );
+        // Both cold and cached plans draw the fill exactly once at the root.
+        assert!(cached.nodes().is_empty());
+        let [PreparedArtifactSurfaceRasterStep::ArtifactSpan(span)] = cached.roots()[0].steps()
+        else {
+            panic!("expected one root span on frame {frame}");
+        };
+        assert_eq!(span.chunks().len(), 1);
+        let [PaintOp::DrawRect(fill)] = span.chunks()[0].localized_ops() else {
+            panic!("expected one fill on frame {frame}");
+        };
+        assert_eq!(fill.params.opacity, if frame < 4 { 0.5 } else { 0.25 });
         assert_eq!(
             seal_prepared_artifact_surface_frame(cached)
                 .unwrap()

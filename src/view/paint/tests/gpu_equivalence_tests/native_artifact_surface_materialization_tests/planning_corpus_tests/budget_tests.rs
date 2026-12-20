@@ -43,6 +43,19 @@ fn window_fixture(layers: usize, tall: bool) -> Fixture {
                 root,
                 Box::new(element(0xc3_b100, size, style(size, None, Some(RED)))),
             );
+        } else {
+            // Overlap the red background so group opacity requires a full
+            // surface even when a single fill could draw into the receiver.
+            let patch = [8.0, 8.0];
+            commit_child(
+                &mut arena,
+                root,
+                Box::new(element(
+                    0xc3_b200 + index as u64,
+                    patch,
+                    style(patch, Some([636.0, 356.0]), Some(RED)),
+                )),
+            );
         }
         roots.push(root);
     }

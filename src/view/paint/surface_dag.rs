@@ -18,6 +18,9 @@ use super::{
     RETAINED_CHILD_MASK_SLOT, TransitionError, artifact_cursors, classify_property_transition,
 };
 
+mod direct_opacity;
+pub(super) use direct_opacity::DirectOpacity;
+
 #[cfg(test)]
 mod materialization_tests;
 
@@ -210,6 +213,7 @@ pub(crate) enum SurfaceMaterializationOutcome {
     RetainedClipTransfer,
     RetainedUncomposedBoundary,
     EliminatedPassThrough,
+    DirectOpacity,
 }
 
 /// Frozen obligations consumed by the raster planner after target elimination.
@@ -365,7 +369,11 @@ impl SurfaceMaterializationDecision {
     }
 
     fn is_eliminated(self) -> bool {
-        self.outcome == SurfaceMaterializationOutcome::EliminatedPassThrough
+        matches!(
+            self.outcome,
+            SurfaceMaterializationOutcome::EliminatedPassThrough
+                | SurfaceMaterializationOutcome::DirectOpacity
+        )
     }
 }
 
@@ -404,7 +412,10 @@ fn retain_uncomposed_adjacent_pass_through_boundaries(
 pub(crate) struct SurfaceDagExecutionOrder {
     roots: Vec<SurfaceDagExecutionRoot>,
     nodes: Vec<SurfaceDagExecutionNode>,
-    source_to_execution: Vec<SurfaceDagExecutionNodeId>,
+    // A direct draw has no execution node. Pass-through boundaries still
+    // resolve to their retained descendant.
+    source_to_execution: Vec<Option<SurfaceDagExecutionNodeId>>,
+    projected_roots: Option<Vec<ArtifactSurfaceCoverageRoot>>,
     folded_boundaries: Vec<Vec<SurfaceDagNodeId>>,
     decisions: Vec<SurfaceMaterializationDecision>,
 }
@@ -423,7 +434,19 @@ impl SurfaceDagExecutionOrder {
         &self,
         source: SurfaceDagNodeId,
     ) -> Option<SurfaceDagExecutionNodeId> {
-        self.source_to_execution.get(source.index()).copied()
+        self.source_to_execution
+            .get(source.index())
+            .copied()
+            .flatten()
+    }
+
+    pub(super) fn raster_roots<'a>(
+        &'a self,
+        coverage: &'a ArtifactSurfaceCoverageForest,
+    ) -> &'a [ArtifactSurfaceCoverageRoot] {
+        self.projected_roots
+            .as_deref()
+            .unwrap_or_else(|| coverage.roots())
     }
 
     #[cfg(test)]
@@ -893,12 +916,13 @@ impl SurfaceDag {
             let Some(execution) = execution else {
                 return Err(SurfaceDagError::CyclicSurfaceReceiver(self.nodes[index].id));
             };
-            dense_source_to_execution.push(execution);
+            dense_source_to_execution.push(Some(execution));
         }
         Ok(SurfaceDagExecutionOrder {
             roots,
             nodes,
             source_to_execution: dense_source_to_execution,
+            projected_roots: None,
             folded_boundaries: vec![Vec::new(); self.nodes.len()],
             decisions: self
                 .nodes
@@ -917,10 +941,11 @@ impl SurfaceDag {
     /// Projects the complete logical DAG into the physical retained-target
     /// graph. A pass-through boundary remains fully validated in `SurfaceDag`,
     /// but aliases its sole nested child in the execution projection.
-    pub(crate) fn derive_materialized_execution_order(
+    pub(super) fn derive_materialized_execution_order(
         &self,
         coverage: &ArtifactSurfaceCoverageForest,
         policy: LayerizationPolicy,
+        direct: &DirectOpacity,
     ) -> Result<SurfaceDagExecutionOrder, SurfaceDagError> {
         match policy {
             LayerizationPolicy::ResolveMaterializedTargets => {}
@@ -952,7 +977,9 @@ impl SurfaceDag {
                 .steps
                 .iter()
                 .any(|step| matches!(step, ArtifactSurfaceCoverageStep::ArtifactSpan(_)));
-            let outcome = if has_own_raster_content {
+            let outcome = if direct.contains(node.id) {
+                SurfaceMaterializationOutcome::DirectOpacity
+            } else if has_own_raster_content {
                 SurfaceMaterializationOutcome::RetainedOwnRasterContent
             } else if nested.len() != 1 {
                 SurfaceMaterializationOutcome::RetainedNestedTargetCount
@@ -1085,7 +1112,11 @@ impl SurfaceDag {
             });
         }
 
-        for node in self.nodes.iter().filter(|node| !retained[node.id.index()]) {
+        for node in self
+            .nodes
+            .iter()
+            .filter(|node| sole_nested_child[node.id.index()].is_some())
+        {
             let mut cursor = node.id;
             let mut seen = FxHashSet::default();
             let execution = loop {
@@ -1100,15 +1131,11 @@ impl SurfaceDag {
             };
             source_to_execution[node.id.index()] = Some(execution);
         }
-        let source_to_execution = source_to_execution
-            .into_iter()
-            .enumerate()
-            .map(|(index, execution)| {
-                execution.ok_or(SurfaceDagError::MissingMaterializedDescendant(
-                    self.nodes[index].id,
-                ))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        for (node, execution) in self.nodes.iter().zip(&source_to_execution) {
+            if execution.is_none() && !direct.contains(node.id) {
+                return Err(SurfaceDagError::MissingMaterializedDescendant(node.id));
+            }
+        }
 
         let folded_boundaries = nodes
             .iter()
@@ -1118,6 +1145,7 @@ impl SurfaceDag {
             roots,
             nodes,
             source_to_execution,
+            projected_roots: direct.project_roots(coverage),
             folded_boundaries,
             decisions,
         })

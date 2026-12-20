@@ -132,6 +132,7 @@ impl PlanningCache {
     pub(super) fn geometry(
         &mut self,
         artifact: &PaintArtifact,
+        context: ArtifactSurfaceRasterContext,
     ) -> Option<ArtifactSurfaceDagProgram> {
         if self.frame_geometry_change {
             crate::view::paint::work_profile::count("geometry_change_work", 1);
@@ -139,6 +140,15 @@ impl PlanningCache {
         }
         let previous = self.geometry.as_ref()?;
         if !geometry_matches(&previous.artifact, artifact) {
+            return None;
+        }
+        // Command type and fill parameters can change without moving the
+        // bounds. Validate the physical projection against live commands.
+        if !DirectOpacity::resolve(&previous.surface_dag, &previous.coverage, artifact, |op| {
+            context.can_draw_opacity_fill(op)
+        })
+        .matches(&previous.execution_order)
+        {
             return None;
         }
         self.geometry_hits += 1;
@@ -342,7 +352,8 @@ impl PlanningCache {
                 .collect();
         }
         // Geometry depends on chunk ids/order/ranges/bounds/property endpoints
-        // and all property stores. It does not read paint payloads or revisions.
+        // and all property stores. Direct drawing is checked against current
+        // payloads separately before the execution order can be reused.
         // Retain immutable chunk metadata blocks without copying unchanged
         // chunks. Commands are not retained here.
         // Exhaustive destructuring makes adding an artifact field a review

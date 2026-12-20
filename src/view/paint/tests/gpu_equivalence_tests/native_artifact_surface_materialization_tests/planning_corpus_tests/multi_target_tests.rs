@@ -24,6 +24,16 @@ fn forest() -> Fixture {
     let mut s = style([12.0, 12.0], Some([64.0, 4.0]), Some(GREEN));
     s.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
     let independent = commit_element(&mut arena, Box::new(element(0xc3_f010, [12.0, 12.0], s)));
+    // The independent probe must still exercise a fourth physical target.
+    commit_child(
+        &mut arena,
+        independent,
+        Box::new(element(
+            0xc3_f011,
+            [6.0, 6.0],
+            style([6.0, 6.0], Some([2.0, 2.0]), Some(GREEN)),
+        )),
+    );
     Fixture {
         arena,
         roots: vec![group, independent],
