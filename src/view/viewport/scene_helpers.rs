@@ -267,7 +267,7 @@ impl Viewport {
                         crate::style::ParsedValue::Position(position.clone()),
                     );
                 }
-                element.apply_style(patch_style);
+                element.apply_placement_style(patch_style);
                 cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
                 true
             })

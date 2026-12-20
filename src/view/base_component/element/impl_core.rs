@@ -1371,6 +1371,79 @@ impl Element {
         self.recompute_style();
     }
 
+    /// [`apply_style`](Self::apply_style) for a patch that declares only
+    /// `position`, `transform` and `transform-origin`. No other computed
+    /// value reads these three, so they are written through without
+    /// recomputing the rest of the style.
+    ///
+    /// A hover style, a declared transition or animation, and requests still
+    /// queued can each make the recompute do more than copy the values, so
+    /// those take the full path.
+    pub(crate) fn apply_placement_style(&mut self, patch: Style) {
+        use crate::style::{ParsedValue, PropertyId};
+
+        let direct = self.has_style_snapshot
+            && !(self.is_hovered && self.parsed_style.hover().is_some())
+            && self.computed_style.transition.as_slice().is_empty()
+            && self.computed_style.animator.is_none()
+            && self.transition_requests.is_none()
+            && patch.hover().is_none()
+            && patch.selection().is_none()
+            && patch.declarations().iter().all(|declaration| {
+                matches!(
+                    declaration.property,
+                    PropertyId::Position | PropertyId::Transform | PropertyId::TransformOrigin
+                )
+            });
+        if !direct {
+            self.apply_style(patch);
+            return;
+        }
+
+        let previous_mode = self.computed_style.position.mode();
+        let mut changed = false;
+        for declaration in patch.declarations() {
+            match &declaration.value {
+                ParsedValue::Position(position) => {
+                    if self.computed_style.position != **position {
+                        self.computed_style.position = (**position).clone();
+                        changed = true;
+                    }
+                }
+                ParsedValue::Transform(transform) => {
+                    if self.computed_style.transform != *transform {
+                        self.computed_style.transform = transform.clone();
+                        changed = true;
+                    }
+                }
+                ParsedValue::TransformOrigin(origin) => {
+                    if self.computed_style.transform_origin != *origin {
+                        self.computed_style.transform_origin = *origin;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+            // The cascade keeps what the element authored. An unset cascade
+            // reads `parsed_style`, which takes the patch below.
+            if let Some(cascade) = self.text_cascade_style.as_mut() {
+                cascade.insert(declaration.property, declaration.value.clone());
+            }
+        }
+        let base = std::mem::take(&mut self.parsed_style);
+        self.parsed_style = base + patch;
+
+        self.transform = self.computed_style.transform.clone();
+        self.transform_origin = self.computed_style.transform_origin;
+        // The matrix also follows the layout size, as it does on a recompute.
+        self.update_resolved_transform();
+        if previous_mode != self.computed_style.position.mode() {
+            self.mark_layout_dirty();
+        } else if changed {
+            self.mark_place_dirty();
+        }
+    }
+
     /// [`apply_style`](Self::apply_style) for a style layered over inherited
     /// declarations: the text cascade gets only `authored`, so a later
     /// recascade does not replay stale inherited values.
