@@ -11,7 +11,11 @@ fn tree() -> RsxNode {
                 <Element style={{width:Length::px(80.),height:Length::px(64.),layout:Layout::Grid,position:Position::absolute().left(Length::px(0.)).top(Length::px(0.))}}>
                     {host_builder_node::<ParticleCanvas>("ParticleCanvas")}
                 </Element>
-                <Element style={{width:Length::px(20.),height:Length::px(16.),position:Position::absolute().left(Length::px(100.)).top(Length::px(8.)),background:Color::rgb(0,0,255),opacity:Opacity::new(0.5)}} />
+                // A lone fill under opacity is drawn straight into the root.
+                // The patch keeps this native raster on its own surface.
+                <Element style={{width:Length::px(20.),height:Length::px(16.),position:Position::absolute().left(Length::px(100.)).top(Length::px(8.)),background:Color::rgb(0,0,255),opacity:Opacity::new(0.5)}}>
+                    <Element style={{width:Length::px(4.),height:Length::px(4.),position:Position::absolute().left(Length::px(8.)).top(Length::px(8.)),background:Color::rgb(0,0,255)}} />
+                </Element>
             </Element>
         }
     })

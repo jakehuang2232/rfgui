@@ -1,6 +1,7 @@
 use super::*;
 use crate::style::Opacity;
 use crate::view::base_component::Svg;
+use crate::view::node_arena::{Node, NodeKey};
 use crate::view::svg_resource::{
     prime_svg_document_ready_for_test, set_svg_document_error_for_test,
     set_svg_document_loading_for_test,
@@ -21,6 +22,23 @@ fn effect_style(opacity: f32, blue: bool) -> Style {
         }),
     );
     style
+}
+
+// A lone background under opacity is drawn straight into the root. A slot
+// patch over the background, in the same color, keeps the wrapper surface.
+fn slot_patch(arena: &mut NodeArena, owner: NodeKey, id: u64, blue: bool) -> NodeKey {
+    let mut patch = Element::new_with_id(id, 0.0, 0.0, 4.0, 4.0);
+    let mut style = sized_grid(4.0, 4.0);
+    style.insert(
+        PropertyId::BackgroundColor,
+        ParsedValue::color_like(if blue {
+            Color::rgb(0, 0, 255)
+        } else {
+            Color::rgb(0, 255, 0)
+        }),
+    );
+    patch.apply_style(style);
+    arena.insert(Node::with_parent(Box::new(patch), Some(owner)))
 }
 
 #[test]
@@ -67,6 +85,19 @@ fn run_wrapper_effect() -> Result<(), String> {
                     None,
                 )
             };
+            let loading = slot_patch(&mut arena, owner, 0xc1_2202, false);
+            let error = slot_patch(&mut arena, owner, 0xc1_2203, true);
+            arena.with_element_taken(owner, |element, _| {
+                if svg {
+                    let host = element.as_any_mut().downcast_mut::<Svg>().unwrap();
+                    host.attach_loading_slot_cold(vec![loading]);
+                    host.attach_error_slot_cold(vec![error]);
+                } else {
+                    let host = element.as_any_mut().downcast_mut::<Image>().unwrap();
+                    host.attach_loading_slot_cold(vec![loading]);
+                    host.attach_error_slot_cold(vec![error]);
+                }
+            });
             viewport.install_single_viewport_scene_for_test(arena, root);
             // Ordered: cold Loading / warm / opacity only / warm / Error
             // with new background / warm. No manual dirty injection or pool reset.

@@ -1,6 +1,6 @@
 //! Real component crate -> RSX reconciliation -> layout -> production renderer.
 //! No recorded-artifact injection or pixel oracle from another renderer.
-use rfgui::style::{Color, Layout, Length, Opacity};
+use rfgui::style::{Color, Layout, Length, Opacity, Position};
 use rfgui::ui::{Binding, ClickHandlerProp, RsxNode, rsx};
 use rfgui::view::viewport::PointerButton;
 use rfgui::view::{Element, Text, Viewport};
@@ -106,7 +106,13 @@ fn scene(case: &str, m: &Model) -> RsxNode {
                 }
                 "Snackbar" => {
                     let n = m.clicks.clone();
-                    rsx! {<Snackbar open={m.flag.snapshot().get()} message={rsx!{<Text>"Message"</Text>}} action={rsx!{<Button on_click={m.click()}>"Action"</Button>}} on_close={Rc::new(move |_|n.set(n.get()+1)) as Rc<dyn Fn(SnackbarCloseReason)>}/>}
+                    // A closed Snackbar renders nothing, and a lone backdrop
+                    // is drawn straight into the root. A patch over the
+                    // backdrop, in the same color, keeps the group surface.
+                    RsxNode::fragment(vec![
+                        rsx! {<Element style={{width:Length::px(8.0),height:Length::px(8.0),position:Position::absolute().left(Length::px(0.0)).top(Length::px(0.0)),background:Color::rgb(40,60,80)}}/>},
+                        rsx! {<Snackbar open={m.flag.snapshot().get()} message={rsx!{<Text>"Message"</Text>}} action={rsx!{<Button on_click={m.click()}>"Action"</Button>}} on_close={Rc::new(move |_|n.set(n.get()+1)) as Rc<dyn Fn(SnackbarCloseReason)>}/>},
+                    ])
                 }
                 "Tooltip" => {
                     rsx! {<Element><Text>"Anchor"</Text><Tooltip handle={tooltip}><Text>"Tip"</Text></Tooltip></Element>}
