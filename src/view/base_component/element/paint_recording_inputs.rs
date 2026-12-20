@@ -184,7 +184,7 @@ impl Element {
             shadows.iter(),
             decoration.fill.iter().chain(&decoration.border),
         )?;
-        *self.paint_recording_inputs.borrow_mut() = Some(Box::new(NativeSelfPaintInputs {
+        let inputs = NativeSelfPaintInputs {
             decoration: decoration.clone(),
             shadow_rects: if enabled {
                 shadow_rects(self).collect()
@@ -201,7 +201,14 @@ impl Element {
             opacity: opacity.to_bits(),
             shadows: shadows.clone(),
             payload: payload.clone(),
-        }));
+        };
+        // A moving element replaces its capsule every frame: keep the box.
+        let mut memo = self.paint_recording_inputs.borrow_mut();
+        match memo.as_mut() {
+            Some(memo) => **memo = inputs,
+            None => *memo = Some(Box::new(inputs)),
+        }
+        drop(memo);
         Some(PreparedSelfPaintRecord {
             geometry,
             shadows,

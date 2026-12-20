@@ -504,18 +504,18 @@ impl Element {
         arena: &crate::view::node_arena::NodeArena,
     ) -> Option<crate::view::paint::PaintArtifact> {
         use crate::view::paint::{PaintArtifact, PaintChunk, PaintOp};
+        if !self.layout_state.should_render {
+            return None;
+        }
         let prepared = self.prepared_self_paint_record()?;
-        let mut metadata =
-            self.record_shadow_node_paint_metadata(owner, properties, content_revision)?;
-        metadata.bounds = prepared.ink_bounds();
         let mut ops = prepared
             .shadows
             .iter()
             .cloned()
             .map(PaintOp::PreparedShadow)
             .collect::<Vec<_>>();
+        let metadata = Self::self_paint_metadata(owner, properties, content_revision, &prepared);
         ops.extend(prepared.decoration.into_iter().map(PaintOp::DrawRect));
-        metadata.payload_identity = prepared.payload_identity;
         Some(PaintArtifact {
             chunks: vec![PaintChunk {
                 frame: crate::view::paint::PaintChunkFrame::Viewport,
@@ -550,12 +550,28 @@ impl Element {
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
     ) -> Option<crate::view::paint::PaintChunkMetadata> {
-        use crate::view::paint::{PaintChunkId, PaintChunkMetadata, PaintChunkRole};
         if !self.layout_state.should_render {
             return None;
         }
         let prepared = self.prepared_self_paint_record()?;
-        Some(PaintChunkMetadata {
+        Some(Self::self_paint_metadata(
+            owner,
+            properties,
+            content_revision,
+            &prepared,
+        ))
+    }
+
+    /// The self-decoration chunk's metadata for one prepared record, so the
+    /// metadata and the artifact of a record cannot disagree.
+    fn self_paint_metadata(
+        owner: crate::view::node_arena::NodeKey,
+        properties: crate::view::compositor::property_tree::PropertyTreeState,
+        content_revision: crate::view::paint::PaintContentRevision,
+        prepared: &PreparedSelfPaintRecord,
+    ) -> crate::view::paint::PaintChunkMetadata {
+        use crate::view::paint::{PaintChunkId, PaintChunkMetadata, PaintChunkRole};
+        PaintChunkMetadata {
             frame: crate::view::paint::PaintChunkFrame::Viewport,
             id: PaintChunkId {
                 owner,
@@ -568,8 +584,8 @@ impl Element {
             bounds: prepared.ink_bounds(),
             properties,
             content_revision,
-            payload_identity: prepared.payload_identity,
-        })
+            payload_identity: prepared.payload_identity.clone(),
+        }
     }
 
     fn prepared_self_paint_record(&self) -> Option<PreparedSelfPaintRecord> {

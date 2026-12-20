@@ -65,12 +65,12 @@ fn translated_rect(point: &impl PointTranslation, rect: Rect) -> Option<Rect> {
     Some(Rect { x, y, ..rect })
 }
 
-fn translated_all<T>(items: &[T], translate: impl Fn(&T) -> Option<T>) -> Option<Arc<[T]>> {
-    items
-        .iter()
-        .map(translate)
-        .collect::<Option<Vec<_>>>()
-        .map(Arc::from)
+fn translated_all<T>(items: &Arc<[T]>, translate: impl Fn(&T) -> Option<T>) -> Option<Arc<[T]>> {
+    // Nothing to translate: share the empty slice instead of allocating one.
+    if items.is_empty() {
+        return Some(items.clone());
+    }
+    collect_shared(items.iter().map(translate))
 }
 
 impl PreparedDrawRectIdentity {
@@ -407,32 +407,29 @@ pub(crate) fn artifact_plan_in_layout_frame(
 }
 
 impl PaintChunk {
-    /// This chunk and its commands in viewport space: a layout-frame chunk
-    /// first moves to its frame's `origin`, and a viewport-frame chunk by
-    /// the scroll displacement `origin` takes off its scroll-zero position;
-    /// then every chunk takes its owner's pixel snap `snap`. The
-    /// translations stay separate so each coordinate is the recorded value
-    /// plus the snap.
+    /// This chunk in viewport space, with `ops`, its commands, moved there in
+    /// place: a layout-frame chunk first moves to its frame's `origin`, and a
+    /// viewport-frame chunk by the scroll displacement `origin` takes off its
+    /// scroll-zero position; then every chunk takes its owner's pixel snap
+    /// `snap`. The translations stay separate so each coordinate is the
+    /// recorded value plus the snap. On `None` some commands may already
+    /// have moved.
     pub(crate) fn placed(
         &self,
-        ops: impl IntoIterator<Item = PaintOp>,
+        ops: &mut [PaintOp],
         origin: Option<[f32; 2]>,
         snap: [f32; 2],
-    ) -> Option<(Self, Vec<PaintOp>)> {
+    ) -> Option<Self> {
         if origin.is_none() && self.frame == PaintChunkFrame::Layout {
             return None;
         }
         let snap = (snap.map(f32::to_bits) != [0.0_f32.to_bits(); 2]).then_some(snap);
         let deltas = origin.into_iter().chain(snap);
-        let ops = ops
-            .into_iter()
-            .map(|op| {
-                deltas.clone().try_fold(op, |op, delta| {
-                    super::super::compiler::localize_artifact_surface_op(&op, delta)
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
+        for op in ops.iter_mut() {
+            for delta in deltas.clone() {
+                super::super::compiler::localize_artifact_surface_op_in_place(op, delta).ok()?;
+            }
+        }
         let mut bounds = self.bounds;
         for delta in deltas.clone() {
             bounds = translated_rect(&|bits| translated_point_bits(bits, delta), bounds)?;
@@ -441,7 +438,7 @@ impl PaintChunk {
         // translating the payload again would redo every glyph.
         let payload_identity = match &self.payload_identity {
             PaintPayloadIdentity::PreparedTexts(_) => {
-                self.payload_identity.rebuild_from_localized_ops(&ops)?
+                self.payload_identity.rebuild_from_localized_ops(ops)?
             }
             identity => deltas
                 .clone()
@@ -449,14 +446,11 @@ impl PaintChunk {
                     identity.translated(delta)
                 })?,
         };
-        Some((
-            Self {
-                frame: PaintChunkFrame::Viewport,
-                bounds,
-                payload_identity,
-                ..self.clone()
-            },
-            ops,
-        ))
+        Some(Self {
+            frame: PaintChunkFrame::Viewport,
+            bounds,
+            payload_identity,
+            ..self.clone()
+        })
     }
 }

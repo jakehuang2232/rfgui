@@ -1302,15 +1302,10 @@ pub(crate) fn place_artifact_chunks(
     let mut ops = artifact.ops.iter().cloned().collect::<Vec<_>>();
     let mut chunks = super::shared_sequence::SharedSequence::new();
     for chunk in artifact.chunks.iter() {
-        let start = chunk.op_range.start;
-        let local_ops = ops
-            .get(chunk.op_range.clone())
+        let chunk_ops = ops
+            .get_mut(chunk.op_range.clone())
             .ok_or(ChunkPlacementError::InvalidChunk)?;
-        let (placed, placed_ops) = place_chunk(chunk, local_ops, sources)?;
-        if let Some(placed_ops) = placed_ops {
-            ops[start..start + placed_ops.len()].clone_from_slice(&placed_ops);
-        }
-        chunks.push(placed);
+        chunks.push(place_chunk(chunk, chunk_ops, sources)?);
     }
     let mut placed_ops = super::shared_sequence::SharedSequence::new();
     for op in ops {
@@ -1377,30 +1372,30 @@ fn is_unmoved(placement: ChunkPlacement) -> bool {
     placement == (None, [0.0_f32.to_bits(); 2])
 }
 
-/// One chunk placed in viewport space, with its placed commands; a chunk
-/// that does not move is returned unchanged with no commands to replace.
+/// One chunk placed in viewport space, with `ops`, its commands, placed in
+/// place; a chunk that does not move leaves them as they are. On an error
+/// some commands may already have moved.
 fn place_chunk(
     chunk: &super::PaintChunk,
-    local_ops: &[PaintOp],
+    ops: &mut [PaintOp],
     sources: ChunkPlacementSources<'_>,
-) -> Result<(super::PaintChunk, Option<Vec<PaintOp>>), ChunkPlacementError> {
+) -> Result<super::PaintChunk, ChunkPlacementError> {
     let placement = chunk_placement(chunk, sources)?;
     if is_unmoved(placement) {
-        return Ok((chunk.clone(), None));
+        return Ok(chunk.clone());
     }
     let invalid = ChunkPlacementError::InvalidChunk;
-    if local_ops.len() != chunk.op_range.len() {
+    if ops.len() != chunk.op_range.len() {
         return Err(invalid);
     }
     let (origin, snap) = placement;
-    let (placed, ops) = chunk
+    chunk
         .placed(
-            local_ops.iter().cloned(),
+            ops,
             origin.map(|origin| origin.map(f32::from_bits)),
             snap.map(f32::from_bits),
         )
-        .ok_or(invalid)?;
-    Ok((placed, Some(ops)))
+        .ok_or(invalid)
 }
 
 /// Block-preserving placement. `None` means the recorded sequences are not a
@@ -1454,21 +1449,25 @@ fn place_shared_chunk_blocks(
             Some(placed) => placed,
             None => {
                 let base = first.op_range.start;
-                let mut placed_ops = op_block.map(|ops| ops.to_vec()).unwrap_or_default();
+                // The placed commands are written where they will stay: one
+                // copy of the block, moved in place.
+                let mut placed_ops =
+                    op_block.map(|ops| std::sync::Arc::<[PaintOp]>::from(&ops[..]));
+                let block_ops: &mut [PaintOp] = match placed_ops.as_mut() {
+                    Some(ops) => {
+                        std::sync::Arc::get_mut(ops).ok_or(ChunkPlacementError::InvalidChunk)?
+                    }
+                    None => &mut [],
+                };
                 let mut placed_chunks = Vec::with_capacity(block.len());
                 for chunk in block.iter() {
                     let range = chunk.op_range.start - base..chunk.op_range.end - base;
-                    let local_ops = placed_ops
-                        .get(range.clone())
+                    let chunk_ops = block_ops
+                        .get_mut(range)
                         .ok_or(ChunkPlacementError::InvalidChunk)?;
-                    let (placed, chunk_ops) = place_chunk(chunk, local_ops, sources)?;
-                    if let Some(chunk_ops) = chunk_ops {
-                        placed_ops[range].clone_from_slice(&chunk_ops);
-                    }
-                    placed_chunks.push(placed);
+                    placed_chunks.push(place_chunk(chunk, chunk_ops, sources)?);
                 }
                 let placed_chunks: std::sync::Arc<[super::PaintChunk]> = placed_chunks.into();
-                let placed_ops = op_block.map(|_| std::sync::Arc::<[PaintOp]>::from(placed_ops));
                 if let Some(cache) = cache.as_deref_mut() {
                     cache.remember_placed_block(
                         block,
@@ -2418,36 +2417,27 @@ fn prepare_artifact_surface_span(
         let (localized_ops, localized_payload) = if let Some(cached) = cached {
             cached
         } else {
-            let localized_ops = ops
-                .iter()
-                .enumerate()
-                .map(|(op_offset, op)| {
-                    let op_index = chunk.op_range.start + op_offset;
-                    let localized = localize_artifact_surface_op(op, delta).map_err(|reason| {
-                        ArtifactSurfaceRasterPlanError::Localization {
-                            target,
-                            chunk_index,
-                            op_index,
-                            reason,
+            // One copy of the chunk's commands, localized where they stay.
+            let mut localized_ops = std::sync::Arc::<[PaintOp]>::from(ops);
+            let slots = std::sync::Arc::get_mut(&mut localized_ops)
+                .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+            for (op_offset, op) in slots.iter_mut().enumerate() {
+                // The immutable result comes directly from the checked localizer;
+                // re-running that same function is not an independent proof.
+                localize_artifact_surface_op_in_place(op, delta)
+                    .and_then(|()| {
+                        if neutralized_opacity_bits.is_some() {
+                            *op = neutralize_artifact_surface_opacity(op.clone())?;
                         }
+                        Ok(())
+                    })
+                    .map_err(|reason| ArtifactSurfaceRasterPlanError::Localization {
+                        target,
+                        chunk_index,
+                        op_index: chunk.op_range.start + op_offset,
+                        reason,
                     })?;
-                    let raster = match neutralized_opacity_bits {
-                        Some(_) => neutralize_artifact_surface_opacity(localized),
-                        None => Ok(localized),
-                    }
-                    .map_err(|reason| {
-                        ArtifactSurfaceRasterPlanError::Localization {
-                            target,
-                            chunk_index,
-                            op_index,
-                            reason,
-                        }
-                    })?;
-                    // The immutable result comes directly from the checked localizer;
-                    // re-running that same function is not an independent proof.
-                    Ok::<_, ArtifactSurfaceRasterPlanError>(raster)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            }
             let payload = chunk
                 .payload_identity
                 .rebuild_from_localized_ops(&localized_ops)
@@ -2455,7 +2445,6 @@ fn prepare_artifact_surface_span(
                     target,
                     chunk_index,
                 })?;
-            let localized_ops: std::sync::Arc<[PaintOp]> = localized_ops.into();
             if let Some(cache) = cache.as_deref_mut() {
                 cache.remember_localized(
                     chunk,
@@ -4490,6 +4479,25 @@ pub(crate) fn localize_artifact_surface_op(
             Ok(PaintOp::PreparedSvg(localized))
         }
     }
+}
+
+/// [`localize_artifact_surface_op`] over a command its caller owns. A
+/// rectangle moves where it is; every other command is replaced by its
+/// translated form. On an error the command may already have moved.
+pub(crate) fn localize_artifact_surface_op_in_place(
+    op: &mut PaintOp,
+    delta: [f32; 2],
+) -> Result<(), ArtifactSurfaceLocalizationError> {
+    let PaintOp::DrawRect(rect) = op else {
+        *op = localize_artifact_surface_op(op, delta)?;
+        return Ok(());
+    };
+    if delta.into_iter().any(|value| !value.is_finite()) {
+        return Err(ArtifactSurfaceLocalizationError::NonFiniteTranslation);
+    }
+    translate_nested_scroll_position(&mut rect.params.position, delta).ok_or(
+        ArtifactSurfaceLocalizationError::InvalidLocalizedOp(ArtifactSurfacePaintOpKind::DrawRect),
+    )
 }
 
 fn neutralize_artifact_surface_opacity(

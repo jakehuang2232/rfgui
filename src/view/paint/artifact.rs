@@ -1654,6 +1654,25 @@ pub(crate) fn preedit_underline_identity_is_exact(
     [left, top, right - left, bottom - top].map(f32::to_bits) == bounds_bits
 }
 
+/// Collects a fallible sequence into a shared slice, stopping at the first
+/// `None`. One element, the usual count, goes straight into the shared
+/// allocation instead of through a `Vec`.
+fn collect_shared<T>(items: impl IntoIterator<Item = Option<T>>) -> Option<Arc<[T]>> {
+    let mut items = items.into_iter();
+    let Some(first) = items.next() else {
+        return Some(Arc::from([]));
+    };
+    let first = first?;
+    let Some(second) = items.next() else {
+        return Some(Arc::from([first]));
+    };
+    let mut all = vec![first, second?];
+    for item in items {
+        all.push(item?);
+    }
+    Some(all.into())
+}
+
 impl PaintPayloadIdentity {
     /// Rebuilds the same semantic payload variant from already-localized ops.
     /// Spatial bits may change; asset/source identity and typed payload shape
@@ -1670,17 +1689,15 @@ impl PaintPayloadIdentity {
 
             Self::None => ops.is_empty().then_some(Self::None),
             Self::PreparedRects(expected) => {
-                let rects = ops
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::DrawRect(rect) => Some(rect),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                if rects.len() != expected.len() {
+                if ops.len() != expected.len() {
                     return None;
                 }
-                Self::prepared_rects(rects)
+                Some(Self::PreparedRects(collect_shared(ops.iter().map(
+                    |op| match op {
+                        PaintOp::DrawRect(rect) => PreparedDrawRectIdentity::from_op(rect),
+                        _ => None,
+                    },
+                ))?))
             }
             Self::TextSelection(selection) => {
                 let rects = ops
@@ -1701,24 +1718,18 @@ impl PaintPayloadIdentity {
             }
             Self::PreparedShadows(expected_shadows, expected_rects) => {
                 let (shadows, rects) = ops.split_at(expected_shadows.len());
-                let shadows = shadows
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::PreparedShadow(shadow) => Some(shadow),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let rects = rects
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::DrawRect(rect) => Some(rect),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
                 if rects.len() != expected_rects.len() {
                     return None;
                 }
-                Self::prepared_shadows_with_decoration(shadows, rects)
+                let shadows = collect_shared(shadows.iter().map(|op| match op {
+                    PaintOp::PreparedShadow(shadow) => Some(shadow.frozen_identity()),
+                    _ => None,
+                }))?;
+                let rects = collect_shared(rects.iter().map(|op| match op {
+                    PaintOp::DrawRect(rect) => PreparedDrawRectIdentity::from_op(rect),
+                    _ => None,
+                }))?;
+                Some(Self::PreparedShadows(shadows, rects))
             }
             Self::PreparedTexts(expected) => {
                 let texts = ops
@@ -1874,11 +1885,11 @@ impl PaintPayloadIdentity {
         decoration: impl IntoIterator<Item = &'b DrawRectOp>,
     ) -> Option<Self> {
         Some(Self::PreparedShadows(
-            shadows
-                .into_iter()
-                .map(PreparedShadowOp::frozen_identity)
-                .collect::<Vec<_>>()
-                .into(),
+            collect_shared(
+                shadows
+                    .into_iter()
+                    .map(|shadow| Some(shadow.frozen_identity())),
+            )?,
             Self::draw_rect_identities(decoration)?,
         ))
     }
@@ -1920,12 +1931,10 @@ impl PaintPayloadIdentity {
     fn draw_rect_identities<'a>(
         decoration: impl IntoIterator<Item = &'a DrawRectOp>,
     ) -> Option<Arc<[PreparedDrawRectIdentity]>> {
-        Some(
+        collect_shared(
             decoration
                 .into_iter()
-                .map(PreparedDrawRectIdentity::from_op)
-                .collect::<Option<Vec<_>>>()?
-                .into(),
+                .map(PreparedDrawRectIdentity::from_op),
         )
     }
 
