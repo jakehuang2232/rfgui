@@ -23,6 +23,12 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
+/// The frame `BENCH_PASS_REPORT` names, read once.
+fn pass_report_frame() -> Option<u64> {
+    static FRAME: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *FRAME.get_or_init(|| std::env::var("BENCH_PASS_REPORT").ok()?.parse().ok())
+}
+
 struct BenchApp {
     config: &'static Config,
 }
@@ -132,11 +138,21 @@ impl Host {
         if std::env::var("BENCH_RA_REPORT").is_ok_and(|at| at.parse() == Ok(tick.frame)) {
             viewport.request_retained_auto_report();
         }
-        let _ = viewport.render_frame(PlatformServices {
+        let services = PlatformServices {
             clipboard: &mut self.clipboard,
             cursor: &mut self.cursor,
             redraw: &self.redraw,
-        });
+        };
+        // Diagnostic: count the passes of one frame.
+        if pass_report_frame() == Some(tick.frame) {
+            let (_, work) = rfgui::ui::profile_ui_work(|| viewport.render_frame(services));
+            eprintln!(
+                "pass report frame={} graphics_passes_recorded={} render_passes_begun={}",
+                tick.frame, work.graphics_passes_recorded, work.render_passes_begun
+            );
+        } else {
+            let _ = viewport.render_frame(services);
+        }
         #[cfg(feature = "fixed-cost")]
         if self.config.scenario == "fixed" {
             fixed::enter("host");
@@ -193,6 +209,12 @@ impl ApplicationHandler for Host {
                 .expect("click-through window");
         }
         let mut viewport = Viewport::new();
+        #[cfg(feature = "fixed-cost")]
+        {
+            let forwarding = std::env::var("BENCH_SURFACE_FORWARDING").as_deref() != Ok("0");
+            viewport.set_surface_forwarding_enabled(forwarding);
+            fixed::set_surface_forwarding(forwarding);
+        }
         // Outside the fixed suite a compact window only needs the observer
         // to report its first presentation.
         #[cfg(feature = "fixed-cost")]

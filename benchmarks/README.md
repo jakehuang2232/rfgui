@@ -25,6 +25,8 @@ bench-<framework> <scenario> [--n N] [--variant V]
 | `BENCH_WARMUP` | Frames produced before the window opens | 120 |
 | `BENCH_OUT` | File the JSON report is written to | stdout |
 | `BENCH_SPAWN_NS` | Unix time in nanoseconds just before the process was spawned | none |
+| `BENCH_SURFACE_FORWARDING` | RFGUI `fixed-cost` build only: `0` keeps the root offscreen and presents it with a copy instead of rendering it into the surface; the fixed profile reports it as `surface_forwarding` | on |
+| `BENCH_PASS_REPORT` | RFGUI only: index of one frame whose recorded graphics passes and begun render passes are printed to stderr | none |
 
 An app does two things with the harness:
 
