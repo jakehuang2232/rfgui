@@ -101,23 +101,33 @@ impl Scene {
     /// Gives the wrapper new insets, as the placement-only update does, and
     /// lays out. Returns whether that mutated the wrapper.
     fn move_wrapper(&mut self, left: f32, top: f32) -> bool {
-        let before = self.arena.mutation_revision(self.wrapper);
+        let (change, mutated) = self.restyle(self.wrapper, &wrapper_at(left, top));
+        assert_eq!(change, NodeChange::Move);
+        mutated
+    }
+
+    /// Writes `style` through the placement-only update, notes the change as
+    /// it classifies it, and lays out. Returns that classification and
+    /// whether, after the place, `key` mutated.
+    fn restyle(&mut self, key: NodeKey, style: &Style) -> (NodeChange, bool) {
+        let before = self.arena.mutation_revision(key);
         let change = self
             .arena
-            .with_element_taken_ref_classified(self.wrapper, |element, _| {
+            .with_element_taken_ref_classified(key, |element, _| {
                 let change = element
                     .as_any_mut()
                     .downcast_mut::<Element>()
                     .unwrap()
-                    .apply_placement_style(&wrapper_at(left, top));
+                    .apply_placement_style(style);
                 (change, None)
             })
             .unwrap();
-        assert_eq!(change, NodeChange::Move);
-        self.arena
-            .mark_moved_dirty(self.wrapper, DirtyFlags::RUNTIME);
+        match change {
+            NodeChange::Move => self.arena.mark_moved_dirty(key, DirtyFlags::RUNTIME),
+            _ => self.arena.mark_dirty(key, DirtyFlags::RUNTIME),
+        }
         self.frame();
-        self.arena.mutation_revision(self.wrapper) != before
+        (change, self.arena.mutation_revision(key) != before)
     }
 
     /// Lays out one frame and leaves every node clean, as a finished frame.
@@ -346,4 +356,91 @@ fn moved_nodes_update_only_their_spatial_edges() {
             != resting[index].unwrap().self_paint_revision;
         assert_eq!(recolored, key == scene.mover, "owner {key:?}");
     }
+}
+
+/// A new matrix or origin of a transform the floater keeps only moves it:
+/// it does not mutate, its spatial and transform nodes update as a fresh
+/// sync finds them, and every paint generation replays. A transform that
+/// comes or goes, that culls the floater, or that turns its hidden back to
+/// view is a mutation.
+#[test]
+fn transform_value_change_is_a_move() {
+    use crate::style::{Angle, BackfaceVisibility, Rotate, Transform, TransformOrigin, Translate};
+    let mut scene = Scene::new();
+    let floater = scene.floater;
+    let turned = |transform: Transform, origin: TransformOrigin| {
+        let mut style = floater_style(0.0);
+        style.set_transform(transform);
+        style.set_transform_origin(origin);
+        style
+    };
+    let shift = |x: f32, y: f32| Transform::new([Translate::xy(Length::px(x), Length::px(y))]);
+    let center = TransformOrigin::center();
+    let mut hidden = Style::new();
+    hidden.insert(
+        PropertyId::BackfaceVisibility,
+        ParsedValue::BackfaceVisibility(BackfaceVisibility::Hidden),
+    );
+    get_element_mut::<Element>(&scene.arena, floater).apply_style(hidden);
+    scene.frame();
+    assert_eq!(
+        scene.restyle(floater, &turned(shift(4.0, 0.0), center)),
+        (NodeChange::Mutation, true),
+        "a transform comes",
+    );
+
+    let mut trees = crate::view::compositor::PropertyTrees::default();
+    let mut generations = crate::view::compositor::PaintGenerationTracker::default();
+    observe(&scene, &mut trees, &mut generations);
+    let resting = generations.local_generations_for(floater);
+    // The matrix, origin and parent: the generations count syncs.
+    let transform = |trees: &crate::view::compositor::PropertyTrees| {
+        trees
+            .transform_snapshot_for(crate::view::compositor::property_tree::TransformNodeId(
+                floater,
+            ))
+            .map(|node| (node.local_matrix, node.local_origin, node.parent))
+    };
+    for style in [
+        turned(shift(9.0, 3.0), center),
+        turned(
+            Transform::new([Rotate::z(Angle::deg(30.0))]),
+            TransformOrigin::percent(0.0, 0.0),
+        ),
+        turned(Transform::new([Rotate::z(Angle::deg(30.0))]), center),
+    ] {
+        let before = transform(&trees);
+        assert_eq!(scene.restyle(floater, &style), (NodeChange::Move, false));
+        observe(&scene, &mut trees, &mut generations);
+        let mut fresh = crate::view::compositor::PropertyTrees::default();
+        fresh.sync(&scene.arena, &[scene.host]);
+        assert_ne!(transform(&trees), before);
+        assert_eq!(transform(&trees), transform(&fresh));
+        assert_eq!(edges(&scene, &trees), edges(&scene, &fresh));
+        assert_eq!(generations.native_observation_replays, scene.arena.len());
+        assert_eq!(generations.local_generations_for(floater), resting);
+    }
+
+    // Leaving the host's clip culls the floater: the place mutates it.
+    assert!(scene.should_render(floater));
+    assert_eq!(
+        scene.restyle(floater, &turned(shift(0.0, 2000.0), center)),
+        (NodeChange::Move, true),
+    );
+    assert!(!scene.should_render(floater));
+    assert_eq!(
+        scene.restyle(floater, &turned(shift(0.0, 0.0), center)),
+        (NodeChange::Move, true),
+    );
+    let flipped = Transform::new([Rotate::y(Angle::deg(180.0))]);
+    assert_eq!(
+        scene.restyle(floater, &turned(flipped, center)),
+        (NodeChange::Mutation, true),
+        "the hidden back turns to view",
+    );
+    assert_eq!(
+        scene.restyle(floater, &turned(Transform::default(), center)),
+        (NodeChange::Mutation, true),
+        "the transform goes",
+    );
 }

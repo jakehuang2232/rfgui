@@ -7317,12 +7317,11 @@ impl ElementTrait for Element {
         self.layout_transition_override_height
             .map(f32::to_bits)
             .hash(&mut hasher);
+        // A transform makes the owner a property boundary; its matrix is
+        // composition state the property tree carries, never recorded.
+        // What the matrix decides for paint, culling and showing the back,
+        // is hashed above.
         self.resolved_transform.is_some().hash(&mut hasher);
-        if let Some(matrix) = self.resolved_transform.as_deref() {
-            for value in matrix.to_cols_array() {
-                hash_f32(&mut hasher, value);
-            }
-        }
         self.background_color
             .as_ref()
             .to_rgba_u8()

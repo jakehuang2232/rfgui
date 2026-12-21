@@ -198,6 +198,8 @@ pub(crate) struct TransformNode {
     /// Revision of only `local_matrix` / `local_origin`; unlike `generation`,
     /// it remains stable when the transform is reparented.
     pub(crate) local_generation: u64,
+    /// Revision of the node's place in the tree: a new node or a new parent.
+    /// A new matrix or origin keeps it, as recorded paint never reads them.
     pub(crate) generation: u64,
     /// B2-derived composition geometry. This cache is rebuilt from the four
     /// spatial source families after every sync and is never an independent
@@ -237,6 +239,15 @@ impl PartialEq for TransformNodeSnapshot {
 impl Eq for TransformNodeSnapshot {}
 
 impl TransformNodeSnapshot {
+    /// Equality apart from the matrix, the origin and the local generation
+    /// counting their changes: the node's place in the tree.
+    pub(crate) fn eq_ignoring_matrix(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.owner == other.owner
+            && self.parent == other.parent
+            && self.generation == other.generation
+    }
+
     /// Scalar validity shared by fresh graph construction and replay of an
     /// already validated parent graph. Parent membership is a separate proof.
     pub(crate) fn validate_projection_value(&self) -> Result<(), SpatialProjectionError> {
@@ -1933,8 +1944,19 @@ impl PropertyTrees {
                     return true;
                 }
                 Some(incremental::Replay::Moved) => {
-                    if let Some(walk) = self.moved_subtree_walk(arena, key) {
-                        return self.sync_moved_subtree(arena, key, node, walk);
+                    // A transform that came or went is a mutation, so a
+                    // stored subtree that only moved keeps its transform
+                    // node and the parent it hangs from.
+                    let local_transform = node.element.compositor_local_transform_snapshot();
+                    let transform_parent = self
+                        .transforms
+                        .get(&TransformNodeId(key))
+                        .map(|transform| transform.parent);
+                    if local_transform.is_some() == transform_parent.is_some()
+                        && let Some(walk) = self.moved_subtree_walk(arena, key)
+                    {
+                        let transform = local_transform.zip(transform_parent);
+                        return self.sync_moved_subtree(arena, key, node, transform, walk);
                     }
                 }
                 None => {}
@@ -1960,74 +1982,12 @@ impl PropertyTrees {
             .then_some(VisualOffsetNodeId(key))
             .or(inherited.visual_offset);
 
-        let local_snapshot = node.element.compositor_local_transform_snapshot();
-        if local_snapshot.is_none() && node.element.has_retained_transform_surface() {
-            self.spatial_validation_errors
-                .push(SpatialTreeValidationError::MissingLocalTransform(key));
-        }
-        let transform = if let Some(local_snapshot) = local_snapshot {
-            let id = TransformNodeId(key);
-            let previous = self.transforms.get(&id).copied();
-            let parent_changed = previous.is_some_and(|node| node.parent != inherited.transform);
-            let local_matrix = local_snapshot.to_cols_array();
-            let local_origin = local_snapshot.origin();
-            if local_matrix.iter().any(|value| !value.is_finite())
-                || local_origin.iter().any(|value| !value.is_finite())
-            {
-                self.validation_errors
-                    .push(PropertyTreeValidationError::NonFiniteTransform(key));
-                self.spatial_validation_errors
-                    .push(SpatialTreeValidationError::NonFiniteLocalTransform(key));
-            }
-            let local_changed = previous.is_none_or(|node| {
-                !matrix_bits_equal(node.local_matrix, local_matrix)
-                    || !vec3_bits_equal(node.local_origin, local_origin)
-            });
-            let changed = parent_changed || local_changed;
-            let generation = if changed {
-                self.bump_transform_generation(id)
-            } else {
-                previous
-                    .map(|node| node.generation)
-                    .unwrap_or_else(|| self.bump_transform_generation(id))
-            };
-            let local_generation = if local_changed {
-                self.bump_local_transform_generation(id)
-            } else {
-                previous
-                    .map(|node| node.local_generation)
-                    .unwrap_or_else(|| self.bump_local_transform_generation(id))
-            };
-            self.transforms.insert(
-                id,
-                TransformNode {
-                    owner: key,
-                    parent: inherited.transform,
-                    local_matrix: Mat4::from_cols_array(&local_matrix),
-                    local_origin: glam::Vec3::from_array(local_origin),
-                    local_generation,
-                    generation,
-                    derived_projection: None,
-                },
-            );
-            if changed {
-                self.mark_change(key, PropertyChangeFlags::TRANSFORM);
-                if previous.is_none() || parent_changed {
-                    self.mark_change(key, PropertyChangeFlags::TOPOLOGY);
-                }
-            }
-            Some(id)
-        } else {
-            let id = TransformNodeId(key);
-            if self.transforms.remove(&id).is_some() {
-                self.bump_transform_generation(id);
-                self.mark_change(
-                    key,
-                    PropertyChangeFlags::TRANSFORM.union(PropertyChangeFlags::TOPOLOGY),
-                );
-            }
-            inherited.transform
-        };
+        let transform = self.sync_transform_node(
+            key,
+            node.element.compositor_local_transform_snapshot(),
+            node.element.has_retained_transform_surface(),
+            inherited.transform,
+        );
 
         let properties = node.element.retained_paint_properties();
         self.inactive_scroll_owners.remove(&key);
@@ -2352,6 +2312,78 @@ impl PropertyTrees {
         }
     }
 
+    /// Writes `key`'s transform node under `parent` from its local snapshot
+    /// and returns the transform its descendants inherit. Only a new node,
+    /// a new parent or a removal advances the generation, which observers
+    /// of recorded paint compare: a new matrix or origin is composition
+    /// state and advances the local generation alone.
+    fn sync_transform_node(
+        &mut self,
+        key: NodeKey,
+        local_snapshot: Option<crate::view::base_component::LocalTransformSnapshot>,
+        has_surface: bool,
+        parent: Option<TransformNodeId>,
+    ) -> Option<TransformNodeId> {
+        let id = TransformNodeId(key);
+        let Some(local_snapshot) = local_snapshot else {
+            if has_surface {
+                self.spatial_validation_errors
+                    .push(SpatialTreeValidationError::MissingLocalTransform(key));
+            }
+            if self.transforms.remove(&id).is_some() {
+                self.bump_transform_generation(id);
+                self.mark_change(
+                    key,
+                    PropertyChangeFlags::TRANSFORM.union(PropertyChangeFlags::TOPOLOGY),
+                );
+            }
+            return parent;
+        };
+        let previous = self.transforms.get(&id).copied();
+        let parent_changed = previous.is_some_and(|node| node.parent != parent);
+        let local_matrix = local_snapshot.to_cols_array();
+        let local_origin = local_snapshot.origin();
+        if local_matrix.iter().any(|value| !value.is_finite())
+            || local_origin.iter().any(|value| !value.is_finite())
+        {
+            self.validation_errors
+                .push(PropertyTreeValidationError::NonFiniteTransform(key));
+            self.spatial_validation_errors
+                .push(SpatialTreeValidationError::NonFiniteLocalTransform(key));
+        }
+        let local_changed = previous.is_none_or(|node| {
+            !matrix_bits_equal(node.local_matrix, local_matrix)
+                || !vec3_bits_equal(node.local_origin, local_origin)
+        });
+        let generation = match previous {
+            Some(node) if !parent_changed => node.generation,
+            _ => self.bump_transform_generation(id),
+        };
+        let local_generation = match previous {
+            Some(node) if !local_changed => node.local_generation,
+            _ => self.bump_local_transform_generation(id),
+        };
+        self.transforms.insert(
+            id,
+            TransformNode {
+                owner: key,
+                parent,
+                local_matrix: Mat4::from_cols_array(&local_matrix),
+                local_origin: glam::Vec3::from_array(local_origin),
+                local_generation,
+                generation,
+                derived_projection: None,
+            },
+        );
+        if parent_changed || local_changed {
+            self.mark_change(key, PropertyChangeFlags::TRANSFORM);
+            if previous.is_none() || parent_changed {
+                self.mark_change(key, PropertyChangeFlags::TOPOLOGY);
+            }
+        }
+        Some(id)
+    }
+
     /// For a stored subtree in which only nodes moved: its children, and
     /// what `key` hands them and their reference scroll when it has
     /// children. None when the stored walk does not cover the children.
@@ -2368,13 +2400,18 @@ impl PropertyTrees {
 
     /// A stored subtree in which only nodes moved: `key` hands its children
     /// what it handed them when stored, so its own properties stand and only
-    /// its spatial edges and the children that moved or hold a move need a
-    /// sync.
+    /// its spatial edges, its transform's matrix and origin, and the
+    /// children that moved or hold a move need a sync. `transform` is its
+    /// local transform and the parent its stored node hangs from.
     fn sync_moved_subtree(
         &mut self,
         arena: &NodeArena,
         key: NodeKey,
         node: crate::view::node_arena::NodeGuard<'_>,
+        transform: Option<(
+            crate::view::base_component::LocalTransformSnapshot,
+            Option<TransformNodeId>,
+        )>,
         (children, walk): MovedSubtreeWalk,
     ) -> bool {
         let subtree_revision = arena.subtree_mutation_revision(key);
@@ -2386,6 +2423,9 @@ impl PropertyTrees {
         );
         self.sync_spatial_nodes(arena, key, node.element.as_ref());
         drop(node);
+        if let Some((local, parent)) = transform {
+            self.sync_transform_node(key, Some(local), false, parent);
+        }
         let (complete, len) = match walk {
             Some((descendants, reference_scroll)) => self.sync_children(
                 arena,

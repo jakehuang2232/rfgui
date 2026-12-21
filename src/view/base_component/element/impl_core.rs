@@ -1380,8 +1380,9 @@ impl Element {
     /// those take the full path.
     ///
     /// Returns [`NodeChange::Move`] when at most the insets of the position
-    /// changed: the next place decides what that moved. Anything else is a
-    /// mutation.
+    /// and the value of a transform that stays changed, and that turned no
+    /// back to or away from view: the next place decides what that moved.
+    /// Anything else is a mutation.
     pub(crate) fn apply_placement_style(&mut self, style: &Style) -> NodeChange {
         use crate::style::{ParsedValue, PropertyId};
 
@@ -1408,14 +1409,17 @@ impl Element {
         }
 
         let previous_mode = self.computed_style.position.mode();
+        let previous_transform = self.resolved_transform.is_some();
+        let previous_backface = self.backface_culled;
         let mut changed = false;
-        // Whether every change so far only moved the insets.
-        let mut insets_only = true;
+        // Whether every change so far only moved the node: new insets, or a
+        // new transform or transform origin.
+        let mut moves_only = true;
         for (property, value) in placement {
             match value {
                 ParsedValue::Position(position) => {
                     if self.computed_style.position != **position {
-                        insets_only &= self.computed_style.position.eq_ignoring_insets(position);
+                        moves_only &= self.computed_style.position.eq_ignoring_insets(position);
                         self.computed_style.position = (**position).clone();
                         changed = true;
                     }
@@ -1424,14 +1428,12 @@ impl Element {
                     if self.computed_style.transform != *transform {
                         self.computed_style.transform = transform.clone();
                         changed = true;
-                        insets_only = false;
                     }
                 }
                 ParsedValue::TransformOrigin(origin) => {
                     if self.computed_style.transform_origin != *origin {
                         self.computed_style.transform_origin = *origin;
                         changed = true;
-                        insets_only = false;
                     }
                 }
                 ParsedValue::Opacity(opacity) => {
@@ -1442,7 +1444,7 @@ impl Element {
                         self.computed_style.opacity = opacity;
                         self.opacity = opacity;
                         changed = true;
-                        insets_only = false;
+                        moves_only = false;
                     }
                 }
                 _ => {}
@@ -1464,7 +1466,13 @@ impl Element {
         } else if changed {
             self.mark_place_dirty();
         }
-        if insets_only {
+        // A transform that comes or goes makes or drops a property boundary,
+        // and a turn that shows or hides the back changes what is recorded.
+        // The next place's witness sees what else the matrix culls.
+        if moves_only
+            && previous_transform == self.resolved_transform.is_some()
+            && previous_backface == self.backface_culled
+        {
             NodeChange::Move
         } else {
             NodeChange::Mutation

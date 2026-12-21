@@ -140,7 +140,8 @@ struct Observation {
     /// ancestor or another dependency changes no recorded input; only
     /// viewport-frame chunks see a move, and those also depend on the
     /// subtree's translation. A member's own move is no recorded input
-    /// either: the edge is compared apart from its translation.
+    /// either: the edge is compared apart from its translation. Nor is any
+    /// transform's matrix or origin: the compiler composites with them.
     spatial: bool,
     state: Option<NodePropertyState>,
     transform: Option<TransformNodeSnapshot>,
@@ -243,7 +244,10 @@ impl Properties {
                 (old, new) => old == new,
             }
             && self.visual == observed.visual
-            && self.transform.as_deref() == observed.transform.as_ref()
+            && match (self.transform.as_deref(), observed.transform.as_ref()) {
+                (Some(old), Some(new)) => old.eq_ignoring_matrix(new),
+                (old, new) => old == new,
+            }
             && self.effect.as_deref() == observed.effect.as_ref()
             && match (self.scroll.as_deref(), observed.scroll.as_ref()) {
                 (Some(old), Some(new)) if !self.spatial => old.eq_ignoring_scroll_position(new),

@@ -12,8 +12,8 @@ use super::*;
 pub(super) struct PlaceWitness {
     /// The node's own paint inputs in relative geometry, as the paint
     /// generation observer compares them: culling outcome, sizes, insets,
-    /// scroll, inline fragments, layout-transition offsets, transform and
-    /// decoration.
+    /// scroll, inline fragments, layout-transition offsets, whether a
+    /// transform applies, and decoration.
     signature: u64,
     /// Which children render outside the inner clip, when the children are
     /// clipped. Child boxes decide both, and the child mask records them.
@@ -24,8 +24,8 @@ pub(super) struct PlaceWitness {
     /// is a move.
     movable: bool,
     /// A recorded input reads the viewport position: the child mask's
-    /// scissor, scroll admission, or a transform resolved around the node's
-    /// origin. Moving it is a mutation.
+    /// scissor or scroll admission. Moving it is a mutation. A transform
+    /// does not pin: the property tree carries it about the node's own box.
     pinned: bool,
 }
 
@@ -53,9 +53,7 @@ impl Element {
             });
         PlaceWitness {
             signature: self.retained_paint_signature(),
-            pinned: child_clip.is_some()
-                || self.scroll_direction != ScrollDirection::None
-                || self.resolved_transform.is_some(),
+            pinned: child_clip.is_some() || self.scroll_direction != ScrollDirection::None,
             child_clip,
             position: [
                 self.layout_state.layout_position.x.to_bits(),

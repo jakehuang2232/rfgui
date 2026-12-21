@@ -80,9 +80,12 @@ fn transform_generation_is_bitwise_stable_and_matrix_change_is_not_topology() {
     assert_eq!(trees.transforms[&id].generation, first);
     assert_eq!(trees.changes_for(root), PropertyChangeFlags::NONE);
 
+    // A new matrix is composition state: only the local generation counts it.
+    let local = trees.transforms[&id].local_generation;
     set_transform(&arena, root, translate_x(5.0));
     trees.sync(&arena, &[root]);
-    assert_eq!(trees.transforms[&id].generation, first + 1);
+    assert_eq!(trees.transforms[&id].generation, first);
+    assert_eq!(trees.transforms[&id].local_generation, local + 1);
     let changes = trees.changes_for(root);
     assert!(changes.contains(PropertyChangeFlags::TRANSFORM));
     assert!(!changes.contains(PropertyChangeFlags::TOPOLOGY));

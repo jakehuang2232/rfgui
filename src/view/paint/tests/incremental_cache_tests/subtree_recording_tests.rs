@@ -440,3 +440,97 @@ fn moved_subtree_replays_without_walking_its_members() {
         }
     }
 }
+
+/// Boxes given only a new transform, rotated, scaled or shifted, move: the
+/// parent holding them replays whole, without walking them, and equals a
+/// fresh recording, also when turns alternate with rests and a recolor.
+#[test]
+fn subtree_whose_members_only_turn_replays_whole() {
+    use crate::style::{Angle, Rotate, Scale, Transform, Translate};
+    let leaf = |transform: Transform, color: Color| {
+        let mut style = Style::new();
+        style.insert(PropertyId::Width, ParsedValue::Length(Length::px(30.0)));
+        style.insert(PropertyId::Height, ParsedValue::Length(Length::px(10.25)));
+        style.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
+        style.set_transform(transform);
+        style
+    };
+    let turn = |frame: usize| match frame % 3 {
+        0 => Transform::new([Rotate::z(Angle::deg(frame as f32 * 7.5))]),
+        1 => Transform::new([Scale::xy(1.0 + frame as f32 * 0.125, 1.0)]),
+        _ => Transform::new([Translate::xy(
+            Length::px(frame as f32 * 2.25),
+            Length::px(1.5),
+        )]),
+    };
+    let element = |id: u64, style: Style| {
+        let mut element = Element::new_with_id(id, 0.0, 0.0, 0.0, 0.0);
+        element.apply_style(style);
+        Box::new(element)
+    };
+    let mut root_style = Style::new();
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().into()),
+    );
+    root_style.insert(PropertyId::Width, ParsedValue::Length(Length::px(300.0)));
+    root_style.insert(PropertyId::Height, ParsedValue::Length(Length::px(200.0)));
+    root_style.insert(
+        PropertyId::BackgroundColor,
+        ParsedValue::color_like(Color::rgb(240, 240, 240)),
+    );
+    let mut arena = new_test_arena();
+    let root = commit_element(&mut arena, element(0xfeed_9840, root_style));
+    let red = Color::rgb(200, 40, 40);
+    let leaves = [0xfeed_9841, 0xfeed_9842]
+        .map(|id| commit_child(&mut arena, root, element(id, leaf(turn(1), red))));
+    let mut properties = PropertyTrees::default();
+    let mut generations = PaintGenerationTracker::default();
+    let mut cache = RecordingCache::default();
+    for frame in 0..10 {
+        // The leaves turn at frames 2, 4, 7 and 9, as the placement-only
+        // update writes it; a leaf recolors at frame 6.
+        if [2, 4, 7, 9].contains(&frame) {
+            for (index, &key) in leaves.iter().enumerate() {
+                let style = leaf(turn(frame + index), red);
+                let change = arena
+                    .with_element_taken_ref_classified(key, |element, _| {
+                        let change = element
+                            .as_any_mut()
+                            .downcast_mut::<Element>()
+                            .unwrap()
+                            .apply_placement_style(&style);
+                        (change, None)
+                    })
+                    .unwrap();
+                assert_eq!(change, crate::view::node_arena::NodeChange::Move);
+                arena.mark_moved_dirty(key, DirtyFlags::RUNTIME);
+            }
+        }
+        if frame == 6 {
+            crate::view::test_support::get_element_mut::<Element>(&arena, leaves[1])
+                .set_background_color(Color::rgb(40, 200, 40));
+        }
+        let (measure, place) = constraints();
+        measure_and_place(&mut arena, root, measure, place);
+        crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty(
+            &mut arena,
+            root,
+            DirtyFlags::ALL,
+        );
+        properties.sync(&arena, &[root]);
+        generations.sync(&arena, &[root], &properties);
+        let cached = record_surface_dag_frame_artifact_cached(
+            &arena,
+            &[root],
+            &properties,
+            &generations,
+            &mut cache,
+        );
+        let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
+        assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
+        if [2, 4, 9].contains(&frame) {
+            assert_eq!(cache.subtrees.hits, 1, "frame {frame}");
+        }
+    }
+}
