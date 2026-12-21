@@ -79,29 +79,28 @@ fn css_radius_normalization_scales_xy_to_avoid_overlap() {
 
 #[test]
 fn opaque_rect_depth_is_derived_from_build_time_order() {
-    let base = DrawRectPass::new(
+    let mut first = DrawRectPass::new(
         RectPassParams::default(),
         DrawRectInput::default(),
         DrawRectOutput::default(),
     );
-    let mut first = OpaqueRectPass::from_draw_rect_pass(base);
-    let mut later = OpaqueRectPass::from_draw_rect_pass(DrawRectPass::new(
+    let mut later = DrawRectPass::new(
         RectPassParams::default(),
         DrawRectInput::default(),
         DrawRectOutput::default(),
-    ));
+    );
 
-    first.set_depth_order(0);
-    later.set_depth_order(1);
+    first.set_opaque_depth_order(0);
+    later.set_opaque_depth_order(1);
 
-    assert!(first.inner.params.depth > later.inner.params.depth);
-    assert!(first.inner.params.depth <= 1.0);
-    assert!(later.inner.params.depth >= 0.0);
+    assert!(first.params.depth > later.params.depth);
+    assert!(first.params.depth <= 1.0);
+    assert!(later.params.depth >= 0.0);
 }
 
 #[test]
 fn opaque_rect_inherits_parent_stencil_clip() {
-    let mut pass = OpaqueRectPass::from_draw_rect_pass(DrawRectPass::new(
+    let mut rect = DrawRectPass::new(
         RectPassParams::default(),
         DrawRectInput {
             pass_context: RenderPassContext {
@@ -111,14 +110,13 @@ fn opaque_rect_inherits_parent_stencil_clip() {
             ..Default::default()
         },
         DrawRectOutput::default(),
-    ));
-
-    pass.inner.inherit_stencil_clip_if_needed();
-
-    assert_eq!(
-        pass.inner.stencil_mode,
-        RectStencilMode::Test { clip_id: 3 }
     );
+    rect.set_opaque_depth_order(0);
+    let mut rect = rect.into_run_rect();
+
+    rect.inherit_stencil_clip_if_needed();
+
+    assert_eq!(rect.stencil_mode, RectStencilMode::Test { clip_id: 3 });
 }
 
 #[test]

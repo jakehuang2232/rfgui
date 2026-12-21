@@ -121,13 +121,7 @@ fn generic_preedit_edge_survives_absent_caret_edge() {
     emit_paint_composite_edges(&[underline], &mut graph, &mut ctx);
 
     assert_eq!(ctx.opaque_rect_order(), opaque_delta);
-    let transparent = graph
-        .test_graphics_passes::<crate::view::render_pass::draw_rect_pass::DrawRectPass>()
-        .len();
-    let opaque = graph
-        .test_graphics_passes::<crate::view::render_pass::draw_rect_pass::OpaqueRectPass>()
-        .len();
-    assert_eq!(transparent + opaque, 1);
+    assert_eq!(graph.test_rect_pass_snapshots().len(), 1);
 }
 
 #[test]

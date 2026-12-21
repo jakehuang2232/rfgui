@@ -50,13 +50,10 @@ use crate::view::inline_formatting_context::{
 #[cfg(test)]
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
-use crate::view::render_pass::draw_rect_pass::DrawRectInput;
-use crate::view::render_pass::draw_rect_pass::{DrawRectOutput, RectPassParams};
+use crate::view::render_pass::draw_rect_pass::RectPassParams;
 use crate::view::render_pass::draw_rect_pass::{RenderTargetIn, RenderTargetOut, RenderTargetTag};
 use crate::view::render_pass::render_target::{GraphicsPassContext, GraphicsPassScissor};
-use crate::view::render_pass::{
-    DrawRectPass, GraphicsPass, OpaqueRectPass, RectRenderMode, ShadowParams, ShadowShape,
-};
+use crate::view::render_pass::{DrawRectPass, RectRenderMode, ShadowParams, ShadowShape};
 use crate::view::viewport::ViewportControl;
 use glam::{Mat4, Vec3, Vec4};
 use std::cell::RefCell;
@@ -85,44 +82,12 @@ mod paint_cull_tests;
 
 use crate::time::{Duration, Instant};
 
-trait DrawRectIoPass {
-    fn draw_rect_input_mut(&mut self) -> &mut DrawRectInput;
-    fn draw_rect_output_mut(&mut self) -> &mut DrawRectOutput;
-    fn set_scissor_rect(&mut self, scissor_rect: Option<[u32; 4]>);
-}
-
-impl DrawRectIoPass for DrawRectPass {
-    fn draw_rect_input_mut(&mut self) -> &mut DrawRectInput {
-        DrawRectPass::draw_rect_input_mut(self)
-    }
-
-    fn draw_rect_output_mut(&mut self) -> &mut DrawRectOutput {
-        DrawRectPass::draw_rect_output_mut(self)
-    }
-
-    fn set_scissor_rect(&mut self, scissor_rect: Option<[u32; 4]>) {
-        DrawRectPass::set_scissor_rect(self, scissor_rect);
-    }
-}
-
-impl DrawRectIoPass for OpaqueRectPass {
-    fn draw_rect_input_mut(&mut self) -> &mut DrawRectInput {
-        OpaqueRectPass::draw_rect_input_mut(self)
-    }
-
-    fn draw_rect_output_mut(&mut self) -> &mut DrawRectOutput {
-        OpaqueRectPass::draw_rect_output_mut(self)
-    }
-
-    fn set_scissor_rect(&mut self, scissor_rect: Option<[u32; 4]>) {
-        OpaqueRectPass::set_scissor_rect(self, scissor_rect);
-    }
-}
-
-fn emit_draw_rect_io_pass<P: GraphicsPass + DrawRectIoPass + 'static>(
+/// Draws `pass` into the context's current target, allocating one when the
+/// context has none yet.
+fn emit_draw_rect_into_current_target(
     graph: &mut FrameGraph,
     ctx: &mut UiBuildContext,
-    mut pass: P,
+    mut pass: DrawRectPass,
 ) {
     let input = ctx.current_target().unwrap_or_else(|| {
         let target = ctx.allocate_target(graph);
@@ -135,7 +100,7 @@ fn emit_draw_rect_io_pass<P: GraphicsPass + DrawRectIoPass + 'static>(
     pass.draw_rect_input_mut().pass_context = ctx.graphics_pass_context();
     pass.set_scissor_rect(ctx.scissor_rect());
     pass.draw_rect_output_mut().render_target = input;
-    graph.add_graphics_pass(pass);
+    graph.add_draw_rect_pass(pass);
     ctx.set_current_target(input);
 }
 
@@ -1415,14 +1380,11 @@ impl UiBuildContext {
         self.state.target
     }
 
-    pub(crate) fn emit_draw_rect_pass(&mut self, graph: &mut FrameGraph, pass: DrawRectPass) {
+    pub(crate) fn emit_draw_rect_pass(&mut self, graph: &mut FrameGraph, mut pass: DrawRectPass) {
         if pass.is_opaque_candidate() {
-            let mut opaque: OpaqueRectPass = pass.into_opaque();
-            opaque.set_depth_order(self.next_opaque_rect_order());
-            emit_draw_rect_io_pass(graph, self, opaque);
-        } else {
-            emit_draw_rect_io_pass(graph, self, pass);
+            pass.set_opaque_depth_order(self.next_opaque_rect_order());
         }
+        emit_draw_rect_into_current_target(graph, self, pass);
     }
 
     fn next_target(&mut self, graph: &mut FrameGraph) -> RenderTargetOut {

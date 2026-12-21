@@ -103,6 +103,11 @@ impl RectPassParams {
     }
 }
 
+/// One rectangle as an emitter describes it. It reaches the frame graph
+/// through [`FrameGraph::add_draw_rect_pass`], which appends it to a
+/// [`RectRunPass`].
+///
+/// [`FrameGraph::add_draw_rect_pass`]: crate::view::frame_graph::FrameGraph::add_draw_rect_pass
 pub struct DrawRectPass {
     params: RectPassParams,
     scissor_rect: Option<[u32; 4]>,
@@ -110,10 +115,44 @@ pub struct DrawRectPass {
     color_write_enabled: bool,
     clear_target: bool,
     render_mode: RectRenderMode,
-    /// Recording state resolved by `prepare`; `None` until prepare succeeds.
-    prepared: Option<PreparedRect>,
+    /// Set for an opaque rectangle: its place in the depth order.
+    opaque_depth_order: Option<u32>,
     input: DrawRectInput,
     output: DrawRectOutput,
+}
+
+/// Consecutive rectangles drawn into one target, as one logical pass.
+///
+/// A run declares its attachments once and resolves its target once per
+/// frame; each rectangle keeps its own instance, pipeline, scissor and
+/// stencil reference, recorded in order exactly as separate passes would be.
+/// A run only grows while nothing else was added to the graph, so the
+/// rectangles it holds were adjacent in the same render pass anyway.
+pub struct RectRunPass {
+    rects: Vec<RunRect>,
+    clear_target: bool,
+    uses_depth_stencil: bool,
+    input: RenderTargetIn,
+    output: RenderTargetOut,
+    /// Pipelines the run's rectangles use, resolved by `prepare`.
+    pipelines: Vec<PreparedRectPipeline>,
+    /// One entry per rectangle, resolved by `prepare`; `None` when it could
+    /// not be prepared.
+    prepared: Vec<Option<PreparedRect>>,
+}
+
+/// One rectangle of a run: everything that may differ between rectangles
+/// drawn into the same target.
+struct RunRect {
+    params: RectPassParams,
+    scissor_rect: Option<[u32; 4]>,
+    pass_context: RenderPassContext,
+    /// Setup turns `Disabled` into the stencil test of the clip the
+    /// rectangle was emitted in.
+    stencil_mode: RectStencilMode,
+    color_write_enabled: bool,
+    render_mode: RectRenderMode,
+    opaque_depth_order: Option<u32>,
 }
 
 /// Outcome of preparing one rectangle for the current frame.
@@ -123,25 +162,83 @@ enum PreparedRect {
     Draw(PreparedRectDraw),
 }
 
-/// Everything recording needs, resolved once during prepare: the pipeline,
-/// the layout used to bind this frame's instance storage, the dynamic state,
-/// and this rectangle's index into the frame's instance array.
-pub(crate) struct PreparedRectDraw {
+/// A pipeline and the layout used to bind this frame's instance storage,
+/// shared by every rectangle of a run that uses it.
+pub(crate) struct PreparedRectPipeline {
     /// May still be building; execute waits for it on first use.
     pub(crate) pipeline: RectPipeline,
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) layout_key: u64,
     pub(crate) uses_gradient_stops: bool,
+}
+
+/// What recording one rectangle needs beyond its pipeline: the dynamic state
+/// and this rectangle's index into the frame's instance array.
+pub(crate) struct PreparedRectDraw {
+    /// Index into the run's prepared pipelines.
+    pipeline: usize,
     pub(crate) stencil_reference: Option<u32>,
     /// Target-physical scissor `[x, y, width, height]`.
     pub(crate) scissor: [u32; 4],
     pub(crate) instance: u32,
 }
 
+/// The run's target as every rectangle's prepare needs it.
+struct PreparedRectTarget {
+    physical_size: (u32, u32),
+    origin: (u32, u32),
+    logical_origin: (u32, u32),
+    scale: f32,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    geometry_overlay: bool,
+}
+
 #[cfg(test)]
 impl DrawRectPass {
     pub(crate) fn test_snapshot(&self) -> RectPassTestSnapshot {
-        RectPassTestSnapshot::from_pass(self, false, None)
+        RectPassTestSnapshot {
+            opaque: self.opaque_depth_order.is_some(),
+            opaque_depth_order: self.opaque_depth_order,
+            explicit_scissor_rect: self.scissor_rect,
+            effective_scissor_rect: intersect_scissor_rects(
+                self.input.pass_context.logical_scissor_rect(),
+                self.scissor_rect,
+            ),
+            stencil_mode: self.stencil_mode.into(),
+            color_write_enabled: self.color_write_enabled,
+            clear_target: self.clear_target,
+            input_target: self.input.render_target.handle(),
+            output_target: self.output.render_target.handle(),
+            pass_context: self.input.pass_context,
+            ..RectPassTestSnapshot::of_params(&self.params, self.render_mode)
+        }
+    }
+}
+
+#[cfg(test)]
+impl RectRunPass {
+    pub(crate) fn test_snapshots(&self) -> impl Iterator<Item = RectPassTestSnapshot> + '_ {
+        self.rects.iter().map(|rect| RectPassTestSnapshot {
+            opaque: rect.opaque_depth_order.is_some(),
+            opaque_depth_order: rect.opaque_depth_order,
+            explicit_scissor_rect: rect.scissor_rect,
+            effective_scissor_rect: intersect_scissor_rects(
+                rect.pass_context.logical_scissor_rect(),
+                rect.scissor_rect,
+            ),
+            stencil_mode: rect.stencil_mode.into(),
+            color_write_enabled: rect.color_write_enabled,
+            clear_target: self.clear_target,
+            input_target: self.input.handle(),
+            output_target: self.output.handle(),
+            pass_context: rect.pass_context,
+            ..RectPassTestSnapshot::of_params(&rect.params, rect.render_mode)
+        })
+    }
+
+    pub(crate) fn test_rect_count(&self) -> usize {
+        self.rects.len()
     }
 }
 
@@ -231,40 +328,34 @@ pub(crate) struct RectPassTestSnapshot {
 
 #[cfg(test)]
 impl RectPassTestSnapshot {
-    fn from_pass(pass: &DrawRectPass, opaque: bool, opaque_depth_order: Option<u32>) -> Self {
+    /// The rectangle's own paint; every other field takes its default.
+    fn of_params(params: &RectPassParams, mode: RectRenderMode) -> Self {
         Self {
-            opaque,
-            opaque_depth_order,
-            position_bits: pass.params.position.map(f32::to_bits),
-            size_bits: pass.params.size.map(f32::to_bits),
-            fill_color_bits: pass.params.fill_color.map(f32::to_bits),
-            opacity_bits: pass.params.opacity.to_bits(),
-            border_width_bits: pass.params.border_widths.map(f32::to_bits),
-            border_radius_bits: pass
-                .params
-                .border_radii
-                .map(|radius| radius.map(f32::to_bits)),
-            border_color_bits: pass.params.border_color.map(f32::to_bits),
-            border_side_color_bits: pass
-                .params
+            opaque: false,
+            opaque_depth_order: None,
+            position_bits: params.position.map(f32::to_bits),
+            size_bits: params.size.map(f32::to_bits),
+            fill_color_bits: params.fill_color.map(f32::to_bits),
+            opacity_bits: params.opacity.to_bits(),
+            border_width_bits: params.border_widths.map(f32::to_bits),
+            border_radius_bits: params.border_radii.map(|radius| radius.map(f32::to_bits)),
+            border_color_bits: params.border_color.map(f32::to_bits),
+            border_side_color_bits: params
                 .border_side_colors
                 .map(|color| color.map(f32::to_bits)),
-            use_border_side_colors: pass.params.use_border_side_colors,
-            depth_bits: pass.params.depth.to_bits(),
-            gradient: pass.params.gradient.as_ref().map(Into::into),
-            border_gradient: pass.params.border_gradient.as_ref().map(Into::into),
-            mode: pass.render_mode,
-            explicit_scissor_rect: pass.scissor_rect,
-            effective_scissor_rect: intersect_scissor_rects(
-                pass.input.pass_context.logical_scissor_rect(),
-                pass.scissor_rect,
-            ),
-            stencil_mode: pass.stencil_mode.into(),
-            color_write_enabled: pass.color_write_enabled,
-            clear_target: pass.clear_target,
-            input_target: pass.input.render_target.handle(),
-            output_target: pass.output.render_target.handle(),
-            pass_context: pass.input.pass_context,
+            use_border_side_colors: params.use_border_side_colors,
+            depth_bits: params.depth.to_bits(),
+            gradient: params.gradient.as_ref().map(Into::into),
+            border_gradient: params.border_gradient.as_ref().map(Into::into),
+            mode,
+            explicit_scissor_rect: None,
+            effective_scissor_rect: None,
+            stencil_mode: RectStencilModeTestSnapshot::Disabled,
+            color_write_enabled: true,
+            clear_target: false,
+            input_target: None,
+            output_target: None,
+            pass_context: RenderPassContext::default(),
         }
     }
 }
@@ -295,45 +386,15 @@ pub struct DrawRectOutput {
     pub render_target: RenderTargetOut,
 }
 
-pub struct OpaqueRectPass {
-    inner: DrawRectPass,
-    depth_order: u32,
-}
-
 const OPAQUE_RECT_DEPTH_BUCKETS: u32 = 1 << 20;
 
 impl DrawRectPass {
-    fn trace_name(&self) -> &'static str {
-        match self.stencil_mode {
-            RectStencilMode::Increment { .. } => "DrawRectPass::StencilIncrement",
-            RectStencilMode::Decrement { .. } => "DrawRectPass::StencilDecrement",
-            RectStencilMode::Test { .. } => match self.render_mode {
-                RectRenderMode::Combined => "DrawRectPass::StencilTestCombined",
-                RectRenderMode::FillOnly => "DrawRectPass::StencilTestFill",
-                RectRenderMode::BorderOnly => "DrawRectPass::StencilTestBorder",
-            },
-            RectStencilMode::Disabled => match self.render_mode {
-                RectRenderMode::Combined => "DrawRectPass::Combined",
-                RectRenderMode::FillOnly => "DrawRectPass::FillOnly",
-                RectRenderMode::BorderOnly => "DrawRectPass::BorderOnly",
-            },
-        }
-    }
-
     pub(crate) fn draw_rect_input_mut(&mut self) -> &mut DrawRectInput {
         &mut self.input
     }
 
     pub(crate) fn draw_rect_output_mut(&mut self) -> &mut DrawRectOutput {
         &mut self.output
-    }
-
-    fn inherit_stencil_clip_if_needed(&mut self) {
-        if matches!(self.stencil_mode, RectStencilMode::Disabled)
-            && let Some(clip_id) = self.input.pass_context.stencil_clip_id
-        {
-            self.set_stencil_test(clip_id);
-        }
     }
 
     pub fn new(params: RectPassParams, input: DrawRectInput, output: DrawRectOutput) -> Self {
@@ -344,7 +405,7 @@ impl DrawRectPass {
             color_write_enabled: true,
             clear_target: false,
             render_mode: RectRenderMode::Combined,
-            prepared: None,
+            opaque_depth_order: None,
             input,
             output,
         }
@@ -452,32 +513,136 @@ impl DrawRectPass {
         true
     }
 
-    pub fn into_opaque(self) -> OpaqueRectPass {
-        OpaqueRectPass::from_draw_rect_pass(self)
+    /// Draws this rectangle with the opaque pipeline, depth-tested at
+    /// `depth_order`: a later order draws nearer.
+    pub fn set_opaque_depth_order(&mut self, depth_order: u32) {
+        self.opaque_depth_order = Some(depth_order);
+        let clamped_order = depth_order.min(OPAQUE_RECT_DEPTH_BUCKETS.saturating_sub(1));
+        let t = (clamped_order as f32 + 0.5) / OPAQUE_RECT_DEPTH_BUCKETS as f32;
+        self.params.depth = (1.0 - t).clamp(0.0, 1.0);
+    }
+
+    fn into_run_rect(self) -> RunRect {
+        RunRect {
+            params: self.params,
+            scissor_rect: self.scissor_rect,
+            pass_context: self.input.pass_context,
+            stencil_mode: self.stencil_mode,
+            color_write_enabled: self.color_write_enabled,
+            render_mode: self.render_mode,
+            opaque_depth_order: self.opaque_depth_order,
+        }
+    }
+}
+
+impl RectRunPass {
+    /// A run that starts with `rect`.
+    pub fn new(rect: DrawRectPass) -> Self {
+        Self {
+            clear_target: rect.clear_target,
+            uses_depth_stencil: rect.input.pass_context.uses_depth_stencil,
+            input: rect.input.render_target,
+            output: rect.output.render_target,
+            rects: vec![rect.into_run_rect()],
+            pipelines: Vec::new(),
+            prepared: Vec::new(),
+        }
+    }
+
+    /// Appends `rect` when it declares exactly what this run declares: the
+    /// same target, depth/stencil use and load. A clearing rectangle always
+    /// starts a run of its own.
+    pub(crate) fn try_push(&mut self, rect: DrawRectPass) -> Result<(), DrawRectPass> {
+        if self.clear_target
+            || rect.clear_target
+            || self.uses_depth_stencil != rect.input.pass_context.uses_depth_stencil
+            || self.input.handle() != rect.input.render_target.handle()
+            || self.output.handle() != rect.output.render_target.handle()
+        {
+            return Err(rect);
+        }
+        self.rects.push(rect.into_run_rect());
+        Ok(())
+    }
+
+    /// The name each rectangle had as a pass of its own, for batch traces.
+    pub(crate) fn rect_trace_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.rects.iter().map(RunRect::trace_name)
+    }
+}
+
+impl RunRect {
+    fn inherit_stencil_clip_if_needed(&mut self) {
+        if matches!(self.stencil_mode, RectStencilMode::Disabled)
+            && let Some(clip_id) = self.pass_context.stencil_clip_id
+        {
+            self.stencil_mode = RectStencilMode::Test { clip_id };
+        }
+    }
+
+    fn variant(&self) -> RectShaderVariant {
+        if self.opaque_depth_order.is_some() {
+            RectShaderVariant::Opaque
+        } else {
+            RectShaderVariant::Alpha
+        }
+    }
+
+    fn trace_name(&self) -> &'static str {
+        match (self.variant(), self.stencil_mode) {
+            (RectShaderVariant::Alpha, RectStencilMode::Increment { .. }) => {
+                "DrawRectPass::StencilIncrement"
+            }
+            (RectShaderVariant::Alpha, RectStencilMode::Decrement { .. }) => {
+                "DrawRectPass::StencilDecrement"
+            }
+            (RectShaderVariant::Alpha, RectStencilMode::Test { .. }) => match self.render_mode {
+                RectRenderMode::Combined => "DrawRectPass::StencilTestCombined",
+                RectRenderMode::FillOnly => "DrawRectPass::StencilTestFill",
+                RectRenderMode::BorderOnly => "DrawRectPass::StencilTestBorder",
+            },
+            (RectShaderVariant::Alpha, RectStencilMode::Disabled) => match self.render_mode {
+                RectRenderMode::Combined => "DrawRectPass::Combined",
+                RectRenderMode::FillOnly => "DrawRectPass::FillOnly",
+                RectRenderMode::BorderOnly => "DrawRectPass::BorderOnly",
+            },
+            (RectShaderVariant::Opaque, RectStencilMode::Increment { .. }) => {
+                "OpaqueRectPass::StencilIncrement"
+            }
+            (RectShaderVariant::Opaque, RectStencilMode::Decrement { .. }) => {
+                "OpaqueRectPass::StencilDecrement"
+            }
+            (RectShaderVariant::Opaque, RectStencilMode::Test { .. }) => match self.render_mode {
+                RectRenderMode::Combined => "OpaqueRectPass::StencilTestCombined",
+                RectRenderMode::FillOnly => "OpaqueRectPass::StencilTestFill",
+                RectRenderMode::BorderOnly => "OpaqueRectPass::StencilTestBorder",
+            },
+            (RectShaderVariant::Opaque, RectStencilMode::Disabled) => match self.render_mode {
+                RectRenderMode::Combined => "OpaqueRectPass::Combined",
+                RectRenderMode::FillOnly => "OpaqueRectPass::FillOnly",
+                RectRenderMode::BorderOnly => "OpaqueRectPass::BorderOnly",
+            },
+        }
     }
 
     /// Resolves this rectangle for the frame: appends its instance (and any
-    /// gradient stops) to the viewport's per-frame arrays and records the
-    /// pipeline, scissor and stencil reference used when recording.
-    fn prepare_instance(&mut self, ctx: &mut PrepareContext<'_, '_>, variant: RectShaderVariant) {
-        self.prepared = None;
-        let surface_size = ctx.viewport.surface_size();
-        let target_meta =
-            resolve_texture_ref(self.output.render_target.handle(), ctx, surface_size, None);
-        let (target_w, target_h) = target_meta.physical_size;
-        let target_origin = self
-            .output
-            .render_target
-            .handle()
-            .and_then(|target| render_target_origin(ctx, target))
-            .unwrap_or((0, 0));
-        let scale = render_target_raster_scale(ctx, self.output.render_target.handle())
-            .unwrap_or_else(|| ctx.viewport.scale_factor());
+    /// gradient stops) to the viewport's per-frame arrays and finds the
+    /// pipeline, scissor and stencil reference used when recording. `None`
+    /// when no pipeline can exist; recording reports the failure.
+    fn prepare(
+        &self,
+        ctx: &mut PrepareContext<'_, '_>,
+        target: &PreparedRectTarget,
+        device: Option<&wgpu::Device>,
+        pipelines: &mut Vec<PreparedRectPipeline>,
+    ) -> Option<PreparedRect> {
+        let (target_w, target_h) = target.physical_size;
+        let scale = target.scale;
         let scaled_position = [
-            self.params.position[0] * scale - target_origin.0 as f32
-                + target_meta.logical_origin.0 as f32,
-            self.params.position[1] * scale - target_origin.1 as f32
-                + target_meta.logical_origin.1 as f32,
+            self.params.position[0] * scale - target.origin.0 as f32
+                + target.logical_origin.0 as f32,
+            self.params.position[1] * scale - target.origin.1 as f32
+                + target.logical_origin.1 as f32,
         ];
         let scaled_size = [self.params.size[0] * scale, self.params.size[1] * scale];
         // Degenerate rects draw nothing and stage no instance.
@@ -486,13 +651,9 @@ impl DrawRectPass {
             scaled_position[1] + scaled_size[1].max(0.0),
         ];
         if outer_max[0] <= scaled_position[0] || outer_max[1] <= scaled_position[1] {
-            self.prepared = Some(PreparedRect::Empty);
-            return;
+            return Some(PreparedRect::Empty);
         }
-        // Without a device no pipeline exists; recording reports the failure.
-        let Some(device) = ctx.viewport.device().cloned() else {
-            return;
-        };
+        let device = device?;
         let scaled_border_widths = self.params.border_widths.map(|v| v * scale);
         let scaled_border_radii = self
             .params
@@ -539,13 +700,13 @@ impl DrawRectPass {
             gradient_upload.as_ref(),
             border_gradient_upload.as_ref(),
         );
-        if ctx.viewport.debug_options().geometry_overlay {
+        if target.geometry_overlay {
             let (overlay_w, overlay_h) = ctx.viewport.surface_size();
             let (debug_vertices, debug_indices) = build_rect_debug_overlay_geometry(
                 instance,
                 [
-                    target_origin.0 as f32 - target_meta.logical_origin.0 as f32,
-                    target_origin.1 as f32 - target_meta.logical_origin.1 as f32,
+                    target.origin.0 as f32 - target.logical_origin.0 as f32,
+                    target.origin.1 as f32 - target.logical_origin.1 as f32,
                 ],
                 overlay_w as f32,
                 overlay_h as f32,
@@ -569,13 +730,7 @@ impl DrawRectPass {
             }
         }
 
-        let format = ctx.viewport.offscreen_format();
-        let sample_count = self
-            .output
-            .render_target
-            .handle()
-            .and_then(|handle| render_target_sample_count(ctx, handle))
-            .unwrap_or_else(|| ctx.viewport.msaa_sample_count());
+        let variant = self.variant();
         let (stencil_class, stencil_reference) = stencil_class_and_reference(self.stencil_mode);
         let shape = RectShaderShape::detect(
             self.render_mode,
@@ -595,13 +750,70 @@ impl DrawRectPass {
             self.render_mode,
             shape,
         );
-        let (pipeline, bind_group_layout) = with_draw_rect_resources_cache(|cache| {
+        // Format and sample count belong to the target, so within a run the
+        // key alone names the pipeline.
+        let pipeline = match pipelines
+            .iter()
+            .position(|prepared| prepared.layout_key == layout_key)
+        {
+            Some(index) => index,
+            None => {
+                let (pipeline, bind_group_layout) = self.draw_rect_resources(
+                    ctx,
+                    target,
+                    device,
+                    variant,
+                    stencil_class,
+                    shape,
+                    layout_key,
+                );
+                pipelines.push(PreparedRectPipeline {
+                    pipeline,
+                    bind_group_layout,
+                    layout_key,
+                    uses_gradient_stops: shape.has_gradient || shape.has_border_gradient,
+                });
+                pipelines.len() - 1
+            }
+        };
+        let scissor = resolve_graphics_pass_scissor_to_target_physical(
+            scale,
+            self.pass_context.scissor_rect,
+            self.scissor_rect,
+            target.origin,
+            (target_w, target_h),
+        )
+        .unwrap_or([0, 0, target_w, target_h]);
+        let instance = ctx.viewport.push_rect_instance(instance);
+        Some(PreparedRect::Draw(PreparedRectDraw {
+            pipeline,
+            stencil_reference: stencil_reference.map(u32::from),
+            scissor,
+            instance,
+        }))
+    }
+
+    /// The cached pipeline and bind group layout for `layout_key` on
+    /// `target`, created when missing or built for another target shape.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rect_resources(
+        &self,
+        ctx: &mut PrepareContext<'_, '_>,
+        target: &PreparedRectTarget,
+        device: &wgpu::Device,
+        variant: RectShaderVariant,
+        stencil_class: RectStencilClass,
+        shape: RectShaderShape,
+        layout_key: u64,
+    ) -> (RectPipeline, wgpu::BindGroupLayout) {
+        let (format, sample_count) = (target.format, target.sample_count);
+        with_draw_rect_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport.render_resource_scope_id(),
                 layout_key,
                 || {
                     create_draw_rect_resources(
-                        &device,
+                        device,
                         format,
                         sample_count,
                         variant,
@@ -621,7 +833,7 @@ impl DrawRectPass {
                 || resources.shape != shape
             {
                 *resources = create_draw_rect_resources(
-                    &device,
+                    device,
                     format,
                     sample_count,
                     variant,
@@ -635,80 +847,7 @@ impl DrawRectPass {
                 resources.pipeline.clone(),
                 resources.bind_group_layout.clone(),
             )
-        });
-        let scissor = resolve_graphics_pass_scissor_to_target_physical(
-            scale,
-            self.input.pass_context.scissor_rect,
-            self.scissor_rect,
-            target_origin,
-            (target_w, target_h),
-        )
-        .unwrap_or([0, 0, target_w, target_h]);
-        let instance = ctx.viewport.push_rect_instance(instance);
-        self.prepared = Some(PreparedRect::Draw(PreparedRectDraw {
-            pipeline,
-            bind_group_layout,
-            layout_key,
-            uses_gradient_stops: shape.has_gradient || shape.has_border_gradient,
-            stencil_reference: stencil_reference.map(u32::from),
-            scissor,
-            instance,
-        }));
-    }
-
-    /// Queues the prepared instance into the render pass's pending instanced
-    /// draw. A rectangle that was never prepared fails the frame.
-    fn record_prepared(&self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        match &self.prepared {
-            Some(PreparedRect::Draw(draw)) => {
-                if !ctx.draw_rect_instance(draw) {
-                    ctx.mark_execution_failed();
-                }
-            }
-            Some(PreparedRect::Empty) => {}
-            None => ctx.mark_execution_failed(),
-        }
-    }
-}
-
-impl OpaqueRectPass {
-    #[cfg(test)]
-    pub(crate) fn test_snapshot(&self) -> RectPassTestSnapshot {
-        RectPassTestSnapshot::from_pass(&self.inner, true, Some(self.depth_order))
-    }
-
-    pub(crate) fn draw_rect_input_mut(&mut self) -> &mut DrawRectInput {
-        &mut self.inner.input
-    }
-
-    pub(crate) fn draw_rect_output_mut(&mut self) -> &mut DrawRectOutput {
-        &mut self.inner.output
-    }
-
-    pub fn from_draw_rect_pass(pass: DrawRectPass) -> Self {
-        let mut opaque = Self {
-            inner: pass,
-            depth_order: 0,
-        };
-        opaque.apply_depth_order();
-        opaque
-    }
-
-    pub fn set_scissor_rect(&mut self, scissor_rect: Option<[u32; 4]>) {
-        self.inner.set_scissor_rect(scissor_rect);
-    }
-
-    pub fn set_depth_order(&mut self, depth_order: u32) {
-        self.depth_order = depth_order;
-        self.apply_depth_order();
-    }
-
-    fn apply_depth_order(&mut self) {
-        let clamped_order = self
-            .depth_order
-            .min(OPAQUE_RECT_DEPTH_BUCKETS.saturating_sub(1));
-        let t = (clamped_order as f32 + 0.5) / OPAQUE_RECT_DEPTH_BUCKETS as f32;
-        self.inner.params.depth = (1.0 - t).clamp(0.0, 1.0);
+        })
     }
 }
 
@@ -762,17 +901,18 @@ enum RectStencilClass {
     Decrement,
 }
 
-impl GraphicsPass for DrawRectPass {
+impl GraphicsPass for RectRunPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
         // Premultiplied source-over (alpha One, OneMinusSrcAlpha) in every
         // rect pipeline keeps alpha at 1.0 on an opaque target.
         builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
-        self.inherit_stencil_clip_if_needed();
-        if let Some(target) = builder.texture_target(&self.output.render_target) {
-            let _ = target;
+        for rect in &mut self.rects {
+            rect.inherit_stencil_clip_if_needed();
+        }
+        if builder.texture_target(&self.output).is_some() {
             builder.write_color(
-                &self.output.render_target,
+                &self.output,
                 if self.clear_target {
                     GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0])
                 } else {
@@ -786,7 +926,7 @@ impl GraphicsPass for DrawRectPass {
                 GraphicsColorAttachmentOps::load()
             });
         }
-        if self.input.pass_context.uses_depth_stencil {
+        if self.uses_depth_stencil {
             if self.clear_target {
                 builder.write_output_depth(crate::view::frame_graph::AttachmentLoadOp::Clear(1.0));
                 builder.write_output_stencil(crate::view::frame_graph::AttachmentLoadOp::Clear(0));
@@ -797,77 +937,59 @@ impl GraphicsPass for DrawRectPass {
         }
     }
 
+    /// Resolves the target once for the whole run, then each rectangle in
+    /// order, so instances are staged exactly as separate passes staged them.
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
-        self.prepare_instance(ctx, RectShaderVariant::Alpha);
-    }
-
-    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        self.record_prepared(ctx);
-    }
-
-    fn name(&self) -> &'static str {
-        self.trace_name()
-    }
-}
-
-impl GraphicsPass for OpaqueRectPass {
-    fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
-        builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
-        // Premultiplied source-over (alpha One, OneMinusSrcAlpha) in every
-        // rect pipeline keeps alpha at 1.0 on an opaque target.
-        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
-        self.inner.inherit_stencil_clip_if_needed();
-        if let Some(target) = builder.texture_target(&self.inner.output.render_target) {
-            let _ = target;
-            builder.write_color(
-                &self.inner.output.render_target,
-                if self.inner.clear_target {
-                    GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0])
-                } else {
-                    GraphicsColorAttachmentOps::load()
-                },
-            );
-        } else {
-            builder.write_surface_color(if self.inner.clear_target {
-                GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0])
-            } else {
-                GraphicsColorAttachmentOps::load()
-            });
+        self.pipelines.clear();
+        self.prepared.clear();
+        let handle = self.output.handle();
+        let surface_size = ctx.viewport.surface_size();
+        let target_meta = resolve_texture_ref(handle, ctx, surface_size, None);
+        let target = PreparedRectTarget {
+            physical_size: target_meta.physical_size,
+            origin: handle
+                .and_then(|target| render_target_origin(ctx, target))
+                .unwrap_or((0, 0)),
+            logical_origin: target_meta.logical_origin,
+            scale: render_target_raster_scale(ctx, handle)
+                .unwrap_or_else(|| ctx.viewport.scale_factor()),
+            format: ctx.viewport.offscreen_format(),
+            sample_count: handle
+                .and_then(|handle| render_target_sample_count(ctx, handle))
+                .unwrap_or_else(|| ctx.viewport.msaa_sample_count()),
+            geometry_overlay: ctx.viewport.debug_options().geometry_overlay,
+        };
+        let device = ctx.viewport.device().cloned();
+        self.prepared.reserve(self.rects.len());
+        for rect in &self.rects {
+            let prepared = rect.prepare(ctx, &target, device.as_ref(), &mut self.pipelines);
+            self.prepared.push(prepared);
         }
-        if self.inner.input.pass_context.uses_depth_stencil {
-            if self.inner.clear_target {
-                builder.write_output_depth(crate::view::frame_graph::AttachmentLoadOp::Clear(1.0));
-                builder.write_output_stencil(crate::view::frame_graph::AttachmentLoadOp::Clear(0));
-            } else {
-                builder.read_output_depth();
-                builder.read_output_stencil();
+    }
+
+    /// Queues each prepared instance into the render pass's pending instanced
+    /// draw. A rectangle that was never prepared fails the frame and ends
+    /// the run, as it ended the group when it was a pass of its own.
+    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
+        for index in 0..self.rects.len() {
+            match self.prepared.get(index) {
+                Some(Some(PreparedRect::Draw(draw))) => {
+                    if !ctx.draw_rect_instance(&self.pipelines[draw.pipeline], draw) {
+                        ctx.mark_execution_failed();
+                        return;
+                    }
+                }
+                Some(Some(PreparedRect::Empty)) => {}
+                Some(None) | None => {
+                    ctx.mark_execution_failed();
+                    return;
+                }
             }
         }
     }
 
-    fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
-        self.inner.prepare_instance(ctx, RectShaderVariant::Opaque);
-    }
-
-    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        self.inner.record_prepared(ctx);
-    }
-
     fn name(&self) -> &'static str {
-        match self.inner.stencil_mode {
-            RectStencilMode::Increment { .. } => "OpaqueRectPass::StencilIncrement",
-            RectStencilMode::Decrement { .. } => "OpaqueRectPass::StencilDecrement",
-            RectStencilMode::Test { .. } => match self.inner.render_mode {
-                RectRenderMode::Combined => "OpaqueRectPass::StencilTestCombined",
-                RectRenderMode::FillOnly => "OpaqueRectPass::StencilTestFill",
-                RectRenderMode::BorderOnly => "OpaqueRectPass::StencilTestBorder",
-            },
-            RectStencilMode::Disabled => match self.inner.render_mode {
-                RectRenderMode::Combined => "OpaqueRectPass::Combined",
-                RectRenderMode::FillOnly => "OpaqueRectPass::FillOnly",
-                RectRenderMode::BorderOnly => "OpaqueRectPass::BorderOnly",
-            },
-        }
+        "RectRunPass"
     }
 }
 

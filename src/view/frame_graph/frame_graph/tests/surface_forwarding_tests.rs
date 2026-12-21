@@ -80,8 +80,8 @@ fn fixture_with(options: Options, extra: impl FnOnce(&mut FrameGraph, TextureHan
         },
     ));
     let draws = vec![
-        graph.add_graphics_pass(draw_rect(color_handle)),
-        graph.add_graphics_pass(draw_rect(color_handle)),
+        graph.add_graphics_pass(RectRunPass::new(draw_rect(color_handle))),
+        graph.add_graphics_pass(RectRunPass::new(draw_rect(color_handle))),
     ];
     extra(&mut graph, color_handle);
     let present = graph.add_graphics_pass(make_present_pass(&color));

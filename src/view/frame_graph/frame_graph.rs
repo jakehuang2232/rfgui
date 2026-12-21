@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use super::buffer_resource::{BufferDesc, BufferHandle};
 use super::builder::PassBuilderState;
 use super::texture_resource::{TextureDesc, TextureHandle};
-use crate::view::render_pass::draw_rect_pass::{DrawRectPass, OpaqueRectPass};
+use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RectRunPass};
 use crate::view::render_pass::render_target::{
     TextureRef, render_target_attachment_view, render_target_msaa_view, render_target_ref,
     render_target_view,
@@ -1157,6 +1157,9 @@ pub struct FrameGraph {
     compiled: bool,
     build_errors: Vec<FrameGraphError>,
     execute_steps: Vec<ExecuteStep>,
+    /// The last pass while it is a rectangle run that later rectangles may
+    /// still join.
+    open_rect_run: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1234,8 +1237,8 @@ pub struct CompileProfile {
 
 impl CompiledGraph {
     #[cfg(feature = "renderer-test-support")]
-    pub(crate) fn uses_persistent_texture(&self, key: PersistentTextureKey) -> bool {
-        self.texture_stable_keys.values().any(|used| *used == key)
+    pub(crate) fn used_persistent_textures(&self) -> FxHashSet<PersistentTextureKey> {
+        self.texture_stable_keys.values().copied().collect()
     }
 }
 
@@ -1307,6 +1310,7 @@ impl FrameGraph {
             compiled: false,
             build_errors: Vec::new(),
             execute_steps: Vec::new(),
+            open_rect_run: None,
         }
     }
 
@@ -1368,6 +1372,35 @@ impl FrameGraph {
         handle
     }
 
+    /// Draws `rect` after everything added so far. It joins the rectangle
+    /// run that is the last pass when it declares the same target, depth and
+    /// stencil use and load; otherwise it starts a new run.
+    pub fn add_draw_rect_pass(&mut self, rect: DrawRectPass) -> PassHandle {
+        let rect = match self.open_rect_run {
+            Some(index) if index + 1 == self.passes.len() => {
+                match self.passes[index]
+                    .pass
+                    .as_any_mut()
+                    .downcast_mut::<GraphicsPassWrapper<RectRunPass>>()
+                {
+                    Some(wrapper) => match wrapper.pass.try_push(rect) {
+                        Ok(()) => {
+                            self.compiled_graph = None;
+                            self.compiled = false;
+                            return PassHandle(index);
+                        }
+                        Err(rect) => rect,
+                    },
+                    None => rect,
+                }
+            }
+            _ => rect,
+        };
+        let handle = self.add_graphics_pass(RectRunPass::new(rect));
+        self.open_rect_run = Some(handle.0);
+        handle
+    }
+
     pub fn add_compute_pass<P: ComputePass + 'static>(&mut self, pass: P) -> PassHandle {
         let name = std::any::type_name::<P>();
         let node = PassNode {
@@ -1414,6 +1447,11 @@ impl FrameGraph {
                 "sink kind {:?} does not support pass targets",
                 kind
             )));
+        }
+        // The sink names the pass as it is now: later rectangles start a run
+        // of their own.
+        if self.open_rect_run == Some(pass.0) {
+            self.open_rect_run = None;
         }
         Ok(self.add_external_sink(kind, ExternalSinkTarget::Pass(pass)))
     }
@@ -1591,17 +1629,7 @@ impl FrameGraph {
         self.execute_steps = execute_steps_for(&compiled_graph);
 
         if batch_trace_enabled() {
-            for (pos, &pass_index) in self.order.iter().enumerate() {
-                let pass = &self.passes[pass_index].pass;
-                if is_rect_pass_name(pass.name()) {
-                    eprintln!(
-                        "[batch][compile] pos={} pass={} key={:?}",
-                        pos,
-                        pass.name(),
-                        render_pass_compatibility_key(&self.passes[pass_index].descriptor)
-                    );
-                }
-            }
+            self.trace_rect_batches();
         }
 
         self.compiled_graph = Some(compiled_graph);
@@ -1850,17 +1878,7 @@ impl FrameGraph {
         self.execute_steps = execute_steps_for(&compiled_graph);
 
         if batch_trace_enabled() {
-            for (pos, &pass_index) in self.order.iter().enumerate() {
-                let pass = &self.passes[pass_index].pass;
-                if is_rect_pass_name(pass.name()) {
-                    eprintln!(
-                        "[batch][compile] pos={} pass={} key={:?}",
-                        pos,
-                        pass.name(),
-                        render_pass_compatibility_key(&self.passes[pass_index].descriptor)
-                    );
-                }
-            }
+            self.trace_rect_batches();
         }
 
         self.compiled_graph = Some(compiled_graph);
@@ -1981,6 +1999,24 @@ impl FrameGraph {
         self.passes.iter().map(|node| &node.descriptor).collect()
     }
 
+    /// Prints each rectangle in execution order with its run's render pass
+    /// key.
+    fn trace_rect_batches(&self) {
+        for (pos, &pass_index) in self.order.iter().enumerate() {
+            let Some(wrapper) = self.passes[pass_index]
+                .pass
+                .as_any()
+                .downcast_ref::<GraphicsPassWrapper<RectRunPass>>()
+            else {
+                continue;
+            };
+            let key = render_pass_compatibility_key(&self.passes[pass_index].descriptor);
+            for (rect, name) in wrapper.pass.rect_trace_names().enumerate() {
+                eprintln!("[batch][compile] pos={pos} rect={rect} pass={name} key={key:?}");
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_graphics_passes<P: crate::view::render_pass::GraphicsPass + 'static>(
         &self,
@@ -2015,23 +2051,14 @@ impl FrameGraph {
     pub(crate) fn test_rect_pass_snapshots(
         &self,
     ) -> Vec<crate::view::render_pass::draw_rect_pass::RectPassTestSnapshot> {
-        use crate::view::render_pass::draw_rect_pass::{DrawRectPass, OpaqueRectPass};
-
         self.passes
             .iter()
             .filter_map(|node| {
-                if let Some(wrapper) = node
-                    .pass
-                    .as_any()
-                    .downcast_ref::<crate::view::render_pass::GraphicsPassWrapper<DrawRectPass>>(
-                ) {
-                    return Some(wrapper.pass.test_snapshot());
-                }
                 node.pass
                     .as_any()
-                    .downcast_ref::<crate::view::render_pass::GraphicsPassWrapper<OpaqueRectPass>>()
-                    .map(|wrapper| wrapper.pass.test_snapshot())
+                    .downcast_ref::<GraphicsPassWrapper<RectRunPass>>()
             })
+            .flat_map(|wrapper| wrapper.pass.test_snapshots())
             .collect()
     }
 
@@ -2042,8 +2069,6 @@ impl FrameGraph {
     pub(crate) fn test_compile_snapshot(
         &mut self,
     ) -> Result<FrameGraphTestSnapshot, FrameGraphError> {
-        use crate::view::render_pass::draw_rect_pass::{DrawRectPass, OpaqueRectPass};
-
         self.compile()?;
         let compiled = self
             .compiled_graph
@@ -2071,17 +2096,14 @@ impl FrameGraph {
             if let Some(wrapper) = node
                 .pass
                 .as_any()
-                .downcast_ref::<crate::view::render_pass::GraphicsPassWrapper<DrawRectPass>>()
+                .downcast_ref::<GraphicsPassWrapper<RectRunPass>>()
             {
-                pass_payloads.push(FramePassTestPayload::DrawRect(wrapper.pass.test_snapshot()));
-                continue;
-            }
-            if let Some(wrapper) = node
-                .pass
-                .as_any()
-                .downcast_ref::<crate::view::render_pass::GraphicsPassWrapper<OpaqueRectPass>>()
-            {
-                pass_payloads.push(FramePassTestPayload::DrawRect(wrapper.pass.test_snapshot()));
+                pass_payloads.extend(
+                    wrapper
+                        .pass
+                        .test_snapshots()
+                        .map(FramePassTestPayload::DrawRect),
+                );
                 continue;
             }
             if let Some(wrapper) = node
@@ -4692,13 +4714,6 @@ fn estimate_compatible_run_length(
     }
 
     run_len
-}
-
-fn is_rect_pass_name(name: &str) -> bool {
-    name == std::any::type_name::<DrawRectPass>()
-        || name == std::any::type_name::<OpaqueRectPass>()
-        || name.starts_with("DrawRectPass::")
-        || name.starts_with("OpaqueRectPass::")
 }
 
 fn is_mergeable_graphics_pass(descriptor: &PassDescriptor) -> bool {

@@ -69,7 +69,7 @@ fn compile_allows_opaque_rect_to_modify_same_render_target() {
     graph.add_graphics_pass(WritePass {
         output: texture.clone(),
     });
-    graph.add_graphics_pass(OpaqueRectPass::from_draw_rect_pass(DrawRectPass::new(
+    let mut opaque = DrawRectPass::new(
         RectPassParams::default(),
         DrawRectInput {
             render_target: RenderTargetIn::with_handle(
@@ -86,7 +86,9 @@ fn compile_allows_opaque_rect_to_modify_same_render_target() {
                     .expect("declared texture should have handle"),
             ),
         },
-    )));
+    );
+    opaque.set_opaque_depth_order(0);
+    graph.add_draw_rect_pass(opaque);
 
     graph.compile().expect("compile should succeed");
 

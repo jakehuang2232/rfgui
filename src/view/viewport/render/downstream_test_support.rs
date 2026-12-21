@@ -267,11 +267,12 @@ impl Viewport {
             .as_ref()
             .ok_or("missing compiled graph")?
             .graph;
+        let used = compiled.used_persistent_textures();
         for (key, desc) in graph.declared_persistent_textures() {
             // A declared target can be culled with its enclosing raster. Only
             // resources in the executed graph require physical residency.
             // Shadow templates are a shared cache, not surface residency.
-            if !compiled.uses_persistent_texture(key)
+            if !used.contains(&key)
                 || matches!(
                     key,
                     crate::view::frame_graph::PersistentTextureKey::ShadowTemplate(_)

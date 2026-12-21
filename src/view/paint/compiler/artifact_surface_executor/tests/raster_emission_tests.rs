@@ -52,7 +52,12 @@ fn sealed_shadow_prefix_and_empty_suffix_drive_emission_without_rederivation() {
         execution_context(),
     );
 
-    assert!(visible_graph.pass_descriptors().len() > empty_graph.pass_descriptors().len());
+    // The visible suffix draws rectangles the empty one does not; they may
+    // share a pass with the prefix.
+    assert!(
+        visible_graph.test_rect_pass_snapshots().len()
+            > empty_graph.test_rect_pass_snapshots().len()
+    );
     assert!(
         !empty_graph.pass_descriptors().is_empty(),
         "the incoming-scissor shadow prefix must still emit"

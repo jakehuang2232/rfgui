@@ -5,7 +5,7 @@ use crate::view::frame_graph::{
     BufferReadUsage, BufferResource, ComputePassBuilder, GraphicsPassBuilder, TransferPassBuilder,
 };
 use crate::view::render_pass::draw_rect_pass::{
-    DrawRectInput, DrawRectOutput, DrawRectPass, OpaqueRectPass, RectPassParams, RenderTargetIn,
+    DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectRunPass, RenderTargetIn,
     RenderTargetOut,
 };
 use crate::view::render_pass::present_surface_pass::{
@@ -306,6 +306,7 @@ fn make_present_pass(texture: &OutSlot<TextureResource, ()>) -> PresentSurfacePa
 mod execution_plan_tests;
 mod pass_timing_tests;
 mod persistent_resource_tests;
+mod rect_run_tests;
 mod resource_allocation_tests;
 mod resource_timeline_tests;
 mod surface_forwarding_tests;

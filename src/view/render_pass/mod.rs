@@ -20,7 +20,7 @@ pub mod shadow_module;
 pub mod text_pass;
 pub mod texture_composite_pass;
 pub use clear_pass::ClearPass;
-pub use draw_rect_pass::{DrawRectPass, OpaqueRectPass, RectRenderMode};
+pub use draw_rect_pass::{DrawRectPass, RectRenderMode, RectRunPass};
 pub use shadow_module::{
     ShadowCaster, ShadowModuleSpec, ShadowParams, ShadowShape, build_shadow_module,
 };
@@ -74,9 +74,13 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
     /// Adds one prepared rectangle to the pending instanced draw, starting a
     /// new run when it cannot extend the current one. Returns false when the
     /// frame's instance storage cannot be bound.
-    pub(crate) fn draw_rect_instance(&mut self, draw: &draw_rect_pass::PreparedRectDraw) -> bool {
+    pub(crate) fn draw_rect_instance(
+        &mut self,
+        prepared: &draw_rect_pass::PreparedRectPipeline,
+        draw: &draw_rect_pass::PreparedRectDraw,
+    ) -> bool {
         // Waits here, on first use, for a pipeline still building.
-        let pipeline = draw.pipeline.get();
+        let pipeline = prepared.pipeline.get();
         if self.rect_batch.try_extend(
             pipeline,
             draw.scissor,
@@ -89,9 +93,9 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
         // Resolved at record time: a later flush in the same frame may have
         // replaced the instance or gradient buffer since this rect prepared.
         let Some(bind_group) = self.frame_resources.viewport().rect_bind_group(
-            draw.layout_key,
-            &draw.bind_group_layout,
-            draw.uses_gradient_stops,
+            prepared.layout_key,
+            &prepared.bind_group_layout,
+            prepared.uses_gradient_stops,
         ) else {
             return false;
         };
@@ -265,9 +269,7 @@ pub(crate) trait PassNodeDyn {
     fn execute_compute(&mut self, ctx: &mut ComputeCtx<'_, '_, '_, '_>);
     fn execute_transfer(&mut self, ctx: &mut TransferCtx<'_, '_, '_>);
     fn name(&self) -> &'static str;
-    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any;
-    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
@@ -354,12 +356,10 @@ impl<P: GraphicsPass + 'static> PassNodeDyn for GraphicsPassWrapper<P> {
         self.pass.name()
     }
 
-    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
 
-    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -395,12 +395,10 @@ impl<P: ComputePass + 'static> PassNodeDyn for ComputePassWrapper<P> {
         std::any::type_name::<P>()
     }
 
-    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
 
-    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -436,12 +434,10 @@ impl<P: TransferPass + 'static> PassNodeDyn for TransferPassWrapper<P> {
         std::any::type_name::<P>()
     }
 
-    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
 
-    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
