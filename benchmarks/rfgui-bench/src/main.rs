@@ -13,9 +13,9 @@ use rfgui::platform::{
 use rfgui::style::Color;
 use rfgui::ui::{RsxNode, global_state, rsx};
 use rfgui::view::viewport::Viewport;
-use scenes::{
-    Anim, Frame, ListFull, ListVirtual, Medium, Min, Partial, Root, TextLayout, TextRecolor,
-};
+#[cfg(feature = "fixed-cost")]
+use scenes::Anim;
+use scenes::{Frame, Root};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -43,20 +43,7 @@ impl App for BenchApp {
             ("fixed", "redraw" | "move") if n > 0 => rsx! {
                 <Anim n={n} opaque={true} transform={false} />
             },
-            ("min", _) => rsx! { <Min /> },
-            ("medium" | "idle", _) => rsx! { <Medium /> },
-            ("list", "virtual") => rsx! { <ListVirtual n={n} /> },
-            ("list", _) => rsx! { <ListFull n={n} /> },
-            ("partial", variant) => rsx! { <Partial n={n} by_row={variant == "rows"} /> },
-            ("text-layout", _) => rsx! { <TextLayout n={n} /> },
-            ("text-recolor", _) => rsx! { <TextRecolor n={n} /> },
-            ("anim", variant) => rsx! {
-                <Anim n={n} opaque={variant != ""} transform={variant == "transform"} />
-            },
-            (other, _) => {
-                eprintln!("unsupported: unknown scenario {other}");
-                std::process::exit(3);
-            }
+            (scenario, variant) => scenes::content(scenario, variant, n),
         };
         rsx! { <Root>{content}</Root> }
     }

@@ -226,6 +226,68 @@ Every run opens a real window. For the numbers to mean anything:
 - Keep the display awake and unlocked, and the benchmark window in front. A hidden window is not rendered, and GPUI limits an inactive window to about 30 fps.
 - Keep the pointer off the window. Hover changes cause extra frames, which matters most for `idle`.
 
+## RFGUI pixel dump
+
+`bench-pixel-dump` renders the RFGUI scenarios offscreen, with no window, and writes one hash of each frame's RGBA pixels. Two builds of the engine that should draw the same thing must produce the same file. It is not a benchmark and measures no time.
+
+```
+cd rfgui-bench
+cargo build --release --features pixel-dump --bin bench-pixel-dump
+./target/release/bench-pixel-dump --out pixels.txt --stats frames.txt
+diff baseline/pixels.txt pixels.txt
+```
+
+Always build it with `--bin bench-pixel-dump`. The feature turns on rfgui's renderer test support, and building every binary with it would replace `bench-rfgui` with one that `run.py` must not measure.
+
+Every scenario above but `idle` runs at a small `n` (`anim` 200 in all three variants, `list` 300 in both, `partial` 500 in both, `text-layout` and `text-recolor` 60), plus `coverage`, a scene that exists only here: a moving card with a gradient, border, rounded corners and outer shadow holding text, an opacity group, a rounded clip whose oversized child moves inside it, an inline run with a decorated span, a scroll container scrolled every frame and a text area; a translated, rotated and scaled element with text; a scroll container scrolled by a fractional amount every frame, holding a nested scroll container scrolled the same way and a rotated element with a shadow, with its scrollbar shown by hovering it; and an absolutely positioned badge that moves by itself inside a static panel. Things move by fractional logical pixels every frame. Each scene renders at device pixel ratios 1, 2 and 1.5, at the window size, for 12 frames in one viewport, so every frame after the first takes the retained, incremental path. Frames are driven as in the window host: the input of frame `k`, then a rebuild only when state asks for one, then the frame, at a semantic time of `k` × 16.667 ms.
+
+- `--out FILE`: one line per frame, `<scenario> <variant> dpr=<dpr> frame=<k> <hash>` (`-` for no variant). The hash is 64-bit FNV-1a with fixed constants, so it is stable across builds and processes. Standard output without it.
+- `--stats FILE`: per frame, whether the frame rebuilt the tree, how many nodes were left out of paint (`left_out`, nonzero when the renderer isolated a node it could not draw), retained surfaces re-rasterized and reused, and the recording and planning cache hits. These numbers change when caching changes, so keep them out of the pixel comparison. Standard error without it.
+- `--frames K`: frames per scene and DPR, 12 by default.
+- `--scene NAME` or `--scene NAME:VARIANT`, repeatable: run only those scenes. Each scene starts from an empty glyph atlas, so a subset hashes as it does in a full run.
+- `--png-dir DIR`, with `--png-frame K` repeatable: save frames as PNG (straight alpha over transparent), to look at a mismatch. Without `--png-frame`, every frame.
+
+A full run takes about 2 seconds. Two runs of the same binary are byte-identical.
+
+A build with the `phases` feature also splits the instructions by frame phase, from the engine's phase boundaries. It is a build of its own, so its totals are slightly above the plain build's; use it for the shares.
+
+```
+cargo build --release --features phases --bin bench-pixel-dump
+./target/release/bench-pixel-dump --measure --scene partial --n 5000
+```
+
+A sampling profiler with a fixed interval locks onto a loop this regular: at 1 ms, and to a lesser degree at other intervals, the same phases of the frame are hit every time and the shares come out wrong. `--jitter` sleeps a varying 0 to 2 ms after each frame to break that. Use it only for sampling, not for the per-frame figures.
+
+```
+./target/release/bench-pixel-dump --measure --jitter --scene anim:opaque --n 1000 --frames 8000 &
+sample $! 8 1 -file anim.sample.txt
+```
+
+`--fresh` renders every frame in a viewport of its own instead of continuing from the previous frame, for the scenes whose frames depend only on the frame number (all but `list` and `coverage`, which it skips). Its output must equal the same lines of a normal run: a difference is retained state that went stale.
+
+```
+./target/release/bench-pixel-dump --out pixels.txt --stats frames.txt
+./target/release/bench-pixel-dump --fresh --out fresh.txt --stats /dev/null
+grep -v '^list \|^coverage ' pixels.txt | diff - fresh.txt
+```
+
+The `inside` scene holds elements that move inside containers whose own paint depends on where their children are: an opacity group, a scroll container whose content grows, a rotated container, a flow column whose rows are pushed, insets that switch edges or size the box, and a parent that rests while its child moves inside a rounded clip.
+
+The `turns` scene holds transforms that change between frames: a translation that carries a box out of the viewport and back, a rotation that rests, a scale, a rotation alternating with a recolor, a transform that comes and goes, a changing transform origin, a turning parent around a transformed child and the reverse, and a turning box with a rounded clip, an opacity and a moving child.
+
+The `moves` scene holds what a position change can come with: an element that leaves the viewport and returns, one that alternates moving, recoloring and resizing, one that moves, rests and moves again, a moving parent whose child moves against it around an opacity group, a child crossing a rounded clip, an element whose transform and position both change, a moving container of wrapped text, and static siblings of all of them.
+
+### Measuring without a window
+
+`--measure` renders the same scenes offscreen and reports what one frame cost instead of hashing it. Use it to compare the work of two builds where no window can be shown (a locked screen, a remote session).
+
+```
+./target/release/bench-pixel-dump --measure --scene anim:opaque --n 1000
+./target/release/bench-pixel-dump --measure --scene list --n 1000 --frames 600
+```
+
+Each scene renders `--warmup` frames (default 60), then `--frames` more (default 300) at `--dpr` (default 2), and prints one line: millions of instructions and of cycles per frame for the whole process, and wall time per frame. `--n` replaces the scene's own count. Nothing is read back and nothing paces the frames, so the time is not a frame time and none of the numbers compare with the windowed runs: acquiring and presenting a surface is not in them. Compare `minstr/frame` between two builds of this tool.
+
 ## How each framework is hosted
 
 | | Version | Renderer | Where `tick()` is called |

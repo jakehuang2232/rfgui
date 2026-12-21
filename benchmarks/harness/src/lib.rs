@@ -184,6 +184,13 @@ fn usage() -> Usage {
     }
 }
 
+/// Instructions retired and cycles spent by the whole process since it
+/// started; zero where the platform does not report them.
+pub fn process_work() -> (u64, u64) {
+    let counters = usage().counters;
+    (counters.instructions, counters.cycles)
+}
+
 /// Parse the command line and environment. Call first thing in `main`.
 ///
 /// Usage: `<bin> <scenario> [--n N] [--variant V]`, with `BENCH_SECONDS`,

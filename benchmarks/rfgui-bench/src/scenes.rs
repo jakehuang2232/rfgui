@@ -14,7 +14,7 @@ use std::rc::Rc;
 #[derive(Clone, PartialEq)]
 pub struct Frame(pub u64);
 
-fn frame() -> u64 {
+pub(crate) fn frame() -> u64 {
     global_state(|| Frame(0)).get().0
 }
 
@@ -309,5 +309,25 @@ pub fn Anim(n: usize, opaque: bool, transform: bool) -> RsxNode {
         <Element style={{ width: Length::percent(100.0), height: Length::percent(100.0) }}>
             {boxes}
         </Element>
+    }
+}
+
+/// The content of a scenario, without the [`Root`] around it.
+pub fn content(scenario: &str, variant: &str, n: usize) -> RsxNode {
+    match (scenario, variant) {
+        ("min", _) => rsx! { <Min /> },
+        ("medium" | "idle", _) => rsx! { <Medium /> },
+        ("list", "virtual") => rsx! { <ListVirtual n={n} /> },
+        ("list", _) => rsx! { <ListFull n={n} /> },
+        ("partial", variant) => rsx! { <Partial n={n} by_row={variant == "rows"} /> },
+        ("text-layout", _) => rsx! { <TextLayout n={n} /> },
+        ("text-recolor", _) => rsx! { <TextRecolor n={n} /> },
+        ("anim", variant) => rsx! {
+            <Anim n={n} opaque={variant != ""} transform={variant == "transform"} />
+        },
+        (other, _) => {
+            eprintln!("unsupported: unknown scenario {other}");
+            std::process::exit(3);
+        }
     }
 }
