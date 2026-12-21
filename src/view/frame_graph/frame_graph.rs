@@ -1584,7 +1584,7 @@ impl FrameGraph {
         let annotate_resource_versions_ms = annotate_started_at.elapsed().as_secs_f64() * 1000.0;
 
         let build_compiled_graph_started_at = Instant::now();
-        let (compiled_graph, graph_profile) = self.build_compiled_graph_profiled()?;
+        let (compiled_graph, graph_profile) = self.build_compiled_graph_profiled(true)?;
         let build_compiled_graph_ms =
             build_compiled_graph_started_at.elapsed().as_secs_f64() * 1000.0;
         self.order = compiled_graph.execution_plan.ordered_passes.clone();
@@ -1630,7 +1630,7 @@ impl FrameGraph {
     /// external sinks, and resource counts.
     fn compute_topology_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = rustc_hash::FxHasher::default();
         self.passes.len().hash(&mut hasher);
         for node in &self.passes {
             node.descriptor.name.hash(&mut hasher);
@@ -1735,13 +1735,14 @@ impl FrameGraph {
     /// Run annotate + build_compiled_graph phases; returns the compiled graph and timings.
     fn compile_annotate_and_build(
         &mut self,
+        detail: bool,
     ) -> Result<(CompiledGraph, f64, f64, CompileGraphProfile), FrameGraphError> {
         let annotate_started_at = Instant::now();
         self.annotate_resource_versions();
         let annotate_resource_versions_ms = annotate_started_at.elapsed().as_secs_f64() * 1000.0;
 
         let build_started_at = Instant::now();
-        let (compiled_graph, graph_profile) = self.build_compiled_graph_profiled()?;
+        let (compiled_graph, graph_profile) = self.build_compiled_graph_profiled(detail)?;
         let build_compiled_graph_ms = build_started_at.elapsed().as_secs_f64() * 1000.0;
 
         Ok((
@@ -1842,7 +1843,7 @@ impl FrameGraph {
                 )
             } else {
                 drop(cached_graph);
-                self.compile_annotate_and_build()?
+                self.compile_annotate_and_build(viewport.debug_options().trace_compile_detail)?
             };
 
         self.order = compiled_graph.execution_plan.ordered_passes.clone();
@@ -2365,8 +2366,12 @@ impl FrameGraph {
         let _ = (version_producers, consumed_versions, produced_versions);
     }
 
+    /// `detail` also summarizes the live passes by name, resource and
+    /// degree. Only a compile trace reads those, and they cost a string per
+    /// pass.
     fn build_compiled_graph_profiled(
         &self,
+        detail: bool,
     ) -> Result<(CompiledGraph, CompileGraphProfile), FrameGraphError> {
         let total_started_at = Instant::now();
 
@@ -2543,10 +2548,27 @@ impl FrameGraph {
             graphics_step_count: count_graphics_steps(&compiled_graph.execution_plan.steps),
             graphics_group_count: count_graphics_groups(&compiled_graph.execution_plan.steps),
             max_graphics_group_size: max_graphics_group_size(&compiled_graph.execution_plan.steps),
-            pass_name_counts: summarize_pass_name_counts(self, &live_passes, 8),
-            versioned_resource_counts: summarize_versioned_resource_counts(self, &live_passes, 8),
-            top_indegree_passes: summarize_degree_counts(self, &live_passes, &indegree, 5),
-            top_outdegree_passes: summarize_outdegree_counts(self, &live_passes, &graph_edges, 5),
+            ..CompileGraphProfile::default()
+        };
+        let profile = if detail {
+            CompileGraphProfile {
+                pass_name_counts: summarize_pass_name_counts(self, &live_passes, 8),
+                versioned_resource_counts: summarize_versioned_resource_counts(
+                    self,
+                    &live_passes,
+                    8,
+                ),
+                top_indegree_passes: summarize_degree_counts(self, &live_passes, &indegree, 5),
+                top_outdegree_passes: summarize_outdegree_counts(
+                    self,
+                    &live_passes,
+                    &graph_edges,
+                    5,
+                ),
+                ..profile
+            }
+        } else {
+            profile
         };
 
         Ok((compiled_graph, profile))
