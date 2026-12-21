@@ -785,13 +785,13 @@ pub struct SvgPropSchema {
 // required-source image and SVG tags. Only consume the shared fields.
 macro_rules! with_engine_props {
     ($node:ident, $props:ident) => {{
-        if let Some(node_ref) = $props.node_ref {
+        if let Some(node_ref) = $props.node_ref.take() {
             $node = $node.with_prop(
                 crate::view::node_arena::NODE_REF_PROP,
                 crate::ui::IntoPropValue::into_prop_value(node_ref),
             );
         }
-        if let Some(semantics) = $props.semantics {
+        if let Some(semantics) = $props.semantics.take() {
             $node = $node.with_prop("semantics", semantics.into_prop_value());
         }
         if let Some(focusable) = $props.focusable {
@@ -821,36 +821,45 @@ macro_rules! with_engine_props {
 }
 
 impl Element {
-    /// Host tags build their node from owned props; they are not
-    /// components, so nothing keeps the props for a later render.
-    pub(crate) fn host_node(props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
+    #[cfg(test)]
+    pub(crate) fn host_node(mut props: ElementPropSchema, children: Vec<RsxNode>) -> RsxNode {
+        Self::host_node_in_place(&mut props, children)
+    }
+
+    /// Host tags are not components, so nothing keeps the props for a later
+    /// render. Each prop is taken from where the props were built, and the
+    /// style is lowered without being moved.
+    pub(crate) fn host_node_in_place(
+        props: &mut ElementPropSchema,
+        children: Vec<RsxNode>,
+    ) -> RsxNode {
         let mut node =
             RsxNode::tagged("Element", crate::ui::RsxTagDescriptor::for_tag::<Element>());
-        if let Some(shortcuts) = props.shortcuts {
+        if let Some(shortcuts) = props.shortcuts.take() {
             node = node.with_prop("shortcuts", Rc::new(shortcuts).into_prop_value());
         }
-        if let Some(handler) = props.on_gesture {
+        if let Some(handler) = props.on_gesture.take() {
             node = node.with_prop("on_gesture", Rc::new(handler).into_prop_value());
         }
-        if let Some(handler) = props.on_pointer_cancel {
+        if let Some(handler) = props.on_pointer_cancel.take() {
             node = node.with_prop("on_pointer_cancel", Rc::new(handler).into_prop_value());
         }
-        if let Some(handler) = props.on_wheel {
+        if let Some(handler) = props.on_wheel.take() {
             node = node.with_prop("on_wheel", handler);
         }
-        if let Some(handler) = props.on_contact {
+        if let Some(handler) = props.on_contact.take() {
             node = node.with_prop("on_contact", Rc::new(handler).into_prop_value());
         }
-        if let Some(window) = props.scroll_window {
+        if let Some(window) = props.scroll_window.take() {
             node = node.with_prop("scroll_window", window.into_prop_value());
         }
-        if let Some(layout) = props.custom_layout {
+        if let Some(layout) = props.custom_layout.take() {
             node = node.with_prop("custom_layout", layout.into_prop_value());
         }
-        if let Some(data) = props.layout_data {
+        if let Some(data) = props.layout_data.take() {
             node = node.with_prop("layout_data", data.into_prop_value());
         }
-        if let Some(adjust) = props.on_adjust {
+        if let Some(adjust) = props.on_adjust.take() {
             node = node.with_prop("on_adjust", std::rc::Rc::new(adjust).into_prop_value());
         }
         with_engine_props!(node, props);
@@ -860,70 +869,70 @@ impl Element {
         if props.active_descendant == Some(true) {
             node = node.with_prop("active_descendant", true);
         }
-        if let Some(role) = props.roving {
+        if let Some(role) = props.roving.take() {
             node = node.with_prop("roving", role.into_prop_value());
         }
-        if let Some(policy) = props.keyboard_activation {
+        if let Some(policy) = props.keyboard_activation.take() {
             node = node.with_prop("keyboard_activation", policy.into_prop_value());
         }
-        if let Some(owner) = props.scope_owner {
+        if let Some(owner) = props.scope_owner.take() {
             node = node.with_prop("scope_owner", owner.into_prop_value());
         }
-        if let Some(anchor) = props.anchor {
+        if let Some(anchor) = props.anchor.take() {
             node = node.with_prop("anchor", anchor);
         }
-        if let Some(debug_type) = props.debug_type {
+        if let Some(debug_type) = props.debug_type.take() {
             node = node.with_prop(
                 "debug_type",
                 crate::ui::IntoPropValue::into_prop_value(debug_type),
             );
         }
-        if let Some(style) = props.style {
-            node = node.with_prop("style", style);
+        if let Some(style) = &props.style {
+            node = node.with_prop("style", lowered_style_prop_value(style));
         }
-        if let Some(handler) = props.on_pointer_down {
+        if let Some(handler) = props.on_pointer_down.take() {
             node = node.with_prop("on_pointer_down", handler);
         }
-        if let Some(handler) = props.on_pointer_up {
+        if let Some(handler) = props.on_pointer_up.take() {
             node = node.with_prop("on_pointer_up", handler);
         }
-        if let Some(handler) = props.on_pointer_move {
+        if let Some(handler) = props.on_pointer_move.take() {
             node = node.with_prop("on_pointer_move", handler);
         }
-        if let Some(handler) = props.on_pointer_enter {
+        if let Some(handler) = props.on_pointer_enter.take() {
             node = node.with_prop("on_pointer_enter", handler);
         }
-        if let Some(handler) = props.on_pointer_leave {
+        if let Some(handler) = props.on_pointer_leave.take() {
             node = node.with_prop("on_pointer_leave", handler);
         }
-        if let Some(handler) = props.on_click {
+        if let Some(handler) = props.on_click.take() {
             node = node.with_prop("on_click", handler);
         }
-        if let Some(handler) = props.on_drag_start {
+        if let Some(handler) = props.on_drag_start.take() {
             node = node.with_prop("on_drag_start", handler);
         }
-        if let Some(handler) = props.on_drag_over {
+        if let Some(handler) = props.on_drag_over.take() {
             node = node.with_prop("on_drag_over", handler);
         }
-        if let Some(handler) = props.on_drag_leave {
+        if let Some(handler) = props.on_drag_leave.take() {
             node = node.with_prop("on_drag_leave", handler);
         }
-        if let Some(handler) = props.on_drop {
+        if let Some(handler) = props.on_drop.take() {
             node = node.with_prop("on_drop", handler);
         }
-        if let Some(handler) = props.on_drag_end {
+        if let Some(handler) = props.on_drag_end.take() {
             node = node.with_prop("on_drag_end", handler);
         }
-        if let Some(handler) = props.on_key_down {
+        if let Some(handler) = props.on_key_down.take() {
             node = node.with_prop("on_key_down", handler);
         }
-        if let Some(handler) = props.on_key_up {
+        if let Some(handler) = props.on_key_up.take() {
             node = node.with_prop("on_key_up", handler);
         }
-        if let Some(handler) = props.on_focus {
+        if let Some(handler) = props.on_focus.take() {
             node = node.with_prop("on_focus", handler);
         }
-        if let Some(handler) = props.on_blur {
+        if let Some(handler) = props.on_blur.take() {
             node = node.with_prop("on_blur", handler);
         }
         for child in children {
@@ -934,13 +943,17 @@ impl Element {
 }
 
 impl Text {
-    /// Host tags build their node from owned props; they are not
-    /// components, so nothing keeps the props for a later render.
-    pub(crate) fn host_node(props: TextPropSchema, children: Vec<RsxNode>) -> RsxNode {
+    /// Host tags are not components, so nothing keeps the props for a later
+    /// render. Each prop is taken from where the props were built, and the
+    /// style is lowered without being moved.
+    pub(crate) fn host_node_in_place(
+        props: &mut TextPropSchema,
+        children: Vec<RsxNode>,
+    ) -> RsxNode {
         let mut node = RsxNode::tagged("Text", crate::ui::RsxTagDescriptor::for_tag::<Text>());
         with_engine_props!(node, props);
-        if let Some(style) = props.style {
-            node = node.with_prop("style", style);
+        if let Some(style) = &props.style {
+            node = node.with_prop("style", lowered_style_prop_value(style));
         }
         for child in children {
             node = node.with_child(child);
@@ -950,10 +963,10 @@ impl Text {
 }
 
 impl TextAreaProjectionSegment {
-    /// Host tags build their node from owned props; they are not
-    /// components, so nothing keeps the props for a later render.
-    pub(crate) fn host_node(
-        props: TextAreaProjectionSegmentPropSchema,
+    /// Host tags are not components, so nothing keeps the props for a
+    /// later render.
+    pub(crate) fn host_node_in_place(
+        props: &mut TextAreaProjectionSegmentPropSchema,
         children: Vec<RsxNode>,
     ) -> RsxNode {
         let mut node = RsxNode::tagged(
@@ -976,6 +989,13 @@ impl TextAreaProjectionSegment {
 impl TextArea {
     /// Host tags build their node from owned props; they are not
     /// components, so nothing keeps the props for a later render.
+    pub(crate) fn host_node_in_place(
+        props: &mut TextAreaPropSchema,
+        children: Vec<RsxNode>,
+    ) -> RsxNode {
+        Self::host_node(std::mem::take(props), children)
+    }
+
     pub(crate) fn host_node(mut props: TextAreaPropSchema, children: Vec<RsxNode>) -> RsxNode {
         props.binding = props.binding.map(|binding| binding.snapshot());
         let mut resolved_content = props
@@ -1070,7 +1090,7 @@ fn append_text_area_content_child(out: &mut String, node: &RsxNode) {
 impl Image {
     /// Host tags build their node from owned props; they are not
     /// components, so nothing keeps the props for a later render.
-    pub(crate) fn host_node(props: ImagePropSchema, _children: Vec<RsxNode>) -> RsxNode {
+    pub(crate) fn host_node(mut props: ImagePropSchema, _children: Vec<RsxNode>) -> RsxNode {
         let mut node = RsxNode::tagged("Image", crate::ui::RsxTagDescriptor::for_tag::<Image>())
             .with_prop(
                 "source",
@@ -1105,7 +1125,7 @@ impl Image {
 impl Svg {
     /// Host tags build their node from owned props; they are not
     /// components, so nothing keeps the props for a later render.
-    pub(crate) fn host_node(props: SvgPropSchema, _children: Vec<RsxNode>) -> RsxNode {
+    pub(crate) fn host_node(mut props: SvgPropSchema, _children: Vec<RsxNode>) -> RsxNode {
         let mut node = RsxNode::tagged("Svg", crate::ui::RsxTagDescriptor::for_tag::<Svg>())
             .with_prop(
                 "source",
@@ -1156,11 +1176,19 @@ macro_rules! impl_rsx_tag_v2_trivial {
             }
 
             fn create_node(
-                props: Self::StrictProps,
+                mut props: Self::StrictProps,
                 children: Vec<RsxNode>,
                 _key: Option<crate::ui::RsxKey>,
             ) -> RsxNode {
-                <$tag>::host_node(props, children)
+                <$tag>::host_node_in_place(&mut props, children)
+            }
+
+            fn create_node_in_place(
+                props: &mut Self::Props,
+                children: Vec<RsxNode>,
+                _key: Option<crate::ui::RsxKey>,
+            ) -> RsxNode {
+                <$tag>::host_node_in_place(props, children)
             }
         }
 
@@ -1448,6 +1476,11 @@ struct LoweredStyleProp {
 /// Host `style` props are rebuilt on every render; equal lowerings reconcile
 /// as an unchanged prop.
 fn into_lowered_style_prop_value<T: StylePropTrait + 'static>(value: T) -> crate::ui::PropValue {
+    lowered_style_prop_value(&value)
+}
+
+/// [`into_lowered_style_prop_value`] for a schema left in its props.
+fn lowered_style_prop_value<T: StylePropTrait + 'static>(value: &T) -> crate::ui::PropValue {
     crate::ui::PropValue::Shared(SharedPropValue::with_value_eq(
         Rc::new(LoweredStyleProp {
             schema: std::any::TypeId::of::<T>(),

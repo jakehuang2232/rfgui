@@ -1478,12 +1478,16 @@ fn expand_object_literal(
         .map(|e| expand_object_entry_assignment(e, &inner_parent))
         .collect();
 
+    // The object is filled in where it lives: a style schema is a few
+    // kilobytes, and building it aside would copy all of it into the slot.
     quote_spanned! {key.span()=>
-        #parent_path.#key = ::core::option::Option::Some({
-            let mut __obj = #rfgui::ui::__rsx_default_inner_option(&#parent_path.#key);
+        {
+            #[allow(unused_variables)]
+            let __obj = #parent_path.#key.insert(
+                #rfgui::ui::__rsx_default_inner_option(&#parent_path.#key),
+            );
             #(#inner_assignments)*
-            __obj
-        });
+        }
     }
 }
 

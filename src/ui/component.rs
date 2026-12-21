@@ -857,6 +857,18 @@ pub trait RsxTag: 'static {
         key: Option<RsxKey>,
     ) -> RsxNode;
 
+    /// [`create_node`](Self::create_node) for props left where they were
+    /// built. A host tag's props are large and each move of them is a copy,
+    /// so the built-in host tags read theirs in place.
+    #[doc(hidden)]
+    fn create_node_in_place(
+        props: &mut Self::Props,
+        children: Vec<RsxNode>,
+        key: Option<RsxKey>,
+    ) -> RsxNode {
+        Self::create_node(Self::into_strict(std::mem::take(props)), children, key)
+    }
+
     /// React parity P2: user-component implementations return
     /// `Some(&VTABLE)`; host implementations return `None`.
     /// `#[component]` macro auto-emits the override.
@@ -878,7 +890,11 @@ pub fn __rsx_create_element<T: RsxTag, F: FnOnce(&mut T::Props)>(
 ) -> RsxNode {
     let mut init = T::Props::default();
     setup(&mut init);
-    create_element::<T>(init, children, key)
+    if T::IS_HOST_TAG {
+        create_host_element::<T>(&mut init, children, key)
+    } else {
+        create_element::<T>(init, children, key)
+    }
 }
 
 /// Two-path dispatch (React parity P2/P3/P5):
@@ -900,7 +916,48 @@ pub fn __rsx_create_element<T: RsxTag, F: FnOnce(&mut T::Props)>(
 /// all in-repo components moved to the lazy path.
 #[inline(never)]
 pub fn create_element<T: RsxTag>(
-    init: T::Props,
+    mut init: T::Props,
+    children: Vec<RsxNode>,
+    key: Option<RsxKey>,
+) -> RsxNode {
+    if T::IS_HOST_TAG {
+        return create_host_element::<T>(&mut init, children, key);
+    }
+    debug_assert!(T::ACCEPTS_CHILDREN || children.is_empty());
+    if let Some(RsxKey::Global(global_key)) = key.clone() {
+        register_global_key(global_key);
+    }
+    let vtable = T::component_vtable().unwrap_or_else(|| {
+        panic!(
+            "non-host RsxTag `{name}` has no ComponentTag vtable. \
+             Apply `#[rfgui::ui::component]` to the `impl RsxTag for {name}` \
+             block (or rewrite as `#[component] fn {name}(...)`) so the \
+             macro can emit the required vtable + ComponentTag impl.",
+            name = std::any::type_name::<T>()
+        )
+    });
+    let cell = Box::new(PropsCell {
+        vtable,
+        props: T::into_strict(init),
+    });
+    let identity = RsxNodeIdentity::new(std::any::type_name::<T>(), key);
+    RsxNode::Component(std::rc::Rc::new(ComponentNodeInner {
+        identity,
+        children,
+        key,
+        type_id: std::any::TypeId::of::<T>(),
+        type_name: vtable.type_name,
+        memoized: vtable.props_eq.is_some(),
+        props: NonNull::from(Box::leak(cell)).cast(),
+        ops: ErasedOps::of::<T::StrictProps>(),
+    }))
+}
+
+/// The host-tag path of [`create_element`]. The props stay in the caller's
+/// frame: nothing between here and the tag's node builder moves them.
+#[inline(never)]
+fn create_host_element<T: RsxTag>(
+    props: &mut T::Props,
     children: Vec<RsxNode>,
     key: Option<RsxKey>,
 ) -> RsxNode {
@@ -908,55 +965,25 @@ pub fn create_element<T: RsxTag>(
     if let Some(RsxKey::Global(global_key)) = key.clone() {
         register_global_key(global_key);
     }
-    if T::IS_HOST_TAG {
-        // 軌 1 #13: host tag 不進 state lifecycle — 不 push frame、
-        // 不寫 live_keys、不設 components_rendered_in_build。純 node
-        // construction。副作用：非主 render 路徑觸發的 rsx!（例如
-        // TextArea on_render handler）不再誤觸 slot prune。
-        with_component_key(key.clone(), || {
-            let strict = T::into_strict(init);
-            build_tag_node::<T>(strict, children, key)
-        })
-    } else {
-        let vtable = T::component_vtable().unwrap_or_else(|| {
-            panic!(
-                "non-host RsxTag `{name}` has no ComponentTag vtable. \
-                 Apply `#[rfgui::ui::component]` to the `impl RsxTag for {name}` \
-                 block (or rewrite as `#[component] fn {name}(...)`) so the \
-                 macro can emit the required vtable + ComponentTag impl.",
-                name = std::any::type_name::<T>()
-            )
-        });
-        let cell = Box::new(PropsCell {
-            vtable,
-            props: T::into_strict(init),
-        });
-        let identity = RsxNodeIdentity::new(std::any::type_name::<T>(), key);
-        RsxNode::Component(std::rc::Rc::new(ComponentNodeInner {
-            identity,
-            children,
-            key,
-            type_id: std::any::TypeId::of::<T>(),
-            type_name: vtable.type_name,
-            memoized: vtable.props_eq.is_some(),
-            props: NonNull::from(Box::leak(cell)).cast(),
-            ops: ErasedOps::of::<T::StrictProps>(),
-        }))
-    }
+    // 軌 1 #13: host tag 不進 state lifecycle — 不 push frame、
+    // 不寫 live_keys、不設 components_rendered_in_build。純 node
+    // construction。副作用：非主 render 路徑觸發的 rsx!（例如
+    // TextArea on_render handler）不再誤觸 slot prune。
+    with_component_key(key.clone(), || build_tag_node::<T>(props, children, key))
 }
 
 #[inline]
 fn build_tag_node<T: RsxTag>(
-    strict: T::StrictProps,
+    props: &mut T::Props,
     children: Vec<RsxNode>,
     key: Option<RsxKey>,
 ) -> RsxNode {
-    // Only called from the host-tag branch of `create_element`. Host
+    // Only called from the host-tag path of `create_element`. Host
     // `create_node` returns the concrete `RsxNode::Element` / `Text`
     // description directly — never a `Component` — so the P2 fallback
     // unwrap that used to live here (to eagerly resolve hand-written
     // wrappers) is no longer needed.
-    let mut node = T::create_node(strict, children, key.clone());
+    let mut node = T::create_node_in_place(props, children, key.clone());
     node.set_identity(RsxNodeIdentity::new(std::any::type_name::<T>(), key));
     if let RsxNode::Element(element) = &mut node {
         std::rc::Rc::make_mut(element).tag_descriptor = Some(RsxTagDescriptor::for_tag::<T>());
