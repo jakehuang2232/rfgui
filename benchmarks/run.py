@@ -309,6 +309,8 @@ def summarize(out_dir):
         for title, key, digits in (
             ("CPU time per frame, p50 (ms)", "cpu_ms_p50", 2),
             ("CPU time per frame, p95 (ms)", "cpu_ms_p95", 2),
+            ("Instructions per frame (millions)", "instructions_per_frame", 2),
+            ("CPU time on performance cores (%)", "performance_core_percent", 0),
             ("Frame rate (fps)", "fps", 1),
             ("Late frames (%)", None, 1),
             ("Memory footprint (MB)", "footprint_mb", 1),
@@ -317,6 +319,12 @@ def summarize(out_dir):
                 if key is None:
                     late = [100.0 * r["late_frames"] / max(r["frames"], 1) for r in runs]
                     return fmt(statistics.median(late), digits)
+                if key == "instructions_per_frame":
+                    # Reports written before the harness counted them have none.
+                    counted = [r[key] / 1e6 for r in runs if key in r]
+                    return fmt(statistics.median(counted), digits) if counted else "–"
+                if not all(key in r for r in runs):
+                    return "–"
                 return fmt(median(runs, key), digits)
 
             rows = [[label(c)] + [cell(c, f, render) for f in frameworks] for c in frames]

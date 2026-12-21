@@ -35,7 +35,7 @@ An app does two things with the harness:
 
 The harness samples wall time and process CPU time (all threads) at every tick. When the measurement window closes it writes the report and exits the process, so an app never has to quit by itself.
 
-Per frame it reports CPU time (mean, p50, p95, p99), the interval between frames (p50, p95, p99, max), the number of late frames (interval over 1.5 times the median) and the frame rate. It also reports the memory footprint.
+Per frame it reports CPU time (mean, p50, p95, p99), the interval between frames (p50, p95, p99, max), the number of late frames (interval over 1.5 times the median) and the frame rate. It also reports the memory footprint. On macOS it also reports the instructions executed per frame and the share of CPU time spent on performance cores. A light frame can run entirely on efficiency cores, where the same work takes several times as long. Compare instructions when a case does not keep the performance cores busy.
 
 Startup is the time from spawn to the second tick, and the CPU time used up to it. By the second tick every framework has built, laid out, drawn and presented its first frame. The first tick is recorded too but is not comparable: the frameworks reach their per-frame hook at different points of their first frame.
 

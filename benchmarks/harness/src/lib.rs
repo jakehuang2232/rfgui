@@ -48,6 +48,7 @@ struct Recorder {
     measure_from: Option<Instant>,
     samples: Vec<(Instant, u64)>,
     footprint_at_start_mb: f64,
+    counters_at_start: Counters,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -86,27 +87,90 @@ pub fn thread_cpu_ns() -> Option<u64> {
     None
 }
 
+/// Work counters of the process since it started. CPU time says how long
+/// the work took on whichever cores ran it; instructions say how much work
+/// there was.
+#[derive(Clone, Copy, Default)]
+struct Counters {
+    /// CPU time on every core, in the kernel's time units.
+    cpu_ticks: u64,
+    /// The part of `cpu_ticks` spent on performance cores.
+    performance_ticks: u64,
+    instructions: u64,
+    cycles: u64,
+    energy_nj: u64,
+}
+
 struct Usage {
     footprint_mb: f64,
     peak_footprint_mb: f64,
     wakeups: u64,
+    counters: Counters,
+}
+
+/// `rusage_info_v6` of `<sys/resource.h>`, which `libc` does not declare.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct RusageInfoV6 {
+    uuid: [u8; 16],
+    user_time: u64,
+    system_time: u64,
+    pkg_idle_wkups: u64,
+    interrupt_wkups: u64,
+    pageins: u64,
+    wired_size: u64,
+    resident_size: u64,
+    phys_footprint: u64,
+    proc_start_abstime: u64,
+    proc_exit_abstime: u64,
+    child: [u64; 6],
+    diskio: [u64; 2],
+    cpu_time_qos: [u64; 7],
+    billed_system_time: u64,
+    serviced_system_time: u64,
+    logical_writes: u64,
+    lifetime_max_phys_footprint: u64,
+    instructions: u64,
+    cycles: u64,
+    billed_energy: u64,
+    serviced_energy: u64,
+    interval_max_phys_footprint: u64,
+    runnable_time: u64,
+    flags: u64,
+    user_ptime: u64,
+    system_ptime: u64,
+    pinstructions: u64,
+    pcycles: u64,
+    energy_nj: u64,
+    penergy_nj: u64,
+    secure_time_in_system: u64,
+    secure_ptime_in_system: u64,
+    reserved: [u64; 12],
 }
 
 #[cfg(target_os = "macos")]
 fn usage() -> Usage {
-    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    const RUSAGE_INFO_V6: libc::c_int = 6;
+    let mut info: RusageInfoV6 = unsafe { std::mem::zeroed() };
     let rc = unsafe {
         libc::proc_pid_rusage(
             libc::getpid(),
-            libc::RUSAGE_INFO_V4,
+            RUSAGE_INFO_V6,
             &mut info as *mut _ as *mut libc::rusage_info_t,
         )
     };
     assert_eq!(rc, 0, "proc_pid_rusage");
     Usage {
-        footprint_mb: info.ri_phys_footprint as f64 / 1e6,
-        peak_footprint_mb: info.ri_lifetime_max_phys_footprint as f64 / 1e6,
-        wakeups: info.ri_pkg_idle_wkups + info.ri_interrupt_wkups,
+        footprint_mb: info.phys_footprint as f64 / 1e6,
+        peak_footprint_mb: info.lifetime_max_phys_footprint as f64 / 1e6,
+        wakeups: info.pkg_idle_wkups + info.interrupt_wkups,
+        counters: Counters {
+            cpu_ticks: info.user_time + info.system_time,
+            performance_ticks: info.user_ptime + info.system_ptime,
+            instructions: info.instructions,
+            cycles: info.cycles,
+            energy_nj: info.energy_nj,
+        },
     }
 }
 
@@ -116,6 +180,7 @@ fn usage() -> Usage {
         footprint_mb: 0.0,
         peak_footprint_mb: 0.0,
         wakeups: 0,
+        counters: Counters::default(),
     }
 }
 
@@ -156,6 +221,7 @@ pub fn init(framework: &'static str) -> &'static Config {
         measure_from: None,
         samples: Vec::with_capacity(4096),
         footprint_at_start_mb: 0.0,
+        counters_at_start: Counters::default(),
     });
     CONFIG.set(config).expect("init called once");
     let config = CONFIG.get().unwrap();
@@ -209,7 +275,9 @@ pub fn tick_with_observer(
         observe(now, cpu);
         if rec.measure_from.is_none() {
             rec.measure_from = Some(now);
-            rec.footprint_at_start_mb = usage().footprint_mb;
+            let usage = usage();
+            rec.footprint_at_start_mb = usage.footprint_mb;
+            rec.counters_at_start = usage.counters;
         }
         rec.samples.push((now, cpu));
         if now - rec.measure_from.unwrap() >= Duration::from_secs_f64(config.seconds) {
@@ -248,7 +316,22 @@ fn frame_report(config: &Config, rec: &Recorder) -> String {
     let period = percentile(&intervals, 0.5);
     let late = intervals.iter().filter(|i| **i > period * 1.5).count();
     let usage = usage();
+    // The counters span the same frames as the samples, give or take the
+    // few microseconds between a tick's clock read and its counter read.
+    let (from, to) = (rec.counters_at_start, usage.counters);
+    let per_frame = |a: u64, b: u64| b.saturating_sub(a) as f64 / frames.max(1) as f64;
+    let cpu_ticks = to.cpu_ticks.saturating_sub(from.cpu_ticks);
+    let performance_ticks = to.performance_ticks.saturating_sub(from.performance_ticks);
     let mut out = header(config, rec);
+    let _ = write!(
+        out,
+        "\"instructions_per_frame\":{:.0},\"cycles_per_frame\":{:.0},\
+         \"performance_core_percent\":{:.1},\"energy_uj_per_frame\":{:.1},",
+        per_frame(from.instructions, to.instructions),
+        per_frame(from.cycles, to.cycles),
+        100.0 * performance_ticks as f64 / cpu_ticks.max(1) as f64,
+        per_frame(from.energy_nj, to.energy_nj) / 1e3,
+    );
     let _ = write!(
         out,
         "\"frames\":{frames},\"wall_s\":{wall_s:.4},\"fps\":{:.2},\
