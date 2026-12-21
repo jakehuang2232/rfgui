@@ -256,32 +256,18 @@ pub(crate) struct SequenceView<'a, T> {
 /// retain their offsets; no whole-frame schedule or unrelated block is held.
 pub(crate) struct SequenceSnapshot<T> {
     blocks: Vec<(Arc<[T]>, Range<usize>)>,
-    len: usize,
 }
 impl<T: Clone> SequenceSnapshot<T> {
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
+    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         self.blocks
             .iter()
             .flat_map(|(block, range)| block[range.clone()].iter())
     }
-    pub(crate) fn shares_with(&self, current: &SequenceView<'_, T>) -> bool {
-        if self.len != current.len() {
-            return false;
-        }
-        let mut index = current.range.start;
-        for (block, range) in &self.blocks {
-            let Some((start, now)) = current.sequence.shared_block_at(index) else {
-                return false;
-            };
-            if !Arc::ptr_eq(block, now) || range.start != index - start {
-                return false;
-            }
-            index += range.len();
-        }
-        index == current.range.end
+    /// The immutable blocks, each with the range of it the snapshot holds,
+    /// in order.
+    pub(crate) fn blocks(&self) -> &[(Arc<[T]>, Range<usize>)] {
+        &self.blocks
     }
 }
 impl<T> Clone for SequenceView<'_, T> {
@@ -307,10 +293,7 @@ impl<'a, T: Clone> SequenceView<'a, T> {
                 break;
             }
         }
-        SequenceSnapshot {
-            blocks,
-            len: self.len(),
-        }
+        SequenceSnapshot { blocks }
     }
     pub(crate) fn len(&self) -> usize {
         self.range.len()

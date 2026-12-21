@@ -1,5 +1,8 @@
 use super::*;
 mod span_cache;
+pub(super) use span_cache::{
+    Entry as RasterSpanEntry, PreviousRasterSpan, RasterSpanLookup, RasterSpanRecord,
+};
 
 /// Viewport-owned CPU products. Entries are exact-input proofs, not residency
 /// witnesses: live GPU validity is checked separately every frame.

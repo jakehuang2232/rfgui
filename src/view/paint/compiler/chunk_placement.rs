@@ -89,6 +89,11 @@ impl ChunkTranslation {
         }
     }
 
+    /// The span delta, the last step.
+    pub(crate) fn span_delta(self) -> [f32; 2] {
+        self.span_delta_bits.map(f32::from_bits)
+    }
+
     /// The steps in order: the placement origin and the owner snap when
     /// present, then the span delta, which is always applied.
     fn step_slots(self) -> [Option<[f32; 2]>; 3] {
@@ -291,7 +296,7 @@ fn first_failing_step(op: &PaintOp, steps: &[[f32; 2]]) -> Option<usize> {
 
 /// One [`ChunkPlacement`] per artifact chunk, by chunk index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ArtifactChunkPlacements(Vec<ChunkPlacement>);
+pub(crate) struct ArtifactChunkPlacements(std::sync::Arc<[ChunkPlacement]>);
 
 impl ArtifactChunkPlacements {
     pub(crate) fn get(&self, index: usize) -> Option<ChunkPlacement> {
@@ -308,7 +313,7 @@ impl ArtifactChunkPlacements {
             && self
                 .0
                 .iter()
-                .zip(&other.0)
+                .zip(other.0.iter())
                 .all(|(a, b)| a.bounds_bits == b.bounds_bits)
     }
 }
@@ -335,7 +340,7 @@ pub(crate) fn place_artifact_chunks(
         }
         placements.push(chunk_placement(chunk, spatial, &snaps)?);
     }
-    Ok(ArtifactChunkPlacements(placements))
+    Ok(ArtifactChunkPlacements(placements.into()))
 }
 
 fn chunk_placement(

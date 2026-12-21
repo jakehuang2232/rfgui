@@ -260,9 +260,11 @@ fn scroll_boundary_masks_wrap_nested_composites_in_the_receiver_program() {
     assert!(mask_owners(inner_program, inner_node.steps()).is_empty());
 }
 
-fn step_chunks(step: &PreparedArtifactSurfaceRasterStep) -> &[PreparedArtifactSurfaceRasterChunk] {
+fn step_chunks(
+    step: &PreparedArtifactSurfaceRasterStep,
+) -> Vec<&PreparedArtifactSurfaceRasterChunk> {
     match step {
-        PreparedArtifactSurfaceRasterStep::ArtifactSpan(span) => span.chunks(),
-        PreparedArtifactSurfaceRasterStep::NestedSurface(_) => &[],
+        PreparedArtifactSurfaceRasterStep::ArtifactSpan(span) => span.chunks().iter().collect(),
+        PreparedArtifactSurfaceRasterStep::NestedSurface(_) => Vec::new(),
     }
 }

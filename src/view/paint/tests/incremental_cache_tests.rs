@@ -292,9 +292,9 @@ fn local_content_edit_reuses_unaffected_raster_span_and_matches_fresh_planning()
                 1,
                 "only the edited root span must rebuild"
             );
-            assert!(
-                cache.content_hits > 0,
-                "unchanged child in the edited span keeps its proven commands"
+            assert_eq!(
+                cache.content_hits, 0,
+                "unchanged child in the edited span is kept in place"
             );
             assert_eq!(cache.content_misses, 1);
         }
@@ -455,6 +455,7 @@ fn property_closure_replay_reads_live_values() {
 
 mod property_change_tests;
 mod span_dependency_tests;
+mod span_patch_tests;
 
 mod relation_dependency_tests;
 mod scaling_tests;

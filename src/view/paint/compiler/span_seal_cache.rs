@@ -37,7 +37,7 @@ impl SealedProgramSpan {
 }
 
 struct Entry {
-    chunks: Arc<[PreparedArtifactSurfaceRasterChunk]>,
+    chunks: PreparedChunks,
     topology: Vec<PaintOwnerSnapshot>,
     clips: Vec<ClipNodeSnapshot>,
     opaque_count: u32,
@@ -64,7 +64,7 @@ impl SpanSealCache {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(old) = memo.as_ref().filter(|old| {
-            Arc::ptr_eq(&old.chunks, &span.chunks)
+            old.chunks.same(&span.chunks)
                 && old.topology == span.owner_topology
                 && old.clips == span.local_clips
                 && old.opaque_count == span.opaque_order_count

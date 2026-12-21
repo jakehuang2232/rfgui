@@ -56,30 +56,44 @@ impl ChunkOps {
 /// the same translation and neutralization, or, failing that, equal payload
 /// identities of the commands as they land (a surface that moves with its
 /// content can land the same commands through different steps).
-#[derive(Clone, Debug)]
-pub(crate) struct ChunkCommands(Arc<Commands>);
+///
+/// The commands are shared; the translation is not, so a chunk that only
+/// moved lands its earlier commands elsewhere without copying them.
+#[derive(Clone)]
+pub(crate) struct ChunkCommands {
+    content: Arc<Content>,
+    translation: ChunkTranslation,
+    /// Identity of the commands as they land by a translation other than the
+    /// one they were prepared with, built on first need and shared by every
+    /// copy landing there.
+    moved: Option<Arc<OnceLock<Option<PaintPayloadIdentity>>>>,
+}
 
-struct Commands {
+struct Content {
     /// Identity of the recorded commands; the recorder derives it from them,
     /// so equal identities stand for equal commands.
     recorded: PaintPayloadIdentity,
     /// The owner effect opacity removed from every opacity carrier, if any.
     neutralized_opacity_bits: Option<u32>,
-    translation: ChunkTranslation,
     /// The recorded commands, or their neutralized copy.
     ops: ChunkOps,
-    /// Identity of the commands as they land, built on first need.
+    /// The translation they were prepared with, and their identity as they
+    /// land by it, built on first need.
+    translation: ChunkTranslation,
     landed: OnceLock<Option<PaintPayloadIdentity>>,
 }
 
-impl std::fmt::Debug for Commands {
+impl std::fmt::Debug for ChunkCommands {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Whether the landed identity was built yet is not part of the value.
         f.debug_struct("ChunkCommands")
-            .field("recorded", &self.recorded)
-            .field("neutralized_opacity_bits", &self.neutralized_opacity_bits)
+            .field("recorded", &self.content.recorded)
+            .field(
+                "neutralized_opacity_bits",
+                &self.content.neutralized_opacity_bits,
+            )
             .field("translation", &self.translation)
-            .field("ops", &self.ops)
+            .field("ops", &self.content.ops)
             .finish()
     }
 }
@@ -94,44 +108,59 @@ impl ChunkCommands {
         ops: ChunkOps,
         landed: Option<PaintPayloadIdentity>,
     ) -> Self {
-        Self(Arc::new(Commands {
-            recorded,
-            neutralized_opacity_bits,
+        Self {
+            content: Arc::new(Content {
+                recorded,
+                neutralized_opacity_bits,
+                ops,
+                translation,
+                landed: landed.map_or_else(OnceLock::new, |landed| OnceLock::from(Some(landed))),
+            }),
             translation,
-            ops,
-            landed: landed.map_or_else(OnceLock::new, |landed| OnceLock::from(Some(landed))),
-        }))
+            moved: None,
+        }
+    }
+
+    /// The same commands landing by `translation`. The caller proves they
+    /// land there as preparation proves it.
+    pub(crate) fn with_translation(&self, translation: ChunkTranslation) -> Self {
+        Self {
+            content: self.content.clone(),
+            translation,
+            moved: (translation != self.content.translation).then(Default::default),
+        }
     }
 
     /// The commands before translation.
     pub(crate) fn ops(&self) -> &[PaintOp] {
-        self.0.ops.as_slice()
+        self.content.ops.as_slice()
     }
 
     pub(crate) fn translation(&self) -> ChunkTranslation {
-        self.0.translation
+        self.translation
     }
 
     /// The commands before translation, sharing their block.
     pub(crate) fn content(&self) -> &ChunkOps {
-        &self.0.ops
+        &self.content.ops
     }
 
     /// The identity span preparation rebuilds from the commands moved into
     /// place, rebuilt as preparation rebuilds it. Preparation proved both
     /// steps succeed; `None` only compares unequal.
     fn landed(&self) -> Option<&PaintPayloadIdentity> {
-        self.0
-            .landed
+        self.moved
+            .as_deref()
+            .unwrap_or(&self.content.landed)
             .get_or_init(|| {
                 crate::view::paint::work_profile::count("landed_payload_rebuilds", 1);
                 let ops = self
                     .ops()
                     .iter()
-                    .map(|op| self.0.translation.land_for_identity(op))
+                    .map(|op| self.translation.land_for_identity(op))
                     .collect::<Result<Vec<_>, _>>()
                     .ok()?;
-                self.0.recorded.rebuild_from_localized_ops(&ops)
+                self.content.recorded.rebuild_from_localized_ops(&ops)
             })
             .as_ref()
     }
@@ -139,11 +168,11 @@ impl ChunkCommands {
 
 impl PartialEq for ChunkCommands {
     fn eq(&self, other: &Self) -> bool {
-        let (a, b) = (&*self.0, &*other.0);
-        Arc::ptr_eq(&self.0, &other.0)
-            || (a.translation == b.translation
-                && a.neutralized_opacity_bits == b.neutralized_opacity_bits
-                && a.recorded == b.recorded)
+        let (a, b) = (&*self.content, &*other.content);
+        (self.translation == other.translation
+            && (Arc::ptr_eq(&self.content, &other.content)
+                || (a.neutralized_opacity_bits == b.neutralized_opacity_bits
+                    && a.recorded == b.recorded)))
             || self
                 .landed()
                 .zip(other.landed())

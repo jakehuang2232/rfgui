@@ -1,4 +1,6 @@
-use super::super::{ArtifactSurfaceChunkClipSchedule, artifact_surface_chunk_opaque_order_count};
+use super::super::{
+    ArtifactSurfaceChunkClipSchedule, PreparedChunks, artifact_surface_chunk_opaque_order_count,
+};
 use super::*;
 use crate::style::{BorderRadius, Length, Style};
 use crate::view::base_component::Element;
@@ -170,7 +172,8 @@ fn prepared_whole_chunk_clip_surface_frame(
                 continue;
             };
             let mut changed_span = false;
-            for chunk in std::sync::Arc::make_mut(&mut span.chunks) {
+            let mut chunks = span.chunks.iter().cloned().collect::<Vec<_>>();
+            for chunk in &mut chunks {
                 if chunk.source.id.slot != RETAINED_CHILD_MASK_SLOT
                     && !chunk.ops().is_empty()
                     && chunk
@@ -183,6 +186,7 @@ fn prepared_whole_chunk_clip_surface_frame(
                     changed_span = true;
                 }
             }
+            span.chunks = PreparedChunks::from_storage(chunks.into());
             if changed_span {
                 span.opaque_order_count = span
                     .chunks

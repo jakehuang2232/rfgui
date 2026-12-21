@@ -79,8 +79,10 @@ mod span_seal_cache;
 pub(crate) use artifact_surface_executor::emit_prepared_artifact_surface_frame_from_pool;
 #[cfg(any(test, feature = "renderer-test-support"))]
 pub(crate) use artifact_surface_executor::take_last_production_actions_for_test;
-use planning_cache::ChunkContent;
 pub(crate) use planning_cache::PlanningCache;
+use planning_cache::{
+    ChunkContent, PreviousRasterSpan, RasterSpanEntry, RasterSpanLookup, RasterSpanRecord,
+};
 #[cfg(test)]
 mod tests;
 
@@ -513,7 +515,7 @@ impl ArtifactSurfaceRasterContext {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ArtifactSurfaceRasterTargetId {
     SceneRoot(super::SurfaceDagSceneRootId),
     Surface(SurfaceDagNodeId),
@@ -741,7 +743,7 @@ pub(crate) struct PreparedArtifactSurfaceRasterSpan {
     /// placed in the raster's space; preparation may resolve through it but
     /// never recomputes or merges it.
     local_clips: Vec<ClipNodeSnapshot>,
-    chunks: std::sync::Arc<[PreparedArtifactSurfaceRasterChunk]>,
+    chunks: PreparedChunks,
 }
 
 impl PreparedArtifactSurfaceRasterSpan {
@@ -749,7 +751,7 @@ impl PreparedArtifactSurfaceRasterSpan {
         self.opaque_order_count
     }
 
-    pub(crate) fn chunks(&self) -> &[PreparedArtifactSurfaceRasterChunk] {
+    pub(crate) fn chunks(&self) -> &PreparedChunks {
         &self.chunks
     }
 }
@@ -1528,6 +1530,8 @@ struct ResolvedArtifactSurfaceHostPlacement {
     /// Per owner, the host offset's change to the owner's snapped paint
     /// offset; zero for a zero host.
     host_delta_bits: std::sync::Arc<FxHashMap<NodeKey, [u32; 2]>>,
+    /// The host offset is zero, so every owner's change is.
+    zero_host: bool,
 }
 
 impl ArtifactSurfaceHostPlacementProjection {
@@ -1588,6 +1592,7 @@ impl ArtifactSurfaceHostPlacementProjection {
         };
         let resolved = ResolvedArtifactSurfaceHostPlacement {
             host_delta_bits: std::sync::Arc::new(host_delta_bits),
+            zero_host: offset_bits == [0.0_f32, 0.0_f32].map(f32::to_bits),
         };
         *self
             .resolved
@@ -2211,223 +2216,722 @@ impl<'a> ArtifactSurfaceSpanPlacement<'a> {
 /// Proves where each chunk's recorded commands land: through its intake
 /// placement, then the span's delta. The commands themselves stay as
 /// recorded (or opacity-neutralized) and move only as they are emitted.
+///
+/// A span the previous frame prepared is patched run by run, a run being the
+/// span's chunks inside one recorder block. A run whose block, property
+/// states, placements, span delta and clips all stayed keeps its prepared
+/// chunks without visiting them. In any other run, a chunk equal to the one
+/// prepared at its place keeps its proven commands and refills only where it
+/// lands and, if its clips changed, its clip schedule. Every other chunk is
+/// prepared as from scratch, so a patched span equals a fresh one.
 #[allow(clippy::too_many_arguments)]
 fn prepare_artifact_surface_span(
     artifact: &PaintArtifact,
     placements: &ArtifactChunkPlacements,
     owner_index: &ArtifactOwnerIndex<'_>,
     target: ArtifactSurfaceRasterTargetId,
+    ordinal: usize,
     span: &ArtifactSurfaceCoverageSpan,
     placement: ArtifactSurfaceSpanPlacement<'_>,
     composite_effect: Option<EffectNodeSnapshot>,
     incoming_scissor: Option<[u32; 4]>,
     mut cache: Option<&mut PlanningCache>,
 ) -> Result<PreparedArtifactSurfaceRasterSpan, ArtifactSurfaceRasterPlanError> {
+    let invalid_span = ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target);
     let chunk_range = span.chunk_range();
-    #[cfg(test)]
-    let op_range = span.op_range();
     let chunks = artifact_surface_span_chunks(artifact, target, span)?;
-    let chunk_placements = placements
-        .range(chunk_range.clone())
-        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
-    if let Some(prepared) = cache.as_deref_mut().and_then(|cache| {
-        cache.raster_span(
+    let chunk_placements = placements.range(chunk_range.clone()).ok_or(invalid_span)?;
+    let states = span.localized_states();
+    // The previous span whole: the same chunks at the same places, landing
+    // where they did through the same clips.
+    let whole = |previous: &RasterSpanEntry| {
+        let whole = previous.states.len() == chunks.len()
+            && previous
+                .chunks()
+                .zip(chunks.iter())
+                .all(|(old, chunk)| std::ptr::eq(old, chunk) || same_recorded_chunk(old, chunk))
+            && previous
+                .placements
+                .range(previous.placement_start..previous.placement_start + chunks.len())
+                == Some(chunk_placements);
+        #[cfg(test)]
+        let whole = whole && previous.prepared.op_range == span.op_range();
+        whole
+    };
+    let mut previous = match cache.as_deref_mut().map(|cache| {
+        cache.previous_raster_span(
             target,
+            ordinal,
             span,
-            &chunks,
-            chunk_placements,
             placement,
             composite_effect,
             incoming_scissor,
+            whole,
         )
     }) {
+        Some(RasterSpanLookup::Kept(prepared)) => return Ok(prepared),
+        Some(RasterSpanLookup::Previous(previous)) => Some(previous),
+        Some(RasterSpanLookup::Missing) | None => None,
+    };
+    let runs = chunks.snapshot();
+    // The same owners in the same order, whose edges the previous span
+    // checked unchanged, as same blocks at the same places hold.
+    let owners_kept = previous.as_ref().is_some_and(|previous| {
+        (previous.entry.runs.blocks().len() == runs.blocks().len()
+            && previous.entry.runs.blocks().iter().zip(runs.blocks()).all(
+                |((old, old_range), (block, range))| {
+                    std::sync::Arc::ptr_eq(old, block) && old_range == range
+                },
+            ))
+            || (previous.entry.states.len() == chunks.len()
+                && previous
+                    .old_chunks()
+                    .zip(chunks.iter())
+                    .all(|(old, chunk)| old.owner == chunk.owner))
+    });
+    let owner_topology = match &previous {
+        Some(previous) if owners_kept => previous.entry.prepared.owner_topology.clone(),
+        _ => artifact_surface_span_owner_topology(
+            owner_index,
+            target,
+            placement.boundary_root(),
+            chunks.iter().map(|chunk| chunk.owner),
+        )?,
+    };
+
+    let mut clip_map = None;
+    let mut fresh = Vec::new();
+    let mut matcher = PreviousRunMatcher::default();
+    let mut matches = Vec::with_capacity(runs.blocks().len());
+    let mut run_parts = Vec::with_capacity(runs.blocks().len());
+    let mut run_opaque = Vec::with_capacity(runs.blocks().len());
+    let mut opaque_order_count = 0_u32;
+    // Every chunk is the one prepared before at the same place, landing
+    // where it did.
+    let mut unchanged = previous.is_some();
+    let mut identities_known = true;
+    let mut fresh_ids = Vec::new();
+    // Chunks of previous runs not found by block that this span still holds
+    // under the same id, by their index in the previous span.
+    let mut kept_in_place = Vec::new();
+    let mut old_ids = None;
+    // How far the previous span's chunks sit from this one's.
+    let mut shift = 0_isize;
+    let mut offset = 0_usize;
+    for (block, range) in runs.blocks() {
+        let run = &block[range.clone()];
+        let found = previous.as_ref().and_then(|previous| {
+            matcher.find(
+                previous,
+                block,
+                range.clone(),
+                offset.checked_add_signed(shift),
+            )
+        });
+        matches.push(found);
+        let previous_run = previous
+            .as_ref()
+            .zip(found)
+            .map(|(previous, old)| (previous, old, previous.run_start(old)));
+        if let Some((previous, old, old_start)) = previous_run
+            && let Some((storage, range)) = previous
+                .entry
+                .prepared
+                .chunks
+                .storage_of(old_start..old_start + run.len())
+            && previous.clips_match
+            && previous.deltas_match
+            && ((previous.states_match && old_start == offset)
+                || previous.entry.states.get(old_start..old_start + run.len())
+                    == states.get(offset..offset + run.len()))
+            && previous.entry.placements.range(
+                previous.entry.placement_start + old_start
+                    ..previous.entry.placement_start + old_start + run.len(),
+            ) == chunk_placements.get(offset..offset + run.len())
+        {
+            let count = previous.entry.run_opaque[old];
+            opaque_order_count = opaque_order_count.checked_add(count).ok_or(invalid_span)?;
+            unchanged &= old_start == offset;
+            shift = old_start as isize - offset as isize;
+            run_parts.push(RunPart::Kept(storage.clone(), range));
+            run_opaque.push(count);
+            offset += run.len();
+            continue;
+        }
+        let fresh_start = fresh.len();
+        let mut count = 0_u32;
+        for (run_index, chunk) in run.iter().enumerate() {
+            let index = offset + run_index;
+            let chunk_index = chunk_range.start + index;
+            let (state, chunk_placement) = (&states[index], chunk_placements[index]);
+            // A run found by block holds the very chunk recorded before.
+            // Otherwise look where the last kept chunk suggests, then by id.
+            let earlier = match (&previous, previous_run) {
+                (Some(previous), Some((_, old, old_start))) => {
+                    Some((previous, old, old_start + run_index, run_index))
+                }
+                (Some(previous), None) => {
+                    let guess = index.checked_add_signed(shift).filter(|guess| {
+                        previous.chunk_at(*guess).is_some_and(|(old, in_run)| {
+                            let (block, range) = &previous.entry.runs.blocks()[old];
+                            block[range.start + in_run].id == chunk.id
+                        })
+                    });
+                    guess
+                        .or_else(|| {
+                            // Only a chunk not where its neighbours
+                            // suggest is looked up by id.
+                            old_ids
+                                .get_or_insert_with(|| previous.chunk_ids())
+                                .get(&chunk.id)
+                                .copied()
+                        })
+                        .and_then(|old_index| {
+                            // Held under the same id, kept or not.
+                            kept_in_place.push(old_index);
+                            let (old, in_run) = previous.chunk_at(old_index)?;
+                            let (block, range) = &previous.entry.runs.blocks()[old];
+                            same_recorded_chunk(&block[range.start + in_run], chunk)
+                                .then_some((previous, old, old_index, in_run))
+                        })
+                }
+                (None, _) => None,
+            }
+            .filter(|(previous, _, old_index, _)| {
+                previous.entry.states.get(*old_index) == Some(state)
+            })
+            .and_then(|(previous, _, old_index, _)| {
+                if previous_run.is_none() {
+                    shift = old_index as isize - index as isize;
+                }
+                Some((
+                    previous,
+                    previous.entry.prepared.chunks.get(old_index)?,
+                    old_index,
+                ))
+            });
+            let (prepared, chunk_count) = match earlier {
+                Some((previous, earlier, old_index)) => {
+                    let clip_map = (!previous.clips_match).then(|| {
+                        &*clip_map.get_or_insert_with(|| {
+                            artifact_surface_span_clip_map(artifact, placement.local_clips())
+                        })
+                    });
+                    let refilled = refill_artifact_surface_chunk(
+                        earlier,
+                        target,
+                        chunk_index,
+                        chunk,
+                        chunk_placement,
+                        placement,
+                        previous.deltas_match,
+                        clip_map,
+                        artifact,
+                        incoming_scissor,
+                        &mut opaque_order_count,
+                    )?;
+                    // Same commands, landing and clips: the chunk as before.
+                    unchanged &= old_index == index
+                        && previous.clips_match
+                        && refilled.0.commands.translation() == earlier.translation()
+                        && refilled.0.localized_bounds_bits == earlier.localized_bounds_bits;
+                    refilled
+                }
+                None => {
+                    unchanged = false;
+                    let clip_map = clip_map.get_or_insert_with(|| {
+                        artifact_surface_span_clip_map(artifact, placement.local_clips())
+                    });
+                    identities_known &= chunk.payload_identity != PaintPayloadIdentity::None;
+                    fresh_ids.push(chunk.id);
+                    prepare_artifact_surface_chunk(
+                        artifact,
+                        target,
+                        chunk_index,
+                        chunk,
+                        chunk_placement,
+                        state,
+                        placement,
+                        composite_effect,
+                        incoming_scissor,
+                        clip_map,
+                        cache.as_deref_mut(),
+                        &mut opaque_order_count,
+                    )?
+                }
+            };
+            // No larger than the span's count, which did not overflow.
+            count += chunk_count;
+            fresh.push(prepared);
+        }
+        run_parts.push(RunPart::Fresh(fresh_start..fresh.len()));
+        run_opaque.push(count);
+        offset += run.len();
+    }
+
+    // Chunks of previous runs this span holds nowhere.
+    let mut dropped_ids = Vec::new();
+    if let Some(previous) = &previous {
+        let mut used_runs = vec![false; previous.entry.runs.blocks().len()];
+        for old in matches.iter().flatten() {
+            used_runs[*old] = true;
+        }
+        unchanged &= offset == previous.entry.states.len();
+        kept_in_place.sort_unstable();
+        for (old, (block, range)) in previous.entry.runs.blocks().iter().enumerate() {
+            if used_runs[old] {
+                continue;
+            }
+            let old_start = previous.run_start(old);
+            dropped_ids.extend(
+                block[range.clone()]
+                    .iter()
+                    .enumerate()
+                    .filter(|(in_run, _)| {
+                        kept_in_place.binary_search(&(old_start + in_run)).is_err()
+                    })
+                    .map(|(_, chunk)| chunk.id),
+            );
+        }
+    }
+    #[cfg(test)]
+    let unchanged = unchanged
+        && previous
+            .as_ref()
+            .is_some_and(|previous| previous.entry.prepared.op_range == span.op_range());
+    if unchanged
+        && let Some(cache) = cache.as_deref_mut()
+        && let Some(previous) = previous.take()
+    {
+        let prepared = previous.entry.prepared.clone();
+        cache.keep_raster_span(target, ordinal, placement, previous);
         return Ok(prepared);
     }
 
-    let owner_topology = artifact_surface_span_owner_topology(
-        owner_index,
-        target,
-        placement.boundary_root(),
-        chunks.iter().map(|chunk| chunk.owner),
-    )?;
+    let fresh: std::sync::Arc<[PreparedArtifactSurfaceRasterChunk]> = fresh.into();
+    let mut chunks = PreparedChunksBuilder::default();
+    for part in run_parts {
+        match part {
+            RunPart::Kept(storage, range) => chunks.push(&storage, range),
+            RunPart::Fresh(range) => chunks.push(&fresh, range),
+        }
+    }
+    let prepared = PreparedArtifactSurfaceRasterSpan {
+        seal_cache: Default::default(),
+        #[cfg(test)]
+        op_range: span.op_range(),
+        owner_topology,
+        opaque_order_count,
+        local_clips: placement.local_clips().to_vec(),
+        chunks: chunks.finish(),
+    };
+    if let Some(cache) = cache
+        && identities_known
+        && offset != 0
+    {
+        cache.remember_raster_span(
+            target,
+            ordinal,
+            span,
+            placement,
+            composite_effect,
+            incoming_scissor,
+            RasterSpanRecord {
+                previous,
+                runs,
+                run_opaque,
+                placements: placements.clone(),
+                placement_start: chunk_range.start,
+                prepared: prepared.clone(),
+                fresh_ids,
+                dropped_ids,
+            },
+        );
+    }
+    Ok(prepared)
+}
 
+/// One run of a span being prepared: kept from the previous frame, or
+/// prepared again into this frame's storage.
+enum RunPart {
+    Kept(
+        std::sync::Arc<[PreparedArtifactSurfaceRasterChunk]>,
+        Range<usize>,
+    ),
+    Fresh(Range<usize>),
+}
+
+/// Finds each current run in the previous span by its recorder block: in
+/// place, then where the last kept chunk suggests, then anywhere. A found run
+/// holds the very chunks recorded before.
+#[derive(Default)]
+struct PreviousRunMatcher {
+    next: usize,
+    by_block: Option<FxHashMap<(usize, usize), usize>>,
+}
+
+impl PreviousRunMatcher {
+    fn find(
+        &mut self,
+        previous: &PreviousRasterSpan,
+        block: &std::sync::Arc<[super::PaintChunk]>,
+        range: Range<usize>,
+        guess: Option<usize>,
+    ) -> Option<usize> {
+        let runs = previous.entry.runs.blocks();
+        let same = |(old, old_range): &(std::sync::Arc<[super::PaintChunk]>, Range<usize>)| {
+            std::sync::Arc::ptr_eq(old, block) && *old_range == range
+        };
+        let found = if runs.get(self.next).is_some_and(same) {
+            Some(self.next)
+        } else if let Some((old, in_run)) = guess.and_then(|guess| previous.chunk_at(guess))
+            && runs[old].0[runs[old].1.start + in_run].id == block[range.start].id
+        {
+            // The run's first chunk is still in place: recorded again, or
+            // its run was.
+            (in_run == 0 && same(&runs[old])).then_some(old)
+        } else {
+            // Only a run not where its neighbours suggest is looked up.
+            self.by_block
+                .get_or_insert_with(|| {
+                    runs.iter()
+                        .enumerate()
+                        .map(|(index, (block, range))| {
+                            ((block.as_ptr() as usize, range.start), index)
+                        })
+                        .collect()
+                })
+                .get(&(block.as_ptr() as usize, range.start))
+                .copied()
+                .filter(|old| same(&runs[*old]))
+        };
+        if let Some(old) = found {
+            self.next = old + 1;
+        }
+        found
+    }
+}
+
+/// Every field span preparation reads of a recorded chunk, other than its
+/// placement, which is compared apart. As for the chunk content cache, an
+/// equal payload identity certifies equal commands wherever they sit.
+fn same_recorded_chunk(a: &super::PaintChunk, b: &super::PaintChunk) -> bool {
+    // An absent payload identity certifies nothing.
+    b.payload_identity != PaintPayloadIdentity::None
+        && a.id == b.id
+        && a.owner == b.owner
+        && a.op_range.len() == b.op_range.len()
+        && a.properties == b.properties
+        && a.content_revision == b.content_revision
+        && a.payload_identity == b.payload_identity
+        && [a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height].map(f32::to_bits)
+            == [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height].map(f32::to_bits)
+}
+
+fn artifact_surface_span_clip_map(
+    artifact: &PaintArtifact,
+    local_clips: &[ClipNodeSnapshot],
+) -> FxHashMap<ClipNodeId, ClipNodeSnapshot> {
     let mut clip_map = artifact
         .clip_nodes
         .iter()
         .copied()
         .map(|snapshot| (snapshot.id, snapshot))
         .collect::<FxHashMap<_, _>>();
-    for snapshot in placement.local_clips() {
+    for snapshot in local_clips {
         clip_map.insert(snapshot.id, *snapshot);
     }
-    let mut prepared = Vec::with_capacity(chunks.len());
-    let mut opaque_order_count = 0_u32;
-    for (local_index, ((chunk, chunk_placement), localized_state)) in chunks
-        .iter()
-        .zip(chunk_placements)
-        .zip(span.localized_states())
-        .enumerate()
-    {
-        let chunk_index = chunk_range.start + local_index;
-        let delta = placement.chunk_translation(target, chunk.owner)?;
-        let translation = chunk_placement.in_span(delta);
-        let neutralized_opacity_bits = composite_effect
-            .filter(|effect| {
-                chunk_carries_baked_color_opacity(chunk)
-                    && chunk.properties.effect == Some(effect.id)
-                    && chunk.owner == effect.owner
-            })
-            .map(|effect| effect.opacity.to_bits());
-        let localization_error =
-            |op_offset: usize, reason| ArtifactSurfaceRasterPlanError::Localization {
-                target,
-                chunk_index,
-                op_index: chunk.op_range.start + op_offset,
-                reason,
-            };
-        let content = cache
-            .as_deref_mut()
-            .and_then(|cache| cache.chunk_content(chunk, neutralized_opacity_bits, translation));
-        let commands = if let Some(ChunkContent::Prepared(commands)) = content {
-            commands
-        } else if let Some(ChunkContent::Proven(neutralized)) = content {
-            // These commands already passed localization and the payload
-            // rebuild, so only where they land can reject them now.
-            let ops = match neutralized {
-                Some(ops) => ops,
-                None => ChunkOps::recorded(&artifact.ops, chunk.op_range.clone())
-                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
-            };
-            for (op_offset, op) in ops.as_slice().iter().enumerate() {
-                translation
-                    .check_op(op)
-                    .map_err(|reason| localization_error(op_offset, reason))?;
-            }
-            if !translation.rect_extents_finite(ops.as_slice()) {
-                return Err(ArtifactSurfaceRasterPlanError::LocalizedPayload {
-                    target,
-                    chunk_index,
-                });
-            }
-            let commands = ChunkCommands::new(
-                chunk.payload_identity.clone(),
-                neutralized_opacity_bits,
-                translation,
-                ops,
-                None,
-            );
-            if let Some(cache) = cache.as_deref_mut() {
-                cache.update_chunk_content(chunk, &commands);
-            }
-            commands
-        } else {
-            let recorded = artifact
-                .ops
-                .get(chunk.op_range.clone())
-                .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
-            // The raster keeps the recorded commands, or their neutralized
-            // copy, and translates them as it emits them. Prove each where
-            // it lands, then the payload rebuilt from all of them landed.
-            //
-            // Landing a copy runs the localizer itself, so per command this
-            // rejects what translating a copy and then neutralizing it
-            // rejects, in that order. A glyph run lands by its identity
-            // alone, so `check_op` replays the localizer's conditions on it
-            // first. Neutralizing only resets opacity: where it fails before
-            // translation, the translation's own error comes first, as it
-            // did when translating first; where it succeeds, the landed copy
-            // runs the same constructors over the same final fields. So
-            // neutralizing first also lands every command bit for bit where
-            // neutralizing last does.
-            let mut neutralized =
-                neutralized_opacity_bits.map(|_| std::sync::Arc::<[PaintOp]>::from(recorded));
-            let mut neutralized_slots = match &mut neutralized {
-                Some(ops) => Some(
-                    std::sync::Arc::get_mut(ops)
-                        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
-                ),
-                None => None,
-            };
-            let mut landed_ops = cache
-                .as_deref_mut()
-                .map(PlanningCache::take_landed_scratch)
-                .unwrap_or_default();
-            for (op_offset, op) in recorded.iter().enumerate() {
-                let landed = (|| {
-                    if matches!(op, PaintOp::PreparedText(_)) {
-                        translation.check_op(op)?;
-                    }
-                    let Some(slots) = neutralized_slots.as_deref_mut() else {
-                        return translation.land_for_identity(op);
-                    };
-                    match neutralize_artifact_surface_opacity(op.clone()) {
-                        Ok(neutral) => {
-                            slots[op_offset] = neutral;
-                            translation.land_for_identity(&slots[op_offset])
-                        }
-                        Err(reason) => {
-                            translation.land_for_identity(op)?;
-                            Err(reason)
-                        }
-                    }
-                })()
-                .map_err(|reason| localization_error(op_offset, reason))?;
-                landed_ops.push(landed);
-            }
-            let landed = chunk
-                .payload_identity
-                .rebuild_from_localized_ops(&landed_ops)
-                .ok_or(ArtifactSurfaceRasterPlanError::LocalizedPayload {
-                    target,
-                    chunk_index,
-                })?;
-            if let Some(cache) = cache.as_deref_mut() {
-                cache.return_landed_scratch(landed_ops);
-            }
-            let ops = match neutralized {
-                Some(neutralized) => ChunkOps::owned(neutralized),
-                None => ChunkOps::recorded(&artifact.ops, chunk.op_range.clone())
-                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
-            };
-            let commands = ChunkCommands::new(
-                chunk.payload_identity.clone(),
-                neutralized_opacity_bits,
-                translation,
-                ops,
-                Some(landed),
-            );
-            if let Some(cache) = cache.as_deref_mut() {
-                cache.remember_chunk_content(chunk, neutralized_opacity_bits, &commands);
-            }
-            commands
-        };
-        let (resolved_clip, clip_chain) =
-            resolve_artifact_surface_clip(localized_state.clip, &clip_map).ok_or(
-                ArtifactSurfaceRasterPlanError::InvalidResolvedClip {
-                    target,
-                    chunk_index,
-                },
-            )?;
-        let clip_schedule = artifact_surface_chunk_clip_schedule(
+    clip_map
+}
+
+fn artifact_surface_chunk_localization_error(
+    target: ArtifactSurfaceRasterTargetId,
+    chunk_index: usize,
+    chunk: &super::PaintChunk,
+    op_offset: usize,
+    reason: ArtifactSurfaceLocalizationError,
+) -> ArtifactSurfaceRasterPlanError {
+    ArtifactSurfaceRasterPlanError::Localization {
+        target,
+        chunk_index,
+        op_index: chunk.op_range.start + op_offset,
+        reason,
+    }
+}
+
+/// Commands proven before land by `translation` now: only where they land
+/// can reject them.
+fn check_proven_chunk_commands(
+    target: ArtifactSurfaceRasterTargetId,
+    chunk_index: usize,
+    chunk: &super::PaintChunk,
+    translation: ChunkTranslation,
+    ops: &[PaintOp],
+) -> Result<(), ArtifactSurfaceRasterPlanError> {
+    for (op_offset, op) in ops.iter().enumerate() {
+        translation.check_op(op).map_err(|reason| {
+            artifact_surface_chunk_localization_error(target, chunk_index, chunk, op_offset, reason)
+        })?;
+    }
+    if !translation.rect_extents_finite(ops) {
+        return Err(ArtifactSurfaceRasterPlanError::LocalizedPayload {
+            target,
+            chunk_index,
+        });
+    }
+    Ok(())
+}
+
+/// The clip schedule of a chunk in `state`, resolved through `clip_map`.
+fn resolve_artifact_surface_chunk_clip_schedule(
+    artifact: &PaintArtifact,
+    target: ArtifactSurfaceRasterTargetId,
+    chunk_index: usize,
+    chunk: &super::PaintChunk,
+    state: &PropertyTreeState,
+    clip_map: &FxHashMap<ClipNodeId, ClipNodeSnapshot>,
+    incoming_scissor: Option<[u32; 4]>,
+    raster_origin: Option<ArtifactSurfaceRasterOriginProjection>,
+) -> Result<ArtifactSurfaceChunkClipSchedule, ArtifactSurfaceRasterPlanError> {
+    let (resolved_clip, clip_chain) = resolve_artifact_surface_clip(state.clip, clip_map).ok_or(
+        ArtifactSurfaceRasterPlanError::InvalidResolvedClip {
+            target,
+            chunk_index,
+        },
+    )?;
+    Ok(artifact_surface_chunk_clip_schedule(
+        artifact,
+        chunk,
+        resolved_clip,
+        &clip_chain,
+        incoming_scissor,
+        raster_origin,
+    ))
+}
+
+/// A chunk equal to `earlier`, in the same property state, prepared again:
+/// its proven commands land where it lands now, and only a changed clip
+/// resolves its clip schedule again. `clip_map` is `None` when every clip it
+/// resolved through is unchanged. Errors come in the order preparing it from
+/// scratch reports them.
+#[allow(clippy::too_many_arguments)]
+fn refill_artifact_surface_chunk(
+    earlier: &PreparedArtifactSurfaceRasterChunk,
+    target: ArtifactSurfaceRasterTargetId,
+    chunk_index: usize,
+    chunk: &super::PaintChunk,
+    chunk_placement: ChunkPlacement,
+    placement: ArtifactSurfaceSpanPlacement<'_>,
+    delta_unchanged: bool,
+    clip_map: Option<&FxHashMap<ClipNodeId, ClipNodeSnapshot>>,
+    artifact: &PaintArtifact,
+    incoming_scissor: Option<[u32; 4]>,
+    opaque_order_count: &mut u32,
+) -> Result<(PreparedArtifactSurfaceRasterChunk, u32), ArtifactSurfaceRasterPlanError> {
+    let delta = if delta_unchanged {
+        earlier.translation().span_delta()
+    } else {
+        placement.chunk_translation(target, chunk.owner)?
+    };
+    let translation = chunk_placement.in_span(delta);
+    let commands = if translation == earlier.translation() {
+        earlier.commands.clone()
+    } else {
+        check_proven_chunk_commands(target, chunk_index, chunk, translation, earlier.ops())?;
+        earlier.commands.with_translation(translation)
+    };
+    let clip_schedule = match clip_map {
+        None => earlier.clip_schedule,
+        Some(clip_map) => resolve_artifact_surface_chunk_clip_schedule(
             artifact,
+            target,
+            chunk_index,
             chunk,
-            resolved_clip,
-            &clip_chain,
+            &earlier.localized_state,
+            clip_map,
             incoming_scissor,
             placement.raster_origin(),
+        )?,
+    };
+    let count = artifact_surface_chunk_opaque_order_count(clip_schedule, commands.ops())
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+    *opaque_order_count = opaque_order_count
+        .checked_add(count)
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+    let localized_bounds_bits = translated_bounds_bits(chunk_placement.bounds_bits(), delta)
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidChunkBounds {
+            target,
+            chunk_index,
+        })?;
+    Ok((
+        PreparedArtifactSurfaceRasterChunk {
+            source: earlier.source.clone(),
+            content_revision: earlier.content_revision,
+            localized_bounds_bits,
+            localized_state: earlier.localized_state,
+            commands,
+            clip_schedule,
+        },
+        count,
+    ))
+}
+
+/// One chunk prepared from scratch, with its opaque order count.
+#[allow(clippy::too_many_arguments)]
+fn prepare_artifact_surface_chunk(
+    artifact: &PaintArtifact,
+    target: ArtifactSurfaceRasterTargetId,
+    chunk_index: usize,
+    chunk: &super::PaintChunk,
+    chunk_placement: ChunkPlacement,
+    localized_state: &PropertyTreeState,
+    placement: ArtifactSurfaceSpanPlacement<'_>,
+    composite_effect: Option<EffectNodeSnapshot>,
+    incoming_scissor: Option<[u32; 4]>,
+    clip_map: &FxHashMap<ClipNodeId, ClipNodeSnapshot>,
+    mut cache: Option<&mut PlanningCache>,
+    opaque_order_count: &mut u32,
+) -> Result<(PreparedArtifactSurfaceRasterChunk, u32), ArtifactSurfaceRasterPlanError> {
+    let delta = placement.chunk_translation(target, chunk.owner)?;
+    let translation = chunk_placement.in_span(delta);
+    let neutralized_opacity_bits = composite_effect
+        .filter(|effect| {
+            chunk_carries_baked_color_opacity(chunk)
+                && chunk.properties.effect == Some(effect.id)
+                && chunk.owner == effect.owner
+        })
+        .map(|effect| effect.opacity.to_bits());
+    let localization_error = |op_offset: usize, reason| {
+        artifact_surface_chunk_localization_error(target, chunk_index, chunk, op_offset, reason)
+    };
+    let content = cache
+        .as_deref_mut()
+        .and_then(|cache| cache.chunk_content(chunk, neutralized_opacity_bits, translation));
+    let commands = if let Some(ChunkContent::Prepared(commands)) = content {
+        commands
+    } else if let Some(ChunkContent::Proven(neutralized)) = content {
+        // These commands already passed localization and the payload
+        // rebuild, so only where they land can reject them now.
+        let ops = match neutralized {
+            Some(ops) => ops,
+            None => ChunkOps::recorded(&artifact.ops, chunk.op_range.clone())
+                .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
+        };
+        check_proven_chunk_commands(target, chunk_index, chunk, translation, ops.as_slice())?;
+        let commands = ChunkCommands::new(
+            chunk.payload_identity.clone(),
+            neutralized_opacity_bits,
+            translation,
+            ops,
+            None,
         );
-        opaque_order_count = opaque_order_count
-            .checked_add(
-                artifact_surface_chunk_opaque_order_count(clip_schedule, commands.ops())
-                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
-            )
+        if let Some(cache) = cache.as_deref_mut() {
+            cache.update_chunk_content(chunk, &commands);
+        }
+        commands
+    } else {
+        let recorded = artifact
+            .ops
+            .get(chunk.op_range.clone())
             .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
-        let localized_bounds_bits = translated_bounds_bits(chunk_placement.bounds_bits(), delta)
-            .ok_or(ArtifactSurfaceRasterPlanError::InvalidChunkBounds {
+        // The raster keeps the recorded commands, or their neutralized
+        // copy, and translates them as it emits them. Prove each where
+        // it lands, then the payload rebuilt from all of them landed.
+        //
+        // Landing a copy runs the localizer itself, so per command this
+        // rejects what translating a copy and then neutralizing it
+        // rejects, in that order. A glyph run lands by its identity
+        // alone, so `check_op` replays the localizer's conditions on it
+        // first. Neutralizing only resets opacity: where it fails before
+        // translation, the translation's own error comes first, as it
+        // did when translating first; where it succeeds, the landed copy
+        // runs the same constructors over the same final fields. So
+        // neutralizing first also lands every command bit for bit where
+        // neutralizing last does.
+        let mut neutralized =
+            neutralized_opacity_bits.map(|_| std::sync::Arc::<[PaintOp]>::from(recorded));
+        let mut neutralized_slots = match &mut neutralized {
+            Some(ops) => Some(
+                std::sync::Arc::get_mut(ops)
+                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
+            ),
+            None => None,
+        };
+        let mut landed_ops = cache
+            .as_deref_mut()
+            .map(PlanningCache::take_landed_scratch)
+            .unwrap_or_default();
+        for (op_offset, op) in recorded.iter().enumerate() {
+            let landed = (|| {
+                if matches!(op, PaintOp::PreparedText(_)) {
+                    translation.check_op(op)?;
+                }
+                let Some(slots) = neutralized_slots.as_deref_mut() else {
+                    return translation.land_for_identity(op);
+                };
+                match neutralize_artifact_surface_opacity(op.clone()) {
+                    Ok(neutral) => {
+                        slots[op_offset] = neutral;
+                        translation.land_for_identity(&slots[op_offset])
+                    }
+                    Err(reason) => {
+                        translation.land_for_identity(op)?;
+                        Err(reason)
+                    }
+                }
+            })()
+            .map_err(|reason| localization_error(op_offset, reason))?;
+            landed_ops.push(landed);
+        }
+        let landed = chunk
+            .payload_identity
+            .rebuild_from_localized_ops(&landed_ops)
+            .ok_or(ArtifactSurfaceRasterPlanError::LocalizedPayload {
                 target,
                 chunk_index,
             })?;
-        prepared.push(PreparedArtifactSurfaceRasterChunk {
+        if let Some(cache) = cache.as_deref_mut() {
+            cache.return_landed_scratch(landed_ops);
+        }
+        let ops = match neutralized {
+            Some(neutralized) => ChunkOps::owned(neutralized),
+            None => ChunkOps::recorded(&artifact.ops, chunk.op_range.clone())
+                .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
+        };
+        let commands = ChunkCommands::new(
+            chunk.payload_identity.clone(),
+            neutralized_opacity_bits,
+            translation,
+            ops,
+            Some(landed),
+        );
+        if let Some(cache) = cache.as_deref_mut() {
+            cache.remember_chunk_content(chunk, neutralized_opacity_bits, &commands);
+        }
+        commands
+    };
+    let clip_schedule = resolve_artifact_surface_chunk_clip_schedule(
+        artifact,
+        target,
+        chunk_index,
+        chunk,
+        localized_state,
+        clip_map,
+        incoming_scissor,
+        placement.raster_origin(),
+    )?;
+    let count = artifact_surface_chunk_opaque_order_count(clip_schedule, commands.ops())
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+    *opaque_order_count = opaque_order_count
+        .checked_add(count)
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+    let localized_bounds_bits = translated_bounds_bits(chunk_placement.bounds_bits(), delta)
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidChunkBounds {
+            target,
+            chunk_index,
+        })?;
+    Ok((
+        PreparedArtifactSurfaceRasterChunk {
             // The chunk as recorded, in its own frame.
             source: PaintChunkRasterIdentity {
                 id: chunk.id,
@@ -2445,30 +2949,9 @@ fn prepare_artifact_surface_span(
             localized_state: *localized_state,
             commands,
             clip_schedule,
-        });
-    }
-    let prepared = PreparedArtifactSurfaceRasterSpan {
-        seal_cache: Default::default(),
-        #[cfg(test)]
-        op_range,
-        owner_topology,
-        opaque_order_count,
-        local_clips: placement.local_clips().to_vec(),
-        chunks: prepared.into(),
-    };
-    if let Some(cache) = cache {
-        cache.remember_raster_span(
-            target,
-            span,
-            &chunks,
-            chunk_placements,
-            placement,
-            composite_effect,
-            incoming_scissor,
-            &prepared,
-        );
-    }
-    Ok(prepared)
+        },
+        count,
+    ))
 }
 
 fn surface_raster_translation(
@@ -3344,7 +3827,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
         // content, which rasters `base_delta` away from viewport space.
         let raster_local_clip = |clip: &ClipNodeSnapshot| program.raster_clip(clip, base_delta);
         let mut steps = Vec::with_capacity(coverage.steps().len());
-        for step in coverage.steps() {
+        for (ordinal, step) in coverage.steps().iter().enumerate() {
             match step {
                 ArtifactSurfaceCoverageStep::ArtifactSpan(span) => {
                     let local_clips = span
@@ -3361,6 +3844,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                             &program.placements,
                             &owner_index,
                             target_id,
+                            ordinal,
                             span,
                             ArtifactSurfaceSpanPlacement::Surface {
                                 boundary_root: node.target(),
@@ -3544,7 +4028,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
     for root in raster_roots {
         let target = ArtifactSurfaceRasterTargetId::SceneRoot(root.scene_root());
         let mut steps = Vec::with_capacity(root.steps().len());
-        for step in root.steps() {
+        for (ordinal, step) in root.steps().iter().enumerate() {
             match step {
                 ArtifactSurfaceCoverageStep::ArtifactSpan(span) => steps.push(
                     PreparedArtifactSurfaceRasterStep::ArtifactSpan(prepare_artifact_surface_span(
@@ -3552,6 +4036,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                         &program.placements,
                         &owner_index,
                         target,
+                        ordinal,
                         span,
                         ArtifactSurfaceSpanPlacement::SceneRoot(&host_placement),
                         None,
@@ -4714,6 +5199,7 @@ pub(crate) use direct_command_test_support::{
 
 mod chunk_commands;
 mod chunk_placement;
+mod prepared_chunks;
 mod raster_equivalence;
 mod raster_window;
 
@@ -4722,6 +5208,8 @@ pub(crate) use chunk_placement::{
     ArtifactChunkPlacements, ChunkPlacement, ChunkPlacementError, ChunkTranslation,
     place_artifact_chunks,
 };
+pub(crate) use prepared_chunks::PreparedChunks;
+use prepared_chunks::PreparedChunksBuilder;
 
 #[cfg(test)]
 mod raster_test_support;

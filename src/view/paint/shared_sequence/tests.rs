@@ -169,10 +169,9 @@ fn range_snapshot_retains_only_intersecting_blocks_and_survives_cow() {
         2,
         "unrelated block is not retained"
     );
-    assert!(snapshot.shares_with(&sequence.view(1..5).unwrap()));
-    assert!(!snapshot.shares_with(&sequence.view(2..6).unwrap()));
+    assert!(Arc::ptr_eq(&snapshot.blocks()[0].0, &first) && snapshot.blocks()[0].1 == (1..3));
+    assert!(Arc::ptr_eq(&snapshot.blocks()[1].0, &second) && snapshot.blocks()[1].1 == (0..2));
     let mut edited = sequence.clone();
     edited[2] = 99;
-    assert!(!snapshot.shares_with(&edited.view(1..5).unwrap()));
     assert_eq!(snapshot.iter().copied().collect::<Vec<_>>(), [1, 2, 3, 4]);
 }
