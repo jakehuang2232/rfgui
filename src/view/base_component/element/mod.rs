@@ -4698,7 +4698,7 @@ enum InlineIfcRootNodeGeometryKind {
     Span { fragments: Vec<InlineIfcPaintRect> },
     /// Text node owned by the root: per-line rects plus caret stops.
     Text {
-        lines: Vec<TextIfcOwnedLine>,
+        lines: Arc<[TextIfcOwnedLine]>,
         paint_input: Arc<InlineIfcTextPassPaintInput>,
         paint_bounds: InlineIfcPaintRect,
     },
@@ -4761,15 +4761,135 @@ fn inline_ifc_atomic_layout_placement(
     (placement, offset)
 }
 
+/// The plan of `installed` when `candidate` keeps the content and layout it
+/// was shaped with, so only paint can differ between the two.
+fn inline_ifc_plan_of_same_shape<'a>(
+    installed: Option<&'a ElementInlineIfcRootInstall>,
+    candidate: &InlineIfcCacheKey,
+) -> Option<&'a [InlineIfcNodeInstallOp]> {
+    installed
+        .filter(|install| {
+            install.cache_key.content == candidate.content
+                && install.cache_key.layout == candidate.layout
+        })
+        .map(|install| install.plan.as_slice())
+}
+
+/// The plan of `installed` repainted for `candidate`, when the two share
+/// their shape and the plan installs only text, at the nodes `collected`
+/// lists. Everything such a plan holds follows from the shape except each
+/// payload's brush, which the paint key of `candidate` gives. A span or an
+/// atomic box reads the shaped context, so their plans are built in full.
+fn repainted_inline_ifc_text_plan(
+    installed: &ElementInlineIfcRootInstall,
+    candidate: &InlineIfcCacheKey,
+    collected: &ElementInlineIfcMetadataCollectorOutput,
+    root_key: NodeKey,
+) -> Option<Vec<InlineIfcNodeInstallOp>> {
+    let same_shape_plan = inline_ifc_plan_of_same_shape(Some(installed), candidate)?;
+    let repaints = installed.cache_key.paint != candidate.paint;
+    let mut nodes = collected
+        .node_order
+        .iter()
+        .copied()
+        .filter(|&node_key| node_key != root_key);
+    let mut brushes = candidate.paint.top_level_text_brushes();
+    let plan = same_shape_plan
+        .iter()
+        .map(|op| {
+            let InlineIfcNodeInstallOp::Text {
+                node_key,
+                lines,
+                paint_input,
+                paint_bounds,
+            } = op
+            else {
+                return None;
+            };
+            let (source, brush) = brushes.next()?;
+            if nodes.next() != Some(*node_key)
+                || collected.source_for_node(*node_key) != Some(source)
+            {
+                return None;
+            }
+            Some(InlineIfcNodeInstallOp::Text {
+                node_key: *node_key,
+                lines: lines.clone(),
+                paint_input: if repaints {
+                    Arc::new(paint_input.painted_with(source, brush)?)
+                } else {
+                    paint_input.clone()
+                },
+                paint_bounds: *paint_bounds,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (nodes.next().is_none() && brushes.next().is_none()).then_some(plan)
+}
+
+/// The lines of the text node shaped as `source`, and the bounds of its
+/// glyphs, which fall back to the bounds of the lines.
+fn inline_ifc_text_node_geometry(
+    context: &InlineFormattingContext,
+    snapshot: &InlineIfcTextLayoutSnapshot,
+    source: InlineIfcSourceId,
+) -> (Arc<[TextIfcOwnedLine]>, InlineIfcPaintRect) {
+    let lines = text_ifc_owned_lines_for_source(context, snapshot, source);
+    let glyph_rects = context
+        .source_text_line_rects(source)
+        .into_iter()
+        .map(|(_, rect)| crate::ui::Rect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        })
+        .collect::<Vec<_>>();
+    let glyph_bounds = bounding_rect(&glyph_rects);
+    let bounds = if glyph_bounds.width > 0.0 && glyph_bounds.height > 0.0 {
+        glyph_bounds
+    } else {
+        bounding_rect(&lines.iter().map(|line| line.rect).collect::<Vec<_>>())
+    };
+    (
+        lines.into(),
+        InlineIfcPaintRect {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+        },
+    )
+}
+
+/// `same_shape_plan` is the plan installed from the same content and layout,
+/// if there is one. Text geometry reads nothing else, so its text nodes keep
+/// their lines and bounds instead of walking every caret stop and glyph
+/// again.
 fn inline_ifc_root_geometry(
     context: Option<&InlineFormattingContext>,
     arena: &NodeArena,
     sources_by_node: &FxHashMap<NodeKey, InlineIfcSourceId>,
     node_order: &[NodeKey],
     root_key: NodeKey,
+    same_shape_plan: Option<&[InlineIfcNodeInstallOp]>,
 ) -> Option<InlineIfcRootGeometry> {
     let _profile = layout_profile_scope(LayoutPlaceTiming::InlineIfcGeometry);
     let context = context?;
+    // Both plans list their nodes in collector order.
+    let mut installed_text = same_shape_plan
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|op| match op {
+            InlineIfcNodeInstallOp::Text {
+                node_key,
+                lines,
+                paint_bounds,
+                ..
+            } => Some((*node_key, lines, *paint_bounds)),
+            _ => None,
+        })
+        .peekable();
     let snapshot = context.text_layout_snapshot_ref();
     let content_top_offset = snapshot
         .lines
@@ -4802,38 +4922,14 @@ fn inline_ifc_root_geometry(
         let source = sources_by_node.get(&node_key).copied()?;
         let node = arena.get(node_key)?;
         if node.element.as_any().is::<Text>() {
-            let lines = text_ifc_owned_lines_for_source(context, &snapshot, source);
             let paint_input = context.text_pass_paint_input_for_source(source);
-            let glyph_rects = context
-                .source_text_line_rects(source)
-                .into_iter()
-                .map(|(_, rect)| crate::ui::Rect {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: rect.height,
-                })
-                .collect::<Vec<_>>();
-            let glyph_bounds = bounding_rect(&glyph_rects);
-            let paint_bounds = if glyph_bounds.width > 0.0 && glyph_bounds.height > 0.0 {
-                InlineIfcPaintRect {
-                    x: glyph_bounds.x,
-                    y: glyph_bounds.y,
-                    width: glyph_bounds.width,
-                    height: glyph_bounds.height,
-                }
-            } else {
-                let fallback =
-                    bounding_rect(&lines.iter().map(|line| line.rect).collect::<Vec<_>>());
-                InlineIfcPaintRect {
-                    x: fallback.x,
-                    y: fallback.y,
-                    width: fallback.width,
-                    height: fallback.height,
-                }
-            };
+            let (lines, paint_bounds) =
+                match installed_text.next_if(|(installed, ..)| *installed == node_key) {
+                    Some((_, lines, paint_bounds)) => (lines.clone(), paint_bounds),
+                    None => inline_ifc_text_node_geometry(context, snapshot, source),
+                };
             merge(paint_bounds, &mut content);
-            for line in &lines {
+            for line in lines.iter() {
                 merge(
                     InlineIfcPaintRect {
                         x: line.rect.x,
@@ -4959,7 +5055,7 @@ fn build_inline_ifc_install_plan(
                 }
                 plan.push(InlineIfcNodeInstallOp::Text {
                     node_key,
-                    lines: lines.into(),
+                    lines,
                     paint_input,
                     paint_bounds,
                 });
@@ -5792,7 +5888,7 @@ impl Element {
                 // Children or paint inputs changed without a measure pass:
                 // fall through to a full reshape, clearing the stale install
                 // first.
-                for node_key in install.installed_nodes {
+                for &node_key in &install.installed_nodes {
                     clear_inline_ifc_node_install(arena, node_key);
                 }
                 match self.compute_inline_ifc_plan(
@@ -5800,6 +5896,7 @@ impl Element {
                     rebuild_inner_width,
                     placement.viewport_width,
                     placement.viewport_height,
+                    Some(&install),
                 ) {
                     Some((cache_key, children, top_offset, content_size, plan)) => (
                         cache_key,
@@ -5820,6 +5917,7 @@ impl Element {
                     inner_width,
                     placement.viewport_width,
                     placement.viewport_height,
+                    None,
                 ) {
                     Some((cache_key, children, top_offset, content_size, plan)) => (
                         cache_key,
@@ -5955,6 +6053,7 @@ impl Element {
         inner_width: f32,
         viewport_width: f32,
         viewport_height: f32,
+        installed: Option<&ElementInlineIfcRootInstall>,
     ) -> Option<(
         InlineIfcCacheKey,
         Vec<NodeKey>,
@@ -5982,6 +6081,25 @@ impl Element {
             p.ifc_candidate_calls += 1;
             p.ifc_candidate_rebuilt += usize::from(candidate.rebuilt);
         });
+        if let Some(installed) = installed
+            && let Some(plan) = repainted_inline_ifc_text_plan(
+                installed,
+                &candidate.cache_key,
+                &collected,
+                root_key,
+            )
+        {
+            self.inline_ifc_layout_call_site
+                .cache
+                .release_derived_caches(&candidate.cache_key);
+            return Some((
+                candidate.cache_key,
+                self.children.clone(),
+                installed.content_top_offset,
+                installed.content_size,
+                plan,
+            ));
+        }
         let geometry = inline_ifc_root_geometry(
             self.inline_ifc_layout_call_site
                 .cache
@@ -5990,6 +6108,7 @@ impl Element {
             &collected.sources_by_node,
             &collected.node_order,
             root_key,
+            inline_ifc_plan_of_same_shape(installed, &candidate.cache_key),
         )?;
         let top_offset = geometry.content_top_offset;
         let content_size = geometry.content_size;
@@ -6366,6 +6485,10 @@ impl Element {
             &collected.sources_by_node,
             &collected.node_order,
             root_key,
+            inline_ifc_plan_of_same_shape(
+                self.inline_ifc_layout_call_site.current.as_deref(),
+                &candidate.cache_key,
+            ),
         ) else {
             self.inline_ifc_layout_call_site.pending = None;
             return None;

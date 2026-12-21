@@ -362,6 +362,21 @@ pub(crate) struct InlineIfcPaintKey {
     pub(crate) items: Vec<InlineIfcPaintKeyItem>,
 }
 
+impl InlineIfcPaintKey {
+    /// The brush of each text item that is not inside a span, in order.
+    pub(crate) fn top_level_text_brushes(
+        &self,
+    ) -> impl Iterator<Item = (InlineIfcSourceId, [u8; 4])> + '_ {
+        self.items.iter().filter_map(|item| match item {
+            InlineIfcPaintKeyItem::Text {
+                source,
+                paint_style,
+            } => Some((*source, paint_style.brush)),
+            _ => None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum InlineIfcPaintKeyItem {
     Text {
@@ -1545,6 +1560,19 @@ impl InlineIfcTextPassPaintInput {
     pub(crate) fn source_of(&self, glyph: &InlineIfcTextPassGlyphInput) -> InlineIfcSourceId {
         self.batch_of(glyph).source
     }
+
+    /// This payload with `brush` as the brush of `source`, when it holds
+    /// the glyphs of that text source alone. A text source has one brush.
+    pub(crate) fn painted_with(&self, source: InlineIfcSourceId, brush: [u8; 4]) -> Option<Self> {
+        if self.batches.iter().any(|batch| batch.source != source) {
+            return None;
+        }
+        let mut painted = self.clone();
+        for batch in &mut painted.batches {
+            batch.batch_key.brush = brush;
+        }
+        Some(painted)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1986,6 +2014,14 @@ impl InlineFormattingContext {
 
     pub(crate) fn decoration_fragments(&self) -> Vec<InlineIfcDecorationFragment> {
         let mut fragments = Vec::new();
+        // Only spans have fragments. Plain text skips the glyph walks below.
+        if !self
+            .source_ranges
+            .iter()
+            .any(|source| source.kind == InlineIfcSourceKind::Span)
+        {
+            return fragments;
+        }
         let glyphs = self.glyph_items_ref();
         let inline_boxes = self.inline_box_placements();
         let mut run_metrics = HashMap::<usize, (f32, f32)>::new();
