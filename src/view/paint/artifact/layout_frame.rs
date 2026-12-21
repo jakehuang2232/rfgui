@@ -157,14 +157,15 @@ impl PreparedTextIdentity {
 }
 
 impl PreparedTextOp {
-    /// This op translated by `delta`. Translation preserves every validated
+    /// Translates this op by `delta`. Translation preserves every validated
     /// relation, so the frozen identity is translated alongside instead of
-    /// re-derived from the glyph run.
-    pub(crate) fn translated(&self, delta: [f32; 2]) -> Option<Self> {
+    /// re-derived from the glyph run. The glyph run moves where it is unless
+    /// another op shares it. On `None` the op is unchanged.
+    pub(crate) fn translate(&mut self, delta: [f32; 2]) -> Option<()> {
         let identity = self
             .identity
             .translated(&|bits| translated_point_bits(bits, delta))?;
-        let mut params = self.params.as_ref().clone();
+        let params = Arc::make_mut(&mut self.params);
         for (fragment, translated) in params.fragments.iter_mut().zip(identity.fragments.iter()) {
             fragment.origin = translated.origin_bits.map(f32::from_bits);
         }
@@ -176,10 +177,8 @@ impl PreparedTextOp {
         {
             glyph.final_paint_pos = translated.final_paint_pos_bits.map(f32::from_bits);
         }
-        Some(Self {
-            params: Arc::new(params),
-            identity,
-        })
+        self.identity = identity;
+        Some(())
     }
 }
 

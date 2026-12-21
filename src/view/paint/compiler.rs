@@ -4461,12 +4461,9 @@ pub(crate) fn localize_artifact_surface_op(
             .map(PaintOp::scrollbar_overlay)
             .ok_or_else(invalid),
         PaintOp::PreparedText(text) => {
-            if text.params.scissor_rect.is_some() || text.params.stencil_clip_id.is_some() {
-                return Err(ArtifactSurfaceLocalizationError::EmbeddedClip(kind));
-            }
-            text.translated(delta)
-                .map(PaintOp::PreparedText)
-                .ok_or_else(invalid)
+            let mut localized = text.clone();
+            translate_artifact_surface_text(&mut localized, delta)?;
+            Ok(PaintOp::PreparedText(localized))
         }
         PaintOp::PreparedImage(image) => {
             let mut localized = image.clone();
@@ -4481,23 +4478,45 @@ pub(crate) fn localize_artifact_surface_op(
     }
 }
 
+/// Text with its own clip is not translatable: clip localization belongs to
+/// the coverage closure.
+fn translate_artifact_surface_text(
+    text: &mut PreparedTextOp,
+    delta: [f32; 2],
+) -> Result<(), ArtifactSurfaceLocalizationError> {
+    let kind = ArtifactSurfacePaintOpKind::Text;
+    if text.params.scissor_rect.is_some() || text.params.stencil_clip_id.is_some() {
+        return Err(ArtifactSurfaceLocalizationError::EmbeddedClip(kind));
+    }
+    text.translate(delta)
+        .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))
+}
+
 /// [`localize_artifact_surface_op`] over a command its caller owns. A
-/// rectangle moves where it is; every other command is replaced by its
-/// translated form. On an error the command may already have moved.
+/// rectangle and a glyph run nothing else holds move where they are; every
+/// other command is replaced by its translated form. On an error the command
+/// may already have moved.
 pub(crate) fn localize_artifact_surface_op_in_place(
     op: &mut PaintOp,
     delta: [f32; 2],
 ) -> Result<(), ArtifactSurfaceLocalizationError> {
-    let PaintOp::DrawRect(rect) = op else {
-        *op = localize_artifact_surface_op(op, delta)?;
-        return Ok(());
-    };
     if delta.into_iter().any(|value| !value.is_finite()) {
         return Err(ArtifactSurfaceLocalizationError::NonFiniteTranslation);
     }
-    translate_nested_scroll_position(&mut rect.params.position, delta).ok_or(
-        ArtifactSurfaceLocalizationError::InvalidLocalizedOp(ArtifactSurfacePaintOpKind::DrawRect),
-    )
+    match op {
+        PaintOp::DrawRect(rect) => {
+            translate_nested_scroll_position(&mut rect.params.position, delta).ok_or(
+                ArtifactSurfaceLocalizationError::InvalidLocalizedOp(
+                    ArtifactSurfacePaintOpKind::DrawRect,
+                ),
+            )
+        }
+        PaintOp::PreparedText(text) => translate_artifact_surface_text(text, delta),
+        _ => {
+            *op = localize_artifact_surface_op(op, delta)?;
+            Ok(())
+        }
+    }
 }
 
 fn neutralize_artifact_surface_opacity(
