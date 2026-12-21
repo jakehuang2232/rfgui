@@ -9,10 +9,9 @@ fn image_and_svg_compile_with_validated_inherited_contents_clip() {
         add_inherited_contents_clip(&mut artifact, [2, 3, 20, 10]);
         let mut graph = compiled_whole_frame_graph(&artifact);
         let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-        let passes =
-            graph.test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>();
-        assert_eq!(passes.len(), 1, "{name} inherited clip must compile");
-        let snapshot = passes[0].test_snapshot();
+        let snapshots = graph.test_texture_composite_snapshots();
+        assert_eq!(snapshots.len(), 1, "{name} inherited clip must compile");
+        let snapshot = &snapshots[0];
         assert!(snapshot.explicit_scissor_rect.is_none());
         assert_eq!(snapshot.effective_scissor_rect, Some([2, 3, 20, 10]));
     }
@@ -55,12 +54,9 @@ fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
 
     let mut graph = compiled_whole_frame_graph(&artifact);
     let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-    let passes = graph.test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>();
-    assert_eq!(passes.len(), 1);
-    assert_eq!(
-        passes[0].test_snapshot().effective_scissor_rect,
-        Some([20, 30, 30, 30])
-    );
+    let snapshots = graph.test_texture_composite_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].effective_scissor_rect, Some([20, 30, 30, 30]));
 
     let mut empty = artifact;
     empty
@@ -69,11 +65,9 @@ fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
         .find(|snapshot| snapshot.id == contents)
         .expect("contents clip")
         .geometry = crate::view::compositor::property_tree::ClipGeometry::Viewport([20, 30, 0, 0]);
-    let mut graph = compiled_whole_frame_graph(&empty);
+    let graph = compiled_whole_frame_graph(&empty);
     assert!(
-        graph
-            .test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>()
-            .is_empty(),
+        graph.test_texture_composite_snapshots().is_empty(),
         "explicit empty contents clip must suppress the clipped pass"
     );
 }
@@ -128,12 +122,9 @@ fn nested_self_replace_escapes_ancestor_contents_intersection() {
 
     let mut graph = compiled_whole_frame_graph(&artifact);
     let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-    let passes = graph.test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>();
-    assert_eq!(passes.len(), 1);
-    assert_eq!(
-        passes[0].test_snapshot().effective_scissor_rect,
-        Some([5, 6, 80, 70])
-    );
+    let snapshots = graph.test_texture_composite_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].effective_scissor_rect, Some([5, 6, 80, 70]));
 }
 
 #[test]

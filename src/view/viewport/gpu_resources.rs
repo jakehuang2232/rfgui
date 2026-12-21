@@ -344,6 +344,7 @@ impl Viewport {
         self.reclaim_idle_rect_instance_buffers();
         self.reclaim_idle_composite_layer_geometry_buffers();
         self.reclaim_idle_text_globals_buffers();
+        self.reclaim_idle_texture_composite_draw_buffers();
     }
 
     pub(crate) fn touch_persistent_render_targets(
@@ -752,6 +753,7 @@ impl Viewport {
         self.release_rect_instance_buffers();
         self.release_composite_layer_geometry_buffers();
         self.release_text_globals_buffers();
+        self.release_texture_composite_draw_buffers();
         self.gpu.upload_staging_belt = None;
         #[cfg(not(target_arch = "wasm32"))]
         self.gpu.in_flight_submissions.clear();

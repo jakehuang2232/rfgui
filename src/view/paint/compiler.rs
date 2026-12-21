@@ -4641,7 +4641,7 @@ fn emit_artifact_surface_paint_op(
             let Some(input_target) = ctx.current_target() else {
                 return;
             };
-            graph.add_graphics_pass(TextureCompositePass::new(
+            graph.add_texture_composite_pass(TextureCompositePass::new(
                 placed_texture(op.params),
                 TextureCompositeInput::from_sampled_texture(
                     op.upload.clone(),
@@ -4658,7 +4658,7 @@ fn emit_artifact_surface_paint_op(
             let Some(input_target) = ctx.current_target() else {
                 return;
             };
-            graph.add_graphics_pass(TextureCompositePass::new(
+            graph.add_texture_composite_pass(TextureCompositePass::new(
                 placed_texture(op.params),
                 TextureCompositeInput::from_sampled_texture(
                     op.upload.clone(),

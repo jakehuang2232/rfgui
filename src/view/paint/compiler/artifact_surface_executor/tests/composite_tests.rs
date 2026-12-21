@@ -295,10 +295,7 @@ fn three_surface_roles_emit_only_their_sealed_typed_composites() {
         execution_context(),
     );
 
-    assert_eq!(
-        graph.test_graphics_passes::<TextureCompositePass>().len(),
-        1
-    );
+    assert_eq!(graph.test_texture_composite_snapshots().len(), 1);
     let layers = graph.test_graphics_passes::<CompositeLayerPass>();
     assert_eq!(layers.len(), 2);
     let mut actual_layer_source_origin_bits = layers

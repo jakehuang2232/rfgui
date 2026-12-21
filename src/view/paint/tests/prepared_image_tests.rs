@@ -181,10 +181,9 @@ fn recorder_compiles_real_image_and_svg_descendants_with_parent_contents_clip() 
 
     let mut graph = compiled_whole_frame_graph(&artifact);
     let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-    let passes = graph.test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>();
-    assert_eq!(passes.len(), 2);
-    assert!(passes.iter().all(|pass| {
-        let snapshot = pass.test_snapshot();
+    let snapshots = graph.test_texture_composite_snapshots();
+    assert_eq!(snapshots.len(), 2);
+    assert!(snapshots.iter().all(|snapshot| {
         snapshot.explicit_scissor_rect.is_none() && snapshot.effective_scissor_rect == Some(SCISSOR)
     }));
 }

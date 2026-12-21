@@ -23,6 +23,9 @@ use crate::view::render_pass::render_target::{
     TextureRef, render_target_attachment_view, render_target_msaa_view, render_target_ref,
     render_target_view,
 };
+use crate::view::render_pass::texture_composite_pass::{
+    TextureCompositePass, TextureCompositeRunPass,
+};
 use crate::view::render_pass::{
     ComputeCtx, ComputePass, ComputePassWrapper, GraphicsCtx, GraphicsPass, GraphicsPassWrapper,
     PassNodeDyn, TransferCtx, TransferPass, TransferPassWrapper,
@@ -1160,6 +1163,9 @@ pub struct FrameGraph {
     /// The last pass while it is a rectangle run that later rectangles may
     /// still join.
     open_rect_run: Option<usize>,
+    /// The last pass while it is a texture composite run that later
+    /// composites may still join.
+    open_texture_composite_run: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1311,6 +1317,7 @@ impl FrameGraph {
             build_errors: Vec::new(),
             execute_steps: Vec::new(),
             open_rect_run: None,
+            open_texture_composite_run: None,
         }
     }
 
@@ -1401,6 +1408,35 @@ impl FrameGraph {
         handle
     }
 
+    /// Composites a texture after everything added so far. It joins the
+    /// composite run that is the last pass when it declares the same target
+    /// and depth/stencil use; otherwise it starts a new run.
+    pub fn add_texture_composite_pass(&mut self, composite: TextureCompositePass) -> PassHandle {
+        let composite = match self.open_texture_composite_run {
+            Some(index) if index + 1 == self.passes.len() => {
+                match self.passes[index]
+                    .pass
+                    .as_any_mut()
+                    .downcast_mut::<GraphicsPassWrapper<TextureCompositeRunPass>>()
+                {
+                    Some(wrapper) => match wrapper.pass.try_push(composite) {
+                        Ok(()) => {
+                            self.compiled_graph = None;
+                            self.compiled = false;
+                            return PassHandle(index);
+                        }
+                        Err(composite) => composite,
+                    },
+                    None => composite,
+                }
+            }
+            _ => composite,
+        };
+        let handle = self.add_graphics_pass(TextureCompositeRunPass::new(composite));
+        self.open_texture_composite_run = Some(handle.0);
+        handle
+    }
+
     pub fn add_compute_pass<P: ComputePass + 'static>(&mut self, pass: P) -> PassHandle {
         let name = std::any::type_name::<P>();
         let node = PassNode {
@@ -1452,6 +1488,9 @@ impl FrameGraph {
         // of their own.
         if self.open_rect_run == Some(pass.0) {
             self.open_rect_run = None;
+        }
+        if self.open_texture_composite_run == Some(pass.0) {
+            self.open_texture_composite_run = None;
         }
         Ok(self.add_external_sink(kind, ExternalSinkTarget::Pass(pass)))
     }
@@ -1901,6 +1940,7 @@ impl FrameGraph {
         let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
         let layer_uploads_flushed = ctx.viewport.flush_composite_layer_geometry_uploads();
         let text_uploads_flushed = ctx.viewport.flush_text_globals_uploads();
+        let composite_uploads_flushed = ctx.viewport.flush_texture_composite_uploads();
         #[cfg(feature = "frame-profiling")]
         ctx.viewport.profile_frame_phase("compile");
         let prepare_upload_ms = prepare_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -1908,7 +1948,11 @@ impl FrameGraph {
         self.buffers = buffers;
         self.compiled_graph = Some(compiled_graph);
 
-        if !(rect_uploads_flushed && layer_uploads_flushed && text_uploads_flushed) {
+        if !(rect_uploads_flushed
+            && layer_uploads_flushed
+            && text_uploads_flushed
+            && composite_uploads_flushed)
+        {
             return Err(FrameGraphError::Execution(
                 "per-frame storage upload requires an active frame".into(),
             ));
@@ -1981,13 +2025,18 @@ impl FrameGraph {
         let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
         let layer_uploads_flushed = ctx.viewport.flush_composite_layer_geometry_uploads();
         let text_uploads_flushed = ctx.viewport.flush_text_globals_uploads();
+        let composite_uploads_flushed = ctx.viewport.flush_texture_composite_uploads();
         profile.prepare_upload_ms = prepare_started_at.elapsed().as_secs_f64() * 1000.0;
         profile.prepare_pass_count = self.order.len();
         profile.total_ms += profile.prepare_upload_ms;
         self.textures = textures;
         self.buffers = buffers;
         self.compiled_graph = Some(compiled_graph);
-        if !(rect_uploads_flushed && layer_uploads_flushed && text_uploads_flushed) {
+        if !(rect_uploads_flushed
+            && layer_uploads_flushed
+            && text_uploads_flushed
+            && composite_uploads_flushed)
+        {
             return Err(FrameGraphError::Execution(
                 "per-frame storage upload requires an active frame".into(),
             ));
@@ -2033,21 +2082,6 @@ impl FrameGraph {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_graphics_passes_mut<P: crate::view::render_pass::GraphicsPass + 'static>(
-        &mut self,
-    ) -> Vec<&mut P> {
-        self.passes
-            .iter_mut()
-            .filter_map(|node| {
-                node.pass
-                    .as_any_mut()
-                    .downcast_mut::<crate::view::render_pass::GraphicsPassWrapper<P>>()
-                    .map(|wrapper| &mut wrapper.pass)
-            })
-            .collect()
-    }
-
-    #[cfg(test)]
     pub(crate) fn test_rect_pass_snapshots(
         &self,
     ) -> Vec<crate::view::render_pass::draw_rect_pass::RectPassTestSnapshot> {
@@ -2057,6 +2091,22 @@ impl FrameGraph {
                 node.pass
                     .as_any()
                     .downcast_ref::<GraphicsPassWrapper<RectRunPass>>()
+            })
+            .flat_map(|wrapper| wrapper.pass.test_snapshots())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_texture_composite_snapshots(
+        &self,
+    ) -> Vec<crate::view::render_pass::texture_composite_pass::TextureCompositePassTestSnapshot>
+    {
+        self.passes
+            .iter()
+            .filter_map(|node| {
+                node.pass
+                    .as_any()
+                    .downcast_ref::<GraphicsPassWrapper<TextureCompositeRunPass>>()
             })
             .flat_map(|wrapper| wrapper.pass.test_snapshots())
             .collect()
@@ -2121,13 +2171,14 @@ impl FrameGraph {
             if let Some(wrapper) = node
                 .pass
                 .as_any()
-                .downcast_ref::<crate::view::render_pass::GraphicsPassWrapper<
-                    crate::view::render_pass::TextureCompositePass,
-                >>()
+                .downcast_ref::<GraphicsPassWrapper<TextureCompositeRunPass>>()
             {
-                pass_payloads.push(FramePassTestPayload::TextureComposite(
-                    wrapper.pass.test_snapshot(),
-                ));
+                pass_payloads.extend(
+                    wrapper
+                        .pass
+                        .test_snapshots()
+                        .map(FramePassTestPayload::TextureComposite),
+                );
                 continue;
             }
             if let Some(wrapper) = node

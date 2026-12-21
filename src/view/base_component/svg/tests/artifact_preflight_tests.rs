@@ -58,10 +58,5 @@ fn actual_svg_artifact_compiles_after_arena_drop_and_forced_registry_removal() {
     let target = ctx.allocate_target(&mut graph);
     ctx.set_current_target(target);
     let _ = crate::view::paint::compile_artifact(&artifact, &mut graph, ctx);
-    assert_eq!(
-        graph
-            .test_graphics_passes::<crate::view::render_pass::TextureCompositePass>()
-            .len(),
-        1
-    );
+    assert_eq!(graph.test_texture_composite_snapshots().len(), 1);
 }

@@ -1,34 +1,54 @@
 use crate::view::ImageSampling;
+use crate::view::frame_graph::PrepareContext;
 use crate::view::frame_graph::slot::{InSlot, OutSlot};
 use crate::view::frame_graph::texture_resource::TextureResource;
-use crate::view::frame_graph::{BufferDesc, BufferResource, PrepareContext};
 use crate::view::frame_graph::{
-    BufferReadUsage, FrameResourceContext, GraphicsColorAttachmentOps, GraphicsPassBuilder,
-    GraphicsPassMergePolicy, GraphicsRecordContext,
+    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, GraphicsRecordContext,
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
     GraphicsPassContext as RenderPassContext, ResolvedTextureRef, render_target_raster_scale,
     render_target_sample_count, render_target_view,
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
+    resolve_texture_ref_with_view,
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use crate::view::sampled_texture::SampledTextureUpload;
+use std::borrow::Borrow;
 use std::hash::{Hash, Hasher};
+use wgpu::util::DeviceExt;
 
+/// One texture composite as an emitter describes it. It reaches the frame
+/// graph through [`FrameGraph::add_texture_composite_pass`], which appends it
+/// to a [`TextureCompositeRunPass`].
+///
+/// [`FrameGraph::add_texture_composite_pass`]: crate::view::frame_graph::FrameGraph::add_texture_composite_pass
 pub struct TextureCompositePass {
     params: TextureCompositeParams,
-    pixel_preserving: bool,
-    uniform: TextureCompositeUniform,
-    #[cfg(test)]
-    explicit_scissor_rect: Option<[u32; 4]>,
-    #[cfg(test)]
-    force_transient_geometry_fallback: bool,
-    uniform_buffer: TextureCompositeUniformBufferOut,
-    vertex_buffer: TextureCompositeVertexBufferOut,
-    index_buffer: TextureCompositeIndexBufferOut,
     input: TextureCompositeInput,
     output: TextureCompositeOutput,
+}
+
+/// Consecutive texture composites drawn into one target, as one logical
+/// pass.
+///
+/// A run declares its target once, still declaring every source and mask it
+/// samples, and resolves the target once per frame. Each composite keeps its
+/// own geometry, uniform, sampling, pipeline, scissor and stencil reference,
+/// recorded in order exactly as separate passes would be. Geometry and
+/// uniforms go to per-frame viewport streams uploaded once for the frame; a
+/// composite records a bind group and one draw. A run only grows while
+/// nothing else was added to the graph, so the composites it holds were
+/// adjacent in the same render pass anyway.
+pub struct TextureCompositeRunPass {
+    composites: Vec<TextureCompositePass>,
+    uses_depth_stencil: bool,
+    output: RenderTargetOut,
+    /// The target as `prepare` resolved it this frame.
+    target: Option<PreparedCompositeTarget>,
+    /// One entry per composite, resolved by `prepare`; `None` when it could
+    /// not be prepared.
+    prepared: Vec<Option<PreparedComposite>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,17 +116,6 @@ pub type TextureCompositeSourceIn = InSlot<TextureResource, TextureCompositeSour
 pub struct TextureCompositeMaskTag;
 pub type TextureCompositeMaskIn = InSlot<TextureResource, TextureCompositeMaskTag>;
 
-#[derive(Clone, Copy)]
-pub struct TextureCompositeUniformBufferTag;
-pub type TextureCompositeUniformBufferOut =
-    OutSlot<BufferResource, TextureCompositeUniformBufferTag>;
-#[derive(Clone, Copy)]
-pub struct TextureCompositeVertexBufferTag;
-pub type TextureCompositeVertexBufferOut = OutSlot<BufferResource, TextureCompositeVertexBufferTag>;
-#[derive(Clone, Copy)]
-pub struct TextureCompositeIndexBufferTag;
-pub type TextureCompositeIndexBufferOut = OutSlot<BufferResource, TextureCompositeIndexBufferTag>;
-
 #[derive(Default)]
 pub struct TextureCompositeInput {
     pub source: TextureCompositeSourceIn,
@@ -151,7 +160,7 @@ pub struct TextureCompositeOutput {
 
 #[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-struct TextureCompositeUniform {
+pub(crate) struct TextureCompositeUniform {
     use_mask: f32,
     source_is_premultiplied: f32,
     opacity: f32,
@@ -168,6 +177,21 @@ struct TextureCompositeUniform {
     nine_patch_knockout_rect: [f32; 4],
     nine_patch_knockout_radii: [f32; 4],
 }
+
+/// One composite's uniform in the frame's uniform stream, padded to 256
+/// bytes: the largest dynamic-offset alignment a device may require.
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub(crate) struct TextureCompositeDrawUniform {
+    params: TextureCompositeUniform,
+    _pad: [f32; 36],
+}
+
+const _: () = assert!(std::mem::size_of::<TextureCompositeDrawUniform>() == 256);
+
+/// The bytes of one composite's uniform the shader reads at its offset.
+pub(crate) const TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE: u64 =
+    std::mem::size_of::<TextureCompositeUniform>() as u64;
 
 impl TextureCompositeUniform {
     fn new(params: &TextureCompositeParams, layer_origin: [f32; 2]) -> Self {
@@ -202,11 +226,18 @@ impl TextureCompositeUniform {
             nine_patch_knockout_radii: knockout.radii,
         }
     }
+
+    fn padded(self) -> TextureCompositeDrawUniform {
+        TextureCompositeDrawUniform {
+            params: self,
+            _pad: [0.0; 36],
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-struct CompositeVertex {
+pub(crate) struct CompositeVertex {
     position: [f32; 2],
     source_uv: [f32; 2],
     mask_uv: [f32; 2],
@@ -214,6 +245,15 @@ struct CompositeVertex {
     /// interpolates its texture coordinates perspective-correctly.
     clip_w: f32,
 }
+
+/// Where one composite's geometry and uniform sit in this frame's streams.
+pub(crate) struct TextureCompositeDraw {
+    pub(crate) base_vertex: i32,
+    pub(crate) uniform_offset: u32,
+}
+
+/// Two triangles over a composite's four vertices, shared by every draw.
+const QUAD_INDICES: [u16; 6] = [0, 1, 2, 0, 2, 3];
 
 struct TextureCompositeResources {
     resource_scope_id: u64,
@@ -223,18 +263,64 @@ struct TextureCompositeResources {
     bind_group_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
+    index_buffer: wgpu::Buffer,
     pipeline_format: wgpu::TextureFormat,
     pipeline_sample_count: u32,
     bind_groups: rustc_hash::FxHashMap<CompositeBindingKey, CachedCompositeBinding>,
+    /// The uniform buffer every cached bind group binds. Replacing it drops
+    /// them all.
+    bound_uniform: Option<wgpu::Buffer>,
     frame_epoch: u64,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 struct CompositeBindingKey {
     source: wgpu::TextureView,
     mask: wgpu::TextureView,
-    uniform: wgpu::Buffer,
     nearest: bool,
+}
+
+/// Looks a binding up by borrowed views, so a hit clones nothing.
+trait CompositeBindingLookup {
+    fn parts(&self) -> (&wgpu::TextureView, &wgpu::TextureView, bool);
+}
+
+impl CompositeBindingLookup for CompositeBindingKey {
+    fn parts(&self) -> (&wgpu::TextureView, &wgpu::TextureView, bool) {
+        (&self.source, &self.mask, self.nearest)
+    }
+}
+
+impl CompositeBindingLookup for (&wgpu::TextureView, &wgpu::TextureView, bool) {
+    fn parts(&self) -> (&wgpu::TextureView, &wgpu::TextureView, bool) {
+        (self.0, self.1, self.2)
+    }
+}
+
+impl Hash for CompositeBindingKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl Hash for dyn CompositeBindingLookup + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn CompositeBindingLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn CompositeBindingLookup + '_ {}
+
+impl<'a> Borrow<dyn CompositeBindingLookup + 'a> for CompositeBindingKey {
+    fn borrow(&self) -> &(dyn CompositeBindingLookup + 'a) {
+        self
+    }
 }
 
 struct CachedCompositeBinding {
@@ -242,10 +328,12 @@ struct CachedCompositeBinding {
     last_used_frame: u64,
 }
 
-const MAX_COMPOSITE_BIND_GROUPS: usize = 1024;
 const MAX_COMPOSITE_BIND_GROUP_UNUSED_FRAMES: u64 = 2;
 
 impl TextureCompositeResources {
+    /// The bind group sampling `source` and `mask` with this frame's uniform
+    /// stream bound at a dynamic offset. Every composite seen in the last few
+    /// frames keeps its bind group, however many there are.
     fn bind_group(
         &mut self,
         device: &wgpu::Device,
@@ -253,16 +341,23 @@ impl TextureCompositeResources {
         mask: &wgpu::TextureView,
         uniform: &wgpu::Buffer,
         nearest: bool,
-    ) -> wgpu::BindGroup {
-        let key = CompositeBindingKey {
-            source: source.clone(),
-            mask: mask.clone(),
-            uniform: uniform.clone(),
-            nearest,
-        };
-        if let Some(entry) = self.bind_groups.get_mut(&key) {
-            entry.last_used_frame = self.frame_epoch;
-            return entry.group.clone();
+    ) -> &wgpu::BindGroup {
+        if self.bound_uniform.as_ref() != Some(uniform) {
+            self.bind_groups.clear();
+            self.bound_uniform = Some(uniform.clone());
+        }
+        let lookup = (source, mask, nearest);
+        let frame_epoch = self.frame_epoch;
+        if self
+            .bind_groups
+            .contains_key(&lookup as &dyn CompositeBindingLookup)
+        {
+            let entry = self
+                .bind_groups
+                .get_mut(&lookup as &dyn CompositeBindingLookup)
+                .expect("binding was just found");
+            entry.last_used_frame = frame_epoch;
+            return &entry.group;
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("TextureComposite Bind Group"),
@@ -286,21 +381,27 @@ impl TextureCompositeResources {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: uniform.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE),
+                    }),
                 },
             ],
         });
         crate::ui::work_profile::count(|p| p.composite_bind_group_creations += 1);
-        if self.bind_groups.len() < MAX_COMPOSITE_BIND_GROUPS {
-            self.bind_groups.insert(
-                key,
-                CachedCompositeBinding {
-                    group: group.clone(),
-                    last_used_frame: self.frame_epoch,
-                },
-            );
-        }
-        group
+        &self
+            .bind_groups
+            .entry(CompositeBindingKey {
+                source: source.clone(),
+                mask: mask.clone(),
+                nearest,
+            })
+            .or_insert(CachedCompositeBinding {
+                group,
+                last_used_frame: frame_epoch,
+            })
+            .group
     }
 
     fn begin_frame(&mut self) {
@@ -312,26 +413,60 @@ impl TextureCompositeResources {
     }
 }
 
+/// The run's target as every composite's prepare needs it.
+struct PreparedCompositeTarget {
+    meta: ResolvedTextureRef,
+    scale: f32,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+}
+
+/// Outcome of preparing one composite for the current frame.
+enum PreparedComposite {
+    /// The target has no pixels: nothing is drawn.
+    Empty,
+    Draw(PreparedCompositeDraw),
+}
+
+/// What recording one composite needs: its views as `prepare` acquired
+/// them, its dynamic state and its place in the frame's streams.
+struct PreparedCompositeDraw {
+    /// `None` when the source is sampled, or was not acquired at preparation.
+    source_view: Option<wgpu::TextureView>,
+    mask_view: Option<wgpu::TextureView>,
+    pixel_preserving: bool,
+    pipeline: CompositePipeline,
+    /// Target-physical scissor `[x, y, width, height]`.
+    scissor: [u32; 4],
+    stencil_reference: u32,
+    draw: TextureCompositeDraw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompositePipeline {
+    NoDepth,
+    DepthNoStencil,
+    StencilTest,
+}
+
+impl CompositePipeline {
+    fn select(resources: &TextureCompositeResources, pipeline: Self) -> &wgpu::RenderPipeline {
+        match pipeline {
+            Self::NoDepth => &resources.pipeline_no_depth,
+            Self::DepthNoStencil => &resources.pipeline_depth_no_stencil,
+            Self::StencilTest => &resources.pipeline_stencil_test,
+        }
+    }
+}
+
 impl TextureCompositePass {
     pub fn new(
         params: TextureCompositeParams,
         input: TextureCompositeInput,
         output: TextureCompositeOutput,
     ) -> Self {
-        #[cfg(test)]
-        let explicit_scissor_rect = params.scissor_rect;
-        let uniform = TextureCompositeUniform::new(&params, [0.0, 0.0]);
         Self {
             params,
-            pixel_preserving: false,
-            uniform,
-            #[cfg(test)]
-            explicit_scissor_rect,
-            #[cfg(test)]
-            force_transient_geometry_fallback: false,
-            uniform_buffer: TextureCompositeUniformBufferOut::default(),
-            vertex_buffer: TextureCompositeVertexBufferOut::default(),
-            index_buffer: TextureCompositeIndexBufferOut::default(),
             input,
             output,
         }
@@ -357,7 +492,7 @@ impl TextureCompositePass {
                 .params
                 .nine_patch
                 .map(|nine_patch| nine_patch.tint.map(f32::to_bits)),
-            explicit_scissor_rect: self.explicit_scissor_rect,
+            explicit_scissor_rect: self.params.scissor_rect,
             effective_scissor_rect: intersect_scissor_rects(
                 self.input.pass_context.logical_scissor_rect(),
                 self.params.scissor_rect,
@@ -379,11 +514,6 @@ impl TextureCompositePass {
             pass_context: self.input.pass_context,
             output_target: self.output.render_target.handle(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn force_transient_geometry_fallback_for_test(&mut self) {
-        self.force_transient_geometry_fallback = true;
     }
 }
 
@@ -420,146 +550,129 @@ pub(crate) struct TextureCompositePassTestSnapshot {
     pub(crate) output_target: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
 }
 
-impl GraphicsPass for TextureCompositePass {
+#[cfg(test)]
+impl TextureCompositeRunPass {
+    pub(crate) fn test_snapshots(
+        &self,
+    ) -> impl Iterator<Item = TextureCompositePassTestSnapshot> + '_ {
+        self.composites
+            .iter()
+            .map(TextureCompositePass::test_snapshot)
+    }
+}
+
+impl TextureCompositeRunPass {
+    /// A run that starts with `composite`.
+    pub fn new(composite: TextureCompositePass) -> Self {
+        Self {
+            uses_depth_stencil: composite.input.pass_context.uses_depth_stencil,
+            output: composite.output.render_target,
+            composites: vec![composite],
+            target: None,
+            prepared: Vec::new(),
+        }
+    }
+
+    /// Appends `composite` when it declares exactly what this run declares:
+    /// the same target and depth/stencil use.
+    pub(crate) fn try_push(
+        &mut self,
+        composite: TextureCompositePass,
+    ) -> Result<(), TextureCompositePass> {
+        if self.uses_depth_stencil != composite.input.pass_context.uses_depth_stencil
+            || self.output.handle() != composite.output.render_target.handle()
+        {
+            return Err(composite);
+        }
+        self.composites.push(composite);
+        Ok(())
+    }
+}
+
+impl GraphicsPass for TextureCompositeRunPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
         // Premultiplied source-over keeps alpha at 1.0 on an opaque target.
         builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
-        self.uniform_buffer = builder.create_buffer(BufferDesc {
-            size: std::mem::size_of::<TextureCompositeUniform>() as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
-            label: Some("TextureComposite Uniform"),
-        });
-        self.vertex_buffer = builder.create_buffer(BufferDesc {
-            size: (std::mem::size_of::<CompositeVertex>() * 4) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
-            label: Some("TextureComposite Vertex"),
-        });
-        self.index_buffer = builder.create_buffer(BufferDesc {
-            size: (std::mem::size_of::<u16>() * 6) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDEX,
-            label: Some("TextureComposite Index"),
-        });
-        builder.read_buffer(&self.uniform_buffer, BufferReadUsage::Uniform);
-        builder.read_buffer(&self.vertex_buffer, BufferReadUsage::Vertex);
-        builder.read_buffer(&self.index_buffer, BufferReadUsage::Index);
-
-        if let Some(handle) = self.input.source.handle() {
-            let source: OutSlot<TextureResource, TextureCompositeSourceTag> =
-                OutSlot::with_handle(handle);
-            builder.read_texture(&mut self.input.source, &source);
+        for composite in &mut self.composites {
+            if let Some(handle) = composite.input.source.handle() {
+                let source: OutSlot<TextureResource, TextureCompositeSourceTag> =
+                    OutSlot::with_handle(handle);
+                builder.read_texture(&mut composite.input.source, &source);
+            }
+            if let Some(handle) = composite.input.mask.handle() {
+                let mask: OutSlot<TextureResource, TextureCompositeMaskTag> =
+                    OutSlot::with_handle(handle);
+                builder.read_texture(&mut composite.input.mask, &mask);
+            }
         }
-        if let Some(handle) = self.input.mask.handle() {
-            let source: OutSlot<TextureResource, TextureCompositeMaskTag> =
-                OutSlot::with_handle(handle);
-            builder.read_texture(&mut self.input.mask, &source);
-        }
-        if let Some(target) = builder.texture_target(&self.output.render_target) {
-            let _ = target;
-            builder.write_color(
-                &self.output.render_target,
-                GraphicsColorAttachmentOps::load(),
-            );
+        if builder.texture_target(&self.output).is_some() {
+            builder.write_color(&self.output, GraphicsColorAttachmentOps::load());
         } else {
             builder.write_surface_color(GraphicsColorAttachmentOps::load());
         }
-        let stencil_clip_id = self.input.pass_context.stencil_clip_id;
-        if self.input.pass_context.uses_depth_stencil {
+        if self.uses_depth_stencil {
             builder.read_output_depth();
             builder.read_output_stencil();
         }
-        let _ = stencil_clip_id;
     }
 
+    /// Resolves the target once for the whole run, then each composite in
+    /// order, staging its geometry and uniform in the frame's streams.
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
+        self.prepared.clear();
+        let handle = self.output.handle();
         let surface_size = ctx.viewport.surface_size();
-        let scale = render_target_raster_scale(ctx, self.output.render_target.handle())
-            .unwrap_or_else(|| ctx.viewport.scale_factor());
-        let resolved = resolve_composite_geometry(
-            &self.params,
-            self.input.source.handle(),
-            self.input
-                .sampled_source
-                .as_ref()
-                .map(SampledTextureUpload::extent),
-            self.input.mask.handle(),
-            self.output.render_target.handle(),
-            ctx,
-            surface_size,
-            scale,
-        );
-        // Freeze the policy with the same resource descriptors as the vertex
-        // upload. Prepare runs each frame, including the transient-buffer path;
-        // execute need not reconstruct geometry just to select a sampler.
-        self.pixel_preserving = resolved.pixel_preserving;
-        let (target_w, target_h) = resolved.target_meta.physical_size;
-        if target_w == 0 || target_h == 0 {
-            return;
+        let target = PreparedCompositeTarget {
+            meta: resolve_texture_ref(handle, ctx, surface_size, None),
+            scale: render_target_raster_scale(ctx, handle)
+                .unwrap_or_else(|| ctx.viewport.scale_factor()),
+            format: ctx.viewport.offscreen_format(),
+            sample_count: handle
+                .and_then(|handle| render_target_sample_count(ctx, handle))
+                .unwrap_or_else(|| ctx.viewport.msaa_sample_count()),
+        };
+        self.prepared.reserve(self.composites.len());
+        for composite in &self.composites {
+            let prepared = composite.prepare(ctx, &target, surface_size);
+            self.prepared.push(prepared);
         }
-
-        self.uniform = TextureCompositeUniform::new(&self.params, resolved.layer_origin);
-        if let Some(handle) = self.uniform_buffer.handle() {
-            let _ = ctx.upload_buffer(handle, 0, bytemuck::bytes_of(&self.uniform));
-        }
-        if let Some(handle) = self.vertex_buffer.handle() {
-            let _ = ctx.upload_buffer(handle, 0, bytemuck::cast_slice(&resolved.vertices));
-        }
-        if let Some(handle) = self.index_buffer.handle() {
-            let _ = ctx.upload_buffer(handle, 0, bytemuck::cast_slice(&resolved.indices));
-        }
+        self.target = Some(target);
     }
 
+    /// Records each prepared composite: a bind group and one draw, with the
+    /// pipeline, scissor and stencil reference set only when they change. A
+    /// composite that was never prepared, or whose textures cannot be bound,
+    /// fails the frame and ends the run, as it ended the group when it was a
+    /// pass of its own.
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        let source_view = if let Some(source_handle) = self.input.source.handle() {
-            let Some(source_view) = render_target_view(ctx.frame_resources(), source_handle) else {
-                ctx.mark_execution_failed();
-                return;
-            };
-            source_view
-        } else if let Some(sampled_source) = self.input.sampled_source.as_ref() {
-            if !ctx.viewport().ensure_sampled_texture(sampled_source) {
-                ctx.mark_execution_failed();
-                return;
-            }
-            let Some(source_view) = ctx.viewport().sampled_texture_view(sampled_source.id) else {
-                ctx.mark_execution_failed();
-                return;
-            };
-            source_view
-        } else {
+        let Some(target) = self.target.as_ref() else {
             ctx.mark_execution_failed();
             return;
         };
-        let mask_view = match (self.params.use_mask, self.input.mask.handle()) {
-            (true, Some(handle)) => {
-                let Some(view) = render_target_view(ctx.frame_resources(), handle) else {
-                    ctx.mark_execution_failed();
-                    return;
-                };
-                Some(view)
-            }
-            (true, None) => {
-                ctx.mark_execution_failed();
-                return;
-            }
-            (false, handle) => handle.and_then(|h| render_target_view(ctx.frame_resources(), h)),
+        if self.prepared.len() != self.composites.len() {
+            ctx.mark_execution_failed();
+            return;
+        }
+        if self
+            .prepared
+            .iter()
+            .all(|prepared| matches!(prepared, Some(PreparedComposite::Empty)))
+        {
+            return;
+        }
+        let Some(device) = ctx.viewport().device().cloned() else {
+            ctx.mark_execution_failed();
+            return;
         };
-
-        let device = match ctx.viewport().device() {
-            Some(device) => device.clone(),
-            None => {
-                ctx.mark_execution_failed();
-                return;
-            }
+        let Some((vertex_buffer, uniform_buffer)) = ctx.viewport().texture_composite_buffers()
+        else {
+            ctx.mark_execution_failed();
+            return;
         };
-        let format = ctx.viewport().offscreen_format();
         let resource_scope_id = ctx.viewport().render_resource_scope_id();
-        let sample_count = self
-            .output
-            .render_target
-            .handle()
-            .and_then(|handle| render_target_sample_count(ctx.frame_resources(), handle))
-            .unwrap_or_else(|| ctx.viewport().msaa_sample_count());
+        let format = target.format;
+        let sample_count = target.sample_count;
         with_texture_composite_resources_cache(|cache| {
             let cache_key =
                 texture_composite_resources_key(resource_scope_id, format, sample_count);
@@ -574,189 +687,220 @@ impl GraphicsPass for TextureCompositePass {
             ) {
                 *resources = create_resources(&device, resource_scope_id, format, sample_count);
             }
-
-            let acquired_uniform_buffer = self
-                .uniform_buffer
-                .handle()
-                .and_then(|h| ctx.frame_resources().acquire_buffer(h));
-            let fallback_uniform_buffer;
-            let uniform_buffer = if let Some(buffer) = acquired_uniform_buffer.as_ref() {
-                buffer
-            } else {
-                fallback_uniform_buffer = super::create_transient_buffer(
-                    &device,
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some("TextureComposite Uniform (Fallback)"),
-                        contents: bytemuck::bytes_of(&self.uniform),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    },
-                );
-                &fallback_uniform_buffer
-            };
-
-            let nearest = match self
-                .input
-                .sampled_source
-                .as_ref()
-                .map(|source| source.sampling)
-            {
-                Some(ImageSampling::Nearest) => true,
-                None => self.pixel_preserving,
-                _ => false,
-            };
-            let bind_group = resources.bind_group(
-                &device,
-                &source_view,
-                mask_view.as_ref().unwrap_or(&source_view),
-                uniform_buffer,
-                nearest,
-            );
-
-            #[cfg(test)]
-            let force_transient_geometry_fallback = self.force_transient_geometry_fallback;
-            #[cfg(not(test))]
-            let force_transient_geometry_fallback = false;
-            let acquired_vertex_buffer = (!force_transient_geometry_fallback)
-                .then(|| {
-                    self.vertex_buffer
-                        .handle()
-                        .and_then(|h| ctx.frame_resources().acquire_buffer(h))
-                })
-                .flatten();
-            let acquired_index_buffer = (!force_transient_geometry_fallback)
-                .then(|| {
-                    self.index_buffer
-                        .handle()
-                        .and_then(|h| ctx.frame_resources().acquire_buffer(h))
-                })
-                .flatten();
-            let fallback_vertex_buffer;
-            let fallback_index_buffer;
-            let (vertex_buffer, index_buffer): (&wgpu::Buffer, &wgpu::Buffer) =
-                if let (Some(vb), Some(ib)) = (
-                    acquired_vertex_buffer.as_ref(),
-                    acquired_index_buffer.as_ref(),
-                ) {
-                    (vb, ib)
-                } else {
-                    let surface_size = ctx.viewport().surface_size();
-                    let scale = render_target_raster_scale(
-                        ctx.frame_resources(),
-                        self.output.render_target.handle(),
-                    )
-                    .unwrap_or_else(|| ctx.viewport().scale_factor());
-                    let resolved = resolve_composite_geometry(
-                        &self.params,
-                        self.input.source.handle(),
-                        self.input
-                            .sampled_source
-                            .as_ref()
-                            .map(SampledTextureUpload::extent),
-                        self.input.mask.handle(),
-                        self.output.render_target.handle(),
-                        ctx.frame_resources(),
-                        surface_size,
-                        scale,
-                    );
-                    fallback_vertex_buffer = super::create_transient_buffer(
-                        &device,
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("TextureComposite Vertex (Fallback)"),
-                            contents: bytemuck::cast_slice(&resolved.vertices),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        },
-                    );
-                    fallback_index_buffer = super::create_transient_buffer(
-                        &device,
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("TextureComposite Index (Fallback)"),
-                            contents: bytemuck::cast_slice(&resolved.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        },
-                    );
-                    (&fallback_vertex_buffer, &fallback_index_buffer)
+            ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
+            ctx.set_index_buffer(resources.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+            let mut pipeline: Option<CompositePipeline> = None;
+            let mut scissor: Option<[u32; 4]> = None;
+            let mut stencil_reference: Option<u32> = None;
+            for (composite, prepared) in self.composites.iter().zip(&self.prepared) {
+                let prepared = match prepared {
+                    Some(PreparedComposite::Draw(prepared)) => prepared,
+                    Some(PreparedComposite::Empty) => continue,
+                    None => {
+                        ctx.mark_execution_failed();
+                        return;
+                    }
                 };
-
-            let surface_size = ctx.viewport().surface_size();
-            let target_meta = resolve_target_meta(
-                self.output.render_target.handle(),
-                ctx.frame_resources(),
-                surface_size,
-                None,
-            );
-            let (target_w, target_h) = target_meta.physical_size;
-            let scale = render_target_raster_scale(
-                ctx.frame_resources(),
-                self.output.render_target.handle(),
-            )
-            .unwrap_or_else(|| ctx.viewport().scale_factor());
-            let scissor_rect_physical = resolve_graphics_pass_scissor_to_target_physical(
-                scale,
-                self.input.pass_context.scissor_rect,
-                self.params.scissor_rect,
-                target_meta.global_origin,
-                (target_w, target_h),
-            );
-            let pipeline = match (
-                self.input.pass_context.uses_depth_stencil,
-                self.input.pass_context.stencil_clip_id.is_some(),
-            ) {
-                (true, true) => &resources.pipeline_stencil_test,
-                (true, false) => &resources.pipeline_depth_no_stencil,
-                (false, _) => &resources.pipeline_no_depth,
-            };
-            encode_pass(
-                ctx,
-                pipeline,
-                &bind_group,
-                vertex_buffer,
-                index_buffer,
-                (target_w, target_h),
-                scissor_rect_physical,
-                self.input.pass_context.stencil_clip_id,
-            );
+                let owned_source;
+                let source_view = match (
+                    prepared.source_view.as_ref(),
+                    composite.input.source.handle(),
+                ) {
+                    (Some(view), _) => view,
+                    (None, Some(handle)) => {
+                        let Some(view) = render_target_view(ctx.frame_resources(), handle) else {
+                            ctx.mark_execution_failed();
+                            return;
+                        };
+                        owned_source = view;
+                        &owned_source
+                    }
+                    (None, None) => {
+                        let Some(sampled_source) = composite.input.sampled_source.as_ref() else {
+                            ctx.mark_execution_failed();
+                            return;
+                        };
+                        if !ctx.viewport().ensure_sampled_texture(sampled_source) {
+                            ctx.mark_execution_failed();
+                            return;
+                        }
+                        let Some(view) = ctx.viewport().sampled_texture_view(sampled_source.id)
+                        else {
+                            ctx.mark_execution_failed();
+                            return;
+                        };
+                        owned_source = view;
+                        &owned_source
+                    }
+                };
+                let owned_mask;
+                let mask_view = match (composite.params.use_mask, composite.input.mask.handle()) {
+                    (true, None) => {
+                        ctx.mark_execution_failed();
+                        return;
+                    }
+                    (use_mask, Some(handle)) => match prepared.mask_view.as_ref() {
+                        Some(view) => Some(view),
+                        None => match render_target_view(ctx.frame_resources(), handle) {
+                            Some(view) => {
+                                owned_mask = view;
+                                Some(&owned_mask)
+                            }
+                            None if use_mask => {
+                                ctx.mark_execution_failed();
+                                return;
+                            }
+                            None => None,
+                        },
+                    },
+                    (false, None) => None,
+                };
+                let nearest = match composite
+                    .input
+                    .sampled_source
+                    .as_ref()
+                    .map(|source| source.sampling)
+                {
+                    Some(ImageSampling::Nearest) => true,
+                    None => prepared.pixel_preserving,
+                    _ => false,
+                };
+                if pipeline != Some(prepared.pipeline) {
+                    ctx.set_pipeline(CompositePipeline::select(resources, prepared.pipeline));
+                    pipeline = Some(prepared.pipeline);
+                }
+                if scissor != Some(prepared.scissor) {
+                    let [x, y, width, height] = prepared.scissor;
+                    ctx.set_scissor_rect(x, y, width, height);
+                    scissor = Some(prepared.scissor);
+                }
+                if stencil_reference != Some(prepared.stencil_reference) {
+                    ctx.set_stencil_reference(prepared.stencil_reference);
+                    stencil_reference = Some(prepared.stencil_reference);
+                }
+                let bind_group = resources.bind_group(
+                    &device,
+                    source_view,
+                    mask_view.unwrap_or(source_view),
+                    &uniform_buffer,
+                    nearest,
+                );
+                ctx.set_bind_group(0, bind_group, &[prepared.draw.uniform_offset]);
+                ctx.draw_indexed(
+                    0..QUAD_INDICES.len() as u32,
+                    prepared.draw.base_vertex,
+                    0..1,
+                );
+            }
         });
+    }
+
+    fn name(&self) -> &'static str {
+        "TextureCompositeRunPass"
     }
 }
 
-fn resolve_target_meta(
-    handle: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
-    ctx: &mut impl FrameResourceContext,
-    fallback_size: (u32, u32),
-    sampled_size: Option<(u32, u32)>,
-) -> ResolvedTextureRef {
-    resolve_texture_ref(handle, ctx, fallback_size, sampled_size)
+impl TextureCompositePass {
+    /// Resolves this composite against the run's target and stages its quad
+    /// and uniform in the frame's streams. `None` when they cannot be staged.
+    fn prepare(
+        &self,
+        ctx: &mut PrepareContext<'_, '_>,
+        target: &PreparedCompositeTarget,
+        surface_size: (u32, u32),
+    ) -> Option<PreparedComposite> {
+        let (target_w, target_h) = target.meta.physical_size;
+        if target_w == 0 || target_h == 0 {
+            return Some(PreparedComposite::Empty);
+        }
+        let sampled_extent = self
+            .input
+            .sampled_source
+            .as_ref()
+            .map(SampledTextureUpload::extent);
+        let source_handle = self.input.source.handle();
+        let (source_meta, source_view) = match source_handle {
+            Some(handle) => resolve_texture_ref_with_view(handle, ctx, surface_size),
+            None => (
+                resolve_texture_ref(None, ctx, surface_size, sampled_extent),
+                None,
+            ),
+        };
+        let mask_handle = self.input.mask.handle();
+        let (mask_meta, mask_view) = match mask_handle {
+            Some(handle) => resolve_texture_ref_with_view(handle, ctx, source_meta.physical_size),
+            None => (
+                resolve_texture_ref(None, ctx, source_meta.physical_size, None),
+                None,
+            ),
+        };
+        let mask_meta = mask_meta
+            .with_fallback_origin(source_meta.global_origin)
+            .with_fallback_logical_origin(source_meta.logical_origin);
+        // A source rastered at its own resolution maps its logical bounds to
+        // texels at that scale; the target's scale is the destination's.
+        let source_scale = render_target_raster_scale(ctx, source_handle).unwrap_or(target.scale);
+        let mask_scale = render_target_raster_scale(ctx, mask_handle).unwrap_or(source_scale);
+        let resolved = resolve_composite_geometry(
+            &self.params,
+            &target.meta,
+            target.scale,
+            source_meta,
+            source_scale,
+            sampled_extent.is_some(),
+            mask_meta,
+            mask_scale,
+        );
+        let uniform = TextureCompositeUniform::new(&self.params, resolved.layer_origin);
+        let draw = ctx
+            .viewport
+            .push_texture_composite_draw(&resolved.vertices, uniform.padded())?;
+        let scissor = resolve_graphics_pass_scissor_to_target_physical(
+            target.scale,
+            self.input.pass_context.scissor_rect,
+            self.params.scissor_rect,
+            target.meta.global_origin,
+            (target_w, target_h),
+        )
+        .unwrap_or([0, 0, target_w, target_h]);
+        let pipeline = match (
+            self.input.pass_context.uses_depth_stencil,
+            self.input.pass_context.stencil_clip_id.is_some(),
+        ) {
+            (true, true) => CompositePipeline::StencilTest,
+            (true, false) => CompositePipeline::DepthNoStencil,
+            (false, _) => CompositePipeline::NoDepth,
+        };
+        Some(PreparedComposite::Draw(PreparedCompositeDraw {
+            source_view,
+            mask_view,
+            pixel_preserving: resolved.pixel_preserving,
+            pipeline,
+            scissor,
+            stencil_reference: self.input.pass_context.stencil_clip_id.map_or(0, u32::from),
+            draw,
+        }))
+    }
 }
 
 struct ResolvedCompositeGeometry {
     pixel_preserving: bool,
     /// Destination top-left of `bounds`, in target pixels.
     layer_origin: [f32; 2],
-    target_meta: ResolvedTextureRef,
     vertices: [CompositeVertex; 4],
-    indices: [u16; 6],
 }
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_composite_geometry(
     params: &TextureCompositeParams,
-    source_handle: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
-    sampled_extent: Option<(u32, u32)>,
-    mask_handle: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
-    target_handle: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
-    ctx: &mut impl FrameResourceContext,
-    surface_size: (u32, u32),
+    target_meta: &ResolvedTextureRef,
     scale: f32,
+    source_meta: ResolvedTextureRef,
+    source_scale: f32,
+    sampled: bool,
+    mask_meta: ResolvedTextureRef,
+    mask_scale: f32,
 ) -> ResolvedCompositeGeometry {
-    let target_meta = resolve_target_meta(target_handle, ctx, surface_size, None);
-    let source_meta = resolve_target_meta(source_handle, ctx, surface_size, sampled_extent);
-    let mask_meta = resolve_target_meta(mask_handle, ctx, source_meta.physical_size, None)
-        .with_fallback_origin(source_meta.global_origin)
-        .with_fallback_logical_origin(source_meta.logical_origin);
-    // A source rastered at its own resolution maps its logical bounds to
-    // texels at that scale; `scale` is the destination's.
-    let source_scale = render_target_raster_scale(ctx, source_handle).unwrap_or(scale);
-    let mask_scale = render_target_raster_scale(ctx, mask_handle).unwrap_or(source_scale);
     let (target_w, target_h) = target_meta.physical_size;
     let bounds = resolve_bounds(
         params.bounds,
@@ -768,11 +912,7 @@ fn resolve_composite_geometry(
     );
     let source_uv_bounds = resolve_uv_bounds(
         params.uv_bounds,
-        if sampled_extent.is_some() {
-            1.0
-        } else {
-            source_scale
-        },
+        if sampled { 1.0 } else { source_scale },
         source_meta.physical_size.0 as f32,
         source_meta.physical_size.1 as f32,
         source_meta.global_origin_f32(),
@@ -786,7 +926,7 @@ fn resolve_composite_geometry(
         mask_meta.global_origin_f32(),
         mask_meta.logical_origin_f32(),
     );
-    let (vertices, indices) = texture_composite_geometry(
+    let (vertices, _) = texture_composite_geometry(
         params.quad_positions,
         bounds,
         scale,
@@ -806,9 +946,7 @@ fn resolve_composite_geometry(
             source_scale,
         ),
         layer_origin: [bounds[0], bounds[1]],
-        target_meta,
         vertices,
-        indices,
     }
 }
 
@@ -955,7 +1093,11 @@ pub(crate) fn composite_immediate(
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &uniform_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE),
+                    }),
                 },
             ],
         });
@@ -1032,37 +1174,11 @@ fn encode_raw_pass(
         pass.set_stencil_reference(0);
     }
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, bind_group, &[]);
+    // The one uniform sits at the start of its buffer.
+    pass.set_bind_group(0, bind_group, &[0]);
     pass.set_vertex_buffer(0, vertex_buffer.slice(..));
     pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
     pass.draw_indexed(0..6, 0, 0..1);
-}
-
-fn encode_pass(
-    ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
-    pipeline: &wgpu::RenderPipeline,
-    bind_group: &wgpu::BindGroup,
-    vertex_buffer: &wgpu::Buffer,
-    index_buffer: &wgpu::Buffer,
-    target_size: (u32, u32),
-    scissor_rect_physical: Option<[u32; 4]>,
-    stencil_clip_id: Option<u8>,
-) {
-    if let Some([x, y, w, h]) = scissor_rect_physical {
-        ctx.set_scissor_rect(x, y, w, h);
-    } else {
-        ctx.set_scissor_rect(0, 0, target_size.0, target_size.1);
-    }
-    if let Some(clip_id) = stencil_clip_id {
-        ctx.set_stencil_reference(clip_id as u32);
-    } else {
-        ctx.set_stencil_reference(0);
-    }
-    ctx.set_pipeline(pipeline);
-    ctx.set_bind_group(0, bind_group, &[]);
-    ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
-    ctx.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-    ctx.draw_indexed(0..6, 0, 0..1);
 }
 
 fn create_resources(
@@ -1112,8 +1228,8 @@ fn create_resources(
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE),
                 },
                 count: None,
             },
@@ -1172,6 +1288,12 @@ fn create_resources(
         TextureCompositeDepthMode::DepthStencilTest,
     );
 
+    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("TextureComposite Quad Index Buffer"),
+        contents: bytemuck::cast_slice(&QUAD_INDICES),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+
     TextureCompositeResources {
         resource_scope_id,
         pipeline_no_depth,
@@ -1180,9 +1302,11 @@ fn create_resources(
         bind_group_layout,
         linear_sampler,
         nearest_sampler,
+        index_buffer,
         pipeline_format: format,
         pipeline_sample_count: sample_count,
         bind_groups: rustc_hash::FxHashMap::default(),
+        bound_uniform: None,
         frame_epoch: 0,
     }
 }
@@ -1359,7 +1483,7 @@ fn quad_for_bounds(
                 clip_w: 1.0,
             },
         ],
-        [0, 1, 2, 0, 2, 3],
+        QUAD_INDICES,
     )
 }
 
@@ -1432,7 +1556,7 @@ fn quad_for_positions(
                 clip_w: clip_w[3],
             },
         ],
-        [0, 1, 2, 0, 2, 3],
+        QUAD_INDICES,
     )
 }
 

@@ -50,7 +50,7 @@ impl GpuPaintSource {
             ctx.set_current_target(target);
             target
         });
-        graph.add_graphics_pass(TextureCompositePass::new(
+        graph.add_texture_composite_pass(TextureCompositePass::new(
             params,
             TextureCompositeInput::from_render_target(
                 InSlot::with_handle(output.handle().expect("declared source")),

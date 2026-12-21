@@ -1472,14 +1472,13 @@ impl UiBuildContext {
     pub(crate) fn allocate_retained_raster_target(
         &mut self,
         graph: &mut FrameGraph,
-        desc: TextureDesc,
+        color_desc: TextureDesc,
         stable_key: PersistentTextureKey,
-        rasterize: bool,
+        depth_desc: Option<TextureDesc>,
     ) -> RenderTargetOut {
-        let (color_desc, depth_desc) = persistent_target_texture_descriptors(desc, stable_key);
         let color =
             graph.declare_persistent_texture_internal::<RenderTargetTag>(color_desc, stable_key);
-        if rasterize {
+        if let Some(depth_desc) = depth_desc {
             let depth = graph.declare_texture::<RenderTargetTag>(depth_desc.with_exact_extent());
             if let (Some(color), Some(depth)) = (color.handle(), depth.handle()) {
                 self.state

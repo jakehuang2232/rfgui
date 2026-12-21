@@ -333,7 +333,7 @@ impl ChildMaskLayer {
         ctx.set_current_target(self.outer);
         // Empty bounds cover the whole target: the layer matches it texel for
         // texel, and the outer masks' stencil test admits it.
-        graph.add_graphics_pass(TextureCompositePass::new(
+        graph.add_texture_composite_pass(TextureCompositePass::new(
             TextureCompositeParams {
                 source_is_premultiplied: true,
                 ..Default::default()
@@ -514,7 +514,7 @@ fn emit_composite(
                 }
                 ArtifactSurfaceResolvedClip::Unclipped | ArtifactSurfaceResolvedClip::Empty => None,
             };
-            graph.add_graphics_pass(TextureCompositePass::new(
+            graph.add_texture_composite_pass(TextureCompositePass::new(
                 params,
                 TextureCompositeInput::from_render_target(
                     TextureCompositeSourceIn::with_handle(
@@ -633,11 +633,13 @@ impl ArtifactSurfaceEmitter<'_> {
                 layer_ctx.allocate_transient_raster_target(graph, node.target().color.clone())
             }
             RetainedSurfaceCompileAction::Reraster | RetainedSurfaceCompileAction::Reuse => {
+                // The plan derived the target's canonical descriptor pair.
                 layer_ctx.allocate_retained_raster_target(
                     graph,
                     node.target().color.clone(),
                     node.identity().color_key,
-                    action == RetainedSurfaceCompileAction::Reraster,
+                    (action == RetainedSurfaceCompileAction::Reraster)
+                        .then(|| node.target().depth.clone()),
                 )
             }
         };

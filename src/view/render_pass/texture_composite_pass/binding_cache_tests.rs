@@ -25,34 +25,38 @@ fn native_composite_bindings_follow_resource_identity_and_expire() {
     let make_uniform = || {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 16,
+            size: std::mem::size_of::<TextureCompositeDrawUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     };
     let uniform = make_uniform();
     let mut resources = create_resources(&device, 1, wgpu::TextureFormat::Rgba8Unorm, 1);
-    let first = resources.bind_group(&device, &source, &source, &uniform, false);
+    let first = resources
+        .bind_group(&device, &source, &source, &uniform, false)
+        .clone();
     queue.write_buffer(&uniform, 0, &[0; 16]);
     let (second, work) = crate::ui::profile_ui_work(|| {
-        resources.bind_group(&device, &source.clone(), &source, &uniform, false)
+        resources
+            .bind_group(&device, &source.clone(), &source, &uniform, false)
+            .clone()
     });
     assert_eq!(first, second);
     assert_eq!(work.composite_bind_group_creations, 0);
     assert_ne!(
-        first,
+        &first,
         resources.bind_group(&device, &replacement_view, &source, &uniform, false)
     );
     assert_ne!(
-        first,
+        &first,
         resources.bind_group(&device, &source, &replacement_view, &uniform, false)
     );
     assert_ne!(
-        first,
+        &first,
         resources.bind_group(&device, &source, &source, &uniform, true)
     );
     assert_ne!(
-        first,
+        &first,
         resources.bind_group(&device, &source, &source, &make_uniform(), false)
     );
     for _ in 0..=MAX_COMPOSITE_BIND_GROUP_UNUSED_FRAMES {
@@ -60,12 +64,27 @@ fn native_composite_bindings_follow_resource_identity_and_expire() {
     }
     assert!(resources.bind_groups.is_empty());
     assert_ne!(
-        first,
+        &first,
         resources.bind_group(&device, &source, &source, &uniform, false)
     );
     let mut other_scope = create_resources(&device, 2, wgpu::TextureFormat::Rgba8Unorm, 1);
     assert_ne!(
-        first,
+        &first,
         other_scope.bind_group(&device, &source, &source, &uniform, false)
     );
+
+    // Every composite of a frame keeps its binding, past any fixed count.
+    let views: Vec<_> = (0..1100)
+        .map(|_| texture.create_view(&Default::default()))
+        .collect();
+    for view in &views {
+        resources.bind_group(&device, view, view, &uniform, false);
+    }
+    resources.begin_frame();
+    let ((), work) = crate::ui::profile_ui_work(|| {
+        for view in &views {
+            resources.bind_group(&device, view, view, &uniform, false);
+        }
+    });
+    assert_eq!(work.composite_bind_group_creations, 0);
 }

@@ -125,13 +125,13 @@ fn resident_template_is_read_without_being_produced() {
     let names = pass_names(&cold);
     assert_eq!(names.first(), Some(&"ShadowFillPass"));
     assert!(names.contains(&"BlurStagePass"));
-    assert_eq!(names.last(), Some(&"TextureCompositePass"));
+    assert_eq!(names.last(), Some(&"TextureCompositeRunPass"));
     let resident = cold.shadow_templates.declared.keys().copied().collect();
 
     let mut warm = FrameGraph::new();
     warm.set_resident_shadow_templates(resident);
     assert!(super::build_shadow_module(&mut warm, spec(23.0)));
-    assert_eq!(pass_names(&warm), vec!["TextureCompositePass"]);
+    assert_eq!(pass_names(&warm), vec!["TextureCompositeRunPass"]);
 }
 
 #[test]
@@ -142,10 +142,12 @@ fn shadows_sharing_a_template_declare_and_produce_it_once() {
     let produced = graph.pass_descriptors().len();
     assert!(super::build_shadow_module(&mut graph, spec(400.0)));
     assert_eq!(graph.shadow_templates.declared.len(), 1);
+    // The second composite joins the first one's run: no pass is added.
     assert_eq!(
-        pass_names(&graph)[produced..],
-        ["TextureCompositePass"],
+        graph.pass_descriptors().len(),
+        produced,
         "the second shadow only draws"
     );
+    assert_eq!(graph.test_texture_composite_snapshots().len(), 2);
     assert_eq!(graph.declared_persistent_texture_keys().count(), 1);
 }

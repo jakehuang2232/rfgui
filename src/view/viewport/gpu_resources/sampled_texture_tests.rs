@@ -115,7 +115,7 @@ fn execute_texture_composite(
         wgpu::TextureFormat::Rgba8UnormSrgb,
     )?;
     let mut graph = FrameGraph::new();
-    graph.add_graphics_pass(TextureCompositePass::new(
+    graph.add_texture_composite_pass(TextureCompositePass::new(
         TextureCompositeParams {
             bounds: [0.0, 0.0, 2.0, 2.0],
             ..Default::default()

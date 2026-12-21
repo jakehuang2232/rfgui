@@ -12,9 +12,9 @@ fn compiler_emits_typed_straight_srgb_svg_as_texture_composite() {
     assert!(artifact.chunks[0].properties.visual_offset.is_some());
 
     let mut graph = compiled_whole_frame_graph(&artifact);
-    let passes = graph.test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>();
-    assert_eq!(passes.len(), 1);
-    let snapshot = passes[0].test_snapshot();
+    let snapshots = graph.test_texture_composite_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    let snapshot = snapshots[0].clone();
     let upload = snapshot
         .sampled_source
         .expect("SVG artifact must retain an owning sampled upload");

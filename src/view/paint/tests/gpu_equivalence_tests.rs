@@ -767,10 +767,9 @@ fn direct_sampled_image_graph(
     upload: crate::view::sampled_texture::SampledTextureUpload,
     params: crate::view::render_pass::texture_composite_pass::TextureCompositeParams,
     format: wgpu::TextureFormat,
-    force_transient_geometry: bool,
 ) -> Result<FrameGraph, String> {
     let (mut graph, ctx, target) = graph_prelude_with_format(format);
-    let mut pass = crate::view::render_pass::TextureCompositePass::new(
+    let pass = crate::view::render_pass::TextureCompositePass::new(
         params,
         crate::view::render_pass::texture_composite_pass::TextureCompositeInput::from_sampled_texture(
             upload,
@@ -781,10 +780,7 @@ fn direct_sampled_image_graph(
             render_target: target.clone(),
         },
     );
-    if force_transient_geometry {
-        pass.force_transient_geometry_fallback_for_test();
-    }
-    graph.add_graphics_pass(pass);
+    graph.add_texture_composite_pass(pass);
     add_present(&mut graph, &target)?;
     Ok(graph)
 }

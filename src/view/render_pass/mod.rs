@@ -27,7 +27,7 @@ pub use shadow_module::{
 pub use text_pass::prewarm_text_pipeline;
 pub use texture_composite_pass::{
     TextureCompositeInput, TextureCompositeMaskIn, TextureCompositeOutput, TextureCompositeParams,
-    TextureCompositePass, TextureCompositeSourceIn,
+    TextureCompositePass, TextureCompositeRunPass, TextureCompositeSourceIn,
 };
 
 pub(crate) fn release_scoped_resources(scope: u64) {

@@ -70,20 +70,28 @@ impl RenderTargetCompatibility {
         }
     }
 
+    /// Whether `from_desc(desc, sample_count)` would equal `self`, without
+    /// allocating its label.
+    fn matches_desc(&self, desc: &TextureDesc, sample_count: u32) -> bool {
+        self.width == desc.width().max(1)
+            && self.height == desc.height().max(1)
+            && self.format == desc.format()
+            && self.dimension == desc.dimension()
+            && self.sample_count == sample_count
+            && self.label == color_texture_label_str(desc)
+    }
+
     fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
 }
 
-fn persistent_compatibility_matches(
-    actual: Option<&RenderTargetCompatibility>,
-    expected: &RenderTargetCompatibility,
-) -> bool {
-    actual.is_some_and(|actual| actual == expected)
+fn color_texture_label(desc: &TextureDesc) -> String {
+    color_texture_label_str(desc).to_string()
 }
 
-fn color_texture_label(desc: &TextureDesc) -> String {
-    desc.label().unwrap_or("Render Target Texture").to_string()
+fn color_texture_label_str(desc: &TextureDesc) -> &str {
+    desc.label().unwrap_or("Render Target Texture")
 }
 
 fn msaa_texture_label(desc: &TextureDesc) -> String {
@@ -310,13 +318,10 @@ impl OffscreenRenderTargetPool {
         desc: &TextureDesc,
         sample_count: u32,
     ) -> bool {
-        let expected = RenderTargetCompatibility::from_desc(desc, sample_count);
-        let actual = self
-            .persistent_bindings
+        self.persistent_bindings
             .get(&stable_key)
             .and_then(|binding| self.entries.get(&binding.entry_id))
-            .map(|entry| &entry.compatibility);
-        persistent_compatibility_matches(actual, &expected)
+            .is_some_and(|entry| entry.compatibility.matches_desc(desc, sample_count))
     }
 
     pub fn release_persistent_pair(&mut self, color_key: PersistentTextureKey) -> bool {
@@ -403,12 +408,10 @@ impl OffscreenRenderTargetPool {
         desc: TextureDesc,
         msaa_sample_count: u32,
     ) -> Option<RenderTargetBundle> {
-        let expected = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
-
         if let Some(binding) = self.persistent_bindings.get_mut(&stable_key) {
             let id = binding.entry_id;
             if let Some(entry) = self.entries.get_mut(&id)
-                && entry.compatibility == expected
+                && entry.compatibility.matches_desc(&desc, msaa_sample_count)
             {
                 binding.last_used_epoch = self.frame_epoch;
                 entry.last_acquired_epoch = self.frame_epoch;
@@ -416,6 +419,7 @@ impl OffscreenRenderTargetPool {
             }
             self.release_persistent(stable_key);
         }
+        let expected = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
         let entry_id = self.insert_entry(device, &desc, expected);
         self.persistent_bindings.insert(
             stable_key,
@@ -599,8 +603,8 @@ fn round_up_to_power_of_two(value: u32) -> u32 {
 fn texture_desc_for_handle(
     ctx: &impl FrameResourceContext,
     handle: TextureHandle,
-) -> Option<TextureDesc> {
-    ctx.textures().get(handle.0 as usize).cloned()
+) -> Option<&TextureDesc> {
+    ctx.textures().get(handle.0 as usize)
 }
 
 pub(crate) fn render_target_view(
@@ -656,6 +660,37 @@ pub(crate) fn resolve_texture_ref(
     }
 }
 
+/// [`resolve_texture_ref`] for a texture of the frame's own, together with
+/// the view it was resolved from, so a caller sampling it later need not
+/// acquire it again. A texture bound to an external target has no view yet
+/// at preparation and yields `None`, as does one that cannot be acquired.
+pub(crate) fn resolve_texture_ref_with_view(
+    handle: TextureHandle,
+    ctx: &mut impl FrameResourceContext,
+    fallback_size: (u32, u32),
+) -> (ResolvedTextureRef, Option<wgpu::TextureView>) {
+    if ctx.texture_binding(handle).is_some() {
+        return (
+            resolve_texture_ref(Some(handle), ctx, fallback_size, None),
+            None,
+        );
+    }
+    let Some(bundle) = render_target_bundle(ctx, handle) else {
+        return (
+            resolve_texture_ref(Some(handle), ctx, fallback_size, None),
+            None,
+        );
+    };
+    let texture_ref = bundle.texture_ref;
+    let resolved = ResolvedTextureRef {
+        global_origin: render_target_origin(ctx, handle).unwrap_or((0, 0)),
+        logical_origin: (texture_ref.logical_origin_x, texture_ref.logical_origin_y),
+        logical_size: texture_ref.logical_size(),
+        physical_size: texture_ref.physical_size(),
+    };
+    (resolved, Some(bundle.view))
+}
+
 /// The size of a texture the compiler bound to an external target. The target
 /// is exactly the declared size, so content and allocation sizes agree. Needs
 /// no view, so it also answers before the target is acquired.
@@ -691,11 +726,11 @@ pub(crate) fn render_target_bundle(
             msaa_view: None,
         });
     }
-    let desc = texture_desc_for_handle(ctx, handle)?;
+    let desc = texture_desc_for_handle(ctx, handle)?.clone();
     if let Some(allocation_id) = ctx.texture_allocation_id(handle) {
         let mut bundle = ctx
             .viewport()
-            .acquire_offscreen_render_target(allocation_id, desc.clone())?;
+            .acquire_offscreen_render_target(allocation_id, desc)?;
         bundle.texture_ref.texture = handle;
         bundle.texture_ref.logical_origin_x = 0;
         bundle.texture_ref.logical_origin_y = 0;
@@ -704,7 +739,7 @@ pub(crate) fn render_target_bundle(
     let stable_key = ctx.texture_stable_key(handle)?;
     let mut bundle = ctx
         .viewport()
-        .acquire_persistent_render_target(stable_key, desc.clone())?;
+        .acquire_persistent_render_target(stable_key, desc)?;
     bundle.texture_ref.texture = handle;
     bundle.texture_ref.logical_origin_x = 0;
     bundle.texture_ref.logical_origin_y = 0;

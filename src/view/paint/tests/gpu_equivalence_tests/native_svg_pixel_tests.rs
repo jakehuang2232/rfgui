@@ -16,7 +16,7 @@ fn native_svg_straight_srgb_alpha_expected_pixel() -> Result<(), String> {
         1.0,
     )?;
     let pixels = render(
-        direct_sampled_image_graph(prepared.upload, prepared.params, FORMAT, false)?,
+        direct_sampled_image_graph(prepared.upload, prepared.params, FORMAT)?,
         gpu,
     )?;
     let expected = [
@@ -79,7 +79,7 @@ fn native_svg_fit_and_dpr2_expected_pixels() -> Result<(), String> {
                 ));
             }
             let pixels = render_with_config(
-                direct_sampled_image_graph(prepared.upload, prepared.params, FORMAT, false)?,
+                direct_sampled_image_graph(prepared.upload, prepared.params, FORMAT)?,
                 gpu,
                 2.0,
                 FORMAT,

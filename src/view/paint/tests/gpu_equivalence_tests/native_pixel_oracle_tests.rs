@@ -236,7 +236,6 @@ fn native_sampled_texture_srgb_scale_generation_eviction_and_reset_have_pixel_or
             solid_upload(id, 1, [128, 64, 32, 255]),
             params,
             wgpu::TextureFormat::Rgba8Unorm,
-            false,
         )?,
         &gpu,
         1.0,
@@ -249,7 +248,6 @@ fn native_sampled_texture_srgb_scale_generation_eviction_and_reset_have_pixel_or
             solid_upload(id, 2, [128, 64, 32, 255]),
             params,
             wgpu::TextureFormat::Rgba8UnormSrgb,
-            false,
         )?,
         &gpu,
         2.0,
@@ -261,12 +259,7 @@ fn native_sampled_texture_srgb_scale_generation_eviction_and_reset_have_pixel_or
     let mut viewport = Viewport::new();
     let bounds = direct_sampled_params([0.0, 0.0, 12.0, 12.0]);
     let red = render_on_viewport(
-        direct_sampled_image_graph(
-            solid_upload(id, 10, [255, 0, 0, 255]),
-            bounds,
-            FORMAT,
-            false,
-        )?,
+        direct_sampled_image_graph(solid_upload(id, 10, [255, 0, 0, 255]), bounds, FORMAT)?,
         &gpu,
         &mut viewport,
         1.0,
@@ -275,12 +268,7 @@ fn native_sampled_texture_srgb_scale_generation_eviction_and_reset_have_pixel_or
     assert_pixel_near(&red, 5, 5, [255, 0, 0, 255], 0, "generation one")?;
 
     let blue = render_on_viewport(
-        direct_sampled_image_graph(
-            solid_upload(id, 11, [0, 0, 255, 255]),
-            bounds,
-            FORMAT,
-            false,
-        )?,
+        direct_sampled_image_graph(solid_upload(id, 11, [0, 0, 255, 255]), bounds, FORMAT)?,
         &gpu,
         &mut viewport,
         1.0,
@@ -290,12 +278,7 @@ fn native_sampled_texture_srgb_scale_generation_eviction_and_reset_have_pixel_or
 
     viewport.evict_sampled_texture_for_test(id);
     let green = render_on_viewport(
-        direct_sampled_image_graph(
-            solid_upload(id, 11, [0, 255, 0, 255]),
-            bounds,
-            FORMAT,
-            false,
-        )?,
+        direct_sampled_image_graph(solid_upload(id, 11, [0, 255, 0, 255]), bounds, FORMAT)?,
         &gpu,
         &mut viewport,
         1.0,
@@ -305,63 +288,12 @@ fn native_sampled_texture_srgb_scale_generation_eviction_and_reset_have_pixel_or
 
     viewport.release_render_resource_caches();
     let yellow = render_on_viewport(
-        direct_sampled_image_graph(
-            solid_upload(id, 11, [255, 255, 0, 255]),
-            bounds,
-            FORMAT,
-            false,
-        )?,
+        direct_sampled_image_graph(solid_upload(id, 11, [255, 255, 0, 255]), bounds, FORMAT)?,
         &gpu,
         &mut viewport,
         1.0,
         FORMAT,
     )?;
     assert_pixel_near(&yellow, 5, 5, [255, 255, 0, 255], 0, "cache reset reupload")?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires native GPU adapter"]
-fn native_prepared_image_forced_transient_geometry_matches_prepared_buffers_at_scale_two()
--> Result<(), String> {
-    let gpu = native_gpu_test_context()?;
-    let gpu = gpu.as_ref().expect("native GPU initialized");
-    let adapter = gpu.label();
-    let pixels: Arc<[u8]> = Arc::from([
-        255_u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 64,
-    ]);
-    let normal = artifact_image_graph(
-        pixels.clone(),
-        crate::view::ImageFit::Cover,
-        crate::view::ImageSampling::Nearest,
-        0.7,
-        false,
-    )?;
-    let mut forced = artifact_image_graph(
-        pixels,
-        crate::view::ImageFit::Cover,
-        crate::view::ImageSampling::Nearest,
-        0.7,
-        false,
-    )?;
-    let mut passes =
-        forced.test_graphics_passes_mut::<crate::view::render_pass::TextureCompositePass>();
-    if passes.len() != 1 {
-        return Err(format!(
-            "forced fallback fixture expected one TextureComposite pass, got {}",
-            passes.len()
-        ));
-    }
-    passes[0].force_transient_geometry_fallback_for_test();
-
-    let normal = render_with_config(normal, &gpu, 2.0, FORMAT)?;
-    let forced = render_with_config(forced, &gpu, 2.0, FORMAT)?;
-    compare_pixels(
-        &normal,
-        &forced,
-        [0, 0, WIDTH, HEIGHT],
-        &adapter,
-        "prepared-image-forced-transient-scale-two-cover",
-    )?;
     Ok(())
 }

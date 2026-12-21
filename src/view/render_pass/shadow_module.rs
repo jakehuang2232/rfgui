@@ -543,7 +543,7 @@ pub fn build_shadow_module(graph: &mut FrameGraph, spec: ShadowModuleSpec) -> bo
     let alpha = (spec.params.color[3] * spec.params.opacity).clamp(0.0, 1.0);
     let [r, g, b, _] = spec.params.color;
     let offset = |mask: i64, source: i64| i32::try_from(mask - source).unwrap_or(0);
-    graph.add_graphics_pass(TextureCompositePass::new(
+    graph.add_texture_composite_pass(TextureCompositePass::new(
         TextureCompositeParams {
             bounds: [
                 shadow.x.origin as f32 / scale,

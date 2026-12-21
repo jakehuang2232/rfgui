@@ -49,6 +49,7 @@ mod lifecycle;
 mod frame_streams;
 mod rect_instances;
 mod text_globals;
+mod texture_composite_draws;
 mod render;
 #[cfg(test)]
 pub(crate) use render::{
@@ -372,6 +373,7 @@ struct FrameRuntime {
     rect_instances: rect_instances::RectInstanceFrame,
     composite_layer_geometry: composite_layer_geometry::CompositeLayerGeometryFrame,
     text_globals: text_globals::TextGlobalsFrame,
+    texture_composite_draws: texture_composite_draws::TextureCompositeDrawFrame,
     frame_stats: FrameStats,
     frame_presented: bool,
     /// Layout moved content under the pointer after this frame's style
@@ -437,6 +439,7 @@ impl FrameRuntime {
             composite_layer_geometry:
                 composite_layer_geometry::CompositeLayerGeometryFrame::default(),
             text_globals: text_globals::TextGlobalsFrame::default(),
+            texture_composite_draws: texture_composite_draws::TextureCompositeDrawFrame::default(),
             frame_stats: FrameStats::new(trace_fps),
             frame_presented: false,
             pointer_hover_resync_pending: false,

@@ -35,8 +35,15 @@ fn persistent_compatibility_query_is_read_only_and_rejects_missing_binding() {
 #[test]
 fn persistent_compatibility_rejects_every_recreate_field_mismatch() {
     let expected = compatibility_fixture();
-    assert!(persistent_compatibility_matches(Some(&expected), &expected));
-    assert!(!persistent_compatibility_matches(None, &expected));
+    let desc = TextureDesc::new(
+        37,
+        19,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureDimension::D2,
+    )
+    .with_label("Root Effect");
+    assert_eq!(RenderTargetCompatibility::from_desc(&desc, 4), expected);
+    assert!(expected.matches_desc(&desc, 4));
 
     let mut cases = Vec::new();
     let mut width = expected.clone();
@@ -59,7 +66,7 @@ fn persistent_compatibility_rejects_every_recreate_field_mismatch() {
     cases.push(label);
 
     for actual in cases {
-        assert!(!persistent_compatibility_matches(Some(&actual), &expected));
+        assert!(!actual.matches_desc(&desc, 4));
     }
 }
 
