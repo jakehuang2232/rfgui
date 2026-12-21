@@ -465,6 +465,11 @@ fn reconcile_children(
     parent_path: &mut Vec<usize>,
     patches: &mut Vec<Patch>,
 ) {
+    // A leaf on both sides has nothing to match.
+    if old_children.is_empty() && new_children.is_empty() {
+        return;
+    }
+
     // Acquire a reusable scratch buffer for this call level.
     // If this function recurses (via reconcile_node), each nested call gets its
     // own scratch from the pool, so there is no aliasing.

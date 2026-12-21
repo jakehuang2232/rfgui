@@ -24,15 +24,20 @@ impl MutationHistory {
         if self.entries.front()?.0 > revision.checked_add(1)? {
             return None;
         }
-        let mut seen = FxHashSet::default();
-        Some(
+        // Clocks only grow, so the entries after `revision` are a suffix.
+        let first = self
+            .entries
+            .partition_point(|(clock, _)| *clock <= revision);
+        let recorded = self.entries.len() - first;
+        let mut seen = FxHashSet::with_capacity_and_hasher(recorded, Default::default());
+        let mut owners = Vec::with_capacity(recorded);
+        owners.extend(
             self.entries
-                .iter()
+                .range(first..)
                 .rev()
-                .take_while(|(clock, _)| *clock > revision)
-                .filter_map(|(_, key)| seen.insert(*key).then_some(*key))
-                .collect(),
-        )
+                .filter_map(|(_, key)| seen.insert(*key).then_some(*key)),
+        );
+        Some(owners)
     }
 }
 impl NodeArena {

@@ -559,11 +559,24 @@ impl Viewport {
                 root.place(placement, arena);
             });
         }
+        let geometry = crate::view::base_component::DirtyPassMask::BOX_MODEL
+            .union(crate::view::base_component::DirtyPassMask::HIT_TEST);
         for (&root_key, was_place_dirty) in root_keys.iter().zip(place_dirty_roots) {
             if was_place_dirty {
+                // A placed element clears its own box-model and hit-test
+                // bits. The arena's copies go with the placement bit in this
+                // walk, and the snapshots they stand for go here, so
+                // `invalidate_frame_box_models` walks the tree again only
+                // for bits an element still holds.
+                if arena.subtree_dirty_intersects(root_key, geometry) {
+                    self.compositor
+                        .frame_box_model_cache
+                        .get_mut()
+                        .remove(&root_key);
+                }
                 arena.clear_cached_arena_dirty_subtree(
                     root_key,
-                    crate::view::base_component::DirtyFlags::PLACE,
+                    crate::view::base_component::DirtyPassMask::PLACEMENT,
                 );
             }
         }
@@ -1130,6 +1143,12 @@ impl Viewport {
         let post_layout_animation_changed = {
             let mut arena = std::mem::take(&mut self.scene.node_arena);
             let root_keys = self.scene.ui_root_keys.clone();
+            // Layout cleared dirty bits, which drops the observations the
+            // tick skips idle subtrees by. Observe again first: the walk
+            // costs less than a tick of every node.
+            for &root_key in &root_keys {
+                arena.refresh_subtree_dirty_cache(root_key);
+            }
             let changed = crate::view::base_component::tick_post_layout_animation_frames(
                 &mut arena,
                 &root_keys,

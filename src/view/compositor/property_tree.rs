@@ -2686,7 +2686,7 @@ impl PropertyTrees {
 /// children.
 fn changed_children(arena: &NodeArena, mutated: Vec<NodeKey>) -> FxHashMap<NodeKey, Vec<NodeKey>> {
     let mut changed = FxHashMap::<NodeKey, Vec<NodeKey>>::default();
-    let mut reached = FxHashSet::default();
+    let mut reached = FxHashSet::with_capacity_and_hasher(mutated.len(), Default::default());
     for mut child in mutated {
         while reached.insert(child) {
             let Some(parent) = arena.parent_of(child) else {
