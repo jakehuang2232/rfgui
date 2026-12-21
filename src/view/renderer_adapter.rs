@@ -659,8 +659,8 @@ where
 {
     let style = crate::view::tags::lowered_host_style::<P>(value)
         .ok_or_else(|| format!("prop `{key}` expects {expected} value"))?;
-    validate_style::<P::Accepted>(&style).map_err(|err| format!("prop `{key}` contains {err}"))?;
-    Ok(style)
+    validate_style::<P::Accepted>(style).map_err(|err| format!("prop `{key}` contains {err}"))?;
+    Ok(style.clone())
 }
 
 // -----------------------------------------------------------------------------

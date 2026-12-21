@@ -2852,14 +2852,36 @@ impl Style {
         Some(self.declarations.swap_remove(idx).value)
     }
 
-    pub(crate) fn without_properties_recursive(mut self, properties: &[PropertyId]) -> Self {
-        for property in properties {
-            let _ = self.remove(*property);
+    /// [`insert`](Self::insert) from a borrowed value. A boxed position is
+    /// written into the box already there.
+    pub(crate) fn insert_from(&mut self, property: PropertyId, value: &ParsedValue) {
+        match self.position_of(property) {
+            Some(i) => match (&mut self.declarations[i].value, value) {
+                (ParsedValue::Position(to), ParsedValue::Position(from)) => to.clone_from(from),
+                (to, from) => *to = from.clone(),
+            },
+            None => self.declarations.push(Declaration {
+                property,
+                value: value.clone(),
+            }),
         }
-        if let Some(hover) = self.hover.take() {
-            self.hover = Some(Box::new(hover.without_properties_recursive(properties)));
+    }
+
+    /// Whether the two styles are equal once `properties` are left out of
+    /// their own declarations. Hover and selection styles compare whole.
+    pub(crate) fn eq_without_properties(&self, other: &Self, properties: &[PropertyId]) -> bool {
+        fn kept<'a>(
+            style: &'a Style,
+            properties: &'a [PropertyId],
+        ) -> impl Iterator<Item = &'a Declaration> {
+            style
+                .declarations
+                .iter()
+                .filter(move |declaration| !properties.contains(&declaration.property))
         }
-        self
+        self.hover == other.hover
+            && self.selection == other.selection
+            && kept(self, properties).eq(kept(other, properties))
     }
 
     pub fn hover(&self) -> Option<&Style> {

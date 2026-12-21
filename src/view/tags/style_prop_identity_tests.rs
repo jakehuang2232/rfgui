@@ -47,7 +47,7 @@ fn host_style_props_decode_to_their_lowered_style() {
     let value = element_style(120.0, "#123456").into_prop_value();
     assert_eq!(
         crate::view::tags::lowered_host_style::<ElementStylePropSchema>(&value),
-        Some(element_style(120.0, "#123456").to_style())
+        Some(&element_style(120.0, "#123456").to_style())
     );
     assert_eq!(
         crate::view::tags::lowered_host_style::<TextStylePropSchema>(&value),

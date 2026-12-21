@@ -7530,8 +7530,7 @@ impl ElementTrait for Element {
                     },
                 );
                 let effective_style = element_base_style_from_inherited(&inherited) + style.clone();
-                self.replace_style(effective_style);
-                self.set_text_cascade_style(style);
+                self.replace_layered_style(effective_style, style);
                 PropApplyOutcome::Applied
             }
             "anchor" => {
@@ -7615,8 +7614,10 @@ impl ElementTrait for Element {
                         )
                     },
                 );
-                self.replace_style(element_base_style_from_inherited(&inherited));
-                self.set_text_cascade_style(Style::new());
+                self.replace_layered_style(
+                    element_base_style_from_inherited(&inherited),
+                    Style::new(),
+                );
                 PropApplyOutcome::Applied
             }
             "anchor" => {

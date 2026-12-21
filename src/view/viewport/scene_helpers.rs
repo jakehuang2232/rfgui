@@ -163,76 +163,50 @@ impl Viewport {
     // (Fragment-at-root, multi-descriptor Replace, Text cascade
     // boundary, em/rem font_size) accept the documented state loss.
 
-    pub(super) fn extract_style_prop(
-        props: &[(&'static str, PropValue)],
-    ) -> Result<Option<Style>, String> {
-        let Some((_, value)) = props.iter().find(|(key, _)| *key == "style") else {
-            return Ok(None);
-        };
-        Self::extract_style_from_value(value)
-    }
-
-    pub(super) fn extract_style_from_value(value: &PropValue) -> Result<Option<Style>, String> {
-        Self::extract_style_from_value_owned(value.clone())
-    }
-
-    pub(super) fn extract_style_from_value_owned(
-        value: PropValue,
-    ) -> Result<Option<Style>, String> {
-        crate::view::tags::lowered_host_style::<ElementStylePropSchema>(&value)
-            .map(Some)
-            .ok_or_else(|| "prop `style` expects ElementStylePropSchema value".to_string())
-    }
-
     /// Placement-safe property IDs: changes to these never require a tree rebuild
     /// or a measure pass — they only affect placement (place pass) or paint.
-    const PLACEMENT_SAFE_PROPERTIES: [PropertyId; 3] = [
+    const PLACEMENT_SAFE_PROPERTIES: [PropertyId; 4] = [
         PropertyId::Transform,
         PropertyId::TransformOrigin,
         PropertyId::Position,
+        PropertyId::Opacity,
     ];
 
-    /// Returns `Ok(true)` when the only difference between old and new props is
+    /// The new style when the only difference between old and new props is
     /// a change to placement-safe properties (transform, transform-origin,
-    /// position) inside the `style` prop.
-    pub(super) fn is_placement_only_update(
+    /// position, opacity) inside the `style` prop. A style that drops one of
+    /// them is not such a change: the element keeps what it is not given.
+    pub(super) fn placement_only_style<'a>(
         old_props: &[(&'static str, PropValue)],
-        changed: &[(&'static str, PropValue)],
+        changed: &'a [(&'static str, PropValue)],
         removed: &[&'static str],
-    ) -> Result<bool, String> {
+    ) -> Option<&'a Style> {
         if !removed.is_empty() || changed.len() != 1 || changed[0].0 != "style" {
-            return Ok(false);
+            return None;
         }
         // Text/TextArea hosts ship `TextStylePropSchema`-typed style
-        // values that don't round-trip through `ElementStylePropSchema`.
-        // Placement-only optimization only applies to Element hosts;
-        // downgrade schema mismatch to "not placement-only" instead of
-        // propagating the error to `render_rsx`.
-        let Ok(old_style) = Self::extract_style_prop(old_props) else {
-            return Ok(false);
+        // values. Placement-only optimization only applies to Element
+        // hosts; another schema is "not placement-only".
+        let element_style = crate::view::tags::lowered_host_style::<ElementStylePropSchema>;
+        let unstyled = Style::new();
+        let old_style = match old_props.iter().find(|(key, _)| *key == "style") {
+            Some((_, value)) => element_style(value)?,
+            None => &unstyled,
         };
-        let old_style = old_style.unwrap_or_default();
-        let Ok(new_style) = Self::extract_style_from_value(&changed[0].1) else {
-            return Ok(false);
-        };
-        let new_style = new_style.unwrap_or_default();
-        if old_style
-            .clone()
-            .without_properties_recursive(&Self::PLACEMENT_SAFE_PROPERTIES)
-            != new_style
-                .clone()
-                .without_properties_recursive(&Self::PLACEMENT_SAFE_PROPERTIES)
-        {
-            return Ok(false);
+        let new_style = element_style(&changed[0].1)?;
+        if !old_style.eq_without_properties(new_style, &Self::PLACEMENT_SAFE_PROPERTIES) {
+            return None;
+        }
+        let mut changed = false;
+        for id in Self::PLACEMENT_SAFE_PROPERTIES {
+            let (old, new) = (old_style.get(id), new_style.get(id));
+            if old.is_some() && new.is_none() {
+                return None;
+            }
+            changed |= old != new;
         }
         // At least one placement-safe property must have actually changed.
-        let any_changed = Self::PLACEMENT_SAFE_PROPERTIES
-            .iter()
-            .any(|id| old_style.get(*id) != new_style.get(*id));
-        if !any_changed {
-            return Ok(false);
-        }
-        Ok(true)
+        changed.then_some(new_style)
     }
 
     pub(super) fn apply_placement_style_by_node_key(
@@ -248,26 +222,7 @@ impl Viewport {
                 else {
                     return false;
                 };
-                let mut patch_style = Style::new();
-                if let Some(crate::style::ParsedValue::Transform(transform)) =
-                    style.get(PropertyId::Transform)
-                {
-                    patch_style.set_transform(transform.clone());
-                }
-                if let Some(crate::style::ParsedValue::TransformOrigin(origin)) =
-                    style.get(PropertyId::TransformOrigin)
-                {
-                    patch_style.set_transform_origin(*origin);
-                }
-                if let Some(crate::style::ParsedValue::Position(position)) =
-                    style.get(PropertyId::Position)
-                {
-                    patch_style.insert(
-                        PropertyId::Position,
-                        crate::style::ParsedValue::Position(position.clone()),
-                    );
-                }
-                element.apply_placement_style(patch_style);
+                element.apply_placement_style(style);
                 cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
                 true
             })
@@ -337,7 +292,8 @@ impl Viewport {
             .into_iter()
             .map(crate::view::fiber_work::ArenaPathIndex::new)
             .collect::<Vec<_>>();
-        let mut updates = Vec::with_capacity(patches.len());
+        // Most batches fail on their first patch, so nothing is reserved.
+        let mut updates = Vec::new();
         for rooted in patches {
             let Patch::UpdateElementProps {
                 path,
@@ -355,13 +311,10 @@ impl Viewport {
             let RsxNode::Element(old_element) = old_node else {
                 return Ok(false);
             };
-            if !Self::is_placement_only_update(&old_element.props, changed, removed)? {
-                return Ok(false);
-            }
-            let Ok(style) = Self::extract_style_from_value(&changed[0].1) else {
+            let Some(style) = Self::placement_only_style(&old_element.props, changed, removed)
+            else {
                 return Ok(false);
             };
-            let style = style.unwrap_or_default();
             let Some(arena_path) = paths[rooted.root_index].translate(path) else {
                 return Ok(false);
             };

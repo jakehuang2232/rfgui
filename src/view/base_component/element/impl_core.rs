@@ -1,26 +1,25 @@
 use crate::view::node_arena::InvalidationContext;
 
-/// Whether `new` differs from `old` only in colors, gradients and shadows
-/// that leave the box as visible as it was. Placement reads none of them
-/// beyond that visibility.
-fn paints_differently_only(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+/// Whether `new`, which is not equal to `old`, differs from it only in
+/// colors, gradients and shadows that leave the box as visible as it was.
+/// Placement reads none of them beyond that visibility.
+fn paints_differently_only(mut old: ComputedStyle, new: &ComputedStyle) -> bool {
     let visibility = |style: &ComputedStyle| {
         (
             style.background_color.to_rgba_f32()[3] > 0.0 || style.background_image.is_some(),
             style.box_shadow.is_empty(),
         )
     };
-    if old == new || visibility(old) != visibility(new) {
+    if visibility(&old) != visibility(new) {
         return false;
     }
-    let mut masked = new.clone();
-    masked.background_color = old.background_color;
-    masked.background_image = old.background_image.clone();
-    masked.border_image = old.border_image.clone();
-    masked.border_color = old.border_color;
-    masked.border_colors = old.border_colors;
-    masked.box_shadow = old.box_shadow.clone();
-    masked == *old
+    old.background_color = new.background_color;
+    old.background_image.clone_from(&new.background_image);
+    old.border_image.clone_from(&new.border_image);
+    old.border_color = new.border_color;
+    old.border_colors = new.border_colors;
+    old.box_shadow.clone_from(&new.box_shadow);
+    old == *new
 }
 
 impl Element {
@@ -1371,39 +1370,43 @@ impl Element {
         self.recompute_style();
     }
 
-    /// [`apply_style`](Self::apply_style) for a patch that declares only
-    /// `position`, `transform` and `transform-origin`. No other computed
-    /// value reads these three, so they are written through without
-    /// recomputing the rest of the style.
+    /// [`apply_style`](Self::apply_style) for the `transform`,
+    /// `transform-origin`, `position` and `opacity` that `style` declares.
+    /// No other computed value reads these four, so they are written
+    /// through without recomputing the rest of the style.
     ///
     /// A hover style, a declared transition or animation, and requests still
     /// queued can each make the recompute do more than copy the values, so
     /// those take the full path.
-    pub(crate) fn apply_placement_style(&mut self, patch: Style) {
+    pub(crate) fn apply_placement_style(&mut self, style: &Style) {
         use crate::style::{ParsedValue, PropertyId};
 
+        let placement = [
+            PropertyId::Transform,
+            PropertyId::TransformOrigin,
+            PropertyId::Position,
+            PropertyId::Opacity,
+        ]
+        .into_iter()
+        .filter_map(|property| Some((property, style.get(property)?)));
         let direct = self.has_style_snapshot
             && !(self.is_hovered && self.parsed_style.hover().is_some())
             && self.computed_style.transition.as_slice().is_empty()
             && self.computed_style.animator.is_none()
-            && self.transition_requests.is_none()
-            && patch.hover().is_none()
-            && patch.selection().is_none()
-            && patch.declarations().iter().all(|declaration| {
-                matches!(
-                    declaration.property,
-                    PropertyId::Position | PropertyId::Transform | PropertyId::TransformOrigin
-                )
-            });
+            && self.transition_requests.is_none();
         if !direct {
+            let mut patch = Style::new();
+            for (property, value) in placement {
+                patch.insert(property, value.clone());
+            }
             self.apply_style(patch);
             return;
         }
 
         let previous_mode = self.computed_style.position.mode();
         let mut changed = false;
-        for declaration in patch.declarations() {
-            match &declaration.value {
+        for (property, value) in placement {
+            match value {
                 ParsedValue::Position(position) => {
                     if self.computed_style.position != **position {
                         self.computed_style.position = (**position).clone();
@@ -1422,16 +1425,25 @@ impl Element {
                         changed = true;
                     }
                 }
+                ParsedValue::Opacity(opacity) => {
+                    let opacity = opacity.value().clamp(0.0, 1.0);
+                    if self.computed_style.opacity != opacity
+                        || self.opacity.to_bits() != opacity.to_bits()
+                    {
+                        self.computed_style.opacity = opacity;
+                        self.opacity = opacity;
+                        changed = true;
+                    }
+                }
                 _ => {}
             }
             // The cascade keeps what the element authored. An unset cascade
-            // reads `parsed_style`, which takes the patch below.
+            // reads `parsed_style`.
             if let Some(cascade) = self.text_cascade_style.as_mut() {
-                cascade.insert(declaration.property, declaration.value.clone());
+                cascade.insert_from(property, value);
             }
+            self.parsed_style.insert_from(property, value);
         }
-        let base = std::mem::take(&mut self.parsed_style);
-        self.parsed_style = base + patch;
 
         self.transform = self.computed_style.transform.clone();
         self.transform_origin = self.computed_style.transform_origin;
@@ -1465,6 +1477,14 @@ impl Element {
     /// `Element` (not `parsed_style`) and are preserved.
     pub fn replace_style(&mut self, style: Style) {
         self.text_cascade_style = Some(style.clone());
+        self.parsed_style = style;
+        self.recompute_style();
+    }
+
+    /// [`replace_style`](Self::replace_style) for a style layered over
+    /// inherited declarations: the text cascade gets only `authored`.
+    pub(crate) fn replace_layered_style(&mut self, style: Style, authored: Style) {
+        self.text_cascade_style = Some(authored);
         self.parsed_style = style;
         self.recompute_style();
     }
@@ -1515,10 +1535,6 @@ impl Element {
         })
     }
 
-    pub(crate) fn set_text_cascade_style(&mut self, style: Style) {
-        self.text_cascade_style = Some(style);
-    }
-
     pub fn set_intrinsic_size_as_percent_base(&mut self, enabled: bool) {
         self.intrinsic_size_is_percent_base = enabled;
     }
@@ -1527,7 +1543,8 @@ impl Element {
         let previous_snapshot = self
             .has_style_snapshot
             .then(|| self.capture_style_snapshot());
-        let old_computed = self.computed_style.clone();
+        // `apply_computed_style` writes the next one before anything reads it.
+        let old_computed = std::mem::take(&mut self.computed_style);
         let next_computed = compute_style_with_context(
             &self.parsed_style,
             StyleComputeContext {
@@ -1546,9 +1563,11 @@ impl Element {
         self.has_style_snapshot = true;
         if !old_computed.layout_eq(&self.computed_style) {
             self.mark_layout_dirty();
-        } else if paints_differently_only(&old_computed, &self.computed_style) {
+        } else if old_computed == self.computed_style {
+            // Nothing to redo.
+        } else if paints_differently_only(old_computed, &self.computed_style) {
             self.mark_paint_dirty();
-        } else if old_computed != self.computed_style {
+        } else {
             self.mark_place_dirty();
         }
     }

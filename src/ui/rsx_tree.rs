@@ -302,6 +302,11 @@ impl SharedPropValue {
         self.value.clone()
     }
 
+    /// The payload, borrowed.
+    pub(crate) fn value_ref(&self) -> &dyn Any {
+        &*self.value
+    }
+
     /// Move out the inner `Rc` without bumping the refcount.
     pub fn into_inner(self) -> Rc<dyn Any> {
         self.value

@@ -1468,28 +1468,30 @@ fn lowered_style_eq(a: &dyn std::any::Any, b: &dyn std::any::Any) -> bool {
 }
 
 /// The lowered style of a host `style` prop, built from `schema` if given.
-fn lowered_style(value: &crate::ui::PropValue, schema: Option<std::any::TypeId>) -> Option<Style> {
+fn lowered_style(value: &crate::ui::PropValue, schema: Option<std::any::TypeId>) -> Option<&Style> {
     let crate::ui::PropValue::Shared(shared) = value else {
         return None;
     };
     shared
-        .value()
+        .value_ref()
         .downcast_ref::<LoweredStyleProp>()
         .filter(|prop| schema.is_none_or(|schema| prop.schema == schema))
-        .map(|prop| prop.lowered.clone())
+        .map(|prop| &prop.lowered)
 }
 
 /// The lowered style of a host `style` prop built from schema `T`.
 pub(crate) fn lowered_host_style<T: StylePropTrait + 'static>(
     value: &crate::ui::PropValue,
-) -> Option<Style> {
+) -> Option<&Style> {
     lowered_style(value, Some(std::any::TypeId::of::<T>()))
 }
 
 /// Decodes a host `style` prop to the style its host applies.
 impl FromPropValue for Style {
     fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
-        lowered_style(&value, None).ok_or_else(|| "expected host style value".to_string())
+        lowered_style(&value, None)
+            .cloned()
+            .ok_or_else(|| "expected host style value".to_string())
     }
 }
 
