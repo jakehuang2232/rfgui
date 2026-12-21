@@ -124,13 +124,6 @@ impl<T: Clone> SharedSequence<T> {
         Some((start, &storage.blocks[block]))
     }
 
-    pub(crate) fn shared_blocks(&self) -> Option<&[Arc<[T]>]> {
-        match &self.storage {
-            Storage::Shared(storage) => Some(&storage.blocks),
-            Storage::Owned(_) => None,
-        }
-    }
-
     /// A range reader traverses existing blocks without creating a flat copy.
     pub(crate) fn view(&self, range: Range<usize>) -> Option<SequenceView<'_, T>> {
         (range.start <= range.end && range.end <= self.len()).then_some(SequenceView {

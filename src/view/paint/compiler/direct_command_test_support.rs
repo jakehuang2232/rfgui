@@ -32,10 +32,55 @@ pub(crate) fn with_placed_geometry(
     {
         return Some(std::borrow::Cow::Borrowed(artifact));
     }
-    let mut placed = artifact.clone();
+    let mut placed = placed_chunks(artifact, &spatial, scale_factor)?;
     spatial.place_clips(&mut placed.clip_nodes).ok()?;
-    super::place_artifact_chunks(&mut placed, &spatial, scale_factor, None).ok()?;
     Some(std::borrow::Cow::Owned(placed))
+}
+
+/// `artifact` with every chunk and its commands moved by its intake
+/// placement into viewport space, as span preparation translates them before
+/// any span delta. Payload identities are rebuilt from the moved commands.
+fn placed_chunks(
+    artifact: &PaintArtifact,
+    spatial: &super::super::ArtifactSpatialProjection,
+    scale_factor: f32,
+) -> Option<PaintArtifact> {
+    let placements = super::place_artifact_chunks(artifact, spatial, scale_factor).ok()?;
+    let mut ops = artifact.ops.iter().cloned().collect::<Vec<_>>();
+    let mut chunks = super::super::shared_sequence::SharedSequence::new();
+    for (index, chunk) in artifact.chunks.iter().enumerate() {
+        let placement = placements.get(index)?;
+        let chunk_ops = ops.get_mut(chunk.op_range.clone())?;
+        for op in chunk_ops.iter_mut() {
+            for delta in placement.steps() {
+                super::localize_artifact_surface_op_in_place(op, delta).ok()?;
+            }
+        }
+        let [x, y, width, height] = placement.bounds_bits().map(f32::from_bits);
+        chunks.push(crate::view::paint::PaintChunk {
+            frame: crate::view::paint::PaintChunkFrame::Viewport,
+            bounds: crate::view::base_component::Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            payload_identity: match &chunk.payload_identity {
+                PaintPayloadIdentity::None => PaintPayloadIdentity::None,
+                identity => identity.rebuild_from_localized_ops(chunk_ops)?,
+            },
+            ..chunk.clone()
+        });
+    }
+    let mut placed_ops = super::super::shared_sequence::SharedSequence::new();
+    for op in ops {
+        placed_ops.push(op);
+    }
+    Some(PaintArtifact {
+        chunks,
+        ops: placed_ops,
+        ..artifact.clone()
+    })
 }
 
 /// `artifact` as the compiler reads it at `scale_factor`: every chunk placed
@@ -45,7 +90,7 @@ pub(crate) fn with_placed_chunks(mut artifact: PaintArtifact, scale_factor: f32)
     let spatial = super::super::ArtifactSpatialProjection::try_new(&artifact)
         .expect("recorded artifacts have derivable frames and owner snaps");
     if chunks_move(&artifact, &spatial, scale_factor) {
-        super::place_artifact_chunks(&mut artifact, &spatial, scale_factor, None)
+        artifact = placed_chunks(&artifact, &spatial, scale_factor)
             .expect("chunks place at their frames and owner snaps");
     }
     for owner in &mut artifact.owner_nodes {

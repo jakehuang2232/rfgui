@@ -398,14 +398,15 @@ impl ArtifactSurfaceRasterContext {
             || u64::from(width) * u64::from(height) * 12 > MAX_UNWINDOWED_BYTES
     }
 
-    fn can_draw_opacity_fill(self, op: &super::DrawRectOp) -> bool {
+    /// `position` is the fill's placed viewport position.
+    fn can_draw_opacity_fill(self, op: &super::DrawRectOp, position: [f32; 2]) -> bool {
         // Intake has snapped the geometry for a zero host offset. A translated
         // host can change that snap chain after materialization.
         let p = &op.params;
         if self.paint_offset() != [0.0; 2] || retained_surface_rect_is_opaque(p, op.mode) {
             return false;
         }
-        let [x, y] = p.position;
+        let [x, y] = position;
         let [w, h] = p.size;
         let Some(origin) = ArtifactSurfaceRasterOriginProjection::new(
             [x, y, w, h].map(f32::to_bits),
@@ -418,7 +419,7 @@ impl ArtifactSurfaceRasterContext {
         !self.needs_raster_window(origin.target_size)
             && (0..2).all(|axis| {
                 f32::from_bits(origin.normalized_source_bounds_bits[axis]) == 0.0
-                    && p.position[axis] * self.scale_factor() == origin.physical_origin[axis] as f32
+                    && position[axis] * self.scale_factor() == origin.physical_origin[axis] as f32
                     && p.size[axis] * self.scale_factor() == origin.target_size[axis] as f32
             })
     }
@@ -527,7 +528,11 @@ impl From<SurfaceDagError> for ArtifactSurfaceRasterPlanError {
 /// graph-inert raster descriptor stage; it contains no viewport facts.
 #[derive(Clone, Debug)]
 struct ArtifactSurfaceDagProgram {
+    /// The recorded artifact, chunks and commands as the recorder made them;
+    /// only its owner-local clips are placed.
     artifact: PaintArtifact,
+    /// Where each of `artifact`'s chunks lands in viewport space.
+    placements: ArtifactChunkPlacements,
     resolved_clips: Vec<ResolvedClip>,
     /// Each owner-local clip's rect before intake placed it in viewport
     /// space, where scissors cannot go negative.
@@ -1243,252 +1248,32 @@ fn spatial_prepare_error(error: SpatialProjectionError) -> SingleTargetSurfaceDa
 }
 
 /// Compiler intake: every consumer below reads viewport geometry, so
-/// owner-local clips and chunks are placed first.
+/// owner-local clips are placed first, and every chunk's placement is
+/// derived beside its recorded coordinates.
 fn place_artifact_geometry(
     artifact: &mut PaintArtifact,
     scale_factor: f32,
-    mut cache: Option<&mut PlanningCache>,
-) -> Result<std::sync::Arc<super::ArtifactSpatialProjection>, SingleTargetSurfaceDagPrepareError> {
-    let spatial = artifact_spatial_projection(artifact, cache.as_deref_mut())?;
+    cache: Option<&mut PlanningCache>,
+) -> Result<
+    (
+        std::sync::Arc<super::ArtifactSpatialProjection>,
+        ArtifactChunkPlacements,
+    ),
+    SingleTargetSurfaceDagPrepareError,
+> {
+    let spatial = artifact_spatial_projection(artifact, cache)?;
     spatial
         .place_clips(&mut artifact.clip_nodes)
         .map_err(spatial_prepare_error)?;
-    place_artifact_chunks(artifact, &spatial, scale_factor, cache).map_err(
-        |error| match error {
+    let placements =
+        place_artifact_chunks(artifact, &spatial, scale_factor).map_err(|error| match error {
             ChunkPlacementError::MissingFrame(owner) => {
                 spatial_prepare_error(SpatialProjectionError::InvalidSnapshot(owner))
             }
             ChunkPlacementError::Spatial(error) => spatial_prepare_error(error),
             ChunkPlacementError::InvalidChunk => SingleTargetSurfaceDagPrepareError::ChunkPlacement,
-        },
-    )?;
-    Ok(spatial)
-}
-
-/// Places every layout-frame chunk and its commands at its frame's origin,
-/// then every chunk at its owner's paint offset snapped to the physical pixel
-/// grid of `scale_factor`. Command order and every chunk's op range are
-/// unchanged. Recorded blocks are placed block by block, so an unmoved block
-/// keeps the same placed allocation and every allocation-keyed proof
-/// downstream still holds.
-pub(crate) fn place_artifact_chunks(
-    artifact: &mut PaintArtifact,
-    spatial: &super::ArtifactSpatialProjection,
-    scale_factor: f32,
-    cache: Option<&mut PlanningCache>,
-) -> Result<(), ChunkPlacementError> {
-    let _profile = crate::view::paint::work_profile::scope("place_artifact_chunks");
-    let snaps = spatial
-        .owner_paint_offsets(scale_factor)
-        .map_err(ChunkPlacementError::Spatial)?;
-    let sources = ChunkPlacementSources {
-        spatial,
-        snaps: &snaps,
-    };
-    if artifact.chunks.iter().all(|chunk| {
-        chunk.frame == super::PaintChunkFrame::Viewport
-            && spatial.scroll_displacement(chunk.properties.scroll) == Some(glam::Vec2::ZERO)
-            && snaps
-                .get(&chunk.owner)
-                .is_some_and(|snap| snap.map(f32::to_bits) == [0.0_f32.to_bits(); 2])
-    }) {
-        return Ok(());
-    }
-    if let Some((chunks, ops)) = place_shared_chunk_blocks(artifact, sources, cache)? {
-        artifact.chunks = chunks;
-        artifact.ops = ops;
-        return Ok(());
-    }
-    let mut ops = artifact.ops.iter().cloned().collect::<Vec<_>>();
-    let mut chunks = super::shared_sequence::SharedSequence::new();
-    for chunk in artifact.chunks.iter() {
-        let chunk_ops = ops
-            .get_mut(chunk.op_range.clone())
-            .ok_or(ChunkPlacementError::InvalidChunk)?;
-        chunks.push(place_chunk(chunk, chunk_ops, sources)?);
-    }
-    let mut placed_ops = super::shared_sequence::SharedSequence::new();
-    for op in ops {
-        placed_ops.push(op);
-    }
-    artifact.chunks = chunks;
-    artifact.ops = placed_ops;
-    Ok(())
-}
-
-/// Why one artifact's chunks could not be placed.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ChunkPlacementError {
-    /// A layout-frame chunk names no derivable layout frame, or a chunk's
-    /// owner has no snap.
-    MissingFrame(NodeKey),
-    /// The owner snap chain is invalid.
-    Spatial(SpatialProjectionError),
-    /// A chunk's command range or translated geometry is malformed.
-    InvalidChunk,
-}
-
-/// Where one chunk is placed: its layout frame's origin, for a layout-frame
-/// chunk, and its owner's snapped paint offset.
-type ChunkPlacement = (Option<[u32; 2]>, [u32; 2]);
-
-/// The two inputs of chunk placement: frame origins and owner snaps.
-#[derive(Clone, Copy)]
-struct ChunkPlacementSources<'a> {
-    spatial: &'a super::ArtifactSpatialProjection,
-    snaps: &'a FxHashMap<NodeKey, [f32; 2]>,
-}
-
-fn chunk_placement(
-    chunk: &super::PaintChunk,
-    sources: ChunkPlacementSources<'_>,
-) -> Result<ChunkPlacement, ChunkPlacementError> {
-    let missing = ChunkPlacementError::MissingFrame(chunk.owner);
-    let origin = match chunk.frame {
-        // Recorded at the scroll-zero position of whatever scrolls it.
-        super::PaintChunkFrame::Viewport => {
-            let displacement = sources
-                .spatial
-                .scroll_displacement(chunk.properties.scroll)
-                .ok_or(missing)?;
-            (displacement != glam::Vec2::ZERO).then(|| (-displacement).to_array())
-        }
-        super::PaintChunkFrame::Layout => Some(
-            chunk
-                .properties
-                .layout_position
-                .and_then(|frame| sources.spatial.frame_origin(frame.0))
-                .ok_or(missing)?,
-        ),
-    };
-    let snap = *sources.snaps.get(&chunk.owner).ok_or(missing)?;
-    Ok((
-        origin.map(|origin| origin.map(f32::to_bits)),
-        snap.map(f32::to_bits),
-    ))
-}
-
-fn is_unmoved(placement: ChunkPlacement) -> bool {
-    placement == (None, [0.0_f32.to_bits(); 2])
-}
-
-/// One chunk placed in viewport space, with `ops`, its commands, placed in
-/// place; a chunk that does not move leaves them as they are. On an error
-/// some commands may already have moved.
-fn place_chunk(
-    chunk: &super::PaintChunk,
-    ops: &mut [PaintOp],
-    sources: ChunkPlacementSources<'_>,
-) -> Result<super::PaintChunk, ChunkPlacementError> {
-    let placement = chunk_placement(chunk, sources)?;
-    if is_unmoved(placement) {
-        return Ok(chunk.clone());
-    }
-    let invalid = ChunkPlacementError::InvalidChunk;
-    if ops.len() != chunk.op_range.len() {
-        return Err(invalid);
-    }
-    let (origin, snap) = placement;
-    chunk
-        .placed(
-            ops,
-            origin.map(|origin| origin.map(f32::from_bits)),
-            snap.map(f32::from_bits),
-        )
-        .ok_or(invalid)
-}
-
-/// Block-preserving placement. `None` means the recorded sequences are not a
-/// one-to-one schedule of chunk and command blocks.
-#[allow(clippy::type_complexity)]
-fn place_shared_chunk_blocks(
-    artifact: &PaintArtifact,
-    sources: ChunkPlacementSources<'_>,
-    mut cache: Option<&mut PlanningCache>,
-) -> Result<
-    Option<(
-        super::shared_sequence::SharedSequence<super::PaintChunk>,
-        super::shared_sequence::SharedSequence<PaintOp>,
-    )>,
-    ChunkPlacementError,
-> {
-    let Some(blocks) = artifact.chunks.shared_blocks() else {
-        return Ok(None);
-    };
-    let mut chunks = super::shared_sequence::SharedSequence::with_shared_capacity(blocks.len());
-    let mut ops = super::shared_sequence::SharedSequence::with_shared_capacity(blocks.len());
-    for block in blocks {
-        let (Some(first), Some(last)) = (block.first(), block.last()) else {
-            continue;
-        };
-        let op_block = if first.op_range.start == last.op_range.end {
-            None
-        } else {
-            match artifact.ops.shared_block_at(first.op_range.start) {
-                Some((start, op_block))
-                    if start == first.op_range.start
-                        && start + op_block.len() == last.op_range.end =>
-                {
-                    Some(op_block)
-                }
-                _ => return Ok(None),
-            }
-        };
-        let placements = block
-            .iter()
-            .map(|chunk| chunk_placement(chunk, sources))
-            .collect::<Result<Vec<_>, _>>()?;
-        let placed = if placements.iter().copied().all(is_unmoved) {
-            Some((block.clone(), op_block.cloned()))
-        } else {
-            cache
-                .as_deref_mut()
-                .and_then(|cache| cache.placed_block(block, op_block, &placements))
-        };
-        let (placed_chunks, placed_ops) = match placed {
-            Some(placed) => placed,
-            None => {
-                let base = first.op_range.start;
-                // The placed commands are written where they will stay: one
-                // copy of the block, moved in place.
-                let mut placed_ops =
-                    op_block.map(|ops| std::sync::Arc::<[PaintOp]>::from(&ops[..]));
-                let block_ops: &mut [PaintOp] = match placed_ops.as_mut() {
-                    Some(ops) => {
-                        std::sync::Arc::get_mut(ops).ok_or(ChunkPlacementError::InvalidChunk)?
-                    }
-                    None => &mut [],
-                };
-                let mut placed_chunks = Vec::with_capacity(block.len());
-                for chunk in block.iter() {
-                    let range = chunk.op_range.start - base..chunk.op_range.end - base;
-                    let chunk_ops = block_ops
-                        .get_mut(range)
-                        .ok_or(ChunkPlacementError::InvalidChunk)?;
-                    placed_chunks.push(place_chunk(chunk, chunk_ops, sources)?);
-                }
-                let placed_chunks: std::sync::Arc<[super::PaintChunk]> = placed_chunks.into();
-                if let Some(cache) = cache.as_deref_mut() {
-                    cache.remember_placed_block(
-                        block,
-                        op_block,
-                        placements,
-                        &placed_chunks,
-                        placed_ops.as_ref(),
-                    );
-                }
-                (placed_chunks, placed_ops)
-            }
-        };
-        chunks.append_shared(placed_chunks);
-        if let Some(placed_ops) = placed_ops {
-            ops.append_shared(placed_ops);
-        }
-    }
-    Ok(
-        (chunks.len() == artifact.chunks.len() && ops.len() == artifact.ops.len())
-            .then_some((chunks, ops)),
-    )
+        })?;
+    Ok((spatial, placements))
 }
 
 fn derive_artifact_surface_dag_program(
@@ -1505,16 +1290,17 @@ fn derive_artifact_surface_dag_program(
             ClipGeometry::Viewport(_) => None,
         })
         .collect();
-    let spatial =
+    let (spatial, placements) =
         place_artifact_geometry(&mut artifact, context.scale_factor(), cache.as_deref_mut())?;
     let resolved_clips = try_resolve_clip_values(&artifact)
         .map_err(SingleTargetSurfaceDagPrepareError::UnresolvedClip)?;
 
     if let Some(mut cached) = cache
         .as_deref_mut()
-        .and_then(|cache| cache.geometry(&artifact, context))
+        .and_then(|cache| cache.geometry(&artifact, &placements, context))
     {
         cached.artifact = artifact;
+        cached.placements = placements;
         cached.resolved_clips = resolved_clips;
         cached.owner_local_clips = owner_local_clips;
         return Ok(cached);
@@ -1576,9 +1362,13 @@ fn derive_artifact_surface_dag_program(
         let graphs = inputs.graphs();
         (surface_dag, coverage, graphs)
     };
-    let direct = DirectOpacity::resolve(&surface_dag, &coverage, &artifact, |op| {
-        context.can_draw_opacity_fill(op)
-    });
+    let direct = DirectOpacity::resolve(
+        &surface_dag,
+        &coverage,
+        &artifact,
+        &placements,
+        |op, position| context.can_draw_opacity_fill(op, position),
+    );
     let execution_order = surface_dag
         .derive_materialized_execution_order(
             &coverage,
@@ -1596,6 +1386,7 @@ fn derive_artifact_surface_dag_program(
 
     let program = ArtifactSurfaceDagProgram {
         artifact,
+        placements,
         resolved_clips,
         owner_local_clips,
         surface_dag: surface_dag.into(),
@@ -1609,16 +1400,6 @@ fn derive_artifact_surface_dag_program(
         cache.remember_geometry(&program);
     }
     Ok(program)
-}
-
-fn translated_chunk_bounds_bits(
-    bounds: crate::view::base_component::Rect,
-    delta: [f32; 2],
-) -> Option<[u32; 4]> {
-    translated_bounds_bits(
-        [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits),
-        delta,
-    )
 }
 
 fn translated_bounds_bits(bounds_bits: [u32; 4], delta: [f32; 2]) -> Option<[u32; 4]> {
@@ -2224,6 +2005,7 @@ fn artifact_surface_chunk_base_translation(
 
 fn artifact_surface_span_raw_bounds(
     artifact: &PaintArtifact,
+    placements: &ArtifactChunkPlacements,
     target: ArtifactSurfaceRasterTargetId,
     boundary_root: Option<NodeKey>,
     span: &ArtifactSurfaceCoverageSpan,
@@ -2232,6 +2014,7 @@ fn artifact_surface_span_raw_bounds(
 ) -> Result<Option<[u32; 4]>, ArtifactSurfaceRasterPlanError> {
     artifact_surface_chunk_range_raw_bounds(
         artifact,
+        placements,
         target,
         boundary_root,
         span.chunk_range(),
@@ -2242,6 +2025,7 @@ fn artifact_surface_span_raw_bounds(
 
 fn artifact_surface_chunk_range_raw_bounds(
     artifact: &PaintArtifact,
+    placements: &ArtifactChunkPlacements,
     target: ArtifactSurfaceRasterTargetId,
     boundary_root: Option<NodeKey>,
     chunk_range: Range<usize>,
@@ -2252,8 +2036,11 @@ fn artifact_surface_chunk_range_raw_bounds(
         .chunks
         .view(chunk_range.clone())
         .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+    let chunk_placements = placements
+        .range(chunk_range.clone())
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
     let mut bounds = None;
-    for (local_index, chunk) in chunks.iter().enumerate() {
+    for (local_index, (chunk, placement)) in chunks.iter().zip(chunk_placements).enumerate() {
         let chunk_index = chunk_range.start + local_index;
         let delta = artifact_surface_chunk_base_translation(
             boundary_root,
@@ -2261,7 +2048,7 @@ fn artifact_surface_chunk_range_raw_bounds(
             base_delta,
             root_delta,
         );
-        let translated = translated_chunk_bounds_bits(chunk.bounds, delta).ok_or(
+        let translated = translated_bounds_bits(placement.bounds_bits(), delta).ok_or(
             ArtifactSurfaceRasterPlanError::InvalidChunkBounds {
                 target,
                 chunk_index,
@@ -2350,8 +2137,12 @@ impl<'a> ArtifactSurfaceSpanPlacement<'a> {
     }
 }
 
+/// The one place recorded commands are translated: each chunk's commands are
+/// copied once and moved by its intake placement, then by the span's delta.
+#[allow(clippy::too_many_arguments)]
 fn prepare_artifact_surface_span(
     artifact: &PaintArtifact,
+    placements: &ArtifactChunkPlacements,
     owner_index: &ArtifactOwnerIndex<'_>,
     target: ArtifactSurfaceRasterTargetId,
     span: &ArtifactSurfaceCoverageSpan,
@@ -2364,11 +2155,15 @@ fn prepare_artifact_surface_span(
     #[cfg(test)]
     let op_range = span.op_range();
     let chunks = artifact_surface_span_chunks(artifact, target, span)?;
+    let chunk_placements = placements
+        .range(chunk_range.clone())
+        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
     if let Some(prepared) = cache.as_deref_mut().and_then(|cache| {
         cache.raster_span(
             target,
             span,
             &chunks,
+            chunk_placements,
             placement,
             composite_effect,
             incoming_scissor,
@@ -2395,11 +2190,15 @@ fn prepare_artifact_surface_span(
     }
     let mut prepared = Vec::with_capacity(chunks.len());
     let mut opaque_order_count = 0_u32;
-    for (local_index, (chunk, localized_state)) in
-        chunks.iter().zip(span.localized_states()).enumerate()
+    for (local_index, ((chunk, chunk_placement), localized_state)) in chunks
+        .iter()
+        .zip(chunk_placements)
+        .zip(span.localized_states())
+        .enumerate()
     {
         let chunk_index = chunk_range.start + local_index;
         let delta = placement.chunk_translation(target, chunk.owner)?;
+        let translation = chunk_placement.in_span(delta);
         let ops = artifact
             .ops
             .get(chunk.op_range.clone())
@@ -2413,18 +2212,19 @@ fn prepare_artifact_surface_span(
             .map(|effect| effect.opacity.to_bits());
         let cached = cache
             .as_deref_mut()
-            .and_then(|cache| cache.localized(chunk, delta, neutralized_opacity_bits));
+            .and_then(|cache| cache.localized(chunk, translation, neutralized_opacity_bits));
         let (localized_ops, localized_payload) = if let Some(cached) = cached {
             cached
         } else {
-            // One copy of the chunk's commands, localized where they stay.
+            // One copy of the recorded commands, localized where they stay.
             let mut localized_ops = std::sync::Arc::<[PaintOp]>::from(ops);
             let slots = std::sync::Arc::get_mut(&mut localized_ops)
                 .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
             for (op_offset, op) in slots.iter_mut().enumerate() {
                 // The immutable result comes directly from the checked localizer;
                 // re-running that same function is not an independent proof.
-                localize_artifact_surface_op_in_place(op, delta)
+                translation
+                    .translate_op_in_place(op)
                     .and_then(|()| {
                         if neutralized_opacity_bits.is_some() {
                             *op = neutralize_artifact_surface_opacity(op.clone())?;
@@ -2448,7 +2248,7 @@ fn prepare_artifact_surface_span(
             if let Some(cache) = cache.as_deref_mut() {
                 cache.remember_localized(
                     chunk,
-                    delta,
+                    translation,
                     neutralized_opacity_bits,
                     &localized_ops,
                     &payload,
@@ -2477,13 +2277,13 @@ fn prepare_artifact_surface_span(
                     .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
             )
             .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
-        let localized_bounds_bits = translated_chunk_bounds_bits(chunk.bounds, delta).ok_or(
-            ArtifactSurfaceRasterPlanError::InvalidChunkBounds {
+        let localized_bounds_bits = translated_bounds_bits(chunk_placement.bounds_bits(), delta)
+            .ok_or(ArtifactSurfaceRasterPlanError::InvalidChunkBounds {
                 target,
                 chunk_index,
-            },
-        )?;
+            })?;
         prepared.push(PreparedArtifactSurfaceRasterChunk {
+            // The chunk as recorded, in its own frame.
             source: PaintChunkRasterIdentity {
                 id: chunk.id,
                 owner: chunk.owner,
@@ -2517,6 +2317,7 @@ fn prepare_artifact_surface_span(
             target,
             span,
             &chunks,
+            chunk_placements,
             placement,
             composite_effect,
             incoming_scissor,
@@ -3234,6 +3035,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
         for chunk_range in coverage.receiver_mask_envelope_ranges() {
             if let Some(mask_bounds) = artifact_surface_chunk_range_raw_bounds(
                 &program.artifact,
+                &program.placements,
                 target_id,
                 Some(node.target()),
                 chunk_range.clone(),
@@ -3249,6 +3051,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                 ArtifactSurfaceCoverageStep::ArtifactSpan(span) => {
                     if let Some(span_bounds) = artifact_surface_span_raw_bounds(
                         &program.artifact,
+                        &program.placements,
                         target_id,
                         Some(node.target()),
                         span,
@@ -3411,6 +3214,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                     steps.push(PreparedArtifactSurfaceRasterStep::ArtifactSpan(
                         prepare_artifact_surface_span(
                             &program.artifact,
+                            &program.placements,
                             &owner_index,
                             target_id,
                             span,
@@ -3601,6 +3405,7 @@ fn prepare_artifact_surface_raster_plan_from_program(
                 ArtifactSurfaceCoverageStep::ArtifactSpan(span) => steps.push(
                     PreparedArtifactSurfaceRasterStep::ArtifactSpan(prepare_artifact_surface_span(
                         &program.artifact,
+                        &program.placements,
                         &owner_index,
                         target,
                         span,
@@ -4736,8 +4541,14 @@ pub(crate) use direct_command_test_support::{
     compile_artifact, try_compile_artifact, with_placed_chunks, with_placed_geometry,
 };
 
+mod chunk_placement;
 mod raster_equivalence;
 mod raster_window;
+
+pub(crate) use chunk_placement::{
+    ArtifactChunkPlacements, ChunkPlacement, ChunkPlacementError, ChunkTranslation,
+    place_artifact_chunks,
+};
 
 #[cfg(test)]
 mod raster_test_support;

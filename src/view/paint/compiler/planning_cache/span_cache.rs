@@ -24,7 +24,9 @@ struct Entry {
     origin: Option<ArtifactSurfaceRasterOriginProjection>,
     effect: Option<EffectNodeSnapshot>,
     incoming_scissor: Option<[u32; 4]>,
+    /// The recorded chunks, and where intake placed each of them.
     chunks: super::super::super::shared_sequence::SequenceSnapshot<super::super::super::PaintChunk>,
+    chunk_placements: Vec<super::super::ChunkPlacement>,
     placement: PlacementProof,
     deltas: Vec<[u32; 2]>,
     prepared: PreparedArtifactSurfaceRasterSpan,
@@ -149,6 +151,7 @@ impl SpanCache {
     }
 }
 impl PlanningCache {
+    #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn raster_span(
         &mut self,
         target: ArtifactSurfaceRasterTargetId,
@@ -157,6 +160,7 @@ impl PlanningCache {
             '_,
             super::super::super::PaintChunk,
         >,
+        chunk_placements: &[super::super::ChunkPlacement],
         placement: ArtifactSurfaceSpanPlacement<'_>,
         effect: Option<EffectNodeSnapshot>,
         incoming_scissor: Option<[u32; 4]>,
@@ -187,6 +191,7 @@ impl PlanningCache {
                             == [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height]
                                 .map(f32::to_bits)
                 }))
+            || entry.chunk_placements != chunk_placements
             || (!entry.placement.matches(placement)
                 && !chunks.iter().zip(&entry.deltas).all(|(chunk, delta)| {
                     placement
@@ -208,6 +213,7 @@ impl PlanningCache {
         Some(entry.prepared.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn remember_raster_span(
         &mut self,
         target: ArtifactSurfaceRasterTargetId,
@@ -216,6 +222,7 @@ impl PlanningCache {
             '_,
             super::super::super::PaintChunk,
         >,
+        chunk_placements: &[super::super::ChunkPlacement],
         placement: ArtifactSurfaceSpanPlacement<'_>,
         effect: Option<EffectNodeSnapshot>,
         incoming_scissor: Option<[u32; 4]>,
@@ -268,6 +275,7 @@ impl PlanningCache {
                 effect,
                 incoming_scissor,
                 chunks: chunks.snapshot(),
+                chunk_placements: chunk_placements.to_vec(),
                 placement: PlacementProof::observe(placement),
                 deltas,
                 prepared: prepared.clone(),

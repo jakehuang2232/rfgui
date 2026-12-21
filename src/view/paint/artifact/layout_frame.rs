@@ -4,7 +4,7 @@
 //! (`layout_position`: the owner's own frame, or the nearest ancestor's) when
 //! every coordinate of its bounds and payload identity survives the round
 //! trip back to the frame origin bit for bit; otherwise it stays in viewport
-//! space. The compiler places layout-frame chunks at the frame's derived
+//! space. The compiler translates layout-frame chunks to the frame's derived
 //! origin, which therefore reproduces the recorded viewport geometry exactly.
 //!
 //! Identity translation mirrors the compiler's op localization field for
@@ -235,13 +235,9 @@ impl PreparedInlineIfcDecorationIdentity {
 }
 
 impl PaintPayloadIdentity {
-    /// The identity of this payload's commands translated by `delta`.
-    pub(crate) fn translated(&self, delta: [f32; 2]) -> Option<Self> {
-        self.translated_with(&|bits| translated_point_bits(bits, delta))
-    }
-
-    /// [`Self::translated`], or `None` unless translating back by `-delta`
-    /// would restore every coordinate bit for bit.
+    /// The identity of this payload's commands translated by `delta`, or
+    /// `None` unless translating back by `-delta` would restore every
+    /// coordinate bit for bit.
     fn exactly_translated(&self, delta: [f32; 2]) -> Option<Self> {
         self.translated_with(&|bits| exactly_translated_point_bits(bits, delta))
     }
@@ -406,50 +402,16 @@ pub(crate) fn artifact_plan_in_layout_frame(
 }
 
 impl PaintChunk {
-    /// This chunk in viewport space, with `ops`, its commands, moved there in
-    /// place: a layout-frame chunk first moves to its frame's `origin`, and a
-    /// viewport-frame chunk by the scroll displacement `origin` takes off its
-    /// scroll-zero position; then every chunk takes its owner's pixel snap
-    /// `snap`. The translations stay separate so each coordinate is the
-    /// recorded value plus the snap. On `None` some commands may already
-    /// have moved.
-    pub(crate) fn placed(
+    /// This chunk's recorded bounds moved by each of `deltas` in turn, or
+    /// `None` when a moved origin is not finite. The translations stay
+    /// separate so each coordinate is the recorded value plus the first
+    /// delta, then plus the next.
+    pub(crate) fn translated_bounds(
         &self,
-        ops: &mut [PaintOp],
-        origin: Option<[f32; 2]>,
-        snap: [f32; 2],
-    ) -> Option<Self> {
-        if origin.is_none() && self.frame == PaintChunkFrame::Layout {
-            return None;
-        }
-        let snap = (snap.map(f32::to_bits) != [0.0_f32.to_bits(); 2]).then_some(snap);
-        let deltas = origin.into_iter().chain(snap);
-        for op in ops.iter_mut() {
-            for delta in deltas.clone() {
-                super::super::compiler::localize_artifact_surface_op_in_place(op, delta).ok()?;
-            }
-        }
-        let mut bounds = self.bounds;
-        for delta in deltas.clone() {
-            bounds = translated_rect(&|bits| translated_point_bits(bits, delta), bounds)?;
-        }
-        // Text identities are the translated ops' own frozen identities;
-        // translating the payload again would redo every glyph.
-        let payload_identity = match &self.payload_identity {
-            PaintPayloadIdentity::PreparedTexts(_) => {
-                self.payload_identity.rebuild_from_localized_ops(ops)?
-            }
-            identity => deltas
-                .clone()
-                .try_fold(identity.clone(), |identity, delta| {
-                    identity.translated(delta)
-                })?,
-        };
-        Some(Self {
-            frame: PaintChunkFrame::Viewport,
-            bounds,
-            payload_identity,
-            ..self.clone()
+        deltas: impl IntoIterator<Item = [f32; 2]>,
+    ) -> Option<Rect> {
+        deltas.into_iter().try_fold(self.bounds, |bounds, delta| {
+            translated_rect(&|bits| translated_point_bits(bits, delta), bounds)
         })
     }
 }

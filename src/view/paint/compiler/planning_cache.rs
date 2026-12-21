@@ -13,7 +13,6 @@ pub(crate) struct PlanningCache {
     geometry: Option<ArtifactSurfaceDagProgram>,
     graphs: Option<super::super::surface_dag::ArtifactSurfaceInputGraphs>,
     localized: FxHashMap<super::super::PaintChunkId, LocalizedEntry>,
-    placed_blocks: FxHashMap<usize, PlacedBlock>,
     pub(crate) geometry_hits: usize,
     pub(crate) graph_hits: usize,
     pub(crate) surface_structure_hits: usize,
@@ -21,22 +20,12 @@ pub(crate) struct PlanningCache {
     pub(crate) placement_hits: usize,
     pub(crate) localized_hits: usize,
     pub(crate) localized_misses: usize,
-    pub(crate) placed_hits: usize,
 }
-/// One recorded block placed with these per-chunk frame origins and snaps.
-/// The source allocations are held so the pointer key cannot be reused by
-/// another block.
-struct PlacedBlock {
-    source_chunks: std::sync::Arc<[super::super::PaintChunk]>,
-    source_ops: Option<std::sync::Arc<[PaintOp]>>,
-    placements: Vec<super::ChunkPlacement>,
-    chunks: std::sync::Arc<[super::super::PaintChunk]>,
-    ops: Option<std::sync::Arc<[PaintOp]>>,
-    seen: bool,
-}
+/// One chunk's commands translated into a raster target. Keyed by the
+/// recorded payload identity and every translation step.
 struct LocalizedEntry {
     source: PaintPayloadIdentity,
-    delta: [u32; 2],
+    translation: super::ChunkTranslation,
     opacity: Option<u32>,
     ops: std::sync::Arc<[PaintOp]>,
     payload: PaintPayloadIdentity,
@@ -98,17 +87,12 @@ impl PlanningCache {
         self.placement_hits = 0;
         self.localized_hits = 0;
         self.localized_misses = 0;
-        self.placed_hits = 0;
         for entry in self.localized.values_mut() {
-            entry.seen = false;
-        }
-        for entry in self.placed_blocks.values_mut() {
             entry.seen = false;
         }
     }
     pub(crate) fn finish(&mut self, accepted: bool) {
         self.spans.finish(accepted);
-        self.placed_blocks.retain(|_, entry| accepted && entry.seen);
         self.localized.retain(|_, entry| {
             accepted
                 && (entry.seen
@@ -132,6 +116,7 @@ impl PlanningCache {
     pub(super) fn geometry(
         &mut self,
         artifact: &PaintArtifact,
+        placements: &ArtifactChunkPlacements,
         context: ArtifactSurfaceRasterContext,
     ) -> Option<ArtifactSurfaceDagProgram> {
         if self.frame_geometry_change {
@@ -139,14 +124,20 @@ impl PlanningCache {
             return None;
         }
         let previous = self.geometry.as_ref()?;
-        if !geometry_matches(&previous.artifact, artifact) {
+        if !geometry_matches(&previous.artifact, artifact)
+            || !previous.placements.bounds_match(placements)
+        {
             return None;
         }
         // Command type and fill parameters can change without moving the
         // bounds. Validate the physical projection against live commands.
-        if !DirectOpacity::resolve(&previous.surface_dag, &previous.coverage, artifact, |op| {
-            context.can_draw_opacity_fill(op)
-        })
+        if !DirectOpacity::resolve(
+            &previous.surface_dag,
+            &previous.coverage,
+            artifact,
+            placements,
+            |op, position| context.can_draw_opacity_fill(op, position),
+        )
         .matches(&previous.execution_order)
         {
             return None;
@@ -157,6 +148,7 @@ impl PlanningCache {
         // another whole-scene allocation on every unchanged warm frame.
         Some(ArtifactSurfaceDagProgram {
             artifact: PaintArtifact::default(),
+            placements: Default::default(),
             resolved_clips: previous.resolved_clips.clone(),
             owner_local_clips: Default::default(),
             surface_dag: previous.surface_dag.clone(),
@@ -351,8 +343,8 @@ impl PlanningCache {
                 .map(|owner| owner.owner)
                 .collect();
         }
-        // Geometry depends on chunk ids/order/ranges/bounds/property endpoints
-        // and all property stores. Direct drawing is checked against current
+        // Geometry depends on chunk ids/order/ranges/placed bounds/property
+        // endpoints and all property stores. Direct drawing is checked against current
         // payloads separately before the execution order can be reused.
         // Retain immutable chunk metadata blocks without copying unchanged
         // chunks. Commands are not retained here.
@@ -388,6 +380,7 @@ impl PlanningCache {
         shape.ops.clear();
         self.geometry = Some(ArtifactSurfaceDagProgram {
             artifact: shape,
+            placements: program.placements.clone(),
             resolved_clips: program.resolved_clips.clone(),
             owner_local_clips: Default::default(),
             surface_dag: program.surface_dag.clone(),
@@ -400,11 +393,11 @@ impl PlanningCache {
     pub(super) fn localized(
         &mut self,
         chunk: &super::super::PaintChunk,
-        delta: [f32; 2],
+        translation: super::ChunkTranslation,
         opacity: Option<u32>,
     ) -> Option<(std::sync::Arc<[PaintOp]>, PaintPayloadIdentity)> {
         let hit = self.localized.get_mut(&chunk.id).filter(|entry| {
-            entry.delta == delta.map(f32::to_bits)
+            entry.translation == translation
                 && entry.opacity == opacity
                 && entry.source == chunk.payload_identity
         });
@@ -417,56 +410,10 @@ impl PlanningCache {
             None
         }
     }
-    #[allow(clippy::type_complexity)]
-    pub(super) fn placed_block(
-        &mut self,
-        chunks: &std::sync::Arc<[super::super::PaintChunk]>,
-        ops: Option<&std::sync::Arc<[PaintOp]>>,
-        placements: &[super::ChunkPlacement],
-    ) -> Option<(
-        std::sync::Arc<[super::super::PaintChunk]>,
-        Option<std::sync::Arc<[PaintOp]>>,
-    )> {
-        let key = std::sync::Arc::as_ptr(chunks) as *const () as usize;
-        let entry = self.placed_blocks.get_mut(&key).filter(|entry| {
-            std::sync::Arc::ptr_eq(&entry.source_chunks, chunks)
-                && match (&entry.source_ops, ops) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-                    _ => false,
-                }
-                && entry.placements == placements
-        })?;
-        entry.seen = true;
-        self.placed_hits += entry.chunks.len();
-        Some((entry.chunks.clone(), entry.ops.clone()))
-    }
-
-    pub(super) fn remember_placed_block(
-        &mut self,
-        source_chunks: &std::sync::Arc<[super::super::PaintChunk]>,
-        source_ops: Option<&std::sync::Arc<[PaintOp]>>,
-        placements: Vec<super::ChunkPlacement>,
-        chunks: &std::sync::Arc<[super::super::PaintChunk]>,
-        ops: Option<&std::sync::Arc<[PaintOp]>>,
-    ) {
-        self.placed_blocks.insert(
-            std::sync::Arc::as_ptr(source_chunks) as *const () as usize,
-            PlacedBlock {
-                source_chunks: source_chunks.clone(),
-                source_ops: source_ops.cloned(),
-                placements,
-                chunks: chunks.clone(),
-                ops: ops.cloned(),
-                seen: true,
-            },
-        );
-    }
-
     pub(super) fn remember_localized(
         &mut self,
         chunk: &super::super::PaintChunk,
-        delta: [f32; 2],
+        translation: super::ChunkTranslation,
         opacity: Option<u32>,
         ops: &std::sync::Arc<[PaintOp]>,
         payload: &PaintPayloadIdentity,
@@ -478,7 +425,7 @@ impl PlanningCache {
             chunk.id,
             LocalizedEntry {
                 source: chunk.payload_identity.clone(),
-                delta: delta.map(f32::to_bits),
+                translation,
                 opacity,
                 ops: ops.clone(),
                 payload: payload.clone(),
@@ -533,8 +480,6 @@ fn geometry_matches(a: &PaintArtifact, b: &PaintArtifact) -> bool {
                 && a.owner == b.owner
                 && a.op_range == b.op_range
                 && a.properties == b.properties
-                && [a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height].map(f32::to_bits)
-                    == [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height].map(f32::to_bits)
         })
 }
 
