@@ -481,7 +481,7 @@ fn scroll_content_surface_seals_typed_offset_generation_and_receiver_clip_geomet
             PreparedArtifactSurfaceRasterStep::ArtifactSpan(span) => span
                 .chunks()
                 .iter()
-                .find(|chunk| !chunk.localized_ops().is_empty()),
+                .find(|chunk| !chunk.ops().is_empty()),
             PreparedArtifactSurfaceRasterStep::NestedSurface(_) => None,
         })
         .expect("scroll surface owns one localized payload chunk");

@@ -1352,12 +1352,12 @@ impl Viewport {
             self.compositor.planning_cache.geometry_hits,
         );
         crate::view::paint::work_profile::count(
-            "localized_replays",
-            self.compositor.planning_cache.localized_hits,
+            "chunk_content_replays",
+            self.compositor.planning_cache.content_hits,
         );
         crate::view::paint::work_profile::count(
-            "localized_misses",
-            self.compositor.planning_cache.localized_misses,
+            "chunk_content_misses",
+            self.compositor.planning_cache.content_misses,
         );
         timings.build_graph_ms = phase_clock.checkpoint_ms();
         crate::view::paint::work_profile::finish(frame_number as u64, timings.build_graph_ms);

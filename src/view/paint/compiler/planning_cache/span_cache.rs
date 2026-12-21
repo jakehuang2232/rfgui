@@ -32,7 +32,7 @@ struct Entry {
     prepared: PreparedArtifactSurfaceRasterSpan,
     seen: bool,
     // Liveness only: this cannot certify input equality or GPU residency.
-    localized_liveness: Arc<std::sync::atomic::AtomicBool>,
+    content_liveness: Arc<std::sync::atomic::AtomicBool>,
 }
 // Surface translation has only two owner roles (boundary and descendant).
 // Equal complete placement inputs prove every delta without recomputing it per
@@ -120,7 +120,7 @@ impl SpanCache {
         for entry in self.entries.values_mut() {
             entry.seen = false;
             entry
-                .localized_liveness
+                .content_liveness
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -208,7 +208,7 @@ impl PlanningCache {
         // One frame-liveness update preserves this span's per-chunk fallback
         // entries. A warm span need not look each one up just to mark it live.
         entry
-            .localized_liveness
+            .content_liveness
             .store(true, std::sync::atomic::Ordering::Relaxed);
         Some(entry.prepared.clone())
     }
@@ -231,7 +231,7 @@ impl PlanningCache {
         let Some(first) = chunks.first() else {
             return;
         };
-        // As with localization replay, an absent command identity is never a
+        // As with the chunk content cache, an absent command identity is never a
         // certificate. Current complete command validation precedes all lookups.
         if chunks
             .iter()
@@ -256,10 +256,10 @@ impl PlanningCache {
         else {
             return;
         };
-        let localized_liveness = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let content_liveness = Arc::new(std::sync::atomic::AtomicBool::new(true));
         for chunk in chunks.iter() {
-            if let Some(entry) = self.localized.get_mut(&chunk.id) {
-                entry.span_liveness = Some(Arc::downgrade(&localized_liveness));
+            if let Some(entry) = self.content.get_mut(&chunk.id) {
+                entry.span_liveness = Some(Arc::downgrade(&content_liveness));
             }
         }
         self.spans.entries.insert(
@@ -280,7 +280,7 @@ impl PlanningCache {
                 deltas,
                 prepared: prepared.clone(),
                 seen: true,
-                localized_liveness,
+                content_liveness,
             },
         );
     }

@@ -16,6 +16,8 @@ pub struct RendererTestFrame {
     /// compile, execute, finish, end. Offscreen acquisition excludes host present.
     pub cpu_ms: [f64; 10],
     pub command_replays: usize,
+    /// Chunks whose commands an earlier frame already proved for raster
+    /// preparation, wherever they land now.
     pub localized_replays: usize,
     pub geometry_replays: usize,
     pub texture: wgpu::Texture,
@@ -296,7 +298,7 @@ impl Viewport {
                 .created_texture_count()
                 - allocations_before,
             command_replays: self.compositor.recording_cache.hits,
-            localized_replays: self.compositor.planning_cache.localized_hits,
+            localized_replays: self.compositor.planning_cache.content_hits,
             geometry_replays: self.compositor.planning_cache.geometry_hits,
             texture,
             resident_rasters,

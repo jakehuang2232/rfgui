@@ -172,9 +172,9 @@ fn prepared_whole_chunk_clip_surface_frame(
             let mut changed_span = false;
             for chunk in std::sync::Arc::make_mut(&mut span.chunks) {
                 if chunk.source.id.slot != RETAINED_CHILD_MASK_SLOT
-                    && !chunk.localized_ops.is_empty()
+                    && !chunk.ops().is_empty()
                     && chunk
-                        .localized_ops
+                        .ops()
                         .iter()
                         .all(|op| matches!(op, PaintOp::DrawRect(_)))
                 {
@@ -190,7 +190,7 @@ fn prepared_whole_chunk_clip_surface_frame(
                     .try_fold(0_u32, |count, chunk| {
                         count.checked_add(artifact_surface_chunk_opaque_order_count(
                             chunk.clip_schedule,
-                            &chunk.localized_ops,
+                            chunk.ops(),
                         )?)
                     })
                     .expect("rewritten fixture opaque order");

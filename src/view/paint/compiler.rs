@@ -79,6 +79,7 @@ mod span_seal_cache;
 pub(crate) use artifact_surface_executor::emit_prepared_artifact_surface_frame_from_pool;
 #[cfg(any(test, feature = "renderer-test-support"))]
 pub(crate) use artifact_surface_executor::take_last_production_actions_for_test;
+use planning_cache::ChunkContent;
 pub(crate) use planning_cache::PlanningCache;
 #[cfg(test)]
 mod tests;
@@ -281,7 +282,7 @@ enum ArtifactSurfaceRasterProgramStepStamp {
     NestedSurface(ArtifactSurfaceNestedRasterDependency),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct ArtifactSurfaceRasterProgramSpanStamp {
     step_index: usize,
     owner_topology: Vec<PaintOwnerSnapshot>,
@@ -293,6 +294,35 @@ struct ArtifactSurfaceRasterProgramSpanStamp {
     op_count: usize,
     opaque_order_span: Range<u32>,
 }
+
+impl PartialEq for ArtifactSurfaceRasterProgramSpanStamp {
+    /// Chunk commands last, as for [`RetainedSurfaceChunkStamp`].
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            step_index,
+            owner_topology,
+            clip_nodes,
+            chunks,
+            op_count,
+            opaque_order_span,
+        } = self;
+        *step_index == other.step_index
+            && *op_count == other.op_count
+            && *opaque_order_span == other.opaque_order_span
+            && *owner_topology == other.owner_topology
+            && *clip_nodes == other.clip_nodes
+            && chunks.len() == other.chunks.len()
+            && chunks.iter().zip(&other.chunks).all(|(a, b)| {
+                a.clip_schedule == b.clip_schedule && a.opaque_order_count == b.opaque_order_count
+            })
+            && chunk_stamps_eq(
+                chunks.iter().map(|chunk| &chunk.raster),
+                other.chunks.iter().map(|chunk| &chunk.raster),
+            )
+    }
+}
+
+impl Eq for ArtifactSurfaceRasterProgramSpanStamp {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ArtifactSurfaceRasterProgramChunkStamp {
@@ -314,6 +344,8 @@ struct ArtifactSurfaceNestedRasterDependency {
     parent_opaque_order_after: u32,
 }
 
+/// Field order is comparison order: the commands, whose comparison may
+/// rebuild landed payload identities, come last.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RetainedSurfaceChunkStamp {
     pub(crate) id: super::PaintChunkId,
@@ -321,8 +353,41 @@ pub(crate) struct RetainedSurfaceChunkStamp {
     pub(crate) bounds_bits: [u32; 4],
     pub(crate) clip: Option<ClipNodeId>,
     pub(crate) topology_revision: u64,
-    pub(crate) payload_identity: PaintPayloadIdentity,
     pub(crate) op_count: usize,
+    pub(crate) commands: ChunkCommands,
+}
+
+impl RetainedSurfaceChunkStamp {
+    /// Every field but the commands.
+    fn eq_without_commands(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            owner,
+            bounds_bits,
+            clip,
+            topology_revision,
+            op_count,
+            commands: _,
+        } = self;
+        *id == other.id
+            && *owner == other.owner
+            && *bounds_bits == other.bounds_bits
+            && *clip == other.clip
+            && *topology_revision == other.topology_revision
+            && *op_count == other.op_count
+    }
+}
+
+/// Every chunk's other fields before any chunk's commands.
+fn chunk_stamps_eq<'a>(
+    a: impl ExactSizeIterator<Item = &'a RetainedSurfaceChunkStamp> + Clone,
+    b: impl ExactSizeIterator<Item = &'a RetainedSurfaceChunkStamp> + Clone,
+) -> bool {
+    a.len() == b.len()
+        && a.clone()
+            .zip(b.clone())
+            .all(|(a, b)| a.eq_without_commands(b))
+        && a.zip(b).all(|(a, b)| a.commands == b.commands)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -632,8 +697,9 @@ pub(crate) struct PreparedArtifactSurfaceRasterChunk {
     content_revision: PaintContentRevision,
     localized_bounds_bits: [u32; 4],
     localized_state: PropertyTreeState,
-    localized_payload: PaintPayloadIdentity,
-    localized_ops: std::sync::Arc<[PaintOp]>,
+    /// The commands untranslated, shared with the recorder unless their
+    /// opacity was neutralized, and the translation emission applies.
+    commands: ChunkCommands,
     /// Embedded rather than index-aligned beside the chunk, so preparation
     /// cannot seal a clip schedule for a different chunk.
     clip_schedule: ArtifactSurfaceChunkClipSchedule,
@@ -648,8 +714,13 @@ impl PreparedArtifactSurfaceRasterChunk {
         self.localized_bounds_bits
     }
 
-    pub(crate) fn localized_ops(&self) -> &[PaintOp] {
-        &self.localized_ops
+    /// The commands before translation; emit them with [`Self::translation`].
+    pub(crate) fn ops(&self) -> &[PaintOp] {
+        self.commands.ops()
+    }
+
+    pub(crate) fn translation(&self) -> ChunkTranslation {
+        self.commands.translation()
     }
 
     #[cfg(test)]
@@ -2137,8 +2208,9 @@ impl<'a> ArtifactSurfaceSpanPlacement<'a> {
     }
 }
 
-/// The one place recorded commands are translated: each chunk's commands are
-/// copied once and moved by its intake placement, then by the span's delta.
+/// Proves where each chunk's recorded commands land: through its intake
+/// placement, then the span's delta. The commands themselves stay as
+/// recorded (or opacity-neutralized) and move only as they are emitted.
 #[allow(clippy::too_many_arguments)]
 fn prepare_artifact_surface_span(
     artifact: &PaintArtifact,
@@ -2199,10 +2271,6 @@ fn prepare_artifact_surface_span(
         let chunk_index = chunk_range.start + local_index;
         let delta = placement.chunk_translation(target, chunk.owner)?;
         let translation = chunk_placement.in_span(delta);
-        let ops = artifact
-            .ops
-            .get(chunk.op_range.clone())
-            .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
         let neutralized_opacity_bits = composite_effect
             .filter(|effect| {
                 chunk_carries_baked_color_opacity(chunk)
@@ -2210,51 +2278,128 @@ fn prepare_artifact_surface_span(
                     && chunk.owner == effect.owner
             })
             .map(|effect| effect.opacity.to_bits());
-        let cached = cache
+        let localization_error =
+            |op_offset: usize, reason| ArtifactSurfaceRasterPlanError::Localization {
+                target,
+                chunk_index,
+                op_index: chunk.op_range.start + op_offset,
+                reason,
+            };
+        let content = cache
             .as_deref_mut()
-            .and_then(|cache| cache.localized(chunk, translation, neutralized_opacity_bits));
-        let (localized_ops, localized_payload) = if let Some(cached) = cached {
-            cached
-        } else {
-            // One copy of the recorded commands, localized where they stay.
-            let mut localized_ops = std::sync::Arc::<[PaintOp]>::from(ops);
-            let slots = std::sync::Arc::get_mut(&mut localized_ops)
-                .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
-            for (op_offset, op) in slots.iter_mut().enumerate() {
-                // The immutable result comes directly from the checked localizer;
-                // re-running that same function is not an independent proof.
+            .and_then(|cache| cache.chunk_content(chunk, neutralized_opacity_bits, translation));
+        let commands = if let Some(ChunkContent::Prepared(commands)) = content {
+            commands
+        } else if let Some(ChunkContent::Proven(neutralized)) = content {
+            // These commands already passed localization and the payload
+            // rebuild, so only where they land can reject them now.
+            let ops = match neutralized {
+                Some(ops) => ops,
+                None => ChunkOps::recorded(&artifact.ops, chunk.op_range.clone())
+                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
+            };
+            for (op_offset, op) in ops.as_slice().iter().enumerate() {
                 translation
-                    .translate_op_in_place(op)
-                    .and_then(|()| {
-                        if neutralized_opacity_bits.is_some() {
-                            *op = neutralize_artifact_surface_opacity(op.clone())?;
-                        }
-                        Ok(())
-                    })
-                    .map_err(|reason| ArtifactSurfaceRasterPlanError::Localization {
-                        target,
-                        chunk_index,
-                        op_index: chunk.op_range.start + op_offset,
-                        reason,
-                    })?;
+                    .check_op(op)
+                    .map_err(|reason| localization_error(op_offset, reason))?;
             }
-            let payload = chunk
+            if !translation.rect_extents_finite(ops.as_slice()) {
+                return Err(ArtifactSurfaceRasterPlanError::LocalizedPayload {
+                    target,
+                    chunk_index,
+                });
+            }
+            let commands = ChunkCommands::new(
+                chunk.payload_identity.clone(),
+                neutralized_opacity_bits,
+                translation,
+                ops,
+                None,
+            );
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.update_chunk_content(chunk, &commands);
+            }
+            commands
+        } else {
+            let recorded = artifact
+                .ops
+                .get(chunk.op_range.clone())
+                .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
+            // The raster keeps the recorded commands, or their neutralized
+            // copy, and translates them as it emits them. Prove each where
+            // it lands, then the payload rebuilt from all of them landed.
+            //
+            // Landing a copy runs the localizer itself, so per command this
+            // rejects what translating a copy and then neutralizing it
+            // rejects, in that order. A glyph run lands by its identity
+            // alone, so `check_op` replays the localizer's conditions on it
+            // first. Neutralizing only resets opacity: where it fails before
+            // translation, the translation's own error comes first, as it
+            // did when translating first; where it succeeds, the landed copy
+            // runs the same constructors over the same final fields. So
+            // neutralizing first also lands every command bit for bit where
+            // neutralizing last does.
+            let mut neutralized =
+                neutralized_opacity_bits.map(|_| std::sync::Arc::<[PaintOp]>::from(recorded));
+            let mut neutralized_slots = match &mut neutralized {
+                Some(ops) => Some(
+                    std::sync::Arc::get_mut(ops)
+                        .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
+                ),
+                None => None,
+            };
+            let mut landed_ops = cache
+                .as_deref_mut()
+                .map(PlanningCache::take_landed_scratch)
+                .unwrap_or_default();
+            for (op_offset, op) in recorded.iter().enumerate() {
+                let landed = (|| {
+                    if matches!(op, PaintOp::PreparedText(_)) {
+                        translation.check_op(op)?;
+                    }
+                    let Some(slots) = neutralized_slots.as_deref_mut() else {
+                        return translation.land_for_identity(op);
+                    };
+                    match neutralize_artifact_surface_opacity(op.clone()) {
+                        Ok(neutral) => {
+                            slots[op_offset] = neutral;
+                            translation.land_for_identity(&slots[op_offset])
+                        }
+                        Err(reason) => {
+                            translation.land_for_identity(op)?;
+                            Err(reason)
+                        }
+                    }
+                })()
+                .map_err(|reason| localization_error(op_offset, reason))?;
+                landed_ops.push(landed);
+            }
+            let landed = chunk
                 .payload_identity
-                .rebuild_from_localized_ops(&localized_ops)
+                .rebuild_from_localized_ops(&landed_ops)
                 .ok_or(ArtifactSurfaceRasterPlanError::LocalizedPayload {
                     target,
                     chunk_index,
                 })?;
             if let Some(cache) = cache.as_deref_mut() {
-                cache.remember_localized(
-                    chunk,
-                    translation,
-                    neutralized_opacity_bits,
-                    &localized_ops,
-                    &payload,
-                );
+                cache.return_landed_scratch(landed_ops);
             }
-            (localized_ops, payload)
+            let ops = match neutralized {
+                Some(neutralized) => ChunkOps::owned(neutralized),
+                None => ChunkOps::recorded(&artifact.ops, chunk.op_range.clone())
+                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
+            };
+            let commands = ChunkCommands::new(
+                chunk.payload_identity.clone(),
+                neutralized_opacity_bits,
+                translation,
+                ops,
+                Some(landed),
+            );
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.remember_chunk_content(chunk, neutralized_opacity_bits, &commands);
+            }
+            commands
         };
         let (resolved_clip, clip_chain) =
             resolve_artifact_surface_clip(localized_state.clip, &clip_map).ok_or(
@@ -2273,7 +2418,7 @@ fn prepare_artifact_surface_span(
         );
         opaque_order_count = opaque_order_count
             .checked_add(
-                artifact_surface_chunk_opaque_order_count(clip_schedule, &localized_ops)
+                artifact_surface_chunk_opaque_order_count(clip_schedule, commands.ops())
                     .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?,
             )
             .ok_or(ArtifactSurfaceRasterPlanError::InvalidCoverageSpan(target))?;
@@ -2298,8 +2443,7 @@ fn prepare_artifact_surface_span(
             content_revision: chunk.content_revision,
             localized_bounds_bits,
             localized_state: *localized_state,
-            localized_payload,
-            localized_ops,
+            commands,
             clip_schedule,
         });
     }
@@ -3634,10 +3778,8 @@ fn seal_artifact_surface_program_span(
             // ancestor placement. After localization, complete typed payload
             // identity, bounds, clips, order and nested dependencies identify
             // the actual raster. Do not add those placement proxies to equality.
-            let opaque_order_count = artifact_surface_chunk_opaque_order_count(
-                chunk.clip_schedule,
-                &chunk.localized_ops,
-            )?;
+            let opaque_order_count =
+                artifact_surface_chunk_opaque_order_count(chunk.clip_schedule, chunk.ops())?;
             Some(ArtifactSurfaceRasterProgramChunkStamp {
                 raster: RetainedSurfaceChunkStamp {
                     id: chunk.source.id,
@@ -3645,8 +3787,8 @@ fn seal_artifact_surface_program_span(
                     bounds_bits: chunk.localized_bounds_bits,
                     clip: chunk.localized_state.clip,
                     topology_revision: chunk.content_revision.topology_revision,
-                    payload_identity: chunk.localized_payload.clone(),
-                    op_count: chunk.localized_ops.len(),
+                    op_count: chunk.ops().len(),
+                    commands: chunk.commands.clone(),
                 },
                 clip_schedule: chunk.clip_schedule,
                 opaque_order_count,
@@ -3886,12 +4028,36 @@ fn retained_surface_rect_is_opaque(
 /// surface ownership. The Surface DAG executor and the direct-command test
 /// compiler share this exhaustive primitive so their payload behavior cannot
 /// drift while their scheduling remains independent.
-fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mut UiBuildContext) {
+///
+/// `translation` moves the command as it is emitted, on the copies the passes
+/// take anyway; span preparation proved every moved position finite. The
+/// direct-command compiler emits commands already in place.
+fn emit_artifact_surface_paint_op(
+    op: &PaintOp,
+    translation: Option<ChunkTranslation>,
+    graph: &mut FrameGraph,
+    ctx: &mut UiBuildContext,
+) {
+    let place = |point: [f32; 2]| translation.map_or(point, |translation| translation.apply(point));
+    let placed_rect = |params: &crate::view::render_pass::draw_rect_pass::RectPassParams| {
+        let mut params = params.clone();
+        params.position = place(params.position);
+        params
+    };
+    let placed_shadow = |shape| placed_shadow_shape(shape, translation);
+    let placed_texture =
+        |mut params: crate::view::render_pass::texture_composite_pass::TextureCompositeParams| {
+            [params.bounds[0], params.bounds[1]] = place([params.bounds[0], params.bounds[1]]);
+            for point in params.quad_positions.iter_mut().flatten() {
+                *point = place(*point);
+            }
+            params
+        };
     match op {
-        PaintOp::PreparedGpu(op) => op.source.emit(graph, ctx, op.params),
+        PaintOp::PreparedGpu(op) => op.source.emit(graph, ctx, placed_texture(op.params)),
         PaintOp::DrawRect(op) => {
             let mut pass = DrawRectPass::new(
-                op.params.clone(),
+                placed_rect(&op.params),
                 DrawRectInput::default(),
                 DrawRectOutput::default(),
             );
@@ -3900,7 +4066,7 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
         }
         PaintOp::PreparedInlineIfcDecoration(op) => {
             let mut fill = DrawRectPass::new(
-                op.fill.clone(),
+                placed_rect(&op.fill),
                 DrawRectInput::default(),
                 DrawRectOutput::default(),
             );
@@ -3910,7 +4076,7 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
             ctx.emit_draw_rect_pass(graph, fill);
             if let Some(params) = &op.border {
                 let mut border = DrawRectPass::new(
-                    params.clone(),
+                    placed_rect(params),
                     DrawRectInput::default(),
                     DrawRectOutput::default(),
                 );
@@ -3930,7 +4096,7 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
             if build_shadow_module(
                 graph,
                 ShadowModuleSpec {
-                    shape: op.shape,
+                    shape: placed_shadow(op.shape),
                     params: op.params,
                     scale_factor: viewport.scale_factor(),
                     pass_context: ctx.graphics_pass_context(),
@@ -3941,48 +4107,37 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
             }
         }
         PaintOp::PreparedScrollbarOverlay(op) => {
-            emit_prepared_scrollbar_shadow(&op.track_shadow, graph, ctx);
-            let mut track = DrawRectPass::new(
-                op.track.params.clone(),
-                DrawRectInput::default(),
-                DrawRectOutput::default(),
-            );
-            track.set_render_mode(op.track.mode);
-            ctx.emit_draw_rect_pass(graph, track);
-            emit_prepared_scrollbar_shadow(&op.thumb_shadow, graph, ctx);
-            let mut thumb = DrawRectPass::new(
-                op.thumb.params.clone(),
-                DrawRectInput::default(),
-                DrawRectOutput::default(),
-            );
-            thumb.set_render_mode(op.thumb.mode);
-            ctx.emit_draw_rect_pass(graph, thumb);
+            let mut emit_axis = |track_shadow: &super::artifact::PreparedScrollbarShadowOp,
+                                 track: &super::DrawRectOp,
+                                 thumb_shadow: &super::artifact::PreparedScrollbarShadowOp,
+                                 thumb: &super::DrawRectOp| {
+                emit_prepared_scrollbar_shadow(track_shadow, translation, graph, ctx);
+                let mut track_pass = DrawRectPass::new(
+                    placed_rect(&track.params),
+                    DrawRectInput::default(),
+                    DrawRectOutput::default(),
+                );
+                track_pass.set_render_mode(track.mode);
+                ctx.emit_draw_rect_pass(graph, track_pass);
+                emit_prepared_scrollbar_shadow(thumb_shadow, translation, graph, ctx);
+                let mut thumb_pass = DrawRectPass::new(
+                    placed_rect(&thumb.params),
+                    DrawRectInput::default(),
+                    DrawRectOutput::default(),
+                );
+                thumb_pass.set_render_mode(thumb.mode);
+                ctx.emit_draw_rect_pass(graph, thumb_pass);
+            };
+            emit_axis(&op.track_shadow, &op.track, &op.thumb_shadow, &op.thumb);
             if let Some((track_shadow, track, thumb_shadow, thumb)) = op.secondary_axis() {
-                emit_prepared_scrollbar_shadow(track_shadow, graph, ctx);
-                let track_mode = track.mode;
-                let mut track = DrawRectPass::new(
-                    track.params.clone(),
-                    DrawRectInput::default(),
-                    DrawRectOutput::default(),
-                );
-                track.set_render_mode(track_mode);
-                ctx.emit_draw_rect_pass(graph, track);
-                emit_prepared_scrollbar_shadow(thumb_shadow, graph, ctx);
-                let thumb_mode = thumb.mode;
-                let mut thumb = DrawRectPass::new(
-                    thumb.params.clone(),
-                    DrawRectInput::default(),
-                    DrawRectOutput::default(),
-                );
-                thumb.set_render_mode(thumb_mode);
-                ctx.emit_draw_rect_pass(graph, thumb);
+                emit_axis(track_shadow, track, thumb_shadow, thumb);
             }
         }
         PaintOp::PreparedText(op) => {
             let Some(input_target) = ctx.current_target() else {
                 return;
             };
-            graph.add_graphics_pass(TextPreparedInputPass::new(
+            let mut pass = TextPreparedInputPass::new(
                 op.params.clone(),
                 TextInput {
                     pass_context: ctx.graphics_pass_context(),
@@ -3990,7 +4145,11 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
                 TextOutput {
                     render_target: input_target,
                 },
-            ));
+            );
+            if let Some(translation) = translation {
+                pass = pass.with_origin_translation(translation.text_origins());
+            }
+            graph.add_graphics_pass(pass);
             ctx.set_current_target(input_target);
         }
         PaintOp::PreparedImage(op) => {
@@ -3998,7 +4157,7 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
                 return;
             };
             graph.add_graphics_pass(TextureCompositePass::new(
-                op.params,
+                placed_texture(op.params),
                 TextureCompositeInput::from_sampled_texture(
                     op.upload.clone(),
                     Default::default(),
@@ -4015,7 +4174,7 @@ fn emit_artifact_surface_paint_op(op: &PaintOp, graph: &mut FrameGraph, ctx: &mu
                 return;
             };
             graph.add_graphics_pass(TextureCompositePass::new(
-                op.params,
+                placed_texture(op.params),
                 TextureCompositeInput::from_sampled_texture(
                     op.upload.clone(),
                     Default::default(),
@@ -4110,6 +4269,7 @@ fn exact_self_clip_shadow_prefix_len(
 
 fn emit_prepared_scrollbar_shadow(
     op: &super::artifact::PreparedScrollbarShadowOp,
+    translation: Option<ChunkTranslation>,
     graph: &mut FrameGraph,
     ctx: &mut UiBuildContext,
 ) {
@@ -4122,7 +4282,7 @@ fn emit_prepared_scrollbar_shadow(
     if build_shadow_module(
         graph,
         ShadowModuleSpec {
-            shape: op.shape,
+            shape: placed_shadow_shape(op.shape, translation),
             params: op.params,
             scale_factor: viewport.scale_factor(),
             pass_context: ctx.graphics_pass_context(),
@@ -4131,6 +4291,17 @@ fn emit_prepared_scrollbar_shadow(
     ) {
         ctx.set_current_target(output);
     }
+}
+
+/// `shape` moved by `translation`, as the localizer moves a shadow.
+fn placed_shadow_shape(
+    shape: crate::view::render_pass::ShadowShape,
+    translation: Option<ChunkTranslation>,
+) -> crate::view::render_pass::ShadowShape {
+    let [x, y] = translation.map_or([shape.x, shape.y], |translation| {
+        translation.apply([shape.x, shape.y])
+    });
+    crate::view::render_pass::ShadowShape { x, y, ..shape }
 }
 
 #[cfg(test)]
@@ -4541,10 +4712,12 @@ pub(crate) use direct_command_test_support::{
     compile_artifact, try_compile_artifact, with_placed_chunks, with_placed_geometry,
 };
 
+mod chunk_commands;
 mod chunk_placement;
 mod raster_equivalence;
 mod raster_window;
 
+pub(crate) use chunk_commands::{ChunkCommands, ChunkOps};
 pub(crate) use chunk_placement::{
     ArtifactChunkPlacements, ChunkPlacement, ChunkPlacementError, ChunkTranslation,
     place_artifact_chunks,

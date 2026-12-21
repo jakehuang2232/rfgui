@@ -317,8 +317,8 @@ impl RendererTestDiagnostics {
                 ),
                 ("recording_replayed", compositor.recording_cache.hits),
                 (
-                    "planning_localized",
-                    compositor.planning_cache.localized_hits,
+                    "planning_chunk_content",
+                    compositor.planning_cache.content_hits,
                 ),
                 ("planning_geometry", compositor.planning_cache.geometry_hits),
             ],

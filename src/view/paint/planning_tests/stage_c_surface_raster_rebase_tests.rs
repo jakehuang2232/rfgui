@@ -280,7 +280,7 @@ fn nested_effect_plan_keeps_source_identity_and_applies_each_opacity_once() {
                     Some(&chunk.source().payload_identity),
                     "the exact source identity remains frozen beside the rebased payload",
                 );
-                assert!(chunk.localized_ops().iter().all(|op| {
+                assert!(chunk.ops().iter().all(|op| {
                     artifact_surface_op_has_baked_opacity_for_test(op, 1.0_f32.to_bits())
                 }));
                 if chunk.source().owner != node.identity().boundary_root {

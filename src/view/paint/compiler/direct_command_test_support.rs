@@ -266,7 +266,7 @@ fn compile_validated_artifact_segment(
                     ResolvedClip::Empty => break,
                 }
             }
-            emit_artifact_surface_paint_op(op, graph, ctx);
+            emit_artifact_surface_paint_op(op, None, graph, ctx);
         }
         if let Some(previous) = split_previous_scissor.or(previous_scissor) {
             ctx.restore_graphics_pass_scissor(previous);

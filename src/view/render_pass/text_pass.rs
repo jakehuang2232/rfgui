@@ -22,6 +22,7 @@ use wgpu::util::DeviceExt;
 
 pub(crate) struct TextPreparedInputPass {
     params: std::sync::Arc<TextPassPreparedParams>,
+    origin_translation: TextOriginTranslation,
     prepared: Option<TextPreparedState>,
     prepared_empty: bool,
     input: TextInput,
@@ -42,6 +43,27 @@ pub(crate) struct TextPassPreparedFragment {
     pub(crate) size: [f32; 2],
 }
 
+/// Translations a pass applies to every fragment origin before drawing it,
+/// one after another, so a prepared payload is drawn where its chunk lands
+/// while the payload itself stays shared. Each step is a separate f32
+/// addition, the arithmetic of `PreparedTextOp::translate`; nothing else in
+/// the payload is positional on the way to the GPU (glyph instances are
+/// local to their fragment).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TextOriginTranslation([Option<[f32; 2]>; 3]);
+
+impl TextOriginTranslation {
+    pub(crate) fn new(steps: [Option<[f32; 2]>; 3]) -> Self {
+        Self(steps)
+    }
+
+    pub(crate) fn apply(self, origin: [f32; 2]) -> [f32; 2] {
+        self.0.iter().flatten().fold(origin, |origin, delta| {
+            [origin[0] + delta[0], origin[1] + delta[1]]
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct TextInput {
     pub pass_context: RenderPassContext,
@@ -60,6 +82,7 @@ impl TextPreparedInputPass {
     ) -> Self {
         Self {
             params: params.into(),
+            origin_translation: TextOriginTranslation::default(),
             prepared: None,
             prepared_empty: false,
             input,
@@ -67,8 +90,32 @@ impl TextPreparedInputPass {
         }
     }
 
+    /// Draws every fragment moved by `translation`.
+    pub(crate) fn with_origin_translation(mut self, translation: TextOriginTranslation) -> Self {
+        self.origin_translation = translation;
+        self
+    }
+
+    /// The payload as drawn: fragment origins translated, and each glyph's
+    /// final position recomputed from its translated fragment origin, as
+    /// `PreparedTextOp::translate` recomputes it.
     #[cfg(test)]
     pub(crate) fn test_snapshot(&self) -> TextPreparedPassTestSnapshot {
+        let translated = self.origin_translation != TextOriginTranslation::default();
+        let final_paint_position = |glyph: &TextPassPreparedStagingGlyphInput| match self
+            .params
+            .fragments
+            .get(glyph.paint.fragment_index as usize)
+        {
+            Some(fragment) if translated => {
+                let origin = self.origin_translation.apply(fragment.origin);
+                [
+                    origin[0] + glyph.paint.local_pos[0],
+                    origin[1] + glyph.paint.local_pos[1],
+                ]
+            }
+            _ => glyph.final_paint_pos,
+        };
         TextPreparedPassTestSnapshot {
             scale_factor_bits: self.params.staging_input.scale_factor.to_bits(),
             glyphs: self
@@ -88,7 +135,7 @@ impl TextPreparedInputPass {
                     font_size_bits: glyph.raster.font_size.to_bits(),
                     normalized_coords_hash: glyph.raster.normalized_coords_hash,
                     local_position_bits: glyph.paint.local_pos.map(f32::to_bits),
-                    final_paint_position_bits: glyph.final_paint_pos.map(f32::to_bits),
+                    final_paint_position_bits: final_paint_position(glyph).map(f32::to_bits),
                     color_bits: glyph.paint.color.map(f32::to_bits),
                     opacity_bits: glyph.paint.opacity.to_bits(),
                     fragment_index: glyph.paint.fragment_index,
@@ -99,7 +146,10 @@ impl TextPreparedInputPass {
                 .fragments
                 .iter()
                 .map(|fragment| TextPreparedFragmentTestSnapshot {
-                    origin_bits: fragment.origin.map(f32::to_bits),
+                    origin_bits: self
+                        .origin_translation
+                        .apply(fragment.origin)
+                        .map(f32::to_bits),
                     size_bits: fragment.size.map(f32::to_bits),
                 })
                 .collect(),
@@ -571,6 +621,7 @@ impl GraphicsPass for TextPreparedInputPass {
         self.prepared_empty = false;
         self.prepared = prepare_text_prepared_input_pass(
             &self.params,
+            self.origin_translation,
             &self.input,
             &self.output,
             ctx,
@@ -614,6 +665,7 @@ impl GraphicsPass for TextPreparedInputPass {
 
 fn prepare_text_prepared_input_pass(
     params: &std::sync::Arc<TextPassPreparedParams>,
+    origin_translation: TextOriginTranslation,
     input: &TextInput,
     output: &TextOutput,
     ctx: &mut PrepareContext<'_, '_>,
@@ -683,10 +735,11 @@ fn prepare_text_prepared_input_pass(
         .map(|fragment| {
             let width = fragment.size[0].max(1.0);
             let height = fragment.size[1].max(1.0);
+            let fragment_origin = origin_translation.apply(fragment.origin);
             let origin = [
-                fragment.origin[0] * scale_factor - target_origin.0 as f32
+                fragment_origin[0] * scale_factor - target_origin.0 as f32
                     + target.logical_origin.0 as f32,
-                fragment.origin[1] * scale_factor - target_origin.1 as f32
+                fragment_origin[1] * scale_factor - target_origin.1 as f32
                     + target.logical_origin.1 as f32,
             ];
             FragmentUniform {

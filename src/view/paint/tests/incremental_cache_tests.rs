@@ -77,7 +77,7 @@ fn replay_preserves_full_recording_and_planning_across_content_and_geometry_edit
             panic!("expected one root span on frame {frame}");
         };
         assert_eq!(span.chunks().len(), 1);
-        let [PaintOp::DrawRect(fill)] = span.chunks()[0].localized_ops() else {
+        let [PaintOp::DrawRect(fill)] = span.chunks()[0].ops() else {
             panic!("expected one fill on frame {frame}");
         };
         assert_eq!(fill.params.opacity, if frame < 4 { 0.5 } else { 0.25 });
@@ -124,14 +124,14 @@ fn replay_preserves_full_recording_and_planning_across_content_and_geometry_edit
             assert_eq!(recording.hits, 1);
             assert_eq!(recording.misses, 0);
             assert_eq!(planning.geometry_hits, 1);
-            assert!(planning.localized_hits > 0 || planning.raster_span_hits() > 0);
-            assert_eq!(planning.localized_misses, 0);
+            assert!(planning.content_hits > 0 || planning.raster_span_hits() > 0);
+            assert_eq!(planning.content_misses, 0);
         } else {
             assert_eq!(
                 recording.hits, 0,
                 "changed/released recording must not replay"
             );
-            assert!(planning.localized_misses > 0);
+            assert!(planning.content_misses > 0);
         }
     }
 }
@@ -293,10 +293,10 @@ fn local_content_edit_reuses_unaffected_raster_span_and_matches_fresh_planning()
                 "only the edited root span must rebuild"
             );
             assert!(
-                cache.localized_hits > 0,
-                "unchanged child in the edited span keeps its localized ops"
+                cache.content_hits > 0,
+                "unchanged child in the edited span keeps its proven commands"
             );
-            assert_eq!(cache.localized_misses, 1);
+            assert_eq!(cache.content_misses, 1);
         }
     }
 }

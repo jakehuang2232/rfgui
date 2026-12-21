@@ -16,19 +16,28 @@ impl RetainedSurfaceRasterStamp {
             local_clip_generation_semantics,
             artifact_surface_program,
         } = self;
+        // Chunk commands come last: comparing them may rebuild payloads.
         *identity == other.identity
             && *target == other.target
-            && *owner_topology == other.owner_topology
-            && *clip_nodes == other.clip_nodes
-            && *chunks == other.chunks
             && *op_count == other.op_count
             && *opaque_order_span == other.opaque_order_span
             && *local_clip_generation_semantics == other.local_clip_generation_semantics
+            && *owner_topology == other.owner_topology
+            && *clip_nodes == other.clip_nodes
+            && chunks.len() == other.chunks.len()
+            && chunks
+                .iter()
+                .zip(&other.chunks)
+                .all(|(a, b)| a.eq_without_commands(b))
             && match (artifact_surface_program, &other.artifact_surface_program) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.raster_content_eq(b),
                 _ => false,
             }
+            && chunks
+                .iter()
+                .zip(&other.chunks)
+                .all(|(a, b)| a.commands == b.commands)
     }
 }
 impl ArtifactSurfaceRasterProgramStamp {

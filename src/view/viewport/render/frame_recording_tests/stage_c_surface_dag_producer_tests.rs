@@ -618,7 +618,7 @@ fn effect_scroll_stencil_mask_stays_neutral_while_color_opacity_is_rebased() {
     let prepared_mask_ops = prepared_chunks
         .iter()
         .filter(|chunk| chunk.source().id.slot == RETAINED_CHILD_MASK_SLOT)
-        .flat_map(|chunk| chunk.localized_ops())
+        .flat_map(|chunk| chunk.ops())
         .collect::<Vec<_>>();
     assert!(!prepared_mask_ops.is_empty(), "prepared child-mask program");
     assert!(
@@ -632,7 +632,7 @@ fn effect_scroll_stencil_mask_stays_neutral_while_color_opacity_is_rebased() {
             chunk.source().id.slot != RETAINED_CHILD_MASK_SLOT
                 && chunk.source().owner == effect.owner
         })
-        .flat_map(|chunk| chunk.localized_ops())
+        .flat_map(|chunk| chunk.ops())
         .collect::<Vec<_>>();
     assert!(
         !prepared_color_ops.is_empty(),

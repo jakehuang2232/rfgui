@@ -180,6 +180,52 @@ impl PreparedTextOp {
         self.identity = identity;
         Some(())
     }
+
+    /// This op's frozen identity moved by `delta` as [`Self::translate`]
+    /// moves it, without moving or copying the glyph run. Only for proving
+    /// where a payload lands: the result's identity no longer describes its
+    /// glyph run, so it must never be drawn.
+    pub(crate) fn with_translated_identity(&self, delta: [f32; 2]) -> Option<Self> {
+        Some(Self {
+            params: self.params.clone(),
+            identity: self
+                .identity
+                .translated(&|bits| translated_point_bits(bits, delta))?,
+        })
+    }
+
+    /// The first of `steps` at which [`Self::translate`], applied once per
+    /// step, fails; `None` when none does. Nothing is moved or copied.
+    ///
+    /// `translate` fails when a moved fragment origin is not finite, or a
+    /// glyph's moved fragment origin plus its local position is not. Rounding
+    /// is monotone, so with one origin `o` and the fragment's local positions
+    /// between `min` and `max` on an axis, every `o + local` lies between
+    /// `o + min` and `o + max`, and all are finite exactly when those two
+    /// are (both are glyph sums themselves). Each step is checked, as each
+    /// `translate` checks.
+    pub(crate) fn first_failing_translation(&self, steps: &[[f32; 2]]) -> Option<usize> {
+        self.identity
+            .fragments
+            .iter()
+            .filter_map(|fragment| {
+                let mut origin = fragment.origin_bits.map(f32::from_bits);
+                let extent = fragment
+                    .local_extent_bits
+                    .map(|extent| extent.map(|point| point.map(f32::from_bits)));
+                steps.iter().position(|delta| {
+                    origin = [origin[0] + delta[0], origin[1] + delta[1]];
+                    !origin.iter().all(|value| value.is_finite())
+                        || extent.is_some_and(|extent| {
+                            extent.iter().any(|local| {
+                                !(origin[0] + local[0]).is_finite()
+                                    || !(origin[1] + local[1]).is_finite()
+                            })
+                        })
+                })
+            })
+            .min()
+    }
 }
 
 impl PreparedImageIdentity {

@@ -95,7 +95,7 @@ impl Scene {
         {
             if let crate::view::paint::PreparedArtifactSurfaceRasterStep::ArtifactSpan(span) = step
             {
-                for op in span.chunks().iter().flat_map(|chunk| chunk.localized_ops()) {
+                for op in span.chunks().iter().flat_map(|chunk| chunk.ops()) {
                     use crate::view::paint::PaintOp;
                     commands[match op {
                         PaintOp::DrawRect(_) => 0,

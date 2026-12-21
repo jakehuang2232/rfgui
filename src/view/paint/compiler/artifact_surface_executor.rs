@@ -361,9 +361,11 @@ fn emit_child_mask_chunk(
     ctx: &mut UiBuildContext,
     scopes: &mut Vec<ChildMaskScope>,
 ) {
-    let [super::PaintOp::DrawRect(mask)] = chunk.localized_ops() else {
-        unreachable!("sealed child-mask chunk owns one localized rect")
+    let [super::PaintOp::DrawRect(mask)] = chunk.ops() else {
+        unreachable!("sealed child-mask chunk owns one rect")
     };
+    let mut params = mask.params.clone();
+    params.position = chunk.translation().apply(params.position);
     match action {
         ArtifactSurfaceChildMaskAction::Push(scissor) => {
             let layer =
@@ -373,11 +375,8 @@ fn emit_child_mask_chunk(
                 .push_clip_id()
                 .expect("a full stencil opens a scratch layer");
             let previous_scissor = ctx.push_graphics_pass_scissor(scissor);
-            let mut pass = DrawRectPass::new(
-                mask.params.clone(),
-                DrawRectInput::default(),
-                DrawRectOutput::default(),
-            );
+            let mut pass =
+                DrawRectPass::new(params, DrawRectInput::default(), DrawRectOutput::default());
             pass.set_render_mode(mask.mode);
             pass.set_stencil_increment(parent_clip_id);
             pass.set_color_write_enabled(false);
@@ -399,11 +398,8 @@ fn emit_child_mask_chunk(
                 .pop()
                 .expect("sealed child-mask target program is balanced");
             assert_eq!(owner, chunk.source().owner);
-            let mut pass = DrawRectPass::new(
-                mask.params.clone(),
-                DrawRectInput::default(),
-                DrawRectOutput::default(),
-            );
+            let mut pass =
+                DrawRectPass::new(params, DrawRectInput::default(), DrawRectOutput::default());
             pass.set_render_mode(mask.mode);
             pass.set_stencil_decrement(child_clip_id);
             pass.set_color_write_enabled(false);
@@ -435,20 +431,21 @@ fn emit_chunk_ops(
     graph: &mut FrameGraph,
     ctx: &mut UiBuildContext,
 ) {
+    let translation = Some(chunk.translation());
     let emit = |ops: &[super::PaintOp], graph: &mut FrameGraph, ctx: &mut UiBuildContext| {
         for op in ops {
-            super::emit_artifact_surface_paint_op(op, graph, ctx);
+            super::emit_artifact_surface_paint_op(op, translation, graph, ctx);
         }
     };
     match chunk.clip_schedule {
         super::ArtifactSurfaceChunkClipSchedule::WholeChunk(
             ArtifactSurfaceResolvedClip::Unclipped,
-        ) => emit(chunk.localized_ops(), graph, ctx),
+        ) => emit(chunk.ops(), graph, ctx),
         super::ArtifactSurfaceChunkClipSchedule::WholeChunk(
             ArtifactSurfaceResolvedClip::Scissor(scissor),
         ) => {
             let previous = replace_sealed_terminal_scissor(ctx, scissor);
-            emit(chunk.localized_ops(), graph, ctx);
+            emit(chunk.ops(), graph, ctx);
             ctx.restore_graphics_pass_scissor(previous);
         }
         super::ArtifactSurfaceChunkClipSchedule::WholeChunk(ArtifactSurfaceResolvedClip::Empty) => {
@@ -457,7 +454,7 @@ fn emit_chunk_ops(
             prefix_op_count,
             suffix_clip,
         } => {
-            let (prefix, suffix) = chunk.localized_ops().split_at(prefix_op_count);
+            let (prefix, suffix) = chunk.ops().split_at(prefix_op_count);
             emit(prefix, graph, ctx);
             match suffix_clip {
                 ArtifactSurfaceResolvedClip::Unclipped => emit(suffix, graph, ctx),
@@ -932,7 +929,7 @@ fn surface_diagnostics(
             continue;
         };
         for chunk in span.chunks() {
-            for op in chunk.localized_ops() {
+            for op in chunk.ops() {
                 let super::super::PaintOp::PreparedGpu(op) = op else {
                     continue;
                 };

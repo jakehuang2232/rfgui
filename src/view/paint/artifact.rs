@@ -1994,6 +1994,10 @@ struct PreparedTextGlyphIdentity {
 struct PreparedTextFragmentIdentity {
     origin_bits: [u32; 2],
     size_bits: [u32; 2],
+    /// The least and greatest local glyph position on each axis, or `None`
+    /// when no glyph is in this fragment. Derived from the glyphs, so it adds
+    /// nothing to equality; it lets a translation be checked per fragment.
+    local_extent_bits: Option<[[u32; 2]; 2]>,
 }
 
 impl PreparedTextFragmentIdentity {
@@ -2009,6 +2013,7 @@ impl PreparedTextFragmentIdentity {
         Some(PreparedTextFragmentIdentity {
             origin_bits: fragment.origin.map(f32::to_bits),
             size_bits: fragment.size.map(f32::to_bits),
+            local_extent_bits: None,
         })
     }
 }
@@ -2083,7 +2088,7 @@ impl PreparedTextIdentity {
         ) {
             return None;
         }
-        let fragments = params
+        let mut fragments = params
             .fragments
             .iter()
             .map(PreparedTextFragmentIdentity::from_fragment)
@@ -2091,11 +2096,26 @@ impl PreparedTextIdentity {
         // The input length is exact. Avoid repeated growth through an
         // Option-collect adapter when preparing a long text run.
         let mut glyphs = Vec::with_capacity(params.staging_input.glyphs.len());
+        let mut extents = vec![None::<[[f32; 2]; 2]>; fragments.len()];
         for glyph in &params.staging_input.glyphs {
             glyphs.push(PreparedTextGlyphIdentity::from_glyph(
                 glyph,
                 &params.fragments,
             )?);
+            // `from_glyph` proved the index in range and the position finite.
+            let local = glyph.paint.local_pos;
+            let extent = &mut extents[glyph.paint.fragment_index as usize];
+            *extent = Some(match *extent {
+                None => [local, local],
+                Some([min, max]) => [
+                    [min[0].min(local[0]), min[1].min(local[1])],
+                    [max[0].max(local[0]), max[1].max(local[1])],
+                ],
+            });
+        }
+        for (fragment, extent) in fragments.iter_mut().zip(extents) {
+            fragment.local_extent_bits =
+                extent.map(|extent| extent.map(|point| point.map(f32::to_bits)));
         }
         Some(Self {
             scale_factor_bits: params.staging_input.scale_factor.to_bits(),

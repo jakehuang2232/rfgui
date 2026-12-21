@@ -12,14 +12,14 @@ fn flatten(
             PreparedArtifactSurfaceRasterStep::ArtifactSpan(span) => {
                 let mut cursor = span.op_range().start;
                 for chunk in span.chunks() {
-                    let end = cursor + chunk.localized_ops().len();
+                    let end = cursor + chunk.ops().len();
                     chunks.push((chunk.source().id, cursor..end));
                     cursor = end;
                 }
                 assert_eq!(
                     cursor,
                     span.op_range().end,
-                    "localized ops cover the sealed span"
+                    "chunk ops cover the sealed span"
                 );
             }
             PreparedArtifactSurfaceRasterStep::NestedSurface(id) => {
@@ -217,4 +217,99 @@ fn decorated_inline_cross_feature_records_fragments_and_glyphs() {
             .count()
             >= 2
     );
+}
+
+/// Span preparation keeps recorded commands and moves them only as they are
+/// emitted. Over every corpus command, the non-mutating check rejects exactly
+/// what moving a copy rejects, with the same reason; emission lands every
+/// position on the moved copy's bits; neutralizing before moving equals
+/// neutralizing after; and landing glyph runs by identity alone rebuilds the
+/// payload identity a moved copy rebuilds.
+#[test]
+fn deferred_chunk_translation_matches_moving_a_copy() {
+    use crate::view::paint::compiler::{
+        ChunkTranslation, neutralize_artifact_surface_opacity_for_test as neutralize,
+    };
+    let big = f32::MAX;
+    let translations = [
+        ChunkTranslation::for_test(Some([3.5, -2.25]), Some([0.5, 0.5]), [-7.0, 11.125]),
+        ChunkTranslation::for_test(None, None, [-0.0, 0.0]),
+        ChunkTranslation::for_test(Some([big, 0.0]), None, [0.0, 0.0]),
+        ChunkTranslation::for_test(Some([big, 0.0]), Some([big, 0.0]), [-big, 0.0]),
+        ChunkTranslation::for_test(Some([0.0, big]), Some([f32::NAN, 0.0]), [0.0, 0.0]),
+        ChunkTranslation::for_test(Some([f32::INFINITY, 0.0]), None, [0.0, 0.0]),
+        ChunkTranslation::for_test(None, Some([0.0, -big]), [0.0, f32::NEG_INFINITY]),
+        ChunkTranslation::for_test(None, None, [big * 0.5, -big * 0.5]),
+    ];
+    let positions = |op: &PaintOp, t: Option<ChunkTranslation>| -> Vec<[u32; 2]> {
+        let place = |point: [f32; 2]| t.map_or(point, |t| t.apply(point)).map(f32::to_bits);
+        match op {
+            PaintOp::DrawRect(op) => vec![place(op.params.position)],
+            PaintOp::PreparedInlineIfcDecoration(op) => std::iter::once(&op.fill)
+                .chain(&op.border)
+                .map(|params| place(params.position))
+                .collect(),
+            PaintOp::PreparedShadow(op) => vec![place([op.shape.x, op.shape.y])],
+            PaintOp::PreparedText(op) => {
+                let origins = t.map(ChunkTranslation::text_origins).unwrap_or_default();
+                op.params
+                    .fragments
+                    .iter()
+                    .map(|fragment| origins.apply(fragment.origin).map(f32::to_bits))
+                    .collect()
+            }
+            other => panic!("corpus records no {other:?}"),
+        }
+    };
+    let mut checked = [0_usize; 2];
+    for scene in Scene::ALL {
+        let artifact = record(&fixture(scene));
+        for chunk in artifact.chunks.iter() {
+            let recorded = artifact.ops.get(chunk.op_range.clone()).unwrap();
+            for &translation in &translations {
+                let mut moved = recorded.to_vec();
+                let mut all_moved = true;
+                for (op, moved) in recorded.iter().zip(&mut moved) {
+                    let expected = translation.translate_op_in_place(moved);
+                    assert_eq!(translation.check_op(op), expected, "{scene:?} {op:?}");
+                    checked[usize::from(expected.is_ok())] += 1;
+                    if expected.is_err() {
+                        all_moved = false;
+                        continue;
+                    }
+                    assert_eq!(positions(op, Some(translation)), positions(moved, None));
+                    assert_eq!(
+                        format!("{:?}", neutralize(moved.clone())),
+                        format!(
+                            "{:?}",
+                            neutralize(op.clone()).and_then(|mut op| {
+                                translation.translate_op_in_place(&mut op).map(|()| op)
+                            })
+                        ),
+                        "{scene:?}"
+                    );
+                }
+                if all_moved {
+                    let landed = recorded
+                        .iter()
+                        .map(|op| translation.land_for_identity(op).unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        chunk.payload_identity.rebuild_from_localized_ops(&landed),
+                        chunk.payload_identity.rebuild_from_localized_ops(&moved),
+                        "{scene:?}"
+                    );
+                    assert_eq!(
+                        translation.rect_extents_finite(recorded),
+                        chunk
+                            .payload_identity
+                            .rebuild_from_localized_ops(&moved)
+                            .is_some(),
+                        "{scene:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked.iter().all(|count| *count > 0), "{checked:?}");
 }

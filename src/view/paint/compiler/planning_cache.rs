@@ -12,23 +12,28 @@ pub(crate) struct PlanningCache {
     spans: span_cache::SpanCache,
     geometry: Option<ArtifactSurfaceDagProgram>,
     graphs: Option<super::super::surface_dag::ArtifactSurfaceInputGraphs>,
-    localized: FxHashMap<super::super::PaintChunkId, LocalizedEntry>,
+    content: FxHashMap<super::super::PaintChunkId, ContentEntry>,
+    /// Storage for the commands a content miss lands to rebuild their
+    /// payload identity, kept between misses.
+    landed_scratch: Vec<PaintOp>,
     pub(crate) geometry_hits: usize,
     pub(crate) graph_hits: usize,
     pub(crate) surface_structure_hits: usize,
     pub(crate) coverage_hits: usize,
     pub(crate) placement_hits: usize,
-    pub(crate) localized_hits: usize,
-    pub(crate) localized_misses: usize,
+    pub(crate) content_hits: usize,
+    pub(crate) content_misses: usize,
 }
-/// One chunk's commands translated into a raster target. Keyed by the
-/// recorded payload identity and every translation step.
-struct LocalizedEntry {
+/// Proof that one chunk's commands, as a raster draws them before
+/// translation, passed localization: as recorded, or with the owner's opacity
+/// neutralized. Keyed by the recorded payload identity and that opacity;
+/// where the commands land is not part of the key, so a moving chunk keeps
+/// its entry.
+struct ContentEntry {
     source: PaintPayloadIdentity,
-    translation: super::ChunkTranslation,
     opacity: Option<u32>,
-    ops: std::sync::Arc<[PaintOp]>,
-    payload: PaintPayloadIdentity,
+    /// The chunk as last prepared, with the translation it landed by.
+    commands: super::ChunkCommands,
     seen: bool,
     span_liveness: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
 }
@@ -85,15 +90,15 @@ impl PlanningCache {
         self.surface_structure_hits = 0;
         self.coverage_hits = 0;
         self.placement_hits = 0;
-        self.localized_hits = 0;
-        self.localized_misses = 0;
-        for entry in self.localized.values_mut() {
+        self.content_hits = 0;
+        self.content_misses = 0;
+        for entry in self.content.values_mut() {
             entry.seen = false;
         }
     }
     pub(crate) fn finish(&mut self, accepted: bool) {
         self.spans.finish(accepted);
-        self.localized.retain(|_, entry| {
+        self.content.retain(|_, entry| {
             accepted
                 && (entry.seen
                     || entry
@@ -390,51 +395,86 @@ impl PlanningCache {
             host_placement: program.host_placement.clone(),
         });
     }
-    pub(super) fn localized(
+    /// What an earlier frame proved about the commands of `chunk` with
+    /// `opacity` neutralized: they passed localization and the payload
+    /// rebuild then. Landing by the same `translation` again, the chunk is
+    /// what that frame prepared; otherwise only where the commands land now
+    /// remains to check.
+    pub(super) fn chunk_content(
         &mut self,
         chunk: &super::super::PaintChunk,
-        translation: super::ChunkTranslation,
         opacity: Option<u32>,
-    ) -> Option<(std::sync::Arc<[PaintOp]>, PaintPayloadIdentity)> {
-        let hit = self.localized.get_mut(&chunk.id).filter(|entry| {
-            entry.translation == translation
-                && entry.opacity == opacity
-                && entry.source == chunk.payload_identity
-        });
+        translation: super::ChunkTranslation,
+    ) -> Option<ChunkContent> {
+        let hit = self
+            .content
+            .get_mut(&chunk.id)
+            .filter(|entry| entry.opacity == opacity && entry.source == chunk.payload_identity);
         if let Some(entry) = hit {
             entry.seen = true;
-            self.localized_hits += 1;
-            Some((entry.ops.clone(), entry.payload.clone()))
+            self.content_hits += 1;
+            Some(if entry.commands.translation() == translation {
+                ChunkContent::Prepared(entry.commands.clone())
+            } else {
+                ChunkContent::Proven(opacity.map(|_| entry.commands.content().clone()))
+            })
         } else {
-            self.localized_misses += 1;
+            self.content_misses += 1;
             None
         }
     }
-    pub(super) fn remember_localized(
+    /// After a [`ChunkContent::Proven`] hit for `chunk`: the chunk as
+    /// prepared now.
+    pub(super) fn update_chunk_content(
         &mut self,
         chunk: &super::super::PaintChunk,
-        translation: super::ChunkTranslation,
+        commands: &super::ChunkCommands,
+    ) {
+        if let Some(entry) = self.content.get_mut(&chunk.id) {
+            entry.commands = commands.clone();
+        }
+    }
+    /// Empty storage for landed commands; hand it back with
+    /// [`Self::return_landed_scratch`].
+    pub(super) fn take_landed_scratch(&mut self) -> Vec<PaintOp> {
+        std::mem::take(&mut self.landed_scratch)
+    }
+
+    pub(super) fn return_landed_scratch(&mut self, mut ops: Vec<PaintOp>) {
+        ops.clear();
+        self.landed_scratch = ops;
+    }
+
+    pub(super) fn remember_chunk_content(
+        &mut self,
+        chunk: &super::super::PaintChunk,
         opacity: Option<u32>,
-        ops: &std::sync::Arc<[PaintOp]>,
-        payload: &PaintPayloadIdentity,
+        commands: &super::ChunkCommands,
     ) {
         if chunk.payload_identity == PaintPayloadIdentity::None {
             return;
         }
-        self.localized.insert(
+        self.content.insert(
             chunk.id,
-            LocalizedEntry {
+            ContentEntry {
                 source: chunk.payload_identity.clone(),
-                translation,
                 opacity,
-                ops: ops.clone(),
-                payload: payload.clone(),
+                commands: commands.clone(),
                 seen: true,
                 span_liveness: None,
             },
         );
     }
 }
+/// A chunk content cache hit.
+pub(super) enum ChunkContent {
+    /// The chunk as an earlier frame prepared it, landing where it lands now.
+    Prepared(super::ChunkCommands),
+    /// Commands proven before, landing elsewhere now: the neutralized copy,
+    /// or `None` to take them from the current recording.
+    Proven(Option<super::ChunkOps>),
+}
+
 /// Clip relations without scissor values. Every relation-derived product
 /// (resolved chains, rebasing, coverage membership) reads only these fields;
 /// a current generation must still be live, as full validation requires.

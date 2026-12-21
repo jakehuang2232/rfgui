@@ -1,8 +1,8 @@
 //! Compiler intake placement. Recorded chunks and their commands stay exactly
 //! as the recorder made them; intake only derives, per chunk, the
 //! translations that carry its recorded coordinates into viewport space and
-//! the bounds they produce. Span preparation is the one place commands are
-//! translated: it applies the same steps, then the span's own delta.
+//! the bounds they produce. Span preparation proves where the commands land
+//! under the same steps and the span's own delta; emission applies them.
 use super::*;
 
 /// Why one artifact's chunks could not be placed.
@@ -76,12 +76,43 @@ pub(crate) struct ChunkTranslation {
 }
 
 impl ChunkTranslation {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        origin: Option<[f32; 2]>,
+        snap: Option<[f32; 2]>,
+        span_delta: [f32; 2],
+    ) -> Self {
+        Self {
+            origin_bits: origin.map(|point| point.map(f32::to_bits)),
+            snap_bits: snap.map(|point| point.map(f32::to_bits)),
+            span_delta_bits: span_delta.map(f32::to_bits),
+        }
+    }
+
+    /// The steps in order: the placement origin and the owner snap when
+    /// present, then the span delta, which is always applied.
+    fn step_slots(self) -> [Option<[f32; 2]>; 3] {
+        [self.origin_bits, self.snap_bits, Some(self.span_delta_bits)]
+            .map(|bits| bits.map(|bits| bits.map(f32::from_bits)))
+    }
+
     fn steps(self) -> impl Iterator<Item = [f32; 2]> {
-        self.origin_bits
-            .into_iter()
-            .chain(self.snap_bits)
-            .chain(std::iter::once(self.span_delta_bits))
-            .map(|bits| bits.map(f32::from_bits))
+        self.step_slots().into_iter().flatten()
+    }
+
+    /// `point` moved through every step with the arithmetic of
+    /// [`localize_artifact_surface_op_in_place`]: one f32 addition per step
+    /// and axis. Span preparation proved every position a chunk draws finite
+    /// after it.
+    pub(crate) fn apply(self, point: [f32; 2]) -> [f32; 2] {
+        self.steps().fold(point, |point, delta| {
+            [point[0] + delta[0], point[1] + delta[1]]
+        })
+    }
+
+    /// The same steps, applied by a text pass to its fragment origins.
+    pub(crate) fn text_origins(self) -> crate::view::render_pass::text_pass::TextOriginTranslation {
+        crate::view::render_pass::text_pass::TextOriginTranslation::new(self.step_slots())
     }
 
     /// Moves one recorded command through every step in turn. On an error
@@ -92,6 +123,169 @@ impl ChunkTranslation {
     ) -> Result<(), ArtifactSurfaceLocalizationError> {
         self.steps()
             .try_for_each(|delta| localize_artifact_surface_op_in_place(op, delta))
+    }
+
+    /// A copy of `op` landed for rebuilding a payload identity: moved as
+    /// [`Self::translate_op_in_place`] moves it, except that a glyph run
+    /// stays shared and unmoved while its frozen identity moves, which is all
+    /// a payload rebuild reads of it. Never drawn. Any other command runs
+    /// through the localizer and fails as it does; a glyph run must have
+    /// passed [`Self::check_op`] first.
+    pub(crate) fn land_for_identity(
+        self,
+        op: &PaintOp,
+    ) -> Result<PaintOp, ArtifactSurfaceLocalizationError> {
+        if let PaintOp::PreparedText(text) = op {
+            return self
+                .steps()
+                .try_fold(text.clone(), |text, delta| {
+                    text.with_translated_identity(delta)
+                })
+                .map(PaintOp::PreparedText)
+                .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(
+                    ArtifactSurfacePaintOpKind::Text,
+                ));
+        }
+        let mut op = op.clone();
+        self.translate_op_in_place(&mut op)?;
+        Ok(op)
+    }
+
+    /// The error [`Self::translate_op_in_place`] raises for `op`, found
+    /// without moving or copying anything. Only positional conditions are
+    /// checked: every other field of `op` must already have passed the same
+    /// localization, under any translation, so it cannot fail here.
+    ///
+    /// Per step the localizer rejects a non-finite delta, then a command
+    /// carrying its own clip, then a moved command its validator rejects.
+    /// Apart from fields translation leaves alone, a validator rejects
+    /// exactly a moved position that is not finite, or a moved rectangle
+    /// whose far corner is not; this replays those conditions per step.
+    pub(crate) fn check_op(self, op: &PaintOp) -> Result<(), ArtifactSurfaceLocalizationError> {
+        let mut steps = [[0.0_f32; 2]; 3];
+        let mut count = 0;
+        for step in self.steps() {
+            steps[count] = step;
+            count += 1;
+        }
+        let steps = &steps[..count];
+        let kind = artifact_surface_paint_op_kind(op);
+        let non_finite_step = steps
+            .iter()
+            .position(|delta| !delta.iter().all(|value| value.is_finite()));
+        let embedded_clip = match op {
+            PaintOp::PreparedText(text) => {
+                text.params.scissor_rect.is_some() || text.params.stencil_clip_id.is_some()
+            }
+            PaintOp::PreparedImage(image) => image.params.scissor_rect.is_some(),
+            PaintOp::PreparedSvg(svg) => svg.params.scissor_rect.is_some(),
+            PaintOp::PreparedGpu(gpu) => gpu.params.scissor_rect.is_some(),
+            PaintOp::DrawRect(_)
+            | PaintOp::PreparedInlineIfcDecoration(_)
+            | PaintOp::PreparedShadow(_)
+            | PaintOp::PreparedScrollbarOverlay(_) => false,
+        };
+        if embedded_clip {
+            return Err(if non_finite_step == Some(0) {
+                ArtifactSurfaceLocalizationError::NonFiniteTranslation
+            } else {
+                ArtifactSurfaceLocalizationError::EmbeddedClip(kind)
+            });
+        }
+        // A non-finite delta makes every moved position non-finite at its
+        // own step, so the command never fails later than that step.
+        let failing_step = first_failing_step(op, steps);
+        if let Some(step) = non_finite_step
+            && failing_step.is_none_or(|failing| step <= failing)
+        {
+            return Err(ArtifactSurfaceLocalizationError::NonFiniteTranslation);
+        }
+        match failing_step {
+            Some(_) => Err(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether every rectangle in `ops`, once moved, has a finite far corner.
+    /// Rebuilding a payload identity from moved commands requires it, and it
+    /// is the one condition of that rebuild the moved positions decide.
+    pub(crate) fn rect_extents_finite(self, ops: &[PaintOp]) -> bool {
+        ops.iter().all(|op| match op {
+            PaintOp::DrawRect(rect) => {
+                let position = self.apply(rect.params.position);
+                (position[0] + rect.params.size[0]).is_finite()
+                    && (position[1] + rect.params.size[1]).is_finite()
+            }
+            _ => true,
+        })
+    }
+}
+
+/// The first of `steps` after which `op`, moved once per step, has a
+/// position that is not finite or a rectangle whose far corner is not.
+fn first_failing_step(op: &PaintOp, steps: &[[f32; 2]]) -> Option<usize> {
+    let track = |mut point: [f32; 2], size: Option<[f32; 2]>| {
+        steps.iter().position(|delta| {
+            point = [point[0] + delta[0], point[1] + delta[1]];
+            !point.iter().all(|value| value.is_finite())
+                || size.is_some_and(|size| {
+                    !((point[0] + size[0]).is_finite() && (point[1] + size[1]).is_finite())
+                })
+        })
+    };
+    let rect = |params: &crate::view::render_pass::draw_rect_pass::RectPassParams| {
+        track(params.position, Some(params.size))
+    };
+    let shadow = |shape: &crate::view::render_pass::ShadowShape| track([shape.x, shape.y], None);
+    let texture =
+        |params: &crate::view::render_pass::texture_composite_pass::TextureCompositeParams| {
+            let size_finite = params.bounds[2].is_finite() && params.bounds[3].is_finite();
+            let bounds = if size_finite {
+                track([params.bounds[0], params.bounds[1]], None)
+            } else {
+                Some(0)
+            };
+            bounds
+                .into_iter()
+                .chain(
+                    params
+                        .quad_positions
+                        .iter()
+                        .flatten()
+                        .filter_map(|point| track(*point, None)),
+                )
+                .min()
+        };
+    match op {
+        PaintOp::DrawRect(op) => track(op.params.position, None),
+        PaintOp::PreparedInlineIfcDecoration(op) => rect(&op.fill)
+            .into_iter()
+            .chain(op.border.as_ref().and_then(rect))
+            .min(),
+        PaintOp::PreparedShadow(op) => shadow(&op.shape),
+        PaintOp::PreparedScrollbarOverlay(op) => [
+            shadow(&op.track_shadow.shape),
+            rect(&op.track.params),
+            shadow(&op.thumb_shadow.shape),
+            rect(&op.thumb.params),
+        ]
+        .into_iter()
+        .chain(op.secondary_axis().into_iter().flat_map(
+            |(track_shadow, track, thumb_shadow, thumb)| {
+                [
+                    shadow(&track_shadow.shape),
+                    rect(&track.params),
+                    shadow(&thumb_shadow.shape),
+                    rect(&thumb.params),
+                ]
+            },
+        ))
+        .flatten()
+        .min(),
+        PaintOp::PreparedText(op) => op.first_failing_translation(steps),
+        PaintOp::PreparedImage(op) => texture(&op.params),
+        PaintOp::PreparedSvg(op) => texture(&op.params),
+        PaintOp::PreparedGpu(op) => texture(&op.params),
     }
 }
 
