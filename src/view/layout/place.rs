@@ -9,7 +9,8 @@ use crate::style::{Align, CrossSize, JustifyContent, Layout};
 use crate::view::base_component::{
     DirtyPassMask, Element, ElementTrait, LayoutPlaceTiming, LayoutPlacement,
     PlacementSkipFailureReason, Rect, cross_item_offset, cross_start_offset,
-    main_axis_start_and_gap, profile_layout_place_time, with_layout_place_profile,
+    main_axis_start_and_gap, profile_layout_place_time, take_place_change,
+    with_layout_place_profile,
 };
 use crate::view::layout::types::FlexLayoutInfo;
 use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
@@ -244,14 +245,10 @@ pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &m
                             } else {
                                 with_layout_place_profile(|profile| profile.child_place_calls += 1);
                                 child.place(placement, arena);
-                                // A place that found nothing to do leaves the
-                                // node as it was, so later passes keep their
+                                // A place that found nothing to do, or only
+                                // moved the node, leaves later passes their
                                 // observations of it.
-                                let unchanged = child
-                                    .as_any_mut()
-                                    .downcast_mut::<Element>()
-                                    .is_some_and(Element::take_place_was_clean);
-                                ((), (!unchanged).then_some(NodeChange::Mutation))
+                                ((), take_place_change(child))
                             }
                         });
                     }
@@ -588,7 +585,9 @@ pub(crate) fn place_absolute_children(
                 profile.child_place_calls += 1;
                 profile.absolute_child_place_calls += 1;
             });
-            arena.with_element_taken(child_key, |child, arena| {
+            // Each child reports what its own place changed: a sibling that
+            // did not move is not a mutation.
+            arena.with_element_taken_classified(child_key, |child, arena| {
                 child.place(
                     LayoutPlacement {
                         parent_x: origin_x,
@@ -604,6 +603,7 @@ pub(crate) fn place_absolute_children(
                     },
                     arena,
                 );
+                ((), take_place_change(child))
             });
         }
     });

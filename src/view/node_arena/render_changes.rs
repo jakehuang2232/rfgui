@@ -80,6 +80,55 @@ impl NodeArena {
         }
     }
 
+    /// An own move of `key` ([`NodeChange::Move`]). The mutation clock,
+    /// history, revisions and render causes stay: what the node is did not
+    /// change, so no observer of it has anything to redo. The move history
+    /// and the subtree move revision tell property sync which spatial edges
+    /// to update. It is also a translation for observers of viewport-space
+    /// geometry.
+    ///
+    /// [`NodeChange::Move`]: super::NodeChange::Move
+    pub(super) fn note_move(&self, key: NodeKey) {
+        if self.slots.get(key).is_none() {
+            return;
+        }
+        let revision = self.move_clock.get().saturating_add(1);
+        self.move_clock.set(revision);
+        self.move_history.borrow_mut().record(revision, key);
+        let mut cursor = Some(key);
+        for _ in 0..self.slots.len() {
+            let Some(node) = cursor.and_then(|key| self.slots.get(key)) else {
+                break;
+            };
+            if node.subtree_move_revision.get() == revision {
+                break;
+            }
+            node.subtree_move_revision.set(revision);
+            cursor = node.parent;
+        }
+        self.note_translation(key);
+    }
+
+    /// Changes on an own move of any node in `key`'s subtree.
+    pub(crate) fn subtree_move_revision(&self, key: NodeKey) -> Option<u64> {
+        self.slots
+            .get(key)
+            .map(|node| node.subtree_move_revision.get())
+    }
+
+    /// Marks the end of a layout pass, for [`Self::mutated_since_layout`].
+    pub(crate) fn finish_layout(&self) {
+        self.layout_clock.set(self.mutation_clock.get());
+    }
+
+    /// Whether `key` mutated since the last finished layout pass. A node
+    /// that is not in the arena counts as mutated.
+    pub(crate) fn mutated_since_layout(&self, key: NodeKey) -> bool {
+        self.slots
+            .get(key)
+            .is_none_or(|node| node.mutation_revision.get() > self.layout_clock.get())
+    }
+
     #[cfg(test)]
     pub(crate) fn translation_revision(&self, key: NodeKey) -> Option<u64> {
         self.slots

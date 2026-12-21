@@ -1134,6 +1134,17 @@ impl Position {
         self.clip_mode
     }
 
+    /// Equality apart from the four insets: the same placement rule, at
+    /// possibly other offsets.
+    pub(crate) fn eq_ignoring_insets(&self, other: &Self) -> bool {
+        self.mode == other.mode
+            && self.anchor == other.anchor
+            && self.self_origin == other.self_origin
+            && self.collision == other.collision
+            && self.collision_boundary == other.collision_boundary
+            && self.clip_mode == other.clip_mode
+    }
+
     const fn new(mode: PositionMode) -> Self {
         Self {
             mode,

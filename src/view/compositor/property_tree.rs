@@ -293,6 +293,25 @@ impl PartialEq for LayoutPositionNodeSnapshot {
 
 impl Eq for LayoutPositionNodeSnapshot {}
 
+impl LayoutPositionNodeSnapshot {
+    /// Equality apart from where the owner sits against its reference and
+    /// the generation counting such changes.
+    pub(crate) fn eq_ignoring_translation(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.owner == other.owner
+            && self.reference == other.reference
+            && self.reference_scroll == other.reference_scroll
+            && self
+                .child_reference_offset_at_scroll_zero
+                .to_array()
+                .map(f32::to_bits)
+                == other
+                    .child_reference_offset_at_scroll_zero
+                    .to_array()
+                    .map(f32::to_bits)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VisualOffsetNodeSnapshot {
     pub(crate) id: VisualOffsetNodeId,
@@ -1281,8 +1300,10 @@ pub(crate) struct PropertyTrees {
     walked_topology: Option<incremental::Topology>,
     /// The arena's mutation clock when the last sync began.
     synced_clock: u64,
+    /// The arena's move clock when the last sync began.
+    synced_move_clock: u64,
     /// During a sync over an unchanged topology: for each parent, the
-    /// children whose subtrees changed since the last sync began.
+    /// children whose subtrees changed or moved since the last sync began.
     changed_children: Option<FxHashMap<NodeKey, Vec<NodeKey>>>,
     recent_write_query: std::cell::RefCell<Option<observed_map::WriteQuery>>,
     pub(crate) observed_nodes: usize,
@@ -1828,6 +1849,7 @@ impl PropertyTrees {
         self.validation_errors.clear();
         self.spatial_validation_errors.clear();
         let since = std::mem::replace(&mut self.synced_clock, arena.mutation_clock());
+        let moved_since = std::mem::replace(&mut self.synced_move_clock, arena.move_clock());
         // Over an unchanged topology the walk reaches the nodes it reached
         // last time, so no node can go unseen and none needs recording, and
         // the inactive scroll owners it does not visit stay as they were.
@@ -1835,7 +1857,11 @@ impl PropertyTrees {
         if self.walked_topology.as_ref() == Some(&topology) {
             self.changed_children = arena
                 .mutated_nodes_since(since)
-                .map(|mutated| changed_children(arena, mutated));
+                .zip(arena.moved_nodes_since(moved_since))
+                .map(|(mut changed, moved)| {
+                    changed.extend(moved);
+                    changed_children(arena, changed)
+                });
             for &root in roots {
                 self.sync_subtree(arena, root, PropertyTreeState::default(), true, None, true);
             }
@@ -1889,18 +1915,29 @@ impl PropertyTrees {
             .then(|| incremental::BoundaryInputs::observe(self, arena, key, &node, is_frame_root))
             .flatten();
         let subtree_revision = arena.subtree_mutation_revision(key);
+        // An own move below `key` changes a spatial edge without mutating.
+        let subtree_moves = arena.subtree_move_revision(key);
         if let Some(boundary) = boundary {
-            if let Some(members) = self.native_subtrees.replay(
+            match self.native_subtrees.replay(
                 key,
                 subtree_revision,
+                subtree_moves,
                 boundary,
                 inherited,
                 is_frame_root,
                 seen.as_mut().map(|(seen, _)| &mut **seen),
                 &mut self.inactive_scroll_owners,
             ) {
-                self.replayed_nodes += members;
-                return true;
+                Some(incremental::Replay::Unchanged(members)) => {
+                    self.replayed_nodes += members;
+                    return true;
+                }
+                Some(incremental::Replay::Moved) => {
+                    if let Some(walk) = self.moved_subtree_walk(arena, key) {
+                        return self.sync_moved_subtree(arena, key, node, walk);
+                    }
+                }
+                None => {}
             }
         }
         self.observed_nodes += 1;
@@ -2274,10 +2311,130 @@ impl PropertyTrees {
         let reference_scroll = (!children.is_empty())
             .then(|| self.spatial_parent_scroll(arena, key))
             .flatten();
+        let (children_complete, len) = self.sync_children(
+            arena,
+            key,
+            &children,
+            descendants,
+            reference_scroll,
+            seen.as_mut()
+                .map(|(seen, revisited)| (&mut **seen, &mut **revisited)),
+            tracked,
+        );
+        let complete = tracked && children_complete;
+        if complete
+            && errors_before
+                == (
+                    self.validation_errors.len(),
+                    self.spatial_validation_errors.len(),
+                )
+            && subtree_revision.is_some()
+            && subtree_revision == arena.subtree_mutation_revision(key)
+            && subtree_moves.is_some()
+            && subtree_moves == arena.subtree_move_revision(key)
+        {
+            self.native_subtrees.store(
+                key,
+                subtree_revision.unwrap(),
+                subtree_moves.unwrap(),
+                boundary.expect("complete native subtree has boundary observations"),
+                inherited,
+                is_frame_root,
+                children,
+                self.inactive_scroll_owners.contains(&key),
+                local_boundary,
+                len,
+            );
+            true
+        } else {
+            self.native_subtrees.remove(key);
+            false
+        }
+    }
+
+    /// For a stored subtree in which only nodes moved: its children, and
+    /// what `key` hands them and their reference scroll when it has
+    /// children. None when the stored walk does not cover the children.
+    fn moved_subtree_walk(&self, arena: &NodeArena, key: NodeKey) -> Option<MovedSubtreeWalk> {
+        let children = self.native_subtrees.children(key)?;
+        if children.is_empty() {
+            return Some((children, None));
+        }
+        let reference_scroll = self.spatial_parent_scroll(arena, key);
+        let walk = self.native_subtrees.walk(key)?;
+        (walk.reference_scroll == reference_scroll)
+            .then(|| (children, Some((walk.descendants, reference_scroll))))
+    }
+
+    /// A stored subtree in which only nodes moved: `key` hands its children
+    /// what it handed them when stored, so its own properties stand and only
+    /// its spatial edges and the children that moved or hold a move need a
+    /// sync.
+    fn sync_moved_subtree(
+        &mut self,
+        arena: &NodeArena,
+        key: NodeKey,
+        node: crate::view::node_arena::NodeGuard<'_>,
+        (children, walk): MovedSubtreeWalk,
+    ) -> bool {
+        let subtree_revision = arena.subtree_mutation_revision(key);
+        let subtree_moves = arena.subtree_move_revision(key);
+        self.observed_nodes += 1;
+        let errors_before = (
+            self.validation_errors.len(),
+            self.spatial_validation_errors.len(),
+        );
+        self.sync_spatial_nodes(arena, key, node.element.as_ref());
+        drop(node);
+        let (complete, len) = match walk {
+            Some((descendants, reference_scroll)) => self.sync_children(
+                arena,
+                key,
+                &children,
+                descendants,
+                reference_scroll,
+                None,
+                true,
+            ),
+            None => (true, 1),
+        };
+        if complete
+            && errors_before
+                == (
+                    self.validation_errors.len(),
+                    self.spatial_validation_errors.len(),
+                )
+            && self.native_subtrees.len(key) == Some(len)
+            && subtree_revision == arena.subtree_mutation_revision(key)
+            && let Some(moves) =
+                subtree_moves.filter(|_| subtree_moves == arena.subtree_move_revision(key))
+        {
+            self.native_subtrees.record_moves(key, moves);
+            true
+        } else {
+            self.native_subtrees.remove(key);
+            false
+        }
+    }
+
+    /// Syncs `key`'s children under `descendants` and records the walk when
+    /// `tracked`. Returns whether every child stored or replayed its subtree,
+    /// and the size of `key`'s subtree.
+    #[allow(clippy::too_many_arguments)]
+    fn sync_children(
+        &mut self,
+        arena: &NodeArena,
+        key: NodeKey,
+        children: &[NodeKey],
+        descendants: PropertyTreeState,
+        reference_scroll: Option<ScrollNodeId>,
+        mut seen: Option<(&mut FxHashSet<NodeKey>, &mut bool)>,
+        tracked: bool,
+    ) -> (bool, usize) {
         let walks = tracked && !children.is_empty();
-        let mut complete = tracked;
+        let mut complete = true;
         let partial = (seen.is_none() && walks)
-            .then(|| self.partial_child_visits(key, descendants, reference_scroll, &children))
+            .then(|| self.partial_child_visits(key, descendants, reference_scroll, children))
             .flatten();
         let (len, volatile) = if let Some((old_len, visits)) = partial {
             let mut len = old_len;
@@ -2328,31 +2485,7 @@ impl PropertyTrees {
             volatile,
         });
         self.native_subtrees.record_walk(key, walk);
-        if complete
-            && errors_before
-                == (
-                    self.validation_errors.len(),
-                    self.spatial_validation_errors.len(),
-                )
-            && subtree_revision.is_some()
-            && subtree_revision == arena.subtree_mutation_revision(key)
-        {
-            self.native_subtrees.store(
-                key,
-                subtree_revision.unwrap(),
-                boundary.expect("complete native subtree has boundary observations"),
-                inherited,
-                is_frame_root,
-                children,
-                self.inactive_scroll_owners.contains(&key),
-                local_boundary,
-                len,
-            );
-            true
-        } else {
-            self.native_subtrees.remove(key);
-            false
-        }
+        (complete, len)
     }
 
     /// When `key` hands its children what it handed them on its last walk
@@ -2682,8 +2815,15 @@ impl PropertyTrees {
     }
 }
 
-/// For each parent of a mutated node or of its ancestors, those of its
-/// children.
+/// A moved subtree's children and, when it has any, what their parent hands
+/// them and their reference scroll.
+type MovedSubtreeWalk = (
+    std::sync::Arc<[NodeKey]>,
+    Option<(PropertyTreeState, Option<ScrollNodeId>)>,
+);
+
+/// For each parent of a mutated or moved node or of its ancestors, those of
+/// its children.
 fn changed_children(arena: &NodeArena, mutated: Vec<NodeKey>) -> FxHashMap<NodeKey, Vec<NodeKey>> {
     let mut changed = FxHashMap::<NodeKey, Vec<NodeKey>>::default();
     let mut reached = FxHashSet::with_capacity_and_hasher(mutated.len(), Default::default());

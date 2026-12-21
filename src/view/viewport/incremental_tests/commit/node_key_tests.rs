@@ -336,3 +336,65 @@ fn placement_only_path_resolves_node_key_without_stable_id_index() {
             .contains(DirtyFlags::RUNTIME)
     );
 }
+
+/// New insets through the placement-only path move the node without
+/// mutating it; any other change of its position rule is a mutation.
+#[test]
+fn placement_only_insets_change_is_a_move() {
+    use crate::style::{ClipMode, Position};
+    use crate::view::base_component::{DirtyFlags, Element as ElementHost};
+    use crate::view::test_support::{commit_child, commit_element, new_test_arena};
+
+    let mut arena = new_test_arena();
+    let root = commit_element(
+        &mut arena,
+        Box::new(ElementHost::new_with_id(1, 0.0, 0.0, 0.0, 0.0)),
+    );
+    let child = commit_child(
+        &mut arena,
+        root,
+        Box::new(ElementHost::new_with_id(2, 0.0, 0.0, 0.0, 0.0)),
+    );
+    let placed = |position: Position| {
+        let mut style = crate::style::Style::new();
+        style.insert(PropertyId::Position, ParsedValue::position(position));
+        style
+    };
+    crate::view::test_support::get_element_mut::<ElementHost>(&arena, child)
+        .apply_style(placed(Position::absolute().left(Length::px(4.0))));
+    crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty(
+        &mut arena,
+        root,
+        DirtyFlags::ALL,
+    );
+    let revisions = |arena: &crate::view::node_arena::NodeArena| {
+        [root, child].map(|key| {
+            (
+                arena.mutation_revision(key),
+                arena.subtree_mutation_revision(key),
+            )
+        })
+    };
+
+    let before = revisions(&arena);
+    assert!(Viewport::apply_placement_style_by_node_key(
+        &arena,
+        child,
+        &placed(Position::absolute().left(Length::px(24.0))),
+    ));
+    assert_eq!(revisions(&arena), before);
+    assert!(arena.arena_local_dirty(child).contains(DirtyFlags::RUNTIME));
+
+    assert!(Viewport::apply_placement_style_by_node_key(
+        &arena,
+        child,
+        &placed(
+            Position::absolute()
+                .left(Length::px(24.0))
+                .clip(ClipMode::Viewport)
+        ),
+    ));
+    let after = revisions(&arena);
+    assert_ne!(after[0].1, before[0].1);
+    assert_ne!(after[1].0, before[1].0);
+}

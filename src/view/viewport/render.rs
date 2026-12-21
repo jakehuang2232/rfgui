@@ -555,8 +555,9 @@ impl Viewport {
             }) {
                 continue;
             }
-            arena.with_element_taken(root_key, |root, arena| {
+            arena.with_element_taken_classified(root_key, |root, arena| {
                 root.place(placement, arena);
+                ((), crate::view::base_component::take_place_change(root))
             });
         }
         let geometry = crate::view::base_component::DirtyPassMask::BOX_MODEL
@@ -580,6 +581,7 @@ impl Viewport {
                 );
             }
         }
+        arena.finish_layout();
         traversal_profile.place_roots_ms = place_roots_started_at.elapsed().as_secs_f64() * 1000.0;
         let place_ms = place_started_at.elapsed().as_secs_f64() * 1000.0;
         let gate_profile = crate::view::base_component::take_layout_gate_candidate_profile();

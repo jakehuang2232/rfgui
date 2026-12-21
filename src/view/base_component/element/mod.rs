@@ -70,6 +70,8 @@ include!("impl_core.rs");
 include!("impl_scroll.rs");
 include!("impl_render.rs");
 mod paint_recording_inputs;
+mod place_change;
+pub(crate) use place_change::take_place_change;
 include!("impl_layout.rs");
 include!("helpers.rs");
 include!("event_handler_props.rs");
@@ -4375,10 +4377,7 @@ fn with_inline_ifc_owned_node(
     change: NodeChange,
     f: impl FnOnce(&mut Box<dyn ElementTrait>, &mut NodeArena),
 ) {
-    match change {
-        NodeChange::Mutation => arena.with_element_taken(node_key, f),
-        NodeChange::Translation => arena.with_element_translated(node_key, f),
-    };
+    arena.with_element_taken_classified(node_key, |node, arena| (f(node, arena), Some(change)));
 }
 
 /// Install one span op of an origin-independent plan at the root's content
@@ -4575,16 +4574,13 @@ fn place_inline_ifc_span_absolute_children(
     }
 }
 
-/// Places `key`, recording a mutation only when the place found something
-/// to do, so later passes keep their observations of an unchanged node.
+/// Places `key`, recording a mutation only when the place changed more than
+/// where the node sits, so later passes keep their observations of a node
+/// that did not change or only moved.
 pub(crate) fn place_child(arena: &mut NodeArena, key: NodeKey, placement: LayoutPlacement) {
     arena.with_element_taken_classified(key, |child, arena| {
         child.place(placement, arena);
-        let unchanged = child
-            .as_any_mut()
-            .downcast_mut::<Element>()
-            .is_some_and(Element::take_place_was_clean);
-        ((), (!unchanged).then_some(NodeChange::Mutation))
+        ((), take_place_change(child))
     });
 }
 
@@ -5652,9 +5648,9 @@ pub struct Element {
     /// Assignment inputs temporarily removed by a reusable measure. Consumed
     /// only when both axes are restored exactly; never proves paint validity.
     reusable_measure_assignment: Option<[Option<f32>; 2]>,
-    /// Whether the last `place` found nothing to do. The parent's placement
-    /// loop reads it to leave the node's mutation revision alone.
-    place_was_clean: bool,
+    /// How the last `place` changed the node: `None` when it found nothing
+    /// to do. The parent's placement loop reads it to classify the change.
+    place_change: Option<NodeChange>,
     is_hovered: bool,
     event_handlers: Option<Box<ElementEventHandlers>>,
     layout_dirty: bool,

@@ -60,11 +60,6 @@ impl Element {
             && self.can_reuse_measure_output(constraints, arena)
     }
 
-    /// Whether the last `place` found nothing to do; reading it resets it.
-    pub(crate) fn take_place_was_clean(&mut self) -> bool {
-        std::mem::take(&mut self.place_was_clean)
-    }
-
     pub(crate) fn clear_measure_assignment(&mut self) {
         self.reusable_measure_assignment = None;
         with_layout_place_profile(|p| {
@@ -399,7 +394,7 @@ impl Layoutable for Element {
     ) {
         let _profile = layout_profile_scope(LayoutPlaceTiming::PlaceBody);
         self.reusable_measure_assignment = None;
-        self.place_was_clean = false;
+        self.place_change = Some(NodeChange::Mutation);
         crate::ui::work_profile::count(|p| p.place_calls += 1);
         // O(1) cache read per child; see refresh_subtree_dirty_cache.
         let placement_dirty_mask = DirtyPassMask::PLACEMENT;
@@ -450,9 +445,20 @@ impl Layoutable for Element {
                 return;
             }
             with_layout_place_profile(|p| p.place_returned_clean += 1);
-            self.place_was_clean = true;
+            self.place_change = None;
             return;
         }
+        // Read before anything below writes. A new scroll offset of its own
+        // was clamped above, so that place stays a mutation, as does the
+        // place of a node already mutated since the last layout. Only a new
+        // placement or offset moves the node, and only a dirty descendant
+        // moves its children: any other place is a mutation without reading
+        // the witness.
+        let may_move = self.dirty_flags.intersects(placement_dirty_mask)
+            || child_placement_dirty
+            || self.last_layout_placement != Some(placement);
+        let before = (may_move && !scrolled_only && !self.mutated_since_layout(arena))
+            .then(|| self.place_witness(arena));
         with_layout_place_profile(|p| {
             p.place_self_dirty += usize::from(self.dirty_flags.intersects(placement_dirty_mask));
             p.place_descendant_dirty += usize::from(child_placement_dirty);
@@ -576,6 +582,10 @@ impl Layoutable for Element {
         self.end_place_scope();
         self.last_layout_placement = Some(placement);
         self.dirty_flags = self.dirty_flags.without(DirtyPassMask::PLACEMENT);
+        self.place_change = Some(match before {
+            Some(before) => self.place_change_since(&before, arena),
+            None => NodeChange::Mutation,
+        });
     }
 
     fn measured_size(&self) -> (f32, f32) {

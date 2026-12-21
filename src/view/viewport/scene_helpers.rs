@@ -214,19 +214,29 @@ impl Viewport {
         target_key: crate::view::node_arena::NodeKey,
         style: &Style,
     ) -> bool {
-        arena
-            .mutate_element_ref_with_invalidation(target_key, |element, cx| {
-                let Some(element) = element
+        use crate::view::node_arena::NodeChange;
+        // The element reports whether only its insets changed. Then the next
+        // place decides what that moved, and until then nothing a recording
+        // reads changed. Marking it dirty below notes the change.
+        let Some(change) = arena
+            .with_element_taken_ref_classified(target_key, |element, _| {
+                let change = element
                     .as_any_mut()
                     .downcast_mut::<crate::view::base_component::Element>()
-                else {
-                    return false;
-                };
-                element.apply_placement_style(style);
-                cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
-                true
+                    .map(|element| element.apply_placement_style(style));
+                (change, change.is_none().then_some(NodeChange::Mutation))
             })
-            .unwrap_or(false)
+            .flatten()
+        else {
+            return false;
+        };
+        let flags = crate::view::base_component::DirtyPassMask::RUNTIME;
+        match change {
+            NodeChange::Move => arena.mark_moved_dirty(target_key, flags),
+            _ => arena.mark_dirty(target_key, flags),
+        }
+        arena.repair_cached_subtree_dirty_ancestors(target_key);
+        true
     }
 
     fn root_set(root: &RsxNode) -> Vec<&RsxNode> {

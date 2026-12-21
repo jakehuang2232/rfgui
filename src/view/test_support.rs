@@ -100,21 +100,31 @@ pub(crate) fn measure_and_place(
     let was_layout_dirty = arena
         .refresh_subtree_dirty_cache(root)
         .intersects(DirtyFlags::LAYOUT);
-    arena.with_element_taken(root, |el, a| {
-        el.measure(constraints, a);
+    let measure_is_noop = arena.get(root).is_some_and(|node| {
+        node.element
+            .as_any()
+            .downcast_ref::<crate::view::base_component::Element>()
+            .is_some_and(|element| element.measure_is_noop(constraints, arena))
     });
+    if !measure_is_noop {
+        arena.with_element_taken(root, |el, a| {
+            el.measure(constraints, a);
+        });
+    }
     if was_layout_dirty {
         arena.clear_cached_arena_dirty_subtree(root, DirtyFlags::LAYOUT);
     }
     let was_place_dirty = arena
         .refresh_subtree_dirty_cache(root)
         .intersects(DirtyFlags::PLACE);
-    arena.with_element_taken(root, |el, a| {
+    arena.with_element_taken_classified(root, |el, a| {
         el.place(placement, a);
+        ((), crate::view::base_component::take_place_change(el))
     });
     if was_place_dirty {
         arena.clear_cached_arena_dirty_subtree(root, DirtyFlags::PLACE);
     }
+    arena.finish_layout();
 }
 
 /// Walk `walk_layout`-style snapshot over an arena subtree.

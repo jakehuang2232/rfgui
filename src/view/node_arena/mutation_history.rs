@@ -48,6 +48,15 @@ impl NodeArena {
             .borrow()
             .since(revision, self.mutation_clock.get())
     }
+    pub(crate) fn move_clock(&self) -> u64 {
+        self.move_clock.get()
+    }
+    /// [`Self::mutated_nodes_since`] for own moves, on the move clock.
+    pub(crate) fn moved_nodes_since(&self, revision: u64) -> Option<Vec<NodeKey>> {
+        self.move_history
+            .borrow()
+            .since(revision, self.move_clock.get())
+    }
 }
 #[cfg(test)]
 mod tests;

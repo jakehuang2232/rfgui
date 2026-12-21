@@ -17,10 +17,10 @@ use crate::style::Length;
 use crate::ui::{FromPropValue, IntoPropValue, PropValue, Rect, SharedPropValue};
 use crate::view::base_component::{
     Element, ElementTrait, LayoutConstraints, LayoutPlaceTiming, LayoutPlacement,
-    profile_layout_place_time, with_layout_place_profile,
+    profile_layout_place_time, take_place_change, with_layout_place_profile,
 };
 use crate::view::layout::ContentWidths;
-use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
+use crate::view::node_arena::{NodeArena, NodeKey};
 
 /// The largest extent handed to a child. Infinite and larger values are
 /// clamped to it, as the engine does for scrolling axes; a space this wide
@@ -504,13 +504,9 @@ impl<'a> LayoutChildren<'a> {
                     profile_layout_place_time(LayoutPlaceTiming::ChildPlace, || {
                         child.place(placement, arena)
                     });
-                    // A place that found nothing to do leaves the node as it
-                    // was, so later passes keep their observations of it.
-                    let unchanged = child
-                        .as_any_mut()
-                        .downcast_mut::<Element>()
-                        .is_some_and(Element::take_place_was_clean);
-                    ((), (!unchanged).then_some(NodeChange::Mutation))
+                    // A place that found nothing to do, or only moved the
+                    // node, leaves later passes their observations of it.
+                    ((), take_place_change(child))
                 }
             }
         });

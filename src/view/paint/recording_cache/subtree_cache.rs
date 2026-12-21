@@ -139,7 +139,8 @@ struct Observation {
     /// relative to layout frames at scroll zero, so moving or scrolling an
     /// ancestor or another dependency changes no recorded input; only
     /// viewport-frame chunks see a move, and those also depend on the
-    /// subtree's translation.
+    /// subtree's translation. A member's own move is no recorded input
+    /// either: the edge is compared apart from its translation.
     spatial: bool,
     state: Option<NodePropertyState>,
     transform: Option<TransformNodeSnapshot>,
@@ -237,7 +238,10 @@ impl Properties {
     fn matches(&self, observed: &Observation) -> bool {
         self.spatial == observed.spatial
             && self.state == observed.state
-            && self.position == observed.position
+            && match (&self.position, &observed.position) {
+                (Some(old), Some(new)) => old.eq_ignoring_translation(new),
+                (old, new) => old == new,
+            }
             && self.visual == observed.visual
             && self.transform.as_deref() == observed.transform.as_ref()
             && self.effect.as_deref() == observed.effect.as_ref()

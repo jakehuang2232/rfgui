@@ -110,6 +110,9 @@ pub struct Node {
     /// survive it.
     translation_revision: Cell<u64>,
     subtree_translation_revision: Cell<u64>,
+    /// Last own move of this node or of a node below it
+    /// (`NodeArena::note_move`), on the move clock. Not a mutation.
+    subtree_move_revision: Cell<u64>,
     /// Revision certified by a complete observation of tracked hosts and
     /// coherent child/parent links. None also covers unknown/external hosts.
     dirty_observation_revision: Cell<Option<u64>>,
@@ -179,6 +182,7 @@ impl Node {
             subtree_mutation_revision: Cell::new(0),
             translation_revision: Cell::new(0),
             subtree_translation_revision: Cell::new(0),
+            subtree_move_revision: Cell::new(0),
             dirty_observation_revision: Cell::new(None),
             hover_observation: Cell::new(None),
             native_dirty_clear_subtree: Cell::new(false),
@@ -258,6 +262,11 @@ pub(crate) enum NodeChange {
     /// The node's placed geometry moved rigidly with an ancestor and nothing
     /// else changed.
     Translation,
+    /// The node's own placement changed, and with it at most its position
+    /// relative to its layout frame and the placed geometry of its subtree;
+    /// nothing a recording of the node reads changed. Its descendants report
+    /// their own changes.
+    Move,
 }
 
 /// Cached subtree metadata for future placement replay eligibility checks.
@@ -400,11 +409,18 @@ pub struct NodeArena {
     pub(crate) pending_descendants: Vec<NodeKey>,
     active_modal: Option<NodeKey>,
     mutation_clock: Cell<u64>,
+    /// The mutation clock when the last layout pass finished.
+    layout_clock: Cell<u64>,
     translation_clock: Cell<u64>,
     /// Advances whenever a parent or child edge changes or a node is removed.
     topology_clock: Cell<u64>,
     navigation_revision: u64,
     mutation_history: RefCell<mutation_history::MutationHistory>,
+    /// Own moves ([`NodeChange::Move`]), kept apart from mutations: a move
+    /// leaves every observation of what the node is, so only readers of
+    /// spatial edges follow it.
+    move_clock: Cell<u64>,
+    move_history: RefCell<mutation_history::MutationHistory>,
     render_change_observation: RefCell<Option<render_changes::RenderChangeObservation>>,
     mutation_identity: Arc<()>,
     /// Top-level nodes (one per RSX root). Kept here rather than on
@@ -1114,6 +1130,32 @@ impl NodeArena {
     /// the formal full-root layout refresh, which still uses
     /// [`Self::refresh_subtree_dirty_cache`].
     pub fn mark_dirty(&self, key: NodeKey, flags: DirtyFlags) {
+        self.mark_dirty_noting(key, flags, NodeChange::Mutation);
+    }
+
+    /// [`Self::mark_dirty`] after an own move of `key` ([`NodeChange::Move`]).
+    /// The flags schedule the passes that place it again, and that place
+    /// reports what really changed. Its dirty bits count as observed render
+    /// causes: what a recording reads did not change, so no reader of the
+    /// mutation history has anything to redo, and the new position reaches
+    /// planning as a property change.
+    pub(crate) fn mark_moved_dirty(&self, key: NodeKey, flags: DirtyFlags) {
+        self.mark_dirty_noting(key, flags, NodeChange::Move);
+        if let Some(node) = self.slots.get(key) {
+            let moved = node
+                .element
+                .borrow()
+                .local_dirty_flags()
+                .union(node.arena_local_dirty.get());
+            node.pending_render_changes
+                .set(node.pending_render_changes.get().union(moved));
+        }
+        // The subtree revision stays, so it no longer covers the cached
+        // dirty observations up the ancestor chain.
+        self.invalidate_dirty_observation(key);
+    }
+
+    fn mark_dirty_noting(&self, key: NodeKey, flags: DirtyFlags, change: NodeChange) {
         if flags.is_empty() {
             return;
         }
@@ -1121,8 +1163,10 @@ impl NodeArena {
         let Some(node) = self.slots.get(key) else {
             return;
         };
-        self.note_mutation(key);
-        node.record_render_causes(flags, self.mutation_clock.get());
+        self.note_change(key, Some(change));
+        if change != NodeChange::Move {
+            node.record_render_causes(flags, self.mutation_clock.get());
+        }
         node.arena_local_dirty
             .set(node.arena_local_dirty.get().union(flags));
         self.bubble_cached_subtree_dirty(key, flags);
@@ -1451,20 +1495,25 @@ impl NodeArena {
     }
 
     /// [`Self::with_element_taken`] for a callback that reports afterwards
-    /// whether it mutated the node, only translated it, or left it as it was
-    /// (`None`).
+    /// whether it mutated the node, moved or translated it, or left it as it
+    /// was (`None`).
     pub(crate) fn with_element_taken_classified<R>(
         &mut self,
         key: NodeKey,
         f: impl FnOnce(&mut Box<dyn ElementTrait>, &mut NodeArena) -> (R, Option<NodeChange>),
     ) -> Option<R> {
         let (result, change) = self.take_element(key, f)?;
+        self.note_change(key, change);
+        Some(result)
+    }
+
+    fn note_change(&self, key: NodeKey, change: Option<NodeChange>) {
         match change {
             Some(NodeChange::Mutation) => self.note_mutation(key),
             Some(NodeChange::Translation) => self.note_translation(key),
+            Some(NodeChange::Move) => self.note_move(key),
             None => {}
         }
-        Some(result)
     }
 
     fn take_element<R>(
@@ -1595,6 +1644,27 @@ impl NodeArena {
         f: impl FnOnce(&mut Box<dyn ElementTrait>, &NodeArena) -> R,
     ) -> Option<R> {
         self.note_mutation(key);
+        self.take_element_ref(key, f)
+    }
+
+    /// [`Self::with_element_taken_ref`] for a callback that reports
+    /// afterwards how it changed the node, as
+    /// [`Self::with_element_taken_classified`] does.
+    pub(crate) fn with_element_taken_ref_classified<R>(
+        &self,
+        key: NodeKey,
+        f: impl FnOnce(&mut Box<dyn ElementTrait>, &NodeArena) -> (R, Option<NodeChange>),
+    ) -> Option<R> {
+        let (result, change) = self.take_element_ref(key, f)?;
+        self.note_change(key, change);
+        Some(result)
+    }
+
+    fn take_element_ref<R>(
+        &self,
+        key: NodeKey,
+        f: impl FnOnce(&mut Box<dyn ElementTrait>, &NodeArena) -> R,
+    ) -> Option<R> {
         let node = self.slots.get(key)?;
         let taken: Box<dyn ElementTrait> = {
             let mut element = node.element.borrow_mut();

@@ -338,3 +338,105 @@ fn lazy_owner_inputs_preserve_deferred_descendant_recording_and_reentry() {
     }
     assert!(warm_hits > 0);
 }
+
+/// A box given new insets only moves, and so do its members: the whole
+/// recording replays without walking them and equals a fresh recording,
+/// also when moves alternate with rests and a recolor.
+#[test]
+fn moved_subtree_replays_without_walking_its_members() {
+    let column = |width: f32, height: f32, color: Option<Color>| {
+        let mut style = Style::new();
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().into()),
+        );
+        style.insert(PropertyId::Width, ParsedValue::Length(Length::px(width)));
+        style.insert(PropertyId::Height, ParsedValue::Length(Length::px(height)));
+        if let Some(color) = color {
+            style.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
+        }
+        style
+    };
+    let mover_at = |left: f32, top: f32| {
+        let mut style = column(100.0, 40.0, Some(Color::rgb(30, 60, 90)));
+        style.insert(
+            PropertyId::Position,
+            ParsedValue::position(
+                Position::absolute()
+                    .left(Length::px(left))
+                    .top(Length::px(top)),
+            ),
+        );
+        style
+    };
+    let element = |id: u64, style: Style| {
+        let mut element = Element::new_with_id(id, 0.0, 0.0, 0.0, 0.0);
+        element.apply_style(style);
+        Box::new(element)
+    };
+    let mut arena = new_test_arena();
+    let root = commit_element(
+        &mut arena,
+        element(
+            0xfeed_9830,
+            column(300.0, 200.0, Some(Color::rgb(240, 240, 240))),
+        ),
+    );
+    let mover = commit_child(&mut arena, root, element(0xfeed_9832, mover_at(0.0, 0.0)));
+    let leaves = [0xfeed_9833, 0xfeed_9834].map(|id| {
+        commit_child(
+            &mut arena,
+            mover,
+            element(id, column(30.0, 10.25, Some(Color::rgb(200, 40, 40)))),
+        )
+    });
+    let mut properties = PropertyTrees::default();
+    let mut generations = PaintGenerationTracker::default();
+    let mut cache = RecordingCache::default();
+    for frame in 0..10 {
+        // Moves at frames 2, 4, 7 and 9, as the placement-only update makes
+        // them; a leaf recolors at frame 6.
+        if [2, 4, 7, 9].contains(&frame) {
+            let style = mover_at(frame as f32 * 3.25, frame as f32 * 1.5);
+            let change = arena
+                .with_element_taken_ref_classified(mover, |element, _| {
+                    let change = element
+                        .as_any_mut()
+                        .downcast_mut::<Element>()
+                        .unwrap()
+                        .apply_placement_style(&style);
+                    (change, None)
+                })
+                .unwrap();
+            assert_eq!(change, crate::view::node_arena::NodeChange::Move);
+            arena.mark_moved_dirty(mover, DirtyFlags::RUNTIME);
+        }
+        if frame == 6 {
+            crate::view::test_support::get_element_mut::<Element>(&arena, leaves[1])
+                .set_background_color(Color::rgb(40, 200, 40));
+        }
+        let (measure, place) = constraints();
+        measure_and_place(&mut arena, root, measure, place);
+        crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty(
+            &mut arena,
+            root,
+            DirtyFlags::ALL,
+        );
+        properties.sync(&arena, &[root]);
+        generations.sync(&arena, &[root], &properties);
+        let cached = record_surface_dag_frame_artifact_cached(
+            &arena,
+            &[root],
+            &properties,
+            &generations,
+            &mut cache,
+        );
+        let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
+        assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
+        // One hit is the root replaying whole: walking it would probe the
+        // moved box, and walking the box its leaves.
+        if [2, 4, 9].contains(&frame) {
+            assert_eq!(cache.subtrees.hits, 1, "frame {frame}");
+        }
+    }
+}

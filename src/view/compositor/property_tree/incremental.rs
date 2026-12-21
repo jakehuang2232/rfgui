@@ -22,6 +22,9 @@ pub(super) struct NativeSubtrees {
 /// so every member of a stored subtree has its own entry.
 struct Entry {
     revision: u64,
+    /// The subtree's move revision: an own move below changes a spatial
+    /// edge and nothing else the sync reads.
+    moves: u64,
     boundary: BoundaryInputs,
     inherited: PropertyTreeState,
     is_root: bool,
@@ -38,6 +41,14 @@ struct Entry {
 struct Members {
     keys: Box<[NodeKey]>,
     inactive_scroll_owners: Box<[NodeKey]>,
+}
+/// How a stored subtree can stand in for a sync of it.
+pub(super) enum Replay {
+    /// Nothing in it changed: it holds this many nodes.
+    Unchanged(usize),
+    /// Only nodes in it moved: what it hands its children is as stored, and
+    /// only spatial edges below need an update.
+    Moved,
 }
 /// What a node handed all of its children when it last walked them. While
 /// it hands them the same again, a child whose subtree did not change still
@@ -64,19 +75,21 @@ impl NativeSubtrees {
         }
     }
     /// Certifies `key`'s unchanged subtree and returns how many nodes it
-    /// holds. A walk that records what it reaches gets every member marked
-    /// seen and the subtree's inactive scroll owners restored.
+    /// holds, or that only nodes in it moved. A walk that records what it
+    /// reaches gets every member of an unchanged subtree marked seen and the
+    /// subtree's inactive scroll owners restored; it visits a moved one.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn replay(
         &self,
         key: NodeKey,
         revision: Option<u64>,
+        moves: Option<u64>,
         boundary: BoundaryInputs,
         inherited: PropertyTreeState,
         is_root: bool,
         seen: Option<&mut FxHashSet<NodeKey>>,
         inactive_scroll_owners: &mut FxHashSet<NodeKey>,
-    ) -> Option<usize> {
+    ) -> Option<Replay> {
         let old = self.entries.get(&key)?;
         let matches = revision == Some(old.revision)
             && boundary == old.boundary
@@ -85,12 +98,22 @@ impl NativeSubtrees {
         if !matches {
             return None;
         }
+        if moves != Some(old.moves) {
+            return seen.is_none().then_some(Replay::Moved);
+        }
         if let Some(seen) = seen {
             let members = old.members.get_or_init(|| self.members(key));
             seen.extend(members.keys.iter().copied());
             inactive_scroll_owners.extend(members.inactive_scroll_owners.iter().copied());
         }
-        Some(old.len)
+        Some(Replay::Unchanged(old.len))
+    }
+    /// Takes in the moves below `key`'s stored subtree, once the sync has
+    /// updated every edge they changed.
+    pub(super) fn record_moves(&mut self, key: NodeKey, moves: u64) {
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.moves = moves;
+        }
     }
     fn members(&self, key: NodeKey) -> Members {
         let mut keys = Vec::new();
@@ -116,6 +139,7 @@ impl NativeSubtrees {
         &mut self,
         key: NodeKey,
         revision: u64,
+        moves: u64,
         boundary: BoundaryInputs,
         inherited: PropertyTreeState,
         is_root: bool,
@@ -128,6 +152,7 @@ impl NativeSubtrees {
             key,
             Entry {
                 revision,
+                moves,
                 boundary,
                 inherited,
                 is_root,
