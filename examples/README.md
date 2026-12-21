@@ -1,0 +1,48 @@
+# Examples
+
+Runnable demos of RFGUI, and the two reference hosts: [`winit_runner`](src/winit_runner.rs) for native windows and [`web_runner`](src/web_runner.rs) for a browser canvas. Run every command from the repository root.
+
+| Command | Shows |
+| --- | --- |
+| `cargo run -r -p examples --bin 01_window` | The feature showcase |
+| `cargo run -r -p examples --bin 00_hello_world` | A minimal app |
+| `cargo run -r -p examples --example multi_window` | Two windows on one event loop |
+| `cargo run -r -p examples --example focus_navigation` | Tab traversal between fields |
+| `cargo run -r -p examples --example virtual_list` | A list of 100,000 rows |
+
+## 01_window
+
+The feature showcase: a sidebar of pages for layout, appearance, text, images and SVG, inputs, feedback, containers, transforms and 3D, animation, component state, custom GPU paint and error boundaries. The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
+
+To run it in a browser, install [Trunk](https://trunkrs.dev/) and serve it:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+cd examples/bin/01_window
+trunk serve --release
+```
+
+On the Web, add `data-rfgui-semantics` to the app canvas to enable the DOM accessibility mirror.
+
+## multi_window
+
+Uses `examples::winit_runner::run_windows` with two independent counters. Click the top of a window to increment it, or use Tab to choose a button and Enter or Space to activate it. Closing either window leaves the other running. The `run(app, config)` entry point uses the same event loop with a single window.
+
+To check the native event loop on a visible desktop, run the following command.
+
+```bash
+cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
+```
+
+The check injects winit focus, mouse, touch and suspend/resume events. It verifies focus restoration, surface recreation, independent counters and presentation counts, then closes the first window and updates the second. `--verify-routing` runs just the event and lifetime checks when the desktop is locked. It permits zero presented frames.
+
+## focus_navigation
+
+Uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](../src/view/viewport/FOCUS.md) (Traditional Chinese) for editor settings, custom navigation and the Chrome check.
+
+Run `cargo run --locked -p examples --features accessibility --example focus_navigation` for the native AccessKit adapter. The [accessibility guide](../src/view/viewport/SEMANTICS.md) (Traditional Chinese) covers semantic roles, names, actions and host integration.
+
+## virtual_list
+
+Scrolls through 100,000 rows. Append `-- --dynamic` to measure variable-height rows on desktop. The Web demo uses measured heights by default. Use Tab to focus the list, then the arrow keys, Page Up, Page Down, Home or End to navigate. The [virtualization guide](../lib/rfgui-components/src/layout/VIRTUAL_LIST.md) (Traditional Chinese) covers row identity, overscan, TreeView, Select and measurement results.
