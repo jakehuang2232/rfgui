@@ -243,6 +243,42 @@ fn masks_count_up_and_down_around_what_they_hold() {
     assert_eq!(edges.collect::<Vec<_>>(), [0, 1, 2, 1]);
 }
 
+#[test]
+fn a_clip_that_replaces_those_around_it_leaves_their_masks() {
+    let mut world = World::default();
+    let outer = world.element(None, Style::default());
+    let inner = world.element(Some(outer), Style::default());
+    let freed = Style {
+        clip_to_viewport: Some([0, 0, 200, 100]),
+        ..Style::default()
+    };
+    let popup = world.element(Some(inner), freed);
+    mask(&mut world, outer, MaskEdge::Push);
+    mask(&mut world, inner, MaskEdge::Push);
+    world.paint(inner, "row", HERE);
+    let free = world.paint(popup, "popup", HERE);
+    mask(&mut world, popup, MaskEdge::Push);
+    let held = world.paint(popup, "content", HERE);
+    mask(&mut world, popup, MaskEdge::Pop);
+    world.paint(inner, "later", HERE);
+    let last = world.paint(popup, "last", HERE);
+    mask(&mut world, inner, MaskEdge::Pop);
+    mask(&mut world, outer, MaskEdge::Pop);
+    let mut targets = world.targets(&VIEW);
+    let outline = "( ( row ) ) popup ( content ) ( ( later ) ) last";
+    assert_eq!(world.outline(&targets), outline);
+    let stencils = [free, held, last].map(|it| drawn(&targets, it).state.stencil);
+    assert_eq!(stencils, [0, 1, 0]);
+
+    // Up to the outer mask they apply again.
+    let clips = world.nodes.clips.values_mut();
+    clips.for_each(|clip| clip.mask_scope = Some(outer));
+    targets = world.targets(&VIEW);
+    let outline = "( ( row ) popup ( content ) ( later ) last )";
+    assert_eq!(world.outline(&targets), outline);
+    assert_eq!(drawn(&targets, held).state.stencil, 2);
+}
+
 /// What is kept of the last list can be past the end of it.
 #[test]
 fn a_kept_item_without_entries_can_be_in_an_empty_mask() {

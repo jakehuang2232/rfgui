@@ -58,6 +58,15 @@ fn nodes_that_change_go_and_return_reach_what_needs_them() {
             if random.one_in(8) {
                 world.mask(element, MaskEdge::Push, bounds);
                 commands.push(world.paint(element, "inside", bounds));
+                if random.one_in(2) {
+                    let freed = Style {
+                        clip_to_viewport: Some([0, 0, 300, 300]),
+                        ..Style::default()
+                    };
+                    let freed = world.element(Some(element), freed);
+                    commands.push(world.paint(freed, "freed", bounds));
+                    commands.push(world.paint(element, "later", bounds));
+                }
                 world.mask(element, MaskEdge::Pop, bounds);
             } else {
                 commands.push(world.paint(element, "painted", bounds));

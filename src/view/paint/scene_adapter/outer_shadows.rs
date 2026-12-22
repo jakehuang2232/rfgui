@@ -47,6 +47,7 @@ pub(super) fn exact_self_clip_shadow_prefix_len(
             parent: None,
             geometry: clip.geometry,
             behavior: ClipBehavior::Replace,
+            mask_scope: clip.mask_scope,
             generation: clip.generation,
         })
         || clip.generation == 0

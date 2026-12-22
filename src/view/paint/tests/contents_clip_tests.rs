@@ -32,6 +32,7 @@ fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
         parent: None,
         geometry: crate::view::compositor::property_tree::ClipGeometry::Viewport([0, 0, 50, 60]),
         behavior: ClipBehavior::Replace,
+        mask_scope: None,
         generation: 1,
     });
 
@@ -82,6 +83,7 @@ fn nested_self_replace_escapes_ancestor_contents_intersection() {
                 20, 30, 10, 10,
             ]),
             behavior: ClipBehavior::Intersect,
+            mask_scope: None,
             generation: 1,
         },
         ClipNodeSnapshot {
@@ -92,6 +94,7 @@ fn nested_self_replace_escapes_ancestor_contents_intersection() {
                 5, 6, 80, 70,
             ]),
             behavior: ClipBehavior::Replace,
+            mask_scope: None,
             generation: 1,
         },
     ]);

@@ -371,6 +371,7 @@ impl Nodes {
                     ClipNodeRole::SelfClip => ClipBehavior::Replace,
                     ClipNodeRole::ContentsClip => ClipBehavior::Intersect,
                 },
+                mask_scope: None,
                 generation: 1,
             },
         );

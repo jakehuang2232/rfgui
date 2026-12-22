@@ -370,6 +370,7 @@ fn random_artifact(random: &mut Random) -> PaintArtifact {
                 } else {
                     ClipBehavior::Intersect
                 },
+                mask_scope: None,
                 generation: 1,
             });
             clips.push(id);

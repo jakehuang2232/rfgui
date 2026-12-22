@@ -1050,6 +1050,7 @@ fn add_inherited_contents_clip(
         parent: None,
         geometry: crate::view::compositor::property_tree::ClipGeometry::Viewport(logical_scissor),
         behavior: ClipBehavior::Intersect,
+        mask_scope: None,
         generation: 1,
     });
     for chunk in &mut artifact.chunks {

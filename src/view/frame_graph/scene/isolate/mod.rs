@@ -65,6 +65,7 @@ pub(crate) struct Run {
     /// What the host's offset adds in the root target.
     pub host_delta: [f32; 2],
     pub clip: Option<ClipNodeId>,
+    pub escaped: Escaped,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +78,8 @@ pub(crate) struct Section {
     pub effect: SectionEffect,
     /// What the host's offset adds when it composites into the root target.
     pub host_delta: [f32; 2],
+    /// Of what it composites under.
+    pub escaped: Escaped,
     pub items: Vec<SectionItem>,
     pub decision: Decision,
 }
@@ -100,7 +103,13 @@ pub(crate) enum Escape {
     Viewport(ClipNodeId),
     /// Under none. What clips it moves with the group.
     Unclipped,
+    /// Under none, and outside of a mask that the group is in. This clip lets
+    /// it out.
+    Unmasked(ClipNodeId),
 }
+
+/// The owners around something whose child masks do not apply to it.
+pub(crate) type Escaped = Rc<[NodeKey]>;
 
 /// A group that can need a target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

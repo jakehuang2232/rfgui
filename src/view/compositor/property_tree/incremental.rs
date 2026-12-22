@@ -258,6 +258,8 @@ pub(super) struct BoundaryInputs {
     reference_scroll: Option<ScrollNodeId>,
     visual_parent: Option<VisualOffsetNodeId>,
     pub(super) self_clip: Option<ClipGeometry>,
+    /// Names an owner above the parent.
+    pub(super) mask_scope: Option<NodeKey>,
 }
 impl BoundaryInputs {
     pub(super) fn observe(
@@ -272,20 +274,22 @@ impl BoundaryInputs {
             return None;
         }
         let parent = arena.parent_of(key);
+        // AnchorParent clipping also reads the parent's complete child phase
+        // order, including siblings outside this subtree. Observe its exact
+        // current result even when neither this node nor its parent changed.
+        let self_clip = node
+            .element
+            .exact_retained_self_clip_geometry(key, arena, is_frame_root)
+            .or_else(|| {
+                node.element
+                    .exact_generic_subtree_self_clip_geometry(key, arena, is_frame_root)
+            });
         Some(Self {
             parent,
             reference_scroll: parent.and_then(|parent| trees.spatial_parent_scroll(arena, parent)),
             visual_parent: trees.spatial_visual_parent(arena, key),
-            // AnchorParent clipping also reads the parent's complete child phase
-            // order, including siblings outside this subtree. Observe its exact
-            // current result even when neither this node nor its parent changed.
-            self_clip: node
-                .element
-                .exact_retained_self_clip_geometry(key, arena, is_frame_root)
-                .or_else(|| {
-                    node.element
-                        .exact_generic_subtree_self_clip_geometry(key, arena, is_frame_root)
-                }),
+            self_clip,
+            mask_scope: super::mask_scope(arena, key, node.element.as_ref(), self_clip),
         })
     }
 }

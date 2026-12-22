@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{ExcludeReason, LayerGroup, SectionEffect};
+use super::{Escaped, ExcludeReason, LayerGroup, SectionEffect};
 use crate::view::compositor::property_tree::{ClipNodeId, EffectNodeId, TransformNodeId};
 use crate::view::frame_graph::scene::groups::{GroupRefs, SnapNodeId};
 use crate::view::frame_graph::scene::resolve::Resolver;
@@ -15,7 +15,7 @@ use crate::view::frame_graph::scene::snap_chain::SnapChain;
 use crate::view::node_arena::NodeKey;
 
 /// A group with everything a section of it needs, already checked.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Layer {
     pub group: LayerGroup,
     pub effect: SectionEffect,
@@ -24,6 +24,7 @@ pub(super) struct Layer {
     /// The clip that decides over that one and everything above it, if one
     /// replaces what is above it.
     pub nearest_replace: Option<ClipNodeId>,
+    pub escaped: Escaped,
     pub host_delta: [f32; 2],
     /// How many owners the group's is above the segment's.
     height: usize,
@@ -41,6 +42,8 @@ pub(super) struct Paths<'a> {
     host_offset: [f32; 2],
     lines: FxHashMap<SnapNodeId, Resolved<Line>>,
     paths: FxHashMap<Place, Result<Rc<[Layer]>, ExcludeReason>>,
+    escaped: FxHashMap<ClipNodeId, Resolved<Escaped>>,
+    nothing: Escaped,
 }
 
 impl<'a> Paths<'a> {
@@ -50,6 +53,8 @@ impl<'a> Paths<'a> {
             host_offset,
             lines: FxHashMap::default(),
             paths: FxHashMap::default(),
+            escaped: FxHashMap::default(),
+            nothing: Rc::new([]),
         }
     }
 
@@ -84,6 +89,44 @@ impl<'a> Paths<'a> {
         };
         let at = |owner| line.iter().position(|&other| other == owner);
         matches!((at(inner), at(outer)), (Some(inner), Some(outer)) if inner < outer)
+    }
+
+    /// The owners whose child masks do not apply to what is right under
+    /// `replace`, the nearest clip that replaces what is above it.
+    pub(super) fn escaped<P: PropertySource>(
+        &mut self,
+        resolver: &Resolver<'_, P>,
+        replace: Option<ClipNodeId>,
+    ) -> Resolved<Escaped> {
+        let Some(replace) = replace else {
+            return Ok(Rc::clone(&self.nothing));
+        };
+        if let Some(escaped) = self.escaped.get(&replace) {
+            return escaped.clone();
+        }
+        let escaped = self.trace_escaped(resolver, replace);
+        self.escaped.insert(replace, escaped.clone());
+        escaped
+    }
+
+    fn trace_escaped<P: PropertySource>(
+        &mut self,
+        resolver: &Resolver<'_, P>,
+        replace: ClipNodeId,
+    ) -> Resolved<Escaped> {
+        let line = self.line(Some(SnapNodeId(replace.owner)))?;
+        let mut escaped = Vec::new();
+        let mut above = &line[..];
+        while let Some((&owner, rest)) = above.split_first() {
+            above = rest;
+            if let Some(scope) = resolver.replaced_mask_scope(owner) {
+                let end = above.iter().position(|&other| Some(other) == scope);
+                let (between, rest) = above.split_at(end.unwrap_or(above.len()));
+                escaped.extend(between);
+                above = rest;
+            }
+        }
+        Ok(escaped.into())
     }
 
     fn trace<P: PropertySource>(
@@ -127,7 +170,7 @@ impl<'a> Paths<'a> {
     }
 
     fn layer<P: PropertySource>(
-        &self,
+        &mut self,
         resolver: &mut Resolver<'_, P>,
         group: LayerGroup,
         effect: SectionEffect,
@@ -136,11 +179,13 @@ impl<'a> Paths<'a> {
         let clip = resolver.paint_clip(group.into())?;
         resolver.folded_clip(clip)?;
         let snap = Some(SnapNodeId(group.owner()));
+        let nearest_replace = resolver.nearest_replace(clip)?;
         Ok(Layer {
             group,
             effect,
             clip,
-            nearest_replace: resolver.nearest_replace(clip)?,
+            nearest_replace,
+            escaped: self.escaped(resolver, nearest_replace)?,
             host_delta: resolver.host_delta(snap, self.host_offset)?,
             height,
         })

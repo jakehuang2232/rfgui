@@ -329,6 +329,30 @@ impl PartialEq for ClipGeometry {
 
 impl Eq for ClipGeometry {}
 
+/// What an `AnchorParent` clip is resolved from is what its anchor paints
+/// under, so the masks around both of them stay.
+fn mask_scope(
+    arena: &NodeArena,
+    owner: NodeKey,
+    element: &dyn crate::view::base_component::ElementTrait,
+    clip: Option<ClipGeometry>,
+) -> Option<NodeKey> {
+    if !clip?.is_owner_local() {
+        return None;
+    }
+    let placement = element.compositor_spatial_placement_snapshot();
+    let anchor = match placement.map(|placement| placement.reference()) {
+        Some(SpatialPositionReferenceSnapshot::Viewport) => return None,
+        Some(SpatialPositionReferenceSnapshot::Anchor(id)) => arena.find_by_stable_id(id),
+        Some(SpatialPositionReferenceSnapshot::LayoutParent(_)) | None => None,
+    };
+    // Without an anchor it hangs from its parent.
+    let anchor = anchor.or_else(|| arena.parent_of(owner))?;
+    let above = |key| std::iter::successors(arena.parent_of(key), |&key| arena.parent_of(key));
+    let around_anchor: FxHashSet<_> = above(anchor).collect();
+    above(owner).find(|key| around_anchor.contains(key))
+}
+
 impl ClipGeometry {
     pub(crate) fn is_owner_local(self) -> bool {
         matches!(self, Self::OwnerLocal(_))
@@ -363,6 +387,10 @@ pub(crate) struct ClipNode {
     pub(crate) parent: Option<ClipNodeId>,
     pub(crate) geometry: ClipGeometry,
     pub(crate) behavior: ClipBehavior,
+    /// Of a clip that replaces: the innermost owner around this one whose
+    /// child mask still applies, with those around that one. The masks in
+    /// between go with the clips it replaces.
+    pub(crate) mask_scope: Option<NodeKey>,
     pub(crate) generation: u64,
 }
 
@@ -373,6 +401,10 @@ pub(crate) struct ClipNodeSnapshot {
     pub(crate) parent: Option<ClipNodeId>,
     pub(crate) geometry: ClipGeometry,
     pub(crate) behavior: ClipBehavior,
+    /// Of a clip that replaces: the innermost owner around this one whose
+    /// child mask still applies, with those around that one. The masks in
+    /// between go with the clips it replaces.
+    pub(crate) mask_scope: Option<NodeKey>,
     pub(crate) generation: u64,
 }
 
@@ -830,6 +862,7 @@ impl PropertyTrees {
             parent: node.parent,
             geometry: node.geometry,
             behavior: node.behavior,
+            mask_scope: node.mask_scope,
             generation: node.generation,
         })
     }
@@ -1114,12 +1147,17 @@ impl PropertyTrees {
             let parent = inherited
                 .clip
                 .filter(|_| !node.element.is_deferred_to_root_viewport_render());
+            let mask_scope = match boundary {
+                Some(boundary) => boundary.mask_scope,
+                None => mask_scope(arena, key, node.element.as_ref(), Some(geometry)),
+            };
             let previous = self.clips.get(&id).copied();
             let parent_changed = previous.is_some_and(|node| node.parent != parent);
             let changed = previous.is_none_or(|node| {
                 parent_changed
                     || node.geometry != geometry
                     || node.behavior != ClipBehavior::Replace
+                    || node.mask_scope != mask_scope
             });
             let generation = if changed {
                 self.bump_clip_generation(id)
@@ -1136,6 +1174,7 @@ impl PropertyTrees {
                         parent,
                         geometry,
                         behavior: ClipBehavior::Replace,
+                        mask_scope,
                         generation,
                     },
                 );
@@ -1205,6 +1244,7 @@ impl PropertyTrees {
                         parent: paint.clip,
                         geometry,
                         behavior: ClipBehavior::Intersect,
+                        mask_scope: None,
                         generation,
                     },
                 );

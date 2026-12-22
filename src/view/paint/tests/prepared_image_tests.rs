@@ -112,6 +112,7 @@ fn image_and_svg_descendants_draw_within_the_contents_clip_of_their_parent() {
             owner,
             geometry: crate::view::compositor::property_tree::ClipGeometry::Viewport(SCISSOR),
             behavior: ClipBehavior::Intersect,
+            mask_scope: None,
             ..
         }] if *id == expected_clip && *owner == parent
     ));

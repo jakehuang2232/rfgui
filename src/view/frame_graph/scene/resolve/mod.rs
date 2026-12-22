@@ -308,6 +308,14 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
         )
     }
 
+    /// When the owner's own clip replaces those around it: the innermost
+    /// owner around it whose child mask still applies.
+    pub(crate) fn replaced_mask_scope(&self, owner: NodeKey) -> Option<Option<NodeKey>> {
+        let role = ClipNodeRole::SelfClip;
+        let clip = self.properties.clip(ClipNodeId { owner, role })?;
+        (clip.behavior == ClipBehavior::Replace).then_some(clip.mask_scope)
+    }
+
     /// The clip the owner of `group` itself paints under.
     pub(crate) fn paint_clip(&self, group: GroupId) -> Resolved<Option<ClipNodeId>> {
         let clip = self.properties.paint_clip(group.owner());

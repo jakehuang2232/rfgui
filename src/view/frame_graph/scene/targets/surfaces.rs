@@ -12,7 +12,7 @@ use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::bounds::{Bounds, has_area, intersection, moved, union};
 use crate::view::frame_graph::scene::isolate::{
-    Decision, Isolation, Run, SectionEffect, SectionItem, SectionKey,
+    Decision, Escaped, Isolation, Run, SectionEffect, SectionItem, SectionKey,
 };
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
@@ -45,6 +45,7 @@ pub(super) struct Surface {
     /// The target it composites into; the root target when there is none.
     pub receiver: Option<usize>,
     pub boundary: Option<ClipNodeId>,
+    pub escaped: Escaped,
     pub items: Vec<Item>,
     pub mapping: Mapping,
     pub opacity: f32,
@@ -101,6 +102,7 @@ pub(super) fn dissolve(isolation: &Isolation) -> (Vec<Item>, Vec<Surface>) {
             key: section.key,
             receiver: None,
             boundary: section.boundary,
+            escaped: Escaped::clone(&section.escaped),
             items: Vec::new(),
             mapping: Mapping {
                 effect: section.effect,

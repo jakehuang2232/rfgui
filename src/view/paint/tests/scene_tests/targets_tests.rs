@@ -147,6 +147,7 @@ fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]
         parent: outer,
         geometry: ClipGeometry::Viewport(scissor),
         behavior: ClipBehavior::Intersect,
+        mask_scope: None,
         generation: 1,
     });
 }
