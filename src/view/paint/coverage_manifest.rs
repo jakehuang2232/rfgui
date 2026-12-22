@@ -3,15 +3,13 @@ use super::PaintNodePlan;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::view::base_component::ShadowPaintRecordingCapability;
-use crate::view::compositor::property_tree::{
-    ClipNodeId, ClipNodeSnapshot, EffectNodeId, EffectNodeSnapshot, PropertyTreeState, ScrollNodeId,
-};
+use crate::view::compositor::property_tree::{ClipNodeId, ScrollNodeId};
 use crate::view::compositor::{PaintGenerationTracker, PropertyTrees};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
 use super::{
-    PaintChunkMetadata, PaintContentRevision, PaintNodePhase, PaintOwnerPropertyStateSnapshot,
-    PaintOwnerSnapshot, PaintPropertyScope, PaintRecordingContext,
+    PaintChunkMetadata, PaintContentRevision, PaintNodePhase, PaintOwnerSnap, PaintOwnerSnapshot,
+    PaintRecordingContext,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,40 +68,11 @@ pub(crate) enum CoverageRecordingMode {
     FullArtifact,
 }
 
-/// One immutable owner observation, shared by its chunks and descendants.
-/// Ancestors are edges rather than copied closures. A fresh recorder owns the
-/// entire graph, so this sharing cannot authorize data from another frame.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PaintOwnerScope {
-    pub(crate) topology: PaintOwnerSnapshot,
-    pub(crate) state: PaintOwnerPropertyStateSnapshot,
-    pub(crate) clips: [std::sync::Arc<[ClipNodeSnapshot]>; 2],
-    pub(crate) effects: [std::sync::Arc<[EffectNodeSnapshot]>; 2],
-    pub(crate) parent: Option<std::sync::Arc<PaintOwnerScope>>,
-}
-
-impl PaintOwnerScope {
-    pub(super) fn same_live_inputs(&self, fresh: &Self) -> bool {
-        self.topology == fresh.topology
-            && self.state == fresh.state
-            && self.clips == fresh.clips
-            && self.effects == fresh.effects
-            && match (&self.parent, &fresh.parent) {
-                (None, None) => true,
-                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-                _ => false,
-            }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) enum PaintCoverageItem {
     ArtifactChunk {
         order: CoverageOrder,
         chunk: PaintChunkMetadata,
-        clip_snapshot: std::sync::Arc<[ClipNodeSnapshot]>,
-        effect_snapshot: std::sync::Arc<[EffectNodeSnapshot]>,
-        owner_scope: std::sync::Arc<PaintOwnerScope>,
         ops: Option<std::sync::Arc<[super::PaintOp]>>,
     },
     /// Draws nothing of its own. Walks and the subtree cache still see it;
@@ -130,6 +99,8 @@ pub(crate) enum PaintCoverageItem {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PaintCoverageManifest {
     pub(crate) items: super::shared_sequence::SharedSequence<PaintCoverageItem>,
+    /// Every chunk's owner and the owner's ancestors, parents first.
+    pub(crate) owners: Vec<PaintOwnerSnapshot>,
     covered_nodes: std::sync::Arc<FxHashSet<NodeKey>>,
 }
 
@@ -223,8 +194,7 @@ pub(super) fn exact_deferred_viewport_self_clip_witness(
             && state
                 .descendants
                 .legacy_boundary_eq(exact_clip_effect_state));
-    // This witness only proves the late Replace clip; the complete property
-    // chains are frozen with the artifact.
+    // This witness only proves the late Replace clip.
     let generic_clip_scope = state.paint.clip == Some(id)
         && property_trees
             .clip_snapshot_for(state.descendants.clip)
@@ -248,9 +218,7 @@ pub(super) fn exact_deferred_viewport_self_clip_witness(
     let clip_chain = property_trees.clip_snapshot_for(Some(id))?;
     let mut clip = *clip_chain.first()?;
     if generic_clip_scope {
-        // A Replace self clip supersedes its inherited ancestors. The scope
-        // token describes that replacement, while the artifact still freezes
-        // the original complete chain for graph/coordinate validation.
+        // A Replace self clip supersedes its inherited ancestors.
         clip.parent = None;
     } else if clip_chain.len() != 1 {
         return None;
@@ -340,7 +308,7 @@ pub(super) fn record_cached_coverage_manifest(
     } else {
         let capacity = recording_cache
             .as_deref()
-            .map_or(0, |cache| cache.owner_capacity_hint());
+            .map_or(0, |cache| cache.topology.owner_count());
         let mut observed_children = FxHashMap::default();
         let mut owner_parents = FxHashMap::<NodeKey, Option<NodeKey>>::with_capacity_and_hasher(
             capacity,
@@ -423,20 +391,17 @@ pub(super) fn record_cached_coverage_manifest(
     struct Recorder<'a> {
         subtree_replay: bool,
         subtree_capture_depth: usize,
-        scope_pending: Vec<NodeKey>,
-        scope_seen: FxHashSet<NodeKey>,
-        owner_scopes: FxHashMap<NodeKey, std::sync::Arc<PaintOwnerScope>>,
-        replayed_owner_inputs:
-            FxHashMap<NodeKey, std::sync::Arc<super::recording_cache::subtree_cache::Snapshot>>,
-        clip_chains: FxHashMap<Option<ClipNodeId>, Option<std::sync::Arc<[ClipNodeSnapshot]>>>,
-        effect_chains:
-            FxHashMap<Option<EffectNodeId>, Option<std::sync::Arc<[EffectNodeSnapshot]>>>,
+        owners: &'a mut Vec<PaintOwnerSnapshot>,
+        /// Those in `owners`, except for the ones below.
+        noted_owners: FxHashSet<NodeKey>,
+        /// Replays whose owners are in `owners`. The walk does not come back
+        /// to any of them before the deferred phase.
+        replayed: Vec<std::sync::Arc<super::recording_cache::subtree_cache::Snapshot>>,
         recording_cache: Option<&'a mut super::RecordingCache>,
         arena: &'a NodeArena,
         deferred_roots: &'a FxHashSet<NodeKey>,
         properties: &'a PropertyTrees,
         owner_parents: &'a FxHashMap<NodeKey, Option<NodeKey>>,
-        observed_owner_property_states: &'a mut FxHashMap<NodeKey, PaintOwnerPropertyStateSnapshot>,
         generations: &'a PaintGenerationTracker,
         recording_mode: CoverageRecordingMode,
         items: &'a mut super::shared_sequence::SharedSequence<PaintCoverageItem>,
@@ -525,8 +490,22 @@ pub(super) fn record_cached_coverage_manifest(
                         .unwrap()
                         .restore_subtree(&snapshot, self.arena);
                     self.left_out.extend(snapshot.left_out.iter().copied());
-                    self.replayed_owner_inputs.insert(key, snapshot.clone());
                     self.items.append_shared(snapshot.items.clone());
+                    if !snapshot.owners.is_empty() {
+                        if let Some(parent) = self.owner_parents.get(&key).copied().flatten() {
+                            self.note_owner(parent);
+                        }
+                        // Something deferred from in here may have come first.
+                        if self.noted_owners.contains(&key) {
+                            let noted = &self.noted_owners;
+                            let new = snapshot.owners.iter();
+                            let new = new.filter(|it| !noted.contains(&it.owner));
+                            self.owners.extend(new.copied());
+                        } else {
+                            self.owners.extend_from_slice(&snapshot.owners);
+                        }
+                        self.replayed.push(snapshot);
+                    }
                     crate::view::paint::work_profile::count("recorded_subtree_replays", 1);
                     return;
                 }
@@ -537,6 +516,7 @@ pub(super) fn record_cached_coverage_manifest(
                     .is_some_and(|cache| cache.subtrees.should_capture(key))
             });
             let start = self.items.len();
+            let owners_start = self.owners.len();
             if candidate.is_some() {
                 self.subtree_capture_depth += 1;
             }
@@ -558,6 +538,17 @@ pub(super) fn record_cached_coverage_manifest(
                     .copied()
                     .filter(|member| self.left_out.contains(member))
                     .collect();
+                // The first owner noted comes after its ancestors, `key`
+                // among them. Something deferred from in here may have noted
+                // `key` before; then its owners are incomplete.
+                let owners = &self.owners[owners_start..];
+                let above = owners.iter().position(|it| it.owner == key);
+                let draws = |item: &PaintCoverageItem| {
+                    matches!(item, PaintCoverageItem::ArtifactChunk { .. })
+                };
+                if above.is_none() && self.items[start..].iter().any(draws) {
+                    return;
+                }
                 cache.remember_subtree(
                     key,
                     input,
@@ -565,8 +556,7 @@ pub(super) fn record_cached_coverage_manifest(
                     &members,
                     left_out,
                     &self.items[start..],
-                    self.observed_owner_property_states,
-                    &self.owner_scopes,
+                    &owners[above.unwrap_or(owners.len())..],
                     self.properties,
                     self.generations,
                 );
@@ -630,16 +620,6 @@ pub(super) fn record_cached_coverage_manifest(
                 .map(std::sync::Arc::new);
             let properties = live_properties;
             let contents_properties = live_contents_properties;
-            let owner_property_state = PaintOwnerPropertyStateSnapshot {
-                owner: key,
-                stable_id,
-                paint: properties,
-                descendants: contents_properties,
-            };
-            self.restore_owner_inputs(key);
-            self.observed_owner_property_states
-                .entry(key)
-                .or_insert(owner_property_state);
             recording_context.authoritative_self_clip = self
                 .properties
                 .authoritative_self_clip_for_owner(key, live_properties);
@@ -712,6 +692,11 @@ pub(super) fn record_cached_coverage_manifest(
                     })
                 }
                 ShadowPaintRecordingCapability::Transparent if self.arena.focus_ring(key).is_none() => {
+                    if node.element.supports_retained_command_replay()
+                        && let Some(cache) = self.recording_cache.as_deref_mut()
+                    {
+                        cache.undrawn(key, stable_id);
+                    }
                     self.items.push(PaintCoverageItem::TransparentNode {
                         order,
                         owner: key,
@@ -818,23 +803,18 @@ pub(super) fn record_cached_coverage_manifest(
                             }
                         }
                     };
-                    let (Some(before_children), Some(after_children)) = (
-                        self.prepare_plan_side(
-                            key,
-                            &order,
-                            PaintNodePhase::BeforeChildren,
-                            plan.before_children,
-                        ),
-                        self.prepare_plan_side(
-                            key,
-                            &order,
-                            PaintNodePhase::AfterChildren,
-                            plan.after_children,
-                        ),
-                    ) else {
-                        self.left_out.insert(key);
-                        return;
-                    };
+                    let before_children = self.prepare_plan_side(
+                        key,
+                        &order,
+                        PaintNodePhase::BeforeChildren,
+                        plan.before_children,
+                    );
+                    let after_children = self.prepare_plan_side(
+                        key,
+                        &order,
+                        PaintNodePhase::AfterChildren,
+                        plan.after_children,
+                    );
                     self.items.extend(before_children);
                     let children = node.element.children();
                     // A child mask carries its own normal/overflow partition.
@@ -949,100 +929,26 @@ pub(super) fn record_cached_coverage_manifest(
                 .collect()
         }
 
-        /// `None` when the property trees miss a chain the owner or one of
-        /// its ancestors paints under.
         fn prepare_plan_side(
             &mut self,
             key: NodeKey,
             node_order: &CoverageOrder,
             phase: PaintNodePhase,
             items: RecordedPlanSide,
-        ) -> Option<PreparedPlanSide> {
+        ) -> PreparedPlanSide {
             let _profile = crate::view::paint::work_profile::scope("prepare_plan_side");
             let mut prepared = PreparedPlanSide {
                 first: None,
                 remaining: Vec::with_capacity(items.len().saturating_sub(1)),
             };
-            let scope = self.owner_scope_for(key)?;
+            if items.len() > 0 {
+                self.note_owner(key);
+            }
             for RecordedPlanItem { chunk, ops } in items {
                 let order = node_order.for_chunk(phase, chunk.id.slot);
-                let endpoint = match chunk.id.scope {
-                    PaintPropertyScope::SelfPaint => 0,
-                    PaintPropertyScope::Contents => 1,
-                };
-                prepared.push(PaintCoverageItem::ArtifactChunk {
-                    order,
-                    chunk,
-                    clip_snapshot: scope.clips[endpoint].clone(),
-                    effect_snapshot: scope.effects[endpoint].clone(),
-                    owner_scope: scope.clone(),
-                    ops,
-                });
+                prepared.push(PaintCoverageItem::ArtifactChunk { order, chunk, ops });
             }
-            Some(prepared)
-        }
-
-        fn clip_snapshot_for(
-            &mut self,
-            state: PropertyTreeState,
-        ) -> Option<std::sync::Arc<[ClipNodeSnapshot]>> {
-            if let Some(chain) = self.clip_chains.get(&state.clip) {
-                return chain.clone();
-            }
-            let chain = self
-                .properties
-                .clip_snapshot_for(state.clip)
-                .map(std::sync::Arc::from);
-            self.clip_chains.insert(state.clip, chain.clone());
-            chain
-        }
-
-        fn effect_snapshot_for(
-            &mut self,
-            state: PropertyTreeState,
-        ) -> Option<std::sync::Arc<[EffectNodeSnapshot]>> {
-            if let Some(chain) = self.effect_chains.get(&state.effect) {
-                return chain.clone();
-            }
-            let chain = self
-                .properties
-                .effect_snapshot_for(state.effect)
-                .map(std::sync::Arc::from);
-            self.effect_chains.insert(state.effect, chain.clone());
-            chain
-        }
-
-        /// Load only a requested owner from an already validated subtree.
-        /// Captures never contain nested replays, so fresh capture still reads
-        /// complete local maps. Deferred traversal may need an old ancestor;
-        /// the canonical parent graph locates that snapshot without a census.
-        fn restore_owner_inputs(&mut self, key: NodeKey) {
-            if self.replayed_owner_inputs.is_empty()
-                || self.observed_owner_property_states.contains_key(&key)
-                || self.owner_scopes.contains_key(&key)
-            {
-                return;
-            }
-            let mut cursor = Some(key);
-            for _ in 0..128 {
-                let Some(owner) = cursor else {
-                    break;
-                };
-                if let Some(snapshot) = self.replayed_owner_inputs.get(&owner) {
-                    if let Some((_, state)) =
-                        snapshot.states.iter().find(|(owner, _)| *owner == key)
-                    {
-                        self.observed_owner_property_states.insert(key, *state);
-                    }
-                    if let Some((_, scope)) =
-                        snapshot.scopes.iter().find(|(owner, _)| *owner == key)
-                    {
-                        self.owner_scopes.insert(key, scope.clone());
-                    }
-                    return;
-                }
-                cursor = self.owner_parents.get(&owner).copied().flatten();
-            }
+            prepared
         }
 
         fn has_left_out_ancestor(&self, key: NodeKey) -> bool {
@@ -1062,95 +968,37 @@ pub(super) fn record_cached_coverage_manifest(
             false
         }
 
-        /// The state a walk recorded for `owner`. A deferred root still paints
-        /// when the normal phase culled an ancestor's subtree, so the owners
-        /// between them were never walked; they observe the same synced
-        /// property state a walk would have recorded. `None` when the
-        /// property sync missed the owner.
-        fn observed_owner_property_state(
-            &mut self,
-            owner: NodeKey,
-        ) -> Option<PaintOwnerPropertyStateSnapshot> {
-            if let Some(state) = self.observed_owner_property_states.get(&owner) {
-                return Some(*state);
+        /// Describes `owner` and its ancestors, unless that is done.
+        fn note_owner(&mut self, owner: NodeKey) {
+            let mut new = Vec::new();
+            let mut cursor = Some(owner);
+            while let Some(owner) = cursor
+                && self.noted_owners.insert(owner)
+            {
+                new.push(owner);
+                cursor = self.owner_parents.get(&owner).copied().flatten();
             }
-            let states = self.properties.node_state_for(owner)?;
-            let state = PaintOwnerPropertyStateSnapshot {
-                owner,
-                stable_id: self.arena.get(owner)?.element.stable_id(),
-                paint: states.paint,
-                descendants: states.descendants,
-            };
-            self.observed_owner_property_states.insert(owner, state);
-            Some(state)
-        }
-
-        /// Resolve each owner once in this traversal. The immutable property
-        /// trees make endpoint chain reuse exact. `None` when the owner or an
-        /// ancestor has no complete property state.
-        fn owner_scope_for(&mut self, leaf: NodeKey) -> Option<std::sync::Arc<PaintOwnerScope>> {
-            self.restore_owner_inputs(leaf);
-            if let Some(scope) = self.owner_scopes.get(&leaf) {
-                return Some(scope.clone());
+            for owner in new.into_iter().rev() {
+                let state = self.properties.node_state_for(owner);
+                let frame = state.and_then(|state| state.paint.layout_position);
+                let snap = self
+                    .arena
+                    .get(owner)
+                    .map_or(PaintOwnerSnap::INHERIT, |node| {
+                        PaintOwnerSnap::observe(node.element.as_ref(), self.arena, frame)
+                    });
+                self.owners.push(PaintOwnerSnapshot {
+                    owner,
+                    parent: self.owner_parents.get(&owner).copied().flatten(),
+                    snap,
+                });
             }
-            self.scope_pending.clear();
-            self.scope_seen.clear();
-            let mut cursor = Some(leaf);
-            while let Some(owner) = cursor {
-                self.restore_owner_inputs(owner);
-                if self.owner_scopes.contains_key(&owner) || !self.scope_seen.insert(owner) {
-                    break;
-                }
-                self.scope_pending.push(owner);
-                cursor = *self.owner_parents.get(&owner)?;
-            }
-            while let Some(owner) = self.scope_pending.pop() {
-                let parent_key = *self.owner_parents.get(&owner)?;
-                let parent = match parent_key {
-                    Some(key) => Some(self.owner_scopes.get(&key)?.clone()),
-                    None => None,
-                };
-                let state = self.observed_owner_property_state(owner)?;
-                // Store the two immutable endpoint chains directly. Copying
-                // their complete ancestry into every owner merely duplicates
-                // observations; materialization merges each shared chain once.
-                let clips = [
-                    self.clip_snapshot_for(state.paint)?,
-                    self.clip_snapshot_for(state.descendants)?,
-                ];
-                let effects = [
-                    self.effect_snapshot_for(state.paint)?,
-                    self.effect_snapshot_for(state.descendants)?,
-                ];
-                let snap = super::PaintOwnerSnap::observe(
-                    self.arena.get(owner)?.element.as_ref(),
-                    self.arena,
-                    state.paint.layout_position,
-                );
-                let scope = PaintOwnerScope {
-                    topology: PaintOwnerSnapshot {
-                        owner,
-                        parent: parent_key,
-                        snap,
-                    },
-                    state,
-                    clips,
-                    effects,
-                    parent,
-                };
-                let scope = match self.recording_cache.as_deref_mut() {
-                    Some(cache) => cache.intern_scope(scope),
-                    None => std::sync::Arc::new(scope),
-                };
-                self.owner_scopes.insert(owner, scope);
-            }
-            self.owner_scopes.get(&leaf).cloned()
         }
     }
 
     // The canonical topology walk has already measured this exact frame's
-    // owner count. Reserve once instead of repeatedly moving wide owner states
-    // as the metadata walk fills its maps.
+    // owner count. Reserve once instead of repeatedly moving what the metadata
+    // walk collects.
     let owner_count = owner_parents.len();
     // Native owners normally have at most one chunk per paint phase. Reserve
     // both phases to avoid moving wide coverage items during the common walk;
@@ -1163,23 +1011,18 @@ pub(super) fn record_cached_coverage_manifest(
     } else {
         manifest.items.reserve(owner_count.saturating_mul(2));
     }
-    let mut observed_owner_property_states =
-        FxHashMap::with_capacity_and_hasher(owner_count, Default::default());
+    manifest.owners.reserve(owner_count);
     let mut recorder = Recorder {
         subtree_replay,
         subtree_capture_depth: 0,
-        scope_pending: Vec::new(),
-        scope_seen: FxHashSet::default(),
-        owner_scopes: FxHashMap::with_capacity_and_hasher(owner_count, Default::default()),
-        replayed_owner_inputs: FxHashMap::default(),
-        clip_chains: FxHashMap::default(),
-        effect_chains: FxHashMap::default(),
+        owners: &mut manifest.owners,
+        noted_owners: FxHashSet::default(),
+        replayed: Vec::new(),
         recording_cache,
         arena,
         deferred_roots: &deferred_set,
         properties: property_trees,
         owner_parents: &owner_parents,
-        observed_owner_property_states: &mut observed_owner_property_states,
         generations: paint_generations,
         recording_mode,
         items: &mut manifest.items,
@@ -1201,6 +1044,10 @@ pub(super) fn record_cached_coverage_manifest(
             // is left out with any of them.
             if recorder.has_left_out_ancestor(deferred_root) {
                 continue;
+            }
+            for snapshot in recorder.replayed.drain(..) {
+                let owners = snapshot.owners.iter().map(|it| it.owner);
+                recorder.noted_owners.extend(owners);
             }
             recorder.walk(
                 deferred_root,

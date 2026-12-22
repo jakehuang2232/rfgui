@@ -1,44 +1,6 @@
 use super::*;
 
 #[test]
-fn effect_snapshots_keep_the_opacity_of_each_owner_apart() {
-    let (nested, parent, child) = nested_effect_artifact(0.5, 0.25);
-    assert_eq!(nested.effect_nodes.len(), 2);
-    let parent_snapshot = nested
-        .effect_nodes
-        .iter()
-        .find(|snapshot| snapshot.owner == parent)
-        .expect("parent effect snapshot");
-    let child_snapshot = nested
-        .effect_nodes
-        .iter()
-        .find(|snapshot| snapshot.owner == child)
-        .expect("child effect snapshot");
-    assert_eq!(parent_snapshot.opacity.to_bits(), 0.5_f32.to_bits());
-    assert_eq!(child_snapshot.opacity.to_bits(), 0.25_f32.to_bits());
-    assert_eq!(child_snapshot.parent, Some(parent_snapshot.id));
-
-    let (inherited, _, inherited_child) = nested_effect_artifact(0.5, 1.0);
-    assert_eq!(inherited.effect_nodes.len(), 1);
-    let child_chunk = inherited
-        .chunks
-        .iter()
-        .find(|chunk| chunk.owner == inherited_child)
-        .expect("inherited child chunk");
-    let PaintOp::DrawRect(child_op) = &inherited.ops[child_chunk.op_range.start] else {
-        panic!("Element child must record DrawRect")
-    };
-    assert_eq!(child_op.params.opacity.to_bits(), 1.0_f32.to_bits());
-
-    let (zero, _, _) = nested_effect_artifact(0.0, 1.0);
-    assert!(
-        zero.effect_nodes
-            .iter()
-            .any(|snapshot| snapshot.opacity.to_bits() == 0.0_f32.to_bits())
-    );
-}
-
-#[test]
 fn direct_element_text_and_image_recordings_draw_without_the_arena() {
     fn record_direct(arena: &NodeArena, owner: NodeKey) -> PaintArtifact {
         arena
@@ -67,7 +29,9 @@ fn direct_element_text_and_image_recordings_draw_without_the_arena() {
                 ..
             }] if *root == owner
         ));
-        assert_eq!(root_draws(&artifact, None).len(), artifact.ops.len());
+        let count = artifact.ops.len();
+        let artifact = RecordedFrame::new(artifact, &PropertyTrees::default());
+        assert_eq!(root_draws(&artifact, None).len(), count);
     }
 
     let mut element_arena = new_test_arena();

@@ -33,7 +33,7 @@ impl Tree {
         commit_child(&mut self.arena, parent, Box::new(child))
     }
 
-    fn record(mut self) -> PaintArtifact {
+    fn record(mut self) -> RecordedFrame {
         let (arena, root) = (&mut self.arena, self.root);
         crate::view::viewport::layout_artifact_style_scene_for_test(
             &mut Viewport::new(),
@@ -55,7 +55,7 @@ fn late(at: [f32; 2]) -> ParsedValue {
 
 /// Elements at fractional places with transforms, opacities, rounded corners
 /// that mask what is inside, shadows, and content painted late.
-pub(in crate::view::paint::tests) fn random_tree(random: &mut Random) -> PaintArtifact {
+pub(in crate::view::paint::tests) fn random_tree(random: &mut Random) -> RecordedFrame {
     let mut tree = Tree::new();
     let mut parents = vec![tree.root];
     for _ in 0..9 {
@@ -98,7 +98,7 @@ pub(in crate::view::paint::tests) fn random_tree(random: &mut Random) -> PaintAr
 }
 
 /// Clips everything inside `owner`, as a text area does.
-fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]) {
+fn clip_contents(artifact: &mut RecordedFrame, owner: NodeKey, scissor: [u32; 4]) {
     let parents: Vec<_> = artifact
         .owner_nodes
         .iter()
@@ -153,7 +153,7 @@ fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]
 }
 
 /// What the root target and the others draw at `view`.
-fn planned(artifact: &PaintArtifact, view: &View) -> Targets {
+fn planned(artifact: &RecordedFrame, view: &View) -> Targets {
     PlannedScene::default().update(artifact, view).1.clone()
 }
 

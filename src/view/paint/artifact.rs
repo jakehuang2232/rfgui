@@ -7,9 +7,7 @@ use crate::view::ImageSampling;
 use crate::view::base_component::{Rect, ScrollbarOverlayWitness, ScrollbarPaintStateWitness};
 use crate::view::compositor::property_tree::PropertyTreeState;
 use crate::view::compositor::property_tree::{
-    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, EffectNodeSnapshot,
-    LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeSnapshot, TransformNodeSnapshot,
-    VisualOffsetNodeSnapshot,
+    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, LayoutPositionNodeId,
 };
 use crate::view::node_arena::NodeKey;
 use crate::view::render_pass::draw_rect_pass::{
@@ -99,34 +97,10 @@ pub(crate) struct PaintTextSelectionWitness {
 pub(crate) struct PaintArtifact {
     pub(crate) chunks: super::shared_sequence::SharedSequence<PaintChunk>,
     pub(crate) ops: super::shared_sequence::SharedSequence<PaintOp>,
-    /// Complete, arena-independent transitive clip snapshot for every clip
-    /// leaf referenced by `chunks` or `owner_property_states`.
-    pub(crate) clip_nodes: Vec<ClipNodeSnapshot>,
-    /// Complete, arena-independent transitive effect snapshot for every
-    /// effect leaf referenced by `chunks` or `owner_property_states`.
-    pub(crate) effect_nodes: Vec<EffectNodeSnapshot>,
-    /// Complete arena-independent transform graph referenced by `chunks` or
-    /// `owner_property_states`, including canonical derived owner projection.
-    pub(crate) transform_nodes: Vec<TransformNodeSnapshot>,
-    /// Complete transitive layout-position graph referenced by `chunks` or
-    /// `owner_property_states`.
-    pub(crate) layout_position_nodes: Vec<LayoutPositionNodeSnapshot>,
-    /// Complete transitive owner-local visual-offset graph referenced by
-    /// `chunks` or `owner_property_states`; parent links preserve ancestor
-    /// animation composition.
-    pub(crate) visual_offset_nodes: Vec<VisualOffsetNodeSnapshot>,
-    /// Complete transitive scroll graph referenced by `chunks` or
-    /// `owner_property_states`.
-    pub(crate) scroll_nodes: Vec<ScrollNodeSnapshot>,
     /// Canonical frame-traversal ownership topology for every chunk owner and
-    /// its transitive ancestors. Roots are explicitly parentless even if the
-    /// same arena node has an out-of-scope parent.
+    /// its transitive ancestors, each after its parent. Roots are explicitly
+    /// parentless even if the same arena node has an out-of-scope parent.
     pub(crate) owner_nodes: Vec<PaintOwnerSnapshot>,
-    /// Projected paint/descendants property endpoints for exactly the owners
-    /// in `owner_nodes`. The producer derives both stores from the same
-    /// chunk-owner ancestor closure; this exact key-set rule does not prove
-    /// completeness for owners outside the artifact scene.
-    pub(crate) owner_property_states: Vec<PaintOwnerPropertyStateSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,19 +171,12 @@ impl PaintOwnerSnap {
             points_bits,
         }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PaintOwnerPropertyStateSnapshot {
-    pub(crate) owner: NodeKey,
-    /// Persistent identity for this owner across frames. This lives beside
-    /// the owner's property endpoints rather than on [`PaintOwnerSnapshot`]
-    /// so the lightweight topology store does not become a second identity
-    /// authority. A persistent texture key still combines this value
-    /// with what the texture is for; `stable_id` alone is not a complete key.
-    pub(crate) stable_id: u64,
-    pub(crate) paint: PropertyTreeState,
-    pub(crate) descendants: PropertyTreeState,
+    /// Whether it says where the owner is in the viewport, so that a move of
+    /// the owner changes it.
+    pub(crate) fn is_in_viewport_space(&self) -> bool {
+        self.frame.is_none() && self.points_bits != [None, None]
+    }
 }
 
 /// The frame a chunk's geometry — bounds, payload identity and commands — is
@@ -446,13 +413,6 @@ impl RetainedChildMaskPlan {
             }]
             .into(),
             ops: vec![PaintOp::DrawRect(self.op.clone())].into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: vec![PaintOwnerSnapshot {
                 owner,
                 parent: None,

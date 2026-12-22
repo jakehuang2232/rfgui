@@ -29,7 +29,7 @@ impl SceneRenderer {
     pub(super) fn draw(
         &mut self,
         gpu: &NativeGpu,
-        artifact: &PaintArtifact,
+        artifact: &RecordedFrame,
         view: &View,
         budget: u64,
     ) -> Result<(Vec<u8>, Vec<TargetUse>), String> {
@@ -74,7 +74,7 @@ pub(super) fn small_view(host_offset: [f32; 2], incoming_scissor: Option<[u32; 4
 /// again, and shows the same. Returns the number of targets with the pixels.
 pub(super) fn draw_and_reuse(
     gpu: &NativeGpu,
-    artifact: &PaintArtifact,
+    artifact: &RecordedFrame,
     view: &View,
 ) -> Result<(usize, Vec<u8>), String> {
     let mut renderer = SceneRenderer::new([0.0; 4]);

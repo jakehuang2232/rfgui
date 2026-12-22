@@ -39,7 +39,7 @@ fn continuously_changing_subtree_rejoins_cache_after_its_inputs_settle() {
 }
 
 #[test]
-fn exact_ancestor_recordings_allow_noop_mutation_but_preserve_changed_effects() {
+fn ancestor_mutations_and_opacities_keep_child_recordings() {
     let (arena, root, _, _, mut properties, mut generations) =
         prepared_shadow_owner_tree(0xfeed_9816, 0.5);
     let mut cache = RecordingCache::default();
@@ -64,17 +64,61 @@ fn exact_ancestor_recordings_allow_noop_mutation_but_preserve_changed_effects() 
         );
         let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
-        if [2, 3, 6].contains(&frame) {
+        if [2, 3, 4, 5, 6].contains(&frame) {
             assert!(
                 cache.subtrees.hits >= 2,
                 "unchanged native child recordings, frame {frame}"
             );
         }
-        if [4, 7].contains(&frame) {
-            assert_eq!(
-                cache.subtrees.hits, 0,
-                "changed effect or failed attempt, frame {frame}"
-            );
+        if frame == 7 {
+            assert_eq!(cache.subtrees.hits, 0, "failed attempt");
+        }
+    }
+}
+
+/// What is in a container that draws nothing is not recorded again while the
+/// container fades.
+#[test]
+fn a_fading_container_without_paint_keeps_its_contents() {
+    let (mut arena, root, _, _, mut properties, mut generations) =
+        prepared_shadow_owner_tree(0xfeed_9850, 1.0);
+    let sized = |height: f32| {
+        let mut style = Style::new();
+        style.insert(PropertyId::Width, ParsedValue::Length(Length::px(30.0)));
+        style.insert(PropertyId::Height, ParsedValue::Length(Length::px(height)));
+        style
+    };
+    let mut element = |parent, id, style| {
+        let mut element = Element::new_with_id(id, 0.0, 0.0, 0.0, 0.0);
+        element.apply_style(style);
+        commit_child(&mut arena, parent, Box::new(element))
+    };
+    let container = element(root, 0xfeed_9853, sized(60.0));
+    let mut leaf = sized(20.0);
+    let color = Color::rgb(20, 180, 40);
+    leaf.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
+    element(container, 0xfeed_9854, leaf);
+    let (measure, place) = constraints();
+    measure_and_place(&mut arena, root, measure, place);
+    let mut cache = RecordingCache::default();
+    for frame in 0..5 {
+        crate::view::test_support::get_element_mut::<Element>(&arena, container)
+            .set_opacity(0.9 - 0.1 * frame as f32);
+        properties.sync(&arena, &[root]);
+        generations.sync(&arena, &[root], &properties);
+        let cached = record_surface_dag_frame_artifact_cached(
+            &arena,
+            &[root],
+            &properties,
+            &generations,
+            &mut cache,
+        );
+        let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
+        assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
+        // The two boxes beside it, and what is in it, which is kept on its
+        // own once the container is found to keep changing.
+        if frame >= 3 {
+            assert_eq!(cache.subtrees.hits, 3, "frame {frame}");
         }
     }
 }

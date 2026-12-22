@@ -25,7 +25,7 @@ pub(crate) fn layout_artifact_style_scene_for_test(
 /// What the last rendered frame recorded.
 pub(crate) fn record_rendered_frame_for_test(
     viewport: &Viewport,
-) -> crate::view::paint::PaintArtifact {
+) -> crate::view::paint::scene_adapter::recorded_frame::RecordedFrame {
     crate::view::paint::record_surface_dag_frame_artifact(
         &viewport.scene.node_arena,
         &viewport.scene.ui_root_keys,

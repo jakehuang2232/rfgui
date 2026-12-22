@@ -111,6 +111,7 @@ pub struct Text {
     pub(super) font_weight: u16,
     pub(super) align: InlineIfcAlignment,
     pub(super) opacity: f32,
+    opacity_is_animating: bool,
     /// The style's own transitions; see `transition.rs`.
     pub(super) transitions: crate::style::Transitions,
     pub(super) style_transition_requests: Vec<crate::transition::StyleTrackRequest>,
@@ -211,6 +212,7 @@ impl Text {
             font_weight: DEFAULT_FONT_WEIGHT,
             align: InlineIfcAlignment::Left,
             opacity: 1.0,
+            opacity_is_animating: false,
             transitions: crate::style::Transitions::default(),
             style_transition_requests: Vec::new(),
             inherited_color_override: None,
@@ -685,13 +687,6 @@ impl ElementTrait for Text {
                 }]
                 .into(),
                 ops: ops.into(),
-                clip_nodes: Vec::new(),
-                effect_nodes: Vec::new(),
-                transform_nodes: Vec::new(),
-                layout_position_nodes: Vec::new(),
-                visual_offset_nodes: Vec::new(),
-                scroll_nodes: Vec::new(),
-                owner_property_states: Vec::new(),
                 owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                     owner,
                     parent: None,
@@ -726,13 +721,6 @@ impl ElementTrait for Text {
             }]
             .into(),
             ops: ops.into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                 owner,
                 parent: None,
@@ -821,13 +809,6 @@ impl ElementTrait for Text {
             }]
             .into(),
             ops: ops.into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                 owner,
                 parent: None,
@@ -908,6 +889,10 @@ impl ElementTrait for Text {
             opacity: self.opacity,
             ..Default::default()
         }
+    }
+
+    fn opacity_is_animating(&self) -> bool {
+        self.opacity_is_animating
     }
 
     fn has_active_animator(&self) -> bool {

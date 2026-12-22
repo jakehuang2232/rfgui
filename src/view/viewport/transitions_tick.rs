@@ -1,6 +1,6 @@
 use super::*;
 use crate::transition::{
-    AnimationRequest, LayoutField, LayoutTrackRequest, StyleTrackRequest, VisualField,
+    AnimationRequest, LayoutField, LayoutTrackRequest, StyleSample, StyleTrackRequest, VisualField,
     VisualTrackRequest,
 };
 use crate::view::base_component::{DirtyFlags, DirtyPassMask, Element, ElementTrait, Text};
@@ -525,6 +525,13 @@ impl Viewport {
         redraw_changed |= released_changed;
         relayout_required |= released_relayout;
         let style_samples = self.transitions.style_transition_plugin.take_samples();
+        let animation_style_samples = self.transitions.animation_plugin.take_style_samples();
+        self.transitions.mark_fading_targets(
+            &mut arena,
+            &root_keys,
+            &style_samples,
+            &animation_style_samples,
+        );
         for sample in style_samples {
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::transitions_tick::set_style_field_by_id(
@@ -542,7 +549,6 @@ impl Viewport {
                 }
             }
         }
-        let animation_style_samples = self.transitions.animation_plugin.take_style_samples();
         for sample in animation_style_samples {
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::transitions_tick::set_style_field_by_id(
@@ -787,6 +793,64 @@ impl Viewport {
             || visual_result.keep_running
             || layout_result.keep_running
     }
+}
+
+impl TransitionRuntime {
+    /// Tells the elements whose opacity is in the middle of a transition or
+    /// an animation, and the ones for which that is over.
+    fn mark_fading_targets(
+        &mut self,
+        arena: &mut crate::view::node_arena::NodeArena,
+        root_keys: &[crate::view::node_arena::NodeKey],
+        transitioned: &[StyleSample],
+        animated: &[StyleSample],
+    ) {
+        let opacity = StyleField::Opacity;
+        let transitioned = transitioned.iter().filter(|sample| {
+            let plugin = &self.style_transition_plugin;
+            sample.field == opacity && plugin.is_running(sample.target, opacity)
+        });
+        let animated = animated.iter().filter(|sample| {
+            sample.field == opacity && self.animation_plugin.is_running(sample.target)
+        });
+        let fading: FxHashSet<_> = transitioned
+            .chain(animated)
+            .map(|sample| sample.target)
+            .collect();
+        let over = self.fading_targets.difference(&fading);
+        let over = over.map(|&target| (target, false));
+        for (target, is_fading) in over.chain(fading.iter().map(|&target| (target, true))) {
+            let mut roots = root_keys.iter().rev();
+            let key = roots.find_map(|&root| find_active_transition_target(arena, root, target));
+            if let Some(key) = key {
+                set_opacity_is_animating(arena, key, is_fading);
+            }
+        }
+        self.fading_targets = fading;
+    }
+}
+
+fn set_opacity_is_animating(
+    arena: &mut crate::view::node_arena::NodeArena,
+    key: crate::view::node_arena::NodeKey,
+    is_animating: bool,
+) {
+    let is_marked = |element: &dyn ElementTrait| element.opacity_is_animating() == is_animating;
+    if arena
+        .get(key)
+        .is_none_or(|node| is_marked(node.element.as_ref()))
+    {
+        return;
+    }
+    arena.mutate_element_with_invalidation(key, |element, cx| {
+        let element = element.as_any_mut();
+        if let Some(text) = element.downcast_mut::<Text>() {
+            text.set_opacity_is_animating(is_animating);
+        } else if let Some(element) = element.downcast_mut::<Element>() {
+            element.set_opacity_is_animating(is_animating);
+        }
+        cx.invalidate(DirtyPassMask::COMPOSITE);
+    });
 }
 
 #[derive(Debug, Clone, Copy)]

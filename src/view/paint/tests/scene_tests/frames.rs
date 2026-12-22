@@ -8,7 +8,7 @@ use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::paint::RETAINED_CHILD_MASK_SLOT;
-use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
+use crate::view::paint::scene_adapter::recorded_frame::ArtifactProperties;
 use crate::view::paint::scene_adapter::traits::fades_exactly;
 
 /// A scene and what is kept of it.
@@ -23,13 +23,13 @@ impl PlannedScene {
     /// Checks on the way that it does not matter what was kept.
     pub(in crate::view::paint::tests) fn update(
         &mut self,
-        artifact: &PaintArtifact,
+        artifact: &RecordedFrame,
         view: &View,
     ) -> (&Scene<PaintOp>, &Targets) {
-        let update = self.adapter.update(artifact);
+        let nodes = ArtifactProperties::new(artifact);
+        let update = self.adapter.update(artifact, &nodes);
         assert_eq!(update.problems, []);
         let scene = self.adapter.scene();
-        let nodes = ArtifactProperties::new(artifact);
         let written = self.properties.as_ref().map(|old| nodes.written_since(old));
         let properties = Properties {
             nodes: &nodes,
@@ -52,7 +52,7 @@ impl PlannedScene {
 }
 
 /// Keeps every chunk in a block of its own, as recordings do.
-pub(in crate::view::paint::tests) fn split_into_blocks(artifact: &mut PaintArtifact) {
+pub(in crate::view::paint::tests) fn split_into_blocks(artifact: &mut RecordedFrame) {
     let chunks = std::mem::take(&mut artifact.chunks);
     for chunk in chunks {
         artifact.chunks.append_shared([chunk].into());
@@ -60,7 +60,7 @@ pub(in crate::view::paint::tests) fn split_into_blocks(artifact: &mut PaintArtif
 }
 
 /// Something one of the frames of an animation does to a recording.
-pub(in crate::view::paint::tests) fn change(artifact: &mut PaintArtifact, random: &mut Random) {
+pub(in crate::view::paint::tests) fn change(artifact: &mut RecordedFrame, random: &mut Random) {
     let whole = random.one_in(2);
     let delta = [(); 2].map(|()| {
         let distance = random.below(80) as f32 - 40.0;
@@ -114,7 +114,7 @@ pub(in crate::view::paint::tests) fn change(artifact: &mut PaintArtifact, random
 }
 
 fn change_chunks(
-    artifact: &mut PaintArtifact,
+    artifact: &mut RecordedFrame,
     change: impl FnOnce(&mut Vec<std::sync::Arc<[PaintChunk]>>),
 ) {
     let mut blocks = std::mem::take(&mut artifact.chunks).into_blocks();
@@ -151,9 +151,12 @@ fn only_changed_blocks_are_compared() {
     let mut artifact = random_tree(&mut Random(3));
     split_into_blocks(&mut artifact);
     let mut adapter = SceneAdapter::default();
-    let mut compared = |artifact: &PaintArtifact| {
+    let mut compared = |artifact: &RecordedFrame| {
         let before = adapter.compared_chunks;
-        assert_eq!(adapter.update(artifact).problems, []);
+        assert_eq!(
+            adapter.update(artifact, &PropertyTrees::default()).problems,
+            []
+        );
         adapter.compared_chunks - before
     };
     let all = artifact.chunks.len();

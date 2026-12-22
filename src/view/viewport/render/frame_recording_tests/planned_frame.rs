@@ -53,7 +53,7 @@ impl FrameRecorder {
             Some(&mut self.cache),
             &mut left_out,
         );
-        let update = self.adapter.update(&artifact);
+        let update = self.adapter.update(&artifact, properties);
         assert_eq!(update.problems, []);
         let view = View {
             scale,

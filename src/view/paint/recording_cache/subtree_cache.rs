@@ -1,9 +1,10 @@
 //! Closed native subtrees can retain their successful metadata schedule.
 //! Mutable access covers owned fields; immutable-color contracts close external
-//! inputs. Current complete property snapshots are compared independently.
+//! inputs. The property inputs of its nodes are compared independently.
 //! Custom/resource hosts, volatile colors and external spatial references keep
 //! the live walk. This changes observation work, never renderer admission.
-use super::super::coverage_manifest::{CoverageOrder, PaintOwnerScope};
+use super::super::PaintOwnerSnapshot;
+use super::super::coverage_manifest::{CoverageOrder, exact_deferred_viewport_self_clip_witness};
 use super::*;
 use crate::view::base_component::{Element, SpatialPositionReferenceSnapshot, Text};
 use crate::view::compositor::property_tree::*;
@@ -30,14 +31,9 @@ pub(crate) struct SubtreeCache {
     // A repeatedly changing parent must not prevent its stable children from
     // retaining their own recordings. This affects cache granularity only.
     split: FxHashMap<NodeKey, Key>,
-    /// Owners outside the subtrees recorded this frame, such as a list
-    /// shared by all its rows' recordings, observed once and shared.
-    shared_properties: FxHashMap<NodeKey, Arc<Properties>>,
-    /// Whether a shared recorded input still holds, checked once while the
-    /// trees stay as `matched_stamp` says: every row of a scrolled list
-    /// replays against the same list.
-    matched_properties: FxHashMap<NodeKey, (Arc<Properties>, bool)>,
-    matched_stamp: Option<Arc<PropertyStoreStamp>>,
+    /// Of the property trees, while this frame records. All subtrees kept
+    /// share it.
+    stamp: Option<Arc<PropertyStoreStamp>>,
     /// Counts frames, so a parent's ancestor inputs are read once a frame.
     epoch: u64,
     /// For each parent, its children's ancestor inputs as last read, with
@@ -130,200 +126,56 @@ impl PartialEq for Ancestors {
     }
 }
 
-/// One owner's property inputs as the trees hold them now.
-#[derive(Clone, Copy, PartialEq)]
-struct Observation {
-    /// Whether the owner's layout-position and visual-offset edges, and
-    /// where its contents are scrolled to, are part of this observation.
-    /// They are for subtree members. Paint outside the subtree is recorded
-    /// relative to layout frames at scroll zero, so moving or scrolling an
-    /// ancestor or another dependency changes no recorded input; only
-    /// viewport-frame chunks see a move, and those also depend on the
-    /// subtree's translation. A member's own move is no recorded input
-    /// either: the edge is compared apart from its translation. Nor is any
-    /// transform's matrix or origin: only drawing reads them.
-    spatial: bool,
-    state: Option<NodePropertyState>,
-    transform: Option<TransformNodeSnapshot>,
-    position: Option<LayoutPositionNodeSnapshot>,
-    visual: Option<VisualOffsetNodeSnapshot>,
-    effect: Option<EffectNodeSnapshot>,
-    scroll: Option<ScrollNodeSnapshot>,
-    clips: [Option<ClipNodeSnapshot>; 2],
-}
-impl Observation {
-    fn observe(trees: &PropertyTrees, key: NodeKey, spatial: bool) -> Self {
-        Self {
-            spatial,
-            state: trees.node_state_for(key),
-            transform: trees.transform_snapshot_for(TransformNodeId(key)),
-            position: spatial
-                .then(|| trees.layout_position_snapshot_for(LayoutPositionNodeId(key)))
-                .flatten(),
-            visual: spatial
-                .then(|| trees.visual_offset_snapshot_for(VisualOffsetNodeId(key)))
-                .flatten(),
-            effect: trees.effect_node_snapshot_for(EffectNodeId(key)),
-            scroll: trees.scroll_snapshot_for(ScrollNodeId(key)),
-            clips: [ClipNodeRole::SelfClip, ClipNodeRole::ContentsClip]
-                .map(|role| trees.clip_node_snapshot_for(ClipNodeId { owner: key, role })),
-        }
-    }
-
-    fn dependencies(&self) -> impl Iterator<Item = NodeKey> {
-        let mut owners = Vec::new();
-        for state in self
-            .state
-            .into_iter()
-            .flat_map(|state| [state.paint, state.descendants])
-        {
-            owners.extend(
-                [
-                    state.transform.map(|id| id.0),
-                    state.clip.map(|id| id.owner),
-                    state.effect.map(|id| id.0),
-                    state.scroll.map(|id| id.0),
-                    state.layout_position.map(|id| id.0),
-                    state.visual_offset.map(|id| id.0),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-        }
-        owners.extend(self.transform.and_then(|node| node.parent).map(|id| id.0));
-        owners.extend(self.visual.and_then(|node| node.parent).map(|id| id.0));
-        owners.extend(self.effect.and_then(|node| node.parent).map(|id| id.0));
-        owners.extend(self.scroll.and_then(|node| node.parent).map(|id| id.0));
-        for clip in self.clips.iter().flatten() {
-            owners.extend(clip.parent.map(|id| id.owner));
-        }
-        if let Some(position) = self.position {
-            owners.extend(position.reference_scroll.map(|id| id.0));
-            match position.reference {
-                SpatialPositionReference::LayoutParent(Some(owner))
-                | SpatialPositionReference::Anchor(owner) => owners.push(owner),
-                _ => {}
-            }
-        }
-        owners.into_iter()
-    }
-}
-
-/// A recorded [`Observation`]. Transforms, effects, scrolls and clips belong
-/// to few owners, so they are boxed: an owner without them stays small.
+/// What recording a node reads from the property trees. The other values in
+/// them, and those of its ancestors, are for drawing alone: a move, a fade or
+/// a clip of another size changes nothing that was recorded.
 #[derive(PartialEq)]
 struct Properties {
-    spatial: bool,
+    /// Names the property nodes it paints in.
     state: Option<NodePropertyState>,
-    position: Option<LayoutPositionNodeSnapshot>,
-    visual: Option<VisualOffsetNodeSnapshot>,
-    transform: Option<Box<TransformNodeSnapshot>>,
-    effect: Option<Box<EffectNodeSnapshot>>,
+    /// Whether it replaces the clip above it with one of its own.
+    replaces_clip: bool,
+    /// Its own, which its scrollbars show. Few nodes have one, so it is boxed.
     scroll: Option<Box<ScrollNodeSnapshot>>,
-    clips: [Option<Box<ClipNodeSnapshot>>; 2],
 }
 impl Properties {
-    fn record(observed: &Observation) -> Self {
+    fn observe(trees: &PropertyTrees, key: NodeKey) -> Self {
+        let state = trees.node_state_for(key);
+        let scroll = ScrollNodeId(key);
+        let scrolls = state.is_some_and(|state| state.descendants.scroll == Some(scroll));
         Self {
-            spatial: observed.spatial,
-            state: observed.state,
-            position: observed.position,
-            visual: observed.visual,
-            transform: observed.transform.map(Box::new),
-            effect: observed.effect.map(Box::new),
-            scroll: observed.scroll.map(Box::new),
-            clips: observed.clips.map(|clip| clip.map(Box::new)),
+            state,
+            replaces_clip: state.is_some_and(|state| {
+                let clip = trees.authoritative_self_clip_for_owner(key, state.paint);
+                clip.is_some()
+            }),
+            scroll: scrolls
+                .then(|| trees.scroll_snapshot_for(scroll).map(Box::new))
+                .flatten(),
         }
-    }
-
-    fn matches(&self, observed: &Observation) -> bool {
-        self.spatial == observed.spatial
-            && self.state == observed.state
-            && match (&self.position, &observed.position) {
-                (Some(old), Some(new)) => old.eq_ignoring_translation(new),
-                (old, new) => old == new,
-            }
-            && self.visual == observed.visual
-            && match (self.transform.as_deref(), observed.transform.as_ref()) {
-                (Some(old), Some(new)) => old.eq_ignoring_matrix(new),
-                (old, new) => old == new,
-            }
-            && self.effect.as_deref() == observed.effect.as_ref()
-            && match (self.scroll.as_deref(), observed.scroll.as_ref()) {
-                (Some(old), Some(new)) if !self.spatial => old.eq_ignoring_scroll_position(new),
-                (old, new) => old == new,
-            }
-            && self
-                .clips
-                .iter()
-                .zip(&observed.clips)
-                .all(|(clip, observed)| clip.as_deref() == observed.as_ref())
-    }
-
-    fn matches_trees(&self, trees: &PropertyTrees, owner: NodeKey) -> bool {
-        self.matches(&Observation::observe(trees, owner, self.spatial))
     }
 }
 
-/// Property inputs of a subtree: its members with their spatial edges, then
-/// every other owner they depend on (ancestors first) without them. Those
-/// others come from `shared` when it holds their current inputs.
-fn property_closure(
-    trees: &PropertyTrees,
-    members: &[NodeKey],
-    dependencies: &[NodeKey],
-    shared: &mut FxHashMap<NodeKey, Arc<Properties>>,
-) -> Vec<(NodeKey, Arc<Properties>)> {
-    let mut seen = rustc_hash::FxHashSet::default();
-    let mut snapshots = Vec::new();
-    let mut pending = Vec::new();
-    for &member in members {
-        if seen.insert(member) {
-            let observed = Observation::observe(trees, member, true);
-            pending.extend(observed.dependencies());
-            snapshots.push((member, Arc::new(Properties::record(&observed))));
-        }
-    }
-    pending.extend(dependencies.iter().rev().copied());
-    while let Some(owner) = pending.pop() {
-        if !seen.insert(owner) {
-            continue;
-        }
-        let observed = Observation::observe(trees, owner, false);
-        pending.extend(
-            observed
-                .dependencies()
-                .filter(|owner| !seen.contains(owner)),
-        );
-        let properties = match shared.get(&owner) {
-            Some(properties) if properties.matches(&observed) => properties.clone(),
-            _ => {
-                let properties = Arc::new(Properties::record(&observed));
-                shared.insert(owner, properties.clone());
-                properties
-            }
-        };
-        snapshots.push((owner, properties));
-    }
-    snapshots
-}
 pub(crate) struct Snapshot {
     owner: NodeKey,
     key: Key,
-    /// The subtree translation revision at capture when any recorded chunk
+    /// The subtree translation revision at capture, when anything recorded
     /// stayed in viewport coordinates. Every other recorded input is relative
     /// to a layout frame and survives a translation of the subtree.
     viewport_translation: Option<u64>,
+    /// Whether the deferred root replaces its clip with the viewport's.
+    clips_to_viewport: bool,
     completed: std::sync::OnceLock<Arc<[PaintCoverageItem]>>,
     pub(crate) items: Arc<[PaintCoverageItem]>,
     /// Members the capture left out with their subtrees, because their paint
     /// inputs were incomplete. The inputs below cover why, so a replay
     /// leaves them out again.
     pub(crate) left_out: Vec<NodeKey>,
-    pub(crate) states: Vec<(NodeKey, super::super::PaintOwnerPropertyStateSnapshot)>,
-    pub(crate) scopes: Vec<(NodeKey, Arc<PaintOwnerScope>)>,
+    /// The owners of the chunks, and those between them and this one,
+    /// parents first.
+    pub(crate) owners: Box<[PaintOwnerSnapshot]>,
     metadata: Vec<(NodeKey, u64, Arc<PaintNodePlan<PaintChunkMetadata>>)>,
-    properties: OwnerMap<Arc<Properties>>,
+    properties: OwnerMap<Properties>,
     generations: OwnerMap<Option<crate::view::compositor::paint_generation::LocalPaintGenerations>>,
 }
 
@@ -395,8 +247,7 @@ impl SubtreeCache {
     pub(super) fn begin(&mut self) {
         self.hits = 0;
         self.epoch += 1;
-        self.matched_properties.clear();
-        self.matched_stamp = None;
+        self.stamp = None;
         for (_, _, seen, _, _) in self.entries.values_mut() {
             *seen = false;
         }
@@ -498,9 +349,7 @@ impl SubtreeCache {
             super::super::work_profile::count("subtree_probe_mutation_skips", 1);
             return None;
         }
-        // The context holds only what the parent hands down. The parent's
-        // scroll input, apart from where it is scrolled to, is among the
-        // snapshot's properties.
+        // The context holds only what the parent hands down.
         let members = self.closed(arena, owner, 0)?;
         let subtree_len = members.len();
         let ancestors = self.ancestor_inputs(arena, arena.parent_of(owner), metadata)?;
@@ -578,6 +427,12 @@ impl SubtreeCache {
         self.ancestor_inputs.insert(parent, (stamp, inputs.clone()));
         inputs
     }
+    /// The trees do not change while a frame records.
+    fn stamp(&mut self, trees: &PropertyTrees) -> Arc<PropertyStoreStamp> {
+        let stamp = || Arc::new(trees.property_store_stamp());
+        self.stamp.get_or_insert_with(stamp).clone()
+    }
+
     pub(crate) fn replay(
         &mut self,
         arena: &NodeArena,
@@ -587,6 +442,7 @@ impl SubtreeCache {
         generations: &crate::view::compositor::PaintGenerationTracker,
     ) -> Option<Arc<Snapshot>> {
         let _profile = super::super::work_profile::scope("subtree_recording_validate");
+        let now = self.stamp(trees);
         let (old, snapshot, seen, stamp, generation_stamp) = self.entries.get_mut(&owner)?;
         if old.revision == key.revision && old.ancestors != key.ancestors {
             super::super::work_profile::count("subtree_replay_ancestor_input_changes", 1);
@@ -599,24 +455,7 @@ impl SubtreeCache {
             self.split.insert(owner, key.clone());
             return None;
         }
-        if !self
-            .matched_stamp
-            .as_deref()
-            .is_some_and(|stamp| trees.property_store_is(stamp))
-        {
-            self.matched_properties.clear();
-            self.matched_stamp = Some(Arc::new(trees.property_store_stamp()));
-        }
-        let now = self.matched_stamp.clone().unwrap();
-        let matched = &mut self.matched_properties;
-        let mut matches = |owner: NodeKey, old: &Arc<Properties>| match matched.get(&owner) {
-            Some((checked, result)) if Arc::ptr_eq(checked, old) => *result,
-            _ => {
-                let result = old.matches_trees(trees, owner);
-                matched.insert(owner, (old.clone(), result));
-                result
-            }
-        };
+        let matches = |owner: NodeKey, old: &Properties| *old == Properties::observe(trees, owner);
         let written = trees.property_writes_since(stamp);
         let properties_match = match &written {
             Some(owners) if owners.len() < snapshot.properties.len() => {
@@ -648,7 +487,12 @@ impl SubtreeCache {
                     || *old == generations.local_generations_for(*owner)
             }),
         };
-        if !properties_match || !generations_match {
+        let clips_to_viewport = key.deferred
+            && exact_deferred_viewport_self_clip_witness(arena, owner, trees).is_some();
+        if !properties_match
+            || !generations_match
+            || clips_to_viewport != snapshot.clips_to_viewport
+        {
             self.split.insert(owner, key.clone());
             return None;
         }
@@ -664,7 +508,6 @@ impl SubtreeCache {
     pub(super) fn finish(&mut self, accepted: bool) {
         self.entries
             .retain(|_, (_, _, seen, _, _)| accepted && *seen);
-        self.shared_properties.clear();
         if !accepted {
             self.local_validations.clear();
             self.local_validation_clock = None;
@@ -728,16 +571,6 @@ impl RecordingCache {
         );
         for (owner, stable, plan) in &snapshot.metadata {
             self.metadata.insert(*owner, (*stable, plan.clone()));
-        }
-        for (owner, scope) in &snapshot.scopes {
-            if self
-                .scopes
-                .get(owner)
-                .is_some_and(|(old, _)| Arc::ptr_eq(old, scope))
-            {
-                self.scope_hits += 1;
-            }
-            self.scopes.insert(*owner, (scope.clone(), true));
             if let Some((_, seen)) = self.order_paths.get_mut(owner) {
                 *seen = true;
             }
@@ -762,8 +595,7 @@ impl RecordingCache {
         members: &[NodeKey],
         left_out: Vec<NodeKey>,
         items: &[PaintCoverageItem],
-        states: &FxHashMap<NodeKey, super::super::PaintOwnerPropertyStateSnapshot>,
-        scopes: &FxHashMap<NodeKey, Arc<PaintOwnerScope>>,
+        owners: &[PaintOwnerSnapshot],
         trees: &PropertyTrees,
         generations: &crate::view::compositor::PaintGenerationTracker,
     ) {
@@ -780,15 +612,6 @@ impl RecordingCache {
         {
             return;
         }
-        // Keep the shared membership block on hits. Ancestral property
-        // dependencies are collected only when minting a new snapshot.
-        let mut ancestors = Vec::new();
-        let mut parent = arena.parent_of(owner);
-        for _ in 0..128 {
-            let Some(key) = parent else { break };
-            ancestors.push(key);
-            parent = arena.parent_of(key);
-        }
         let has_viewport_chunk = items.iter().any(|item| {
             matches!(
                 item,
@@ -796,7 +619,9 @@ impl RecordingCache {
                     if chunk.frame == super::super::PaintChunkFrame::Viewport
             )
         });
-        let viewport_translation = match has_viewport_chunk {
+        let in_viewport_space =
+            has_viewport_chunk || owners.iter().any(|it| it.snap.is_in_viewport_space());
+        let viewport_translation = match in_viewport_space {
             true => match arena.subtree_translation_revision(owner) {
                 Some(revision) => Some(revision),
                 None => return,
@@ -807,19 +632,12 @@ impl RecordingCache {
             owner,
             key: key.clone(),
             viewport_translation,
+            clips_to_viewport: key.deferred
+                && exact_deferred_viewport_self_clip_witness(arena, owner, trees).is_some(),
             completed: Default::default(),
             items: items.into(),
             left_out,
-            states: members
-                .iter()
-                .take(key.subtree_len)
-                .filter_map(|key| states.get(key).map(|state| (*key, *state)))
-                .collect(),
-            scopes: members
-                .iter()
-                .take(key.subtree_len)
-                .filter_map(|key| scopes.get(key).map(|scope| (*key, scope.clone())))
-                .collect(),
+            owners: owners.into(),
             metadata: members
                 .iter()
                 .take(key.subtree_len)
@@ -829,28 +647,27 @@ impl RecordingCache {
                         .map(|(stable, plan)| (*key, *stable, plan.clone()))
                 })
                 .collect(),
-            properties: OwnerMap::new(property_closure(
-                trees,
-                members,
-                &ancestors,
-                &mut self.subtrees.shared_properties,
-            )),
-            // Only the members' own paint is recorded. An ancestor's reaches
-            // none of it; its child order and property inputs are compared
-            // through the key and the properties.
+            // Only what the members record themselves. What their ancestors
+            // hand down is in the key.
+            properties: OwnerMap::new(
+                members
+                    .iter()
+                    .map(|key| (*key, Properties::observe(trees, *key))),
+            ),
             generations: OwnerMap::new(
                 members
                     .iter()
                     .map(|key| (*key, generations.local_generations_for(*key))),
             ),
         };
+        let stamp = self.subtrees.stamp(trees);
         self.subtrees.entries.insert(
             owner,
             (
                 key,
                 Arc::new(snapshot),
                 true,
-                Arc::new(trees.property_store_stamp()),
+                stamp,
                 generations.generation_store_stamp(),
             ),
         );

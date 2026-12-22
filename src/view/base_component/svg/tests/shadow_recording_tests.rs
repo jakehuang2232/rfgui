@@ -219,12 +219,11 @@ fn ready_svg_exact_self_clip_shadow_metadata_and_full_are_canonical() {
         PaintCoverageItem::ArtifactChunk {
             chunk: full_chunk,
             ops: Some(ops),
-            clip_snapshot,
             ..
         },
     ] = full.items.as_slice()
     else {
-        panic!("exact clipped Svg full recording must carry its clip snapshot")
+        panic!("exact clipped Svg full recording must remain one chunk")
     };
     assert_eq!(metadata.payload_identity, full_chunk.payload_identity);
     assert!(matches!(
@@ -239,8 +238,5 @@ fn ready_svg_exact_self_clip_shadow_metadata_and_full_are_canonical() {
         ops.last(),
         Some(crate::view::paint::PaintOp::PreparedSvg(_))
     ));
-    let [clip] = clip_snapshot.as_ref() else {
-        panic!("exact clipped Svg must carry one complete self-clip snapshot")
-    };
-    assert_eq!(clip.id, full_chunk.properties.clip.unwrap());
+    assert!(full_chunk.properties.clip.is_some());
 }

@@ -1,6 +1,6 @@
 //! Helpers used only by unit tests.
 
-use super::*;
+use super::super::PaintCoverageItem;
 
 /// Whether the metadata and full recording passes describe the same frame,
 /// as the recording cache requires of every owner.
@@ -20,17 +20,11 @@ pub(crate) fn canonical_manifest_matches(
                 PaintCoverageItem::ArtifactChunk {
                     order: left_order,
                     chunk: left_chunk,
-                    clip_snapshot: left_clip_snapshot,
-                    effect_snapshot: left_effect_snapshot,
-                    owner_scope: left_owner_scope,
                     ops: None,
                 },
                 PaintCoverageItem::ArtifactChunk {
                     order: right_order,
                     chunk: right_chunk,
-                    clip_snapshot: right_clip_snapshot,
-                    effect_snapshot: right_effect_snapshot,
-                    owner_scope: right_owner_scope,
                     ops: Some(_),
                 },
             ) => {
@@ -44,9 +38,6 @@ pub(crate) fn canonical_manifest_matches(
                     && left_chunk.properties == right_chunk.properties
                     && left_chunk.content_revision == right_chunk.content_revision
                     && left_chunk.payload_identity == right_chunk.payload_identity
-                    && left_clip_snapshot == right_clip_snapshot
-                    && left_effect_snapshot == right_effect_snapshot
-                    && left_owner_scope == right_owner_scope
             }
             (
                 PaintCoverageItem::TransparentNode {

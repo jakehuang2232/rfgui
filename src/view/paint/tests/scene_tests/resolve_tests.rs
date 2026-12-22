@@ -18,7 +18,7 @@ use crate::view::frame_graph::scene::resolve::clip::ClipArea;
 use crate::view::frame_graph::scene::resolve::error::ResolveError;
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::frame_graph::scene::resolve::{Resolver, SegmentPlacement};
-use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
+use crate::view::paint::scene_adapter::recorded_frame::ArtifactProperties;
 use crate::view::paint::tests::retained_acceptance_fixtures::Scene as Recorded;
 use crate::view::paint::tests::translation_invariance_tests::hosted;
 
@@ -27,9 +27,14 @@ pub(in crate::view::paint::tests) const HOST_OFFSETS: [[f32; 2]; 3] =
     [[0.0, 0.0], [12.0, -5.0], [0.3, 7.45]];
 pub(in crate::view::paint::tests) const INCOMING: [u32; 4] = [4, 6, 60, 40];
 
-pub(super) fn adapted(artifact: &PaintArtifact) -> SceneAdapter {
+pub(super) fn adapted(artifact: &RecordedFrame) -> SceneAdapter {
     let mut adapter = SceneAdapter::default();
-    assert_eq!(adapter.update(artifact).problems, []);
+    assert_eq!(
+        adapter
+            .update(artifact, &ArtifactProperties::new(artifact))
+            .problems,
+        []
+    );
     adapter
 }
 
@@ -40,7 +45,7 @@ fn point_bits(point: [f32; 2]) -> [u32; 2] {
 /// What the resolver has to find, worked out again for every question. It
 /// adds in the same order, so the results have the same bits.
 struct Reference<'a> {
-    artifact: &'a PaintArtifact,
+    artifact: &'a RecordedFrame,
     scale: f32,
 }
 
@@ -197,7 +202,7 @@ fn placement_bits(placement: SegmentPlacement) -> [Option<[u32; 2]>; 2] {
 
 fn assert_matches_reference(
     label: &str,
-    artifact: &PaintArtifact,
+    artifact: &RecordedFrame,
     properties: &impl PropertySource,
 ) {
     let adapter = adapted(artifact);
@@ -256,7 +261,7 @@ fn assert_matches_reference(
 
 /// Recordings with nested scrolls, anchors, transforms, self clips and
 /// contents clips, at whole and fractional positions.
-pub(in crate::view::paint::tests) fn recordings() -> Vec<(String, PropertyTrees, PaintArtifact)> {
+pub(in crate::view::paint::tests) fn recordings() -> Vec<(String, PropertyTrees, RecordedFrame)> {
     let mut recordings = Vec::new();
     for scene in Recorded::ALL {
         for at in [[20.0, 10.0], [22.5, 10.25]] {
@@ -290,9 +295,9 @@ fn recordings_resolve_to_the_reference() {
 
 /// An artifact with every kind of property node, referring to each other at
 /// random but never in a circle. It draws nothing.
-fn random_artifact(random: &mut Random) -> PaintArtifact {
+fn random_artifact(random: &mut Random) -> RecordedFrame {
     let owners = keys(24);
-    let mut artifact = PaintArtifact::default();
+    let mut artifact = RecordedFrame::default();
     let mut scrolls = Vec::<ScrollNodeId>::new();
     let mut clips = Vec::<ClipNodeId>::new();
     for (index, &owner) in owners.iter().enumerate() {
@@ -491,12 +496,12 @@ fn random_property_graphs_resolve_to_the_reference() {
 
 /// What depends on one owner's layout position, found the slow way.
 struct Dependants<'a> {
-    artifact: &'a PaintArtifact,
+    artifact: &'a RecordedFrame,
     frames: FxHashSet<NodeKey>,
 }
 
 impl<'a> Dependants<'a> {
-    fn new(artifact: &'a PaintArtifact, broken: NodeKey) -> Self {
+    fn new(artifact: &'a RecordedFrame, broken: NodeKey) -> Self {
         let mut frames = FxHashSet::from_iter([broken]);
         loop {
             let before = frames.len();

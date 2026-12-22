@@ -20,31 +20,23 @@ fn same_recording(a: &PaintCoverageItem, b: &PaintCoverageItem) -> bool {
             PaintCoverageItem::ArtifactChunk {
                 order: ao,
                 chunk: a,
-                clip_snapshot: ac,
-                effect_snapshot: ae,
-                owner_scope: ascope,
                 ops: _,
             },
             PaintCoverageItem::ArtifactChunk {
                 order: bo,
                 chunk: b,
-                clip_snapshot: bc,
-                effect_snapshot: be,
-                owner_scope: bscope,
                 ops: _,
             },
         ) => {
             ao == bo
                 && a.id == b.id
                 && a.owner == b.owner
+                && a.frame == b.frame
                 && a.properties == b.properties
                 && a.content_revision == b.content_revision
                 && [a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height].map(f32::to_bits)
                     == [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height].map(f32::to_bits)
                 && a.payload_identity == b.payload_identity
-                && ac == bc
-                && ae == be
-                && (Arc::ptr_eq(ascope, bscope) || ascope == bscope)
         }
         // Non-paint observations may still share their original immutable
         // allocation. They do not need a second semantic interning policy.

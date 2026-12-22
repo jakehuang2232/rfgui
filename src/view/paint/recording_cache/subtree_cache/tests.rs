@@ -2,113 +2,6 @@ use super::*;
 use crate::view::test_support::commit_element;
 
 #[test]
-fn replay_checks_transitive_property_endpoints_outside_arena_ancestry() {
-    let mut arena = NodeArena::new();
-    let owner = commit_element(&mut arena, Box::new(Element::new(0., 0., 10., 10.)));
-    let external = commit_element(&mut arena, Box::new(Element::new(0., 0., 10., 10.)));
-    let mut trees = PropertyTrees::default();
-    trees.effects.insert(
-        EffectNodeId(owner),
-        EffectNode {
-            owner,
-            parent: Some(EffectNodeId(external)),
-            opacity: 0.5,
-            generation: 1,
-        },
-    );
-    trees.effects.insert(
-        EffectNodeId(external),
-        EffectNode {
-            owner: external,
-            parent: None,
-            opacity: 0.75,
-            generation: 1,
-        },
-    );
-    let mut cache = SubtreeCache::default();
-    cache.bind(&arena, &[owner]);
-    let (key, members) = cache
-        .key(
-            &arena,
-            owner,
-            &PaintRecordingContext::default(),
-            0,
-            Arc::from([]),
-            false,
-            &FxHashMap::default(),
-        )
-        .unwrap();
-    let generations = crate::view::compositor::PaintGenerationTracker::default();
-    cache.entries.insert(
-        owner,
-        (
-            key.clone(),
-            Arc::new(Snapshot {
-                owner,
-                key: key.clone(),
-                viewport_translation: None,
-                completed: Default::default(),
-                items: Arc::from([]),
-                left_out: Vec::new(),
-                states: vec![],
-                scopes: vec![],
-                metadata: vec![],
-                properties: OwnerMap::new(property_closure(
-                    &trees,
-                    &members,
-                    &[],
-                    &mut FxHashMap::default(),
-                )),
-                generations: OwnerMap::new([]),
-            }),
-            false,
-            Arc::new(trees.property_store_stamp()),
-            generations.generation_store_stamp(),
-        ),
-    );
-    assert!(
-        cache
-            .replay(&arena, owner, &key, &trees, &generations)
-            .is_some()
-    );
-    // Recordings share a dependency's properties only while they hold.
-    let mut shared = FxHashMap::default();
-    let external_of = |closure: Vec<(NodeKey, Arc<Properties>)>| {
-        closure
-            .into_iter()
-            .find_map(|(key, properties)| (key == external).then_some(properties))
-            .unwrap()
-    };
-    let first = external_of(property_closure(&trees, &[owner], &[], &mut shared));
-    let second = external_of(property_closure(&trees, &[owner], &[], &mut shared));
-    assert!(Arc::ptr_eq(&first, &second));
-    // Neither arena access nor any revision counter announces this change.
-    trees
-        .effects
-        .get_mut(&EffectNodeId(external))
-        .unwrap()
-        .opacity = 0.25;
-    assert!(
-        cache
-            .replay(&arena, owner, &key, &trees, &generations)
-            .is_none()
-    );
-    let changed = external_of(property_closure(&trees, &[owner], &[], &mut shared));
-    assert!(!Arc::ptr_eq(&first, &changed));
-    assert!(changed.matches_trees(&trees, external));
-    // Malformed cycles terminate; missing/new endpoints remain observations.
-    trees
-        .effects
-        .get_mut(&EffectNodeId(external))
-        .unwrap()
-        .parent = Some(EffectNodeId(owner));
-    assert_eq!(
-        property_closure(&trees, &[owner], &[], &mut FxHashMap::default()).len(),
-        2
-    );
-}
-
-#[test]
 fn completed_commands_reject_intervening_native_ancestor_or_lookup_mutation() {
     for mutation in 0..3 {
         let mut arena = NodeArena::new();
@@ -137,11 +30,11 @@ fn completed_commands_reject_intervening_native_ancestor_or_lookup_mutation() {
             owner,
             key,
             viewport_translation: None,
+            clips_to_viewport: false,
             completed: Default::default(),
             items: Arc::from([]),
             left_out: Vec::new(),
-            states: vec![],
-            scopes: vec![],
+            owners: Box::from([]),
             metadata: vec![],
             properties: OwnerMap::new([]),
             generations: OwnerMap::new([]),
@@ -239,11 +132,11 @@ fn replay_survives_translation_unless_a_chunk_stayed_in_viewport_space() {
                     key: key.clone(),
                     viewport_translation: viewport_chunk
                         .then(|| arena.subtree_translation_revision(owner).unwrap()),
+                    clips_to_viewport: false,
                     completed: Default::default(),
                     items: Arc::from([]),
                     left_out: Vec::new(),
-                    states: vec![],
-                    scopes: vec![],
+                    owners: Box::from([]),
                     metadata: vec![],
                     properties: OwnerMap::new([]),
                     generations: OwnerMap::new([]),

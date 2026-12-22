@@ -77,7 +77,7 @@ impl Viewport {
             planner,
             properties,
         } = &mut self.compositor.scene_frames;
-        let update = adapter.update(&artifact);
+        let update = adapter.update(&artifact, nodes);
         let last = properties.replace(nodes.property_store_stamp());
         let written = last.and_then(|last| nodes.property_writes_since(&last));
         let properties = Properties {

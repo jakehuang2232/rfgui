@@ -503,6 +503,9 @@ struct TransitionRuntime {
     visual_transition_plugin: VisualTransitionPlugin,
     style_transition_plugin: StyleTransitionPlugin,
     animation_plugin: AnimationPlugin,
+    /// Whose opacity the last frame sampled in the middle of a transition or
+    /// an animation.
+    fading_targets: FxHashSet<TrackTarget>,
     scroll_transition: ScrollTransition,
     last_transition_tick: Option<Instant>,
     transition_epoch: Option<Instant>,
@@ -531,6 +534,7 @@ impl TransitionRuntime {
             visual_transition_plugin: VisualTransitionPlugin::new(),
             style_transition_plugin: StyleTransitionPlugin::new(),
             animation_plugin: AnimationPlugin::new(),
+            fading_targets: FxHashSet::default(),
             scroll_transition: ScrollTransition::new(250).ease_out(),
             last_transition_tick: None,
             transition_epoch: None,

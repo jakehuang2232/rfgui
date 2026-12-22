@@ -159,7 +159,7 @@ fn nested_effect_fixture() -> (NodeArena, NodeKey) {
     (arena, root)
 }
 
-fn record((arena, roots): (NodeArena, Vec<NodeKey>)) -> PaintArtifact {
+fn record((arena, roots): (NodeArena, Vec<NodeKey>)) -> RecordedFrame {
     let (properties, generations) = sync_identity(&arena, &roots);
     record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations)
 }
@@ -244,7 +244,7 @@ fn native_offscreen_artifact_pixels_match_geometry() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let gpu = gpu.as_ref().expect("native GPU initialized");
     let adapter = gpu.label();
-    let draw = |artifact: &PaintArtifact, incoming| {
+    let draw = |artifact: &RecordedFrame, incoming| {
         let view = small_view([0.0; 2], incoming);
         let drawn = SceneRenderer::new([0.0; 4]).draw(gpu, artifact, &view, BUDGET);
         drawn.map(|(pixels, _)| pixels)

@@ -49,7 +49,9 @@ fn phase_plan_preserves_vector_order_around_dom_children() {
         "same owner must retain every distinct phase/slot chunk"
     );
     assert_eq!(
-        SceneAdapter::default().update(&artifact).problems,
+        SceneAdapter::default()
+            .update(&artifact, &properties)
+            .problems,
         [],
         "chunks of one owner are told apart by phase and slot"
     );

@@ -1,3 +1,5 @@
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use super::*;
 
 type ExpectedChunk = (
@@ -13,8 +15,7 @@ fn assert_generic_artifact_contract(
     name: &str,
     arena: &NodeArena,
     roots: &[NodeKey],
-    properties: &PropertyTrees,
-    artifact: &PaintArtifact,
+    artifact: &RecordedFrame,
     expected: &[ExpectedChunk],
 ) {
     assert_eq!(artifact.chunks.len(), expected.len(), "{name}: chunk count");
@@ -175,169 +176,39 @@ fn assert_generic_artifact_contract(
         op_cursor = chunk.op_range.end;
     }
     assert_eq!(op_cursor, artifact.ops.len(), "{name}: exact-once terminal");
-    assert_complete_artifact_store_profile(name, arena, roots, properties, artifact, expected);
+    assert_owner_store(name, arena, roots, artifact, expected);
 }
 
-fn extend_unique<T: Copy + PartialEq>(store: &mut Vec<T>, snapshots: impl IntoIterator<Item = T>) {
-    for snapshot in snapshots {
-        if !store.contains(&snapshot) {
-            store.push(snapshot);
-        }
-    }
-}
-
-/// Store order is contractual: recording appends each chunk-referenced closure
-/// first, then the paint/descendants closures for that chunk owner's topology.
-/// The five fixtures currently add 0 clip and 0 effect nodes from the endpoint
-/// pass, but that measured corpus boundary is not a global completeness claim:
-/// a valid artifact may own endpoint-only snapshots no chunk references.
-fn assert_complete_artifact_store_profile(
+/// The chunks' owners and their ancestors, each once and after its parent.
+fn assert_owner_store(
     name: &str,
     arena: &NodeArena,
     roots: &[NodeKey],
-    properties: &PropertyTrees,
-    artifact: &PaintArtifact,
+    artifact: &RecordedFrame,
     expected: &[ExpectedChunk],
 ) {
-    let mut clips = Vec::new();
-    let mut effects = Vec::new();
-    let mut chunk_clips = Vec::new();
-    let mut chunk_effects = Vec::new();
-    let mut owners = Vec::new();
-    let mut owner_property_states = Vec::new();
-
-    for (owner, _, _, _, _, state) in expected {
-        extend_unique(
-            &mut clips,
-            properties
-                .clip_snapshot_for(state.clip)
-                .expect("complete clip snapshot closure"),
-        );
-        extend_unique(
-            &mut chunk_clips,
-            properties
-                .clip_snapshot_for(state.clip)
-                .expect("complete chunk-only clip closure"),
-        );
-        extend_unique(
-            &mut effects,
-            properties
-                .effect_snapshot_for(state.effect)
-                .expect("complete effect snapshot closure"),
-        );
-        extend_unique(
-            &mut chunk_effects,
-            properties
-                .effect_snapshot_for(state.effect)
-                .expect("complete chunk-only effect closure"),
-        );
+    let mut owners = FxHashMap::default();
+    for (owner, ..) in expected {
         let mut cursor = Some(*owner);
         while let Some(owner) = cursor {
-            let parent = (!roots.contains(&owner))
-                .then(|| arena.parent_of(owner))
-                .flatten();
-            extend_unique(
-                &mut owners,
-                [PaintOwnerSnapshot {
-                    owner,
-                    parent,
-                    snap: crate::view::paint::PaintOwnerSnap::INHERIT,
-                }],
-            );
-            let state = properties
-                .node_state_for(owner)
-                .expect("Stage A owner endpoint state");
-            let endpoint = PaintOwnerPropertyStateSnapshot {
-                owner,
-                stable_id: arena
-                    .get(owner)
-                    .expect("Stage A owner endpoint identity")
-                    .element
-                    .stable_id(),
-                paint: state.paint,
-                descendants: state.descendants,
-            };
-            extend_unique(&mut owner_property_states, [endpoint]);
-            for state in [endpoint.paint, endpoint.descendants] {
-                extend_unique(
-                    &mut clips,
-                    properties
-                        .clip_snapshot_for(state.clip)
-                        .expect("complete owner endpoint clip closure"),
-                );
-                extend_unique(
-                    &mut effects,
-                    properties
-                        .effect_snapshot_for(state.effect)
-                        .expect("complete owner endpoint effect closure"),
-                );
-            }
+            let parent = arena.parent_of(owner).filter(|_| !roots.contains(&owner));
+            owners.insert(owner, parent);
             cursor = parent;
         }
     }
-
-    assert_eq!(artifact.clip_nodes, clips, "{name}: complete clip store");
-    assert_eq!(
-        artifact.effect_nodes, effects,
-        "{name}: complete effect store"
-    );
-    // This Stage A artifact-only corpus authors no transform or scroll
-    // property nodes. The empty scroll store is an explicit fixture boundary,
-    // not a claim of scroll-graph coverage. Layout-position and visual-offset
-    // nodes appear only as the frames of owner-local clips.
-    assert!(
-        artifact.transform_nodes.is_empty(),
-        "{name}: Stage A fixture transform store profile"
-    );
-    let framed = artifact
-        .clip_nodes
-        .iter()
-        .filter(|clip| clip.geometry.is_owner_local())
-        .map(|clip| clip.owner)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        framed.is_empty(),
-        artifact.layout_position_nodes.is_empty(),
-        "{name}: Stage A fixture layout-position store profile"
-    );
-    assert!(
-        framed.iter().all(|owner| {
-            artifact
-                .layout_position_nodes
-                .iter()
-                .any(|node| node.owner == *owner)
-                && artifact
-                    .visual_offset_nodes
-                    .iter()
-                    .any(|node| node.owner == *owner)
-        }),
-        "{name}: owner-local clips carry their owners' frames"
-    );
-    assert!(
-        artifact.scroll_nodes.is_empty(),
-        "{name}: Stage A fixture scroll store profile"
-    );
-    assert_eq!(artifact.owner_nodes, owners, "{name}: complete owner store");
-    assert_eq!(
-        clips.len(),
-        chunk_clips.len(),
-        "{name}: five-fixture endpoint clip expansion remains measured at 0"
-    );
-    assert_eq!(
-        effects.len(),
-        chunk_effects.len(),
-        "{name}: five-fixture endpoint effect expansion remains measured at 0"
-    );
-    // Expected endpoints use the same admitted chunk-owner ancestor closure as
-    // the topology gate. Exact equality is local to that artifact owner set,
-    // not proof about owners that the artifact did not admit.
-    assert_eq!(
-        artifact.owner_property_states, owner_property_states,
-        "{name}: complete owner endpoint store"
-    );
+    assert_eq!(artifact.owner_nodes.len(), owners.len(), "{name}: owners");
+    let mut seen = FxHashSet::default();
+    for node in &artifact.owner_nodes {
+        assert_eq!(owners.get(&node.owner), Some(&node.parent), "{name}");
+        assert!(
+            node.parent.is_none_or(|parent| seen.contains(&parent)),
+            "{name}: parents come first"
+        );
+        assert!(seen.insert(node.owner), "{name}: each owner once");
+    }
 }
 
-fn record_artifact(arena: &NodeArena, roots: &[NodeKey]) -> (PaintArtifact, PropertyTrees) {
+fn record_artifact(arena: &NodeArena, roots: &[NodeKey]) -> (RecordedFrame, PropertyTrees) {
     let (properties, generations) = sync_identity(arena, roots);
     let artifact = whole_frame_artifact(arena, roots, &properties, &generations);
     (artifact, properties)
@@ -375,7 +246,6 @@ fn stage_a_text_area_artifact_contract_preserves_generic_chunk_semantics() {
         "plain",
         &plain_arena,
         &plain_roots,
-        &plain_properties,
         &plain_artifact,
         &[(
             plain_root,
@@ -400,7 +270,6 @@ fn stage_a_text_area_artifact_contract_preserves_generic_chunk_semantics() {
         "interactive",
         &interactive_arena,
         &interactive_roots,
-        &interactive_properties,
         &interactive_artifact,
         &[
             (
@@ -471,36 +340,12 @@ fn stage_a_text_area_artifact_contract_preserves_generic_chunk_semantics() {
                 root_state,
             ));
         }
-        assert_generic_artifact_contract(name, &arena, &roots, &properties, &artifact, &expected);
+        assert_generic_artifact_contract(name, &arena, &roots, &artifact, &expected);
     }
 }
 
 #[test]
-fn stage_a_owner_property_endpoints_preserve_distinct_paint_and_descendants() {
-    let (arena, roots, root) = prepared_plain_text_area_tree("owner endpoint contract");
-    let (artifact, properties) = record_artifact(&arena, &roots);
-    let expected = properties
-        .node_state_for(root)
-        .expect("plain TextArea property endpoints");
-    let [actual] = artifact.owner_property_states.as_slice() else {
-        panic!("plain TextArea must record exactly one owner endpoint pair")
-    };
-
-    assert_eq!(actual.owner, root);
-    assert_eq!(
-        actual.stable_id,
-        arena.get(root).unwrap().element.stable_id(),
-    );
-    assert_eq!(actual.paint, expected.paint);
-    assert_eq!(actual.descendants, expected.descendants);
-    assert_ne!(
-        actual.paint, actual.descendants,
-        "producer must not collapse the two endpoint roles"
-    );
-}
-
-#[test]
-fn stage_a_owner_stable_identity_survives_transparent_ancestry_across_frames() {
+fn stage_a_owner_identity_survives_transparent_ancestry_across_frames() {
     let (mut arena, roots, root, transparent_projection, projected_text) =
         prepared_projection_text_area_tree();
     let (first, _) = record_artifact(&arena, &roots);
@@ -538,12 +383,9 @@ fn stage_a_owner_stable_identity_survives_transparent_ancestry_across_frames() {
     );
     settle_plain_text_area(&arena, root);
     let (second, _) = record_artifact(&arena, &roots);
-    let identities = |artifact: &PaintArtifact| {
-        artifact
-            .owner_property_states
-            .iter()
-            .map(|snapshot| (snapshot.owner, snapshot.stable_id))
-            .collect::<Vec<_>>()
+    let identities = |artifact: &RecordedFrame| {
+        let owners = artifact.owner_nodes.iter();
+        owners.map(|node| node.owner).collect::<Vec<_>>()
     };
 
     assert!(
@@ -553,16 +395,8 @@ fn stage_a_owner_stable_identity_survives_transparent_ancestry_across_frames() {
             .any(|chunk| chunk.owner == transparent_projection),
         "transparent ancestor must contribute identity without its own chunk",
     );
-    let expected_stable_id = arena
-        .get(transparent_projection)
-        .expect("transparent projection owner")
-        .element
-        .stable_id();
-    assert_ne!(expected_stable_id, 0);
-    assert!(first.owner_property_states.iter().any(|snapshot| {
-        snapshot.owner == transparent_projection && snapshot.stable_id == expected_stable_id
-    }));
-    let projected_payload = |artifact: &PaintArtifact| {
+    assert!(identities(&first).contains(&transparent_projection));
+    let projected_payload = |artifact: &RecordedFrame| {
         artifact
             .chunks
             .iter()

@@ -684,6 +684,7 @@ impl Element {
             backface_culled: false,
             foreground_color: Color::rgb(0, 0, 0),
             opacity: 1.0,
+            opacity_is_animating: false,
             scroll_direction: ScrollDirection::None,
             scroll_window: None,
             custom_layout: None,
@@ -1284,6 +1285,10 @@ impl Element {
     pub fn set_opacity(&mut self, opacity: f32) {
         self.opacity = opacity;
         self.mark_local_dirty(DirtyPassMask::PAINT.union(DirtyPassMask::COMPOSITE));
+    }
+
+    pub(crate) fn set_opacity_is_animating(&mut self, is_animating: bool) {
+        self.opacity_is_animating = is_animating;
     }
 
     pub fn set_opacity_with_invalidation(

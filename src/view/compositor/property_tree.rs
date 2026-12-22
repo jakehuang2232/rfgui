@@ -175,15 +175,6 @@ impl PartialEq for TransformNodeSnapshot {
 impl Eq for TransformNodeSnapshot {}
 
 impl TransformNodeSnapshot {
-    /// Equality apart from the matrix, the origin and the local generation
-    /// counting their changes: the node's place in the tree.
-    pub(crate) fn eq_ignoring_matrix(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.owner == other.owner
-            && self.parent == other.parent
-            && self.generation == other.generation
-    }
-
     /// Whether the node can be drawn with, apart from its parent.
     pub(crate) fn has_valid_values(&self) -> bool {
         !(self.id.0 != self.owner
@@ -234,25 +225,6 @@ impl PartialEq for LayoutPositionNodeSnapshot {
 }
 
 impl Eq for LayoutPositionNodeSnapshot {}
-
-impl LayoutPositionNodeSnapshot {
-    /// Equality apart from where the owner sits against its reference and
-    /// the generation counting such changes.
-    pub(crate) fn eq_ignoring_translation(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.owner == other.owner
-            && self.reference == other.reference
-            && self.reference_scroll == other.reference_scroll
-            && self
-                .child_reference_offset_at_scroll_zero
-                .to_array()
-                .map(f32::to_bits)
-                == other
-                    .child_reference_offset_at_scroll_zero
-                    .to_array()
-                    .map(f32::to_bits)
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VisualOffsetNodeSnapshot {
@@ -892,27 +864,6 @@ impl PropertyTrees {
         Some(snapshots)
     }
 
-    /// Returns the complete leaf-to-root effect chain. `None` means the
-    /// retained tree is incomplete or cyclic and therefore cannot be captured
-    /// safely into an owning artifact.
-    pub(crate) fn effect_snapshot_for(
-        &self,
-        leaf: Option<EffectNodeId>,
-    ) -> Option<Vec<EffectNodeSnapshot>> {
-        let mut snapshots = Vec::new();
-        let mut seen = FxHashSet::default();
-        let mut cursor = leaf;
-        while let Some(id) = cursor {
-            if !seen.insert(id) {
-                return None;
-            }
-            let snapshot = self.effect_node_snapshot_for(id)?;
-            cursor = snapshot.parent;
-            snapshots.push(snapshot);
-        }
-        Some(snapshots)
-    }
-
     pub(crate) fn sync(&mut self, arena: &NodeArena, roots: &[NodeKey]) {
         self.native_subtrees.begin(arena, roots);
         self.observed_nodes = 0;
@@ -1078,7 +1029,10 @@ impl PropertyTrees {
             None
         };
         let opacity = properties.opacity.clamp(0.0, 1.0);
-        let effect = if opacity.to_bits() == 1.0_f32.to_bits() {
+        // Adding or removing the node records everything inside again, so it
+        // stays while the opacity is on its way.
+        let is_opaque = opacity.to_bits() == 1.0_f32.to_bits();
+        let effect = if is_opaque && !node.element.opacity_is_animating() {
             if self.effects.remove(&EffectNodeId(key)).is_some() {
                 self.bump_effect_generation(EffectNodeId(key));
                 self.mark_change(

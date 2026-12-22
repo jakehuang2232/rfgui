@@ -250,7 +250,7 @@ fn built_in_non_wrapper_hosts_are_explicitly_transform_neutral() {
 }
 
 #[test]
-fn effect_snapshot_owns_complete_leaf_to_root_chain_bit_exactly() {
+fn nested_opacities_make_a_chain_of_effect_nodes() {
     let mut arena = NodeArena::new();
     let root = insert_element(&mut arena, 10);
     let child = insert_element(&mut arena, 11);
@@ -260,28 +260,13 @@ fn effect_snapshot_owns_complete_leaf_to_root_chain_bit_exactly() {
     let mut trees = PropertyTrees::default();
     trees.sync(&arena, &[root]);
 
-    let snapshots = trees
-        .effect_snapshot_for(Some(EffectNodeId(child)))
-        .expect("complete effect chain must snapshot");
-    assert_eq!(snapshots.len(), 2);
-    assert_eq!(snapshots[0].id, EffectNodeId(child));
-    assert_eq!(snapshots[0].owner, child);
-    assert_eq!(snapshots[0].parent, Some(EffectNodeId(root)));
-    assert_eq!(snapshots[0].opacity.to_bits(), 0.25_f32.to_bits());
-    assert!(snapshots[0].generation > 0);
-    assert_eq!(snapshots[1].id, EffectNodeId(root));
-    assert_eq!(snapshots[1].owner, root);
-    assert_eq!(snapshots[1].parent, None);
-    assert_eq!(snapshots[1].opacity.to_bits(), 0.5_f32.to_bits());
-    assert!(snapshots[1].generation > 0);
-    assert_eq!(trees.effect_snapshot_for(None), Some(Vec::new()));
-
-    trees.effects.remove(&EffectNodeId(root));
-    assert!(
-        trees
-            .effect_snapshot_for(Some(EffectNodeId(child)))
-            .is_none()
-    );
+    let [outer, inner] = [root, child].map(EffectNodeId);
+    for (id, parent, opacity) in [(inner, Some(outer), 0.25), (outer, None, 0.5)] {
+        let node = trees.effect_node_snapshot_for(id).unwrap();
+        assert_eq!((node.id, node.owner, node.parent), (id, id.0, parent));
+        assert_eq!(node.opacity, opacity);
+        assert!(node.generation > 0);
+    }
 }
 
 #[test]

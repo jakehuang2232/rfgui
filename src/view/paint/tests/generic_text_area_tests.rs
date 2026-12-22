@@ -1,7 +1,7 @@
 use super::*;
 
 /// Records `roots`, each of whose property chains is complete.
-fn record_generic(arena: &NodeArena, roots: &[NodeKey]) -> PaintArtifact {
+fn record_generic(arena: &NodeArena, roots: &[NodeKey]) -> RecordedFrame {
     let (properties, generations) = sync_identity(arena, roots);
     for (&owner, states) in &properties.states {
         for state in [states.paint, states.descendants] {
@@ -115,7 +115,7 @@ fn generic_text_area_selection_retains_contents_state_and_caret() {
 fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scroll() {
     use crate::view::frame_graph::scene::resolve::Resolver;
     use crate::view::paint::scene_adapter::SceneAdapter;
-    use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
+    use crate::view::paint::scene_adapter::recorded_frame::ArtifactProperties;
     let (mut arena, roots, root, projection, text) = prepared_projection_text_area_tree();
     for scroll in [0.0, 4.0, 0.0] {
         place_text_area_with_baked_scroll(&mut arena, root, 132.0, 8.0, [0.0, scroll]);

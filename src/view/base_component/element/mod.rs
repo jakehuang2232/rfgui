@@ -2043,6 +2043,13 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         RetainedPaintProperties::default()
     }
 
+    /// Whether the opacity is in the middle of a transition or an animation.
+    /// Until that is over, the host stays a group of its own even while the
+    /// opacity is 1.
+    fn opacity_is_animating(&self) -> bool {
+        false
+    }
+
     /// Returns the exact native self-clip admitted by the retained property
     /// tree. Native wrappers must forward this to their embedded `Element`;
     /// custom hosts remain unsupported unless they can provide an equivalent
@@ -2418,13 +2425,6 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                     }]
                     .into(),
                     ops: ops.into(),
-                    clip_nodes: Vec::new(),
-                    effect_nodes: Vec::new(),
-                    transform_nodes: Vec::new(),
-                    layout_position_nodes: Vec::new(),
-                    visual_offset_nodes: Vec::new(),
-                    scroll_nodes: Vec::new(),
-                    owner_property_states: Vec::new(),
                     owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                         owner,
                         parent: None,
@@ -2923,13 +2923,6 @@ impl PreparedCustomLeafPaint {
             }]
             .into(),
             ops: vec![self.op].into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                 owner,
                 parent: None,
@@ -3165,13 +3158,6 @@ impl PreparedCustomWrapperPaint {
             }]
             .into(),
             ops: vec![crate::view::paint::PaintOp::DrawRect(fill.op)].into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                 owner,
                 parent: None,
@@ -4953,6 +4939,7 @@ pub struct Element {
     backface_culled: bool,
     foreground_color: Color,
     opacity: f32,
+    opacity_is_animating: bool,
     scroll_direction: ScrollDirection,
     scroll_window: Option<crate::ui::VerticalScrollWindow>,
     /// Lays out the in-flow children in place of `computed_style.layout`.
@@ -6487,13 +6474,6 @@ impl ElementTrait for Element {
                 }]
                 .into(),
                 ops: ops.into(),
-                clip_nodes: Vec::new(),
-                effect_nodes: Vec::new(),
-                transform_nodes: Vec::new(),
-                layout_position_nodes: Vec::new(),
-                visual_offset_nodes: Vec::new(),
-                scroll_nodes: Vec::new(),
-                owner_property_states: Vec::new(),
                 owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                     owner,
                     parent: None,
@@ -6621,6 +6601,10 @@ impl ElementTrait for Element {
             has_border: border_width_sum > 0.0,
             is_scroll_container: self.scroll_direction != ScrollDirection::None,
         }
+    }
+
+    fn opacity_is_animating(&self) -> bool {
+        self.opacity_is_animating
     }
 
     fn has_active_animator(&self) -> bool {

@@ -248,6 +248,10 @@ impl Text {
         });
     }
 
+    pub(crate) fn set_opacity_is_animating(&mut self, is_animating: bool) {
+        self.opacity_is_animating = is_animating;
+    }
+
     pub fn set_opacity(&mut self, opacity: f32) {
         if self.opacity.to_bits() == opacity.to_bits() {
             return;

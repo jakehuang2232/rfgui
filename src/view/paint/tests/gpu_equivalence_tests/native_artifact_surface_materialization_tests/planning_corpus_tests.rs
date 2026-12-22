@@ -26,7 +26,7 @@ fn fixture(scene: Scene) -> Fixture {
     fixture
 }
 
-fn record(fixture: &Fixture) -> PaintArtifact {
+fn record(fixture: &Fixture) -> RecordedFrame {
     let (properties, generations) = sync_identity(&fixture.arena, &fixture.roots);
     record_surface_dag_frame_artifact(&fixture.arena, &fixture.roots, &properties, &generations)
 }

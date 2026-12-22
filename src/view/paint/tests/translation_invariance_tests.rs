@@ -41,7 +41,7 @@ pub(super) fn hosted(scene: Scene) -> Moved {
 }
 
 impl Moved {
-    pub(super) fn place(&mut self, at: [f32; 2]) -> (PropertyTrees, PaintArtifact) {
+    pub(super) fn place(&mut self, at: [f32; 2]) -> (PropertyTrees, RecordedFrame) {
         for &root in &self.roots {
             let size = {
                 let node = self.arena.get(root).unwrap();

@@ -88,9 +88,17 @@ fn contents(scene: &Scene<PaintOp>) -> Vec<(GroupRefs, Vec<String>)> {
 
 /// Updates the scene and checks it against one made from scratch.
 fn update(adapter: &mut SceneAdapter, artifact: &PaintArtifact) -> Vec<SceneDelta> {
-    let update = adapter.update(artifact);
+    update_with(adapter, artifact, &PropertyTrees::default())
+}
+
+fn update_with(
+    adapter: &mut SceneAdapter,
+    artifact: &PaintArtifact,
+    properties: &PropertyTrees,
+) -> Vec<SceneDelta> {
+    let update = adapter.update(artifact, properties);
     let mut fresh = SceneAdapter::default();
-    assert_eq!(update.problems, fresh.update(artifact).problems);
+    assert_eq!(update.problems, fresh.update(artifact, properties).problems);
     assert_eq!(contents(adapter.scene()), contents(fresh.scene()));
     update.deltas
 }
@@ -205,7 +213,7 @@ fn outer_shadows_get_their_own_segment_only_where_they_escape_the_self_clip() {
     let mut adapter = SceneAdapter::default();
     let mut rest = None;
     for _ in 0..2 {
-        update(&mut adapter, &alone);
+        update_with(&mut adapter, &alone, &properties);
         let split = contents(adapter.scene());
         let clips: Vec<_> = split.iter().map(|(groups, _)| groups.clip).collect();
         assert_eq!(clips, [None, self_clip]);
@@ -214,7 +222,7 @@ fn outer_shadows_get_their_own_segment_only_where_they_escape_the_self_clip() {
         let rest = *rest.get_or_insert(segments(adapter.scene())[1]);
         assert_eq!(segments(adapter.scene())[1], rest);
 
-        update(&mut adapter, &accompanied);
+        update_with(&mut adapter, &accompanied, &properties);
         let whole = contents(adapter.scene());
         assert_eq!(whole.len(), 2);
         assert!(
@@ -237,7 +245,10 @@ fn malformed_parts_are_left_out_alone() {
     let mut check = |broken: &PaintArtifact, problem, expected: Vec<_>| {
         // An unchanged artifact is just as broken in the next frame.
         for _ in 0..2 {
-            assert_eq!(adapter.update(broken).problems, [problem]);
+            assert_eq!(
+                adapter.update(broken, &PropertyTrees::default()).problems,
+                [problem]
+            );
             assert_eq!(contents(adapter.scene()), expected);
         }
         update(&mut adapter, &healthy);

@@ -5,7 +5,6 @@ mod order_cache;
 pub(super) mod topology_cache;
 mod materialized_blocks;
 mod artifact_blocks;
-mod scope_cache;
 pub(super) mod subtree_cache;
 use super::{
     PaintArtifact, PaintChunkMetadata, PaintContentRevision, PaintCoverageItem,
@@ -26,16 +25,10 @@ pub(crate) struct RecordingCache {
     pub(super) topology: topology_cache::TopologyCache,
     replayed_subtrees: FxHashMap<usize, (Arc<subtree_cache::Snapshot>, u64)>,
     order_paths: FxHashMap<NodeKey, (Arc<[usize]>, bool)>,
-    pub(super) property_closure:
-        Option<super::frame_recorder::property_closure_cache::PropertyClosureCache>,
-    pub(crate) property_closure_hits: usize,
-    scope_store: Option<scope_cache::ScopedSnapshotStore>,
-    pub(crate) scope_store_hits: usize,
-    pub(crate) scope_store_effect_updates: usize,
-    scopes: FxHashMap<NodeKey, (Arc<super::coverage_manifest::PaintOwnerScope>, bool)>,
-    pub(crate) scope_hits: usize,
     requires_full_walk: bool,
     metadata: FxHashMap<NodeKey, (u64, Arc<PaintNodePlan<PaintChunkMetadata>>)>,
+    /// The metadata of an owner that draws nothing.
+    nothing: Arc<PaintNodePlan<PaintChunkMetadata>>,
     requests: FxHashMap<NodeKey, Request>,
     unique_schedule: Option<super::shared_sequence::SharedSequence<PaintCoverageItem>>,
     pub(crate) hits: usize,
@@ -87,47 +80,13 @@ impl RecordingCache {
         self.requests.clear();
         self.hits = 0;
         self.misses = 0;
-        self.scope_hits = 0;
-        self.scope_store_hits = 0;
-        self.scope_store_effect_updates = 0;
-        self.property_closure_hits = 0;
         for (_, seen) in self.order_paths.values_mut() {
-            *seen = false;
-        }
-        for (_, seen) in self.scopes.values_mut() {
             *seen = false;
         }
         for entry in self.entries.values_mut() {
             entry.seen = false;
         }
     }
-    /// Fresh scope construction has already read current canonical topology,
-    /// owner endpoints and complete clip/effect chains. Reuse immutable storage
-    /// only after exact comparison; a changed parent rebuilds its descendants.
-    pub(super) fn intern_scope(
-        &mut self,
-        fresh: super::coverage_manifest::PaintOwnerScope,
-    ) -> Arc<super::coverage_manifest::PaintOwnerScope> {
-        let owner = fresh.topology.owner;
-        if let Some((old, seen)) = self.scopes.get_mut(&owner) {
-            if old.same_live_inputs(&fresh) {
-                *seen = true;
-                self.scope_hits += 1;
-                return old.clone();
-            }
-        }
-        super::work_profile::count("owner_scope_updates", 1);
-        let scope = Arc::new(fresh);
-        self.scopes.insert(owner, (scope.clone(), true));
-        scope
-    }
-
-    /// Allocation hint only. Every current owner/edge is still walked and
-    /// validated; accepted-frame pruning keeps this tied to the last frame.
-    pub(super) fn owner_capacity_hint(&self) -> usize {
-        self.scopes.len()
-    }
-
     pub(crate) fn require_full_walk(&mut self) {
         self.requires_full_walk = true;
     }
@@ -171,6 +130,12 @@ impl RecordingCache {
             );
         }
     }
+    /// `owner` draws nothing of its own this frame.
+    pub(crate) fn undrawn(&mut self, owner: NodeKey, stable: u64) {
+        let nothing = self.nothing.clone();
+        self.metadata.insert(owner, (stable, nothing));
+    }
+
     /// Once every node has passed preflight, immutable native hooks can fill
     /// exactly that schedule. An unknown host keeps the original second walk.
     pub(crate) fn materialize(
@@ -301,8 +266,8 @@ impl RecordingCache {
             }
         }
         // Validate the complete replacement before touching the manifest.
-        // Success changes only ops: all metadata, order and live scope proofs
-        // remain literally the preflight values, with no clone/recomparison.
+        // Success changes only ops: all metadata and order remain literally
+        // the preflight values, with no clone/recomparison.
         let same_ids = self.unique_schedule.as_ref().is_some_and(|previous| {
             previous.equivalent_with(&preflight.items, |a, b| match (a, b) {
                 (
@@ -422,12 +387,9 @@ impl RecordingCache {
         // Hidden, removed, rejected and no-longer-recordable owners lose their
         // strong resource references at this frame boundary, not at a high-water mark.
         self.entries.retain(|_, entry| accepted && entry.seen);
-        self.scopes.retain(|_, (_, seen)| accepted && *seen);
         self.order_paths.retain(|_, (_, seen)| accepted && *seen);
         if !accepted {
-            self.scope_store = None;
             self.unique_schedule = None;
-            self.property_closure = None;
         }
         self.metadata.clear();
         self.requests.clear();

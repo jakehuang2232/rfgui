@@ -1,17 +1,100 @@
-//! Property nodes read from an artifact's snapshots, for artifacts made by
-//! hand.
+//! A recording with the property nodes to draw it with, for tests that change
+//! either of them by hand.
+
+use std::ops::{Deref, DerefMut};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::view::compositor::PropertyTrees;
 use crate::view::compositor::property_tree::{
-    ClipNodeId, ClipNodeSnapshot, EffectNodeId, EffectNodeSnapshot, LayoutPositionNodeId,
-    LayoutPositionNodeSnapshot, ScrollNodeId, ScrollNodeSnapshot, TransformNodeId,
-    TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
+    ClipNodeId, ClipNodeRole, ClipNodeSnapshot, EffectNodeId, EffectNodeSnapshot,
+    LayoutPositionNodeId, LayoutPositionNodeSnapshot, PropertyTreeState, ScrollNodeId,
+    ScrollNodeSnapshot, TransformNodeId, TransformNodeSnapshot, VisualOffsetNodeId,
+    VisualOffsetNodeSnapshot,
 };
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::node_arena::NodeKey;
 use crate::view::paint::PaintArtifact;
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RecordedFrame {
+    pub(crate) artifact: PaintArtifact,
+    pub(crate) clip_nodes: Vec<ClipNodeSnapshot>,
+    pub(crate) effect_nodes: Vec<EffectNodeSnapshot>,
+    pub(crate) transform_nodes: Vec<TransformNodeSnapshot>,
+    pub(crate) layout_position_nodes: Vec<LayoutPositionNodeSnapshot>,
+    pub(crate) visual_offset_nodes: Vec<VisualOffsetNodeSnapshot>,
+    pub(crate) scroll_nodes: Vec<ScrollNodeSnapshot>,
+    pub(crate) owner_property_states: Vec<OwnerPropertyState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnerPropertyState {
+    pub(crate) owner: NodeKey,
+    pub(crate) paint: PropertyTreeState,
+    pub(crate) descendants: PropertyTreeState,
+}
+
+impl RecordedFrame {
+    /// With all nodes of `trees`, ordered by owner.
+    pub(crate) fn new(artifact: PaintArtifact, trees: &PropertyTrees) -> Self {
+        let clip = |id: &ClipNodeId| (id.owner, id.role == ClipNodeRole::ContentsClip);
+        let clips = sorted(trees.clips.keys(), clip);
+        let effects = sorted(trees.effects.keys(), |id| id.0);
+        let transforms = sorted(trees.transforms.keys(), |id| id.0);
+        let positions = sorted(trees.layout_positions.keys(), |id| id.0);
+        let visuals = sorted(trees.visual_offsets.keys(), |id| id.0);
+        let scrolls = sorted(trees.scrolls.keys(), |id| id.0);
+        let states = sorted(trees.states.iter().map(|(owner, _)| owner), |owner| *owner);
+        Self {
+            artifact,
+            clip_nodes: nodes(clips, |id| trees.clip_node_snapshot_for(id)),
+            effect_nodes: nodes(effects, |id| trees.effect_node_snapshot_for(id)),
+            transform_nodes: nodes(transforms, |id| trees.transform_snapshot_for(id)),
+            layout_position_nodes: nodes(positions, |id| trees.layout_position_snapshot_for(id)),
+            visual_offset_nodes: nodes(visuals, |id| trees.visual_offset_snapshot_for(id)),
+            scroll_nodes: nodes(scrolls, |id| trees.scroll_snapshot_for(id)),
+            owner_property_states: nodes(states, |owner| {
+                let state = trees.node_state_for(owner)?;
+                Some(OwnerPropertyState {
+                    owner,
+                    paint: state.paint,
+                    descendants: state.descendants,
+                })
+            }),
+        }
+    }
+}
+
+fn sorted<'a, K: Copy + 'a, O: Ord>(
+    ids: impl Iterator<Item = &'a K>,
+    order: impl Fn(&K) -> O,
+) -> Vec<K> {
+    let mut ids: Vec<K> = ids.copied().collect();
+    ids.sort_unstable_by_key(order);
+    ids
+}
+
+fn nodes<K, N>(ids: Vec<K>, node: impl Fn(K) -> Option<N>) -> Vec<N> {
+    let nodes = ids.into_iter().map(node);
+    nodes.map(|node| node.expect("a node of its own")).collect()
+}
+
+impl Deref for RecordedFrame {
+    type Target = PaintArtifact;
+
+    fn deref(&self) -> &PaintArtifact {
+        &self.artifact
+    }
+}
+
+impl DerefMut for RecordedFrame {
+    fn deref_mut(&mut self) -> &mut PaintArtifact {
+        &mut self.artifact
+    }
+}
+
+/// The nodes of a [`RecordedFrame`], by id.
 pub(crate) struct ArtifactProperties {
     transforms: FxHashMap<TransformNodeId, TransformNodeSnapshot>,
     clips: FxHashMap<ClipNodeId, ClipNodeSnapshot>,
@@ -23,7 +106,7 @@ pub(crate) struct ArtifactProperties {
 }
 
 impl ArtifactProperties {
-    pub(crate) fn new(artifact: &PaintArtifact) -> Self {
+    pub(crate) fn new(artifact: &RecordedFrame) -> Self {
         Self {
             transforms: by_id(&artifact.transform_nodes, |node| node.id),
             clips: by_id(&artifact.clip_nodes, |node| node.id),

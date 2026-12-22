@@ -16,9 +16,9 @@ use super::{
     PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId, PaintContentRevision, PaintOp,
     PaintOwnerSnapshot, PaintPayloadIdentity, shared_sequence::SharedSequence,
 };
-use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::delta::{SceneDelta, SceneError};
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
+use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::frame_graph::scene::snap_chain::SnapNode;
 use crate::view::frame_graph::scene::{Command, CommandId, OrderItem, Scene, SegmentId};
 use crate::view::frame_graph::schedule::command::ContentVersion;
@@ -26,10 +26,10 @@ use crate::view::node_arena::NodeKey;
 use outer_shadows::exact_self_clip_shadow_prefix_len;
 use traits::command_traits;
 
-#[cfg(test)]
-pub(crate) mod artifact_properties;
 pub(crate) mod draw;
 mod outer_shadows;
+#[cfg(test)]
+pub(crate) mod recorded_frame;
 pub(crate) mod traits;
 
 #[derive(Default)]
@@ -112,8 +112,12 @@ impl SceneAdapter {
         &self.scene
     }
 
-    /// Makes the scene match `artifact`.
-    pub(crate) fn update(&mut self, artifact: &PaintArtifact) -> SceneUpdate {
+    /// Makes the scene match `artifact`, which was recorded with `properties`.
+    pub(crate) fn update(
+        &mut self,
+        artifact: &PaintArtifact,
+        properties: &impl PropertySource,
+    ) -> SceneUpdate {
         let mut problems = Vec::new();
         self.sync_owners(artifact, &mut problems);
         let changed = self.chunks.take();
@@ -126,7 +130,7 @@ impl SceneAdapter {
                     self.sync_source(artifact, source, after, &mut problems);
                 }
             }
-            None => self.sync_everything(artifact, &mut problems),
+            None => self.sync_everything(artifact, properties, &mut problems),
         }
         self.chunks = problems.is_empty().then(|| artifact.chunks.clone());
         SceneUpdate {
@@ -174,8 +178,13 @@ impl SceneAdapter {
     }
 
     /// Compares every segment with the scene.
-    fn sync_everything(&mut self, artifact: &PaintArtifact, problems: &mut Vec<AdapterProblem>) {
-        let sources = segment_sources(artifact, problems);
+    fn sync_everything(
+        &mut self,
+        artifact: &PaintArtifact,
+        properties: &impl PropertySource,
+        problems: &mut Vec<AdapterProblem>,
+    ) {
+        let sources = segment_sources(artifact, properties, problems);
 
         // Everything gone leaves first, so that what is left keeps its
         // neighbours and does not look moved.
@@ -346,6 +355,7 @@ fn bounds_bits(chunk: &PaintChunk) -> [u32; 4] {
 /// Every segment the scene should have, in paint order.
 fn segment_sources<'a>(
     artifact: &'a PaintArtifact,
+    properties: &impl PropertySource,
     problems: &mut Vec<AdapterProblem>,
 ) -> Vec<SegmentSource<'a>> {
     let mut sources = Vec::with_capacity(artifact.chunks.len());
@@ -359,13 +369,14 @@ fn segment_sources<'a>(
             problems.push(AdapterProblem::DuplicateChunk(chunk.id));
             continue;
         }
-        if let Some(shadows) = exact_self_clip_shadow_prefix_len(artifact, chunk) {
+        if let Some(shadows) = exact_self_clip_shadow_prefix_len(artifact, properties, chunk) {
             sources.push(SegmentSource {
                 chunk,
                 role: SegmentRole::OuterShadow,
                 ops: 0..shadows,
+                // Nothing is above the clip.
                 groups: GroupRefs {
-                    clip: clip_above(artifact, chunk),
+                    clip: None,
                     ..source.groups
                 },
             });
@@ -428,14 +439,6 @@ fn changed_sources<'a>(
         index += 1;
     }
     Some(changed)
-}
-
-/// The clip the chunk's own clip hangs from.
-fn clip_above(artifact: &PaintArtifact, chunk: &PaintChunk) -> Option<ClipNodeId> {
-    let mut clips = artifact.clip_nodes.iter();
-    clips
-        .find(|clip| Some(clip.id) == chunk.properties.clip)?
-        .parent
 }
 
 fn snap_node(snapshot: &PaintOwnerSnapshot) -> SnapNode {

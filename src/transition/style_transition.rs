@@ -382,6 +382,12 @@ impl StyleTransitionPlugin {
         Ok(())
     }
 
+    /// Whether a transition of `field` has yet to end.
+    pub(crate) fn is_running(&self, target: TrackTarget, field: StyleField) -> bool {
+        let channel = field.channel_id();
+        self.tracks.contains_key(&TrackKey { target, channel })
+    }
+
     pub fn take_samples(&mut self) -> Vec<StyleSample> {
         std::mem::take(&mut self.frame_samples)
     }

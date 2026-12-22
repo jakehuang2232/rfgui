@@ -83,7 +83,7 @@ impl<'a> Renderers<'a> {
     }
 
     /// What both draw, the one that keeps its targets first.
-    fn draw_both(&mut self, artifact: &PaintArtifact, view: &View) -> Result<[Vec<u8>; 2], String> {
+    fn draw_both(&mut self, artifact: &RecordedFrame, view: &View) -> Result<[Vec<u8>; 2], String> {
         let (kept, _) = self.keeping.draw(self.gpu, artifact, view, BUDGET)?;
         self.fresh.scene = PlannedScene::default();
         let (fresh, _) = self.fresh.draw(self.gpu, artifact, view, 0)?;
@@ -93,7 +93,7 @@ impl<'a> Renderers<'a> {
     fn draw(
         &mut self,
         label: &str,
-        artifact: &PaintArtifact,
+        artifact: &RecordedFrame,
         view: &View,
     ) -> Result<Vec<u8>, String> {
         let [kept, fresh] = self.draw_both(artifact, view)?;
@@ -107,7 +107,7 @@ impl<'a> Renderers<'a> {
     pub(super) fn difference(
         &mut self,
         label: &str,
-        artifact: &PaintArtifact,
+        artifact: &RecordedFrame,
         view: &View,
     ) -> Option<u8> {
         let drawn = self.draw_both(artifact, view);
@@ -133,8 +133,8 @@ impl<'a> Renderers<'a> {
         tree: &RsxNode,
         offsets: &[f32],
         scale: f32,
-        is_ready: impl Fn(&PaintArtifact) -> bool,
-    ) -> Result<PaintArtifact, String> {
+        is_ready: impl Fn(&RecordedFrame) -> bool,
+    ) -> Result<RecordedFrame, String> {
         let [width, height] = EXTENT.map(|size| (size as f32 * scale) as u32);
         let mut viewport = Viewport::new();
         for frame in 0..400 {
@@ -177,7 +177,7 @@ fn scrolled_content_draws_the_same_from_any_offset() -> Result<(), String> {
     let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
     let _cleanup = TextGpuCleanup;
     let tree = trees::scrolled();
-    let has_all = |artifact: &PaintArtifact| {
+    let has_all = |artifact: &RecordedFrame| {
         let is_svg = |op: &PaintOp| matches!(op, PaintOp::PreparedSvg(_));
         artifact.ops.iter().any(is_svg)
     };

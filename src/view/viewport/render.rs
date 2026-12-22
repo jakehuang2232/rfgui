@@ -964,22 +964,6 @@ impl Viewport {
                 .expect("surface present sink should register");
         }
         crate::view::paint::work_profile::count(
-            "owner_scope_replays",
-            self.compositor.recording_cache.scope_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "scope_store_replays",
-            self.compositor.recording_cache.scope_store_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "scope_store_effect_updates",
-            self.compositor.recording_cache.scope_store_effect_updates,
-        );
-        crate::view::paint::work_profile::count(
-            "property_closure_replays",
-            self.compositor.recording_cache.property_closure_hits,
-        );
-        crate::view::paint::work_profile::count(
             "record_replays",
             self.compositor.recording_cache.hits,
         );

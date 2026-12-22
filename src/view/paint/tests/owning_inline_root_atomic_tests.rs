@@ -26,7 +26,7 @@ fn owning_inline_root_atomic_move_and_paint_refresh_preserve_authority_and_order
     fn record(
         arena: &NodeArena,
         roots: &[NodeKey],
-    ) -> (PaintArtifact, Vec<(NodeKey, PaintChunkRole)>) {
+    ) -> (RecordedFrame, Vec<(NodeKey, PaintChunkRole)>) {
         let (properties, generations) = sync_identity(arena, roots);
         let artifact = whole_frame_artifact(arena, roots, &properties, &generations);
         let order = artifact

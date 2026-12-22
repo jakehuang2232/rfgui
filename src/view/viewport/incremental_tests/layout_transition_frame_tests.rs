@@ -1,11 +1,15 @@
 //! Layout transitions frame by frame: a position sample is placed in the
 //! frame that takes it, and a size transition settles on a fractional size.
+//! An opacity transition keeps its group until it is over.
 
 use super::super::Viewport;
-use crate::style::{Layout, Length, Position, ScrollDirection, Transition, TransitionProperty};
+use crate::style::{
+    Animation, Animator, Keyframe, Layout, Length, Opacity, ParsedValue, Position, PropertyId,
+    ScrollDirection, Style, Transition, TransitionProperty,
+};
 use crate::ui::{RsxNode, rsx};
 use crate::view::Element as HostElement;
-use crate::view::compositor::property_tree::ScrollNodeId;
+use crate::view::compositor::property_tree::{EffectNodeId, ScrollNodeId};
 
 /// A scrolling box around tall content, whose absolute child moves to
 /// `left` with a transition, as a slider thumb does.
@@ -129,4 +133,67 @@ fn a_height_transition_to_a_fractional_height_settles() {
         })
         .collect::<Vec<_>>();
     assert!(!relaid.iter().any(|&r| r), "a new transition: {relaid:?}");
+}
+
+/// A box that may fade, around another one.
+fn fading(opacity: f32, transition: Vec<Transition>, animator: Option<Animator>) -> RsxNode {
+    rsx! {
+        <HostElement style={{
+            width: Length::px(40.0),
+            height: Length::px(40.0),
+            opacity: Opacity::new(opacity),
+            transition: transition,
+            animator: animator,
+        }}>
+            <HostElement style={{ width: Length::px(20.0), height: Length::px(20.0) }} />
+        </HostElement>
+    }
+}
+
+/// The opacity of the group the root is, if it is one.
+fn group_opacity(viewport: &Viewport) -> Option<f32> {
+    let id = EffectNodeId(viewport.scene.ui_root_keys[0]);
+    let effects = &viewport.compositor.property_trees.effects;
+    effects.get(&id).map(|node| node.opacity)
+}
+
+/// Whether the opacity passes 1 or stays there, the group is only made and
+/// removed once.
+#[test]
+fn a_group_lasts_as_long_as_its_opacity_animates() {
+    let mut viewport = Viewport::new();
+    viewport.set_size(300, 200);
+    viewport.set_use_incremental_commit(true);
+    let transition = || vec![Transition::new(TransitionProperty::Opacity, 1000).linear()];
+    let [opaque, faded] = [1.0, 0.5].map(|opacity| fading(opacity, transition(), None));
+    let at = |viewport: &mut Viewport, scene: &RsxNode, now| {
+        frame(viewport, scene, 0.0, now);
+        group_opacity(viewport)
+    };
+    assert_eq!(at(&mut viewport, &opaque, 0.0), None);
+    assert_eq!(at(&mut viewport, &faded, 0.0), Some(1.0));
+    assert_eq!(at(&mut viewport, &faded, 0.5), Some(0.75));
+    assert_eq!(at(&mut viewport, &faded, 1.0), Some(0.5));
+    assert_eq!(at(&mut viewport, &opaque, 2.0), Some(0.5));
+    assert_eq!(at(&mut viewport, &opaque, 3.0), None);
+
+    let keyframe = |progress, opacity| {
+        let mut style = Style::new();
+        style.insert(
+            PropertyId::Opacity,
+            ParsedValue::Opacity(Opacity::new(opacity)),
+        );
+        Keyframe::new(progress, style)
+    };
+    let keyframes = [(0.0, 0.5), (0.25, 1.0), (0.75, 1.0), (1.0, 0.5)];
+    let animation = Animation::new(keyframes.map(|(at, opacity)| keyframe(at, opacity)));
+    let animator = Animator::new([animation.duration(1000).linear()]);
+    let animated = fading(1.0, Vec::new(), Some(animator));
+    let mut viewport = Viewport::new();
+    viewport.set_size(300, 200);
+    viewport.set_use_incremental_commit(true);
+    assert_eq!(at(&mut viewport, &animated, 0.0), Some(0.5));
+    assert_eq!(at(&mut viewport, &animated, 0.25), Some(1.0));
+    assert_eq!(at(&mut viewport, &animated, 0.5), Some(1.0));
+    assert_eq!(at(&mut viewport, &animated, 1.5), None);
 }

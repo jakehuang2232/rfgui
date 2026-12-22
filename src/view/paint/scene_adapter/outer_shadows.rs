@@ -1,18 +1,20 @@
 //! The outer shadows of a clipped element, which its own clip leaves alone.
 
 use crate::view::compositor::property_tree::{
-    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, PropertyTreeState,
+    ClipBehavior, ClipNodeId, ClipNodeRole, PropertyTreeState,
 };
+use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::paint::{
     PaintArtifact, PaintChunk, PaintChunkRole, PaintNodePhase, PaintOp, PaintOwnerSnapshot,
     PaintPayloadIdentity, PaintPropertyScope,
 };
 
-/// How many outer shadows start `chunk` when its owner replaces the clip above
-/// it with one of its own. The shadows draw with the clip above, and the rest
-/// with the new one. Only a lone element with exactly that one clip counts.
+/// How many outer shadows start `chunk` when its owner has a clip of its own.
+/// The shadows draw without it. Only a lone element with exactly that one clip
+/// counts.
 pub(super) fn exact_self_clip_shadow_prefix_len(
     artifact: &PaintArtifact,
+    properties: &impl PropertySource,
     chunk: &PaintChunk,
 ) -> Option<usize> {
     if artifact.chunks.len() != 1
@@ -25,7 +27,6 @@ pub(super) fn exact_self_clip_shadow_prefix_len(
                 ..
             }] if *owner == chunk.owner
         )
-        || !artifact.effect_nodes.is_empty()
         || chunk.id.scope != PaintPropertyScope::SelfPaint
         || chunk.id.phase != PaintNodePhase::BeforeChildren
         || chunk.id.slot != 0
@@ -33,24 +34,18 @@ pub(super) fn exact_self_clip_shadow_prefix_len(
         return None;
     }
 
-    let self_clip = ClipNodeId {
+    let own_clip = |role| ClipNodeId {
         owner: chunk.owner,
-        role: ClipNodeRole::SelfClip,
+        role,
     };
-    let [clip] = artifact.clip_nodes.as_slice() else {
-        return None;
-    };
-    if *clip
-        != (ClipNodeSnapshot {
-            id: self_clip,
-            owner: chunk.owner,
-            parent: None,
-            geometry: clip.geometry,
-            behavior: ClipBehavior::Replace,
-            mask_scope: clip.mask_scope,
-            generation: clip.generation,
-        })
+    let self_clip = own_clip(ClipNodeRole::SelfClip);
+    let clip = properties.clip(self_clip)?;
+    if clip.parent.is_some()
+        || clip.behavior != ClipBehavior::Replace
         || clip.generation == 0
+        || properties
+            .clip(own_clip(ClipNodeRole::ContentsClip))
+            .is_some()
         || !chunk.properties.legacy_boundary_eq(PropertyTreeState {
             clip: Some(self_clip),
             ..Default::default()

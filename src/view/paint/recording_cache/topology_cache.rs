@@ -72,6 +72,12 @@ pub(crate) struct TopologyCache {
     entry: Option<Entry>,
 }
 impl TopologyCache {
+    /// Of the last frame, as far as it is known.
+    pub(crate) fn owner_count(&self) -> usize {
+        let entry = self.entry.as_ref();
+        entry.map_or(0, |entry| entry.snapshot.owner_parents.len())
+    }
+
     pub(crate) fn replay(
         &mut self,
         arena: &NodeArena,

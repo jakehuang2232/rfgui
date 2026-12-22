@@ -6,7 +6,7 @@ const HOST_OFFSET: [f32; 2] = [3.5, -2.25];
 
 type Fixture = (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker);
 
-fn record((arena, root, properties, generations): Fixture) -> PaintArtifact {
+fn record((arena, root, properties, generations): Fixture) -> RecordedFrame {
     record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations)
 }
 

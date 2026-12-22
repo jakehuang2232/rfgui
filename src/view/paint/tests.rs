@@ -30,6 +30,7 @@ use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::scene::targets::{DrawState, Entry};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::node_arena::{Node, NodeArena, NodeKey};
+use crate::view::paint::scene_adapter::recorded_frame::RecordedFrame;
 use crate::view::render_pass::draw_rect_pass::{
     DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectRenderMode,
 };
@@ -916,13 +917,6 @@ impl ElementTrait for MalformedRecordingHost {
             }]
             .into(),
             ops: Vec::new().into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: Vec::new(),
         })
     }
@@ -991,7 +985,7 @@ fn rect_phase_op(x: f32, color: [f32; 4]) -> DrawRectOp {
     }
 }
 
-fn image_artifact() -> PaintArtifact {
+fn image_artifact() -> RecordedFrame {
     let pixels: Arc<[u8]> = Arc::from([
         255_u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
     ]);
@@ -1026,7 +1020,7 @@ fn unique_synthetic_owner(artifact: &PaintArtifact) -> NodeKey {
 }
 
 fn add_inherited_contents_clip(
-    artifact: &mut PaintArtifact,
+    artifact: &mut RecordedFrame,
     logical_scissor: [u32; 4],
 ) -> ClipNodeId {
     let owner = unique_synthetic_owner(artifact);
@@ -1059,38 +1053,13 @@ fn add_inherited_contents_clip(
     id
 }
 
-fn nested_effect_artifact(
-    parent_opacity: f32,
-    child_opacity: f32,
-) -> (PaintArtifact, NodeKey, NodeKey) {
-    let mut arena = new_test_arena();
-    let parent = commit_element(
-        &mut arena,
-        Box::new(leaf_element(
-            0x6b00,
-            Color::rgb(200, 20, 30),
-            parent_opacity,
-            false,
-        )),
-    );
-    let mut child_element = leaf_element(0x6b01, Color::rgb(20, 200, 30), child_opacity, false);
-    child_element.set_position(0.0, 0.0);
-    let child = commit_child(&mut arena, parent, Box::new(child_element));
-    let (measure, place) = constraints();
-    measure_and_place(&mut arena, parent, measure, place);
-    let roots = [parent];
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
-    (artifact, parent, child)
-}
-
 /// The whole frame as it lands in the viewport.
 fn whole_frame_artifact(
     arena: &NodeArena,
     roots: &[NodeKey],
     properties: &PropertyTrees,
     generations: &PaintGenerationTracker,
-) -> PaintArtifact {
+) -> RecordedFrame {
     let artifact = record_surface_dag_frame_artifact(arena, roots, properties, generations);
     placed::with_placed_chunks(artifact, 1.0)
 }
@@ -1128,7 +1097,7 @@ fn root_view(incoming_scissor: Option<[u32; 4]>) -> View {
 /// What a frame of `artifact` draws into the target of `root_view`, in
 /// order. Nothing in it may need a target of its own.
 fn root_draws(
-    artifact: &PaintArtifact,
+    artifact: &RecordedFrame,
     incoming_scissor: Option<[u32; 4]>,
 ) -> Vec<(PaintOp, DrawState)> {
     let mut planned = scene_tests::frames::PlannedScene::default();
@@ -2281,7 +2250,7 @@ fn hidden_element_subtree(root_id: u64, child_id: u64) -> (NodeArena, NodeKey, N
     (arena, root, child)
 }
 
-pub(crate) fn exact_self_clip_shadow_artifact() -> PaintArtifact {
+pub(crate) fn exact_self_clip_shadow_artifact() -> RecordedFrame {
     let (arena, roots) = anchor_parent_self_clip_shadow_root();
     let mut properties = PropertyTrees::default();
     properties.sync(&arena, &roots);

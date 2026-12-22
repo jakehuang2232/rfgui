@@ -1070,6 +1070,10 @@ impl ElementTrait for Svg {
         self.element.retained_paint_properties()
     }
 
+    fn opacity_is_animating(&self) -> bool {
+        self.element.opacity_is_animating()
+    }
+
     fn tick_post_layout_animation_frame(&mut self, now: crate::time::Instant) -> super::DirtyFlags {
         self.element.tick_post_layout_animation_frame(now)
     }
@@ -1241,13 +1245,6 @@ impl ElementTrait for Svg {
                     }]
                     .into(),
                     ops: ops.into(),
-                    clip_nodes: Vec::new(),
-                    effect_nodes: Vec::new(),
-                    transform_nodes: Vec::new(),
-                    layout_position_nodes: Vec::new(),
-                    visual_offset_nodes: Vec::new(),
-                    scroll_nodes: Vec::new(),
-                    owner_property_states: Vec::new(),
                     owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
                         owner,
                         parent: None,

@@ -17,14 +17,10 @@ fn retained_metadata_requires_current_commands_and_failed_frames_release_blocks(
         &generations,
         &mut recording,
     );
-    let scope = recording.scopes[&root].0.clone();
     let metadata = recording.entries[&root].metadata.before_children[0].clone();
     let observation = || PaintCoverageItem::ArtifactChunk {
         order: Default::default(),
         chunk: metadata.clone(),
-        owner_scope: scope.clone(),
-        clip_snapshot: Arc::from([]),
-        effect_snapshot: Arc::from([]),
         ops: None,
     };
     // Storage-only input: repeated observations exercise block reuse. Normal

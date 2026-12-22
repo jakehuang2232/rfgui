@@ -28,7 +28,7 @@ use crate::view::frame_graph::scene::{
 };
 use crate::view::frame_graph::schedule::command::{ContentVersion, EffectSet, Permits};
 use crate::view::node_arena::NodeKey;
-use crate::view::paint::scene_adapter::artifact_properties::changed;
+use crate::view::paint::scene_adapter::recorded_frame::changed;
 
 pub(in crate::view::frame_graph::scene) const VIEW: View = View {
     scale: 1.0,

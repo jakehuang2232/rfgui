@@ -154,6 +154,11 @@ impl AnimationPlugin {
         self.animators.keys().copied().collect()
     }
 
+    /// Whether an animation of `target` has yet to end.
+    pub(crate) fn is_running(&self, target: u64) -> bool {
+        self.animators.contains_key(&target)
+    }
+
     /// Samples every animation at `now_seconds`, the frame clock. Frames
     /// that never arrived are not replayed: an animation whose active
     /// interval passed in the gap is sampled as ended.

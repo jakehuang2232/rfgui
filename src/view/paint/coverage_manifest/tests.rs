@@ -7,6 +7,7 @@ use crate::view::base_component::{
     Layoutable, ShadowPaintRecordingCapability,
 };
 use crate::view::node_arena::Node;
+use crate::view::paint::PaintPropertyScope;
 
 #[derive(Clone)]
 struct PlanShape {
@@ -170,13 +171,6 @@ impl PlanHost {
             }]
             .into(),
             ops: Vec::new().into(),
-            clip_nodes: Vec::new(),
-            effect_nodes: Vec::new(),
-            transform_nodes: Vec::new(),
-            layout_position_nodes: Vec::new(),
-            visual_offset_nodes: Vec::new(),
-            scroll_nodes: Vec::new(),
-            owner_property_states: Vec::new(),
             owner_nodes: Vec::new(),
         };
         PaintNodePlan {
