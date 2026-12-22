@@ -827,6 +827,12 @@ impl Element {
         self.has_absolute_descendant_for_hit_test
     }
 
+    /// Whether something below this element may show outside of it for its
+    /// transform.
+    pub(crate) fn shows_moved_descendant(&self) -> bool {
+        self.shows_moved_descendant
+    }
+
     /// The children a hit test has to try, when the last place narrowed
     /// them down.
     pub(crate) fn hit_test_children(&self) -> Option<&[crate::view::node_arena::NodeKey]> {

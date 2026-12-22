@@ -2,7 +2,7 @@ use crate::style::ClipMode;
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::popup_stack::PopupStack;
 
-use super::{BoxModelSnapshot, Element, ElementTrait, Rect};
+use super::{BoxModelSnapshot, Element, ElementTrait, Rect, Text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HitTestSource {
@@ -34,8 +34,9 @@ struct HitTestPoint {
 }
 
 impl HitTestPoint {
-    /// Where the viewport point arrives at `key`, through its ancestors.
-    fn at_node(arena: &NodeArena, key: NodeKey, viewport_x: f32, viewport_y: f32) -> Self {
+    /// Where the viewport point arrives at `key`, through its ancestors;
+    /// `None` if one of them draws nothing there.
+    fn at_node(arena: &NodeArena, key: NodeKey, viewport_x: f32, viewport_y: f32) -> Option<Self> {
         let mut path = vec![key];
         while let Some(parent) = path.last().and_then(|&key| arena.parent_of(key)) {
             if path.len() > arena.len() {
@@ -58,10 +59,10 @@ impl HitTestPoint {
         }
         for &ancestor in path[1..].iter().rev() {
             if let Some(node) = arena.get(ancestor) {
-                point = HitTestSpaces::of(arena, node.element.as_ref(), point).children;
+                point = HitTestSpaces::of(arena, node.element.as_ref(), point)?.children;
             }
         }
-        point
+        Some(point)
     }
 }
 
@@ -75,9 +76,10 @@ struct HitTestSpaces {
 }
 
 impl HitTestSpaces {
-    fn of(arena: &NodeArena, host: &dyn ElementTrait, point: HitTestPoint) -> Self {
+    /// `None` if the transform of `host` shows none of it at `point`.
+    fn of(arena: &NodeArena, host: &dyn ElementTrait, point: HitTestPoint) -> Option<Self> {
         let mut own = point;
-        (own.x, own.y) = hit_test_point_for_node(host, point.x, point.y);
+        (own.x, own.y) = host_point_before_transform(host, point.x, point.y)?;
         let mut children = own;
         match super::host_element(host) {
             // A span its formatting context's root installs is never placed
@@ -114,7 +116,7 @@ impl HitTestSpaces {
         let is_drawn = host.box_model_snapshot().should_render;
         own.is_in_clips &= is_drawn;
         children.is_in_clips &= is_drawn;
-        Self { own, children }
+        Some(Self { own, children })
     }
 }
 
@@ -138,7 +140,7 @@ pub fn hit_test(
     hit_test_subtree(
         arena,
         root_key,
-        HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y),
+        HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y)?,
         ParentGate::Open,
     )
     .filter(|key| arena.interactive(*key))
@@ -166,7 +168,7 @@ pub fn hit_test_roots(
         .enumerate()
         .rev()
         .find_map(|(root_index, &root_key)| {
-            let point = HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y);
+            let point = HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y)?;
             hit_test_subtree(arena, root_key, point, ParentGate::Open)
                 .map(|target_key| (root_index, target_key))
         })
@@ -183,12 +185,10 @@ fn hit_test_popup_stack(
         let Some(popup_key) = arena.find_by_stable_id(stable_id) else {
             continue;
         };
-        let Some(target_key) = hit_test_subtree(
-            arena,
-            popup_key,
-            HitTestPoint::at_node(arena, popup_key, viewport_x, viewport_y),
-            ParentGate::Open,
-        ) else {
+        let point = HitTestPoint::at_node(arena, popup_key, viewport_x, viewport_y);
+        let Some(target_key) =
+            point.and_then(|point| hit_test_subtree(arena, popup_key, point, ParentGate::Open))
+        else {
             continue;
         };
         return Some(HitTestTarget {
@@ -207,7 +207,7 @@ fn hit_test_viewport_roots(
     viewport_y: f32,
 ) -> Option<HitTestTarget> {
     root_keys.iter().rev().find_map(|&root_key| {
-        let point = HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y);
+        let point = HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y)?;
         hit_test_subtree(arena, root_key, point, ParentGate::Open).map(|target_key| HitTestTarget {
             root_key,
             target_key,
@@ -244,7 +244,7 @@ fn hit_test_subtree(
         return None;
     }
 
-    let spaces = HitTestSpaces::of(arena, element, point);
+    let spaces = HitTestSpaces::of(arena, element, point)?;
     let (hit_x, hit_y) = (spaces.own.x, spaces.own.y);
     let in_self = spaces.own.is_in_clips
         && point_in_box_model(&snapshot, hit_x, hit_y)
@@ -282,24 +282,38 @@ fn hit_test_subtree(
     if hit_self { Some(key) } else { None }
 }
 
-fn hit_test_point_for_node(node: &dyn ElementTrait, x: f32, y: f32) -> (f32, f32) {
-    node.as_any()
-        .downcast_ref::<Element>()
-        .and_then(|element| element.map_viewport_to_paint_space(x, y))
-        .unwrap_or((x, y))
+/// Where `host` draws the point `(x, y)` of its parent's children, before its
+/// transform; `None` if it draws nothing there.
+pub(crate) fn host_point_before_transform(
+    host: &dyn ElementTrait,
+    x: f32,
+    y: f32,
+) -> Option<(f32, f32)> {
+    if let Some(element) = super::host_element(host) {
+        element.point_before_transform(x, y)
+    } else if let Some(text) = host.as_any().downcast_ref::<Text>() {
+        text.point_before_transform(x, y)
+    } else {
+        Some((x, y))
+    }
 }
 
 fn element_has_parent_hit_gate_escape_descendant(node: &dyn ElementTrait) -> bool {
     node.as_any()
         .downcast_ref::<Element>()
-        .is_some_and(Element::has_absolute_descendant_for_hit_test)
+        .is_some_and(|element| {
+            element.has_absolute_descendant_for_hit_test() || element.shows_moved_descendant()
+        })
 }
 
 fn element_can_escape_parent_hit_gate(node: &dyn ElementTrait) -> bool {
+    if node.has_retained_transform_surface() {
+        return true;
+    }
     let Some(element) = node.as_any().downcast_ref::<Element>() else {
         return false;
     };
-    if element.has_absolute_descendant_for_hit_test() {
+    if element.has_absolute_descendant_for_hit_test() || element.shows_moved_descendant() {
         return true;
     }
     element_is_parent_hit_gate_escape(element)

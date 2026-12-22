@@ -59,6 +59,8 @@ include!("layout_trait.rs");
 include!("impl_core.rs");
 include!("impl_scroll.rs");
 include!("impl_render.rs");
+mod moved_cull;
+pub(crate) use moved_cull::transformed_bounds;
 mod paint_recording_inputs;
 mod place_change;
 pub(crate) use place_change::take_place_change;
@@ -579,6 +581,30 @@ impl AnchorSnapshot {
     }
 }
 
+/// What an element's children are culled by, in their layout space.
+#[derive(Clone, Copy, Debug)]
+struct ChildCull {
+    /// The paint interest of those without a transform.
+    rect: Rect,
+    /// That of those with one. A transform can show them outside of any
+    /// ancestor that does not clip, so only scroll containers bound it.
+    moved: Option<Rect>,
+    /// Whether an ancestor has a transform, so that the viewport is not
+    /// where their layout space has it.
+    is_in_transform: bool,
+}
+
+/// The clips around an element's children, in their layout space.
+#[derive(Clone, Copy, Debug)]
+struct ChildClip {
+    /// All of them as if nothing had a transform, for what is anchored here
+    /// and escapes them.
+    rect: Rect,
+    /// Those inside of the innermost transform. A transform moves what is in
+    /// it against the others, which cut it once it is drawn.
+    in_transform: Rect,
+}
+
 #[derive(Default)]
 struct PlacementRuntime {
     depth: usize,
@@ -591,8 +617,8 @@ struct PlacementRuntime {
     /// by something else than after the last place.
     has_moved_context: bool,
     ancestor_stack: Vec<AnchorSnapshot>,
-    child_clip_stack: Vec<Rect>,
-    hit_test_clip_stack: Vec<Rect>,
+    child_clip_stack: Vec<ChildCull>,
+    clip_stack: Vec<ChildClip>,
     /// For each element whose children are being placed, the scroll offsets
     /// of it and every scroll container above it.
     scroll_chain_stack: Vec<[f32; 2]>,
@@ -3320,6 +3346,23 @@ pub(crate) fn compose_transform_about_origin(matrix: Mat4, origin: Vec3) -> Mat4
     Mat4::from_translation(origin) * matrix * Mat4::from_translation(-origin)
 }
 
+/// The point of the plane z = 0 that `matrix` projects to `(x, y)`; `None`
+/// if the plane is seen edge-on, or the point is behind the viewer.
+pub(crate) fn point_before_transform(matrix: Mat4, x: f32, y: f32) -> Option<(f32, f32)> {
+    let column = |column: Vec4| Vec3::new(column.x, column.y, column.w);
+    let plane = glam::Mat3::from_cols(
+        column(matrix.x_axis),
+        column(matrix.y_axis),
+        column(matrix.w_axis),
+    );
+    if plane.determinant().abs() <= 0.000_001 {
+        return None;
+    }
+    let point = plane.inverse() * Vec3::new(x, y, 1.0);
+    // One over the depth the point is drawn at.
+    (point.z > 0.0).then(|| (point.x / point.z, point.y / point.z))
+}
+
 /// CSS back-face test: the element's +z normal, carried through `matrix`,
 /// points away from the viewer. Under rotation and perspective this is the
 /// projected plane's winding reversing; a 2D mirror such as `scaleX(-1)`
@@ -4886,7 +4929,6 @@ pub struct Element {
     /// placement. This explicit test source gives the property trees their matrix.
     #[cfg(test)]
     resolved_local_transform_for_test: Option<Mat4>,
-    resolved_inverse_transform: Option<Box<Mat4>>,
     /// `backface-visibility: hidden` and the resolved transform shows the
     /// element's back: it and its subtree neither paint nor hit-test.
     backface_culled: bool,
@@ -4963,12 +5005,19 @@ pub struct Element {
     /// Whether an `AnchorParent` clip lets a descendant out of this element,
     /// as of the last place.
     lets_out_descendant: bool,
+    /// Whether something below this element has a transform, and whether
+    /// one of those may show, as of the last place.
+    has_moved_descendant: bool,
+    shows_moved_descendant: bool,
+    /// What culled those at the last place: the interest this element
+    /// inherited for them, and the one it handed on.
+    moved_cull: Option<Box<[Option<Rect>; 2]>>,
     /// Of a long child list, the children a hit can land in, in child order,
     /// as of the last place; `None` means all of them.
     hit_test_children: Option<Box<[crate::view::node_arena::NodeKey]>>,
     absolute_clip_rect: Option<Rect>,
     anchor_parent_clip_rect: Option<Rect>,
-    last_child_hit_test_clip_rect: Option<Rect>,
+    last_child_clip: Option<ChildClip>,
     /// Ancestor paint interest inherited at the last place; `None` limits
     /// children to this node's own interest.
     inherited_paint_cull_rect: Option<Rect>,
@@ -5462,8 +5511,8 @@ impl Element {
         // must see the clip scopes place_children gives in-flow children.
         let places_children = has_atomic || has_positioned || moved;
         if places_children {
-            let child_parent_hit_test_clip = self.current_child_hit_test_clip_rect();
-            self.push_hit_test_clip_scope(child_parent_hit_test_clip);
+            let child_clip = self.current_child_clip();
+            self.push_hit_test_clip_scope(child_clip);
             self.push_child_clip_scope(self.child_paint_cull_rect());
             self.push_children_scroll_scope();
         }
@@ -5569,8 +5618,8 @@ impl Element {
         // Children placed here must see the same clip scopes that
         // place_children gives in-flow children, or their should_render
         // and hit-test clips resolve against the wrong ancestor state.
-        let child_parent_hit_test_clip = self.current_child_hit_test_clip_rect();
-        self.push_hit_test_clip_scope(child_parent_hit_test_clip);
+        let child_clip = self.current_child_clip();
+        self.push_hit_test_clip_scope(child_clip);
         self.push_child_clip_scope(self.child_paint_cull_rect());
         self.push_children_scroll_scope();
 
@@ -5969,68 +6018,20 @@ impl Element {
         self.border_radii.to_array()
     }
 
-    pub(crate) fn map_viewport_to_paint_space(
-        &self,
-        viewport_x: f32,
-        viewport_y: f32,
-    ) -> Option<(f32, f32)> {
-        let inverse = *self.resolved_inverse_transform.as_deref()?;
-        let mapped = inverse * Vec4::new(viewport_x, viewport_y, 0.0, 1.0);
-        let w = if mapped.w.abs() <= 0.000_001 {
-            1.0
-        } else {
-            mapped.w
-        };
-        Some((mapped.x / w, mapped.y / w))
-    }
-
-    fn transformed_bounding_rect_for_rect(&self, rect: Rect) -> Rect {
-        let Some(&matrix) = self.resolved_transform.as_deref() else {
-            return rect;
-        };
-        let corners = [
-            Vec3::new(rect.x, rect.y, 0.0),
-            Vec3::new(rect.x + rect.width.max(0.0), rect.y, 0.0),
-            Vec3::new(
-                rect.x + rect.width.max(0.0),
-                rect.y + rect.height.max(0.0),
-                0.0,
-            ),
-            Vec3::new(rect.x, rect.y + rect.height.max(0.0), 0.0),
-        ];
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for corner in corners {
-            let transformed = matrix * corner.extend(1.0);
-            let w = if transformed.w.abs() <= 0.000_001 {
-                1.0
-            } else {
-                transformed.w
-            };
-            let x = transformed.x / w;
-            let y = transformed.y / w;
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-        }
-        Rect {
-            x: min_x,
-            y: min_y,
-            width: (max_x - min_x).max(0.0),
-            height: (max_y - min_y).max(0.0),
+    /// Where the element draws the point `(x, y)` of its parent's children,
+    /// before its transform; `None` if it draws nothing there.
+    pub(crate) fn point_before_transform(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        match self.resolved_transform.as_deref() {
+            Some(&matrix) => point_before_transform(matrix, x, y),
+            None => Some((x, y)),
         }
     }
 
     fn transformed_frame_bounding_rect(&self, frame: LayoutFrame) -> Rect {
-        self.transformed_bounding_rect_for_rect(Rect {
-            x: frame.x,
-            y: frame.y,
-            width: frame.width.max(0.0),
-            height: frame.height.max(0.0),
-        })
+        let rect = Rect::from(frame);
+        self.resolved_transform
+            .as_deref()
+            .map_or(rect, |&matrix| transformed_bounds(matrix, rect))
     }
 }
 

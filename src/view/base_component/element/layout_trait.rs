@@ -193,10 +193,8 @@ impl Element {
             && self.parent_clip_matches_current_placement(placement)
             && self.paint_cull_matches_current_scope()
             && (self.children.is_empty()
-                || (rect_approx_eq(
-                    self.last_child_hit_test_clip_rect,
-                    Some(self.current_child_hit_test_clip_rect()),
-                ) && self.child_paint_cull_matches_last_place()))
+                || (self.child_clip_matches_last_place()
+                    && self.child_paint_cull_matches_last_place()))
     }
 }
 
@@ -416,11 +414,7 @@ impl Layoutable for Element {
         let context_moved = (scroll_chain_moved
             || is_in_moved_context
             || !self.inherited_clip_matches_current_placement(placement)
-            || (!self.children.is_empty()
-                && !rect_approx_eq(
-                    self.last_child_hit_test_clip_rect,
-                    Some(self.current_child_hit_test_clip_rect()),
-                )))
+            || (!self.children.is_empty() && !self.child_clip_matches_last_place()))
             && self.subtree_reads_placement_context(arena)
             || self.hangs_from_a_moved_anchor(arena);
         // A new scroll offset of its own moves none of the children, which
@@ -438,7 +432,7 @@ impl Layoutable for Element {
             && !inline_ifc_layout_call_site_dirty
             && !context_moved
             && self.last_layout_placement == Some(placement)
-            && self.adopt_paint_cull_scope()
+            && self.adopt_paint_cull_scope(arena)
             && (self.children.is_empty() || self.child_paint_cull_matches_last_place())
         {
             self.register_subtree_anchors(arena);
@@ -472,10 +466,8 @@ impl Layoutable for Element {
                 !self.parent_clip_matches_current_placement(placement)
                     || !self.paint_cull_matches_current_scope()
                     || (!self.children.is_empty()
-                        && (!rect_approx_eq(
-                            self.last_child_hit_test_clip_rect,
-                            Some(self.current_child_hit_test_clip_rect()),
-                        ) || !self.child_paint_cull_matches_last_place())),
+                        && (!self.child_clip_matches_last_place()
+                            || !self.child_paint_cull_matches_last_place())),
             );
         });
 
@@ -572,8 +564,9 @@ impl Layoutable for Element {
                 child_layout_inner_size.width,
                 child_layout_inner_size.height,
             );
-        profile_layout_place_time(LayoutPlaceTiming::PlaceChildren, || {
-            self.place_children(
+        let moved_cull = self.current_child_moved_cull();
+        let place_children = |element: &mut Self, arena: &mut NodeArena| {
+            element.place_children(
                 proposal.viewport_width,
                 proposal.viewport_height,
                 child_percent_base_width,
@@ -584,10 +577,21 @@ impl Layoutable for Element {
                 child_layout_inner_size.height,
                 arena,
             );
+        };
+        profile_layout_place_time(LayoutPlaceTiming::PlaceChildren, || {
+            place_children(self, arena);
         });
         profile_layout_place_time(LayoutPlaceTiming::InlineIfcRootInstall, || {
             self.run_inline_ifc_root_after_place(arena, placement, child_layout_inner_size.width);
         });
+        self.sync_moved_descendants(arena);
+        if self.has_moved_descendant && !rect_approx_eq(moved_cull, self.current_child_moved_cull())
+        {
+            // The extent of the content, and with it whether this element
+            // scrolls, is certain only now. The rest is clean.
+            place_children(self, arena);
+            self.sync_moved_descendants(arena);
+        }
         self.pop_ancestor_anchor_scope();
         Self::set_moved_context(is_in_moved_context);
         self.end_place_scope();

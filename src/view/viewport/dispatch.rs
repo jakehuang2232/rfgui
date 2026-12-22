@@ -2397,11 +2397,8 @@ pub(super) fn local_point_for_node(
     viewport_y: f32,
 ) -> (f32, f32) {
     let (x, y) = arena.point_in_layout_space(key, viewport_x, viewport_y);
-    let (paint_x, paint_y) = node
-        .as_any()
-        .downcast_ref::<Element>()
-        .and_then(|element| element.map_viewport_to_paint_space(x, y))
-        .unwrap_or((x, y));
+    let (paint_x, paint_y) =
+        crate::view::base_component::host_point_before_transform(node, x, y).unwrap_or((x, y));
     (paint_x - snapshot.x, paint_y - snapshot.y)
 }
 

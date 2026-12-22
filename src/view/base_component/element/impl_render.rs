@@ -890,14 +890,6 @@ impl Element {
 
     fn update_resolved_transform(&mut self) {
         let matrix = self.compute_transform_matrix();
-        self.resolved_inverse_transform = matrix.and_then(|matrix| {
-            let det = matrix.determinant();
-            if det.abs() <= 0.000_001 {
-                None
-            } else {
-                Some(Box::new(matrix.inverse()))
-            }
-        });
         self.resolved_transform = matrix.map(Box::new);
         let culled = self.computed_style.backface_visibility == BackfaceVisibility::Hidden
             && matrix.is_some_and(is_back_facing);

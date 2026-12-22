@@ -167,13 +167,15 @@ impl Layoutable for Text {
         let self_right = self.layout_state.layout_position.x + self.layout_state.layout_size.width;
         let self_bottom =
             self.layout_state.layout_position.y + self.layout_state.layout_size.height;
+        self.update_resolved_transform();
+        // A transform may move it back to where it shows.
         self.layout_state.should_render = self.layout_state.layout_size.width > 0.0
             && self.layout_state.layout_size.height > 0.0
-            && self_right > parent_left
-            && self_left < parent_right
-            && self_bottom > parent_top
-            && self_top < parent_bottom;
-        self.update_resolved_transform();
+            && (self.resolved_transform.is_some()
+                || self_right > parent_left
+                    && self_left < parent_right
+                    && self_bottom > parent_top
+                    && self_top < parent_bottom);
         self.last_layout_placement = Some(placement);
         self.dirty_flags = self.dirty_flags.without(
             DirtyFlags::PLACE

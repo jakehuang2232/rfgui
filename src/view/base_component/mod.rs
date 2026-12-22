@@ -18,8 +18,8 @@ pub(crate) mod text_area;
 
 pub(crate) use core::*;
 pub use element::*;
-pub(crate) use hit_test::hit_test_pointer_target;
 pub use hit_test::{hit_test, hit_test_roots, hit_test_stacked};
+pub(crate) use hit_test::{hit_test_pointer_target, host_point_before_transform};
 pub use image::*;
 pub(crate) use style_consumer::ComputedStyleConsumer;
 pub use svg::*;

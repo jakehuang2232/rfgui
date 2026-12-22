@@ -381,9 +381,11 @@ impl Element {
             width: proposal.width.max(0.0),
             height: proposal.height.max(0.0),
         };
-        let parent_clip_rect = self
-            .current_parent_hit_test_clip_rect()
-            .unwrap_or(fallback_parent_rect);
+        let parent_clip = self.current_parent_child_clip().unwrap_or(ChildClip {
+            rect: fallback_parent_rect,
+            in_transform: fallback_parent_rect,
+        });
+        let parent_clip_rect = parent_clip.rect;
         self.anchor_parent_clip_rect = Some(parent_clip_rect);
         // The current layout pass must always start from the latest assigned size.
         // Active transition targets are historical state used only for retarget detection.
@@ -537,7 +539,7 @@ impl Element {
             let clip_mode = self.computed_style.position.clip_mode();
             let has_anchor = self.computed_style.position.anchor_ref().is_some();
             absolute_clip_rect = Some(match clip_mode {
-                ClipMode::Parent => parent_clip_rect,
+                ClipMode::Parent => parent_clip.in_transform,
                 ClipMode::Viewport => {
                     let (vw, vh) = self.viewport_size_from_runtime(proposal.width, proposal.height);
                     Rect {
@@ -741,12 +743,6 @@ impl Element {
         } else {
             None
         };
-        let cull_rect = if is_absolute {
-            absolute_clip_rect.unwrap_or(parent_clip_rect)
-        } else {
-            self.current_parent_child_clip_rect()
-                .unwrap_or(parent_clip_rect)
-        };
         // Only an ancestor's overscanned child interest is inherited. The root
         // and absolute nodes, culled against exact clips, keep their own.
         self.inherited_paint_cull_rect = if is_absolute {
@@ -754,11 +750,11 @@ impl Element {
         } else {
             self.current_parent_child_clip_rect()
         };
-        let transformed_frame_bounds = self.transformed_frame_bounding_rect(frame);
-        let intersects_parent_clip = transformed_frame_bounds.intersects(cull_rect);
-        let intersects_absolute_clip = self
-            .absolute_clip_rect
-            .is_none_or(|clip| transformed_frame_bounds.intersects(clip));
+        let cull = self.current_child_cull().unwrap_or(ChildCull {
+            rect: parent_clip_rect,
+            moved: moved_cull::current_moved_cull(),
+            is_in_transform: false,
+        });
         let has_visible_self_paint = self.has_visible_self_paint(
             frame.width.max(0.0),
             frame.height.max(0.0),
@@ -766,10 +762,7 @@ impl Element {
             proposal.viewport_height,
         );
 
-        self.layout_state.should_render = frame.width > 0.0
-            && frame.height > 0.0
-            && intersects_parent_clip
-            && intersects_absolute_clip;
+        self.layout_state.should_render = self.frame_may_show(frame, cull);
         // Padding and border alone paint like any box, as in CSS: an empty
         // content box does not hide the background, border or shadow.
         self.core.should_paint = self.layout_state.should_render
@@ -1021,14 +1014,18 @@ impl Element {
         if let Some(rect) = self.absolute_clip_rect.as_mut() {
             shift_rect(rect);
         }
-        if let Some(rect) = self.last_child_hit_test_clip_rect.as_mut() {
-            shift_rect(rect);
+        if let Some(clip) = self.last_child_clip.as_mut() {
+            shift_rect(&mut clip.rect);
+            shift_rect(&mut clip.in_transform);
         }
         if let Some(rect) = self.inherited_paint_cull_rect.as_mut() {
             shift_rect(rect);
         }
         if let Some(rect) = self.last_child_paint_cull_rect.as_mut() {
             shift_rect(rect);
+        }
+        if let Some(moved_cull) = self.moved_cull.as_deref_mut() {
+            moved_cull.iter_mut().flatten().for_each(shift_rect);
         }
         self.last_parent_layout_x += dx;
         self.last_parent_layout_y += dy;
@@ -1053,7 +1050,7 @@ impl Element {
                 runtime.has_moved_context = false;
                 runtime.ancestor_stack.clear();
                 runtime.child_clip_stack.clear();
-                runtime.hit_test_clip_stack.clear();
+                runtime.clip_stack.clear();
                 runtime.scroll_chain_stack.clear();
                 runtime.viewport_width = placement.viewport_width.max(0.0);
                 runtime.viewport_height = placement.viewport_height.max(0.0);
@@ -1074,7 +1071,7 @@ impl Element {
                 runtime.has_moved_context = false;
                 runtime.ancestor_stack.clear();
                 runtime.child_clip_stack.clear();
-                runtime.hit_test_clip_stack.clear();
+                runtime.clip_stack.clear();
                 runtime.scroll_chain_stack.clear();
             }
         });
@@ -1113,8 +1110,9 @@ impl Element {
     }
 
     fn push_child_clip_scope(&self, rect: Rect) {
+        let cull = self.child_cull(rect);
         PLACEMENT_RUNTIME.with(|runtime| {
-            runtime.borrow_mut().child_clip_stack.push(rect);
+            runtime.borrow_mut().child_clip_stack.push(cull);
         });
     }
 
@@ -1125,49 +1123,49 @@ impl Element {
     }
 
     fn current_parent_child_clip_rect(&self) -> Option<Rect> {
-        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().child_clip_stack.last().copied())
+        self.current_child_cull().map(|cull| cull.rect)
     }
 
     /// An in-flow node inherits its parent's child interest; a clean place
     /// may be skipped only while that input is unchanged.
     pub(crate) fn paint_cull_matches_current_scope(&self) -> bool {
-        self.computed_style.position.mode() == PositionMode::Absolute
-            || rect_approx_eq(
-                self.inherited_paint_cull_rect,
-                self.current_parent_child_clip_rect(),
-            )
+        self.moved_cull_matches()
+            && (self.computed_style.position.mode() == PositionMode::Absolute
+                || rect_approx_eq(
+                    self.inherited_paint_cull_rect,
+                    self.current_parent_child_clip_rect(),
+                ))
     }
 
     /// Takes the parent's current child interest without placing again,
     /// when it changes neither whether this node renders nor the interest
     /// handed to its children; false when the node must place.
-    fn adopt_paint_cull_scope(&mut self) -> bool {
+    fn adopt_paint_cull_scope(&mut self, arena: &crate::view::node_arena::NodeArena) -> bool {
         if self.paint_cull_matches_current_scope() {
             return true;
         }
-        let Some(cull_rect) = self.current_parent_child_clip_rect() else {
+        let Some(cull) = self.current_child_cull() else {
             return false;
         };
-        let frame = LayoutFrame {
-            x: self.layout_state.layout_position.x,
-            y: self.layout_state.layout_position.y,
-            width: self.layout_state.layout_size.width,
-            height: self.layout_state.layout_size.height,
-        };
-        let bounds = self.transformed_frame_bounding_rect(frame);
-        let should_render = frame.width > 0.0
-            && frame.height > 0.0
-            && bounds.intersects(cull_rect)
-            && self
-                .absolute_clip_rect
-                .is_none_or(|clip| bounds.intersects(clip));
+        if self.shows_moved_under(cull.moved, arena) != Some(self.shows_moved_descendant) {
+            return false;
+        }
+        let should_render =
+            self.shows_moved_descendant || self.frame_may_show(self.current_frame(), cull);
         if should_render != self.layout_state.should_render {
             return false;
         }
-        let previous = self.inherited_paint_cull_rect.replace(cull_rect);
+        let previous = self.inherited_paint_cull_rect;
+        if self.computed_style.position.mode() != PositionMode::Absolute {
+            self.inherited_paint_cull_rect = Some(cull.rect);
+        }
         if !self.children.is_empty() && !self.child_paint_cull_matches_last_place() {
             self.inherited_paint_cull_rect = previous;
             return false;
+        }
+        let below = self.child_moved_cull(cull.moved);
+        if let Some(moved_cull) = self.moved_cull.as_deref_mut() {
+            *moved_cull = [cull.moved, below];
         }
         with_layout_place_profile(|p| p.place_cull_adopted += 1);
         true
@@ -1251,24 +1249,25 @@ impl Element {
         }
     }
 
-    fn push_hit_test_clip_scope(&self, rect: Rect) {
+    fn push_hit_test_clip_scope(&self, clip: ChildClip) {
         PLACEMENT_RUNTIME.with(|runtime| {
-            runtime.borrow_mut().hit_test_clip_stack.push(rect);
+            runtime.borrow_mut().clip_stack.push(clip);
         });
     }
 
     fn pop_hit_test_clip_scope(&self) {
         PLACEMENT_RUNTIME.with(|runtime| {
-            runtime.borrow_mut().hit_test_clip_stack.pop();
+            runtime.borrow_mut().clip_stack.pop();
         });
     }
 
-    fn current_parent_hit_test_clip_rect(&self) -> Option<Rect> {
-        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().hit_test_clip_stack.last().copied())
+    fn current_parent_child_clip(&self) -> Option<ChildClip> {
+        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().clip_stack.last().copied())
     }
 
     pub(crate) fn current_inherited_hit_test_clip_rect(&self, placement: LayoutPlacement) -> Rect {
-        self.current_parent_hit_test_clip_rect().unwrap_or(Rect {
+        let clip = self.current_parent_child_clip();
+        clip.map(|clip| clip.rect).unwrap_or(Rect {
             x: placement.parent_x + placement.visual_offset_x,
             y: placement.parent_y + placement.visual_offset_y,
             width: placement.available_width.max(0.0),
@@ -1303,7 +1302,8 @@ impl Element {
         PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().has_moved_context)
     }
 
-    pub(crate) fn current_child_hit_test_clip_rect(&self) -> Rect {
+    fn current_child_clip(&self) -> ChildClip {
+        let inner = self.inner_clip_rect();
         let own = self.anchor_parent_clip_rect.map_or(
             Rect {
                 x: self.layout_state.layout_position.x,
@@ -1313,7 +1313,27 @@ impl Element {
             },
             |inherited| self.own_hit_test_clip_rect(inherited),
         );
-        self.to_children_space(intersect_rect(own, self.inner_clip_rect()))
+        let in_transform = match self.current_parent_child_clip() {
+            _ if self.is_transformed() => inner,
+            Some(around) => {
+                let own = self.own_hit_test_clip_rect(around.in_transform);
+                intersect_rect(own, inner)
+            }
+            None => intersect_rect(own, inner),
+        };
+        ChildClip {
+            rect: self.to_children_space(intersect_rect(own, inner)),
+            in_transform: self.to_children_space(in_transform),
+        }
+    }
+
+    /// Whether the children last had the clips they have now.
+    fn child_clip_matches_last_place(&self) -> bool {
+        let now = self.current_child_clip();
+        self.last_child_clip.is_some_and(|last| {
+            rect_approx_eq(Some(last.rect), Some(now.rect))
+                && rect_approx_eq(Some(last.in_transform), Some(now.in_transform))
+        })
     }
 
     /// The clip placement hands on through this element, given the clip it
@@ -1955,9 +1975,9 @@ impl Element {
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
         let absolute_mask = self.compute_children_absolute_mask(arena);
-        let child_parent_hit_test_clip = self.current_child_hit_test_clip_rect();
-        self.last_child_hit_test_clip_rect = Some(child_parent_hit_test_clip);
-        self.push_hit_test_clip_scope(child_parent_hit_test_clip);
+        let child_clip = self.current_child_clip();
+        self.last_child_clip = Some(child_clip);
+        self.push_hit_test_clip_scope(child_clip);
         let child_paint_cull = self.child_paint_cull_rect();
         self.last_child_paint_cull_rect = Some(child_paint_cull);
         self.push_child_clip_scope(child_paint_cull);
@@ -2005,7 +2025,7 @@ impl Element {
                         viewport_height,
                         child_percent_base_width,
                         child_percent_base_height,
-                        child_parent_hit_test_clip,
+                        child_clip.rect,
                         &absolute_mask,
                         arena,
                     );

@@ -248,6 +248,31 @@ impl Text {
         }
     }
 
+    /// The box around the text as its transform draws it, if it has one.
+    pub(crate) fn transformed_bounds(&self) -> Option<super::Rect> {
+        let position = self.layout_state.layout_position;
+        let size = self.layout_state.layout_size;
+        self.resolved_transform.map(|matrix| {
+            super::element::transformed_bounds(
+                matrix,
+                super::Rect {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                },
+            )
+        })
+    }
+
+    /// Where the text draws the point `(x, y)` of its parent's children,
+    /// before its transform; `None` if it draws nothing there.
+    pub(crate) fn point_before_transform(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        self.resolved_transform.map_or(Some((x, y)), |matrix| {
+            super::element::point_before_transform(matrix, x, y)
+        })
+    }
+
     fn compute_local_transform_payload(&self) -> Option<(Mat4, Vec3)> {
         if self.transform.as_slice().is_empty() {
             return None;

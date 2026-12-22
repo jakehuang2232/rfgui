@@ -440,7 +440,10 @@ impl Element {
                 continue;
             }
             let snapshot = child_node.element.box_model_snapshot();
-            if !snapshot.should_render {
+            // A culled child has nothing to clip, but one that a transform
+            // moves out is clipped for the siblings that overflow.
+            let is_seen = snapshot.should_render || self.shows_moved_descendant;
+            if !is_seen || snapshot.width <= 0.0 || snapshot.height <= 0.0 {
                 continue;
             }
             let child_rect = Rect {
@@ -680,7 +683,6 @@ impl Element {
             resolved_transform: None,
             #[cfg(test)]
             resolved_local_transform_for_test: None,
-            resolved_inverse_transform: None,
             backface_culled: false,
             foreground_color: Color::rgb(0, 0, 0),
             opacity: 1.0,
@@ -732,10 +734,13 @@ impl Element {
             flex_info: None,
             has_absolute_descendant_for_hit_test: false,
             lets_out_descendant: false,
+            has_moved_descendant: false,
+            shows_moved_descendant: false,
+            moved_cull: None,
             hit_test_children: None,
             absolute_clip_rect: None,
             anchor_parent_clip_rect: None,
-            last_child_hit_test_clip_rect: None,
+            last_child_clip: None,
             inherited_paint_cull_rect: None,
             last_child_paint_cull_rect: None,
             children: Vec::new(),

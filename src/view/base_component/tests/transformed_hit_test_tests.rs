@@ -1,7 +1,7 @@
 //! Hits inside transformed elements: a clip stays where it is drawn, while
 //! the content under it moves.
 use super::*;
-use crate::style::{Padding, Scale};
+use crate::style::{Padding, Perspective, Scale};
 use crate::view::base_component::hit_test_stacked;
 use crate::view::popup_stack::PopupStack;
 
@@ -149,4 +149,51 @@ fn a_child_moved_over_its_parents_padding_is_hit() {
         placement(200.0, 200.0),
     );
     assert_eq!(hit_test(&arena, root, 20.0, 60.0), Some(child));
+}
+
+fn moved_out(transform: Transform, origin: TransformOrigin) -> (NodeArena, NodeKey, NodeKey) {
+    let mut child = Element::new(0.0, 0.0, 100.0, 100.0);
+    let mut style = Style::new();
+    style.set_transform(transform);
+    style.set_transform_origin(origin);
+    child.apply_style(style);
+    let mut arena = new_test_arena();
+    let root = commit_element(&mut arena, Box::new(Element::new(0.0, 0.0, 400.0, 300.0)));
+    let middle = Element::new(0.0, 0.0, 120.0, 120.0);
+    let middle = commit_child(&mut arena, root, Box::new(middle));
+    let parent = Element::new(0.0, 0.0, 110.0, 110.0);
+    let parent = commit_child(&mut arena, middle, Box::new(parent));
+    let child = commit_child(&mut arena, parent, Box::new(child));
+    measure_and_place(
+        &mut arena,
+        root,
+        constraints(400.0, 300.0),
+        placement(400.0, 300.0),
+    );
+    (arena, root, child)
+}
+
+#[test]
+fn a_child_moved_out_of_parents_that_do_not_clip_is_hit() {
+    let (arena, root, child) = moved_out(moved_by(200.0), TransformOrigin::px(0.0, 0.0));
+    assert_eq!(hit_test(&arena, root, 250.0, 50.0), Some(child));
+    assert_eq!(hit_test(&arena, root, 350.0, 50.0), Some(root));
+}
+
+/// Turned by 60 degrees about its middle, seen from 400px, the right edge is
+/// drawn 25 / (1 + 43.3 / 400) = 22.6px from the middle, the left one 28px.
+#[test]
+fn a_tilted_element_is_hit_where_it_is_drawn() {
+    let tilted = |degrees| {
+        let transform = Transform::new([Perspective::px(400.0), Rotate::y(Angle::deg(degrees))]);
+        moved_out(transform, TransformOrigin::px(50.0, 50.0))
+    };
+    let (arena, root, child) = tilted(60.0);
+    let hits = |x| hit_test(&arena, root, x, 50.0) == Some(child);
+    let near = [21.0, 23.0, 72.0, 74.0].map(hits);
+    assert_eq!(near, [false, true, true, false]);
+
+    // Edge-on there is nothing to hit.
+    let (arena, root, child) = tilted(90.0);
+    assert_ne!(hit_test(&arena, root, 50.0, 50.0), Some(child));
 }

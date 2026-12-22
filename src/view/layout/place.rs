@@ -477,6 +477,11 @@ fn translation_replay_delta(
     {
         return None;
     }
+    if !crate::view::base_component::host_element(child)
+        .is_none_or(|element| element.culls_the_same_moved_by(dx, dy, arena))
+    {
+        return None;
+    }
     // The inherited hit-test clip must move rigidly with the subtree. If an
     // ancestor resized (e.g. an expanding panel), its child clip changes
     // shape rather than just translating, and the cached descendant clips
