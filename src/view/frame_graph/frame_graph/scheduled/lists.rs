@@ -6,6 +6,7 @@ mod tests;
 use super::*;
 use crate::view::frame_graph::render_command::{CommandList, DrawCompositeLayer, DrawText};
 use crate::view::frame_graph::schedule::input::TargetId;
+use crate::view::frame_graph::schedule::plan::FinalPlan;
 
 /// How a pass gets its place in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,10 +84,48 @@ impl CommandLists {
         }
     }
 
-    /// The textures of the lists that something was left out of, and of every
-    /// list that shows one of them.
-    pub(super) fn incomplete_textures(&self) -> Vec<TextureHandle> {
-        if self.incomplete.is_empty() {
+    pub(super) fn is_generator(&self, unit: Unit) -> bool {
+        match unit {
+            Unit::Work(WorkId(id)) => self.generators.contains(&(id as usize)),
+            Unit::Target(_) => false,
+        }
+    }
+
+    /// As leaving the commands out that sample one of the `missing`
+    /// resources, once they are prepared.
+    pub(super) fn leave_out_prepared(
+        &mut self,
+        plan: &FinalPlan,
+        list_passes: &mut FxHashMap<usize, PreparedListPass>,
+        missing: &FxHashSet<ResourceId>,
+        viewport: &mut Viewport,
+    ) {
+        let is_missing = |TextureHandle(id)| missing.contains(&ResourceId::Declared(id));
+        for (&pass, prepared) in list_passes {
+            let Unit::Target(TargetId(id)) = plan.passes[pass].unit else {
+                continue;
+            };
+            let list = &self.targets[id as usize];
+            if list.leave_out_prepared(&mut prepared.runs, is_missing, viewport) {
+                self.incomplete.insert(id as usize);
+            }
+        }
+    }
+
+    /// The textures that do not hold what was planned, when `drawn` is all
+    /// that was drawn: of the lists that were not, of those that something
+    /// was left out of, and of every list that shows one of these.
+    pub(super) fn incomplete_textures(
+        &self,
+        drawn: impl Iterator<Item = Unit>,
+    ) -> Vec<TextureHandle> {
+        let mut undrawn: FxHashSet<_> = (0..self.targets.len()).collect();
+        for unit in drawn {
+            if let Unit::Target(TargetId(id)) = unit {
+                undrawn.remove(&(id as usize));
+            }
+        }
+        if undrawn.is_empty() && self.incomplete.is_empty() {
             return Vec::new();
         }
         let mut shown_by = vec![Vec::new(); self.targets.len()];
@@ -97,7 +136,7 @@ impl CommandLists {
                 }
             }
         }
-        let mut incomplete = self.incomplete.clone();
+        let mut incomplete = &self.incomplete | &undrawn;
         let mut open: Vec<_> = incomplete.iter().copied().collect();
         while let Some(index) = open.pop() {
             let new = shown_by[index].iter().copied();
@@ -236,6 +275,29 @@ impl FrameGraph {
         let depth_stencil = self.declare_texture::<()>(depth_stencil).handle()?;
         self.pair_texture_attachment(color, AttachmentTarget::Texture(depth_stencil));
         Some(depth_stencil)
+    }
+
+    /// Removes the commands that sample one of the `missing` resources.
+    /// Returns whether there was any.
+    pub(super) fn leave_out_samplers(
+        &mut self,
+        missing: &FxHashSet<ResourceId>,
+        viewport: &mut Viewport,
+    ) -> bool {
+        let mut any = false;
+        let lists = &mut self.command_lists;
+        for (index, list) in lists.targets.iter_mut().enumerate() {
+            let left_out = list.leave_out(viewport, |list, position| {
+                list.sampled(position)
+                    .any(|TextureHandle(id)| missing.contains(&ResourceId::Declared(id)))
+                    .then_some("the device cannot provide what it samples")
+            });
+            if left_out {
+                lists.incomplete.insert(index);
+                any = true;
+            }
+        }
+        any
     }
 
     /// Removes what a schedule error is about, if that is a list's drawing or

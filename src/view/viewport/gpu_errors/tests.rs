@@ -53,6 +53,20 @@ fn a_lost_device_ends_its_generation_without_asking_for_a_frame() {
 }
 
 #[test]
+fn missing_work_is_tried_again_until_nothing_is_missing() {
+    let mut viewport = Viewport::new();
+    for attempt in 1..=2 * ErrorRetries::LIMIT {
+        viewport.note_missing_work();
+        submit(&mut viewport, false);
+        assert!(viewport.frame.render_required);
+        assert_eq!(viewport.frame.consecutive_aborts, attempt);
+    }
+    submit(&mut viewport, false);
+    assert!(!viewport.frame.render_required);
+    assert_eq!(viewport.frame.consecutive_aborts, 0);
+}
+
+#[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn an_uncaptured_error_reaches_the_inbox_instead_of_panicking() -> Result<(), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -69,5 +83,29 @@ fn an_uncaptured_error_reaches_the_inbox_instead_of_panicking() -> Result<(), St
         mapped_at_creation: false,
     });
     assert!(errors.take_error());
+    Ok(())
+}
+
+/// Hosts attach again when they find no surface, which takes the device with
+/// it.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn a_viewport_lets_go_of_a_lost_device() -> Result<(), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+        .map_err(|error| error.to_string())?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(|error| error.to_string())?;
+    let mut viewport = Viewport::new();
+    viewport.gpu.errors.watch(&device);
+    viewport.gpu.device = Some(device.clone());
+    viewport.gpu.queue = Some(queue);
+
+    viewport.receive_gpu_errors();
+    assert!(viewport.gpu.device.is_some());
+    device.destroy();
+    let _ = device.poll(wgpu::PollType::Poll);
+    viewport.receive_gpu_errors();
+    assert!(viewport.gpu.device.is_none() && viewport.gpu.queue.is_none());
     Ok(())
 }

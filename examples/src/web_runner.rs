@@ -528,13 +528,33 @@ impl Runner {
         }
     }
 
+    /// The viewport is away until it has a new device, as before it had the
+    /// first one.
+    fn replace_device(&self) {
+        let (Some(window), Some(mut viewport)) = (&self.window, self.viewport.take()) else {
+            return;
+        };
+        let (window, viewport_slot) = (window.clone(), self.viewport.clone());
+        spawn_local(async move {
+            viewport.attach(window.clone()).await;
+            let canvas = lookup_app_canvas();
+            let (size, scale) = sync_canvas_size(canvas.as_ref(), window.scale_factor() as f32);
+            viewport.set_scale_factor(scale);
+            viewport.set_size(size.0, size.1);
+            *viewport_slot.borrow_mut() = Some(viewport);
+            window.request_redraw();
+        });
+    }
+
     fn render_once(&mut self) {
         self.ensure_ready();
+        let lost_device;
         let result = {
             let mut viewport_borrow = self.viewport.borrow_mut();
             let Some(viewport) = viewport_borrow.as_mut() else {
                 return;
             };
+            let had_surface = viewport.has_surface();
             let result = viewport.render_frame(PlatformServices {
                 clipboard: &mut self.clipboard,
                 cursor: &mut self.cursor_sink,
@@ -545,8 +565,12 @@ impl Runner {
             {
                 web_sys::console::error_1(&error);
             }
+            lost_device = had_surface && !viewport.has_surface();
             result
         };
+        if lost_device {
+            self.replace_device();
+        }
         let needs_retry = matches!(result, RenderFrameResult::NeedsRetry);
         if needs_retry {
             if let Some(window) = &self.window {

@@ -13,6 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::raster::Raster;
 use super::{Composite, Draw, DrawState, Entry, Targets};
 use crate::view::frame_graph::scene::isolate::SectionKey;
+use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{MaskEdge, Scene};
 use crate::view::frame_graph::schedule::command::ContentVersion;
 
@@ -44,6 +45,8 @@ pub(crate) enum TargetUse {
 /// `I` is what a command reads besides its own content.
 pub(crate) struct RetainedTargets<I> {
     records: FxHashMap<SectionKey, Record<I>>,
+    /// What the root target was last drawn from.
+    root: Option<Root<I>>,
     last_texture: u64,
     last_version: u64,
     /// A frame was planned and did not end yet.
@@ -59,6 +62,17 @@ pub(crate) struct Supply<'a, C, I> {
     pub claim: &'a mut dyn FnMut(&Raster) -> bool,
     /// Whether the texture still exists as the raster needs it.
     pub is_resident: &'a dyn Fn(TargetTexture, &Raster) -> bool,
+    /// Whether the root target still shows the last submitted frame.
+    pub root_is_kept: bool,
+}
+
+struct Root<I> {
+    size: [u32; 2],
+    scale: f32,
+    steps: Vec<Step<I>>,
+    /// The last submitted frame drew these steps.
+    is_held: bool,
+    is_drawn: bool,
 }
 
 struct Record<I> {
@@ -99,6 +113,7 @@ impl<I> Default for RetainedTargets<I> {
     fn default() -> Self {
         Self {
             records: FxHashMap::default(),
+            root: None,
             last_texture: 0,
             last_version: 0,
             is_open: false,
@@ -108,16 +123,17 @@ impl<I> Default for RetainedTargets<I> {
 
 impl<I: PartialEq> RetainedTargets<I> {
     /// What to do with each of `targets.targets`, and the textures nothing
-    /// needs any more. The frame then has to [`end`](Self::end).
+    /// needs any more. The frame then has to [`end`](Self::end). Without
+    /// uses there is no frame to draw: the root target shows it already.
     pub(crate) fn plan<C>(
         &mut self,
         scene: &Scene<C>,
         targets: &Targets,
+        view: &View,
         supply: Supply<'_, C, I>,
-    ) -> (Vec<TargetUse>, Vec<TargetTexture>) {
+    ) -> (Option<Vec<TargetUse>>, Vec<TargetTexture>) {
         // Whether the last frame was submitted will never be known.
         let mut released = self.end(false);
-        self.is_open = true;
 
         let alive: FxHashSet<_> = targets.targets.iter().map(|target| target.key).collect();
         self.records.retain(|key, record| {
@@ -129,13 +145,20 @@ impl<I: PartialEq> RetainedTargets<I> {
         });
 
         // What a target shows comes before it, so it has its version by then.
-        let mut planned = Vec::with_capacity(targets.targets.len());
         for target in &targets.targets {
             let steps = self.steps(scene, &target.entries, supply.input);
             self.update(target.key, &target.raster, steps);
+        }
+        let steps = self.steps(scene, &targets.root, supply.input);
+        if self.update_root(view, steps) && supply.root_is_kept {
+            return (None, released);
+        }
+        self.is_open = true;
+
+        let mut planned = Vec::with_capacity(targets.targets.len());
+        for target in &targets.targets {
             planned.push((target, (supply.claim)(&target.raster)));
         }
-
         let mut shown = FxHashSet::default();
         add_shown(&targets.root, &mut shown);
         let mut uses = Vec::with_capacity(planned.len());
@@ -159,7 +182,7 @@ impl<I: PartialEq> RetainedTargets<I> {
             });
         }
         uses.reverse();
-        (uses, released)
+        (Some(uses), released)
     }
 
     /// Closes the open frame, if there is one, and returns the textures
@@ -169,20 +192,27 @@ impl<I: PartialEq> RetainedTargets<I> {
             return Vec::new();
         }
         if !submitted {
+            self.root = None;
             let records = self.records.drain();
             return records.map(|(_, record)| record.texture).collect();
         }
         for record in self.records.values_mut() {
             record.is_held |= std::mem::take(&mut record.is_drawn);
         }
+        if let Some(root) = &mut self.root {
+            root.is_held = std::mem::take(&mut root.is_drawn);
+        }
         Vec::new()
     }
 
-    /// The open frame leaves something out of these textures, so they do not
-    /// hold what was planned.
-    pub(crate) fn distrust(&mut self, textures: &FxHashSet<TargetTexture>) {
+    /// These textures do not hold what the open frame was to draw into them.
+    /// Unless it `is_complete`, the root target does not either.
+    pub(crate) fn distrust(&mut self, textures: &FxHashSet<TargetTexture>, is_complete: bool) {
         for record in self.records.values_mut() {
             record.is_drawn &= !textures.contains(&record.texture);
+        }
+        if let Some(root) = &mut self.root {
+            root.is_drawn &= is_complete;
         }
     }
 
@@ -190,6 +220,26 @@ impl<I: PartialEq> RetainedTargets<I> {
     pub(crate) fn held(&self) -> impl Iterator<Item = TargetTexture> {
         let held = self.records.values().filter(|record| record.is_held);
         held.map(|record| record.texture)
+    }
+
+    /// Whether the last submitted frame drew the same.
+    fn update_root(&mut self, view: &View, steps: Vec<Step<I>>) -> bool {
+        let (size, scale) = (view.target_size, view.scale);
+        if let Some(root) = &mut self.root
+            && (root.size, root.scale) == (size, scale)
+            && are_same(&root.steps, &steps, f64::from(scale))
+        {
+            root.is_drawn = true;
+            return root.is_held;
+        }
+        self.root = Some(Root {
+            size,
+            scale,
+            steps,
+            is_held: false,
+            is_drawn: true,
+        });
+        false
     }
 
     fn update(&mut self, key: SectionKey, raster: &Raster, steps: Vec<Step<I>>) {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::frame_graph::PersistentTextureKey;
 use crate::view::gpu_paint::{
     GpuPaintObservation, GpuPaintPlan, GpuPaintSource, GpuPaintWork, render::SourceResources,
 };
@@ -220,6 +221,24 @@ impl Viewport {
         key: crate::view::render_pass::shadow_module::ShadowTemplateKey,
     ) {
         self.frame.shadow_templates.entry(key).or_default().written = true;
+    }
+
+    /// Nothing drew what a kept texture was to hold after this frame.
+    pub(crate) fn note_output_missing(&mut self, key: PersistentTextureKey) {
+        match key {
+            PersistentTextureKey::ShadowTemplate(key) => {
+                // The first of its passes already noted it.
+                if let Some(state) = self.frame.shadow_templates.get_mut(&key) {
+                    state.written = false;
+                }
+            }
+            _ => {
+                let mut sources = self.frame.gpu_paint_sources.values_mut();
+                if let Some(entry) = sources.find(|entry| entry.source.key() == key) {
+                    entry.written = false;
+                }
+            }
+        }
     }
 
     pub(crate) fn finish_shadow_template_frame(&mut self, submitted: bool) {

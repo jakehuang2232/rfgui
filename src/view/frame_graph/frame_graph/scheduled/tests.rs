@@ -35,7 +35,13 @@ pub(super) fn add_pass(
     graph: &mut FrameGraph,
     setup: impl FnMut(&mut GraphicsPassBuilder<'_, '_>) + 'static,
 ) -> PassHandle {
-    graph.add_graphics_pass(Declares(setup))
+    graph.add_graphics_pass(declares(setup))
+}
+
+pub(super) fn declares(
+    setup: impl FnMut(&mut GraphicsPassBuilder<'_, '_>) + 'static,
+) -> impl GraphicsPass + 'static {
+    Declares(setup)
 }
 
 fn add_writer(graph: &mut FrameGraph, texture: Texture) -> PassHandle {

@@ -22,6 +22,7 @@ struct Nested {
     /// What every command reads.
     input: u32,
     gone: Option<TargetTexture>,
+    root_is_kept: bool,
 }
 
 /// What is done with the inner target and the outer one.
@@ -62,6 +63,7 @@ impl Nested {
             room: u32::MAX,
             input: 0,
             gone: None,
+            root_is_kept: false,
         }
     }
 
@@ -77,7 +79,8 @@ impl Nested {
         effect.unwrap().opacity = opacity;
     }
 
-    fn plan(&mut self) -> ([Use; 2], Vec<TargetTexture>) {
+    /// Without uses the root target shows the frame already.
+    fn plan_if_needed(&mut self) -> (Option<[Use; 2]>, Vec<TargetTexture>) {
         let targets = self.world.targets(&self.view);
         let mut room = self.room;
         let (input, gone) = (self.input, self.gone);
@@ -89,15 +92,27 @@ impl Nested {
                 left.is_some()
             },
             is_resident: &|texture, _| gone != Some(texture),
+            root_is_kept: self.root_is_kept,
         };
-        let (uses, released) = self.retained.plan(&self.world.scene, &targets, supply);
+        let (uses, released) = self
+            .retained
+            .plan(&self.world.scene, &targets, &self.view, supply);
+        let Some(uses) = uses else {
+            return (None, released);
+        };
         let uses = uses.iter().map(|target_use| match target_use {
             TargetUse::Skip => Skip,
             TargetUse::Draw(None) => Transient,
             TargetUse::Draw(Some(_)) => Draw,
             TargetUse::Reuse(_) => Reuse,
         });
-        (uses.collect::<Vec<_>>().try_into().unwrap(), released)
+        let uses: Vec<_> = uses.collect();
+        (Some(uses.try_into().unwrap()), released)
+    }
+
+    fn plan(&mut self) -> ([Use; 2], Vec<TargetTexture>) {
+        let (uses, released) = self.plan_if_needed();
+        (uses.unwrap(), released)
     }
 
     fn frame(&mut self) -> [Use; 2] {
@@ -177,10 +192,11 @@ fn moving_inside_a_target_draws_it_again() {
             input: &|_| None,
             claim: &mut |_| true,
             is_resident: &|_, _| true,
+            root_is_kept: false,
         };
-        let uses = retained.plan(&world.scene, &targets, supply).0;
+        let uses = retained.plan(&world.scene, &targets, &VIEW, supply).0;
         retained.end(true);
-        uses
+        uses.unwrap()
     };
     let drawn = frame(&mut world);
     // Too little to see, until it adds up.
@@ -223,7 +239,9 @@ fn a_target_with_something_missing_is_drawn_again() {
     let [first, _] = nested.textures();
     nested.input += 1;
     nested.plan();
-    nested.retained.distrust(&FxHashSet::from_iter([first]));
+    nested
+        .retained
+        .distrust(&FxHashSet::from_iter([first]), true);
     nested.retained.end(true);
     let [held] = nested.retained.held().collect::<Vec<_>>()[..] else {
         panic!("one of two");
@@ -261,7 +279,41 @@ fn targets_without_room_are_drawn_only_for_a_receiver_that_is() {
         input: &|_| None,
         claim: &mut |_| true,
         is_resident: &|_, _| true,
+        root_is_kept: false,
     };
-    let (uses, released) = nested.retained.plan(&nested.world.scene, &targets, supply);
-    assert_eq!((uses.len(), released.len()), (0, 2));
+    let retained = &mut nested.retained;
+    let (uses, released) = retained.plan(&nested.world.scene, &targets, &VIEW, supply);
+    assert_eq!((uses.unwrap().len(), released.len()), (0, 2));
+}
+
+#[test]
+fn a_frame_like_the_last_submitted_one_is_not_drawn() {
+    let mut nested = Nested::new(1.0);
+    nested.root_is_kept = true;
+    // There is no last one yet.
+    nested.frame();
+    // Not even with targets that no longer exist, as nothing shows them.
+    nested.gone = Some(nested.textures()[1]);
+    assert_eq!(nested.plan_if_needed(), (None, vec![]));
+    assert_eq!(nested.plan_if_needed(), (None, vec![]));
+    nested.gone = None;
+
+    nested.fade(nested.outer, 0.75);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    assert_eq!(nested.plan_if_needed().0, None);
+    nested.view.target_size[0] += 1;
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    nested.root_is_kept = false;
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    nested.root_is_kept = true;
+    assert_eq!(nested.plan_if_needed().0, None);
+
+    // The last one missed something, or did not get submitted.
+    nested.input += 1;
+    nested.plan();
+    nested.retained.distrust(&FxHashSet::default(), false);
+    nested.retained.end(true);
+    assert_eq!(nested.plan().0, [Skip, Reuse]);
+    nested.retained.end(false);
+    assert_eq!(nested.frame(), [Draw, Draw]);
 }

@@ -62,6 +62,13 @@ fn draw_texture(graph: &mut FrameGraph, target: TargetId, source: TextureHandle)
 }
 
 fn schedule_graph(graph: &mut FrameGraph) -> Schedule {
+    graph.settle_command_lists(&mut Viewport::new());
+    graph.set_up_passes().unwrap();
+    schedule_again(graph)
+}
+
+/// Once more, after something was left out.
+fn schedule_again(graph: &mut FrameGraph) -> Schedule {
     graph
         .schedule_drawable(&mut ScheduledCache::default(), &mut Viewport::new())
         .unwrap()
@@ -163,10 +170,12 @@ fn a_command_that_cannot_be_drawn_is_left_out_alone() {
 
 #[test]
 fn what_shows_an_incomplete_list_is_incomplete_as_well() {
-    let incomplete = |samples_undrawn: bool| {
+    let incomplete = |samples_undrawn: bool, shows_outer: bool| {
         let mut graph = new_graph();
         let [root, outer, inner, beside] = [(); 4].map(|()| add_target(&mut graph));
-        draw_texture(&mut graph, root.0, outer.1);
+        if shows_outer {
+            draw_texture(&mut graph, root.0, outer.1);
+        }
         draw_texture(&mut graph, root.0, beside.1);
         draw_texture(&mut graph, outer.0, inner.1);
         draw_rect(&mut graph, beside.0);
@@ -176,14 +185,82 @@ fn what_shows_an_incomplete_list_is_incomplete_as_well() {
             draw_texture(&mut graph, inner.0, undrawn);
         }
         present(&mut graph, root.0, root.1);
-        schedule_graph(&mut graph);
-        let mut incomplete = graph.command_lists.incomplete_textures();
+        let schedule = schedule_graph(&mut graph);
+        let order = schedule.plan.order.iter();
+        let drawn = order.map(|&pass| schedule.plan.passes[pass].unit);
+        let mut incomplete = graph.command_lists.incomplete_textures(drawn);
         incomplete.sort_by_key(|texture| texture.0);
-        (incomplete, [root.1, outer.1, inner.1])
+        incomplete
     };
-    assert_eq!(incomplete(false).0, []);
-    let (incomplete, expected) = incomplete(true);
-    assert_eq!(incomplete, expected);
+    let [root, outer, inner] = [0, 1, 2].map(TextureHandle);
+    assert_eq!(incomplete(false, true), []);
+    assert_eq!(incomplete(true, true), [root, outer, inner]);
+    // Not drawn at all.
+    assert_eq!(incomplete(false, false), [outer, inner]);
+}
+
+/// Three lists sample what one pass writes from something missing, and a
+/// fourth has nothing to do with it.
+#[test]
+fn what_leads_to_a_missing_resource_is_left_out_and_nothing_else() {
+    let mut graph = new_graph();
+    let [root, first, second, beside] = [(); 4].map(|()| add_target(&mut graph));
+    let missing = declare(&mut graph);
+    let made_from_it = declare(&mut graph);
+    let texture = |handle| OutSlot::<TextureResource, ()>::with_handle(handle);
+    for (reads, writes) in [(None, missing), (Some(missing), made_from_it)] {
+        let pass = super::super::tests::declares(move |builder| {
+            builder.order_by_declared_resources();
+            if let Some(reads) = reads {
+                builder.read_texture(&mut Default::default(), &texture(reads));
+            }
+            builder.write_color(
+                &texture(writes),
+                GraphicsColorAttachmentOps::clear([0.0; 4]),
+            );
+        });
+        graph.add_generator(pass);
+    }
+    for (list, _) in [first, second, root] {
+        draw_texture(&mut graph, list, made_from_it);
+        draw_rect(&mut graph, list);
+    }
+    for (_, shown) in [first, second, beside] {
+        draw_texture(&mut graph, root.0, shown);
+    }
+    draw_rect(&mut graph, beside.0);
+    present(&mut graph, root.0, root.1);
+    let schedule = schedule_graph(&mut graph);
+    let all = [(first.0, vec![0, 1, 2]), (second.0, vec![0, 1, 2])];
+    assert_eq!(list_passes(&schedule)[..2], all);
+
+    let mut viewport = Viewport::new();
+    let mut leave_out = |graph: &mut FrameGraph, schedule: &Schedule, texture| {
+        let failure = AllocationFailure {
+            resource: ResourceHandle::Texture(texture),
+            label: None,
+            readers: Vec::new(),
+            writers: Vec::new(),
+            reason: AllocationFailureReason::Creation(CreationError::OutOfMemory),
+        };
+        graph.leave_out_unavailable(&[failure], schedule, &mut viewport)
+    };
+    assert!(leave_out(&mut graph, &schedule, missing));
+    let schedule = schedule_again(&mut graph);
+    let left = [first.0, second.0, beside.0].map(|list| (list, vec![0, 1]));
+    let passes = list_passes(&schedule);
+    assert_eq!(passes[..3], left);
+    assert_eq!(passes[3], (root.0, vec![0, 1, 2, 3, 4]));
+    let works = schedule.plan.order.iter();
+    let works = works.filter(|&&pass| matches!(schedule.plan.passes[pass].unit, Unit::Work(_)));
+    assert_eq!(works.count(), 1, "only the present pass");
+
+    // Without its own target a list is missing as a whole.
+    assert!(leave_out(&mut graph, &schedule, first.1));
+    let schedule = schedule_again(&mut graph);
+    assert_eq!(list_passes(&schedule).len(), 3);
+    // Nothing can be left out for the root.
+    assert!(!leave_out(&mut graph, &schedule, root.1));
 }
 
 #[test]

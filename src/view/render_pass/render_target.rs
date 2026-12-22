@@ -634,6 +634,43 @@ impl OffscreenRenderTargetPool {
         Some(self.entries.get(&entry_id)?.generation)
     }
 
+    pub(crate) fn transient_entry(&self, allocation_id: AllocationId) -> Option<u32> {
+        self.frame_bindings.get(&allocation_id.0).copied()
+    }
+
+    pub(crate) fn persistent_entry(&self, stable_key: PersistentTextureKey) -> Option<u32> {
+        let binding = self.persistent_bindings.get(&stable_key)?;
+        Some(binding.entry_id)
+    }
+
+    /// Drops every texture this frame neither acquired nor touched. Returns
+    /// whether there was any.
+    pub(crate) fn release_unused(&mut self) -> bool {
+        let epoch = self.frame_epoch;
+        let mut unused = Vec::new();
+        self.persistent_bindings.retain(|_, binding| {
+            let is_used = binding.last_used_epoch == epoch;
+            if !is_used {
+                unused.push(binding.entry_id);
+            }
+            is_used
+        });
+        self.available.retain(|_, ids| {
+            ids.retain(|id| {
+                let is_used = self.entries[id].last_acquired_epoch == epoch;
+                if !is_used {
+                    unused.push(*id);
+                }
+                is_used
+            });
+            !ids.is_empty()
+        });
+        for &id in &unused {
+            self.remove_entry(id);
+        }
+        !unused.is_empty()
+    }
+
     /// Drops an entry whose texture was never created.
     pub(crate) fn discard(&mut self, entry_id: u32) {
         self.frame_bindings.retain(|_, id| *id != entry_id);

@@ -13,6 +13,8 @@ use crate::view::frame_graph::{AllocationId, BufferDesc, PersistentTextureKey, T
 use crate::view::render_pass::render_target::CreatedRenderTarget;
 
 #[cfg(test)]
+pub(crate) mod creation_failure_test_support;
+#[cfg(test)]
 mod tests;
 
 /// Why the device did not create a resource.
@@ -20,6 +22,16 @@ mod tests;
 pub(crate) enum CreationError {
     OutOfMemory,
     Rejected(String),
+    /// Not known yet. Only said while creations are confirmed before use.
+    Unconfirmed,
+}
+
+impl CreationError {
+    /// Whether asking again can succeed although nothing about the resource
+    /// changed.
+    pub(crate) fn may_pass(&self) -> bool {
+        !matches!(self, Self::Rejected(_))
+    }
 }
 
 impl From<wgpu::Error> for CreationError {
@@ -99,6 +111,10 @@ pub(crate) struct AllocationIdentity {
 pub(super) struct PendingCreations(Vec<(AllocationIdentity, CreationErrors)>);
 
 impl PendingCreations {
+    fn contains(&self, identity: &AllocationIdentity) -> bool {
+        self.0.iter().any(|(pending, _)| pending == identity)
+    }
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
@@ -138,14 +154,13 @@ impl Viewport {
         let Some(device) = self.gpu.device.as_ref() else {
             return Ok(());
         };
+        #[cfg(test)]
+        creation_failure_test_support::check(desc.label())?;
         let sample_count = desc.sample_count().max(1);
-        let created = self.frame.offscreen_render_target_pool.acquire_checked(
-            device,
-            allocation_id,
-            desc,
-            sample_count,
-        );
-        self.check_render_target(created)
+        let pool = &mut self.frame.offscreen_render_target_pool;
+        let created = pool.acquire_checked(device, allocation_id, desc, sample_count);
+        let entry = pool.transient_entry(allocation_id);
+        self.check_render_target(entry, created)
     }
 
     /// As `create_offscreen_render_target`, for a persistent texture.
@@ -157,12 +172,13 @@ impl Viewport {
         let Some(device) = self.gpu.device.as_ref() else {
             return Ok(());
         };
+        #[cfg(test)]
+        creation_failure_test_support::check(desc.label())?;
         let sample_count = desc.sample_count().max(1);
-        let created = self
-            .frame
-            .offscreen_render_target_pool
-            .acquire_persistent_checked(device, stable_key, desc, sample_count);
-        self.check_render_target(created)
+        let pool = &mut self.frame.offscreen_render_target_pool;
+        let created = pool.acquire_persistent_checked(device, stable_key, desc, sample_count);
+        let entry = pool.persistent_entry(stable_key);
+        self.check_render_target(entry, created)
     }
 
     /// As `create_offscreen_render_target`, for a frame buffer.
@@ -171,14 +187,8 @@ impl Viewport {
         slot: BufferPoolSlot,
         desc: BufferDesc,
     ) -> Result<(), CreationError> {
-        let Some((generation, errors)) = self.acquire_frame_buffer_checked(slot, desc) else {
-            return Ok(());
-        };
-        self.check_creation(
-            AllocationSlot::FrameBuffer(slot, desc.usage),
-            generation,
-            errors,
-        )
+        let created = self.acquire_frame_buffer_checked(slot, desc);
+        self.check_creation(AllocationSlot::FrameBuffer(slot, desc.usage), created)
     }
 
     /// Lets the transient textures bound this frame be assigned again, after
@@ -187,39 +197,56 @@ impl Viewport {
         self.frame.offscreen_render_target_pool.unbind_transients();
     }
 
+    /// Drops what this frame does not need, if there is any. Its textures
+    /// have to be bound already, or unbound again.
+    pub(crate) fn release_unused_render_targets(&mut self) -> bool {
+        self.frame.offscreen_render_target_pool.release_unused()
+    }
+
+    /// Everything a frame needs exists.
+    pub(crate) fn creations_succeeded(&mut self) {
+        self.gpu.errors.confirms_creations = false;
+    }
+
     fn check_render_target(
         &mut self,
+        entry: Option<u32>,
         created: Option<CreatedRenderTarget>,
     ) -> Result<(), CreationError> {
-        let Some(created) = created else {
+        let Some(entry) = entry else {
             return Ok(());
         };
-        self.check_creation(
-            AllocationSlot::RenderTarget(created.entry_id),
-            created.generation,
-            created.errors,
-        )
+        let created = created.map(|created| (created.generation, created.errors));
+        self.check_creation(AllocationSlot::RenderTarget(entry), created)
     }
 
     fn check_creation(
         &mut self,
         slot: AllocationSlot,
-        generation: u64,
-        mut errors: CreationErrors,
+        created: Option<(u64, CreationErrors)>,
     ) -> Result<(), CreationError> {
-        match errors.poll() {
-            Poll::Ready(None) => Ok(()),
-            Poll::Ready(Some(error)) => {
-                self.discard_allocation(slot);
-                Err(error)
-            }
-            Poll::Pending => {
-                let identity = self.identify(slot, generation);
-                let pending = self.gpu.errors.pending_creations_mut();
-                pending.0.push((identity, errors));
-                Ok(())
+        if let Some((generation, mut errors)) = created {
+            match errors.poll() {
+                Poll::Ready(None) => {}
+                Poll::Ready(Some(error)) => {
+                    self.discard_allocation(slot);
+                    return Err(error);
+                }
+                Poll::Pending => {
+                    let identity = self.identify(slot, generation);
+                    let pending = self.gpu.errors.pending_creations_mut();
+                    pending.0.push((identity, errors));
+                }
             }
         }
+        let current = self.current_allocation(slot);
+        let errors = &mut self.gpu.errors;
+        if errors.confirms_creations
+            && current.is_some_and(|current| errors.pending_creations_mut().contains(&current))
+        {
+            return Err(CreationError::Unconfirmed);
+        }
+        Ok(())
     }
 
     /// Drops allocations whose creation turned out to have failed, and
@@ -231,6 +258,9 @@ impl Viewport {
         for (identity, _) in &failures {
             self.discard_allocation(identity.slot);
         }
+        // A frame that uses such a texture is rejected as a whole. So until
+        // creating works again, nothing is used before it is known to exist.
+        self.gpu.errors.confirms_creations |= !failures.is_empty();
         failures
     }
 

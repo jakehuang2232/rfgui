@@ -9,9 +9,9 @@ macro_rules! phase {
     };
 }
 
-mod surface_acquisition;
 #[cfg(test)]
 mod attempts;
+mod surface_acquisition;
 #[cfg(test)]
 mod tests;
 
@@ -783,9 +783,10 @@ impl Viewport {
             TraceRenderNode::with_children(
                 "begin_frame",
                 t.begin_frame_ms,
-                vec![
-                    TraceRenderNode::new("create_command_encoder", t.begin_frame_create_encoder_ms),
-                ],
+                vec![TraceRenderNode::new(
+                    "create_command_encoder",
+                    t.begin_frame_create_encoder_ms,
+                )],
             )
         } else {
             TraceRenderNode::new("begin_frame", t.begin_frame_ms)
@@ -856,10 +857,12 @@ impl Viewport {
                 build_execute_detail_trace_nodes(t.execute_ordered_passes.clone())
             };
             execute_children.push(TraceRenderNode::new(
-                "acquire_surface_texture", t.surface_acquire_ms,
+                "acquire_surface_texture",
+                t.surface_acquire_ms,
             ));
             execute_children.push(TraceRenderNode::new(
-                "create_surface_view", t.surface_create_view_ms,
+                "create_surface_view",
+                t.surface_create_view_ms,
             ));
             if !t.execute_detail_ordered_passes.is_empty() {
                 let detail_total_ms: f64 = t
@@ -2350,9 +2353,11 @@ impl Viewport {
         self.gpu.msaa_sample_count = 1;
         // A surface-sized depth/stencil attachment, as a window frame has.
         if device_changed
-            || !self.gpu.depth_texture.as_ref().is_some_and(|texture| {
-                texture.width() == width && texture.height() == height
-            })
+            || !self
+                .gpu
+                .depth_texture
+                .as_ref()
+                .is_some_and(|texture| texture.width() == width && texture.height() == height)
         {
             self.create_frame_attachments();
         }
@@ -2462,6 +2467,7 @@ impl Viewport {
         };
 
         frame.discard_unsubmitted();
+        self.frame.misses_work = false;
         self.frame.consecutive_aborts = self.frame.consecutive_aborts.saturating_add(1);
         self.finish_gpu_paint_frame(false);
         self.finish_shadow_template_frame(false);

@@ -120,11 +120,11 @@ impl Viewport {
     ) -> Result<wgpu::Texture, String> {
         self.draw_offscreen_for_test(device, queue, size, |viewport| {
             graph.set_surface_desc(viewport.frame_surface_desc());
-            let scheduled = graph
+            let mut scheduled = graph
                 .compile_scheduled(viewport)
                 .map_err(|error| format!("graph compile failed: {error:?}"))?;
             graph
-                .execute_scheduled(viewport, &scheduled)
+                .execute_scheduled(viewport, &mut scheduled)
                 .map_err(|error| format!("graph execute failed: {error:?}"))
         })
     }

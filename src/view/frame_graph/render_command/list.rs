@@ -9,7 +9,7 @@ use super::texture_composite::{TextureComposites, samples};
 use super::*;
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RunRect};
-use crate::view::render_pass::texture_composite_pass::TextureCompositePass;
+use crate::view::render_pass::texture_composite_pass::{PreparedComposite, TextureCompositePass};
 
 /// A target and the commands drawn into it, in drawing order.
 ///
@@ -257,6 +257,43 @@ impl CommandList {
                 PreparedRun { range, prepared }
             })
             .collect()
+    }
+
+    /// Makes prepared commands draw nothing if they sample a missing texture.
+    /// Returns whether there was any.
+    pub(crate) fn leave_out_prepared(
+        &self,
+        runs: &mut [PreparedRun],
+        is_missing: impl Fn(TextureHandle) -> bool,
+        viewport: &mut Viewport,
+    ) -> bool {
+        const REASON: &str = "what it samples could not be drawn";
+        let mut any = false;
+        for PreparedRun { range, prepared } in runs {
+            let params = range.clone();
+            match prepared {
+                PreparedCommands::Rects(_) | PreparedCommands::Texts(_) => {}
+                PreparedCommands::TextureComposites(prepared) => {
+                    for (composite, prepared) in self.composites[params].iter().zip(prepared) {
+                        if samples(composite).into_iter().flatten().any(&is_missing) {
+                            *prepared = Some(PreparedComposite::Empty);
+                            report_left_out(viewport, TextureComposites::NAME, REASON);
+                            any = true;
+                        }
+                    }
+                }
+                PreparedCommands::CompositeLayers(prepared) => {
+                    for (layer, prepared) in self.layers[params].iter().zip(prepared) {
+                        if layer.input.layer.handle().is_some_and(&is_missing) {
+                            *prepared = None;
+                            report_left_out(viewport, CompositeLayers::NAME, REASON);
+                            any = true;
+                        }
+                    }
+                }
+            }
+        }
+        any
     }
 
     /// Records runs this list prepared.

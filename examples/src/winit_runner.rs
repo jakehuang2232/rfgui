@@ -299,6 +299,7 @@ impl Runner {
             if let Some(bridge) = &mut self.accessibility {
                 bridge.drain(viewport);
             }
+            let had_surface = viewport.has_surface();
             let result = render(
                 viewport,
                 PlatformServices {
@@ -317,10 +318,14 @@ impl Runner {
             if let Some(bridge) = &mut self.accessibility {
                 bridge.publish(viewport);
             }
+            let lost_device = had_surface && !viewport.has_surface();
             if matches!(result, RenderFrameResult::NeedsRetry) {
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
+            }
+            if lost_device {
+                self.resume_surface();
             }
         }
         self.drain_and_apply();

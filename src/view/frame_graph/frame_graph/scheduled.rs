@@ -10,6 +10,7 @@
 //! 4. The passes and the commands prepare.
 //!
 //! Execution then follows the schedule's own steps and attachment operations.
+//! When a generator fails, only what shows its output is missing.
 
 mod allocate;
 mod cache;
@@ -33,7 +34,8 @@ use crate::view::frame_graph::schedule::input::{ResourceId, Unit, WorkId};
 use crate::view::frame_graph::schedule::order::ExecuteStep;
 use crate::view::frame_graph::schedule::values::ClearValues;
 use crate::view::render_pass::render_target::{DrawTarget, render_target_bundle};
-pub(crate) use allocate::AllocationFailure;
+use crate::view::viewport::allocation_errors::CreationError;
+pub(crate) use allocate::{AllocationFailure, AllocationFailureReason};
 pub(crate) use cache::ScheduledCache;
 
 /// Stands for a command list where passes are named.
@@ -93,22 +95,10 @@ impl FrameGraph {
         cache: &mut ScheduledCache,
         viewport: &mut Viewport,
     ) -> Result<ScheduledGraph, ScheduledCompileError> {
-        let schedule = self.schedule_drawable(cache, viewport)?;
-        let mut order = Vec::with_capacity(schedule.plan.order.len());
-        for &pass in &schedule.plan.order {
-            if matches!(schedule.plan.passes[pass].unit, Unit::Work(_)) {
-                order.push(self.graph_pass(&schedule, pass)?);
-            }
-        }
-        for &index in &order {
-            validate_pass_descriptor(&self.passes[index].descriptor, &self.textures)?;
-        }
-        let compiled = cache.allocate(self, &schedule);
-        // Prepare already looks targets up, which would create them unchecked.
-        self.create_resources(viewport, &schedule, &compiled)
-            .map_err(ScheduledCompileError::Allocation)?;
-
-        self.order = order;
+        self.settle_command_lists(viewport);
+        self.set_up_passes()?;
+        viewport.touch_persistent_render_targets(self.declared_persistent_texture_keys());
+        let (schedule, compiled) = self.schedule_available(cache, viewport)?;
         let textures = std::mem::take(&mut self.textures);
         let buffers = std::mem::take(&mut self.buffers);
         let mut ctx = PrepareContext::new(viewport, &textures, &buffers, &compiled);
@@ -124,15 +114,56 @@ impl FrameGraph {
         })
     }
 
+    /// Schedules what the device has the resources for, and creates them.
+    /// Every round leaves out more commands, so there is a last one.
+    fn schedule_available(
+        &mut self,
+        cache: &mut ScheduledCache,
+        viewport: &mut Viewport,
+    ) -> Result<(Schedule, Rc<CompiledGraph>), ScheduledCompileError> {
+        let mut made_room = false;
+        let mut is_complete = true;
+        loop {
+            let schedule = self.schedule_drawable(cache, viewport)?;
+            let mut order = Vec::with_capacity(schedule.plan.order.len());
+            for &pass in &schedule.plan.order {
+                if matches!(schedule.plan.passes[pass].unit, Unit::Work(_)) {
+                    order.push(self.graph_pass(&schedule, pass)?);
+                }
+            }
+            for &index in &order {
+                validate_pass_descriptor(&self.passes[index].descriptor, &self.textures)?;
+            }
+            self.order = order;
+            let compiled = cache.allocate(self, &schedule);
+            // Prepare already looks targets up, which would create them
+            // unchecked.
+            let Err(failures) = self.create_resources(viewport, &schedule, &compiled) else {
+                if is_complete {
+                    viewport.creations_succeeded();
+                }
+                return Ok((schedule, compiled));
+            };
+            let is_out_of_memory = failures.iter().any(|failure| {
+                failure.reason == AllocationFailureReason::Creation(CreationError::OutOfMemory)
+            });
+            if is_out_of_memory && !std::mem::replace(&mut made_room, true) {
+                viewport.release_unused_render_targets();
+                continue;
+            }
+            is_complete = false;
+            if !self.leave_out_unavailable(&failures, &schedule, viewport) {
+                return Err(ScheduledCompileError::Allocation(failures));
+            }
+        }
+    }
+
     /// Schedules the passes and the commands that can be drawn.
     fn schedule_drawable(
         &mut self,
         cache: &mut ScheduledCache,
         viewport: &mut Viewport,
     ) -> Result<Schedule, ScheduledCompileError> {
-        self.settle_command_lists(viewport);
-        self.set_up_passes()?;
-        viewport.touch_persistent_render_targets(self.declared_persistent_texture_keys());
         loop {
             match cache.schedules.schedule(&self.schedule_input()?) {
                 Ok(schedule) => return Ok(schedule),
@@ -210,7 +241,7 @@ impl FrameGraph {
     pub(crate) fn execute_scheduled(
         &mut self,
         viewport: &mut Viewport,
-        scheduled: &ScheduledGraph,
+        scheduled: &mut ScheduledGraph,
     ) -> Result<(), FrameGraphError> {
         let textures = std::mem::take(&mut self.textures);
         let buffers = std::mem::take(&mut self.buffers);
@@ -218,19 +249,61 @@ impl FrameGraph {
         let mut timings = PassTimingCollector::new(false);
         let mut lists = std::mem::take(&mut self.command_lists);
         let mut result = Ok(());
+        let ScheduledGraph {
+            schedule,
+            list_passes,
+            ..
+        } = scheduled;
         let Schedule {
             plan, clear_values, ..
-        } = &scheduled.schedule;
+        } = &*schedule;
+        // What generators were to write and did not.
+        let mut missing = FxHashSet::default();
         for (step, clear_values) in plan.steps.iter().zip(clear_values) {
             let left_out = ctx.viewport.left_out_count();
-            result = self.execute_scheduled_step(
-                scheduled,
-                &lists.targets,
-                step,
-                clear_values,
-                &mut ctx,
-                &mut timings,
-            );
+            let passes = step_passes(step).iter().map(|&pass| &plan.passes[pass]);
+            let reads_missing = !missing.is_empty()
+                && passes.clone().any(|pass| {
+                    matches!(pass.unit, Unit::Work(_))
+                        && pass.uses.iter().any(|it| missing.contains(&it.resource))
+                });
+            result = if reads_missing {
+                Err(FrameGraphError::Execution(
+                    "a pass reads what a failed one was to write".into(),
+                ))
+            } else {
+                self.execute_scheduled_step(
+                    schedule,
+                    list_passes,
+                    &lists.targets,
+                    step,
+                    clear_values,
+                    &mut ctx,
+                    &mut timings,
+                )
+            };
+            let is_incomplete = match &result {
+                Ok(()) => ctx.viewport.left_out_count() != left_out,
+                Err(FrameGraphError::Execution(_)) => true,
+                Err(_) => false,
+            };
+            if is_incomplete && passes.clone().all(|pass| lists.is_generator(pass.unit)) {
+                if let Err(FrameGraphError::Execution(reason)) = &result {
+                    ctx.viewport
+                        .report_skipped_render_pass(format!("a generator failed: {reason}"));
+                    ctx.viewport.note_missing_work();
+                }
+                ctx.execution_failed = false;
+                let uses = passes.flat_map(|pass| &pass.uses);
+                for it in uses.filter(|it| it.writes) {
+                    missing.insert(it.resource);
+                    if let Some(key) = self.stable_key(it.resource) {
+                        ctx.viewport.note_output_missing(key);
+                    }
+                }
+                lists.leave_out_prepared(plan, list_passes, &missing, ctx.viewport);
+                result = Ok(());
+            }
             #[cfg(test)]
             {
                 result = result.and_then(|()| execution_failure_test_support::after_step());
@@ -255,13 +328,16 @@ impl FrameGraph {
         self.textures = textures;
         self.buffers = buffers;
         if result.is_ok() {
-            self.note_reused_gpu_paint_sources(viewport, &scheduled.schedule);
-            let incomplete = self.command_lists.incomplete_textures();
-            let stable_keys = &scheduled.compiled.texture_stable_keys;
-            let keys = incomplete
-                .iter()
-                .filter_map(|texture| stable_keys.get(texture));
-            viewport.distrust_scene_targets(keys.copied());
+            self.note_reused_gpu_paint_sources(viewport, schedule);
+            let order = schedule.plan.order.iter();
+            let units = order.map(|&pass| schedule.plan.passes[pass].unit);
+            let textures = self.command_lists.incomplete_textures(units);
+            let keys: Vec<_> = textures
+                .into_iter()
+                .filter_map(|TextureHandle(id)| self.stable_key(ResourceId::Declared(id)))
+                .collect();
+            let is_complete = self.command_lists.incomplete.is_empty();
+            viewport.distrust_scene_targets(keys, is_complete);
         }
         result
     }
@@ -301,14 +377,14 @@ impl FrameGraph {
 
     fn execute_scheduled_step(
         &mut self,
-        scheduled: &ScheduledGraph,
+        schedule: &Schedule,
+        list_passes: &FxHashMap<usize, PreparedListPass>,
         lists: &[CommandList],
         step: &ExecuteStep,
         clear_values: &ClearValues,
         ctx: &mut RecordContext<'_, '_>,
         timings: &mut PassTimingCollector,
     ) -> Result<(), FrameGraphError> {
-        let schedule = &scheduled.schedule;
         let group = match step {
             ExecuteStep::Compute { pass } => {
                 let index = self.graph_pass(schedule, *pass)?;
@@ -333,7 +409,7 @@ impl FrameGraph {
                 Unit::Work(_) => RecordedPass::Graph(self.graph_pass(schedule, pass)?),
                 Unit::Target(target) => {
                     // Without anything prepared there is nothing to draw.
-                    let Some(prepared) = scheduled.list_passes.get(&pass) else {
+                    let Some(prepared) = list_passes.get(&pass) else {
                         continue;
                     };
                     RecordedPass::List(&lists[target.0 as usize], prepared)
@@ -444,12 +520,29 @@ impl FrameGraph {
         })
     }
 
+    /// The key of a texture that outlives the frame.
+    fn stable_key(&self, resource: ResourceId) -> Option<PersistentTextureKey> {
+        let ResourceId::Declared(id) = resource else {
+            return None;
+        };
+        self.texture_metadata.get(id as usize)?.stable_key
+    }
+
     /// The inverse of `resource_handle`: textures first, then buffers.
     fn resource_id(&self, handle: ResourceHandle) -> ResourceId {
         ResourceId::Declared(match handle {
             ResourceHandle::Texture(TextureHandle(id)) => id,
             ResourceHandle::Buffer(BufferHandle(id)) => self.textures.len() as u32 + id,
         })
+    }
+}
+
+fn step_passes(step: &ExecuteStep) -> &[usize] {
+    match step {
+        ExecuteStep::Compute { pass } | ExecuteStep::Transfer { pass } => {
+            std::slice::from_ref(pass)
+        }
+        ExecuteStep::Render(group) => &group.passes,
     }
 }
 

@@ -5,6 +5,7 @@ use glam::{Mat4, Vec3};
 
 use super::*;
 use crate::view::frame_graph::execution_failure_test_support::arm_after;
+use crate::view::viewport::allocation_errors::creation_failure_test_support::fail;
 
 /// Something one of the frames of an animation does to a recording.
 fn change(artifact: &mut PaintArtifact, random: &mut Random) {
@@ -117,5 +118,38 @@ fn nothing_of_a_failed_frame_is_shown_later() -> Result<(), String> {
         assert!(pixels == expected, "after step {after} of {steps}");
         assert!(uses.iter().all(|it| matches!(it, TargetUse::Draw(_))));
     }
+    Ok(())
+}
+
+/// While there is no memory for the targets, the frame goes without them.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn targets_come_back_once_there_is_memory_for_them() -> Result<(), String> {
+    let gpu = native_gpu_test_context()?;
+    let gpu = gpu.as_ref().expect("native graphics context");
+    let view = view(1.0, [0.0; 2], None);
+    let (mut missed, mut scratch) = (0, SceneRenderer::new());
+    for seed in 0..20 {
+        let mut random = Random(seed);
+        let mut artifact = random_tree(&mut random);
+        let mut keeping = SceneRenderer::new();
+        keeping.may_miss = true;
+        keeping.draw(gpu, &artifact, &view, BUDGET)?;
+        for _ in 0..3 {
+            change(&mut artifact, &mut random);
+            let failures = fail("Scene Target");
+            keeping.draw(gpu, &artifact, &view, BUDGET)?;
+            missed += keeping.viewport.missing_work_retries_for_test();
+            drop(failures);
+            let (pixels, _) = keeping.draw(gpu, &artifact, &view, BUDGET)?;
+            assert_eq!(keeping.viewport.missing_work_retries_for_test(), 0);
+            scratch.adapter = SceneAdapter::default();
+            let (expected, _) = scratch.draw(gpu, &artifact, &view, 0)?;
+            let by = largest_difference(&pixels, &expected);
+            assert!(by <= BLENDED_ONCE, "seed {seed}: {by}");
+        }
+    }
+    println!("{missed} frames missed something");
+    assert!(missed > 10);
     Ok(())
 }

@@ -53,6 +53,8 @@ pub(super) struct Renderers<'a> {
 struct SceneRenderer {
     viewport: Viewport,
     adapter: SceneAdapter,
+    /// Whether frames may leave something out.
+    may_miss: bool,
 }
 
 impl SceneRenderer {
@@ -60,6 +62,7 @@ impl SceneRenderer {
         Self {
             viewport: Viewport::new(),
             adapter: SceneAdapter::default(),
+            may_miss: false,
         }
     }
 
@@ -79,6 +82,7 @@ impl SceneRenderer {
 
         let [width, height] = view.target_size;
         let mut uses = Vec::new();
+        let may_miss = self.may_miss;
         let draw = |viewport: &mut Viewport| {
             let mut graph = FrameGraph::new();
             graph.set_max_texture_dimension_2d(view.max_texture_dimension);
@@ -87,16 +91,16 @@ impl SceneRenderer {
             let desc = TextureDesc::new(width, height, FORMAT, wgpu::TextureDimension::D2);
             let color = graph.declare_texture::<()>(desc).handle().unwrap();
             let root = graph.add_target(color, BACKGROUND.map(f64::from));
-            let root = (root, FORMAT);
-            uses = draw_scene(&mut graph, viewport, scene, &targets, view, root, budget);
+            let root = (root, FORMAT, false);
+            uses = draw_scene(&mut graph, viewport, scene, &targets, view, root, budget).unwrap();
             add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
-            let scheduled = graph
+            let mut scheduled = graph
                 .compile_scheduled(viewport)
                 .map_err(|error| format!("{error:?}"))?;
             graph
-                .execute_scheduled(viewport, &scheduled)
+                .execute_scheduled(viewport, &mut scheduled)
                 .map_err(|error| format!("{error:?}"))?;
-            assert_eq!(viewport.skipped_render_passes_for_test(), 0);
+            assert!(may_miss || viewport.skipped_render_passes_for_test() == 0);
             Ok(())
         };
         let size = view.target_size;

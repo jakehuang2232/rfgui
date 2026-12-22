@@ -6,8 +6,9 @@ use crate::view::frame_graph::render_command::DrawText;
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::slot::InSlot;
 use crate::view::frame_graph::texture_resource::TextureHandle;
-use crate::view::frame_graph::{ClearPass, TextureDesc};
-use crate::view::render_pass::TextureCompositePass;
+use crate::view::frame_graph::{
+    ClearPass, GraphicsColorAttachmentOps, GraphicsPassBuilder, TextureDesc,
+};
 use crate::view::render_pass::clear_pass::{ClearInput, ClearOutput, ClearParams};
 use crate::view::render_pass::render_target::{GraphicsPassContext, GraphicsPassScissor};
 use crate::view::render_pass::shadow_module::{
@@ -17,6 +18,8 @@ use crate::view::render_pass::text_pass::{TextInput, TextOutput, TextPreparedInp
 use crate::view::render_pass::texture_composite_pass::{
     TextureCompositeInput, TextureCompositeOutput, TextureCompositeParams,
 };
+use crate::view::render_pass::{GraphicsCtx, GraphicsPass, TextureCompositePass};
+use crate::view::viewport::allocation_errors::creation_failure_test_support::fail;
 
 const SIZE: [u32; 2] = [64, 64];
 const BACKGROUND: [f32; 4] = [0.2, 0.4, 0.6, 1.0];
@@ -265,11 +268,11 @@ fn render_lists(
     add_present(&mut graph, &RenderTargetOut::with_handle(root_color))?;
     let draw = |viewport: &mut Viewport| -> Result<(), String> {
         graph.set_surface_desc(viewport.frame_surface_desc());
-        let scheduled = graph
+        let mut scheduled = graph
             .compile_scheduled(viewport)
             .map_err(|error| format!("list graph compile failed: {error:?}"))?;
         graph
-            .execute_scheduled(viewport, &scheduled)
+            .execute_scheduled(viewport, &mut scheduled)
             .map_err(|error| format!("list graph execute failed: {error:?}"))?;
         assert_eq!(viewport.skipped_render_passes_for_test(), 0);
         Ok(())
@@ -366,5 +369,85 @@ fn native_command_lists_count_passes_draws_and_state_changes() -> Result<(), Str
     // Pipeline, bind group and scissor for each draw, and the composite's
     // stencil reference.
     assert_eq!(work.render_state_changes, 4 * 3 + 1);
+    Ok(())
+}
+
+/// Fills nothing, whatever it was to fill.
+struct Fails(TextureHandle);
+
+impl GraphicsPass for Fails {
+    fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
+        let output = RenderTargetOut::with_handle(self.0);
+        builder.write_color(&output, GraphicsColorAttachmentOps::clear([1.0; 4]));
+    }
+
+    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
+        ctx.mark_execution_failed();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Middle {
+    Nothing,
+    Undrawn,
+    Uncreated,
+}
+
+/// Something in the middle of the frame is missing, for one reason or
+/// another, and everything else is there.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn native_what_fails_is_missing_and_nothing_else() -> Result<(), String> {
+    let gpu = native_gpu_test_context()?;
+    let gpu = gpu.as_ref().expect("native graphics context");
+    let _failures = fail("Uncreated");
+    let render = |middle: Middle| {
+        let mut viewport = Viewport::new();
+        let draw = |viewport: &mut Viewport| {
+            let mut lists = Lists(FrameGraph::new());
+            let (root, color) = lists.target(BACKGROUND);
+            let green = rect([8.0; 2], [32.0; 2], [0.0, 1.0, 0.0, 0.5]);
+            lists.rect(root, green, context());
+            if middle != Middle::Nothing {
+                let format = TextureDesc::new(64, 64, FORMAT, wgpu::TextureDimension::D2);
+                let desc = match middle {
+                    Middle::Uncreated => format.with_label("Uncreated"),
+                    _ => format,
+                };
+                let missing = lists.0.declare_texture::<()>(desc).handle().unwrap();
+                lists.0.add_generator(Fails(missing));
+                let (between, between_color) = lists.target([0.0; 4]);
+                for (target, source) in [(between, missing), (root, between_color)] {
+                    let params = direct_sampled_params([0.0, 0.0, 64.0, 64.0]);
+                    let source = InSlot::with_handle(source);
+                    let input = TextureCompositeInput::from_render_target(
+                        source,
+                        Default::default(),
+                        context(),
+                    );
+                    lists.texture(target, params, input);
+                }
+            }
+            let red = rect([24.0; 2], [32.0; 2], [1.0, 0.0, 0.0, 0.5]);
+            lists.rect(root, red, context());
+            let mut graph = lists.0;
+            graph.place_target(root);
+            add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
+            graph.set_surface_desc(viewport.frame_surface_desc());
+            let mut scheduled = graph
+                .compile_scheduled(viewport)
+                .map_err(|error| format!("{error:?}"))?;
+            graph
+                .execute_scheduled(viewport, &mut scheduled)
+                .map_err(|error| format!("{error:?}"))
+        };
+        let pixels = read_back_frame(draw, gpu, &mut viewport, 1.0, FORMAT, SIZE)?;
+        Ok::<_, String>((pixels, viewport.missing_work_retries_for_test()))
+    };
+    let (expected, retries) = render(Middle::Nothing)?;
+    assert_eq!(retries, 0);
+    for middle in [Middle::Undrawn, Middle::Uncreated] {
+        assert!(render(middle)? == (expected.clone(), 1));
+    }
     Ok(())
 }

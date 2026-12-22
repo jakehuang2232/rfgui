@@ -27,15 +27,18 @@ use crate::view::viewport::Viewport;
 /// with each target. The outputs of GPU sources and the targets are kept
 /// between frames as long as they fit into `budget` bytes, in that order.
 /// They are about this scene, so a viewport always draws the same one.
+///
+/// Returns `None`, and draws nothing, if `root` `is_kept` from the last
+/// submitted frame and shows the planned one already.
 pub(crate) fn draw_scene(
     graph: &mut FrameGraph,
     viewport: &mut Viewport,
     scene: &Scene<PaintOp>,
     targets: &Targets,
     view: &View,
-    (root, format): (TargetId, wgpu::TextureFormat),
+    (root, format, is_kept): (TargetId, wgpu::TextureFormat, bool),
     budget: u64,
-) -> Vec<TargetUse> {
+) -> Option<Vec<TargetUse>> {
     let mut left = budget;
     let mut claim = |bytes: u64| {
         let rest = left.checked_sub(bytes);
@@ -54,12 +57,13 @@ pub(crate) fn draw_scene(
         PaintOp::PreparedGpu(op) => plan.sources.get(&op.source.id.get()).cloned(),
         _ => None,
     };
-    let uses = viewport.plan_scene_targets(scene, targets, format, &mut claim, input);
+    let root_target = (format, is_kept);
+    let uses = viewport.plan_scene_targets(scene, targets, view, root_target, &mut claim, input)?;
     graph.set_reusable_gpu_paint_sources(viewport.reusable_gpu_paint_sources(&plan));
     graph.set_gpu_paint_source_plan(plan.sources, plan.transient);
     draw::draw(graph, scene, (targets, &uses), view, root, format);
     graph.place_target(root);
-    uses
+    Some(uses)
 }
 
 impl SceneCommand for PaintOp {

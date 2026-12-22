@@ -141,6 +141,49 @@ impl FrameGraph {
             })
     }
 
+    /// Leaves out every command that reads something the device cannot
+    /// provide, also what only such a resource leads to. Returns whether
+    /// there was any: otherwise something the frame cannot do without needs
+    /// the resource.
+    pub(super) fn leave_out_unavailable(
+        &mut self,
+        failures: &[AllocationFailure],
+        schedule: &Schedule,
+        viewport: &mut Viewport,
+    ) -> bool {
+        for failure in failures {
+            let label = failure.label.as_deref().unwrap_or("a resource");
+            viewport.report_skipped_render_pass(format!(
+                "the device cannot provide {label:?}: {:?}",
+                failure.reason
+            ));
+            if let AllocationFailureReason::Creation(error) = &failure.reason
+                && error.may_pass()
+            {
+                viewport.note_missing_work();
+            }
+        }
+        let failed = failures.iter();
+        let mut missing: FxHashSet<_> = failed
+            .map(|failure| self.resource_id(failure.resource))
+            .collect();
+        // Passes come before those that read what they write.
+        for &pass in &schedule.plan.order {
+            let LogicalPass { unit, uses, .. } = &schedule.plan.passes[pass];
+            // A list draws without what it samples, but not without its target.
+            let needs = |it: &&ResourceUse| it.attachment || matches!(unit, Unit::Work(_));
+            if uses
+                .iter()
+                .filter(needs)
+                .any(|it| missing.contains(&it.resource))
+            {
+                let written = uses.iter().filter(|it| it.writes);
+                missing.extend(written.map(|it| it.resource));
+            }
+        }
+        self.leave_out_samplers(&missing, viewport)
+    }
+
     pub(super) fn check_resources(
         &self,
         support: &DeviceSupport,

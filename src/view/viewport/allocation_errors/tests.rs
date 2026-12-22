@@ -101,3 +101,42 @@ fn running_out_of_memory_is_reported_before_what_follows_from_it() {
     };
     assert_eq!(errors.poll(), Poll::Ready(Some(CreationError::OutOfMemory)));
 }
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn after_a_late_error_nothing_is_used_before_it_is_known_to_exist() -> Result<(), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+        .map_err(|error| error.to_string())?;
+    let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(|error| error.to_string())?;
+    let mut viewport = Viewport::new();
+    viewport.gpu.device = Some(device);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let desc = TextureDesc::new(4, 4, format, wgpu::TextureDimension::D2);
+    let key = PersistentTextureKey::SceneTarget(1);
+    let create =
+        |viewport: &mut Viewport| viewport.create_persistent_render_target(key, desc.clone());
+    let report = |viewport: &mut Viewport, errors| {
+        let pool = &viewport.frame.offscreen_render_target_pool;
+        let slot = AllocationSlot::RenderTarget(pool.persistent_entry(key).unwrap());
+        let identity = viewport.current_allocation(slot).unwrap();
+        viewport.gpu.errors.pending_creations_mut().0 = vec![(identity, errors)];
+    };
+
+    assert_eq!(create(&mut viewport), Ok(()));
+    report(&mut viewport, reports(pending()));
+    // Frames do not wait for the browser.
+    assert_eq!(create(&mut viewport), Ok(()));
+    report(&mut viewport, reports(ready(Some(out_of_memory()))));
+    assert_eq!(viewport.discard_late_failures().len(), 1);
+
+    // Native backends know at once, so this one is as good.
+    assert_eq!(create(&mut viewport), Ok(()));
+    report(&mut viewport, reports(pending()));
+    assert_eq!(create(&mut viewport), Err(CreationError::Unconfirmed));
+    report(&mut viewport, reports(ready(None)));
+    assert_eq!(viewport.discard_late_failures(), []);
+    assert_eq!(create(&mut viewport), Ok(()));
+    Ok(())
+}

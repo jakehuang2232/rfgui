@@ -104,6 +104,8 @@ pub(super) struct GpuErrors {
     /// Changes whenever allocations of the device before are gone.
     device_generation: u64,
     pending_creations: PendingCreations,
+    /// Creating something failed after a frame had used it.
+    pub(super) confirms_creations: bool,
 }
 
 impl GpuErrors {
@@ -125,6 +127,7 @@ impl GpuErrors {
     fn start_device_generation(&mut self) {
         self.device_generation += 1;
         self.pending_creations.clear();
+        self.confirms_creations = false;
     }
 
     pub(super) fn device_generation(&self) -> u64 {
@@ -151,9 +154,11 @@ impl Viewport {
             return;
         }
         if self.gpu.errors.take_device_lost() {
-            // Drawing again cannot help until the host attaches a new device.
             self.gpu.errors.start_device_generation();
-            self.release_render_resource_caches();
+            // Hosts attach again when the surface is gone. Drawing cannot
+            // help before that.
+            self.detach_surface();
+            self.frame.render_required = false;
         }
         let failures = self.discard_late_failures();
         for (identity, error) in &failures {
@@ -177,6 +182,31 @@ impl Viewport {
         } else if self.retry_after_gpu_error() {
             self.frame.consecutive_aborts = self.gpu.errors.retries.attempts;
         }
+        self.retry_missing_work();
+    }
+
+    /// The frame leaves something out that may work when it is tried again,
+    /// although nothing else asks for another frame.
+    pub(crate) fn note_missing_work(&mut self) {
+        self.frame.misses_work = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn missing_work_retries_for_test(&self) -> u32 {
+        self.frame.missing_work_retries
+    }
+
+    /// Tries again for as long as something is missing, at the pace of
+    /// aborted frames.
+    fn retry_missing_work(&mut self) {
+        if !std::mem::take(&mut self.frame.misses_work) {
+            self.frame.missing_work_retries = 0;
+            return;
+        }
+        let retries = self.frame.missing_work_retries.saturating_add(1);
+        self.frame.missing_work_retries = retries;
+        self.frame.render_required = true;
+        self.frame.consecutive_aborts = self.frame.consecutive_aborts.max(retries);
     }
 
     /// Asks for another frame unless too many have failed in a row.

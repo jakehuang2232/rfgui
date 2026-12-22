@@ -28,20 +28,21 @@ pub use semantics::{
 };
 mod text_input;
 pub use text_input::TextInputSession;
+mod activation;
 #[cfg(test)]
 mod host_focus_tests;
-mod activation;
 mod keyboard;
 mod navigation;
-pub use navigation::{FocusBoundary, FocusDirection, FocusNavigationContext, FocusNavigator, TreeOrderNavigator};
 pub(crate) use dispatch_scope::DispatchScene;
+pub use navigation::{
+    FocusBoundary, FocusDirection, FocusNavigationContext, FocusNavigator, TreeOrderNavigator,
+};
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
-mod modal_tests;
-#[cfg(test)]
 mod focus_visual_tests;
 mod frame;
+mod frame_streams;
 mod gpu_errors;
 mod gpu_resources;
 #[cfg(test)]
@@ -50,22 +51,23 @@ mod input;
 #[cfg(test)]
 mod interaction_tests;
 mod lifecycle;
-mod frame_streams;
+#[cfg(test)]
+mod modal_tests;
 mod rect_instances;
-mod text_globals;
-mod texture_composite_draws;
 mod render;
 mod scene_targets;
+mod text_globals;
+mod texture_composite_draws;
 #[cfg(test)]
 pub(crate) use render::{
     AutoArtifactSurfaceEmissionForTest, emit_retained_auto_artifact_surface_for_test,
 };
+#[cfg(test)]
+mod runtime_isolation_tests;
 pub(crate) mod scene_helpers;
 mod scroll_transfer;
 #[cfg(test)]
 mod state_queue_tests;
-#[cfg(test)]
-mod runtime_isolation_tests;
 #[cfg(any())]
 mod tests;
 pub(crate) mod transitions_tick;
@@ -369,6 +371,10 @@ struct FrameRuntime {
     /// Render passes the frame graph left out, already reported.
     skipped_render_passes: FxHashSet<String>,
     left_out_count: u64,
+    /// The open frame leaves something out that is worth another try.
+    misses_work: bool,
+    /// Submitted frames in a row that did.
+    missing_work_retries: u32,
     /// F9 asked for a text report of the next RetainedAuto frame.
     retained_auto_report_pending: bool,
     frame_state: Option<FrameState>,
@@ -447,6 +453,8 @@ impl FrameRuntime {
             left_out_paint: FxHashSet::default(),
             skipped_render_passes: FxHashSet::default(),
             left_out_count: 0,
+            misses_work: false,
+            missing_work_retries: 0,
             retained_auto_report_pending: false,
             frame_buffer_pool: FxHashMap::default(),
             next_buffer_generation: 0,
@@ -798,9 +806,13 @@ impl Viewport {
                 surface_config: wgpu::SurfaceConfiguration {
                     usage: {
                         #[cfg(any(test, feature = "renderer-test-support"))]
-                        { TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC }
+                        {
+                            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC
+                        }
                         #[cfg(not(any(test, feature = "renderer-test-support")))]
-                        { TextureUsages::RENDER_ATTACHMENT }
+                        {
+                            TextureUsages::RENDER_ATTACHMENT
+                        }
                     },
                     format: wgpu::TextureFormat::Bgra8Unorm,
                     width: 1,
@@ -1076,8 +1088,7 @@ impl Viewport {
         &mut self,
         node_id: Option<crate::view::node_arena::NodeKey>,
     ) {
-        if self.has_host_focus()
-            && node_id.is_none_or(|key| self.scene.node_arena.interactive(key))
+        if self.has_host_focus() && node_id.is_none_or(|key| self.scene.node_arena.interactive(key))
         {
             self.input_state.pointer_capture_node_id = node_id;
         }

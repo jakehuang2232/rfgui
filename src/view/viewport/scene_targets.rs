@@ -9,21 +9,24 @@ use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::target_texture;
 use crate::view::frame_graph::scene::targets::raster::Raster;
 use crate::view::frame_graph::scene::targets::retain::{Supply, TargetTexture, TargetUse};
+use crate::view::frame_graph::scene::view::View;
 use crate::view::gpu_paint::GpuPaintSource;
 use crate::view::raster_cost::texture_desc_payload_bytes;
 
 impl Viewport {
-    /// What the frame does with each target. `claim` is asked whether the
+    /// What the frame does with each target, or `None` if the root target
+    /// shows it already, which takes that it `is_root_kept`. `claim` is asked whether the
     /// cache has room for that many bytes, and `input` which GPU source a
     /// command shows.
     pub(crate) fn plan_scene_targets<C>(
         &mut self,
         scene: &Scene<C>,
         targets: &Targets,
-        format: wgpu::TextureFormat,
+        view: &View,
+        (format, is_root_kept): (wgpu::TextureFormat, bool),
         mut claim: impl FnMut(u64) -> bool,
         input: impl Fn(&C) -> Option<GpuPaintSource>,
-    ) -> Vec<TargetUse> {
+    ) -> Option<Vec<TargetUse>> {
         let desc = |raster: &Raster| target_texture(raster, format);
         let pool = &self.frame.offscreen_render_target_pool;
         let supply = Supply {
@@ -34,8 +37,9 @@ impl Viewport {
                 let samples = desc.sample_count().max(1);
                 pool.has_compatible_persistent(texture.into(), &desc, samples)
             },
+            root_is_kept: is_root_kept,
         };
-        let (uses, released) = self.frame.scene_targets.plan(scene, targets, supply);
+        let (uses, released) = self.frame.scene_targets.plan(scene, targets, view, supply);
         self.release_scene_targets(released);
         // Also those only a kept target shows, which the graph never sees.
         for texture in self.frame.scene_targets.held() {
@@ -50,10 +54,11 @@ impl Viewport {
         self.release_scene_targets(released);
     }
 
-    /// The frame left something out of these textures.
+    /// These textures do not hold what the frame was to draw into them.
     pub(crate) fn distrust_scene_targets(
         &mut self,
         keys: impl IntoIterator<Item = PersistentTextureKey>,
+        is_complete: bool,
     ) {
         let textures: FxHashSet<_> = keys
             .into_iter()
@@ -62,7 +67,7 @@ impl Viewport {
                 _ => None,
             })
             .collect();
-        self.frame.scene_targets.distrust(&textures);
+        self.frame.scene_targets.distrust(&textures, is_complete);
     }
 
     fn release_scene_targets(&mut self, textures: Vec<TargetTexture>) {
