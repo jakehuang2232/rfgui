@@ -150,6 +150,8 @@ impl TextArea {
             arena.mutate_element_with_invalidation(run_key, |child, cx| {
                 if let Some(run) = child.as_any_mut().downcast_mut::<TextAreaTextRun>() {
                     run.is_placeholder = is_placeholder;
+                    // An empty editor composes in this run.
+                    run.set_preedit_run(false, None);
                     run.set_text(display_text.clone(), 0..char_count);
                     run.cascade_style(self.run_style(cascade_color));
                     cx.invalidate(run.local_dirty_flags());

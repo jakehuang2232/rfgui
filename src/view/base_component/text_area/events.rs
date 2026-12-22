@@ -584,6 +584,9 @@ impl EventTarget for TextArea {
             Key::ArrowLeft => {
                 if line_jump {
                     self.handle_visual_line_jump(arena, false, shift);
+                } else if !shift && !word && self.selection_range_chars().is_some() {
+                    let (start, _) = self.selection_range_chars().unwrap();
+                    self.move_cursor_to(start);
                 } else if shift && word {
                     self.extend_selection_word_left();
                 } else if shift {

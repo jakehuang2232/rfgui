@@ -272,3 +272,4 @@ mod hit_test_tests;
 mod hover_cascade_tests;
 mod rerender_hit_test_tests;
 mod projection_text_area_tests;
+mod text_area_caret_tests;
