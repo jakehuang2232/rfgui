@@ -1363,6 +1363,7 @@ impl ElementTrait for TextArea {
                     owner,
                     parent: None,
                     snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                    child_clip: None,
                 }],
             });
         }
@@ -1391,6 +1392,7 @@ impl ElementTrait for TextArea {
                     owner,
                     parent: None,
                     snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                    child_clip: None,
                 }],
             });
         }
@@ -1426,6 +1428,7 @@ impl ElementTrait for TextArea {
                     owner,
                     parent: None,
                     snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                    child_clip: None,
                 }],
             });
         }
@@ -1455,6 +1458,7 @@ impl ElementTrait for TextArea {
                     owner,
                     parent: None,
                     snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                    child_clip: None,
                 }],
             });
         }

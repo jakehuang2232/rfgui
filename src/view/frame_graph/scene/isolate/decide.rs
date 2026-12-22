@@ -42,7 +42,7 @@ pub(super) fn decide<C, P: PropertySource>(
         let moves = || around[index].is_some_and(|inner| around[inner].is_none());
         let fades = || {
             lone_command(scene, view, section, runs).is_some_and(|(run, command)| {
-                policy::fades_directly(section, run.clip, command, &fades_exactly)
+                policy::fades_directly(section, run, command, &fades_exactly)
             })
         };
         let decision = if !content.absorbs.contains(needed(section.effect)) {

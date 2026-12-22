@@ -8,7 +8,6 @@
 
 pub(crate) mod draw;
 mod lists;
-mod masks;
 mod projection;
 pub(crate) mod raster;
 pub(crate) mod retain;
@@ -24,6 +23,8 @@ use super::resolve::properties::PropertySource;
 use super::resolve::{Resolver, SegmentPlacement};
 use super::view::View;
 use super::{CommandId, Scene};
+use crate::ui::Rect;
+use crate::view::node_arena::NodeKey;
 use lists::{Drawn, KeptList, Receiver, ReceiverKind};
 use raster::Raster;
 use surfaces::{Item, Surface};
@@ -38,9 +39,6 @@ pub(crate) struct Targets {
     /// Every other target that shows, before the one that composites it.
     pub targets: Vec<Target>,
     pub dead: Vec<(SectionKey, DeadReason)>,
-    /// Masks with only one end in their target. They are not drawn, and what
-    /// was meant to be inside is not masked. Its clips still hold.
-    pub unpaired_masks: Vec<CommandId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,10 +110,10 @@ pub(crate) enum Entry {
     Draw(Draw),
     /// Draws the mask where the stencil equals [`DrawState::stencil`] and
     /// raises it by one. No color.
-    PushMask(Draw),
+    PushMask(Mask),
     /// Draws the mask where the stencil equals [`DrawState::stencil`] and
     /// lowers it by one. No color.
-    PopMask(Draw),
+    PopMask(Mask),
     Composite(Composite),
     Layer(Layer),
 }
@@ -123,6 +121,17 @@ pub(crate) enum Entry {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Draw {
     pub command: CommandId,
+    pub state: DrawState,
+}
+
+/// The round rectangle an owner clips its contents to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Mask {
+    pub owner: NodeKey,
+    /// Before the state places it.
+    pub rect: Rect,
+    /// Top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
     pub state: DrawState,
 }
 
@@ -199,7 +208,6 @@ impl TargetPlanner {
         let mut old = std::mem::take(&mut self.lists);
         let mut drawn = vec![Drawn::Nothing; surfaces.len()];
         let mut entries = vec![EntryList::default(); surfaces.len()];
-        let mut unpaired_masks = Vec::new();
         let mut list = |key, receiver: Receiver, items: Vec<Item>, drawn: &mut [Drawn]| {
             let lists = lists::Lists {
                 scene,
@@ -209,7 +217,6 @@ impl TargetPlanner {
                 surfaces: &surfaces,
             };
             let kept = lists.list(resolver, receiver, items, old.remove(&key), drawn);
-            unpaired_masks.extend(&kept.unpaired_masks);
             let entries = kept.entries.clone();
             self.lists.insert(key, kept);
             entries
@@ -240,7 +247,6 @@ impl TargetPlanner {
         let fates = fates(&surfaces, &drawn);
         let mut targets = Targets {
             root,
-            unpaired_masks,
             ..Targets::default()
         };
         for ((surface, fate), entries) in surfaces.iter().zip(fates).zip(entries).rev() {

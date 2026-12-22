@@ -16,6 +16,7 @@ use crate::view::compositor::property_tree::{
     ScrollNodeSnapshot, SpatialPositionReference, TransformNodeId, TransformNodeSnapshot,
     VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
+use crate::view::frame_graph::scene::child_clips::ChildClip;
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
 use crate::view::frame_graph::scene::isolate::{Isolation, LoneCommand};
 use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
@@ -24,7 +25,7 @@ use crate::view::frame_graph::scene::snap_chain::SnapNode;
 use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{
-    Command, CommandId, CommandTraits, MaskEdge, OrderItem, Scene, SegmentId,
+    Command, CommandId, CommandTraits, OrderItem, Scene, SegmentId,
 };
 use crate::view::frame_graph::schedule::command::{ContentVersion, EffectSet, Permits};
 use crate::view::node_arena::NodeKey;
@@ -38,7 +39,7 @@ pub(in crate::view::frame_graph::scene) const VIEW: View = View {
     max_texture_dimension: 8192,
 };
 
-/// A name, for telling commands apart. Masks have none.
+/// A name, for telling commands apart.
 type Name = &'static str;
 
 #[derive(Default)]
@@ -143,12 +144,19 @@ impl World {
     /// Paints a rectangle that may be culled and takes everything on itself.
     pub fn paint(&mut self, owner: NodeKey, name: Name, bounds: [f32; 4]) -> CommandId {
         let segment = self.segment(owner);
-        self.add(segment, name, bounds, None)
+        self.add(segment, name, bounds)
     }
 
-    pub fn mask(&mut self, owner: NodeKey, edge: MaskEdge, bounds: [f32; 4]) -> CommandId {
-        let segment = self.segment(owner);
-        self.add(segment, "", bounds, Some(edge))
+    /// Clips everything inside of `owner` to a rectangle whose corners have
+    /// this radius.
+    pub fn clip_children(&mut self, owner: NodeKey, bounds: [f32; 4], radius: f32) {
+        let [x, y, width, height] = bounds;
+        let clip = ChildClip {
+            groups: self.elements[&owner].paint,
+            rect: Rect::new(x, y, width, height),
+            radii: [radius; 4],
+        };
+        self.scene.set_child_clip(owner, Some(clip));
     }
 
     /// Adds an empty segment to the end of the frame.
@@ -164,25 +172,14 @@ impl World {
         segment: SegmentId,
         name: Name,
         [x, y, width, height]: [f32; 4],
-        mask: Option<MaskEdge>,
     ) -> CommandId {
-        let permits = Permits::MERGE | Permits::ORDER_BY_RESOURCES;
         self.last_content.0 += 1;
         let command = Command {
             traits: CommandTraits {
                 bounds: Some(Rect::new(x, y, width, height)),
-                permits: if mask.is_some() {
-                    permits
-                } else {
-                    permits | Permits::CULL
-                },
-                absorbs: if mask.is_some() {
-                    EffectSet::TRANSLATE | EffectSet::RECT_CLIP
-                } else {
-                    EffectSet::all()
-                },
+                permits: Permits::CULL | Permits::MERGE | Permits::ORDER_BY_RESOURCES,
+                absorbs: EffectSet::all(),
                 retargetable: true,
-                mask,
             },
             content: self.last_content,
             params: name,
@@ -242,7 +239,7 @@ impl World {
     }
 
     /// The commands in the order they are drawn. `[ ]` is a target, `( )` a
-    /// mask, and `< >` a layer for masks that did not fit.
+    /// round mask, and `< >` a layer for masks that did not fit.
     pub fn outline(&self, targets: &Targets) -> String {
         self.outline_of(targets, &targets.root)
     }

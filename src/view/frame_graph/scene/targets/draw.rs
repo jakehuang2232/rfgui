@@ -4,17 +4,20 @@ use rustc_hash::FxHashMap;
 
 use super::raster::Raster;
 use super::retain::{TargetTexture, TargetUse};
-use super::{Composite, Draw, DrawState, Entry, Layer, Targets};
+use super::{Composite, Draw, DrawState, Entry, Layer, Mask, Targets};
 use crate::view::frame_graph::render_command::DrawCompositeLayer;
+use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::isolate::SectionKey;
 use crate::view::frame_graph::scene::view::View;
-use crate::view::frame_graph::scene::{MaskEdge, Scene};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::slot::InSlot;
 use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
 use crate::view::frame_graph::{FrameGraph, PersistentTextureKey};
 use crate::view::render_pass::composite_layer_pass::{
     CompositeLayerInput, CompositeLayerParams, LayerIn,
+};
+use crate::view::render_pass::draw_rect_pass::{
+    DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectRenderMode,
 };
 use crate::view::render_pass::render_target::{GraphicsPassContext, GraphicsPassScissor};
 use crate::view::render_pass::text_pass::TextOriginTranslation;
@@ -27,10 +30,6 @@ const TRANSPARENT: [f64; 4] = [0.0; 4];
 /// What a scene's commands draw from.
 pub(crate) trait SceneCommand {
     fn draw(&self, graph: &mut FrameGraph, brush: &Brush);
-
-    /// Draws one end of a mask where the stencil equals the brush's: raises
-    /// it by one, or lowers it by one, and writes no color.
-    fn draw_mask(&self, graph: &mut FrameGraph, brush: &Brush, edge: MaskEdge);
 }
 
 /// Where and how a command is drawn.
@@ -149,18 +148,20 @@ impl<C: SceneCommand> Drawer<'_, C> {
     fn entries(&mut self, entries: &[Entry], target: TargetId, surface: Surface) {
         for entry in entries {
             match entry {
-                Entry::Draw(draw) => self.command(draw, target, surface, None),
-                Entry::PushMask(draw) => {
-                    self.command(draw, target, surface, Some(MaskEdge::Push));
+                Entry::Draw(draw) => self.command(draw, target, surface),
+                Entry::PushMask(mask) => {
+                    self.mask(mask, target, surface, DrawRectPass::set_stencil_increment);
                 }
-                Entry::PopMask(draw) => self.command(draw, target, surface, Some(MaskEdge::Pop)),
+                Entry::PopMask(mask) => {
+                    self.mask(mask, target, surface, DrawRectPass::set_stencil_decrement);
+                }
                 Entry::Composite(composite) => self.composite(composite, target),
                 Entry::Layer(layer) => self.layer(layer, target, surface),
             }
         }
     }
 
-    fn command(&mut self, draw: &Draw, target: TargetId, surface: Surface, mask: Option<MaskEdge>) {
+    fn command(&mut self, draw: &Draw, target: TargetId, surface: Surface) {
         let Some(command) = self.scene.command(draw.command) else {
             return;
         };
@@ -169,10 +170,38 @@ impl<C: SceneCommand> Drawer<'_, C> {
             scale: surface.scale,
             state: draw.state,
         };
-        match mask {
-            None => command.params.draw(self.graph, &brush),
-            Some(edge) => command.params.draw_mask(self.graph, &brush, edge),
-        }
+        command.params.draw(self.graph, &brush);
+    }
+
+    /// `count` says what becomes of the stencil inside.
+    fn mask(
+        &mut self,
+        mask: &Mask,
+        target: TargetId,
+        surface: Surface,
+        count: fn(&mut DrawRectPass, u8),
+    ) {
+        let brush = Brush {
+            target,
+            scale: surface.scale,
+            state: mask.state,
+        };
+        let mut params = RectPassParams {
+            position: brush.translation().apply([mask.rect.x, mask.rect.y]),
+            size: [mask.rect.width, mask.rect.height],
+            opacity: 1.0,
+            ..Default::default()
+        };
+        params.set_border_radii(mask.radii);
+        let input = DrawRectInput {
+            pass_context: brush.pass_context(),
+            ..Default::default()
+        };
+        let mut rect = DrawRectPass::new(params, input, DrawRectOutput::default());
+        rect.set_render_mode(RectRenderMode::FillOnly);
+        rect.set_color_write_enabled(false);
+        count(&mut rect, mask.state.stencil);
+        self.graph.draw_rect(target, rect);
     }
 
     fn composite(&mut self, composite: &Composite, target: TargetId) {

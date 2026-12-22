@@ -697,6 +697,7 @@ impl ElementTrait for Image {
                         owner,
                         parent: None,
                         snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                        child_clip: None,
                     }],
                 }
             }

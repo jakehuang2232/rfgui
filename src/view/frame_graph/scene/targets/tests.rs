@@ -1,7 +1,8 @@
 use glam::{Mat4, Vec4};
 
 use super::*;
-use crate::view::frame_graph::scene::MaskEdge;
+use crate::view::compositor::property_tree::{ClipBehavior, ClipNodeId, ClipNodeRole};
+use crate::view::frame_graph::scene::resolve::clip::ClipArea;
 use crate::view::frame_graph::scene::tests::world::{
     Style, VIEW, World, composites, drawn, faded, moved_by,
 };
@@ -207,41 +208,67 @@ fn a_large_target_holds_what_its_receiver_shows() {
     assert!(raster.scale < 0.21, "{}", raster.scale);
 }
 
-fn mask(world: &mut World, owner: crate::view::node_arena::NodeKey, edge: MaskEdge) {
-    world.mask(owner, edge, HERE);
-}
+const ROUND: f32 = 5.0;
 
 #[test]
 fn masks_count_up_and_down_around_what_they_hold() {
-    let mut world = World::default();
-    let outer = world.element(None, Style::default());
-    let inner = world.element(Some(outer), Style::default());
-    let group = world.element(Some(inner), faded(0.5));
-    mask(&mut world, outer, MaskEdge::Push);
-    let one = world.paint(outer, "one", HERE);
-    mask(&mut world, inner, MaskEdge::Push);
-    // A target of its own starts from nothing.
-    let two = world.paint(group, "two", HERE);
-    mask(&mut world, inner, MaskEdge::Pop);
-    mask(&mut world, inner, MaskEdge::Push);
-    mask(&mut world, inner, MaskEdge::Pop);
-    mask(&mut world, outer, MaskEdge::Pop);
-    let after = world.paint(outer, "after", HERE);
-    let targets = world.targets(&VIEW);
-    assert_eq!(world.outline(&targets), "( one ( [two] ) ) after");
-    let state = |command| {
-        let state = drawn(&targets, command).state;
-        (state.stencil, state.scissor)
+    let draw = |radius| {
+        let mut world = World::default();
+        let outer = world.element(None, Style::default());
+        let row = world.element(Some(outer), Style::default());
+        let inner = world.element(Some(outer), Style::default());
+        let group = world.element(Some(inner), faded(0.5));
+        world.clip_children(outer, HERE, radius);
+        world.clip_children(inner, HERE, radius);
+        let one = world.paint(row, "one", HERE);
+        // A target of its own starts from nothing.
+        let two = world.paint(group, "two", HERE);
+        let after = world.paint(outer, "after", HERE);
+        let targets = world.targets(&VIEW);
+        let states = [one, two, after].map(|command| {
+            let state = drawn(&targets, command).state;
+            (state.stencil, state.scissor)
+        });
+        let composite = composites(&targets.root)[0];
+        assert_eq!(composite.scissor, Some([10, 10, 20, 20]));
+        (world.outline(&targets), states, composite.stencil, targets)
     };
-    assert_eq!(state(one), (1, Some([10, 10, 20, 20])));
-    assert_eq!(state(two), (0, None));
-    assert_eq!(state(after), (0, None));
-    assert_eq!(composites(&targets.root)[0].stencil, 2);
+    let clipped = Some([10, 10, 20, 20]);
+    let (outline, states, stencil, targets) = draw(ROUND);
+    assert_eq!(outline, "( one ( [two] ) ) after");
+    assert_eq!(states, [(1, clipped), (0, None), (0, None)]);
+    assert_eq!(stencil, 2);
     let edges = targets.root.iter().filter_map(|entry| match entry {
         Entry::PushMask(mask) | Entry::PopMask(mask) => Some(mask.state.stencil),
         _ => None,
     });
     assert_eq!(edges.collect::<Vec<_>>(), [0, 1, 2, 1]);
+
+    // Without round corners the scissor does.
+    let (outline, states, stencil, _) = draw(0.0);
+    assert_eq!(outline, "one [two] after");
+    assert_eq!(states, [(0, clipped), (0, None), (0, None)]);
+    assert_eq!(stencil, 0);
+}
+
+/// Like the rectangle it is, it holds the pixels with their centers inside.
+#[test]
+fn a_mask_starts_and_ends_at_the_nearest_pixel() {
+    let mut world = World::default();
+    let owner = world.element(None, Style::default());
+    let inside = world.element(Some(owner), Style::default());
+    world.clip_children(owner, [10.2, 10.3, 20.0, 20.0], 0.0);
+    let inside = world.paint(inside, "inside", HERE);
+    let view = View { scale: 2.0, ..VIEW };
+    let scissor = drawn(&world.targets(&view), inside).state.scissor;
+    assert_eq!(scissor, Some([20, 21, 40, 40]));
+
+    // A third is no `f32`, and this edge comes out right of the center.
+    let raster = Raster::new([0.0, 0.0, 200.0, 200.0], 1.5).unwrap();
+    let edge = f32::from_bits((241.0_f32 / 3.0).to_bits() + 1);
+    assert!(edge * 1.5 > 120.5);
+    let pixels = raster.centers([edge, 10.0, 20.0, 10.0]);
+    assert_eq!(pixels, ClipArea::Scissor([120, 15, 30, 15]));
 }
 
 #[test]
@@ -249,22 +276,21 @@ fn a_clip_that_replaces_those_around_it_leaves_their_masks() {
     let mut world = World::default();
     let outer = world.element(None, Style::default());
     let inner = world.element(Some(outer), Style::default());
+    let row = world.element(Some(inner), Style::default());
     let freed = Style {
         clip_to_viewport: Some([0, 0, 200, 100]),
         ..Style::default()
     };
     let popup = world.element(Some(inner), freed);
-    mask(&mut world, outer, MaskEdge::Push);
-    mask(&mut world, inner, MaskEdge::Push);
-    world.paint(inner, "row", HERE);
+    let content = world.element(Some(popup), Style::default());
+    for owner in [outer, inner, popup] {
+        world.clip_children(owner, HERE, ROUND);
+    }
+    world.paint(row, "row", HERE);
     let free = world.paint(popup, "popup", HERE);
-    mask(&mut world, popup, MaskEdge::Push);
-    let held = world.paint(popup, "content", HERE);
-    mask(&mut world, popup, MaskEdge::Pop);
-    world.paint(inner, "later", HERE);
+    let held = world.paint(content, "content", HERE);
+    world.paint(row, "later", HERE);
     let last = world.paint(popup, "last", HERE);
-    mask(&mut world, inner, MaskEdge::Pop);
-    mask(&mut world, outer, MaskEdge::Pop);
     let mut targets = world.targets(&VIEW);
     let outline = "( ( row ) ) popup ( content ) ( ( later ) ) last";
     assert_eq!(world.outline(&targets), outline);
@@ -280,6 +306,82 @@ fn a_clip_that_replaces_those_around_it_leaves_their_masks() {
     assert_eq!(drawn(&targets, held).state.stencil, 2);
 }
 
+/// The group's own mask does not keep all of the group in one target.
+#[test]
+fn what_leaves_the_masks_of_a_group_leaves_those_around_it() {
+    let mut world = World::default();
+    let outer = world.element(None, Style::default());
+    let group = world.element(Some(outer), faded(0.5));
+    let row = world.element(Some(group), Style::default());
+    let freed = Style {
+        clip_to_viewport: Some([0, 0, 200, 100]),
+        ..Style::default()
+    };
+    let popup = world.element(Some(group), freed);
+    world.clip_children(outer, HERE, ROUND);
+    world.clip_children(group, HERE, ROUND);
+    for (owner, name) in [(row, "row"), (popup, "popup"), (row, "later")] {
+        world.paint(owner, name, HERE);
+    }
+    let targets = world.targets(&VIEW);
+    let outline = "( [( row )] ) [popup] ( [( later )] )";
+    assert_eq!(world.outline(&targets), outline);
+}
+
+/// It leaves the mask, and what is in it hangs from something inside.
+#[test]
+fn a_group_outside_of_a_mask_can_hold_what_is_inside_of_it() {
+    let mut world = World::default();
+    let outer = world.element(None, Style::default());
+    let freed = Style {
+        clip_to_viewport: Some([0, 0, 200, 100]),
+        ..Style::default()
+    };
+    let group = Style {
+        opacity: Some(0.5),
+        ..freed
+    };
+    let group = world.element(Some(outer), group);
+    let hanging = world.element(Some(group), freed);
+    world.clip_children(outer, HERE, ROUND);
+    let clips = world.nodes.clips.values_mut();
+    let hanging_clip = clips.filter(|clip| clip.owner == hanging);
+    hanging_clip.for_each(|clip| clip.mask_scope = Some(outer));
+    for (owner, name) in [(group, "free"), (hanging, "held"), (group, "later")] {
+        world.paint(owner, name, HERE);
+    }
+    let targets = world.targets(&VIEW);
+    assert_eq!(world.outline(&targets), "[free] ( [held] ) [later]");
+}
+
+/// Both composite under the clip that is fixed to the viewport, and only one
+/// of them outside of the mask.
+#[test]
+fn what_is_fixed_to_the_viewport_splits_where_its_masks_change() {
+    let mut world = World::default();
+    let outer = world.element(None, Style::default());
+    let group = world.element(Some(outer), moved_by(1.5, 0.0));
+    let freed = Style {
+        clip_to_viewport: Some([0, 0, 200, 100]),
+        ..Style::default()
+    };
+    let fixed = world.element(Some(group), freed);
+    let hanging = world.element(Some(fixed), freed);
+    let ids = [fixed, hanging].map(|owner| ClipNodeId {
+        owner,
+        role: ClipNodeRole::SelfClip,
+    });
+    let clip = world.nodes.clips.get_mut(&ids[1]).unwrap();
+    clip.parent = Some(ids[0]);
+    clip.behavior = ClipBehavior::Replace;
+    clip.mask_scope = Some(outer);
+    world.clip_children(outer, HERE, ROUND);
+    world.paint(fixed, "free", HERE);
+    world.paint(hanging, "held", HERE);
+    let targets = world.targets(&VIEW);
+    assert_eq!(world.outline(&targets), "[free] ( [held] )");
+}
+
 /// What is kept of the last list can be past the end of it.
 #[test]
 fn a_kept_item_without_entries_can_be_in_an_empty_mask() {
@@ -287,9 +389,8 @@ fn a_kept_item_without_entries_can_be_in_an_empty_mask() {
     let owner = world.element(None, Style::default());
     let inside = world.element(Some(owner), Style::default());
     let after = world.element(None, Style::default());
-    mask(&mut world, owner, MaskEdge::Push);
+    world.clip_children(owner, HERE, ROUND);
     world.paint(inside, "unseen", [900.0, 0.0, 10.0, 10.0]);
-    mask(&mut world, owner, MaskEdge::Pop);
     let last = world.paint(after, "after", [900.0, 0.0, 10.0, 10.0]);
     assert!(world.targets(&VIEW).root.is_empty());
     world.change(last, |_| ());
@@ -300,13 +401,12 @@ fn a_kept_item_without_entries_can_be_in_an_empty_mask() {
 fn a_mask_outside_the_target_hides_what_it_holds() {
     let mut world = World::default();
     let outer = world.element(None, Style::default());
+    let row = world.element(Some(outer), Style::default());
     let group = world.element(Some(outer), faded(0.5));
-    let outside = [900.0, 0.0, 10.0, 10.0];
-    world.mask(outer, MaskEdge::Push, outside);
-    let kept = world.paint(outer, "kept", HERE);
+    world.clip_children(outer, [900.0, 0.0, 10.0, 10.0], ROUND);
+    let kept = world.paint(row, "kept", HERE);
     world.change(kept, |traits| traits.permits -= Permits::CULL);
     world.paint(group, "group", HERE);
-    world.mask(outer, MaskEdge::Pop, outside);
     world.paint(outer, "after", HERE);
     let targets = world.targets(&VIEW);
     assert_eq!(world.outline(&targets), "after");
@@ -314,35 +414,16 @@ fn a_mask_outside_the_target_hides_what_it_holds() {
 }
 
 #[test]
-fn a_mask_without_its_other_end_is_reported_and_not_drawn() {
-    let mut world = World::default();
-    let outer = world.element(None, Style::default());
-    let inner = world.element(Some(outer), Style::default());
-    let early = world.mask(inner, MaskEdge::Pop, HERE);
-    mask(&mut world, outer, MaskEdge::Push);
-    let open = world.mask(inner, MaskEdge::Push, HERE);
-    let inside = world.paint(inner, "inside", HERE);
-    mask(&mut world, outer, MaskEdge::Pop);
-    let targets = world.targets(&VIEW);
-    assert_eq!(targets.unpaired_masks, [early, open]);
-    assert_eq!(world.outline(&targets), "( inside )");
-    assert_eq!(drawn(&targets, inside).state.stencil, 1);
-}
-
-#[test]
 fn masks_past_the_last_stencil_value_go_into_a_layer() {
     let mut world = World::default();
-    let mut owners = Vec::new();
+    let mut owner = None;
     for _ in 0..256 {
-        owners.push(world.element(owners.last().copied(), Style::default()));
+        let inner = world.element(owner, Style::default());
+        world.clip_children(inner, HERE, ROUND);
+        owner = Some(inner);
     }
-    for &owner in &owners {
-        mask(&mut world, owner, MaskEdge::Push);
-    }
-    world.paint(owners[255], "deep", HERE);
-    for &owner in owners.iter().rev() {
-        mask(&mut world, owner, MaskEdge::Pop);
-    }
+    let deep = world.element(owner, Style::default());
+    world.paint(deep, "deep", HERE);
     let targets = world.targets(&VIEW);
     let outline = world.outline(&targets);
     assert!(outline.contains("( <( deep )> )"), "{outline}");

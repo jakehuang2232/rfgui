@@ -5,6 +5,8 @@
 //! goes down first, with what can be told without knowing any size, then up
 //! with the sizes, and down again to drop what does not show.
 
+use std::rc::Rc;
+
 use super::DeadReason;
 use super::projection::{Mapping, Projection, Shown};
 use super::raster::{Raster, display_scale};
@@ -12,7 +14,7 @@ use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::bounds::{Bounds, has_area, intersection, moved, union};
 use crate::view::frame_graph::scene::isolate::{
-    Decision, Escaped, Isolation, Run, SectionEffect, SectionItem, SectionKey,
+    Decision, Isolation, Masks, Run, SectionEffect, SectionItem, SectionKey,
 };
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
@@ -24,8 +26,15 @@ const UNIT: Bounds = [0.0, 0.0, 1.0, 1.0];
 
 /// What a target draws, with every section that is drawn directly dissolved
 /// into it.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Item {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Item {
+    pub kind: ItemKind,
+    /// Those around it in this target.
+    pub masks: Masks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ItemKind {
     /// Into [`Isolation::runs`].
     Run { run: usize, direct: Direct },
     /// Another target, by index.
@@ -45,7 +54,6 @@ pub(super) struct Surface {
     /// The target it composites into; the root target when there is none.
     pub receiver: Option<usize>,
     pub boundary: Option<ClipNodeId>,
-    pub escaped: Escaped,
     pub items: Vec<Item>,
     pub mapping: Mapping,
     pub opacity: f32,
@@ -102,7 +110,6 @@ pub(super) fn dissolve(isolation: &Isolation) -> (Vec<Item>, Vec<Surface>) {
             key: section.key,
             receiver: None,
             boundary: section.boundary,
-            escaped: Escaped::clone(&section.escaped),
             items: Vec::new(),
             mapping: Mapping {
                 effect: section.effect,
@@ -119,18 +126,25 @@ pub(super) fn dissolve(isolation: &Isolation) -> (Vec<Item>, Vec<Surface>) {
 
     let mut flatten = |items: &[SectionItem], receiver: Option<usize>| {
         let mut flat = Vec::new();
-        let mut open = vec![(items.iter(), Direct::NOTHING)];
-        while let Some((items, direct)) = open.last_mut() {
-            let direct = *direct;
+        let mut open = vec![(items.iter(), Direct::NOTHING, None::<&Masks>)];
+        while let Some((items, direct, around)) = open.last_mut() {
+            let (direct, around) = (*direct, *around);
+            // No section with a mask inside of it is drawn directly, so all
+            // are around the outermost of those that are.
+            let within = |own| Rc::clone(around.unwrap_or(own));
             match items.next() {
                 None => {
                     open.pop();
                 }
-                Some(&SectionItem::Run(run)) => flat.push(Item::Run { run, direct }),
+                Some(&SectionItem::Run(run)) => flat.push(Item {
+                    kind: ItemKind::Run { run, direct },
+                    masks: within(&isolation.runs[run].masks),
+                }),
                 Some(&SectionItem::Section(index)) => {
                     let section = &sections[index];
                     if section.decision == Decision::Direct {
-                        open.push((section.items.iter(), direct.with(section.effect)));
+                        let around = Some(around.unwrap_or(&section.masks));
+                        open.push((section.items.iter(), direct.with(section.effect), around));
                         continue;
                     }
                     let surface: &mut Surface = &mut surfaces[indices[index]];
@@ -141,7 +155,10 @@ pub(super) fn dissolve(isolation: &Isolation) -> (Vec<Item>, Vec<Surface>) {
                         // The host moves what is in the root target only.
                         surface.mapping.host_delta = [0.0; 2];
                     }
-                    flat.push(Item::Surface(indices[index]));
+                    flat.push(Item {
+                        kind: ItemKind::Surface(indices[index]),
+                        masks: within(&section.masks),
+                    });
                 }
             }
         }
@@ -303,11 +320,11 @@ fn content_bounds<C>(
     // Consecutive runs come together before anything else.
     let mut stretch = Extent::default();
     for item in &surface.items {
-        match *item {
-            Item::Run { run, direct } => {
+        match item.kind {
+            ItemKind::Run { run, direct } => {
                 stretch.extend(run_bounds(scene, &runs[run], direct, outlook));
             }
-            Item::Surface(inner) => {
+            ItemKind::Surface(inner) => {
                 all.merge(std::mem::take(&mut stretch));
                 if let Ok((_, projection)) = sizes[inner] {
                     all.extend([moved(projection.destination, [0.0; 2])]);

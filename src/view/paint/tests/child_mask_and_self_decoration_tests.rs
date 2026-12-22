@@ -55,19 +55,8 @@ fn retained_child_mask_keeps_window_like_overflow_handles_outside_mask_scope() {
     let stats = manifest.stats();
     assert_eq!(stats.total_nodes, 10);
 
-    let mask_end_index = manifest
-        .items
-        .iter()
-        .position(|item| {
-            matches!(
-                item,
-                PaintCoverageItem::ArtifactChunk { chunk, .. }
-                    if chunk.owner == root
-                        && chunk.id.slot == RETAINED_CHILD_MASK_SLOT
-                        && chunk.id.phase == PaintNodePhase::AfterChildren
-            )
-        })
-        .expect("rounded host records a mask end");
+    let root_owner = manifest.owners.iter().find(|it| it.owner == root).unwrap();
+    assert!(root_owner.child_clip.is_some());
     let content_index = manifest
         .items
         .iter()
@@ -75,7 +64,6 @@ fn retained_child_mask_keeps_window_like_overflow_handles_outside_mask_scope() {
             matches!(item, PaintCoverageItem::ArtifactChunk { chunk, .. } if chunk.owner == content)
         })
         .expect("in-scope content records");
-    assert!(content_index < mask_end_index);
     for handle in &handles {
         let handle_index = manifest
             .items
@@ -86,7 +74,7 @@ fn retained_child_mask_keeps_window_like_overflow_handles_outside_mask_scope() {
                 | PaintCoverageItem::CulledSubtree { owner, .. } => *owner == *handle,
             })
             .unwrap_or_else(|| panic!("overflow handle {handle:?} must remain covered"));
-        assert!(handle_index > mask_end_index);
+        assert!(handle_index > content_index);
     }
     assert!(manifest.items.iter().any(|item| matches!(
         item,
@@ -96,25 +84,4 @@ fn retained_child_mask_keeps_window_like_overflow_handles_outside_mask_scope() {
             ..
         } if chunk.owner == handles[0] && ops.is_empty()
     )));
-
-    let artifact = whole_frame_artifact(&arena, &[root], &properties, &generations);
-    let artifact_mask_end = artifact
-        .chunks
-        .iter()
-        .position(|chunk| {
-            chunk.owner == root
-                && chunk.id.slot == RETAINED_CHILD_MASK_SLOT
-                && chunk.id.phase == PaintNodePhase::AfterChildren
-        })
-        .unwrap();
-    for handle in handles.iter().skip(1) {
-        assert!(
-            artifact
-                .chunks
-                .iter()
-                .position(|chunk| chunk.owner == *handle)
-                .unwrap()
-                > artifact_mask_end
-        );
-    }
 }

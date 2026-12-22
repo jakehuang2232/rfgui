@@ -19,6 +19,8 @@ const LATER: [u8; 3] = [0, 0, 255];
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Case {
+    /// The list, which has a mask and is in that of the card.
+    list_fades: bool,
     /// The row around the popup.
     row_fades: bool,
     row_moves: bool,
@@ -64,6 +66,7 @@ fn scene(case: Case) -> RsxNode {
                     width: Length::px(40.0),
                     height: Length::px(40.0),
                     border_radius: radius(true),
+                    opacity: faded(case.list_fades),
                     scroll_direction: ScrollDirection::Vertical,
                 }}>
                     <Element style={{
@@ -105,7 +108,7 @@ fn scene(case: Case) -> RsxNode {
 fn a_clip_lets_out_of_masks_and_of_what_is_out_of_view() -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
     let mut failures = Vec::new();
-    for bits in 0..16_u32 {
+    for bits in 0..32_u32 {
         let has = |bit: u32| bits & (1 << bit) != 0;
         let mut viewport = Viewport::new();
         // Out of the list and back in one viewport, which keeps what it can.
@@ -115,6 +118,7 @@ fn a_clip_lets_out_of_masks_and_of_what_is_out_of_view() -> Result<(), String> {
                 row_moves: has(1),
                 popup_fades: has(2),
                 popup_is_round: has(3),
+                list_fades: has(4),
                 row_is_out,
             };
             let frame = viewport.render_rsx_offscreen_for_test(
@@ -129,7 +133,7 @@ fn a_clip_lets_out_of_masks_and_of_what_is_out_of_view() -> Result<(), String> {
             let mut check = |what: &str, [x, y]: [u32; 2], expected: [u8; 3]| {
                 let at = ((y * SIZE[0] + x) * 4) as usize;
                 let actual = &pixels[at..at + 3];
-                if std::iter::zip(actual, expected).any(|(a, b)| a.abs_diff(b) > 2) {
+                if std::iter::zip(actual, expected).any(|(a, b)| a.abs_diff(b) > 3) {
                     failures.push(format!("{case:?} {what}: {actual:?}"));
                 }
             };

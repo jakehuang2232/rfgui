@@ -2,19 +2,20 @@
 
 use std::rc::Rc;
 
-use super::masks::{self, Masks};
+use rustc_hash::FxHashMap;
+
 use super::raster::Raster;
-use super::surfaces::{Direct, Item, Surface, clip_below};
-use super::{Composite, Draw, DrawState, Entry, EntryList, Layer, ListChange};
-use crate::view::base_component::{Rect, exact_logical_scissor_for_rect};
+use super::surfaces::{Direct, Item, ItemKind, Surface, clip_below};
+use super::{Composite, Draw, DrawState, Entry, EntryList, Layer, ListChange, Mask};
 use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::bounds::{Bounds, moved};
+use crate::view::frame_graph::scene::child_clips::ChildClip;
 use crate::view::frame_graph::scene::isolate::{ChangedRuns, Run};
-use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
+use crate::view::frame_graph::scene::resolve::{Resolver, SegmentPlacement};
 use crate::view::frame_graph::scene::view::View;
-use crate::view::frame_graph::scene::{CommandId, CommandTraits, MaskEdge, Scene};
+use crate::view::frame_graph::scene::{CommandId, CommandTraits, Scene};
 use crate::view::frame_graph::schedule::command::Permits;
 use crate::view::node_arena::NodeKey;
 
@@ -40,8 +41,9 @@ pub(super) struct KeptList {
     items: Vec<Item>,
     /// What each item came to.
     marks: Vec<Mark>,
+    /// Of every mask around any item.
+    shapes: Shapes,
     pub entries: EntryList,
-    pub unpaired_masks: Vec<CommandId>,
 }
 
 /// The entries of one item, and what they depend on besides the item.
@@ -58,9 +60,8 @@ struct Mark {
 enum MarkKind {
     /// Its entries are its own.
     Plain,
-    /// It opens or closes a mask, or is not inside of the same ones as what
-    /// comes before it. So it can take away the entry before it. Or its
-    /// entries went into a [`Layer`].
+    /// It is not inside of the same masks as what comes before it. So it can
+    /// take away the entry before it. Or its entries went into a [`Layer`].
     Masks,
 }
 
@@ -84,22 +85,24 @@ impl<C> Lists<'_, C> {
         old: Option<KeptList>,
         drawn: &mut [Drawn],
     ) -> KeptList {
-        let is_unchanged = |old: &KeptList, index: usize| match (old.items.get(index), items[index])
-        {
-            (
-                Some(Item::Run { run, direct }),
-                Item::Run {
-                    run: at,
-                    direct: by,
-                },
-            ) => (*run, *direct) == (at, by) && !self.changed.has(at),
-            _ => false,
+        let is_unchanged = |old: &KeptList, index: usize| {
+            let Some(old) = old.items.get(index) else {
+                return false;
+            };
+            let ItemKind::Run { run, .. } = old.kind else {
+                return false;
+            };
+            *old == items[index] && !self.changed.has(run)
         };
         let old = old.filter(|old| old.receiver == receiver);
         let old = match old {
             Some(old)
                 if old.items.len() == items.len()
-                    && (0..items.len()).all(|index| is_unchanged(&old, index)) =>
+                    && (0..items.len()).all(|index| is_unchanged(&old, index))
+                    && old
+                        .shapes
+                        .iter()
+                        .all(|(&owner, shape)| *shape == self.shape(resolver, receiver, owner)) =>
             {
                 return KeptList {
                     entries: EntryList {
@@ -112,7 +115,7 @@ impl<C> Lists<'_, C> {
             old => old,
         };
 
-        let mut masks = None;
+        let mut shapes = Shapes::default();
         let mut pen = Pen::new(receiver.raster);
         let capacity = old.as_ref().map_or(items.len(), |old| old.entries.len());
         pen.entries.reserve(capacity);
@@ -123,12 +126,16 @@ impl<C> Lists<'_, C> {
         for (index, item) in items.iter().enumerate() {
             let start = pen.entries.len();
             pen.touched = start;
-            let has_new_masks = match *item {
-                Item::Run { run, .. } => pen.enter(&self.runs[run].escaped),
-                Item::Surface(index) => {
-                    drawn[index] == Drawn::Content && pen.enter(&self.surfaces[index].escaped)
-                }
+            let is_drawn = match item.kind {
+                ItemKind::Run { .. } => true,
+                ItemKind::Surface(index) => drawn[index] == Drawn::Content,
             };
+            let has_new_masks = is_drawn
+                && pen.enter(&item.masks, |owner| {
+                    *shapes
+                        .entry(owner)
+                        .or_insert_with(|| self.shape(resolver, receiver, owner))
+                });
             let mut mark = Mark {
                 masked: pen.masked,
                 stencil: pen.stencil,
@@ -156,30 +163,36 @@ impl<C> Lists<'_, C> {
                 marks.push(mark);
                 continue;
             }
-            let is_masking = match *item {
-                Item::Run { run, direct } => {
+            match item.kind {
+                ItemKind::Run { run, direct } => {
                     let run = &self.runs[run];
                     let place = place(resolver, self.view, receiver, run, direct);
-                    self.draw_run(run, &place, receiver.kind, &items, &mut masks, &mut pen)
+                    for &command in run.commands.iter() {
+                        if let Some(found) = self.scene.command(command) {
+                            pen.draw(run, command, &found.traits, &place);
+                        }
+                    }
                 }
-                Item::Surface(index) => {
-                    if drawn[index] == Drawn::Content && pen.composite(&self.surfaces[index]) {
+                ItemKind::Surface(index) => {
+                    if is_drawn && pen.composite(&self.surfaces[index]) {
                         drawn[index] = Drawn::Shown;
                     }
-                    false
                 }
-            };
-            if is_masking || has_new_masks || pen.has_layer {
+            }
+            if has_new_masks || pen.has_layer {
                 mark.kind = MarkKind::Masks;
             }
             mark.end = pen.entries.len();
             are_aligned &= kept.is_some_and(|(kept, ..)| kept.end == mark.end);
             if are_aligned {
-                while places.pop_if(|place| *place >= pen.touched).is_some() {}
-                places.extend(pen.touched..mark.end);
+                pen.note_places(&mut places);
             }
             marks.push(mark);
         }
+        // What is still open closes after the last item.
+        pen.touched = pen.entries.len();
+        pen.enter(&[], |_| None);
+        pen.note_places(&mut places);
         let change = old
             .filter(|_| are_aligned && !pen.has_layer)
             .and_then(|old| {
@@ -192,59 +205,54 @@ impl<C> Lists<'_, C> {
             receiver,
             items,
             marks,
+            shapes,
             entries: EntryList {
                 entries: Rc::new(pen.entries),
                 change,
             },
-            unpaired_masks: masks.map_or_else(Vec::new, |masks| masks.unpaired),
         }
     }
 
-    /// Returns whether any command of the run is a mask. `masks` are those of
-    /// all `items`, once one is needed.
-    fn draw_run(
+    /// `None` if the owner clips to nothing that can be told. Then its
+    /// contents show.
+    fn shape<P: PropertySource>(
         &self,
-        run: &Run,
-        place: &Place,
-        receiver: ReceiverKind,
-        items: &[Item],
-        masks: &mut Option<Masks>,
-        pen: &mut Pen,
-    ) -> bool {
-        let mut is_masking = false;
-        for &command in run.commands.iter() {
-            let Some(found) = self.scene.command(command) else {
-                continue;
-            };
-            let traits = &found.traits;
-            let Some(edge) = traits.mask else {
-                pen.draw(run, command, traits, place);
-                continue;
-            };
-            is_masking = true;
-            let masks = masks.get_or_insert_with(|| masks::pair(self.scene, self.runs, items));
-            if !masks.paired.contains(&command) {
-                continue;
+        resolver: &mut Resolver<'_, P>,
+        receiver: Receiver,
+        owner: NodeKey,
+    ) -> Option<Shape> {
+        let clip = *self.scene.child_clips().get(owner)?;
+        let placement = resolver.placement(&clip.groups).ok()?;
+        let delta = match receiver.kind {
+            ReceiverKind::Root => {
+                let delta = resolver.host_delta(clip.groups.snap, self.view.host_offset);
+                delta.ok()?
             }
-            match edge {
-                MaskEdge::Push => {
-                    let owner = self
-                        .scene
-                        .groups(run.segment)
-                        .and_then(|groups| groups.snap);
-                    pen.masks.push(Mask {
-                        owner: owner.map(|owner| owner.0),
-                        shape: pen.shape(receiver, run, traits, place),
-                        command,
-                        state: pen.state(run, place, ClipArea::Unclipped),
-                    });
-                    pen.apply(pen.masks.len() - 1);
-                }
-                MaskEdge::Pop => pen.pop_mask(run, command, place),
-            }
-        }
-        is_masking
+            ReceiverKind::Surface { .. } => receiver.raster.translation,
+        };
+        let rect = [clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height];
+        let placed = placement
+            .apply(rect)
+            .and_then(|placed| moved(placed, delta));
+        Some(Shape {
+            clip,
+            placement,
+            delta,
+            pixels: placed.map_or(ClipArea::Empty, |placed| receiver.raster.centers(placed)),
+        })
     }
+}
+
+type Shapes = FxHashMap<NodeKey, Option<Shape>>;
+
+/// What an owner clips its contents to, in one target.
+#[derive(Clone, Copy, PartialEq)]
+struct Shape {
+    clip: ChildClip,
+    placement: SegmentPlacement,
+    delta: [f32; 2],
+    /// All a rectangle without round corners leaves.
+    pixels: ClipArea,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,30 +302,21 @@ struct Pen {
     entries: Vec<Entry>,
     /// The first entry that is not what it was before the current item.
     touched: usize,
-    /// What the applied masks leave. Empty when nothing can show.
+    /// What the masks around the next entry leave, but for their round
+    /// corners. Empty when nothing can show.
     masked: ClipArea,
     stencil: u8,
-    /// The masks that have begun and not ended yet, outermost first.
-    masks: Vec<Mask>,
-    /// Those of them the next entry is inside of, in the same order.
+    /// The masks around the next entry, outermost first.
     applied: Vec<Applied>,
     /// Some mask began a layer, in the list so far.
     has_layer: bool,
 }
 
-struct Mask {
-    owner: Option<NodeKey>,
-    /// The pixels it touches.
-    shape: ClipArea,
-    /// Its first end. The scissor and the stencil are up to where it is drawn.
-    command: CommandId,
-    state: DrawState,
-}
-
-/// How it was before the mask.
 struct Applied {
-    /// Into [`Pen::masks`].
-    mask: usize,
+    owner: NodeKey,
+    /// Drawn into the stencil, for its round corners.
+    drawn: Option<Mask>,
+    /// How it was before the mask.
     masked: ClipArea,
     stencil: u8,
     /// The entries around the layer that was begun for the mask.
@@ -332,24 +331,13 @@ impl Pen {
             touched: 0,
             masked: ClipArea::Unclipped,
             stencil: 0,
-            masks: Vec::new(),
             applied: Vec::new(),
             has_layer: false,
         }
     }
 
-    /// Masks narrow only what has no clip of its own. For the rest their
-    /// stencil is enough.
-    fn clip(&self, own: ClipArea) -> ClipArea {
-        match (self.masked, own) {
-            (ClipArea::Empty, _) | (_, ClipArea::Empty) => ClipArea::Empty,
-            (masked, ClipArea::Unclipped) => masked,
-            (_, own) => own,
-        }
-    }
-
     fn draw(&mut self, run: &Run, command: CommandId, traits: &CommandTraits, place: &Place) {
-        let clip = self.clip(place.clip);
+        let clip = self.masked & place.clip;
         // Clipped to nothing it is left out whatever it permits: there is no
         // scissor for it.
         if clip == ClipArea::Empty {
@@ -365,79 +353,42 @@ impl Pen {
         }
     }
 
-    /// The pixels a mask touches.
-    fn shape(
-        &self,
-        receiver: ReceiverKind,
-        run: &Run,
-        traits: &CommandTraits,
-        place: &Place,
-    ) -> ClipArea {
-        if traits.bounds.is_none() {
-            return ClipArea::Unclipped;
-        }
-        let Some([x, y, width, height]) = placed(run, traits, place) else {
-            return ClipArea::Empty;
-        };
-        match receiver {
-            // On whole logical pixels like every other scissor there, which
-            // also leaves room for a smoothed edge.
-            ReceiverKind::Root => {
-                let rect = Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                let shape = exact_logical_scissor_for_rect(rect);
-                self.raster
-                    .clip(shape.map_or(ClipArea::Empty, ClipArea::Scissor))
-            }
-            ReceiverKind::Surface { .. } => self.raster.pixels([x, y, width, height]),
-        }
-    }
-
-    /// Applies the open masks but those of the `escaped` owners. Returns
-    /// whether these are other ones than before.
-    fn enter(&mut self, escaped: &[NodeKey]) -> bool {
-        if escaped.is_empty() && self.applied.len() == self.masks.len() {
-            return false;
-        }
-        let applies = |mask: &Mask| mask.owner.is_none_or(|owner| !escaped.contains(&owner));
-        let masks = self.masks.iter().enumerate();
-        let wanted = masks.filter_map(|(index, mask)| applies(mask).then_some(index));
-        let wanted: Vec<_> = wanted.collect();
-        let pairs = std::iter::zip(&self.applied, &wanted);
-        let shared = pairs.take_while(|(applied, wanted)| applied.mask == **wanted);
+    /// Puts what follows inside of these masks and no others. Returns whether
+    /// it was not already.
+    fn enter(
+        &mut self,
+        masks: &[NodeKey],
+        mut shape: impl FnMut(NodeKey) -> Option<Shape>,
+    ) -> bool {
+        let pairs = std::iter::zip(&self.applied, masks);
+        let shared = pairs.take_while(|(applied, owner)| applied.owner == **owner);
         let shared = shared.count();
-        if shared == self.applied.len() && shared == wanted.len() {
+        if shared == self.applied.len() && shared == masks.len() {
             return false;
         }
         while self.applied.len() > shared {
-            self.lift(None);
+            self.lift();
         }
-        for &index in &wanted[shared..] {
-            self.apply(index);
+        for &owner in &masks[shared..] {
+            self.apply(owner, shape(owner));
         }
         true
     }
 
-    /// Everything from here on is inside of the mask.
-    fn apply(&mut self, index: usize) {
-        let mask = &self.masks[index];
-        let (command, state) = (mask.command, mask.state);
+    fn apply(&mut self, owner: NodeKey, shape: Option<Shape>) {
         let mut applied = Applied {
-            mask: index,
+            owner,
+            drawn: None,
             masked: self.masked,
             stencil: self.stencil,
             around: None,
         };
-        self.masked = match mask.shape {
-            ClipArea::Unclipped => self.masked,
-            ClipArea::Scissor(shape) => self.masked.intersect(shape),
-            ClipArea::Empty => ClipArea::Empty,
+        let Some(shape) = shape else {
+            self.applied.push(applied);
+            return;
         };
-        if self.masked == ClipArea::Empty {
+        self.masked = self.masked & shape.pixels;
+        if self.masked == ClipArea::Empty || shape.clip.is_square() {
             self.applied.push(applied);
             return;
         }
@@ -448,41 +399,45 @@ impl Pen {
             self.has_layer = true;
             self.stencil = 0;
         }
-        self.applied.push(applied);
-        let lifted = |entry: &Entry| matches!(entry, Entry::PopMask(it) if it.command == command);
-        if self.entries.last().is_some_and(lifted) {
+        let mask = Mask {
+            owner,
+            rect: shape.clip.rect,
+            radii: shape.clip.radii,
+            state: DrawState {
+                placement: shape.placement,
+                delta: shape.delta,
+                opacity: 1.0,
+                scissor: scissor(self.masked),
+                stencil: self.stencil,
+            },
+        };
+        self.stencil += 1;
+        if self.entries.last() == Some(&Entry::PopMask(mask.at(self.stencil))) {
             // Nothing was drawn outside of it since.
             self.take_last();
         } else {
-            let state = self.placed_state(state);
-            self.entries.push(Entry::PushMask(Draw { command, state }));
+            self.entries.push(Entry::PushMask(mask));
         }
-        self.stencil += 1;
+        applied.drawn = Some(mask);
+        self.applied.push(applied);
     }
 
-    /// Undoes the last mask that is applied, with `end` or else by drawing
-    /// its first end again.
-    fn lift(&mut self, end: Option<Draw>) {
-        let Some(before) = self.applied.pop() else {
+    /// Undoes the innermost mask.
+    fn lift(&mut self) {
+        let Some(applied) = self.applied.pop() else {
             return;
         };
-        if self.masked != ClipArea::Empty {
-            if matches!(self.entries.last(), Some(Entry::PushMask(_))) {
-                // Nothing was drawn under it.
+        if let Some(mask) = applied.drawn {
+            if self.entries.last() == Some(&Entry::PushMask(mask)) {
+                // Nothing was drawn inside of it.
                 self.take_last();
             } else {
-                let mask = &self.masks[before.mask];
-                let Draw { command, state } = end.unwrap_or(Draw {
-                    command: mask.command,
-                    state: mask.state,
-                });
-                let state = self.placed_state(state);
-                self.entries.push(Entry::PopMask(Draw { command, state }));
+                self.entries.push(Entry::PopMask(mask.at(self.stencil)));
             }
         }
-        self.masked = before.masked;
-        self.stencil = before.stencil;
-        if let Some(around) = before.around {
+        self.masked = applied.masked;
+        self.stencil = applied.stencil;
+        if let Some(around) = applied.around {
             let entries = std::mem::replace(&mut self.entries, around);
             if !entries.is_empty() {
                 self.entries.push(Entry::Layer(Layer {
@@ -494,29 +449,15 @@ impl Pen {
         }
     }
 
-    fn pop_mask(&mut self, run: &Run, command: CommandId, place: &Place) {
-        let Some(last) = self.masks.len().checked_sub(1) else {
-            return;
-        };
-        if self.applied.last().is_some_and(|it| it.mask == last) {
-            let state = self.state(run, place, self.masked);
-            self.lift(Some(Draw { command, state }));
-        }
-        self.masks.pop();
-    }
-
     fn take_last(&mut self) {
         self.entries.pop();
         self.touched = self.touched.min(self.entries.len());
     }
 
-    /// The state of a mask that is drawn now.
-    fn placed_state(&self, state: DrawState) -> DrawState {
-        DrawState {
-            scissor: scissor(self.masked),
-            stencil: self.stencil,
-            ..state
-        }
+    /// Adds everything from the first touched entry on to `places`.
+    fn note_places(&self, places: &mut Vec<usize>) {
+        while places.pop_if(|place| *place >= self.touched).is_some() {}
+        places.extend(self.touched..self.entries.len());
     }
 
     /// Whether anything of the surface shows.
@@ -524,7 +465,7 @@ impl Pen {
         let Ok(geometry) = surface.geometry else {
             return false;
         };
-        let clip = self.clip(geometry.clip);
+        let clip = self.masked & geometry.clip;
         if clip == ClipArea::Empty {
             return false;
         }
@@ -553,6 +494,18 @@ impl Pen {
             opacity: place.opacity,
             scissor: scissor(clip),
             stencil: self.stencil,
+        }
+    }
+}
+
+impl Mask {
+    fn at(self, stencil: u8) -> Self {
+        Self {
+            state: DrawState {
+                stencil,
+                ..self.state
+            },
+            ..self
         }
     }
 }

@@ -106,6 +106,7 @@ pub(super) fn owner_artifacts(
                 owner,
                 parent: None,
                 snap: PaintOwnerSnap::INHERIT,
+                child_clip: None,
             }],
             ..Default::default()
         });

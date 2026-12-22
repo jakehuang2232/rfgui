@@ -5,9 +5,9 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::SecondaryMap;
 
-use super::path::{Layer, Paths};
+use super::path::{Escaped, Layer, Paths};
 use super::{
-    Decision, Escape, Escaped, ExcludeReason, Excluded, IsolateReason, Isolation, LayerGroup, Run,
+    Decision, Escape, ExcludeReason, Excluded, IsolateReason, Isolation, LayerGroup, Masks, Run,
     Section, SectionEffect, SectionItem, SectionKey,
 };
 use crate::view::compositor::property_tree::ClipNodeId;
@@ -16,8 +16,7 @@ use crate::view::frame_graph::scene::groups::{GroupRefs, SnapNodeId};
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::frame_graph::scene::resolve::{Resolver, SegmentPlacement};
 use crate::view::frame_graph::scene::view::View;
-use crate::view::frame_graph::scene::{CommandId, MaskEdge, OrderItem, Scene, SegmentId};
-use crate::view::node_arena::NodeKey;
+use crate::view::frame_graph::scene::{CommandId, OrderItem, Scene, SegmentId};
 
 /// The paint order by segment, and what is known of each of them.
 #[derive(Default)]
@@ -48,6 +47,8 @@ struct Intake {
     root_replace: Option<ClipNodeId>,
     nearest_replace: Option<ClipNodeId>,
     escaped: Escaped,
+    /// Inside of the innermost group.
+    masks: Masks,
 }
 
 impl Intake {
@@ -113,7 +114,7 @@ impl Segments {
     ) {
         self.passes += 1;
         let pass = self.passes;
-        let mut paths = Paths::new(scene.snap_chain(), view.host_offset);
+        let mut paths = Paths::new(scene, view.host_offset);
         for (segment, commands) in &self.runs {
             let segment = *segment;
             if !self.checked.contains_key(segment) {
@@ -160,14 +161,14 @@ impl Segments {
     }
 
     pub(super) fn cut<C>(&self, scene: &Scene<C>, view: &View) -> Isolation {
-        let mut paths = Paths::new(scene.snap_chain(), view.host_offset);
+        let mut paths = Paths::new(scene, view.host_offset);
         let mut cut = Cut::default();
         let mut reported = FxHashSet::default();
         for (segment, commands) in &self.runs {
             let segment = *segment;
             match self.checked.get(segment).map(Checked::usable) {
                 Some(Ok(intake)) => {
-                    cut.add(scene, &mut paths, intake, segment, Rc::clone(commands));
+                    cut.add(&mut paths, intake, segment, Rc::clone(commands));
                 }
                 Some(Err(reason)) if reported.insert(segment) => {
                     cut.isolation.excluded.push(Excluded { segment, reason });
@@ -211,6 +212,8 @@ fn intake<P: PropertySource>(
     // The whole chain, although a target may use only the end of it.
     resolver.folded_clip(groups.clip)?;
     let nearest_replace = resolver.nearest_replace(groups.clip)?;
+    let escaped = paths.escaped(resolver, nearest_replace)?;
+    let within = path.last().map(|layer| layer.group.owner());
     Ok(Intake {
         snap: groups.snap,
         placement: resolver.placement(groups)?,
@@ -222,7 +225,8 @@ fn intake<P: PropertySource>(
             resolver.root_replace(groups.clip)?
         },
         nearest_replace,
-        escaped: paths.escaped(resolver, nearest_replace)?,
+        masks: paths.masks(groups.snap, within, &escaped)?,
+        escaped,
         path,
     })
 }
@@ -244,33 +248,14 @@ struct Cut {
     isolation: Isolation,
     /// The sections around the last run, outermost first.
     open: Vec<usize>,
-    /// The section each run is in.
-    run_sections: Vec<Option<usize>>,
-    masks: OpenMasks,
     /// How many sections of each group there are so far.
     opened: FxHashMap<LayerGroup, usize>,
     ordinals: FxHashMap<(LayerGroup, Option<Escape>), u32>,
 }
 
-/// The masks that have begun and not ended yet, in paint order.
-#[derive(Default)]
-struct OpenMasks {
-    open: Vec<OpenMask>,
-    /// The first run that is not looked at yet.
-    next_run: usize,
-}
-
-#[derive(PartialEq)]
-struct OpenMask {
-    owner: Option<NodeKey>,
-    /// Both of its ends are in the same one.
-    section: Option<usize>,
-}
-
 impl Cut {
-    fn add<C>(
+    fn add(
         &mut self,
-        scene: &Scene<C>,
         paths: &mut Paths<'_>,
         intake: &Intake,
         segment: SegmentId,
@@ -299,29 +284,23 @@ impl Cut {
             let is_outside = fixed.is_none() && intake.is_outside_the_clip_of(layer);
             // Another clip can apply inside of an opacity as well, which keeps
             // the group together.
-            let mut escape = match (fixed, intake.nearest_replace) {
+            let escape = match (fixed, intake.nearest_replace) {
                 (Some(clip), _) => Some(Escape::Viewport(clip)),
-                (None, Some(clip)) if self.leaves_a_mask(scene, intake, layer, depth) => {
+                (None, Some(clip)) if self.has_other_masks(paths, intake, layer, depth) => {
                     Some(Escape::Unmasked(clip))
                 }
                 _ => (is_outside && !is_opacity).then_some(Escape::Unclipped),
             };
-            // Both ends of a mask have to be in one target. What is inside of
-            // it stays with them and is clipped as they are.
-            if fixed.is_none()
-                && let Some(key) = open
-                && key.escape != escape
-                && self.has_open_mask(scene, depth)
-            {
-                escape = key.escape;
-            }
-            if open.is_none_or(|key| key.escape != escape) {
+            let escaped = match escape {
+                Some(_) => &intake.escaped,
+                None => &layer.escaped,
+            };
+            let masks = self.masks_around(paths, layer, depth, escaped);
+            let is_open = open.is_some_and(|key| key.escape == escape)
+                && section.is_some_and(|index| self.isolation.sections[index].masks == masks);
+            if !is_open {
                 self.open.truncate(depth);
-                let escaped = match escape {
-                    Some(Escape::Unmasked(_)) => &intake.escaped,
-                    _ => &layer.escaped,
-                };
-                self.open(layer, escape, Rc::clone(escaped));
+                self.open(layer, escape, masks);
             }
             if is_outside && is_opacity {
                 let outer = depth.checked_sub(1).map(|outer| self.open[outer]);
@@ -337,65 +316,42 @@ impl Cut {
             placement: intake.placement,
             host_delta: intake.host_delta,
             clip: intake.clip,
-            escaped: Rc::clone(&intake.escaped),
+            masks: Rc::clone(&intake.masks),
         });
-        self.run_sections.push(self.open.last().copied());
         self.push(SectionItem::Run(index));
     }
 
-    /// Whether the next run is inside of a mask that began in the open section
-    /// at `depth`, or in one inside of it.
-    fn has_open_mask<C>(&mut self, scene: &Scene<C>, depth: usize) -> bool {
-        self.find_open_masks(scene);
-        let inside = &self.open[depth..];
-        let mut sections = self.masks.open.iter().filter_map(|mask| mask.section);
-        sections.any(|section| inside.contains(&section))
+    /// The masks around the section of `layer`, at `depth`, but for the
+    /// `escaped` ones.
+    fn masks_around(
+        &self,
+        paths: &mut Paths<'_>,
+        layer: &Layer,
+        depth: usize,
+        escaped: &Escaped,
+    ) -> Masks {
+        let outer = depth.checked_sub(1).map(|outer| self.open[outer]);
+        let within = outer.map(|outer| self.isolation.sections[outer].key.group.owner());
+        // The layer has found its way up already.
+        let snap = Some(SnapNodeId(layer.group.owner()));
+        paths.masks(snap, within, escaped).unwrap_or_default()
     }
 
-    /// Whether a mask around the section of `layer`, at `depth`, applies to
-    /// the group and not to the next run.
-    fn leaves_a_mask<C>(
-        &mut self,
-        scene: &Scene<C>,
+    /// Whether the masks around the section of `layer`, at `depth`, are not
+    /// the same for the group and for the next run.
+    fn has_other_masks(
+        &self,
+        paths: &mut Paths<'_>,
         intake: &Intake,
         layer: &Layer,
         depth: usize,
     ) -> bool {
-        if intake.escaped.is_empty() {
+        if intake.escaped == layer.escaped {
             return false;
         }
-        self.find_open_masks(scene);
-        let around = &self.open[..depth];
-        self.masks.open.iter().any(|mask| {
-            mask.section.is_none_or(|index| around.contains(&index))
-                && mask.owner.is_some_and(|owner| {
-                    intake.escaped.contains(&owner) && !layer.escaped.contains(&owner)
-                })
-        })
-    }
-
-    /// Goes on to the last run.
-    fn find_open_masks<C>(&mut self, scene: &Scene<C>) {
-        let (masks, runs) = (&mut self.masks, &self.isolation.runs);
-        for index in std::mem::replace(&mut masks.next_run, runs.len())..runs.len() {
-            let run = &runs[index];
-            let edges = run.commands.iter();
-            for edge in edges.filter_map(|&id| scene.command(id)?.traits.mask) {
-                let snap = scene.groups(run.segment).and_then(|groups| groups.snap);
-                let mask = OpenMask {
-                    owner: snap.map(|snap| snap.0),
-                    section: self.run_sections[index],
-                };
-                match edge {
-                    MaskEdge::Push => masks.open.push(mask),
-                    MaskEdge::Pop => {
-                        if let Some(at) = masks.open.iter().rposition(|open| *open == mask) {
-                            masks.open.remove(at);
-                        }
-                    }
-                }
-            }
-        }
+        let masks = [&intake.escaped, &layer.escaped]
+            .map(|escaped| self.masks_around(paths, layer, depth, escaped));
+        masks[0] != masks[1]
     }
 
     /// What everything in `section` composites under, or in the root target.
@@ -403,7 +359,7 @@ impl Cut {
         section.and_then(|index| self.isolation.sections[index].boundary)
     }
 
-    fn open(&mut self, layer: &Layer, escape: Option<Escape>, escaped: Escaped) {
+    fn open(&mut self, layer: &Layer, escape: Option<Escape>, masks: Masks) {
         let ordinal = self.ordinals.entry((layer.group, escape)).or_default();
         let key = SectionKey {
             group: layer.group,
@@ -425,7 +381,7 @@ impl Cut {
             },
             effect: layer.effect,
             host_delta: layer.host_delta,
-            escaped,
+            masks,
             items: Vec::new(),
             decision: Decision::Isolate(IsolateReason::Policy),
         });

@@ -8,8 +8,8 @@ use crate::view::compositor::{PaintGenerationTracker, PropertyTrees};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
 use super::{
-    PaintChunkMetadata, PaintContentRevision, PaintNodePhase, PaintOwnerSnap, PaintOwnerSnapshot,
-    PaintRecordingContext,
+    PaintChildClip, PaintChunkMetadata, PaintContentRevision, PaintNodePhase, PaintOwnerSnap,
+    PaintOwnerSnapshot, PaintRecordingContext,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -497,10 +497,13 @@ pub(super) fn record_cached_coverage_manifest(
                         }
                         // Something deferred from in here may have come first.
                         if self.noted_owners.contains(&key) {
-                            let noted = &self.noted_owners;
-                            let new = snapshot.owners.iter();
-                            let new = new.filter(|it| !noted.contains(&it.owner));
-                            self.owners.extend(new.copied());
+                            for owner in &snapshot.owners {
+                                if !self.noted_owners.contains(&owner.owner) {
+                                    self.owners.push(*owner);
+                                } else if let Some(clip) = owner.child_clip {
+                                    self.note_child_clip(owner.owner, clip);
+                                }
+                            }
                         } else {
                             self.owners.extend_from_slice(&snapshot.owners);
                         }
@@ -816,6 +819,11 @@ pub(super) fn record_cached_coverage_manifest(
                         plan.after_children,
                     );
                     self.items.extend(before_children);
+                    if let Some(mask) = &retained_child_mask {
+                        let clip = PaintChildClip::new(mask, properties, self.arena);
+                        self.note_owner(key);
+                        self.note_child_clip(key, clip);
+                    }
                     let children = node.element.children();
                     // A child mask carries its own normal/overflow partition.
                     let escaping_children = if retained_child_mask.is_none() {
@@ -991,7 +999,17 @@ pub(super) fn record_cached_coverage_manifest(
                     owner,
                     parent: self.owner_parents.get(&owner).copied().flatten(),
                     snap,
+                    child_clip: None,
                 });
+            }
+        }
+
+        /// Adds what an owner that is noted already clips its children to.
+        fn note_child_clip(&mut self, owner: NodeKey, clip: PaintChildClip) {
+            // Most often it was the last one.
+            let mut noted = self.owners.iter_mut().rev();
+            if let Some(noted) = noted.find(|it| it.owner == owner) {
+                noted.child_clip = Some(clip);
             }
         }
     }

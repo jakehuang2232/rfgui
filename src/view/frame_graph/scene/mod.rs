@@ -11,6 +11,7 @@
 //! scene as it was.
 
 pub(crate) mod bounds;
+pub(crate) mod child_clips;
 pub(crate) mod delta;
 mod dependents;
 pub(crate) mod groups;
@@ -26,6 +27,8 @@ use slotmap::SlotMap;
 
 use super::schedule::command::{ContentVersion, EffectSet, Permits};
 use crate::ui::Rect;
+use crate::view::node_arena::NodeKey;
+use child_clips::{ChildClip, ChildClips};
 use delta::{SceneDelta, SceneError};
 use groups::{GroupRefs, SnapNodeId};
 use order::{Links, SegmentNode};
@@ -67,17 +70,6 @@ pub(crate) struct CommandTraits {
     pub permits: Permits,
     pub absorbs: EffectSet,
     pub retargetable: bool,
-    pub mask: Option<MaskEdge>,
-}
-
-/// The command draws the shape of a mask: a stencil write, no color. The two
-/// ends of a mask have the same shape and the same owner in the snap chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MaskEdge {
-    /// What follows only shows inside the shape.
-    Push,
-    /// Undoes the push.
-    Pop,
 }
 
 struct CommandNode<C> {
@@ -90,6 +82,7 @@ pub(crate) struct Scene<C> {
     segments: SlotMap<SegmentId, SegmentNode>,
     root: SegmentId,
     snap_chain: SnapChain,
+    child_clips: ChildClips,
     deltas: Vec<SceneDelta>,
 }
 
@@ -102,6 +95,7 @@ impl<C> Default for Scene<C> {
             segments,
             root,
             snap_chain: SnapChain::default(),
+            child_clips: ChildClips::default(),
             deltas: Vec::new(),
         }
     }
@@ -133,6 +127,17 @@ impl<C> Scene<C> {
         };
         if old != node {
             self.deltas.push(SceneDelta::Snap { node: id });
+        }
+    }
+
+    pub(crate) fn child_clips(&self) -> &ChildClips {
+        &self.child_clips
+    }
+
+    /// Sets or removes what `owner` clips its contents to.
+    pub(crate) fn set_child_clip(&mut self, owner: NodeKey, clip: Option<ChildClip>) {
+        if self.child_clips.set(owner, clip) != clip {
+            self.deltas.push(SceneDelta::ChildClip { owner });
         }
     }
 

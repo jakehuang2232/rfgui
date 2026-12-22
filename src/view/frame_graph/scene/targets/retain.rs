@@ -14,10 +14,10 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::raster::Raster;
-use super::{Composite, Draw, DrawState, Entry, EntryList, Target, Targets};
+use super::{Composite, DrawState, Entry, EntryList, Mask, Target, Targets};
+use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::isolate::SectionKey;
 use crate::view::frame_graph::scene::view::View;
-use crate::view::frame_graph::scene::{MaskEdge, Scene};
 use crate::view::frame_graph::schedule::command::ContentVersion;
 
 #[cfg(test)]
@@ -113,9 +113,12 @@ struct Drawn<I> {
 enum Step<I> {
     Draw {
         state: DrawState,
-        mask: Option<MaskEdge>,
         content: Option<ContentVersion>,
         input: Option<I>,
+    },
+    Mask {
+        edge: MaskEdge,
+        mask: Mask,
     },
     Composite {
         composite: Composite,
@@ -127,6 +130,12 @@ enum Step<I> {
         scissor: Option<[u32; 4]>,
         stencil: u8,
     },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MaskEdge {
+    Push,
+    Pop,
 }
 
 impl<I> Default for RetainedTargets<I> {
@@ -396,19 +405,18 @@ impl<C, I: PartialEq> Reader<'_, C, I> {
     }
 
     fn step(&self, entry: &Entry) -> Step<I> {
-        let draw = |draw: &Draw, mask| {
-            let command = self.scene.command(draw.command);
-            Step::Draw {
-                state: draw.state,
-                mask,
-                content: command.map(|command| command.content),
-                input: command.and_then(|command| (self.input)(&command.params)),
-            }
-        };
+        let mask = |edge, mask: &Mask| Step::Mask { edge, mask: *mask };
         match entry {
-            Entry::Draw(it) => draw(it, None),
-            Entry::PushMask(it) => draw(it, Some(MaskEdge::Push)),
-            Entry::PopMask(it) => draw(it, Some(MaskEdge::Pop)),
+            Entry::Draw(draw) => {
+                let command = self.scene.command(draw.command);
+                Step::Draw {
+                    state: draw.state,
+                    content: command.map(|command| command.content),
+                    input: command.and_then(|command| (self.input)(&command.params)),
+                }
+            }
+            Entry::PushMask(it) => mask(MaskEdge::Push, it),
+            Entry::PopMask(it) => mask(MaskEdge::Pop, it),
             Entry::Composite(composite) => {
                 let shown = self.records.get(&composite.target);
                 Step::Composite {
@@ -448,6 +456,7 @@ impl<I: PartialEq> Step<I> {
     fn is_open(&self) -> bool {
         match self {
             Self::Draw { input, .. } => input.is_some(),
+            Self::Mask { .. } => false,
             Self::Composite { .. } | Self::Layer { .. } => true,
         }
     }
@@ -457,19 +466,28 @@ impl<I: PartialEq> Step<I> {
             (
                 Self::Draw {
                     state,
-                    mask,
                     content,
                     input,
                 },
                 Self::Draw {
                     state: new_state,
-                    mask: new_mask,
                     content: new_content,
                     input: new_input,
                 },
             ) => {
-                (content, mask, input) == (new_content, new_mask, new_input)
+                (content, input) == (new_content, new_input)
                     && is_same_state(state, new_state, scale)
+            }
+            // Whose it is does not matter.
+            (
+                Self::Mask { edge, mask },
+                Self::Mask {
+                    edge: new_edge,
+                    mask: new,
+                },
+            ) => {
+                (edge, mask.rect, mask.radii) == (new_edge, new.rect, new.radii)
+                    && is_same_state(&mask.state, &new.state, scale)
             }
             (
                 Self::Composite { composite, version },

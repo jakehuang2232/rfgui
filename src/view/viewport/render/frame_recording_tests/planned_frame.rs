@@ -105,7 +105,8 @@ fn draw_order(
 ) {
     for entry in entries {
         match entry {
-            Entry::Draw(it) | Entry::PushMask(it) | Entry::PopMask(it) => draw(it.command),
+            Entry::Draw(it) => draw(it.command),
+            Entry::PushMask(_) | Entry::PopMask(_) => {}
             Entry::Layer(layer) => draw_order(targets, &layer.entries, draw),
             Entry::Composite(composite) => {
                 let mut all = targets.targets.iter();

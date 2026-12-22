@@ -65,7 +65,7 @@ pub(crate) struct Run {
     /// What the host's offset adds in the root target.
     pub host_delta: [f32; 2],
     pub clip: Option<ClipNodeId>,
-    pub escaped: Escaped,
+    pub masks: Masks,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,8 +78,8 @@ pub(crate) struct Section {
     pub effect: SectionEffect,
     /// What the host's offset adds when it composites into the root target.
     pub host_delta: [f32; 2],
-    /// Of what it composites under.
-    pub escaped: Escaped,
+    /// Around it, up to the section it composites into.
+    pub masks: Masks,
     pub items: Vec<SectionItem>,
     pub decision: Decision,
 }
@@ -103,13 +103,14 @@ pub(crate) enum Escape {
     Viewport(ClipNodeId),
     /// Under none. What clips it moves with the group.
     Unclipped,
-    /// Under none, and outside of a mask that the group is in. This clip lets
-    /// it out.
+    /// Under none, and not inside of the same masks as the group. This clip
+    /// decides which.
     Unmasked(ClipNodeId),
 }
 
-/// The owners around something whose child masks do not apply to it.
-pub(crate) type Escaped = Rc<[NodeKey]>;
+/// The owners around something, up to the section it is in, whose child clips
+/// apply to it, outermost first.
+pub(crate) type Masks = Rc<[NodeKey]>;
 
 /// A group that can need a target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -254,7 +255,9 @@ impl Isolator {
                     updated.extend(scene.parent(OrderItem::Command(command)));
                 }
                 // These reach segments.
-                SceneDelta::Regroup { .. } | SceneDelta::Snap { .. } => {}
+                SceneDelta::Regroup { .. }
+                | SceneDelta::Snap { .. }
+                | SceneDelta::ChildClip { .. } => {}
             }
         }
         let segments = &mut self.segments;

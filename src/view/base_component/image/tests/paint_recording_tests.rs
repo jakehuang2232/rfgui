@@ -2,10 +2,7 @@ use super::*;
 
 #[test]
 fn rounded_loading_and_error_image_wrappers_record_exact_child_mask_scope() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, PaintNodePhase, RETAINED_CHILD_MASK_SLOT,
-        record_coverage_manifest,
-    };
+    use crate::view::paint::{CoverageRecordingMode, PaintCoverageItem, record_coverage_manifest};
 
     let (mut arena, owner, ..) = prepared_ready_image(
         0x9188,
@@ -56,29 +53,11 @@ fn rounded_loading_and_error_image_wrappers_record_exact_child_mask_scope() {
             &properties,
             &generations,
         );
-        let mask_indices = manifest
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| match item {
-                PaintCoverageItem::ArtifactChunk { chunk, .. }
-                    if chunk.owner == owner && chunk.id.slot == RETAINED_CHILD_MASK_SLOT =>
-                {
-                    Some((index, chunk.id.phase))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            mask_indices,
-            vec![
-                (1, PaintNodePhase::BeforeChildren),
-                (4, PaintNodePhase::AfterChildren),
-            ],
-            "{state:?}"
-        );
+        let clips = manifest.owners.iter().filter(|it| it.child_clip.is_some());
+        let clips: Vec<_> = clips.map(|it| it.owner).collect();
+        assert_eq!(clips, [owner], "{state:?}");
         assert!(matches!(
-            manifest.items.get(2),
+            manifest.items.get(1),
             Some(PaintCoverageItem::ArtifactChunk { chunk, .. })
                 if chunk.owner == active_root
         ));

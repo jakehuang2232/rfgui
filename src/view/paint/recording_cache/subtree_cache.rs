@@ -620,7 +620,7 @@ impl RecordingCache {
             )
         });
         let in_viewport_space =
-            has_viewport_chunk || owners.iter().any(|it| it.snap.is_in_viewport_space());
+            has_viewport_chunk || owners.iter().any(|it| it.is_in_viewport_space());
         let viewport_translation = match in_viewport_space {
             true => match arena.subtree_translation_revision(owner) {
                 Some(revision) => Some(revision),

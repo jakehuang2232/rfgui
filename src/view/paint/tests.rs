@@ -1033,6 +1033,7 @@ fn add_inherited_contents_clip(
         owner,
         parent: None,
         snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+        child_clip: None,
     });
     let id = ClipNodeId {
         owner,

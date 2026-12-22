@@ -1,6 +1,5 @@
 use super::*;
 use crate::view::frame_graph::scene::view::View;
-use crate::view::paint::RETAINED_CHILD_MASK_SLOT;
 use crate::view::paint::tests::placed::with_placed_chunks;
 use crate::view::paint::tests::scene_tests::frames::PlannedScene;
 
@@ -9,10 +8,8 @@ fn scenes_record_in_paint_order_and_get_targets_as_large_as_they_show() {
     for scene in Scene::ALL {
         let fixture = fixture(scene);
         let artifact = record(&fixture);
-        // Masks draw no color of their own.
-        let painting = artifact.chunks.iter().filter(|chunk| {
-            !chunk.op_range.is_empty() && chunk.id.slot != RETAINED_CHILD_MASK_SLOT
-        });
+        let chunks = artifact.chunks.iter();
+        let painting = chunks.filter(|chunk| !chunk.op_range.is_empty());
         let painting: Vec<_> = painting.map(|chunk| chunk.owner).collect();
         assert_eq!(painting, fixture.paint_owners, "{scene:?}");
         for dpr in [1, 2] {
@@ -25,7 +22,6 @@ fn scenes_record_in_paint_order_and_get_targets_as_large_as_they_show() {
             };
             let mut planned = PlannedScene::default();
             let (_, targets) = planned.update(&artifact, &view);
-            assert_eq!(targets.unpaired_masks, [], "{scene:?}");
             assert_eq!(targets.dead, [], "{scene:?}");
             let shown = match scene {
                 Scene::Scale

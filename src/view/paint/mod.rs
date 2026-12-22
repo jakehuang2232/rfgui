@@ -15,15 +15,15 @@ mod shared_sequence;
 
 pub(crate) use artifact::{
     DrawRectOp, PaintArtifact, PaintArtifactSpaceTransition, PaintAtomicProjectionArtifactSource,
-    PaintChunk, PaintChunkFrame, PaintChunkId, PaintChunkMetadata, PaintChunkRole,
+    PaintChildClip, PaintChunk, PaintChunkFrame, PaintChunkId, PaintChunkMetadata, PaintChunkRole,
     PaintContentRevision, PaintDeferredViewportSelfClipWitness, PaintNodePhase, PaintNodePlan,
     PaintOp, PaintOwnerSnap, PaintOwnerSnapshot, PaintPayloadIdentity, PaintPropertyScope,
     PaintTextContentSource, PaintTextPreeditWitness, PaintTextSelectionSource,
     PaintTextSelectionWitness, PreparedImageIdentity, PreparedImageOp,
     PreparedInlineIfcDecorationDescriptor, PreparedInlineIfcDecorationOp,
     PreparedScrollbarOverlayOp, PreparedShadowOp, PreparedSvgIdentity, PreparedSvgOp,
-    PreparedTextOp, RETAINED_CHILD_MASK_SLOT, RetainedChildMaskPlan, bounds_with_shadow_ink,
-    preedit_glyph_identity_is_exact, preedit_underline_identity_is_exact,
+    PreparedTextOp, RetainedChildMaskPlan, bounds_with_shadow_ink, preedit_glyph_identity_is_exact,
+    preedit_underline_identity_is_exact,
 };
 #[cfg(test)]
 pub(crate) use coverage_manifest::record_coverage_manifest;

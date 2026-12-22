@@ -6,7 +6,7 @@ use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::{self, Brush, SceneCommand};
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
-use crate::view::frame_graph::scene::{MaskEdge, OrderItem, Scene};
+use crate::view::frame_graph::scene::{OrderItem, Scene};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::gpu_paint::GpuPaintPlan;
 use crate::view::paint::PaintOp;
@@ -107,24 +107,10 @@ impl SceneCommand for PaintOp {
             ),
         }
     }
-
-    /// Masks are recorded as rectangles; anything else masks nothing.
-    fn draw_mask(&self, graph: &mut FrameGraph, brush: &Brush, edge: MaskEdge) {
-        let Self::DrawRect(op) = self else {
-            return;
-        };
-        let mut rect = brush.rect_pass(&op.params, op.mode);
-        match edge {
-            MaskEdge::Push => rect.set_stencil_increment(brush.state.stencil),
-            MaskEdge::Pop => rect.set_stencil_decrement(brush.state.stencil),
-        }
-        rect.set_color_write_enabled(false);
-        graph.draw_rect(brush.target, rect);
-    }
 }
 
 impl Brush {
-    fn rect_pass(&self, params: &RectPassParams, mode: RectRenderMode) -> DrawRectPass {
+    fn rect(&self, graph: &mut FrameGraph, params: &RectPassParams, mode: RectRenderMode) {
         let mut params = params.clone();
         params.position = self.translation().apply(params.position);
         params.opacity *= self.state.opacity;
@@ -134,11 +120,7 @@ impl Brush {
         };
         let mut rect = DrawRectPass::new(params, input, DrawRectOutput::default());
         rect.set_render_mode(mode);
-        rect
-    }
-
-    fn rect(&self, graph: &mut FrameGraph, params: &RectPassParams, mode: RectRenderMode) {
-        graph.draw_rect(self.target, self.rect_pass(params, mode));
+        graph.draw_rect(self.target, rect);
     }
 
     fn shadow(&self, graph: &mut FrameGraph, shape: ShadowShape, mut params: ShadowParams) {

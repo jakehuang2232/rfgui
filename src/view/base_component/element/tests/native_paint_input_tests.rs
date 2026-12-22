@@ -47,7 +47,7 @@ fn native_shadow_capsule_tracks_raw_geometry_and_every_shadow_parameter() {
 #[test]
 fn child_mask_capsule_rechecks_geometry_order_partition_and_capability() {
     use crate::view::compositor::property_tree::PropertyTreeState;
-    use crate::view::paint::{PaintContentRevision, PaintNodePhase, PaintRecordingContext};
+    use crate::view::paint::{PaintChildClip, PaintRecordingContext};
     let mut arena = new_test_arena();
     let mut element = Element::new_with_id(0xbead3, 0., 0., 100., 80.);
     element.border_radii = CornerRadii::uniform(8.);
@@ -96,37 +96,17 @@ fn child_mask_capsule_rechecks_geometry_order_partition_and_capability() {
         element.layout_state.layout_position.y += 2.;
     }
     let translated = plan(&arena, &context);
-    let metadata = |mask: &crate::view::paint::RetainedChildMaskPlan| {
-        mask.metadata(
-            owner,
-            PaintNodePhase::BeforeChildren,
-            PropertyTreeState::default(),
-            PaintContentRevision {
-                self_paint_revision: 1,
-                topology_revision: 1,
-            },
-        )
+    let clip = |mask, arena: &crate::view::node_arena::NodeArena| {
+        PaintChildClip::new(mask, PropertyTreeState::default(), arena)
     };
-    assert_ne!(
-        metadata(&translated).payload_identity,
-        metadata(&partitioned).payload_identity
-    );
+    assert_ne!(clip(&translated, &arena), clip(&partitioned, &arena));
     {
         let node = arena.get(owner).unwrap();
         let element = node.element.as_any().downcast_ref::<Element>().unwrap();
         element.child_mask_recording_inputs.borrow_mut().take();
     }
     let fresh = plan(&arena, &context);
-    assert_eq!(
-        metadata(&translated).payload_identity,
-        metadata(&fresh).payload_identity
-    );
-    let a = metadata(&translated).bounds;
-    let b = metadata(&fresh).bounds;
-    assert_eq!(
-        [a.x, a.y, a.width, a.height].map(f32::to_bits),
-        [b.x, b.y, b.width, b.height].map(f32::to_bits)
-    );
+    assert_eq!(clip(&translated, &arena), clip(&fresh, &arena));
     {
         let mut node = arena.get_mut(owner).unwrap();
         let element = node.element.as_any_mut().downcast_mut::<Element>().unwrap();

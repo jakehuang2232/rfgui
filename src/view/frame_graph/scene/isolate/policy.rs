@@ -8,15 +8,14 @@
 //! Before a transform with content of its own is drawn directly, the clips
 //! below it have to move with it: they are resolved in the viewport.
 
-use super::{LoneCommand, Section, SectionEffect, SectionItem};
-use crate::view::compositor::property_tree::ClipNodeId;
+use super::{LoneCommand, Run, Section, SectionEffect, SectionItem};
 use crate::view::frame_graph::scene::resolve::transform::TransformClass;
 
 /// An opacity on a single command at the bottom of the root target, when
 /// nothing but the opacity applies to it.
 pub(super) fn fades_directly<C>(
     section: &Section,
-    clip: Option<ClipNodeId>,
+    run: &Run,
     lone: LoneCommand<'_, C>,
     fades_exactly: impl Fn(LoneCommand<'_, C>) -> bool,
 ) -> bool {
@@ -27,7 +26,8 @@ pub(super) fn fades_directly<C>(
         && opacity < 1.0
         && section.parent.is_none()
         && section.boundary.is_none()
-        && clip.is_none()
+        && run.clip.is_none()
+        && run.masks.is_empty()
         && lone.view.host_offset == [0.0; 2]
         && fades_exactly(lone)
 }
@@ -49,6 +49,7 @@ pub(super) fn moves_only(
     // The clips on either side of the translation are in different places.
     let unclipped = section.boundary.is_none()
         && sections[inner].boundary.is_none()
+        && sections[inner].masks.is_empty()
         && !contents_are_clipped(&sections[inner]);
     (is_translation(section) && unclipped && is_level(sections, section)).then_some(inner)
 }

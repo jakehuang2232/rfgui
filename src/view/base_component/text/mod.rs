@@ -691,6 +691,7 @@ impl ElementTrait for Text {
                     owner,
                     parent: None,
                     snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+                    child_clip: None,
                 }],
             });
         }
@@ -725,6 +726,7 @@ impl ElementTrait for Text {
                 owner,
                 parent: None,
                 snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+                child_clip: None,
             }],
         });
         Some(crate::view::paint::PaintNodePlan {
@@ -813,6 +815,7 @@ impl ElementTrait for Text {
                 owner,
                 parent: None,
                 snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+                child_clip: None,
             }],
         })
     }

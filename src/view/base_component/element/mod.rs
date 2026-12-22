@@ -2265,7 +2265,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         &self,
         owner: crate::view::node_arena::NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
-        contents_properties: crate::view::compositor::property_tree::PropertyTreeState,
+        _contents_properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
         arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
@@ -2321,23 +2321,6 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                         payload_identity,
                     });
             }
-            if let Some(mask) = self.retained_child_mask_plan(arena, &recording_context) {
-                plan.before_children.push(mask.metadata(
-                    owner,
-                    crate::view::paint::PaintNodePhase::BeforeChildren,
-                    contents_properties,
-                    content_revision,
-                ));
-                plan.after_children.insert(
-                    0,
-                    mask.metadata(
-                        owner,
-                        crate::view::paint::PaintNodePhase::AfterChildren,
-                        contents_properties,
-                        content_revision,
-                    ),
-                );
-            }
             return Some(plan);
         }
         if let Some(prepared) = prepare_custom_wrapper_paint(self, false) {
@@ -2360,7 +2343,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         &self,
         owner: crate::view::node_arena::NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
-        contents_properties: crate::view::compositor::property_tree::PropertyTreeState,
+        _contents_properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
         arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
@@ -2429,25 +2412,9 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                         owner,
                         parent: None,
                         snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                        child_clip: None,
                     }],
                 });
-            }
-            if let Some(mask) = self.retained_child_mask_plan(arena, &recording_context) {
-                plan.before_children.push(mask.artifact(
-                    owner,
-                    crate::view::paint::PaintNodePhase::BeforeChildren,
-                    contents_properties,
-                    content_revision,
-                ));
-                plan.after_children.insert(
-                    0,
-                    mask.artifact(
-                        owner,
-                        crate::view::paint::PaintNodePhase::AfterChildren,
-                        contents_properties,
-                        content_revision,
-                    ),
-                );
             }
             return Some(plan);
         }
@@ -2927,6 +2894,7 @@ impl PreparedCustomLeafPaint {
                 owner,
                 parent: None,
                 snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+                child_clip: None,
             }],
         }
     }
@@ -3162,6 +3130,7 @@ impl PreparedCustomWrapperPaint {
                 owner,
                 parent: None,
                 snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+                child_clip: None,
             }],
         }
     }
@@ -6478,6 +6447,7 @@ impl ElementTrait for Element {
                     owner,
                     parent: None,
                     snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                    child_clip: None,
                 }],
             });
         }

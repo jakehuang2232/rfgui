@@ -305,6 +305,23 @@ impl PaintChunkMetadata {
     }
 }
 
+impl RetainedChildMaskPlan {
+    /// The rectangle in the layout frame `owner` names, or `None` when it does
+    /// not return exactly to itself from there.
+    pub(super) fn rect_in_layout_frame(
+        &self,
+        arena: &crate::view::node_arena::NodeArena,
+        owner: &PropertyTreeState,
+    ) -> Option<Rect> {
+        let origin = live_layout_frame_origin(arena, owner)?;
+        let to_local = origin.map(|at| -at);
+        translated_rect(
+            &|bits| exactly_translated_point_bits(bits, to_local),
+            self.bounds,
+        )
+    }
+}
+
 /// Moves every chunk of one owner's metadata plan that converts exactly into
 /// the layout frame its property state names.
 pub(crate) fn metadata_plan_in_layout_frame(

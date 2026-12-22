@@ -101,7 +101,7 @@ fn what_panics_is_missing_from_one_frame() -> Result<(), String> {
     let gpu = gpu.as_ref().expect("native graphics context");
     let view = view(1.0, [0.0; 2], None);
     let (mut panicked, mut reused) = (0, 0);
-    for seed in 0..6 {
+    for seed in 0..7 {
         let artifact = random_tree(&mut Random(seed));
         let (expected, _) = SceneRenderer::new(BACKGROUND).draw(gpu, &artifact, &view, BUDGET)?;
         for stage in [Stage::Prepare, Stage::Record] {

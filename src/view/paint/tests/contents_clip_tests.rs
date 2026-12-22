@@ -15,6 +15,7 @@ fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
         owner: outer_owner,
         parent: None,
         snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+        child_clip: None,
     });
     let outer = ClipNodeId {
         owner: outer_owner,
@@ -65,6 +66,7 @@ fn nested_self_replace_escapes_ancestor_contents_intersection() {
         owner: outer_owner,
         parent: None,
         snap: crate::view::paint::PaintOwnerSnap::INHERIT,
+        child_clip: None,
     });
     let contents = ClipNodeId {
         owner: outer_owner,

@@ -15,6 +15,9 @@ use crate::view::frame_graph::scene::view::View;
 const BYTES_PER_PIXEL: u64 = 12;
 const LARGEST_WHOLE_BYTES: u64 = 32 * 1024 * 1024;
 const LONGEST_WHOLE_SIDE: u32 = 8192;
+/// The GPU rounds the corners of what it fills to this fraction of a pixel.
+/// At a scale that is not whole, edges often lie on the center of one.
+const SUBPIXELS: f32 = 256.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Raster {
@@ -138,15 +141,12 @@ impl Raster {
         ])
     }
 
-    /// The pixels `placed` touches. `placed` is in logical pixels of the
-    /// target.
-    pub(super) fn pixels(&self, [x, y, width, height]: Bounds) -> ClipArea {
-        let edges = [
-            whole((x * self.scale).floor()),
-            whole((y * self.scale).floor()),
-            whole(((x + width) * self.scale).ceil()),
-            whole(((y + height) * self.scale).ceil()),
-        ];
+    /// The pixels with their centers in `placed`, which are those a rectangle
+    /// drawn there covers. `placed` is in logical pixels of the target.
+    pub(super) fn centers(&self, [x, y, width, height]: Bounds) -> ClipArea {
+        let first = |at: f32| whole(((at * SUBPIXELS).round() / SUBPIXELS - 0.5).ceil());
+        let [x, y, width, height] = [x, y, width, height].map(|at| at * self.scale);
+        let edges = [first(x), first(y), first(x + width), first(y + height)];
         match edges {
             [Some(left), Some(top), Some(right), Some(bottom)] => {
                 self.within([left, top, right, bottom])

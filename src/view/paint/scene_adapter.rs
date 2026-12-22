@@ -16,6 +16,7 @@ use super::{
     PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId, PaintContentRevision, PaintOp,
     PaintOwnerSnapshot, PaintPayloadIdentity, shared_sequence::SharedSequence,
 };
+use crate::view::frame_graph::scene::child_clips::ChildClip;
 use crate::view::frame_graph::scene::delta::{SceneDelta, SceneError};
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
@@ -139,7 +140,7 @@ impl SceneAdapter {
         }
     }
 
-    /// Makes the snap chain match the artifact's owners.
+    /// Makes the snap chain and the child clips match the artifact's owners.
     fn sync_owners(&mut self, artifact: &PaintArtifact, problems: &mut Vec<AdapterProblem>) {
         let owners = &artifact.owner_nodes;
         fn ids(owners: &[PaintOwnerSnapshot]) -> impl Iterator<Item = NodeKey> {
@@ -153,6 +154,7 @@ impl SceneAdapter {
                 if old != new {
                     let id = SnapNodeId(new.owner);
                     self.scene.set_snap_node(id, Some(snap_node(new)));
+                    self.scene.set_child_clip(new.owner, child_clip(new));
                     *old = *new;
                 }
             }
@@ -168,10 +170,14 @@ impl SceneAdapter {
         }
         for owner in ids(&self.owners).filter(|owner| !seen.contains(owner)) {
             self.scene.set_snap_node(SnapNodeId(owner), None);
+            self.scene.set_child_clip(owner, None);
         }
         for new in owners {
-            let node = (!duplicates.contains(&new.owner)).then(|| snap_node(new));
+            let new_or_none = Some(new).filter(|_| !duplicates.contains(&new.owner));
+            let node = new_or_none.map(snap_node);
             self.scene.set_snap_node(SnapNodeId(new.owner), node);
+            self.scene
+                .set_child_clip(new.owner, new_or_none.and_then(child_clip));
         }
         self.has_duplicate_owners = !duplicates.is_empty();
         self.owners.clone_from(owners);
@@ -450,4 +456,23 @@ fn snap_node(snapshot: &PaintOwnerSnapshot) -> SnapNode {
             .points_bits
             .map(|point| point.map(|bits| bits.map(f32::from_bits))),
     }
+}
+
+fn child_clip(snapshot: &PaintOwnerSnapshot) -> Option<ChildClip> {
+    let clip = snapshot.child_clip?;
+    let [x, y, width, height] = clip.rect();
+    Some(ChildClip {
+        groups: GroupRefs {
+            scroll: clip.scroll,
+            layout_position: clip.frame,
+            frame: match clip.frame {
+                Some(_) => SegmentFrame::Layout,
+                None => SegmentFrame::Viewport,
+            },
+            snap: Some(SnapNodeId(snapshot.owner)),
+            ..Default::default()
+        },
+        rect: crate::ui::Rect::new(x, y, width, height),
+        radii: clip.radii(),
+    })
 }

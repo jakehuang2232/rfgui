@@ -46,6 +46,19 @@ impl ClipArea {
     }
 }
 
+/// What two areas share.
+impl std::ops::BitAnd for ClipArea {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        match other {
+            Self::Unclipped => self,
+            Self::Scissor(scissor) => self.intersect(scissor),
+            Self::Empty => Self::Empty,
+        }
+    }
+}
+
 /// The span two spans share. Each is a start and a length.
 fn overlap(a: [u32; 2], b: [u32; 2]) -> [u32; 2] {
     let end = |[start, length]: [u32; 2]| u64::from(start) + u64::from(length);

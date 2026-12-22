@@ -25,6 +25,7 @@ fn artifact(owner: NodeKey, chunks: &[Chunk]) -> PaintArtifact {
             owner,
             parent: None,
             snap: PaintOwnerSnap::INHERIT,
+            child_clip: None,
         }],
         ..PaintArtifact::default()
     };

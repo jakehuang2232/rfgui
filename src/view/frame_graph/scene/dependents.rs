@@ -7,6 +7,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::child_clips::ChildClips;
 use super::delta::SceneDelta;
 use super::groups::{GroupRefs, SnapNodeId};
 use super::resolve::properties::PropertySource;
@@ -70,6 +71,8 @@ struct OwnerNodes {
     visual_offset: Option<VisualOffsetNodeSnapshot>,
     paint_clip: Option<Option<ClipNodeId>>,
     snap: Option<SnapNode>,
+    /// What it clips them to decides nothing but how that is drawn.
+    clips_children: bool,
     /// Most owners have none of these.
     groups: Option<Box<OwnerGroups>>,
 }
@@ -97,7 +100,11 @@ impl Dependents {
             use SceneDelta::*;
             matches!(
                 delta,
-                InsertSegment { .. } | RemoveSegment { .. } | Regroup { .. } | Snap { .. }
+                InsertSegment { .. }
+                    | RemoveSegment { .. }
+                    | Regroup { .. }
+                    | Snap { .. }
+                    | ChildClip { .. }
             )
         });
         let changes = of_groups.count() + written.map_or(0, FxHashSet::len);
@@ -113,6 +120,7 @@ impl Dependents {
         let nodes = Nodes {
             properties,
             snap_chain: scene.snap_chain(),
+            child_clips: scene.child_clips(),
         };
         let mut reached = FxHashSet::default();
         let was_current = std::mem::replace(&mut self.is_current, true);
@@ -149,7 +157,8 @@ impl Dependents {
         let snapped = deltas.iter().filter_map(|delta| match *delta {
             SceneDelta::Snap {
                 node: SnapNodeId(owner),
-            } => Some(owner),
+            }
+            | SceneDelta::ChildClip { owner } => Some(owner),
             _ => None,
         });
         let mut pending = Vec::new();
@@ -297,6 +306,7 @@ impl Dependents {
 struct Nodes<'a, P> {
     properties: &'a P,
     snap_chain: &'a SnapChain,
+    child_clips: &'a ChildClips,
 }
 
 impl<P: PropertySource> Nodes<'_, P> {
@@ -315,6 +325,7 @@ impl<P: PropertySource> Nodes<'_, P> {
             visual_offset: properties.visual_offset(VisualOffsetNodeId(owner)),
             paint_clip: properties.paint_clip(owner),
             snap: self.snap_chain.get(SnapNodeId(owner)).copied(),
+            clips_children: self.child_clips.get(owner).is_some(),
             groups: (groups != OwnerGroups::NONE).then(|| Box::new(groups)),
         }
     }

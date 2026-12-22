@@ -4,8 +4,8 @@ use super::*;
 use crate::view::compositor::property_tree::{
     EffectNodeId, LayoutPositionNodeId, SpatialPositionReference, TransformNodeId,
 };
+use crate::view::frame_graph::scene::OrderItem;
 use crate::view::frame_graph::scene::tests::world::{Style, VIEW, World, faded, moved_by};
-use crate::view::frame_graph::scene::{MaskEdge, OrderItem};
 use crate::view::paint::tests::scene_tests::Random;
 
 fn style(random: &mut Random, elements: &[NodeKey]) -> Style {
@@ -56,8 +56,9 @@ fn nodes_that_change_go_and_return_reach_what_needs_them() {
                 20.0,
             ];
             if random.one_in(8) {
-                world.mask(element, MaskEdge::Push, bounds);
-                commands.push(world.paint(element, "inside", bounds));
+                world.clip_children(element, bounds, random.below(2) as f32 * 5.0);
+                let inside = world.element(Some(element), Style::default());
+                commands.push(world.paint(inside, "inside", bounds));
                 if random.one_in(2) {
                     let freed = Style {
                         clip_to_viewport: Some([0, 0, 300, 300]),
@@ -65,9 +66,8 @@ fn nodes_that_change_go_and_return_reach_what_needs_them() {
                     };
                     let freed = world.element(Some(element), freed);
                     commands.push(world.paint(freed, "freed", bounds));
-                    commands.push(world.paint(element, "later", bounds));
+                    commands.push(world.paint(inside, "later", bounds));
                 }
-                world.mask(element, MaskEdge::Pop, bounds);
             } else {
                 commands.push(world.paint(element, "painted", bounds));
             }
@@ -76,7 +76,7 @@ fn nodes_that_change_go_and_return_reach_what_needs_them() {
         for _ in 0..25 {
             let owner = elements[random.below(elements.len())];
             let nodes = &mut world.nodes;
-            match random.below(9) {
+            match random.below(11) {
                 0 => {
                     nodes.positions.remove(&LayoutPositionNodeId(owner));
                     nodes.effects.remove(&EffectNodeId(owner));
@@ -120,6 +120,11 @@ fn nodes_that_change_go_and_return_reach_what_needs_them() {
                     let item = segments[random.below(segments.len())];
                     world.scene.move_item(item, root, None).unwrap();
                 }
+                8 => {
+                    let radius = random.below(2) as f32 * 5.0;
+                    world.clip_children(owner, [20.0, 20.0, 150.0, 100.0], radius);
+                }
+                9 => world.scene.set_child_clip(owner, None),
                 _ => {
                     let extra = world.paint(owner, "extra", [5.0, 5.0, 40.0, 40.0]);
                     if random.one_in(2) {
@@ -131,6 +136,26 @@ fn nodes_that_change_go_and_return_reach_what_needs_them() {
         }
     }
     assert!(left_out > 100, "{left_out}");
+}
+
+/// What it clips its children to is in the entries around them.
+#[test]
+fn a_list_says_that_a_mask_is_another_one() {
+    let mut world = World::default();
+    let owner = world.element(None, Style::default());
+    let inside = world.element(Some(owner), Style::default());
+    let bounds = [0.0, 0.0, 90.0, 20.0];
+    world.paint(owner, "before", bounds);
+    world.clip_children(owner, bounds, 5.0);
+    world.paint(inside, "inside", bounds);
+    world.paint(owner, "after", bounds);
+    world.targets(&VIEW);
+    // The first change of any group is followed by looking at everything.
+    world.clip_children(owner, bounds, 4.0);
+    world.targets(&VIEW);
+    world.clip_children(owner, bounds, 3.0);
+    let change = world.targets(&VIEW).root.change;
+    assert_eq!(change.map(|it| it.places), Some(vec![1, 2, 3, 4]));
 }
 
 /// The rest comes from the last list as it is.

@@ -149,56 +149,20 @@ impl Element {
         );
         let inner_radii = self.inner_clip_radii(outer_radii);
         let bounds = self.inner_clip_rect();
-        // A mask wholly above or left of the viewport keeps an empty scissor:
-        // it writes no stencil, so its in-scope children paint nothing.
-        let logical_scissor = logical_scissor_for_clip_rect(bounds)?;
-        let mut params = RectPassParams {
-            position: [bounds.x, bounds.y],
-            size: [bounds.width, bounds.height],
-            fill_color: [0.0; 4],
-            opacity: 1.0,
-            ..Default::default()
-        };
-        params.set_border_width(0.0);
-        params.set_border_radii(inner_radii.to_array());
-        let op = crate::view::paint::DrawRectOp {
-            params,
-            mode: crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly,
-        };
-        // Capability above and ordered child classification below are live
-        // observations, including changes without dirty notification. Only the
-        // immutable mask payload and partition storage survive between calls.
+        // The host's right to clip and the parts of its children are looked at
+        // every time, also for changes without a dirty notification. Only the
+        // lists of children are kept.
         let outside_inner_clip = self.child_clip_classification(arena).outside_inner_clip;
-        if let Some(previous) = self.child_mask_recording_inputs.borrow().as_ref()
-            && previous.matches_live_inputs(
-                bounds,
-                logical_scissor,
-                &op,
-                self.children
-                    .iter()
-                    .copied()
-                    .zip(outside_inner_clip.iter().copied()),
-            )
-        {
-            crate::view::paint::work_profile::count("child_mask_input_replays", 1);
-            return Some((**previous).clone());
-        }
-        let mut in_scope_children = Vec::new();
-        let mut overflow_children = Vec::new();
-        for (&child, &outside) in self.children.iter().zip(outside_inner_clip.iter()) {
-            if outside {
-                overflow_children.push(child);
-            } else {
-                in_scope_children.push(child);
-            }
-        }
+        let children = self
+            .children
+            .iter()
+            .copied()
+            .zip(outside_inner_clip.iter().copied());
         let plan = crate::view::paint::RetainedChildMaskPlan::new(
             bounds,
-            logical_scissor,
-            op,
-            &self.children,
-            in_scope_children,
-            overflow_children,
+            inner_radii.to_array(),
+            children,
+            self.child_mask_recording_inputs.borrow().as_deref(),
         )?;
         *self.child_mask_recording_inputs.borrow_mut() = Some(Box::new(plan.clone()));
         Some(plan)
@@ -532,6 +496,7 @@ impl Element {
                 owner,
                 parent: None,
                 snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
+                child_clip: None,
             }],
         })
     }

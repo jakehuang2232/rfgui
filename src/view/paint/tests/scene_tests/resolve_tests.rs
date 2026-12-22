@@ -400,6 +400,7 @@ fn random_artifact(random: &mut Random) -> RecordedFrame {
                 frame: earlier(random).map(LayoutPositionNodeId),
                 points_bits,
             },
+            child_clip: None,
         });
         artifact.chunks.push(PaintChunk {
             id: PaintChunkId {

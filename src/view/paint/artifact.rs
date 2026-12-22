@@ -7,7 +7,7 @@ use crate::view::ImageSampling;
 use crate::view::base_component::{Rect, ScrollbarOverlayWitness, ScrollbarPaintStateWitness};
 use crate::view::compositor::property_tree::PropertyTreeState;
 use crate::view::compositor::property_tree::{
-    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, LayoutPositionNodeId,
+    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, LayoutPositionNodeId, ScrollNodeId,
 };
 use crate::view::node_arena::NodeKey;
 use crate::view::render_pass::draw_rect_pass::{
@@ -108,6 +108,60 @@ pub(crate) struct PaintOwnerSnapshot {
     pub(crate) owner: NodeKey,
     pub(crate) parent: Option<NodeKey>,
     pub(crate) snap: PaintOwnerSnap,
+    pub(crate) child_clip: Option<PaintChildClip>,
+}
+
+impl PaintOwnerSnapshot {
+    /// Whether it says where the owner is in the viewport, so that a move of
+    /// the owner changes it.
+    pub(crate) fn is_in_viewport_space(&self) -> bool {
+        let snap = &self.snap;
+        snap.frame.is_none() && snap.points_bits != [None, None]
+            || self.child_clip.is_some_and(|clip| clip.frame.is_none())
+    }
+}
+
+/// The rectangle an owner clips its contents to, which can be round. Clips
+/// without round corners that move with their owner are in the property trees
+/// as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PaintChildClip {
+    /// What the rectangle is relative to: the layout frame the owner paints
+    /// in, or the viewport with everything scrolled to zero.
+    pub(crate) frame: Option<LayoutPositionNodeId>,
+    /// The scroll the owner is in.
+    pub(crate) scroll: Option<ScrollNodeId>,
+    rect_bits: [u32; 4],
+    radii_bits: [u32; 4],
+}
+
+impl PaintChildClip {
+    /// `mask` relative to the frame the owner paints in, if it returns exactly
+    /// to itself from there.
+    pub(crate) fn new(
+        mask: &RetainedChildMaskPlan,
+        owner: PropertyTreeState,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> Self {
+        let local = mask.rect_in_layout_frame(arena, &owner);
+        let rect = local.unwrap_or(mask.bounds);
+        Self {
+            frame: owner.layout_position.filter(|_| local.is_some()),
+            scroll: owner.scroll,
+            rect_bits: [rect.x, rect.y, rect.width, rect.height].map(f32::to_bits),
+            radii_bits: mask.radii.map(f32::to_bits),
+        }
+    }
+
+    /// X, y, width and height.
+    pub(crate) fn rect(&self) -> [f32; 4] {
+        self.rect_bits.map(f32::from_bits)
+    }
+
+    /// Top left, top right, bottom right, bottom left.
+    pub(crate) fn radii(&self) -> [f32; 4] {
+        self.radii_bits.map(f32::from_bits)
+    }
 }
 
 /// Where an owner meets the pixel grid. Recording never snaps: drawing
@@ -170,12 +224,6 @@ impl PaintOwnerSnap {
             frame: Some(frame),
             points_bits,
         }
-    }
-
-    /// Whether it says where the owner is in the viewport, so that a move of
-    /// the owner changes it.
-    pub(crate) fn is_in_viewport_space(&self) -> bool {
-        self.frame.is_none() && self.points_bits != [None, None]
     }
 }
 
@@ -248,110 +296,52 @@ pub(crate) enum PaintNodePhase {
     AfterChildren,
 }
 
-/// Reserved `SelfDecoration` slot for the typed child-mask scope.
-/// The phase distinguishes the begin and end chunks.
-pub(crate) const RETAINED_CHILD_MASK_SLOT: u16 = u16::MAX;
-
+/// What a host clips its children to, and which of them it does.
 #[derive(Clone, Debug)]
 pub(crate) struct RetainedChildMaskPlan {
     bounds: Rect,
-    logical_scissor: [u32; 4],
-    op: DrawRectOp,
-    payload_identity: PaintPayloadIdentity,
+    /// Top left, top right, bottom right, bottom left.
+    radii: [f32; 4],
     in_scope_children: Arc<[NodeKey]>,
     overflow_children: Arc<[NodeKey]>,
 }
 
 impl RetainedChildMaskPlan {
-    /// Compare the current complete mask geometry and ordered partition without
-    /// allocating another pair of child lists. Eligibility is checked by the
-    /// caller on every invocation; this does not certify a host's capability.
-    pub(crate) fn matches_live_inputs(
-        &self,
-        bounds: Rect,
-        logical_scissor: [u32; 4],
-        op: &DrawRectOp,
-        children: impl IntoIterator<Item = (NodeKey, bool)>,
-    ) -> bool {
-        if [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits)
-            != [
-                self.bounds.x,
-                self.bounds.y,
-                self.bounds.width,
-                self.bounds.height,
-            ]
-            .map(f32::to_bits)
-            || self.logical_scissor != logical_scissor
-            || !self.payload_identity.matches_rects([op])
-        {
-            return false;
-        }
-        let mut inside = self.in_scope_children.iter();
-        let mut outside = self.overflow_children.iter();
-        for (child, overflow) in children {
-            let next = if overflow {
-                outside.next()
-            } else {
-                inside.next()
-            };
-            if next != Some(&child) {
-                return false;
-            }
-        }
-        inside.next().is_none() && outside.next().is_none()
-    }
-
+    /// `children` says of each child whether it is outside. What `previous`
+    /// lists is shared when it is the same. `None` when the bounds are not
+    /// those of a rectangle.
     pub(crate) fn new(
         bounds: Rect,
-        logical_scissor: [u32; 4],
-        op: DrawRectOp,
-        children: &[NodeKey],
-        in_scope_children: Vec<NodeKey>,
-        overflow_children: Vec<NodeKey>,
+        radii: [f32; 4],
+        children: impl Iterator<Item = (NodeKey, bool)> + Clone,
+        previous: Option<&Self>,
     ) -> Option<Self> {
-        if crate::view::base_component::logical_scissor_for_clip_rect(bounds)
-            != Some(logical_scissor)
-            || op.mode != crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-            || op.params.position != [bounds.x, bounds.y]
-            || op.params.size != [bounds.width, bounds.height]
-            || op
-                .params
-                .size
-                .iter()
-                .any(|value| !value.is_finite() || *value <= 0.0)
-        {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = bounds;
+        let is_finite = [x, y, x + width, y + height]
+            .iter()
+            .all(|at| at.is_finite());
+        if !is_finite || width <= 0.0 || height <= 0.0 {
             return None;
         }
-        let mut reconstructed = Vec::with_capacity(children.len());
-        let mut in_scope = in_scope_children.iter().copied();
-        let mut overflow = overflow_children.iter().copied();
-        let mut next_in_scope = in_scope.next();
-        let mut next_overflow = overflow.next();
-        for &child in children {
-            if next_in_scope == Some(child) {
-                reconstructed.push(child);
-                next_in_scope = in_scope.next();
-            } else if next_overflow == Some(child) {
-                reconstructed.push(child);
-                next_overflow = overflow.next();
-            } else {
-                return None;
+        let part = |outside: bool, previous: Option<&Arc<[NodeKey]>>| {
+            let part = children
+                .clone()
+                .filter_map(move |(child, is_outside)| (is_outside == outside).then_some(child));
+            match previous {
+                Some(previous) if part.clone().eq(previous.iter().copied()) => previous.clone(),
+                _ => part.collect(),
             }
-        }
-        if next_in_scope.is_some()
-            || next_overflow.is_some()
-            || reconstructed.as_slice() != children
-        {
-            return None;
-        }
-        let payload_identity = PaintPayloadIdentity::prepared_rects([&op])?;
+        };
         Some(Self {
             bounds,
-            logical_scissor,
-            op,
-            payload_identity,
-            in_scope_children: in_scope_children.into(),
-            overflow_children: overflow_children.into(),
+            radii,
+            in_scope_children: part(false, previous.map(|it| &it.in_scope_children)),
+            overflow_children: part(true, previous.map(|it| &it.overflow_children)),
         })
     }
 
@@ -361,64 +351,6 @@ impl RetainedChildMaskPlan {
 
     pub(crate) fn overflow_children(&self) -> &[NodeKey] {
         &self.overflow_children
-    }
-
-    pub(crate) fn metadata(
-        &self,
-        owner: NodeKey,
-        phase: PaintNodePhase,
-        properties: PropertyTreeState,
-        content_revision: PaintContentRevision,
-    ) -> PaintChunkMetadata {
-        PaintChunkMetadata {
-            frame: crate::view::paint::PaintChunkFrame::Viewport,
-            id: PaintChunkId {
-                owner,
-                scope: PaintPropertyScope::Contents,
-                phase,
-                slot: RETAINED_CHILD_MASK_SLOT,
-                role: PaintChunkRole::SelfDecoration,
-            },
-            owner,
-            bounds: self.bounds,
-            properties,
-            content_revision,
-            payload_identity: self.payload_identity.clone(),
-        }
-    }
-
-    pub(crate) fn artifact(
-        &self,
-        owner: NodeKey,
-        phase: PaintNodePhase,
-        properties: PropertyTreeState,
-        content_revision: PaintContentRevision,
-    ) -> PaintArtifact {
-        PaintArtifact {
-            chunks: vec![PaintChunk {
-                frame: crate::view::paint::PaintChunkFrame::Viewport,
-                id: PaintChunkId {
-                    owner,
-                    scope: PaintPropertyScope::Contents,
-                    phase,
-                    slot: RETAINED_CHILD_MASK_SLOT,
-                    role: PaintChunkRole::SelfDecoration,
-                },
-                owner,
-                op_range: 0..1,
-                bounds: self.bounds,
-                properties,
-                content_revision,
-                payload_identity: self.payload_identity.clone(),
-            }]
-            .into(),
-            ops: vec![PaintOp::DrawRect(self.op.clone())].into(),
-            owner_nodes: vec![PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: PaintOwnerSnap::INHERIT,
-            }],
-        }
     }
 }
 
@@ -2119,5 +2051,3 @@ impl PreparedGpuOp {
         })
     }
 }
-
-mod identity_matches;

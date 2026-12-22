@@ -7,7 +7,6 @@ use super::*;
 use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::view::View;
-use crate::view::paint::RETAINED_CHILD_MASK_SLOT;
 use crate::view::paint::scene_adapter::recorded_frame::ArtifactProperties;
 use crate::view::paint::scene_adapter::traits::fades_exactly;
 
@@ -79,17 +78,13 @@ pub(in crate::view::paint::tests) fn change(artifact: &mut RecordedFrame, random
         }
         3 => change_chunks(artifact, |blocks| {
             let index = random.below(blocks.len());
-            // A mask would lose its other end.
-            if blocks.len() > 2 && blocks[index][0].id.slot != RETAINED_CHILD_MASK_SLOT {
+            if blocks.len() > 2 {
                 blocks.remove(index);
             }
         }),
         4 => change_chunks(artifact, |blocks| {
             let index = random.below(blocks.len() - 1);
-            let is_mask = |index: usize| blocks[index][0].id.slot == RETAINED_CHILD_MASK_SLOT;
-            if !is_mask(index) && !is_mask(index + 1) {
-                blocks.swap(index, index + 1);
-            }
+            blocks.swap(index, index + 1);
         }),
         5 => change_chunks(artifact, |blocks| {
             let index = random.below(blocks.len());
@@ -102,8 +97,11 @@ pub(in crate::view::paint::tests) fn change(artifact: &mut RecordedFrame, random
         }),
         6 => {
             let index = random.below(artifact.owner_nodes.len());
-            let snap = &mut artifact.owner_nodes[index].snap;
-            snap.points_bits[0] = Some(delta.map(f32::to_bits));
+            let owner = &mut artifact.owner_nodes[index];
+            owner.snap.points_bits[0] = Some(delta.map(f32::to_bits));
+            if random.one_in(4) {
+                owner.child_clip = None;
+            }
         }
         _ => {
             let index = random.below(artifact.layout_position_nodes.len());

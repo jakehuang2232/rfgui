@@ -1,19 +1,16 @@
 //! What the frame graph may do with each recorded command.
 
-use super::super::{PaintChunk, PaintNodePhase, PaintOp, RETAINED_CHILD_MASK_SLOT};
+use super::super::{PaintChunk, PaintOp};
+use crate::view::frame_graph::scene::CommandTraits;
 use crate::view::frame_graph::scene::isolate::LoneCommand;
 use crate::view::frame_graph::scene::targets::raster::Raster;
-use crate::view::frame_graph::scene::{CommandTraits, MaskEdge};
 use crate::view::frame_graph::schedule::command::{EffectSet, Permits};
 use crate::view::render_pass::draw_rect_pass::RectRenderMode;
 
 pub(super) fn command_traits(chunk: &PaintChunk, op: &PaintOp) -> CommandTraits {
-    let is_mask = chunk.id.slot == RETAINED_CHILD_MASK_SLOT;
     let mut permits = Permits::CULL | Permits::MERGE | Permits::ORDER_BY_RESOURCES;
-    // One mask command raises the stencil and a later one lowers it again:
-    // skipping only one of them would clip everything after it. The bounds of
-    // text are its layout box, and glyphs can reach out of that.
-    if is_mask || matches!(op, PaintOp::PreparedText(_)) {
+    // The bounds of text are its layout box, and glyphs can reach out of that.
+    if matches!(op, PaintOp::PreparedText(_)) {
         permits -= Permits::CULL;
     }
     let bounds = chunk.bounds;
@@ -25,12 +22,8 @@ pub(super) fn command_traits(chunk: &PaintChunk, op: &PaintOp) -> CommandTraits 
             bounds.height,
         )),
         permits,
-        absorbs: absorbed_effects(op, is_mask),
+        absorbs: absorbed_effects(op),
         retargetable: true,
-        mask: is_mask.then_some(match chunk.id.phase {
-            PaintNodePhase::BeforeChildren => MaskEdge::Push,
-            PaintNodePhase::AfterChildren => MaskEdge::Pop,
-        }),
     }
 }
 
@@ -63,7 +56,7 @@ pub(crate) fn fades_exactly(lone: LoneCommand<'_, PaintOp>) -> bool {
 }
 
 /// The group effects one command can apply by itself.
-fn absorbed_effects(op: &PaintOp, is_mask: bool) -> EffectSet {
+fn absorbed_effects(op: &PaintOp) -> EffectSet {
     let moved_and_clipped = EffectSet::TRANSLATE | EffectSet::RECT_CLIP;
     let textured =
         moved_and_clipped | EffectSet::AFFINE | EffectSet::PROJECTIVE | EffectSet::OPACITY;
@@ -72,8 +65,6 @@ fn absorbed_effects(op: &PaintOp, is_mask: bool) -> EffectSet {
         if clipped { EffectSet::empty() } else { effects }
     };
     match op {
-        // A mask writes no color for an opacity to change.
-        PaintOp::DrawRect(_) if is_mask => moved_and_clipped,
         PaintOp::DrawRect(_) | PaintOp::PreparedShadow(_) => moved_and_clipped | EffectSet::OPACITY,
         // The border is drawn over the edge of the fill.
         PaintOp::PreparedInlineIfcDecoration(op) if op.border.is_some() => moved_and_clipped,

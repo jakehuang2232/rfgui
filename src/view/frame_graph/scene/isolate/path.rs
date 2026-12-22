@@ -5,14 +5,19 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Escaped, ExcludeReason, LayerGroup, SectionEffect};
+use super::{ExcludeReason, LayerGroup, Masks, SectionEffect};
 use crate::view::compositor::property_tree::{ClipNodeId, EffectNodeId, TransformNodeId};
+use crate::view::frame_graph::scene::Scene;
+use crate::view::frame_graph::scene::child_clips::ChildClips;
 use crate::view::frame_graph::scene::groups::{GroupRefs, SnapNodeId};
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::error::{ResolveError, Resolved};
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::frame_graph::scene::snap_chain::SnapChain;
 use crate::view::node_arena::NodeKey;
+
+/// The owners around something whose child clips do not apply to it.
+pub(super) type Escaped = Rc<[NodeKey]>;
 
 /// A group with everything a section of it needs, already checked.
 #[derive(Clone)]
@@ -39,21 +44,29 @@ type Place = (
 
 pub(super) struct Paths<'a> {
     snap_chain: &'a SnapChain,
+    child_clips: &'a ChildClips,
     host_offset: [f32; 2],
     lines: FxHashMap<SnapNodeId, Resolved<Line>>,
     paths: FxHashMap<Place, Result<Rc<[Layer]>, ExcludeReason>>,
     escaped: FxHashMap<ClipNodeId, Resolved<Escaped>>,
+    masks: FxHashMap<MaskPlace, Masks>,
     nothing: Escaped,
 }
 
+/// What is masked, by its innermost parent, the owner of the section it is
+/// in, and the memory of what it escapes.
+type MaskPlace = (SnapNodeId, Option<NodeKey>, *const NodeKey);
+
 impl<'a> Paths<'a> {
-    pub(super) fn new(snap_chain: &'a SnapChain, host_offset: [f32; 2]) -> Self {
+    pub(super) fn new<C>(scene: &'a Scene<C>, host_offset: [f32; 2]) -> Self {
         Self {
-            snap_chain,
+            snap_chain: scene.snap_chain(),
+            child_clips: scene.child_clips(),
             host_offset,
             lines: FxHashMap::default(),
             paths: FxHashMap::default(),
             escaped: FxHashMap::default(),
+            masks: FxHashMap::default(),
             nothing: Rc::new([]),
         }
     }
@@ -91,7 +104,42 @@ impl<'a> Paths<'a> {
         matches!((at(inner), at(outer)), (Some(inner), Some(outer)) if inner < outer)
     }
 
-    /// The owners whose child masks do not apply to what is right under
+    /// The owners around `snap` whose child clips apply to it but for the
+    /// `escaped` ones, up to and with `within`, or all the way.
+    pub(super) fn masks(
+        &mut self,
+        snap: Option<SnapNodeId>,
+        within: Option<NodeKey>,
+        escaped: &Escaped,
+    ) -> Resolved<Masks> {
+        let Some(snap) = snap.filter(|snap| Some(snap.0) != within) else {
+            return Ok(Rc::clone(&self.nothing));
+        };
+        let node = self.snap_chain.get(snap);
+        let node = node.ok_or(ResolveError::Missing(snap.into()))?;
+        let Some(parent) = node.parent else {
+            return Ok(Rc::clone(&self.nothing));
+        };
+        let place = (parent, within, escaped.as_ptr());
+        if let Some(masks) = self.masks.get(&place) {
+            return Ok(Rc::clone(masks));
+        }
+        let line = self.line(Some(parent))?;
+        let end = line.iter().position(|&owner| Some(owner) == within);
+        let around = &line[..end.map_or(line.len(), |end| end + 1)];
+        let applies =
+            |owner: &NodeKey| self.child_clips.get(*owner).is_some() && !escaped.contains(owner);
+        let masks: Masks = around.iter().rev().copied().filter(applies).collect();
+        let masks = if masks.is_empty() {
+            Rc::clone(&self.nothing)
+        } else {
+            masks
+        };
+        self.masks.insert(place, Rc::clone(&masks));
+        Ok(masks)
+    }
+
+    /// The owners whose child clips do not apply to what is right under
     /// `replace`, the nearest clip that replaces what is above it.
     pub(super) fn escaped<P: PropertySource>(
         &mut self,
