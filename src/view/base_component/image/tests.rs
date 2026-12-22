@@ -120,7 +120,7 @@ fn record_image_metadata_and_artifact(
     root: crate::view::node_arena::NodeKey,
 ) -> (
     crate::view::paint::PaintChunkMetadata,
-    crate::view::paint::PaintArtifact,
+    crate::view::paint::RecordedChunk,
 ) {
     let context = image_recording_context(arena, root);
     let revision = crate::view::paint::PaintContentRevision {

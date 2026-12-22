@@ -306,14 +306,19 @@ fn text_area_projection_selection_utf8_local_range_and_metadata_full_identity_ar
     for mutate_fill in [false, true] {
         let (arena, roots, root, ..) = utf8_fixture();
         let (properties, generations) = sync_identity(&arena, &roots);
-        let metadata = record_coverage_manifest(
-            &arena,
-            &roots,
-            true,
-            CoverageRecordingMode::MetadataOnly,
-            &properties,
-            &generations,
-        );
+        let mut recorder = SceneRecorder::default();
+        let mut record = || {
+            record_surface_dag_frame_artifact_cached(
+                &arena,
+                &roots,
+                &properties,
+                &generations,
+                &mut recorder,
+            );
+            recorder.stats.recorded_nodes
+        };
+        assert!(record() > 0);
+        assert_eq!(record(), 0);
         {
             let mut node = arena.get_mut(root).unwrap();
             let text_area = node
@@ -328,17 +333,9 @@ fn text_area_projection_selection_utf8_local_range_and_metadata_full_identity_ar
                 text_area.selection_focus_char = Some(4);
             }
         }
-        let full = record_coverage_manifest(
-            &arena,
-            &roots,
-            true,
-            CoverageRecordingMode::FullArtifact,
-            &properties,
-            &generations,
-        );
         assert!(
-            !super::super::frame_recorder::canonical_manifest_matches(&metadata, &full),
-            "metadata/full must detect {} drift",
+            record() > 0,
+            "metadata must detect {} drift",
             if mutate_fill { "fill" } else { "local range" }
         );
     }

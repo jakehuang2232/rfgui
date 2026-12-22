@@ -151,7 +151,7 @@ fn a_left_out_node_paints_again_once_its_inputs_are_fixed() {
         assert_left_out(&planned, &[], &[b, c], nodes);
     }
     // The second frame reused what the first one recorded.
-    assert!(recorder.cache.hits > 0);
+    assert_eq!(recorder.recorder.stats.recorded_nodes, 0);
     set_transform(&arena, glam::Mat4::IDENTITY);
     let planned = frame(&mut recorder, &arena, root);
     planned.assert_complete("fixed");

@@ -47,7 +47,7 @@ fn native_shadow_capsule_tracks_raw_geometry_and_every_shadow_parameter() {
 #[test]
 fn child_mask_capsule_rechecks_geometry_order_partition_and_capability() {
     use crate::view::compositor::property_tree::PropertyTreeState;
-    use crate::view::paint::{PaintChildClip, PaintRecordingContext};
+    use crate::view::paint::{PaintRecordingContext, RetainedChildMaskPlan};
     let mut arena = new_test_arena();
     let mut element = Element::new_with_id(0xbead3, 0., 0., 100., 80.);
     element.border_radii = CornerRadii::uniform(8.);
@@ -96,8 +96,8 @@ fn child_mask_capsule_rechecks_geometry_order_partition_and_capability() {
         element.layout_state.layout_position.y += 2.;
     }
     let translated = plan(&arena, &context);
-    let clip = |mask, arena: &crate::view::node_arena::NodeArena| {
-        PaintChildClip::new(mask, PropertyTreeState::default(), arena)
+    let clip = |mask: &RetainedChildMaskPlan, arena: &crate::view::node_arena::NodeArena| {
+        mask.child_clip(owner, PropertyTreeState::default(), arena)
     };
     assert_ne!(clip(&translated, &arena), clip(&partitioned, &arena));
     {

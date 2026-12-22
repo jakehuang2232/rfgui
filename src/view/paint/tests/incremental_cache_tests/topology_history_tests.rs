@@ -37,7 +37,7 @@ fn external_stable_id_alias_cannot_replay_an_inactive_scroll_observation() {
     ));
     let mut properties = PropertyTrees::default();
     let mut generations = PaintGenerationTracker::default();
-    let mut recording = RecordingCache::default();
+    let mut recording = SceneRecorder::default();
     let mut alias = None;
     for frame in 0..5 {
         if frame == 3 {
@@ -67,7 +67,7 @@ fn external_stable_id_alias_cannot_replay_an_inactive_scroll_observation() {
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
         if frame == 2 {
             assert!(
-                recording.subtrees.hits > 0,
+                recording.stats.kept_subtrees > 0,
                 "the witness must exercise warm replay"
             );
         }

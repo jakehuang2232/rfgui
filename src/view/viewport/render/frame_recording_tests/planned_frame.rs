@@ -7,20 +7,19 @@ use crate::view::frame_graph::scene::OrderItem;
 use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::targets::{Entry, Targets};
 use crate::view::frame_graph::scene::view::View;
-use crate::view::paint::scene_adapter::SceneAdapter;
-use crate::view::paint::scene_adapter::traits::fades_exactly;
-use crate::view::paint::{PaintArtifact, RecordingCache, record_frame_artifact};
+use crate::view::paint::RecordedFrame;
+use crate::view::paint::scene_recorder::SceneRecorder;
+use crate::view::paint::scene_recorder::traits::fades_exactly;
 
 /// What a viewport keeps from frame to frame.
 #[derive(Default)]
 pub(in crate::view::viewport::render) struct FrameRecorder {
-    pub cache: RecordingCache,
-    adapter: SceneAdapter,
+    pub recorder: SceneRecorder,
     planner: ScenePlanner,
 }
 
 pub(in crate::view::viewport::render) struct PlannedFrame {
-    pub artifact: PaintArtifact,
+    pub artifact: RecordedFrame,
     /// By the recording.
     pub left_out: FxHashSet<NodeKey>,
     /// By the plan.
@@ -45,16 +44,10 @@ impl FrameRecorder {
         scale: f32,
     ) -> PlannedFrame {
         let mut left_out = FxHashSet::default();
-        let artifact = record_frame_artifact(
-            arena,
-            roots,
-            properties,
-            generations,
-            Some(&mut self.cache),
-            &mut left_out,
-        );
-        let update = self.adapter.update(&artifact, properties);
-        assert_eq!(update.problems, []);
+        self.recorder
+            .record(arena, roots, properties, generations, &mut left_out);
+        let artifact = self.recorder.recorded_frame(arena, properties);
+        let deltas = self.recorder.take_deltas();
         let view = View {
             scale,
             host_offset: [0.0; 2],
@@ -62,13 +55,13 @@ impl FrameRecorder {
             target_size: [320.0, 240.0].map(|side| (side * scale) as u32),
             max_texture_dimension: wgpu::Limits::default().max_texture_dimension_2d,
         };
-        let scene = self.adapter.scene();
+        let scene = self.recorder.scene();
         let nodes = Properties {
             nodes: properties,
             written: None,
         };
         self.planner
-            .plan(scene, &update.deltas, nodes, &view, fades_exactly);
+            .plan(scene, &deltas, nodes, &view, fades_exactly);
 
         let mut owner = None;
         let mut commands = Vec::new();
@@ -92,7 +85,7 @@ impl FrameRecorder {
             recorded: commands.iter().map(|(_, owner)| *owner).collect(),
             drawn,
             groups: self.planner.isolation().sections.len(),
-            changed: !update.deltas.is_empty(),
+            changed: !deltas.is_empty(),
             artifact,
         }
     }

@@ -5,9 +5,8 @@ use slotmap::SlotMap;
 use super::*;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{OrderItem, Scene, SegmentId};
-use crate::view::paint::scene_adapter::{AdapterProblem, SceneAdapter};
+use crate::view::paint::scene_recorder::flat_scene::FlatScene;
 
-mod adapter_tests;
 pub(super) mod frames;
 pub(super) mod resolve_tests;
 pub(super) mod targets_tests;

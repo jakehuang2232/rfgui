@@ -9,7 +9,6 @@ use crate::view::compositor::property_tree::{
     VisualOffsetNodeId,
 };
 use crate::view::frame_graph::scene::resolve::Resolver;
-use crate::view::frame_graph::scene::snap_chain::SnapChain;
 use crate::view::test_support::get_element_mut;
 
 const HOST: [f32; 2] = [420.0, 360.0];
@@ -165,7 +164,7 @@ fn translated_inputs(scene: Scene, from: [f32; 2], to: [f32; 2]) -> Vec<Variant>
             );
         }
     }
-    let chunks = |artifact: &PaintArtifact| {
+    let chunks = |artifact: &RecordedFrame| {
         artifact
             .chunks
             .iter()
@@ -260,8 +259,7 @@ fn translation_keeps_relative_property_snapshots() {
 
 /// Every owner resolves to its layout position, bit for bit.
 fn assert_layout_positions_resolve(label: &str, arena: &NodeArena, trees: &PropertyTrees) {
-    let chain = SnapChain::default();
-    let mut resolver = Resolver::new(trees, &chain, 1.0);
+    let mut resolver = Resolver::new(trees, 1.0);
     assert!(!trees.layout_positions.is_empty(), "{label}");
     for &id in trees.layout_positions.keys() {
         let element = &arena.get(id.0).unwrap().element;
@@ -372,8 +370,7 @@ fn self_clips_resolve_to_the_live_scissors() {
         for (_, at) in MOVES {
             let mut moved = hosted(scene);
             let (trees, artifact) = moved.place(at);
-            let chain = SnapChain::default();
-            let mut resolver = Resolver::new(&trees, &chain, 1.0);
+            let mut resolver = Resolver::new(&trees, 1.0);
             for clip in &artifact.clip_nodes {
                 if clip.id.role != ClipNodeRole::SelfClip || !clip.geometry.is_owner_local() {
                     continue;

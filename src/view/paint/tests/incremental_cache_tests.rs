@@ -4,7 +4,7 @@ use super::*;
 fn replay_preserves_full_recording_across_content_and_opacity_edits() {
     let (arena, root, mut properties, mut generations) =
         prepared_leaf(0xfeed_9001, Color::rgb(255, 0, 0), 0.5, false);
-    let mut recording = RecordingCache::default();
+    let mut recording = SceneRecorder::default();
     // Ordered sequence: cold, unchanged, color only, unchanged, opacity only,
     // then explicit cache release and reconstruction of the same content.
     for frame in 0..6 {
@@ -31,7 +31,7 @@ fn replay_preserves_full_recording_across_content_and_opacity_edits() {
                 .set_opacity(0.25);
         }
         if frame == 5 {
-            recording.finish(false);
+            recording = SceneRecorder::default();
         }
         properties.sync(&arena, &[root]);
         generations.sync(&arena, &[root], &properties);
@@ -50,24 +50,20 @@ fn replay_preserves_full_recording_across_content_and_opacity_edits() {
             format!("{fresh:?}"),
             "recording frame {frame}"
         );
-        if frame == 4 {
-            assert_eq!(recording.hits, 1, "opacity is no input of what is drawn");
-        } else if frame == 1 || frame == 3 {
-            assert_eq!(recording.hits, 1);
-            assert_eq!(recording.misses, 0);
+        let recorded = recording.stats.recorded_nodes;
+        if [0, 2, 5].contains(&frame) {
+            assert_eq!(recorded, 1, "changed or without a past, frame {frame}");
         } else {
-            assert_eq!(
-                recording.hits, 0,
-                "changed/released recording must not replay"
-            );
+            // Opacity is no input of what is drawn.
+            assert_eq!(recorded, 0, "frame {frame}");
         }
     }
 }
 
 #[test]
 fn valid_unknown_host_always_runs_its_full_hook() {
-    let (arena, root, records, properties, generations) = malformed_host(MalformedChunk::Valid);
-    let mut cache = RecordingCache::default();
+    let (arena, root, records, properties, generations) = counting_host();
+    let mut cache = SceneRecorder::default();
     for frame in 1..=3 {
         let _ = record_surface_dag_frame_artifact_cached(
             &arena,
@@ -77,10 +73,6 @@ fn valid_unknown_host_always_runs_its_full_hook() {
             &mut cache,
         );
         assert_eq!(records.load(Ordering::Relaxed), frame);
-        assert_eq!(
-            cache.hits, 0,
-            "exact metadata alone cannot authorize a custom host"
-        );
     }
 }
 
@@ -88,7 +80,7 @@ fn valid_unknown_host_always_runs_its_full_hook() {
 fn absent_owners_release_recorded_commands_before_reentry() {
     let (arena, root, properties, generations) =
         prepared_leaf(0xfeed_9002, Color::rgb(255, 0, 0), 0.5, false);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for roots in [&[root][..], &[root][..], &[][..], &[root][..]] {
         let _ = record_surface_dag_frame_artifact_cached(
             &arena,
@@ -98,8 +90,7 @@ fn absent_owners_release_recorded_commands_before_reentry() {
             &mut cache,
         );
     }
-    assert_eq!(cache.hits, 0, "reentry cannot replay an evicted owner");
-    assert_eq!(cache.misses, 1);
+    assert_eq!(cache.stats.recorded_nodes, 1, "nothing is kept of it");
 }
 
 #[test]
@@ -109,62 +100,6 @@ fn large_optional_payload_does_not_set_every_command_storage_size() {
     assert!(
         size_of::<PaintPayloadIdentity>() < size_of::<artifact::PreparedScrollbarOverlayIdentity>()
     );
-}
-
-#[test]
-fn unknown_transparent_hosts_keep_the_second_capability_walk() {
-    let (arena, root, _, properties, generations) = malformed_host(MalformedChunk::Transparent);
-    let mut cache = RecordingCache::default();
-    for frame in 1..=2 {
-        let _ = record_surface_dag_frame_artifact_cached(
-            &arena,
-            &[root],
-            &properties,
-            &generations,
-            &mut cache,
-        );
-        let node = arena.get(root).unwrap();
-        let host = node
-            .element
-            .as_any()
-            .downcast_ref::<MalformedRecordingHost>()
-            .unwrap();
-        assert_eq!(
-            host.capability_calls.load(Ordering::Relaxed),
-            frame * 2,
-            "no-chunk custom hosts still execute their original two-pass contract"
-        );
-    }
-}
-
-#[test]
-fn unknown_hooks_disable_native_replay_during_the_second_walk() {
-    let (mut arena, native, _, _) = prepared_leaf(0xfeed_9004, Color::rgb(255, 0, 0), 0.5, false);
-    let unknown = commit_element(
-        &mut arena,
-        Box::new(MalformedRecordingHost {
-            id: 45,
-            malformed: MalformedChunk::Transparent,
-            capability_calls: Arc::new(AtomicUsize::new(0)),
-            full_records: Arc::new(AtomicUsize::new(0)),
-        }),
-    );
-    let roots = [native, unknown];
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let mut cache = RecordingCache::default();
-    for _ in 0..3 {
-        let _ = record_surface_dag_frame_artifact_cached(
-            &arena,
-            &roots,
-            &properties,
-            &generations,
-            &mut cache,
-        );
-        assert_eq!(
-            cache.hits, 0,
-            "full walk must not substitute a preflight context for a current hook context"
-        );
-    }
 }
 
 mod child_list_tests;

@@ -1,19 +1,20 @@
 //! What the frame graph may do with each recorded command.
 
-use super::super::{PaintChunk, PaintOp};
+use crate::view::base_component::Rect;
 use crate::view::frame_graph::scene::CommandTraits;
 use crate::view::frame_graph::scene::isolate::LoneCommand;
 use crate::view::frame_graph::scene::targets::raster::Raster;
 use crate::view::frame_graph::schedule::command::{EffectSet, Permits};
+use crate::view::paint::PaintOp;
 use crate::view::render_pass::draw_rect_pass::RectRenderMode;
 
-pub(super) fn command_traits(chunk: &PaintChunk, op: &PaintOp) -> CommandTraits {
+/// `bounds` are those of the chunk the command is in.
+pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
     let mut permits = Permits::CULL | Permits::MERGE | Permits::ORDER_BY_RESOURCES;
     // The bounds of text are its layout box, and glyphs can reach out of that.
     if matches!(op, PaintOp::PreparedText(_)) {
         permits -= Permits::CULL;
     }
-    let bounds = chunk.bounds;
     CommandTraits {
         bounds: Some(crate::ui::Rect::new(
             bounds.x,

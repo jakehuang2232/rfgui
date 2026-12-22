@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn rounded_loading_and_error_image_wrappers_record_exact_child_mask_scope() {
-    use crate::view::paint::{CoverageRecordingMode, PaintCoverageItem, record_coverage_manifest};
+    use crate::view::paint::record_with_checked_metadata;
 
     let (mut arena, owner, ..) = prepared_ready_image(
         0x9188,
@@ -45,22 +45,14 @@ fn rounded_loading_and_error_image_wrappers_record_exact_child_mask_scope() {
         properties.sync(&arena, &roots);
         let mut generations = PaintGenerationTracker::default();
         generations.sync(&arena, &roots, &properties);
-        let manifest = record_coverage_manifest(
-            &arena,
-            &roots,
-            true,
-            CoverageRecordingMode::FullArtifact,
-            &properties,
-            &generations,
-        );
-        let clips = manifest.owners.iter().filter(|it| it.child_clip.is_some());
+        let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+        let clips = artifact
+            .owner_nodes
+            .iter()
+            .filter(|it| it.child_clip.is_some());
         let clips: Vec<_> = clips.map(|it| it.owner).collect();
         assert_eq!(clips, [owner], "{state:?}");
-        assert!(matches!(
-            manifest.items.get(1),
-            Some(PaintCoverageItem::ArtifactChunk { chunk, .. })
-                if chunk.owner == active_root
-        ));
+        assert_eq!(artifact.chunks[1].owner, active_root);
     }
 }
 
@@ -128,12 +120,9 @@ fn canonical_hidden_image_wrappers_cull_but_visible_active_slots_do_not() {
 
 #[test]
 fn ready_image_with_two_inactive_slot_subtrees_records_only_image_content() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, PaintNodePhase, PaintPropertyScope,
-        record_coverage_manifest,
-    };
+    use crate::view::paint::{PaintNodePhase, PaintPropertyScope, record_with_checked_metadata};
 
-    let (arena, root, loading_root, loading_child, error_root, error_child) =
+    let (arena, root, loading_root, _, error_root, _) =
         prepared_ready_image_with_inactive_slots(0x9180);
     let image_node = arena.get(root).unwrap();
     assert!(image_node.children().is_empty());
@@ -147,65 +136,22 @@ fn ready_image_with_two_inactive_slot_subtrees_records_only_image_content() {
     properties.sync(&arena, &roots);
     let mut generations = PaintGenerationTracker::default();
     generations.sync(&arena, &roots, &properties);
-    let metadata = record_coverage_manifest(
-        &arena,
-        &roots,
-        true,
-        CoverageRecordingMode::MetadataOnly,
-        &properties,
-        &generations,
-    );
-    let full = record_coverage_manifest(
-        &arena,
-        &roots,
-        true,
-        CoverageRecordingMode::FullArtifact,
-        &properties,
-        &generations,
-    );
-    let [
-        PaintCoverageItem::ArtifactChunk {
-            chunk: metadata_chunk,
-            ops: None,
-            ..
-        },
-    ] = metadata.items.as_slice()
-    else {
-        panic!("Ready + inactive slots metadata must contain only ImageContent")
+    let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+    let [chunk] = artifact.chunks.as_slice() else {
+        panic!("only the content is recorded: {:?}", artifact.chunks)
     };
-    let [
-        PaintCoverageItem::ArtifactChunk {
-            chunk: full_chunk,
-            ops: Some(full_ops),
-            ..
-        },
-    ] = full.items.as_slice()
-    else {
-        panic!("Ready + inactive slots full recording must contain only ImageContent")
-    };
-    assert_eq!(metadata_chunk.id, full_chunk.id);
-    assert_eq!(metadata_chunk.payload_identity, full_chunk.payload_identity);
-    assert_eq!(metadata_chunk.owner, root);
-    assert_eq!(metadata_chunk.id.scope, PaintPropertyScope::SelfPaint);
-    assert_eq!(metadata_chunk.id.phase, PaintNodePhase::BeforeChildren);
-    assert_eq!(metadata_chunk.id.slot, 0);
+    assert_eq!(chunk.owner, root);
+    assert_eq!(chunk.id.scope, PaintPropertyScope::SelfPaint);
+    assert_eq!(chunk.id.phase, PaintNodePhase::BeforeChildren);
+    assert_eq!(chunk.id.slot, 0);
     assert_eq!(
-        metadata_chunk.id.role,
+        chunk.id.role,
         crate::view::paint::PaintChunkRole::ImageContent
     );
     assert!(
-        full_ops
+        artifact
+            .ops
             .iter()
             .any(|op| matches!(op, crate::view::paint::PaintOp::PreparedImage(_)))
     );
-    for inactive in [loading_root, loading_child, error_root, error_child] {
-        assert!(metadata.items.iter().all(|item| !matches!(
-            item,
-            PaintCoverageItem::ArtifactChunk { chunk, .. } if chunk.owner == inactive
-        )));
-        assert!(full.items.iter().all(|item| !matches!(
-            item,
-            PaintCoverageItem::ArtifactChunk { chunk, .. } if chunk.owner == inactive
-        )));
-    }
 }

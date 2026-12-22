@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
-use crate::view::paint::scene_adapter::draw::draw_scene;
+use crate::view::paint::scene_recorder::draw::draw_scene;
 use crate::view::paint::tests::scene_tests::frames::PlannedScene;
 
 pub(super) const BUDGET: u64 = 256 * 1024 * 1024;

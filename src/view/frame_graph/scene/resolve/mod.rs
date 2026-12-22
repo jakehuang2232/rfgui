@@ -19,13 +19,12 @@ use glam::Vec2;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bounds::{Bounds, moved};
-use super::groups::{GroupId, GroupRefs, SegmentFrame, SnapNodeId};
-use super::snap_chain::SnapChain;
+use super::groups::{GroupId, GroupRefs, SegmentFrame};
 use crate::view::base_component::paint_offset_after_owner_snap;
 #[cfg(test)]
 use crate::view::compositor::property_tree::LayoutPositionNodeId;
 use crate::view::compositor::property_tree::{
-    ClipBehavior, ClipNodeId, ClipNodeRole, EffectNodeId, ScrollNodeId, TransformNodeId,
+    ClipBehavior, ClipNodeId, ClipNodeRole, EffectNodeId, ScrollNodeId, SnapNodeId, TransformNodeId,
 };
 use crate::view::node_arena::NodeKey;
 use chain::ChainMemo;
@@ -37,7 +36,6 @@ use transform::ResolvedTransform;
 
 pub(crate) struct Resolver<'a, P> {
     properties: &'a P,
-    snap_chain: &'a SnapChain,
     scale_factor: f32,
     positions: Positions<'a, P>,
     scroll_displacements: FxHashMap<ScrollNodeId, Resolved<Vec2>>,
@@ -73,10 +71,9 @@ impl SegmentPlacement {
 
 impl<'a, P: PropertySource> Resolver<'a, P> {
     /// `scale_factor` is the device's, whatever a segment is drawn into.
-    pub(crate) fn new(properties: &'a P, snap_chain: &'a SnapChain, scale_factor: f32) -> Self {
+    pub(crate) fn new(properties: &'a P, scale_factor: f32) -> Self {
         Self {
             properties,
-            snap_chain,
             scale_factor,
             positions: Positions::new(properties),
             scroll_displacements: FxHashMap::default(),
@@ -87,6 +84,10 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
             nearest_replaces: ChainMemo::default(),
             transforms: FxHashMap::default(),
         }
+    }
+
+    pub(crate) fn properties(&self) -> &'a P {
+        self.properties
     }
 
     /// The owner's position without any visual offset of its own.
@@ -143,7 +144,7 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
         let Some(snap) = snap else {
             return Ok(start);
         };
-        let (chain, scale_factor) = (self.snap_chain, self.scale_factor);
+        let (properties, scale_factor) = (self.properties, self.scale_factor);
         let positions = &mut self.positions;
         let memo = self
             .snap_offsets
@@ -153,7 +154,7 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
             snap,
             start,
             |id| {
-                let node = *chain.get(id).ok_or(ResolveError::Missing(id.into()))?;
+                let node = properties::snap(properties, id)?;
                 Ok((node, node.parent))
             },
             |mut offset, id, node| {

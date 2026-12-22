@@ -15,10 +15,10 @@ use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::texture_resource::TextureHandle;
 use crate::view::frame_graph::{FrameGraph, TextureDesc};
 use crate::view::node_arena::NodeKey;
-use crate::view::paint::scene_adapter::SceneAdapter;
-use crate::view::paint::scene_adapter::draw::draw_scene;
-use crate::view::paint::scene_adapter::traits::fades_exactly;
-use crate::view::paint::{PaintOp, record_frame_artifact};
+use crate::view::paint::PaintOp;
+use crate::view::paint::scene_recorder::SceneRecorder;
+use crate::view::paint::scene_recorder::draw::draw_scene;
+use crate::view::paint::scene_recorder::traits::fades_exactly;
 
 /// What the outputs of GPU sources and the scene's targets may take between
 /// frames. What does not fit is still drawn, every frame, into a texture for
@@ -29,7 +29,7 @@ const KEPT_TARGET_BYTES: u64 = 128 * 1024 * 1024;
 /// this scene, so it never gets another one.
 #[derive(Default)]
 pub(super) struct SceneFrames {
-    adapter: SceneAdapter,
+    pub recorder: SceneRecorder,
     planner: ScenePlanner,
     /// Of the property trees, when the last frame was planned.
     properties: Option<PropertyStoreStamp>,
@@ -60,12 +60,11 @@ impl Viewport {
         #[cfg(feature = "frame-profiling")]
         self.profile_frame_phase("record");
         let mut left_out = FxHashSet::default();
-        let artifact = record_frame_artifact(
+        self.compositor.scene_frames.recorder.record(
             &self.scene.node_arena,
             roots,
             &self.compositor.property_trees,
             &self.compositor.paint_generations,
-            Some(&mut self.compositor.recording_cache),
             &mut left_out,
         );
         #[cfg(feature = "frame-profiling")]
@@ -73,36 +72,30 @@ impl Viewport {
         let view = self.scene_view();
         let nodes = &self.compositor.property_trees;
         let SceneFrames {
-            adapter,
+            recorder,
             planner,
             properties,
         } = &mut self.compositor.scene_frames;
-        let update = adapter.update(&artifact, nodes);
+        let deltas = recorder.take_deltas();
         let last = properties.replace(nodes.property_store_stamp());
         let written = last.and_then(|last| nodes.property_writes_since(&last));
         let properties = Properties {
             nodes,
             written: written.as_deref(),
         };
-        planner.plan(
-            adapter.scene(),
-            &update.deltas,
-            properties,
-            &view,
-            fades_exactly,
-        );
-        let problems = update.problems.iter().map(|it| format!("{it:?}"));
+        let scene = recorder.scene();
+        planner.plan(scene, &deltas, properties, &view, fades_exactly);
+        let recorded = RecordedPaint {
+            chunks: recorder.chunk_count(),
+            ops: scene.command_count(),
+        };
         let excluded = planner.isolation().excluded.iter();
-        let excluded = excluded.map(|it| format!("{it:?}"));
-        let problems: Vec<_> = problems.chain(excluded).collect();
-        for problem in problems {
+        let excluded: Vec<_> = excluded.map(|it| format!("{it:?}")).collect();
+        for problem in excluded {
             report_left_out(self, "paint", &problem);
         }
         self.report_left_out_paint(&left_out);
-        RecordedPaint {
-            chunks: artifact.chunks.len(),
-            ops: artifact.ops.len(),
-        }
+        recorded
     }
 
     /// Draws the planned scene over `clear`, premultiplied, and returns the
@@ -126,7 +119,7 @@ impl Viewport {
         let uses = draw_scene(
             graph,
             self,
-            frames.adapter.scene(),
+            frames.recorder.scene(),
             frames.planner.targets(),
             &view,
             (root, format, is_kept),
@@ -162,7 +155,7 @@ impl Viewport {
     ) -> Vec<SurfaceDiagnostic> {
         let format = self.offscreen_format();
         let targets = frames.planner.targets();
-        let scene = frames.adapter.scene();
+        let scene = frames.recorder.scene();
         let mut diagnostics = Vec::new();
         let mut drawn = vec![targets.root.entries.as_slice()];
         for (target, target_use) in targets.targets.iter().zip(uses) {

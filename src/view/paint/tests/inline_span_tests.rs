@@ -71,21 +71,12 @@ fn wrapping_inline_span_shadows_preserve_fragment_order() {
         "fixture must wrap across multiple lines"
     );
     let (properties, generations) = sync_identity(&arena, &roots);
-    let manifest =
-        |mode| record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations);
-    let metadata = manifest(CoverageRecordingMode::MetadataOnly);
-    let full = manifest(CoverageRecordingMode::FullArtifact);
-    assert!(canonical_manifest_matches_for_test(&metadata, &full));
-    let span_identity = metadata
-        .items
-        .iter()
-        .find_map(|item| match item {
-            PaintCoverageItem::ArtifactChunk { chunk, .. } if chunk.owner == span_key => {
-                Some(&chunk.payload_identity)
-            }
-            _ => None,
-        })
-        .expect("metadata must contain the inline span chunk");
+    let recorded = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+    let mut chunks = recorded.chunks.iter();
+    let span_identity = &chunks
+        .find(|chunk| chunk.owner == span_key)
+        .expect("the inline span records a chunk")
+        .payload_identity;
     assert!(matches!(
         span_identity,
         PaintPayloadIdentity::InlineIfcDecorations(shadow_ids, decoration_ids)
@@ -164,13 +155,7 @@ fn sampled_inline_span_layout_transition_keeps_metadata_full() {
     arena.clear_arena_dirty_subtree(span_key, DirtyFlags::ALL);
     arena.refresh_subtree_dirty_cache(span_key);
     let (properties, generations) = sync_identity(&arena, &roots);
-    let manifest =
-        |mode| record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations);
-    let metadata = manifest(CoverageRecordingMode::MetadataOnly);
-    let full = manifest(CoverageRecordingMode::FullArtifact);
-    assert!(canonical_manifest_matches_for_test(&metadata, &full));
-
-    let _ = whole_frame_artifact(&arena, &roots, &properties, &generations);
+    record_with_checked_metadata(&arena, &roots, &properties, &generations);
 }
 
 #[test]

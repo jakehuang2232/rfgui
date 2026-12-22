@@ -19,7 +19,6 @@ pub(crate) mod isolate;
 pub(crate) mod order;
 pub(crate) mod planner;
 pub(crate) mod resolve;
-pub(crate) mod snap_chain;
 pub(crate) mod targets;
 pub(crate) mod view;
 
@@ -30,9 +29,8 @@ use crate::ui::Rect;
 use crate::view::node_arena::NodeKey;
 use child_clips::{ChildClip, ChildClips};
 use delta::{SceneDelta, SceneError};
-use groups::{GroupRefs, SnapNodeId};
+use groups::GroupRefs;
 use order::{Links, SegmentNode};
-use snap_chain::{SnapChain, SnapNode};
 
 #[cfg(test)]
 mod tests;
@@ -81,7 +79,6 @@ pub(crate) struct Scene<C> {
     commands: SlotMap<CommandId, CommandNode<C>>,
     segments: SlotMap<SegmentId, SegmentNode>,
     root: SegmentId,
-    snap_chain: SnapChain,
     child_clips: ChildClips,
     deltas: Vec<SceneDelta>,
 }
@@ -94,7 +91,6 @@ impl<C> Default for Scene<C> {
             commands: SlotMap::with_key(),
             segments,
             root,
-            snap_chain: SnapChain::default(),
             child_clips: ChildClips::default(),
             deltas: Vec::new(),
         }
@@ -115,21 +111,6 @@ impl<C> Scene<C> {
         self.segments.get(id).map(|node| node.groups)
     }
 
-    pub(crate) fn snap_chain(&self) -> &SnapChain {
-        &self.snap_chain
-    }
-
-    /// Sets or removes one node of the snap chain.
-    pub(crate) fn set_snap_node(&mut self, id: SnapNodeId, node: Option<SnapNode>) {
-        let old = match node {
-            Some(node) => self.snap_chain.insert(id, node),
-            None => self.snap_chain.remove(id),
-        };
-        if old != node {
-            self.deltas.push(SceneDelta::Snap { node: id });
-        }
-    }
-
     pub(crate) fn child_clips(&self) -> &ChildClips {
         &self.child_clips
     }
@@ -139,6 +120,10 @@ impl<C> Scene<C> {
         if self.child_clips.set(owner, clip) != clip {
             self.deltas.push(SceneDelta::ChildClip { owner });
         }
+    }
+
+    pub(crate) fn command_count(&self) -> usize {
+        self.commands.len()
     }
 
     /// The root included.

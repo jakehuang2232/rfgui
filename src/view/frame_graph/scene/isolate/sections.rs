@@ -10,9 +10,9 @@ use super::{
     Decision, Escape, ExcludeReason, Excluded, IsolateReason, Isolation, LayerGroup, Masks, Run,
     Section, SectionEffect, SectionItem, SectionKey,
 };
-use crate::view::compositor::property_tree::ClipNodeId;
+use crate::view::compositor::property_tree::{ClipNodeId, SnapNodeId};
 use crate::view::frame_graph::scene::dependents::Reach;
-use crate::view::frame_graph::scene::groups::{GroupRefs, SnapNodeId};
+use crate::view::frame_graph::scene::groups::GroupRefs;
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::frame_graph::scene::resolve::{Resolver, SegmentPlacement};
 use crate::view::frame_graph::scene::view::View;
@@ -114,7 +114,7 @@ impl Segments {
     ) {
         self.passes += 1;
         let pass = self.passes;
-        let mut paths = Paths::new(scene, view.host_offset);
+        let mut paths = Paths::new(scene, resolver.properties(), view.host_offset);
         for (segment, commands) in &self.runs {
             let segment = *segment;
             if !self.checked.contains_key(segment) {
@@ -160,8 +160,13 @@ impl Segments {
         })
     }
 
-    pub(super) fn cut<C>(&self, scene: &Scene<C>, view: &View) -> Isolation {
-        let mut paths = Paths::new(scene, view.host_offset);
+    pub(super) fn cut<C>(
+        &self,
+        scene: &Scene<C>,
+        properties: &impl PropertySource,
+        view: &View,
+    ) -> Isolation {
+        let mut paths = Paths::new(scene, properties, view.host_offset);
         let mut cut = Cut::default();
         let mut reported = FxHashSet::default();
         for (segment, commands) in &self.runs {
@@ -204,7 +209,7 @@ fn runs<C>(scene: &Scene<C>) -> Vec<(SegmentId, Rc<[CommandId]>)> {
 
 fn intake<P: PropertySource>(
     resolver: &mut Resolver<'_, P>,
-    paths: &mut Paths<'_>,
+    paths: &mut Paths<'_, P>,
     view: &View,
     groups: &GroupRefs,
 ) -> Result<Intake, ExcludeReason> {
@@ -256,7 +261,7 @@ struct Cut {
 impl Cut {
     fn add(
         &mut self,
-        paths: &mut Paths<'_>,
+        paths: &mut Paths<'_, impl PropertySource>,
         intake: &Intake,
         segment: SegmentId,
         commands: Rc<[CommandId]>,
@@ -325,7 +330,7 @@ impl Cut {
     /// `escaped` ones.
     fn masks_around(
         &self,
-        paths: &mut Paths<'_>,
+        paths: &mut Paths<'_, impl PropertySource>,
         layer: &Layer,
         depth: usize,
         escaped: &Escaped,
@@ -341,7 +346,7 @@ impl Cut {
     /// the same for the group and for the next run.
     fn has_other_masks(
         &self,
-        paths: &mut Paths<'_>,
+        paths: &mut Paths<'_, impl PropertySource>,
         intake: &Intake,
         layer: &Layer,
         depth: usize,

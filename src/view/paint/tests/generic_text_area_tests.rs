@@ -114,15 +114,13 @@ fn generic_text_area_selection_retains_contents_state_and_caret() {
 #[test]
 fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scroll() {
     use crate::view::frame_graph::scene::resolve::Resolver;
-    use crate::view::paint::scene_adapter::SceneAdapter;
-    use crate::view::paint::scene_adapter::recorded_frame::ArtifactProperties;
+    use crate::view::paint::scene_recorder::recorded_frame::ArtifactProperties;
     let (mut arena, roots, root, projection, text) = prepared_projection_text_area_tree();
     for scroll in [0.0, 4.0, 0.0] {
         place_text_area_with_baked_scroll(&mut arena, root, 132.0, 8.0, [0.0, scroll]);
         let artifact = record_generic(&arena, &roots);
         let nodes = ArtifactProperties::new(&artifact);
-        let adapter = SceneAdapter::default();
-        let mut resolver = Resolver::new(&nodes, adapter.scene().snap_chain(), 1.0);
+        let mut resolver = Resolver::new(&nodes, 1.0);
         for owner in [root, projection, text] {
             let resolved = resolver.frame_origin(owner).unwrap();
             let snapshot = arena.get(owner).unwrap().element.box_model_snapshot();

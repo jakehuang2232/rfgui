@@ -1,5 +1,4 @@
 use super::groups::GroupRefs;
-use super::groups::SnapNodeId;
 use super::{CommandId, OrderItem, SegmentId};
 use crate::view::node_arena::NodeKey;
 
@@ -38,10 +37,6 @@ pub(crate) enum SceneDelta {
         segment: SegmentId,
         old: GroupRefs,
         new: GroupRefs,
-    },
-    /// A node of the snap chain came, went or changed.
-    Snap {
-        node: SnapNodeId,
     },
     /// What the owner clips its contents to came, went or changed.
     ChildClip {

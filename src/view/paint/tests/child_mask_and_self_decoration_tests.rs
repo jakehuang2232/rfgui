@@ -44,44 +44,18 @@ fn retained_child_mask_keeps_window_like_overflow_handles_outside_mask_scope() {
         .unwrap()
         .set_should_paint_for_test(false);
     let (properties, generations) = sync_identity(&arena, &[root]);
-    let manifest = record_coverage_manifest(
-        &arena,
-        &[root],
-        true,
-        CoverageRecordingMode::FullArtifact,
-        &properties,
-        &generations,
-    );
-    let stats = manifest.stats();
-    assert_eq!(stats.total_nodes, 10);
-
-    let root_owner = manifest.owners.iter().find(|it| it.owner == root).unwrap();
-    assert!(root_owner.child_clip.is_some());
-    let content_index = manifest
-        .items
-        .iter()
-        .position(|item| {
-            matches!(item, PaintCoverageItem::ArtifactChunk { chunk, .. } if chunk.owner == content)
-        })
-        .expect("in-scope content records");
-    for handle in &handles {
-        let handle_index = manifest
-            .items
-            .iter()
-            .position(|item| match item {
-                PaintCoverageItem::ArtifactChunk { chunk, .. } => chunk.owner == *handle,
-                PaintCoverageItem::TransparentNode { owner, .. }
-                | PaintCoverageItem::CulledSubtree { owner, .. } => *owner == *handle,
-            })
-            .unwrap_or_else(|| panic!("overflow handle {handle:?} must remain covered"));
-        assert!(handle_index > content_index);
+    let artifact = record_with_checked_metadata(&arena, &[root], &properties, &generations);
+    let root_owner = artifact.owner_nodes.iter().find(|it| it.owner == root);
+    assert!(root_owner.unwrap().child_clip.is_some());
+    let index_of = |owner| {
+        let mut chunks = artifact.chunks.iter();
+        chunks.position(|chunk| chunk.owner == owner)
+    };
+    let content = index_of(content).expect("in-scope content records");
+    for &handle in &handles {
+        let handle = index_of(handle).expect("overflow handles stay covered");
+        assert!(handle > content);
     }
-    assert!(manifest.items.iter().any(|item| matches!(
-        item,
-        PaintCoverageItem::ArtifactChunk {
-            chunk,
-            ops: Some(ops),
-            ..
-        } if chunk.owner == handles[0] && ops.is_empty()
-    )));
+    let hidden = &artifact.chunks[index_of(handles[0]).unwrap()];
+    assert!(hidden.op_range.is_empty());
 }

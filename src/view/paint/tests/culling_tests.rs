@@ -12,28 +12,17 @@ fn whole_frame_should_render_false_culls_the_complete_subtree() {
             .shadow_paint_recording_capability(&arena, false, &PaintRecordingContext::default(),),
         ShadowPaintRecordingCapability::CulledSubtree
     );
-    let artifact = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
-    assert!(artifact.chunks.is_empty());
-    assert!(artifact.ops.is_empty());
-
-    let manifest = record_coverage_manifest(
+    let mut recorder = SceneRecorder::default();
+    let artifact = record_surface_dag_frame_artifact_cached(
         &arena,
         &[root],
-        true,
-        CoverageRecordingMode::MetadataOnly,
         &properties,
         &generations,
+        &mut recorder,
     );
-    assert!(matches!(
-        manifest.items.as_slice(),
-        [PaintCoverageItem::CulledSubtree { owner, .. }] if *owner == root
-    ));
-    assert!(manifest.items.iter().all(
-        |item| !matches!(item, PaintCoverageItem::ArtifactChunk { chunk, .. } if chunk.owner == child)
-    ));
-    let stats = manifest.stats();
-    assert_eq!(stats.culled_subtrees, 1);
-    assert_eq!(stats.artifact_chunks, 0);
+    assert!(artifact.chunks.is_empty());
+    assert!(artifact.ops.is_empty());
+    assert_eq!(recorder.stats.walked_nodes, 1, "not the child: {child:?}");
 }
 
 #[test]
@@ -59,92 +48,37 @@ fn culled_subtree_multi_root_keeps_only_the_visible_root_artifact() {
 }
 
 #[test]
-fn culled_subtree_metadata_full_parity_and_topology_revision_are_canonical() {
+fn changes_below_a_culled_node_record_nothing() {
     let (mut arena, root, child) = hidden_element_subtree(150, 151);
     let mut properties = PropertyTrees::default();
-    properties.sync(&arena, &[root]);
     let mut generations = PaintGenerationTracker::default();
-    generations.sync(&arena, &[root], &properties);
-    let record = |mode, properties: &PropertyTrees, generations: &PaintGenerationTracker| {
-        record_coverage_manifest(&arena, &[root], true, mode, properties, generations)
-    };
-    let metadata = record(
-        CoverageRecordingMode::MetadataOnly,
-        &properties,
-        &generations,
-    );
-    let mut full = record(
-        CoverageRecordingMode::FullArtifact,
-        &properties,
-        &generations,
-    );
-    assert!(super::super::frame_recorder::canonical_manifest_matches(
-        &metadata, &full
-    ));
-    let baseline_topology = match &metadata.items[0] {
-        PaintCoverageItem::CulledSubtree {
-            content_revision, ..
-        } => content_revision.topology_revision,
-        item => panic!("expected culled subtree, got {item:?}"),
-    };
-    let PaintCoverageItem::CulledSubtree {
-        content_revision, ..
-    } = &mut full.items[0]
-    else {
-        unreachable!()
-    };
-    content_revision.topology_revision = content_revision.topology_revision.wrapping_add(1);
-    assert!(!super::super::frame_recorder::canonical_manifest_matches(
-        &metadata, &full
-    ));
-
-    arena
-        .get_mut(child)
-        .unwrap()
-        .element
-        .as_any_mut()
-        .downcast_mut::<Element>()
-        .unwrap()
-        .set_background_color_value(Color::rgb(10, 240, 80));
-    properties.sync(&arena, &[root]);
-    generations.sync(&arena, &[root], &properties);
-    let child_mutated = record_coverage_manifest(
-        &arena,
-        &[root],
-        true,
-        CoverageRecordingMode::MetadataOnly,
-        &properties,
-        &generations,
-    );
-    assert!(matches!(
-        child_mutated.items.as_slice(),
-        [PaintCoverageItem::CulledSubtree { owner, .. }] if *owner == root
-    ));
-
-    let added = commit_child(
-        &mut arena,
-        root,
-        Box::new(leaf_element(152, Color::rgb(180, 30, 160), 1.0, false)),
-    );
-    let (measure, place) = constraints();
-    measure_and_place(&mut arena, added, measure, place);
-    properties.sync(&arena, &[root]);
-    generations.sync(&arena, &[root], &properties);
-    let topology_changed = record_coverage_manifest(
-        &arena,
-        &[root],
-        true,
-        CoverageRecordingMode::MetadataOnly,
-        &properties,
-        &generations,
-    );
-    let changed_topology = match &topology_changed.items[0] {
-        PaintCoverageItem::CulledSubtree {
-            content_revision, ..
-        } => content_revision.topology_revision,
-        item => panic!("expected culled subtree, got {item:?}"),
-    };
-    assert_ne!(changed_topology, baseline_topology);
+    let mut recorder = SceneRecorder::default();
+    for frame in 0..3 {
+        if frame == 1 {
+            crate::view::test_support::get_element_mut::<Element>(&arena, child)
+                .set_background_color_value(Color::rgb(10, 240, 80));
+        }
+        if frame == 2 {
+            let added = commit_child(
+                &mut arena,
+                root,
+                Box::new(leaf_element(152, Color::rgb(180, 30, 160), 1.0, false)),
+            );
+            let (measure, place) = constraints();
+            measure_and_place(&mut arena, added, measure, place);
+        }
+        properties.sync(&arena, &[root]);
+        generations.sync(&arena, &[root], &properties);
+        let artifact = record_surface_dag_frame_artifact_cached(
+            &arena,
+            &[root],
+            &properties,
+            &generations,
+            &mut recorder,
+        );
+        assert!(artifact.chunks.is_empty());
+        assert_eq!(recorder.stats.walked_nodes, 1, "frame {frame}");
+    }
 }
 
 #[test]

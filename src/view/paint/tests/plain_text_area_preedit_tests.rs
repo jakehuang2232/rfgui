@@ -212,26 +212,7 @@ fn plain_text_area_bounded_baked_scroll_is_canonical() {
     );
     drop(root_node);
 
-    let metadata = record_coverage_manifest(
-        &arena,
-        &roots,
-        true,
-        CoverageRecordingMode::MetadataOnly,
-        &properties,
-        &generations,
-    );
-    let full = record_coverage_manifest(
-        &arena,
-        &roots,
-        true,
-        CoverageRecordingMode::FullArtifact,
-        &properties,
-        &generations,
-    );
-    assert!(super::super::frame_recorder::canonical_manifest_matches(
-        &metadata, &full
-    ));
-
+    record_with_checked_metadata(&arena, &roots, &properties, &generations);
     let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
     assert_eq!(
         artifact

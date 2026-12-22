@@ -84,7 +84,7 @@ impl Scene {
     fn record(&self, state: &str) -> PlannedFrame {
         let label = format!("{state} at {}", self.dpr);
         let (roots, properties) = ([self.root], &self.properties);
-        assert_manifests_match(&label, &self.arena, &roots, properties, &self.generations);
+        record_with_checked_metadata(&self.arena, &roots, properties, &self.generations);
         let frame = self.frame();
         frame.assert_complete(&label);
         frame

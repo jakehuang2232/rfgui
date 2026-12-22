@@ -8,7 +8,7 @@ fn text_area_projection_baked_scroll_translates_root_and_absolute_child_once() {
         (arena, roots, root, projected_text)
     }
 
-    let first_glyph_position = |artifact: &PaintArtifact, owner: NodeKey| {
+    let first_glyph_position = |artifact: &RecordedFrame, owner: NodeKey| {
         let chunk = artifact
             .chunks
             .iter()

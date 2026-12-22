@@ -13,15 +13,14 @@ use crate::view::base_component::{
 use crate::view::compositor::property_tree::{
     ClipBehavior, ClipGeometry, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, EffectNodeId,
     EffectNodeSnapshot, LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId,
-    ScrollNodeSnapshot, SpatialPositionReference, TransformNodeId, TransformNodeSnapshot,
-    VisualOffsetNodeId, VisualOffsetNodeSnapshot,
+    ScrollNodeSnapshot, SnapNode, SnapNodeId, SpatialPositionReference, TransformNodeId,
+    TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::frame_graph::scene::child_clips::ChildClip;
-use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
+use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame};
 use crate::view::frame_graph::scene::isolate::{Isolation, LoneCommand};
 use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
-use crate::view::frame_graph::scene::snap_chain::SnapNode;
 use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{
@@ -29,7 +28,7 @@ use crate::view::frame_graph::scene::{
 };
 use crate::view::frame_graph::schedule::command::{ContentVersion, EffectSet, Permits};
 use crate::view::node_arena::NodeKey;
-use crate::view::paint::scene_adapter::recorded_frame::changed;
+use crate::view::paint::scene_recorder::recorded_frame::changed;
 
 pub(in crate::view::frame_graph::scene) const VIEW: View = View {
     scale: 1.0,
@@ -62,6 +61,7 @@ pub(in crate::view::frame_graph::scene) struct Nodes {
     pub effects: FxHashMap<EffectNodeId, EffectNodeSnapshot>,
     pub scrolls: FxHashMap<ScrollNodeId, ScrollNodeSnapshot>,
     pub positions: FxHashMap<LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
+    pub snaps: FxHashMap<SnapNodeId, SnapNode>,
     paint_clips: FxHashMap<NodeKey, Option<ClipNodeId>>,
 }
 
@@ -106,7 +106,7 @@ impl World {
             frame: None,
             points: [None; 2],
         };
-        self.scene.set_snap_node(SnapNodeId(owner), Some(snap));
+        self.nodes.snaps.insert(SnapNodeId(owner), snap);
         let inherited =
             parent.map_or_else(GroupRefs::default, |parent| self.elements[&parent].contents);
         let mut paint = GroupRefs {
@@ -288,6 +288,7 @@ impl Nodes {
             changed(&self.effects, &old.effects, |id| id.0),
             changed(&self.scrolls, &old.scrolls, |id| id.0),
             changed(&self.positions, &old.positions, |id| id.0),
+            changed(&self.snaps, &old.snaps, |id| id.0),
             changed(&self.paint_clips, &old.paint_clips, |owner| *owner),
         ];
         changes.into_iter().flatten().collect()
@@ -452,6 +453,10 @@ impl PropertySource for Nodes {
             offset: Vec2::ZERO,
             generation: 1,
         })
+    }
+
+    fn snap(&self, id: SnapNodeId) -> Option<SnapNode> {
+        self.snaps.get(&id).copied()
     }
 
     fn paint_clip(&self, owner: NodeKey) -> Option<Option<ClipNodeId>> {

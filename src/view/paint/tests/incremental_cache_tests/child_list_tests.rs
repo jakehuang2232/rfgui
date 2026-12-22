@@ -7,7 +7,7 @@ struct Column {
     root: NodeKey,
     properties: PropertyTrees,
     generations: PaintGenerationTracker,
-    recording: RecordingCache,
+    recording: SceneRecorder,
 }
 
 fn column_style() -> Style {
@@ -69,7 +69,7 @@ impl Column {
             root,
             properties: PropertyTrees::default(),
             generations: PaintGenerationTracker::default(),
-            recording: RecordingCache::default(),
+            recording: SceneRecorder::default(),
         }
     }
 

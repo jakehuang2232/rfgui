@@ -10,15 +10,15 @@ use crate::view::base_component::{
 };
 use crate::view::compositor::property_tree::{
     ClipGeometry, LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId,
-    ScrollNodeSnapshot, SpatialPositionReference, TransformNodeId, TransformNodeSnapshot,
-    VisualOffsetNodeId, VisualOffsetNodeSnapshot,
+    ScrollNodeSnapshot, SnapNode, SnapNodeId, SpatialPositionReference, TransformNodeId,
+    TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
-use crate::view::frame_graph::scene::groups::{GroupId, SnapNodeId};
+use crate::view::frame_graph::scene::groups::GroupId;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
 use crate::view::frame_graph::scene::resolve::error::ResolveError;
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
 use crate::view::frame_graph::scene::resolve::{Resolver, SegmentPlacement};
-use crate::view::paint::scene_adapter::recorded_frame::ArtifactProperties;
+use crate::view::paint::scene_recorder::recorded_frame::ArtifactProperties;
 use crate::view::paint::tests::retained_acceptance_fixtures::Scene as Recorded;
 use crate::view::paint::tests::translation_invariance_tests::hosted;
 
@@ -27,15 +27,10 @@ pub(in crate::view::paint::tests) const HOST_OFFSETS: [[f32; 2]; 3] =
     [[0.0, 0.0], [12.0, -5.0], [0.3, 7.45]];
 pub(in crate::view::paint::tests) const INCOMING: [u32; 4] = [4, 6, 60, 40];
 
-pub(super) fn adapted(artifact: &RecordedFrame) -> SceneAdapter {
-    let mut adapter = SceneAdapter::default();
-    assert_eq!(
-        adapter
-            .update(artifact, &ArtifactProperties::new(artifact))
-            .problems,
-        []
-    );
-    adapter
+pub(super) fn flat(artifact: &RecordedFrame) -> FlatScene {
+    let mut scene = FlatScene::default();
+    scene.update(artifact, &ArtifactProperties::new(artifact));
+    scene
 }
 
 fn point_bits(point: [f32; 2]) -> [u32; 2] {
@@ -95,11 +90,15 @@ impl Reference<'_> {
             Some(parent) => self.snap_offset(parent, start),
             None => start,
         };
-        let frame = node.snap.frame.map(|frame| self.frame_origin(frame.0));
+        let mut nodes = self.artifact.snap_nodes.iter();
+        let Some((_, snap)) = nodes.find(|(snapped, _)| *snapped == owner) else {
+            return offset;
+        };
+        let frame = snap.frame.map(|frame| self.frame_origin(frame.0));
         let frame = frame.unwrap_or(Vec2::ZERO).to_array();
-        for point in node.snap.points_bits.into_iter().flatten() {
+        for point in snap.points.into_iter().flatten() {
             for axis in 0..2 {
-                let point = frame[axis] + f32::from_bits(point[axis]);
+                let point = frame[axis] + point[axis];
                 let painted = point + offset[axis];
                 offset[axis] += snap_to_device_pixel(painted, self.scale) - painted;
             }
@@ -205,13 +204,13 @@ fn assert_matches_reference(
     artifact: &RecordedFrame,
     properties: &impl PropertySource,
 ) {
-    let adapter = adapted(artifact);
+    let adapter = flat(artifact);
     let scene = adapter.scene();
     let segments = segments(scene);
     for scale in SCALES {
         let label = format!("{label} at {scale}");
         let reference = Reference { artifact, scale };
-        let mut resolver = Resolver::new(properties, scene.snap_chain(), scale);
+        let mut resolver = Resolver::new(properties, scale);
         for (index, &segment) in segments.iter().enumerate() {
             // Only a frame of one chunk splits it.
             let chunk = if artifact.chunks.len() == 1 { 0 } else { index };
@@ -391,15 +390,17 @@ fn random_artifact(random: &mut Random) -> RecordedFrame {
                 generation: 1,
             });
         }
-        let mut point = || (!random.one_in(3)).then(|| point_bits(random.point()));
-        let points_bits = [point(), point()];
+        let mut point = || (!random.one_in(3)).then(|| random.point());
+        let points = [point(), point()];
+        let snap = SnapNode {
+            parent: parent.map(SnapNodeId),
+            frame: earlier(random).map(LayoutPositionNodeId),
+            points,
+        };
+        artifact.snap_nodes.push((owner, snap));
         artifact.owner_nodes.push(PaintOwnerSnapshot {
             owner,
             parent,
-            snap: PaintOwnerSnap {
-                frame: earlier(random).map(LayoutPositionNodeId),
-                points_bits,
-            },
             child_clip: None,
         });
         artifact.chunks.push(PaintChunk {
@@ -521,14 +522,11 @@ impl<'a> Dependants<'a> {
     }
 
     fn has_snap(&self, owner: NodeKey) -> bool {
-        let mut nodes = self.artifact.owner_nodes.iter();
-        let node = nodes.find(|node| node.owner == owner).unwrap();
-        let frame = node
-            .snap
-            .frame
-            .filter(|_| node.snap.points_bits != [None, None]);
+        let mut nodes = self.artifact.snap_nodes.iter();
+        let (_, node) = nodes.find(|(snapped, _)| *snapped == owner).unwrap();
+        let frame = node.frame.filter(|_| node.points != [None, None]);
         frame.is_some_and(|frame| self.frames.contains(&frame.0))
-            || node.parent.is_some_and(|parent| self.has_snap(parent))
+            || node.parent.is_some_and(|parent| self.has_snap(parent.0))
     }
 
     fn has_chunk(&self, chunk: &PaintChunk) -> bool {
@@ -583,13 +581,13 @@ fn a_broken_anchor_fails_only_what_depends_on_it() {
         let owner = node.owner;
         let dependants = Dependants::new(&healthy, owner);
 
-        let adapter = adapted(&broken);
+        let adapter = flat(&broken);
         let scene = adapter.scene();
         let healthy_properties = ArtifactProperties::new(&healthy);
         let broken_properties = ArtifactProperties::new(&broken);
         // Breaking a layout position leaves the snap chain itself the same.
-        let mut before = Resolver::new(&healthy_properties, scene.snap_chain(), 1.25);
-        let mut after = Resolver::new(&broken_properties, scene.snap_chain(), 1.25);
+        let mut before = Resolver::new(&healthy_properties, 1.25);
+        let mut after = Resolver::new(&broken_properties, 1.25);
         let mut check = |label: String, depends: bool, same: bool, found: Option<ResolveError>| {
             if depends {
                 assert_eq!(found, Some(error), "seed {seed}: {label}");

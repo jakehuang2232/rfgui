@@ -1,19 +1,17 @@
 //! Recordings as they land in the viewport.
 
 use super::*;
-use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
+use crate::view::compositor::property_tree::SnapNodeId;
+use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame};
 use crate::view::frame_graph::scene::resolve::Resolver;
-use crate::view::paint::scene_adapter::SceneAdapter;
-use crate::view::paint::scene_adapter::recorded_frame::{ArtifactProperties, RecordedFrame};
+use crate::view::paint::scene_recorder::recorded_frame::{ArtifactProperties, RecordedFrame};
 
 /// `artifact` with every chunk and its commands moved into the viewport, onto
 /// the pixels of `scale_factor`. Nothing is left to move after that.
 pub(crate) fn with_placed_chunks(mut artifact: RecordedFrame, scale_factor: f32) -> RecordedFrame {
-    let mut adapter = SceneAdapter::default();
     let properties = ArtifactProperties::new(&artifact);
-    adapter.update(&artifact, &properties);
-    let mut resolver = Resolver::new(&properties, adapter.scene().snap_chain(), scale_factor);
-    let mut ops: Vec<_> = artifact.ops.iter().cloned().collect();
+    let mut resolver = Resolver::new(&properties, scale_factor);
+    let mut ops = std::mem::take(&mut artifact.ops);
     for chunk in artifact.chunks.iter_mut() {
         let frame = match chunk.frame {
             PaintChunkFrame::Layout => SegmentFrame::Layout,
@@ -47,9 +45,7 @@ pub(crate) fn with_placed_chunks(mut artifact: RecordedFrame, scale_factor: f32)
             height,
         };
     }
-    artifact.ops = ops.into();
-    for owner in &mut artifact.owner_nodes {
-        owner.snap = PaintOwnerSnap::INHERIT;
-    }
+    artifact.ops = ops;
+    artifact.snap_nodes.clear();
     artifact
 }

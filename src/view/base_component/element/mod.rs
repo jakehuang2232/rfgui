@@ -2242,7 +2242,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         content_revision: crate::view::paint::PaintContentRevision,
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintArtifact> {
+    ) -> Option<crate::view::paint::RecordedChunk> {
         let prepared = prepare_owned_custom_leaf_paint(self, &recording_context)?;
         #[cfg(test)]
         crate::view::paint::note_full_artifact_record();
@@ -2347,7 +2347,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         content_revision: crate::view::paint::PaintContentRevision,
         arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::PaintArtifact>> {
+    ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::RecordedChunk>> {
         if let Some(artifact) = self.record_shadow_paint_artifact(
             owner,
             properties,
@@ -2383,9 +2383,8 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                         )
                     }
                 };
-                let op_count = ops.len();
-                plan.after_children.push(crate::view::paint::PaintArtifact {
-                    chunks: vec![crate::view::paint::PaintChunk {
+                plan.after_children.push(crate::view::paint::RecordedChunk {
+                    metadata: crate::view::paint::PaintChunkMetadata {
                         frame: crate::view::paint::PaintChunkFrame::Viewport,
                         id: crate::view::paint::PaintChunkId {
                             owner,
@@ -2395,7 +2394,6 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                             role: crate::view::paint::PaintChunkRole::ScrollbarOverlay,
                         },
                         owner,
-                        op_range: 0..op_count,
                         bounds: Rect {
                             x: bounds.x,
                             y: bounds.y,
@@ -2405,15 +2403,8 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                         properties,
                         content_revision,
                         payload_identity,
-                    }]
-                    .into(),
-                    ops: ops.into(),
-                    owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                        owner,
-                        parent: None,
-                        snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                        child_clip: None,
-                    }],
+                    },
+                    ops,
                 });
             }
             return Some(plan);
@@ -2876,26 +2867,18 @@ impl PreparedCustomLeafPaint {
         owner: NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
-    ) -> crate::view::paint::PaintArtifact {
-        crate::view::paint::PaintArtifact {
-            chunks: vec![crate::view::paint::PaintChunk {
+    ) -> crate::view::paint::RecordedChunk {
+        crate::view::paint::RecordedChunk {
+            metadata: crate::view::paint::PaintChunkMetadata {
                 frame: crate::view::paint::PaintChunkFrame::Viewport,
                 id: self.chunk_id(owner),
                 owner,
-                op_range: 0..1,
                 bounds: self.bounds,
                 properties,
                 content_revision,
                 payload_identity: self.payload_identity,
-            }]
-            .into(),
-            ops: vec![self.op].into(),
-            owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: crate::view::paint::PaintOwnerSnap::INHERIT,
-                child_clip: None,
-            }],
+            },
+            ops: vec![self.op],
         }
     }
 }
@@ -3112,26 +3095,18 @@ impl PreparedCustomWrapperPaint {
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
         phase: crate::view::paint::PaintNodePhase,
-    ) -> crate::view::paint::PaintArtifact {
-        crate::view::paint::PaintArtifact {
-            chunks: vec![crate::view::paint::PaintChunk {
+    ) -> crate::view::paint::RecordedChunk {
+        crate::view::paint::RecordedChunk {
+            metadata: crate::view::paint::PaintChunkMetadata {
                 frame: crate::view::paint::PaintChunkFrame::Viewport,
                 id: Self::chunk_id(owner, phase, fill.slot),
                 owner,
-                op_range: 0..1,
                 bounds,
                 properties,
                 content_revision,
                 payload_identity: fill.payload_identity,
-            }]
-            .into(),
-            ops: vec![crate::view::paint::PaintOp::DrawRect(fill.op)].into(),
-            owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: crate::view::paint::PaintOwnerSnap::INHERIT,
-                child_clip: None,
-            }],
+            },
+            ops: vec![crate::view::paint::PaintOp::DrawRect(fill.op)],
         }
     }
 
@@ -3140,7 +3115,7 @@ impl PreparedCustomWrapperPaint {
         owner: NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
-    ) -> crate::view::paint::PaintNodePlan<crate::view::paint::PaintArtifact> {
+    ) -> crate::view::paint::PaintNodePlan<crate::view::paint::RecordedChunk> {
         let bounds = self.bounds;
         crate::view::paint::PaintNodePlan {
             before_children: self
@@ -6401,9 +6376,9 @@ impl ElementTrait for Element {
         owner: crate::view::node_arena::NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
-        arena: &crate::view::node_arena::NodeArena,
+        _arena: &crate::view::node_arena::NodeArena,
         _recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintArtifact> {
+    ) -> Option<crate::view::paint::RecordedChunk> {
         if self.inline_ifc_owned_by_root {
             let payload = self.prepared_inline_ifc_decoration_payload()?;
             #[cfg(test)]
@@ -6424,8 +6399,8 @@ impl ElementTrait for Element {
                     .into_iter()
                     .map(crate::view::paint::PaintOp::inline_decoration),
             );
-            return Some(crate::view::paint::PaintArtifact {
-                chunks: vec![crate::view::paint::PaintChunk {
+            return Some(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,
                     id: crate::view::paint::PaintChunkId {
                         owner,
@@ -6435,24 +6410,16 @@ impl ElementTrait for Element {
                         role: crate::view::paint::PaintChunkRole::SelfDecoration,
                     },
                     owner,
-                    op_range: 0..ops.len(),
                     bounds: payload.bounds,
                     properties,
                     content_revision,
                     payload_identity,
-                }]
-                .into(),
-                ops: ops.into(),
-                owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                    owner,
-                    parent: None,
-                    snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                    child_clip: None,
-                }],
+                },
+                ops,
             });
         }
         let artifact =
-            self.record_shadow_node_paint_artifact(owner, properties, content_revision, arena)?;
+            self.record_shadow_node_paint_artifact(owner, properties, content_revision)?;
         #[cfg(test)]
         crate::view::paint::note_full_artifact_record();
         Some(artifact)

@@ -31,6 +31,36 @@ pub(crate) struct LayoutPositionNodeId(pub(crate) NodeKey);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct VisualOffsetNodeId(pub(crate) NodeKey);
 
+/// A node of the snap chain, by its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SnapNodeId(pub(crate) NodeKey);
+
+/// Where an owner meets the pixel grid. Recording never snaps: each point, in
+/// order, snaps the paint offset reaching the owner when it is drawn. An
+/// owner without points paints at its parent's offset.
+///
+/// This chain follows the component tree, not the paint order. Every owner
+/// has a node, so the chain also says which owner is inside which.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SnapNode {
+    pub(crate) parent: Option<SnapNodeId>,
+    /// The layout frame the points are relative to, which moves them with it;
+    /// `None` is the viewport.
+    pub(crate) frame: Option<LayoutPositionNodeId>,
+    pub(crate) points: [Option<[f32; 2]>; 2],
+}
+
+/// Bit for bit, as positions are derived.
+impl PartialEq for SnapNode {
+    fn eq(&self, other: &Self) -> bool {
+        let bits = |node: &Self| {
+            node.points
+                .map(|point| point.map(|at| at.map(f32::to_bits)))
+        };
+        (self.parent, self.frame, bits(self)) == (other.parent, other.frame, bits(other))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpatialPositionReference {
     Viewport,
@@ -587,6 +617,10 @@ pub(crate) struct PropertyTrees {
     pub(crate) layout_positions:
         observed_map::ObservedMap<LayoutPositionNodeId, LayoutPositionNode>,
     pub(crate) visual_offsets: observed_map::ObservedMap<VisualOffsetNodeId, VisualOffsetNode>,
+    pub(crate) snaps: observed_map::ObservedMap<SnapNodeId, SnapNode>,
+    /// The owners whose snap points are relative to the viewport, so that
+    /// they change with every move of the owner.
+    viewport_snaps: FxHashSet<NodeKey>,
     pub(crate) clips: observed_map::ObservedMap<ClipNodeId, ClipNode>,
     pub(crate) effects: observed_map::ObservedMap<EffectNodeId, EffectNode>,
     pub(crate) scrolls: observed_map::ObservedMap<ScrollNodeId, ScrollNode>,
@@ -612,6 +646,7 @@ pub(crate) struct PropertyTrees {
 
 mod incremental;
 pub(crate) mod observed_map;
+mod snaps;
 pub(crate) use observed_map::{GenerationStoreStamp, PropertyStoreStamp};
 
 impl PropertyTrees {
@@ -890,6 +925,7 @@ impl PropertyTrees {
                 self.sync_subtree(arena, root, PropertyTreeState::default(), true, None, true);
             }
             self.changed_children = None;
+            self.sync_viewport_snaps(arena);
             return;
         }
         self.inactive_scroll_owners.clear();
@@ -910,6 +946,7 @@ impl PropertyTrees {
             self.native_subtrees.finish(&seen, true);
         }
         self.walked_topology = (!revisited).then_some(topology);
+        self.sync_viewport_snaps(arena);
     }
 
     fn sync_subtree(
@@ -1159,6 +1196,8 @@ impl PropertyTrees {
             visual_offset,
             ..inherited
         };
+        let parent = arena.parent_of(key).filter(|_| !is_frame_root);
+        self.sync_snap_node(arena, key, node.element.as_ref(), parent, layout_position);
         // A declared scroll container is atomic: its clip comes only from the
         // same validated owning snapshot as its scroll node. Never combine a
         // malformed/missing scroll snapshot with the generic clip hook.
@@ -1447,6 +1486,7 @@ impl PropertyTrees {
             self.spatial_validation_errors.len(),
         );
         self.sync_spatial_nodes(arena, key, node.element.as_ref());
+        self.sync_moved_snap_node(arena, key, node.element.as_ref());
         drop(node);
         if let Some((local, parent)) = transform {
             self.sync_transform_node(key, Some(local), false, parent);
@@ -1824,6 +1864,7 @@ impl PropertyTrees {
                 self.transforms.remove(&TransformNodeId(owner));
                 self.layout_positions.remove(&LayoutPositionNodeId(owner));
                 self.visual_offsets.remove(&VisualOffsetNodeId(owner));
+                self.snaps.remove(&SnapNodeId(owner));
                 for role in [ClipNodeRole::SelfClip, ClipNodeRole::ContentsClip] {
                     self.clips.remove(&ClipNodeId { owner, role });
                 }
@@ -1835,6 +1876,7 @@ impl PropertyTrees {
             self.transforms.retain(|id, _| seen.contains(&id.0));
             self.layout_positions.retain(|id, _| seen.contains(&id.0));
             self.visual_offsets.retain(|id, _| seen.contains(&id.0));
+            self.snaps.retain(|id, _| seen.contains(&id.0));
             self.clips.retain(|id, _| seen.contains(&id.owner));
             self.effects.retain(|id, _| seen.contains(&id.0));
             self.scrolls.retain(|id, _| seen.contains(&id.0));

@@ -1,8 +1,7 @@
-//! What a segment refers to: nodes of the property trees and of the snap
-//! chain, by id. The scene never copies those nodes' values.
+//! What a segment refers to: nodes of the property trees, by id. The scene never copies those nodes' values.
 
 use crate::view::compositor::property_tree::{
-    ClipNodeId, EffectNodeId, LayoutPositionNodeId, PropertyTreeState, ScrollNodeId,
+    ClipNodeId, EffectNodeId, LayoutPositionNodeId, PropertyTreeState, ScrollNodeId, SnapNodeId,
     TransformNodeId, VisualOffsetNodeId,
 };
 use crate::view::node_arena::NodeKey;
@@ -57,10 +56,6 @@ pub(crate) enum SegmentFrame {
     #[default]
     Viewport,
 }
-
-/// A node of the snap chain, by its owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SnapNodeId(pub NodeKey);
 
 /// Any node a segment can depend on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

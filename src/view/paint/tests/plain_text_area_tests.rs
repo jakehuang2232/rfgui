@@ -449,7 +449,7 @@ fn plain_text_area_selection_metadata_and_full_hooks_reread_live_color_and_range
         .unwrap();
     assert_eq!(full.before_children.len(), 2);
     assert_ne!(
-        old_selection_identity, full.before_children[0].chunks[0].payload_identity,
+        old_selection_identity, full.before_children[0].metadata.payload_identity,
         "full recording must freeze the live selection color"
     );
 

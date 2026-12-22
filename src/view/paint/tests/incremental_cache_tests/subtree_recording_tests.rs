@@ -4,7 +4,7 @@ use super::*;
 fn continuously_changing_subtree_rejoins_cache_after_its_inputs_settle() {
     let (arena, root, first, _, mut properties, mut generations) =
         prepared_shadow_owner_tree(0xfeed_9820, 0.5);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..12 {
         if (1..=5).contains(&frame) {
             crate::view::test_support::get_element_mut::<Element>(&arena, first)
@@ -16,7 +16,7 @@ fn continuously_changing_subtree_rejoins_cache_after_its_inputs_settle() {
             crate::view::test_support::get_element_mut::<Element>(&arena, root).set_opacity(0.75);
         }
         if frame == 10 {
-            cache.finish(false);
+            cache = SceneRecorder::default();
         }
         properties.sync(&arena, &[root]);
         generations.sync(&arena, &[root], &properties);
@@ -30,10 +30,10 @@ fn continuously_changing_subtree_rejoins_cache_after_its_inputs_settle() {
         let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
         if [9, 11].contains(&frame) {
-            assert!(cache.subtrees.hits > 0, "settled frame {frame}");
+            assert!(cache.stats.kept_subtrees > 0, "settled frame {frame}");
         }
         if frame == 10 {
-            assert_eq!(cache.subtrees.hits, 0, "failed attempt discards proofs");
+            assert_eq!(cache.stats.kept_subtrees, 0, "without a past");
         }
     }
 }
@@ -42,7 +42,7 @@ fn continuously_changing_subtree_rejoins_cache_after_its_inputs_settle() {
 fn ancestor_mutations_and_opacities_keep_child_recordings() {
     let (arena, root, _, _, mut properties, mut generations) =
         prepared_shadow_owner_tree(0xfeed_9816, 0.5);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..8 {
         if frame > 0 {
             drop(arena.get_mut(root));
@@ -51,7 +51,7 @@ fn ancestor_mutations_and_opacities_keep_child_recordings() {
             crate::view::test_support::get_element_mut::<Element>(&arena, root).set_opacity(0.75);
         }
         if frame == 7 {
-            cache.finish(false);
+            cache = SceneRecorder::default();
         }
         properties.sync(&arena, &[root]);
         generations.sync(&arena, &[root], &properties);
@@ -66,12 +66,12 @@ fn ancestor_mutations_and_opacities_keep_child_recordings() {
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
         if [2, 3, 4, 5, 6].contains(&frame) {
             assert!(
-                cache.subtrees.hits >= 2,
+                cache.stats.kept_subtrees >= 2,
                 "unchanged native child recordings, frame {frame}"
             );
         }
         if frame == 7 {
-            assert_eq!(cache.subtrees.hits, 0, "failed attempt");
+            assert_eq!(cache.stats.kept_subtrees, 0, "without a past");
         }
     }
 }
@@ -100,7 +100,7 @@ fn a_fading_container_without_paint_keeps_its_contents() {
     element(container, 0xfeed_9854, leaf);
     let (measure, place) = constraints();
     measure_and_place(&mut arena, root, measure, place);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..5 {
         crate::view::test_support::get_element_mut::<Element>(&arena, container)
             .set_opacity(0.9 - 0.1 * frame as f32);
@@ -118,7 +118,7 @@ fn a_fading_container_without_paint_keeps_its_contents() {
         // The two boxes beside it, and what is in it, which is kept on its
         // own once the container is found to keep changing.
         if frame >= 3 {
-            assert_eq!(cache.subtrees.hits, 3, "frame {frame}");
+            assert_eq!(cache.stats.kept_subtrees, 3, "frame {frame}");
         }
     }
 }
@@ -127,7 +127,7 @@ fn a_fading_container_without_paint_keeps_its_contents() {
 fn changing_branch_keeps_replaying_unchanged_siblings() {
     let (arena, root, first, _, mut properties, mut generations) =
         prepared_shadow_owner_tree(0xfeed_9812, 0.5);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..6 {
         if frame > 0 {
             arena
@@ -153,7 +153,7 @@ fn changing_branch_keeps_replaying_unchanged_siblings() {
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
         if frame >= 2 {
             assert!(
-                cache.subtrees.hits > 0,
+                cache.stats.kept_subtrees > 0,
                 "changing ancestors must not starve stable children"
             );
         }
@@ -164,7 +164,7 @@ fn changing_branch_keeps_replaying_unchanged_siblings() {
 fn retained_subtree_recording_matches_fresh_after_local_edits() {
     let (arena, root, first, _, mut properties, mut generations) =
         prepared_shadow_owner_tree(0xfeed_9811, 0.5);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..9 {
         if frame == 2 {
             arena
@@ -190,7 +190,7 @@ fn retained_subtree_recording_matches_fresh_after_local_edits() {
         properties.sync(&arena, &[root]);
         generations.sync(&arena, &[root], &properties);
         if frame == 8 {
-            cache.finish(false);
+            cache = SceneRecorder::default();
         }
         let cached = record_surface_dag_frame_artifact_cached(
             &arena,
@@ -203,44 +203,12 @@ fn retained_subtree_recording_matches_fresh_after_local_edits() {
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
         // After a local edit, one settled frame coalesces the subtree before replay.
         if [1, 4, 5].contains(&frame) {
-            assert!(cache.subtrees.hits > 0, "frame {frame}");
+            assert!(cache.stats.kept_subtrees > 0, "frame {frame}");
         }
         if frame == 8 {
-            assert_eq!(cache.subtrees.hits, 0);
+            assert_eq!(cache.stats.kept_subtrees, 0);
         }
     }
-}
-
-#[test]
-fn recorded_commands_share_storage_until_one_of_them_changes() {
-    let (arena, root, _, _, properties, generations) = prepared_shadow_owner_tree(0xfeed_9813, 0.5);
-    let mut cache = RecordingCache::default();
-    let mut record = || {
-        record_surface_dag_frame_artifact_cached(
-            &arena,
-            &[root],
-            &properties,
-            &generations,
-            &mut cache,
-        )
-    };
-    // First materialization installs the shared command blocks. Subsequent
-    // frames retain those same bytes after the complete recording proof.
-    let _ = record();
-    let first = record();
-    let mut second = record();
-    assert_eq!(first.chunks.len(), second.chunks.len());
-    for (a, b) in first.chunks.iter().zip(&second.chunks) {
-        let a = &first.ops[a.op_range.clone()];
-        let b = &second.ops[b.op_range.clone()];
-        assert!(
-            std::ptr::eq(a, b),
-            "warm command blocks must retain their allocation"
-        );
-    }
-    let first_before = format!("{first:?}");
-    second.ops.clear();
-    assert_eq!(format!("{first:?}"), first_before);
 }
 
 #[test]
@@ -269,7 +237,7 @@ fn scroll_subtree_replay_matches_live_recording_after_offset_changes() {
     arena.refresh_subtree_dirty_cache(root);
     let mut properties = PropertyTrees::default();
     let mut generations = PaintGenerationTracker::default();
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..7 {
         if frame >= 2 {
             let step = frame as f32;
@@ -309,7 +277,7 @@ fn scroll_subtree_replay_matches_live_recording_after_offset_changes() {
         // The child records at scroll zero: once its frame names the scroll
         // node, the scrolling container keeps replaying it.
         if frame == 1 || frame >= 4 {
-            assert!(cache.subtrees.hits > 0, "frame {frame}");
+            assert!(cache.stats.kept_subtrees > 0, "frame {frame}");
         }
     }
 }
@@ -338,7 +306,7 @@ fn lazy_owner_inputs_preserve_deferred_descendant_recording_and_reentry() {
             .element
             .is_deferred_to_root_viewport_render()
     );
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     let mut warm_hits = 0;
     for frame in 0..7 {
         if frame == 3 {
@@ -349,7 +317,7 @@ fn lazy_owner_inputs_preserve_deferred_descendant_recording_and_reentry() {
                 .set_background_color(Color::rgb(12, 34, 56));
         }
         if frame == 5 {
-            cache.finish(false);
+            cache = SceneRecorder::default();
         }
         properties.sync(&arena, &[root]);
         generations.sync_arena(&arena, &[root], &properties);
@@ -362,7 +330,7 @@ fn lazy_owner_inputs_preserve_deferred_descendant_recording_and_reentry() {
         );
         let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
-        warm_hits += cache.subtrees.hits;
+        warm_hits += cache.stats.kept_subtrees;
     }
     assert!(warm_hits > 0);
 }
@@ -420,7 +388,7 @@ fn moved_subtree_replays_without_walking_its_members() {
     });
     let mut properties = PropertyTrees::default();
     let mut generations = PaintGenerationTracker::default();
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..10 {
         // Moves at frames 2, 4, 7 and 9, as the placement-only update makes
         // them; a leaf recolors at frame 6.
@@ -464,7 +432,7 @@ fn moved_subtree_replays_without_walking_its_members() {
         // One hit is the root replaying whole: walking it would probe the
         // moved box, and walking the box its leaves.
         if [2, 4, 9].contains(&frame) {
-            assert_eq!(cache.subtrees.hits, 1, "frame {frame}");
+            assert_eq!(cache.stats.kept_subtrees, 1, "frame {frame}");
         }
     }
 }
@@ -514,7 +482,7 @@ fn subtree_whose_members_only_turn_replays_whole() {
         .map(|id| commit_child(&mut arena, root, element(id, leaf(turn(1), red))));
     let mut properties = PropertyTrees::default();
     let mut generations = PaintGenerationTracker::default();
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for frame in 0..10 {
         // The leaves turn at frames 2, 4, 7 and 9, as the placement-only
         // update writes it; a leaf recolors at frame 6.
@@ -558,7 +526,7 @@ fn subtree_whose_members_only_turn_replays_whole() {
         let fresh = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
         assert_eq!(format!("{cached:?}"), format!("{fresh:?}"), "frame {frame}");
         if [2, 4, 9].contains(&frame) {
-            assert_eq!(cache.subtrees.hits, 1, "frame {frame}");
+            assert_eq!(cache.stats.kept_subtrees, 1, "frame {frame}");
         }
     }
 }

@@ -74,17 +74,7 @@ fn empty_text_is_transparent_without_chunks() {
         measure_and_place(&mut arena, root, measure, place);
         let roots = [root];
         let (properties, generations) = sync_identity(&arena, &roots);
-        let manifest =
-            |mode| record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations);
-        let metadata = manifest(CoverageRecordingMode::MetadataOnly);
-        let full = manifest(CoverageRecordingMode::FullArtifact);
-        assert!(matches!(
-            metadata.items.as_slice(),
-            [PaintCoverageItem::TransparentNode { owner, .. }] if *owner == root
-        ));
-        assert!(canonical_manifest_matches_for_test(&metadata, &full));
-
-        let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
+        let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
         assert!(artifact.chunks.is_empty());
         assert!(artifact.ops.is_empty());
     }

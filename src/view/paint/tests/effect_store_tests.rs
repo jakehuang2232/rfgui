@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn direct_element_text_and_image_recordings_draw_without_the_arena() {
-    fn record_direct(arena: &NodeArena, owner: NodeKey) -> PaintArtifact {
+    fn record_direct(arena: &NodeArena, owner: NodeKey) -> RecordedChunk {
         arena
             .get(owner)
             .expect("direct host exists")
@@ -20,17 +20,10 @@ fn direct_element_text_and_image_recordings_draw_without_the_arena() {
             .expect("a direct host records")
     }
 
-    fn assert_owns_its_root_and_draws(artifact: PaintArtifact, owner: NodeKey) {
-        assert!(matches!(
-            artifact.owner_nodes.as_slice(),
-            [PaintOwnerSnapshot {
-                owner: root,
-                parent: None,
-                ..
-            }] if *root == owner
-        ));
-        let count = artifact.ops.len();
-        let artifact = RecordedFrame::new(artifact, &PropertyTrees::default());
+    fn assert_owns_its_root_and_draws(chunk: RecordedChunk, owner: NodeKey) {
+        assert_eq!(chunk.metadata.owner, owner);
+        let count = chunk.ops.len();
+        let artifact = RecordedFrame::from_chunks([chunk]);
         assert_eq!(root_draws(&artifact, None).len(), count);
     }
 

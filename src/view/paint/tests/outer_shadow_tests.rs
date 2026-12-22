@@ -41,33 +41,12 @@ fn outer_shadows_record_in_order_before_the_decoration() {
 fn outer_shadow_owner_with_two_children_records_before_children() {
     let (arena, root, first, second, properties, generations) =
         prepared_shadow_owner_tree(0x6d30, 1.0);
-    let metadata = record_coverage_manifest(
-        &arena,
-        &[root],
-        true,
-        CoverageRecordingMode::MetadataOnly,
-        &properties,
-        &generations,
-    );
-    let full = record_coverage_manifest(
-        &arena,
-        &[root],
-        true,
-        CoverageRecordingMode::FullArtifact,
-        &properties,
-        &generations,
-    );
-    assert!(frame_recorder::canonical_manifest_matches(&metadata, &full));
+    let recorded = record_with_checked_metadata(&arena, &[root], &properties, &generations);
     assert_eq!(
-        metadata
-            .items
+        recorded
+            .chunks
             .iter()
-            .map(|item| match item {
-                PaintCoverageItem::ArtifactChunk { chunk, .. } => {
-                    (chunk.owner, chunk.id.role, chunk.id.phase, chunk.id.slot)
-                }
-                other => panic!("unexpected owner-tree coverage: {other:?}"),
-            })
+            .map(|chunk| (chunk.owner, chunk.id.role, chunk.id.phase, chunk.id.slot))
             .collect::<Vec<_>>(),
         vec![
             (
@@ -90,14 +69,8 @@ fn outer_shadow_owner_with_two_children_records_before_children() {
             ),
         ]
     );
-    let PaintCoverageItem::ArtifactChunk {
-        chunk: owner_chunk, ..
-    } = &metadata.items[0]
-    else {
-        unreachable!()
-    };
     assert!(matches!(
-        &owner_chunk.payload_identity,
+        &recorded.chunks[0].payload_identity,
         PaintPayloadIdentity::PreparedShadows(shadows, decoration)
             if shadows.len() == 2 && decoration.len() == 2
     ));

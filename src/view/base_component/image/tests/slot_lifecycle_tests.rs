@@ -52,10 +52,7 @@ fn image_replaces_inactive_error_and_active_loading_slots_atomically() {
 
 #[test]
 fn loading_wrapper_coverage_traverses_only_the_active_slot_subtree_in_canonical_order() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, PaintNodePhase, PaintPropertyScope,
-        record_coverage_manifest,
-    };
+    use crate::view::paint::{PaintNodePhase, PaintPropertyScope, record_with_checked_metadata};
 
     let mut image = Image::new_with_id(0x9140, path_source("loading-active-subtree"));
     let mut image_style = Style::new();
@@ -116,44 +113,19 @@ fn loading_wrapper_coverage_traverses_only_the_active_slot_subtree_in_canonical_
     properties.sync(&arena, &roots);
     let mut generations = PaintGenerationTracker::default();
     generations.sync(&arena, &roots, &properties);
-    let record = |mode: CoverageRecordingMode| {
-        record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations)
-    };
-    let metadata = record(CoverageRecordingMode::MetadataOnly);
-    let full = record(CoverageRecordingMode::FullArtifact);
-
-    let summarize = |manifest: &crate::view::paint::PaintCoverageManifest| {
-        manifest
-            .items
-            .iter()
-            .map(|item| match item {
-                PaintCoverageItem::ArtifactChunk { chunk, .. } => (
-                    chunk.owner,
-                    chunk.id.scope,
-                    chunk.id.phase,
-                    chunk.id.slot,
-                    chunk.id.role,
-                    chunk.payload_identity.clone(),
-                ),
-                other => panic!("unexpected coverage item: {other:?}"),
-            })
-            .collect::<Vec<_>>()
-    };
-    let metadata_summary = summarize(&metadata);
-    let full_summary = summarize(&full);
-    assert_eq!(metadata_summary, full_summary);
+    let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+    let owners: Vec<_> = artifact.chunks.iter().map(|chunk| chunk.owner).collect();
+    assert_eq!(owners, [root, loading_root, loading_child]);
+    for inactive in [inactive_error_root, inactive_error_child] {
+        assert!(!owners.contains(&inactive));
+    }
+    let wrapper = &artifact.chunks[0];
     assert!(matches!(
-        &metadata_summary[0].5,
+        &wrapper.payload_identity,
         crate::view::paint::PaintPayloadIdentity::PreparedShadows(shadows, _)
             if shadows.len() == 1
     ));
-    let PaintCoverageItem::ArtifactChunk {
-        ops: Some(root_ops),
-        ..
-    } = &full.items[0]
-    else {
-        panic!("Image wrapper root must own full ops")
-    };
+    let root_ops = &artifact.ops[wrapper.op_range.clone()];
     assert!(matches!(
         root_ops.first(),
         Some(crate::view::paint::PaintOp::PreparedShadow(shadow))
@@ -164,24 +136,10 @@ fn loading_wrapper_coverage_traverses_only_the_active_slot_subtree_in_canonical_
             .iter()
             .all(|op| !matches!(op, crate::view::paint::PaintOp::PreparedImage(_)))
     );
-    assert_eq!(
-        metadata_summary
-            .iter()
-            .map(|(owner, ..)| *owner)
-            .collect::<Vec<_>>(),
-        vec![root, loading_root, loading_child]
-    );
-    assert!(
-        metadata_summary
-            .iter()
-            .all(|(_, scope, phase, slot, _, _)| {
-                *scope == PaintPropertyScope::SelfPaint
-                    && *phase == PaintNodePhase::BeforeChildren
-                    && *slot == 0
-            })
-    );
-    assert!(metadata_summary.iter().all(|(owner, ..)| {
-        *owner != inactive_error_root && *owner != inactive_error_child
+    assert!(artifact.chunks.iter().all(|chunk| {
+        chunk.id.scope == PaintPropertyScope::SelfPaint
+            && chunk.id.phase == PaintNodePhase::BeforeChildren
+            && chunk.id.slot == 0
     }));
 }
 

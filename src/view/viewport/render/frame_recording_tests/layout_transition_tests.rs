@@ -57,7 +57,7 @@ fn prepared_sampled_inline_span_layout_transition() -> (NodeArena, Vec<NodeKey>)
 
 fn assert_records(label: &str, arena: &NodeArena, roots: &[NodeKey]) {
     let (properties, generations) = synced_paint_state(arena, roots);
-    assert_manifests_match(label, arena, roots, &properties, &generations);
+    record_with_checked_metadata(arena, roots, &properties, &generations);
     FrameRecorder::default()
         .frame(arena, roots, &properties, &generations, 1.0)
         .assert_complete(label);

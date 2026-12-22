@@ -39,7 +39,7 @@ fn native_install_observation_polls_external_text_color_without_dirty_notificati
     }
     arena.clear_arena_dirty_subtree(root, DirtyFlags::ALL);
     let (properties, generations) = sync_identity(&arena, &roots);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     for _ in 0..2 {
         let _ = record_surface_dag_frame_artifact_cached(
             &arena,
@@ -79,7 +79,7 @@ fn native_install_observation_polls_external_text_color_without_dirty_notificati
 fn native_noop_ticks_and_render_dirty_consumption_preserve_install_observation() {
     let (mut arena, roots, root, text) = prepared_fixed_owning_inline_text_root();
     let (properties, generations) = sync_identity(&arena, &roots);
-    let mut cache = RecordingCache::default();
+    let mut cache = SceneRecorder::default();
     let cold = record_surface_dag_frame_artifact_cached(
         &arena,
         &roots,

@@ -22,7 +22,7 @@ fn declared_types(source: &str) -> Vec<&str> {
 fn shared_paint_code_declares_no_text_area_types() {
     for (name, source) in [
         ("artifact.rs", include_str!("../artifact.rs")),
-        ("frame_recorder.rs", include_str!("../frame_recorder.rs")),
+        ("scene_recorder.rs", include_str!("../scene_recorder.rs")),
         (
             "recording_context.rs",
             include_str!("../recording_context.rs"),

@@ -315,7 +315,10 @@ impl RendererTestDiagnostics {
                     "generation_replayed",
                     compositor.paint_generations.native_observation_replays,
                 ),
-                ("recording_replayed", compositor.recording_cache.hits),
+                (
+                    "recording_replayed",
+                    compositor.scene_frames.recorder.stats.replays(),
+                ),
             ],
         }
     }

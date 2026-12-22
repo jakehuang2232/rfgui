@@ -8,7 +8,6 @@ use crate::style::{
 use crate::view::base_component::{Element, LayoutConstraints, LayoutPlacement};
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::error::ResolveError;
-use crate::view::frame_graph::scene::snap_chain::SnapChain;
 use crate::view::test_support::{
     commit_child, commit_element, get_element_mut, measure_and_place, new_test_arena,
 };
@@ -54,14 +53,12 @@ fn matrix_bits(matrix: Mat4) -> [u32; 16] {
 
 /// Where drawing puts the owner's transform, and the origin of its frame.
 fn viewport_transform(trees: &PropertyTrees, owner: NodeKey) -> Mat4 {
-    let snap_chain = SnapChain::default();
-    let mut resolver = Resolver::new(trees, &snap_chain, 1.0);
+    let mut resolver = Resolver::new(trees, 1.0);
     resolver.transform(TransformNodeId(owner)).unwrap().matrix
 }
 
 fn viewport_origin(trees: &PropertyTrees, owner: NodeKey) -> [u32; 2] {
-    let snap_chain = SnapChain::default();
-    let mut resolver = Resolver::new(trees, &snap_chain, 1.0);
+    let mut resolver = Resolver::new(trees, 1.0);
     let origin = resolver.frame_origin(owner).unwrap();
     origin.to_array().map(f32::to_bits)
 }
@@ -479,8 +476,7 @@ fn a_broken_spatial_edge_leaves_the_transform_unresolved() {
         let mut trees = PropertyTrees::default();
         trees.sync(&arena, &[root]);
         damage(&mut trees);
-        let snap_chain = SnapChain::default();
-        let mut resolver = Resolver::new(&trees, &snap_chain, 1.0);
+        let mut resolver = Resolver::new(&trees, 1.0);
         resolver.transform(TransformNodeId(child)).err()
     };
 

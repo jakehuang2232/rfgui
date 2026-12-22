@@ -24,6 +24,7 @@ fn unchanged_live_set_prunes_raw_external_writes_and_lost_history() {
         trees.transforms.len(),
         trees.layout_positions.len(),
         trees.visual_offsets.len(),
+        trees.snaps.len(),
         trees.clips.len(),
         trees.effects.len(),
         trees.scrolls.len(),
@@ -43,6 +44,7 @@ fn unchanged_live_set_prunes_raw_external_writes_and_lost_history() {
         insert_external!(transforms, TransformNodeId(outside));
         insert_external!(layout_positions, LayoutPositionNodeId(outside));
         insert_external!(visual_offsets, VisualOffsetNodeId(outside));
+        insert_external!(snaps, SnapNodeId(outside));
         for role in [ClipNodeRole::SelfClip, ClipNodeRole::ContentsClip] {
             insert_external!(
                 clips,
@@ -71,6 +73,7 @@ fn unchanged_live_set_prunes_raw_external_writes_and_lost_history() {
                 trees.transforms.len(),
                 trees.layout_positions.len(),
                 trees.visual_offsets.len(),
+                trees.snaps.len(),
                 trees.clips.len(),
                 trees.effects.len(),
                 trees.scrolls.len(),
@@ -90,6 +93,7 @@ fn unchanged_live_set_prunes_raw_external_writes_and_lost_history() {
     assert!(trees.transforms.is_empty());
     assert!(trees.layout_positions.is_empty());
     assert!(trees.visual_offsets.is_empty());
+    assert!(trees.snaps.is_empty());
     assert!(trees.clips.is_empty());
     assert!(trees.effects.is_empty());
     assert!(trees.scrolls.is_empty());

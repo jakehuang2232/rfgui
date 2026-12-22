@@ -624,7 +624,6 @@ mod render_resource_scope_id_tests;
 
 struct CompositorState {
     scene_frames: scene_frame::SceneFrames,
-    recording_cache: crate::view::paint::RecordingCache,
     property_trees: crate::view::compositor::PropertyTrees,
     paint_generations: crate::view::compositor::PaintGenerationTracker,
     frame_box_models: std::cell::OnceCell<Vec<super::base_component::BoxModelSnapshot>>,
@@ -648,7 +647,6 @@ impl CompositorState {
     fn new() -> Self {
         Self {
             scene_frames: Default::default(),
-            recording_cache: Default::default(),
             property_trees: crate::view::compositor::PropertyTrees::default(),
             paint_generations: crate::view::compositor::PaintGenerationTracker::default(),
             frame_box_models: Default::default(),

@@ -5,8 +5,8 @@ use super::error::{ResolveError, Resolved};
 use crate::view::compositor::PropertyTrees;
 use crate::view::compositor::property_tree::{
     ClipNodeId, ClipNodeSnapshot, EffectNodeId, EffectNodeSnapshot, LayoutPositionNodeId,
-    LayoutPositionNodeSnapshot, ScrollNodeId, ScrollNodeSnapshot, TransformNodeId,
-    TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
+    LayoutPositionNodeSnapshot, ScrollNodeId, ScrollNodeSnapshot, SnapNode, SnapNodeId,
+    TransformNodeId, TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::node_arena::NodeKey;
 
@@ -18,6 +18,7 @@ pub(crate) trait PropertySource {
     fn scroll(&self, id: ScrollNodeId) -> Option<ScrollNodeSnapshot>;
     fn layout_position(&self, id: LayoutPositionNodeId) -> Option<LayoutPositionNodeSnapshot>;
     fn visual_offset(&self, id: VisualOffsetNodeId) -> Option<VisualOffsetNodeSnapshot>;
+    fn snap(&self, id: SnapNodeId) -> Option<SnapNode>;
     /// The clip the owner itself paints under, which is `None` for an unknown
     /// owner. What an owner contains can escape that clip, so it cannot be
     /// read off the clips of its contents.
@@ -49,6 +50,10 @@ impl PropertySource for PropertyTrees {
         self.visual_offset_snapshot_for(id)
     }
 
+    fn snap(&self, id: SnapNodeId) -> Option<SnapNode> {
+        self.snaps.get(&id).copied()
+    }
+
     fn paint_clip(&self, owner: NodeKey) -> Option<Option<ClipNodeId>> {
         self.paint_state_for(owner).map(|state| state.clip)
     }
@@ -77,6 +82,13 @@ checked_reads! {
 /// A clip's rectangle is checked when it is placed.
 pub(super) fn clip(properties: &impl PropertySource, id: ClipNodeId) -> Resolved<ClipNodeSnapshot> {
     properties.clip(id).ok_or(ResolveError::Missing(id.into()))
+}
+
+pub(in crate::view::frame_graph::scene) fn snap(
+    properties: &impl PropertySource,
+    id: SnapNodeId,
+) -> Resolved<SnapNode> {
+    properties.snap(id).ok_or(ResolveError::Missing(id.into()))
 }
 
 pub(super) fn effect(

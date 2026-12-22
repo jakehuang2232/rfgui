@@ -152,7 +152,7 @@ fn hosts_with_a_transform_or_an_opacity_record_and_draw_completely() {
                 );
                 let effect = properties.effects.get(&EffectNodeId(key));
                 assert_eq!(effect.map_or(1.0, |it| it.opacity), *opacity, "{label}");
-                assert_manifests_match(&label, &arena, &roots, &properties, &generations);
+                record_with_checked_metadata(&arena, &roots, &properties, &generations);
                 let mut recorder = FrameRecorder::default();
                 let planned = recorder.frame(&arena, &roots, &properties, &generations, 1.0);
                 let is_hidden = |owner| *opacity == 0.0 && owner == key;

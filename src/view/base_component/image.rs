@@ -640,9 +640,9 @@ impl ElementTrait for Image {
         owner: NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
-        arena: &NodeArena,
+        _arena: &NodeArena,
         _recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintArtifact> {
+    ) -> Option<crate::view::paint::RecordedChunk> {
         let artifact = match self.classify_shadow_paint()? {
             ImageShadowPaintClass::ReadyExact(prepared) => {
                 let mut metadata = self.element.record_shadow_node_paint_metadata(
@@ -680,30 +680,11 @@ impl ElementTrait for Image {
                         }),
                     )?;
                 ops.push(crate::view::paint::PaintOp::PreparedImage(prepared));
-                crate::view::paint::PaintArtifact {
-                    chunks: vec![crate::view::paint::PaintChunk {
-                        frame: crate::view::paint::PaintChunkFrame::Viewport,
-                        id: metadata.id,
-                        owner: metadata.owner,
-                        op_range: 0..ops.len(),
-                        bounds: metadata.bounds,
-                        properties: metadata.properties,
-                        content_revision: metadata.content_revision,
-                        payload_identity: metadata.payload_identity,
-                    }]
-                    .into(),
-                    ops: ops.into(),
-                    owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                        owner,
-                        parent: None,
-                        snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                        child_clip: None,
-                    }],
-                }
+                crate::view::paint::RecordedChunk { metadata, ops }
             }
             ImageShadowPaintClass::ActiveSlotWrapper(_slot) => self
                 .element
-                .record_shadow_node_paint_artifact(owner, properties, content_revision, arena)?,
+                .record_shadow_node_paint_artifact(owner, properties, content_revision)?,
         };
         #[cfg(test)]
         crate::view::paint::note_full_artifact_record();

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::view::frame_graph::execution_failure_test_support::{Stage, arm_after, arm_panic};
-use crate::view::paint::tests::scene_tests::frames::{change, split_into_blocks};
+use crate::view::paint::tests::scene_tests::frames::change;
 use crate::view::viewport::allocation_errors::creation_failure_test_support::fail;
 
 /// Every other frame goes back to the recording, so that content returns.
@@ -17,8 +17,7 @@ fn kept_targets_draw_the_same_pixels() -> Result<(), String> {
         let mut scratch = SceneRenderer::new(BACKGROUND);
         for seed in 0..40 {
             let mut random = Random(seed);
-            let mut recorded = random_tree(&mut random);
-            split_into_blocks(&mut recorded);
+            let recorded = random_tree(&mut random);
             let mut keeping = SceneRenderer::new(BACKGROUND);
             // Now and then nothing fits, or not everything.
             let budget = [BUDGET, BUDGET, 100_000][random.below(3)];
@@ -59,8 +58,7 @@ fn a_failed_frame_only_costs_what_it_drew() -> Result<(), String> {
     let (mut failed, mut reused) = (0, 0);
     for seed in 0..12 {
         let mut random = Random(seed);
-        let mut recorded = random_tree(&mut random);
-        split_into_blocks(&mut recorded);
+        let recorded = random_tree(&mut random);
         let mut changed = recorded.clone();
         change(&mut changed, &mut random);
         let mut renderer = SceneRenderer::new(BACKGROUND);
@@ -141,7 +139,6 @@ fn targets_come_back_once_there_is_memory_for_them() -> Result<(), String> {
     for seed in 0..20 {
         let mut random = Random(seed);
         let mut artifact = random_tree(&mut random);
-        split_into_blocks(&mut artifact);
         let mut keeping = SceneRenderer::new(BACKGROUND);
         keeping.may_miss = true;
         keeping.draw(gpu, &artifact, &view, BUDGET)?;

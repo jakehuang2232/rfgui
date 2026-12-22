@@ -1,5 +1,5 @@
-use crate::view::compositor::property_tree::LayoutPositionNodeId;
-use crate::view::frame_graph::scene::groups::{GroupId, SnapNodeId};
+use crate::view::compositor::property_tree::{LayoutPositionNodeId, SnapNodeId};
+use crate::view::frame_graph::scene::groups::GroupId;
 
 pub(crate) type Resolved<T> = Result<T, ResolveError>;
 

@@ -2,9 +2,7 @@ use super::*;
 
 #[test]
 fn error_wrapper_outer_shadow_records_before_active_subtree_and_excludes_inactive_slot() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, record_coverage_manifest,
-    };
+    use crate::view::paint::record_with_checked_metadata;
 
     let mut image = Image::new_with_id(0x9170, path_source("error-shadow-subtree"));
     let mut style = Style::new();
@@ -58,43 +56,19 @@ fn error_wrapper_outer_shadow_records_before_active_subtree_and_excludes_inactiv
     properties.sync(&arena, &roots);
     let mut generations = PaintGenerationTracker::default();
     generations.sync(&arena, &roots, &properties);
-    let record = |mode: CoverageRecordingMode| {
-        record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations)
-    };
-    let metadata = record(CoverageRecordingMode::MetadataOnly);
-    let full = record(CoverageRecordingMode::FullArtifact);
-    assert_eq!(
-        metadata
-            .items
-            .iter()
-            .map(|item| match item {
-                PaintCoverageItem::ArtifactChunk { chunk, .. } => chunk.owner,
-                other => panic!("unexpected coverage item: {other:?}"),
-            })
-            .collect::<Vec<_>>(),
-        vec![owner, error_root, error_child]
-    );
-    let PaintCoverageItem::ArtifactChunk {
-        chunk: metadata_chunk,
-        ..
-    } = &metadata.items[0]
-    else {
-        unreachable!()
-    };
-    let PaintCoverageItem::ArtifactChunk {
-        chunk: full_chunk,
-        ops: Some(ops),
-        ..
-    } = &full.items[0]
-    else {
-        unreachable!()
-    };
-    assert_eq!(metadata_chunk.payload_identity, full_chunk.payload_identity);
+    let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+    let owners: Vec<_> = artifact.chunks.iter().map(|chunk| chunk.owner).collect();
+    assert_eq!(owners, [owner, error_root, error_child]);
+    for inactive in [loading_root, loading_child] {
+        assert!(!owners.contains(&inactive));
+    }
+    let wrapper = &artifact.chunks[0];
     assert!(matches!(
-        &metadata_chunk.payload_identity,
+        &wrapper.payload_identity,
         crate::view::paint::PaintPayloadIdentity::PreparedShadows(shadows, _)
             if shadows.len() == 1
     ));
+    let ops = &artifact.ops[wrapper.op_range.clone()];
     assert!(matches!(
         ops.first(),
         Some(crate::view::paint::PaintOp::PreparedShadow(_))
@@ -103,11 +77,6 @@ fn error_wrapper_outer_shadow_records_before_active_subtree_and_excludes_inactiv
         ops.iter()
             .all(|op| !matches!(op, crate::view::paint::PaintOp::PreparedImage(_)))
     );
-    assert!(metadata.items.iter().all(|item| !matches!(
-        item,
-        PaintCoverageItem::ArtifactChunk { chunk, .. }
-            if chunk.owner == loading_root || chunk.owner == loading_child
-    )));
 }
 
 #[test]
@@ -171,7 +140,7 @@ fn ready_image_media_with_outer_shadow_records_typed_shadow_prefix() {
         .record_shadow_paint_artifact(owner, Default::default(), revision, &arena, &context)
         .expect("ready shadow Image artifact");
     assert_eq!(
-        artifact.chunks[0].payload_identity,
+        artifact.metadata.payload_identity,
         metadata.payload_identity
     );
     assert!(
@@ -263,10 +232,7 @@ fn ready_image_media_with_outer_shadow_records_typed_shadow_prefix() {
 
 #[test]
 fn ready_image_exact_self_clip_shadow_metadata_and_full_are_canonical() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, PaintPayloadIdentity,
-        record_coverage_manifest,
-    };
+    use crate::view::paint::{PaintPayloadIdentity, record_with_checked_metadata};
 
     let (mut arena, owner, ..) = prepared_ready_image(
         0x9191,
@@ -338,44 +304,21 @@ fn ready_image_exact_self_clip_shadow_metadata_and_full_are_canonical() {
         "state={state:?} context={direct_context:?}"
     );
     drop(node);
-    let record = |mode: CoverageRecordingMode| {
-        record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations)
+    let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+    let [chunk] = artifact.chunks.as_slice() else {
+        panic!("one native chunk: {:?}", artifact.chunks)
     };
-    let metadata_manifest = record(CoverageRecordingMode::MetadataOnly);
-    let full = record(CoverageRecordingMode::FullArtifact);
-    let [
-        PaintCoverageItem::ArtifactChunk {
-            chunk: metadata, ..
-        },
-    ] = metadata_manifest.items.as_slice()
-    else {
-        panic!(
-            "exact clipped Image metadata must remain one native chunk: {:?}",
-            metadata_manifest.items
-        )
-    };
-    let [
-        PaintCoverageItem::ArtifactChunk {
-            chunk: full_chunk,
-            ops: Some(ops),
-            ..
-        },
-    ] = full.items.as_slice()
-    else {
-        panic!("exact clipped Image full recording must remain one chunk")
-    };
-    assert_eq!(metadata.payload_identity, full_chunk.payload_identity);
     assert!(matches!(
-        &metadata.payload_identity,
+        &chunk.payload_identity,
         PaintPayloadIdentity::ImageWithShadows(_, shadows, _) if shadows.len() == 1
     ));
     assert!(matches!(
-        ops.first(),
+        artifact.ops.first(),
         Some(crate::view::paint::PaintOp::PreparedShadow(_))
     ));
     assert!(matches!(
-        ops.last(),
+        artifact.ops.last(),
         Some(crate::view::paint::PaintOp::PreparedImage(_))
     ));
-    assert!(full_chunk.properties.clip.is_some());
+    assert!(chunk.properties.clip.is_some());
 }

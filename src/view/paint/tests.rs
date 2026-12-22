@@ -30,7 +30,7 @@ use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::scene::targets::{DrawState, Entry};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::node_arena::{Node, NodeArena, NodeKey};
-use crate::view::paint::scene_adapter::recorded_frame::RecordedFrame;
+use crate::view::paint::scene_recorder::SceneRecorder;
 use crate::view::render_pass::draw_rect_pass::{
     DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectRenderMode,
 };
@@ -793,20 +793,12 @@ impl ElementTrait for CustomLeafPaintHost {
     }
 }
 
-#[derive(Clone, Copy)]
-enum MalformedChunk {
-    Valid,
-    Transparent,
-}
-
-struct MalformedRecordingHost {
+struct CountingHost {
     id: u64,
-    malformed: MalformedChunk,
-    capability_calls: Arc<AtomicUsize>,
     full_records: Arc<AtomicUsize>,
 }
 
-impl Layoutable for MalformedRecordingHost {
+impl Layoutable for CountingHost {
     fn measure(&mut self, _constraints: LayoutConstraints, _arena: &mut NodeArena) {}
     fn place(&mut self, _placement: LayoutPlacement, _arena: &mut NodeArena) {}
     fn measured_size(&self) -> (f32, f32) {
@@ -816,9 +808,9 @@ impl Layoutable for MalformedRecordingHost {
     fn set_layout_height(&mut self, _height: f32) {}
 }
 
-impl EventTarget for MalformedRecordingHost {}
+impl EventTarget for CountingHost {}
 
-impl MalformedRecordingHost {
+impl CountingHost {
     fn metadata(
         &self,
         owner: NodeKey,
@@ -849,7 +841,7 @@ impl MalformedRecordingHost {
     }
 }
 
-impl ElementTrait for MalformedRecordingHost {
+impl ElementTrait for CountingHost {
     fn stable_id(&self) -> u64 {
         self.id
     }
@@ -877,12 +869,7 @@ impl ElementTrait for MalformedRecordingHost {
         _deferred_phase_root: bool,
         _recording_context: &PaintRecordingContext,
     ) -> ShadowPaintRecordingCapability {
-        self.capability_calls.fetch_add(1, Ordering::Relaxed);
-        if matches!(self.malformed, MalformedChunk::Transparent) {
-            ShadowPaintRecordingCapability::Transparent
-        } else {
-            ShadowPaintRecordingCapability::Recordable
-        }
+        ShadowPaintRecordingCapability::Recordable
     }
     fn record_shadow_paint_metadata(
         &self,
@@ -901,23 +888,11 @@ impl ElementTrait for MalformedRecordingHost {
         revision: PaintContentRevision,
         _arena: &NodeArena,
         _recording_context: &PaintRecordingContext,
-    ) -> Option<PaintArtifact> {
+    ) -> Option<RecordedChunk> {
         self.full_records.fetch_add(1, Ordering::Relaxed);
-        let chunk = self.metadata(owner, properties, revision);
-        Some(PaintArtifact {
-            chunks: vec![PaintChunk {
-                frame: crate::view::paint::PaintChunkFrame::Viewport,
-                id: chunk.id,
-                owner: chunk.owner,
-                op_range: 0..0,
-                bounds: chunk.bounds,
-                properties: chunk.properties,
-                content_revision: chunk.content_revision,
-                payload_identity: chunk.payload_identity,
-            }]
-            .into(),
-            ops: Vec::new().into(),
-            owner_nodes: Vec::new(),
+        Some(RecordedChunk {
+            metadata: self.metadata(owner, properties, revision),
+            ops: Vec::new(),
         })
     }
 }
@@ -948,9 +923,7 @@ fn custom_wrapper_fixture(
     (arena, root, child, properties, generations)
 }
 
-fn malformed_host(
-    malformed: MalformedChunk,
-) -> (
+fn counting_host() -> (
     NodeArena,
     NodeKey,
     Arc<AtomicUsize>,
@@ -961,28 +934,13 @@ fn malformed_host(
     let mut arena = new_test_arena();
     let root = commit_element(
         &mut arena,
-        Box::new(MalformedRecordingHost {
+        Box::new(CountingHost {
             id: 45,
-            malformed,
-            capability_calls: Arc::new(AtomicUsize::new(0)),
             full_records: full_records.clone(),
         }),
     );
     let (properties, generations) = sync_identity(&arena, &[root]);
     (arena, root, full_records, properties, generations)
-}
-
-fn rect_phase_op(x: f32, color: [f32; 4]) -> DrawRectOp {
-    DrawRectOp {
-        params: RectPassParams {
-            position: [x, 2.0],
-            size: [5.0, 7.0],
-            fill_color: color,
-            opacity: 1.0,
-            ..RectPassParams::default()
-        },
-        mode: crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly,
-    }
 }
 
 fn image_artifact() -> RecordedFrame {
@@ -999,7 +957,7 @@ fn image_artifact() -> RecordedFrame {
     whole_frame_artifact(&arena, &roots, &properties, &generations)
 }
 
-fn unique_synthetic_owner(artifact: &PaintArtifact) -> NodeKey {
+fn unique_synthetic_owner(artifact: &RecordedFrame) -> NodeKey {
     let mut arena = NodeArena::new();
     loop {
         let key = arena.insert(Node::new(Box::new(Element::new_with_id(
@@ -1032,7 +990,6 @@ fn add_inherited_contents_clip(
     artifact.owner_nodes.push(PaintOwnerSnapshot {
         owner,
         parent: None,
-        snap: crate::view::paint::PaintOwnerSnap::INHERIT,
         child_clip: None,
     });
     let id = ClipNodeId {
@@ -1078,7 +1035,7 @@ fn two_outer_shadows() -> Vec<BoxShadow> {
     ]
 }
 
-fn rect_ops(artifact: &PaintArtifact) -> impl Iterator<Item = &DrawRectOp> {
+fn rect_ops(artifact: &RecordedFrame) -> impl Iterator<Item = &DrawRectOp> {
     artifact.ops.iter().filter_map(|op| match op {
         PaintOp::DrawRect(rect) => Some(rect),
         _ => None,
@@ -2117,7 +2074,7 @@ fn prepared_nested_inline_span_tree() -> (NodeArena, Vec<NodeKey>, Vec<NodeKey>)
     )
 }
 
-fn first_text_color_bits(artifact: &PaintArtifact) -> [u32; 4] {
+fn first_text_color_bits(artifact: &RecordedFrame) -> [u32; 4] {
     artifact
         .ops
         .iter()

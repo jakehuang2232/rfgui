@@ -6,14 +6,15 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ExcludeReason, LayerGroup, Masks, SectionEffect};
-use crate::view::compositor::property_tree::{ClipNodeId, EffectNodeId, TransformNodeId};
+use crate::view::compositor::property_tree::{
+    ClipNodeId, EffectNodeId, SnapNodeId, TransformNodeId,
+};
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::child_clips::ChildClips;
-use crate::view::frame_graph::scene::groups::{GroupRefs, SnapNodeId};
+use crate::view::frame_graph::scene::groups::GroupRefs;
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::error::{ResolveError, Resolved};
-use crate::view::frame_graph::scene::resolve::properties::PropertySource;
-use crate::view::frame_graph::scene::snap_chain::SnapChain;
+use crate::view::frame_graph::scene::resolve::properties::{self, PropertySource};
 use crate::view::node_arena::NodeKey;
 
 /// The owners around something whose child clips do not apply to it.
@@ -42,8 +43,8 @@ type Place = (
     Option<EffectNodeId>,
 );
 
-pub(super) struct Paths<'a> {
-    snap_chain: &'a SnapChain,
+pub(super) struct Paths<'a, P> {
+    properties: &'a P,
     child_clips: &'a ChildClips,
     host_offset: [f32; 2],
     lines: FxHashMap<SnapNodeId, Resolved<Line>>,
@@ -57,10 +58,10 @@ pub(super) struct Paths<'a> {
 /// in, and the memory of what it escapes.
 type MaskPlace = (SnapNodeId, Option<NodeKey>, *const NodeKey);
 
-impl<'a> Paths<'a> {
-    pub(super) fn new<C>(scene: &'a Scene<C>, host_offset: [f32; 2]) -> Self {
+impl<'a, P: PropertySource> Paths<'a, P> {
+    pub(super) fn new<C>(scene: &'a Scene<C>, properties: &'a P, host_offset: [f32; 2]) -> Self {
         Self {
-            snap_chain: scene.snap_chain(),
+            properties,
             child_clips: scene.child_clips(),
             host_offset,
             lines: FxHashMap::default(),
@@ -73,7 +74,7 @@ impl<'a> Paths<'a> {
 
     /// The groups that apply to a segment, outermost first. An outer owner's
     /// come first; one owner's transform is outside its effect.
-    pub(super) fn path<P: PropertySource>(
+    pub(super) fn path(
         &mut self,
         resolver: &mut Resolver<'_, P>,
         groups: &GroupRefs,
@@ -115,8 +116,7 @@ impl<'a> Paths<'a> {
         let Some(snap) = snap.filter(|snap| Some(snap.0) != within) else {
             return Ok(Rc::clone(&self.nothing));
         };
-        let node = self.snap_chain.get(snap);
-        let node = node.ok_or(ResolveError::Missing(snap.into()))?;
+        let node = properties::snap(self.properties, snap)?;
         let Some(parent) = node.parent else {
             return Ok(Rc::clone(&self.nothing));
         };
@@ -141,7 +141,7 @@ impl<'a> Paths<'a> {
 
     /// The owners whose child clips do not apply to what is right under
     /// `replace`, the nearest clip that replaces what is above it.
-    pub(super) fn escaped<P: PropertySource>(
+    pub(super) fn escaped(
         &mut self,
         resolver: &Resolver<'_, P>,
         replace: Option<ClipNodeId>,
@@ -157,7 +157,7 @@ impl<'a> Paths<'a> {
         escaped
     }
 
-    fn trace_escaped<P: PropertySource>(
+    fn trace_escaped(
         &mut self,
         resolver: &Resolver<'_, P>,
         replace: ClipNodeId,
@@ -177,7 +177,7 @@ impl<'a> Paths<'a> {
         Ok(escaped.into())
     }
 
-    fn trace<P: PropertySource>(
+    fn trace(
         &mut self,
         resolver: &mut Resolver<'_, P>,
         groups: &GroupRefs,
@@ -217,7 +217,7 @@ impl<'a> Paths<'a> {
         Ok(layers.into())
     }
 
-    fn layer<P: PropertySource>(
+    fn layer(
         &mut self,
         resolver: &mut Resolver<'_, P>,
         group: LayerGroup,
@@ -260,8 +260,7 @@ impl<'a> Paths<'a> {
             if !seen.insert(id) {
                 return Err(ResolveError::Cyclic(id.into()));
             }
-            let node = self.snap_chain.get(id);
-            cursor = node.ok_or(ResolveError::Missing(id.into()))?.parent;
+            cursor = properties::snap(self.properties, id)?.parent;
             line.push(id.0);
         }
         Ok(line.into())

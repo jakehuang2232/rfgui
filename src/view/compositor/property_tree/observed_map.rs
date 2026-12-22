@@ -139,7 +139,7 @@ impl<K, V> DerefMut for ObservedMap<K, V> {
 }
 
 #[derive(Clone, PartialEq)]
-pub(crate) struct PropertyStoreStamp([Stamp; 7]);
+pub(crate) struct PropertyStoreStamp([Stamp; 8]);
 #[derive(Clone)]
 pub(crate) struct GenerationStoreStamp([Stamp; 3]);
 impl PropertyTrees {
@@ -176,6 +176,7 @@ impl PropertyTrees {
             self.effects.stamp(),
             self.scrolls.stamp(),
             self.states.stamp(),
+            self.snaps.stamp(),
         ])
     }
     /// Whether no property has been written since `stamp` was taken.
@@ -187,6 +188,7 @@ impl PropertyTrees {
             && self.effects.is_at(&stamp.0[4])
             && self.scrolls.is_at(&stamp.0[5])
             && self.states.is_at(&stamp.0[6])
+            && self.snaps.is_at(&stamp.0[7])
     }
     /// All writes since the supplied stamp, including removals and changes to
     /// raw snapshots without generation bumps. None requires a complete read.
@@ -222,6 +224,9 @@ impl PropertyTrees {
         })?;
         self.states.changed_since(&old.0[6], |owner| {
             owners.insert(owner);
+        })?;
+        self.snaps.changed_since(&old.0[7], |id| {
+            owners.insert(id.0);
         })?;
         let owners = Arc::new(owners);
         *self.recent_write_query.borrow_mut() = Some(WriteQuery {

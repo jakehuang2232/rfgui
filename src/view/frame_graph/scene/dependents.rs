@@ -9,15 +9,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::child_clips::ChildClips;
 use super::delta::SceneDelta;
-use super::groups::{GroupRefs, SnapNodeId};
+use super::groups::GroupRefs;
 use super::resolve::properties::PropertySource;
-use super::snap_chain::{SnapChain, SnapNode};
 use super::{OrderItem, Scene, SegmentId};
 use crate::view::compositor::property_tree::{
     ClipNodeId, ClipNodeRole, ClipNodeSnapshot, EffectNodeId, EffectNodeSnapshot,
-    LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId, ScrollNodeSnapshot,
-    SpatialPositionReference, TransformNodeId, TransformNodeSnapshot, VisualOffsetNodeId,
-    VisualOffsetNodeSnapshot,
+    LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId, ScrollNodeSnapshot, SnapNode,
+    SnapNodeId, SpatialPositionReference, TransformNodeId, TransformNodeSnapshot,
+    VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::node_arena::NodeKey;
 
@@ -100,11 +99,7 @@ impl Dependents {
             use SceneDelta::*;
             matches!(
                 delta,
-                InsertSegment { .. }
-                    | RemoveSegment { .. }
-                    | Regroup { .. }
-                    | Snap { .. }
-                    | ChildClip { .. }
+                InsertSegment { .. } | RemoveSegment { .. } | Regroup { .. } | ChildClip { .. }
             )
         });
         let changes = of_groups.count() + written.map_or(0, FxHashSet::len);
@@ -119,7 +114,6 @@ impl Dependents {
 
         let nodes = Nodes {
             properties,
-            snap_chain: scene.snap_chain(),
             child_clips: scene.child_clips(),
         };
         let mut reached = FxHashSet::default();
@@ -154,15 +148,12 @@ impl Dependents {
             }
         }
 
-        let snapped = deltas.iter().filter_map(|delta| match *delta {
-            SceneDelta::Snap {
-                node: SnapNodeId(owner),
-            }
-            | SceneDelta::ChildClip { owner } => Some(owner),
+        let clipped = deltas.iter().filter_map(|delta| match *delta {
+            SceneDelta::ChildClip { owner } => Some(owner),
             _ => None,
         });
         let mut pending = Vec::new();
-        for owner in snapped.chain(written.iter().copied()) {
+        for owner in clipped.chain(written.iter().copied()) {
             // Read for the first time now, there is nothing to compare with.
             if !was_current || self.refresh(&nodes, owner) {
                 pending.push(owner);
@@ -305,7 +296,6 @@ impl Dependents {
 
 struct Nodes<'a, P> {
     properties: &'a P,
-    snap_chain: &'a SnapChain,
     child_clips: &'a ChildClips,
 }
 
@@ -324,7 +314,7 @@ impl<P: PropertySource> Nodes<'_, P> {
             layout_position: properties.layout_position(LayoutPositionNodeId(owner)),
             visual_offset: properties.visual_offset(VisualOffsetNodeId(owner)),
             paint_clip: properties.paint_clip(owner),
-            snap: self.snap_chain.get(SnapNodeId(owner)).copied(),
+            snap: properties.snap(SnapNodeId(owner)),
             clips_children: self.child_clips.get(owner).is_some(),
             groups: (groups != OwnerGroups::NONE).then(|| Box::new(groups)),
         }

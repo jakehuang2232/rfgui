@@ -464,9 +464,8 @@ impl Element {
         owner: crate::view::node_arena::NodeKey,
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
-        arena: &crate::view::node_arena::NodeArena,
-    ) -> Option<crate::view::paint::PaintArtifact> {
-        use crate::view::paint::{PaintArtifact, PaintChunk, PaintOp};
+    ) -> Option<crate::view::paint::RecordedChunk> {
+        use crate::view::paint::{PaintOp, RecordedChunk};
         if !self.layout_state.should_render {
             return None;
         }
@@ -479,26 +478,7 @@ impl Element {
             .collect::<Vec<_>>();
         let metadata = Self::self_paint_metadata(owner, properties, content_revision, &prepared);
         ops.extend(prepared.decoration.into_iter().map(PaintOp::DrawRect));
-        Some(PaintArtifact {
-            chunks: vec![PaintChunk {
-                frame: crate::view::paint::PaintChunkFrame::Viewport,
-                id: metadata.id,
-                owner: metadata.owner,
-                op_range: 0..ops.len(),
-                bounds: metadata.bounds,
-                properties: metadata.properties,
-                content_revision: metadata.content_revision,
-                payload_identity: metadata.payload_identity,
-            }]
-            .into(),
-            ops: ops.into(),
-            owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                child_clip: None,
-            }],
-        })
+        Some(RecordedChunk { metadata, ops })
     }
 
     pub(super) fn record_shadow_node_paint_metadata(

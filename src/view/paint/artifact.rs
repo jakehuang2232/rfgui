@@ -7,8 +7,10 @@ use crate::view::ImageSampling;
 use crate::view::base_component::{Rect, ScrollbarOverlayWitness, ScrollbarPaintStateWitness};
 use crate::view::compositor::property_tree::PropertyTreeState;
 use crate::view::compositor::property_tree::{
-    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, LayoutPositionNodeId, ScrollNodeId,
+    ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, SnapNodeId,
 };
+use crate::view::frame_graph::scene::child_clips::ChildClip;
+use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame};
 use crate::view::node_arena::NodeKey;
 use crate::view::render_pass::draw_rect_pass::{
     GradientKindGpu, GradientPaint, RectPassParams, RectRenderMode,
@@ -93,138 +95,11 @@ pub(crate) struct PaintTextSelectionWitness {
     pub(crate) fill: [f32; 4],
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct PaintArtifact {
-    pub(crate) chunks: super::shared_sequence::SharedSequence<PaintChunk>,
-    pub(crate) ops: super::shared_sequence::SharedSequence<PaintOp>,
-    /// Canonical frame-traversal ownership topology for every chunk owner and
-    /// its transitive ancestors, each after its parent. Roots are explicitly
-    /// parentless even if the same arena node has an out-of-scope parent.
-    pub(crate) owner_nodes: Vec<PaintOwnerSnapshot>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PaintOwnerSnapshot {
-    pub(crate) owner: NodeKey,
-    pub(crate) parent: Option<NodeKey>,
-    pub(crate) snap: PaintOwnerSnap,
-    pub(crate) child_clip: Option<PaintChildClip>,
-}
-
-impl PaintOwnerSnapshot {
-    /// Whether it says where the owner is in the viewport, so that a move of
-    /// the owner changes it.
-    pub(crate) fn is_in_viewport_space(&self) -> bool {
-        let snap = &self.snap;
-        snap.frame.is_none() && snap.points_bits != [None, None]
-            || self.child_clip.is_some_and(|clip| clip.frame.is_none())
-    }
-}
-
-/// The rectangle an owner clips its contents to, which can be round. Clips
-/// without round corners that move with their owner are in the property trees
-/// as well.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PaintChildClip {
-    /// What the rectangle is relative to: the layout frame the owner paints
-    /// in, or the viewport with everything scrolled to zero.
-    pub(crate) frame: Option<LayoutPositionNodeId>,
-    /// The scroll the owner is in.
-    pub(crate) scroll: Option<ScrollNodeId>,
-    rect_bits: [u32; 4],
-    radii_bits: [u32; 4],
-}
-
-impl PaintChildClip {
-    /// `mask` relative to the frame the owner paints in, if it returns exactly
-    /// to itself from there.
-    pub(crate) fn new(
-        mask: &RetainedChildMaskPlan,
-        owner: PropertyTreeState,
-        arena: &crate::view::node_arena::NodeArena,
-    ) -> Self {
-        let local = mask.rect_in_layout_frame(arena, &owner);
-        let rect = local.unwrap_or(mask.bounds);
-        Self {
-            frame: owner.layout_position.filter(|_| local.is_some()),
-            scroll: owner.scroll,
-            rect_bits: [rect.x, rect.y, rect.width, rect.height].map(f32::to_bits),
-            radii_bits: mask.radii.map(f32::to_bits),
-        }
-    }
-
-    /// X, y, width and height.
-    pub(crate) fn rect(&self) -> [f32; 4] {
-        self.rect_bits.map(f32::from_bits)
-    }
-
-    /// Top left, top right, bottom right, bottom left.
-    pub(crate) fn radii(&self) -> [f32; 4] {
-        self.radii_bits.map(f32::from_bits)
-    }
-}
-
-/// Where an owner meets the pixel grid. Recording never snaps: drawing
-/// applies each owner's snap along the owner chain, so an owner paints at its
-/// parent's snapped paint offset plus its own snap corrections.
-///
-/// Each point, in order, snaps the paint offset reaching it. Points are
-/// relative to the origin of `frame`: the layout frame the owner's paint
-/// state names (its own, or its nearest framed ancestor's), so they move
-/// with the owner, or the viewport without one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PaintOwnerSnap {
-    pub(crate) frame: Option<LayoutPositionNodeId>,
-    pub(crate) points_bits: [Option<[u32; 2]>; 2],
-}
-
-impl PaintOwnerSnap {
-    /// Paints at its parent's paint offset.
-    pub(crate) const INHERIT: Self = Self {
-        frame: None,
-        points_bits: [None, None],
-    };
-
-    /// The snap of `host`, relative to the layout frame `frame`. A point that
-    /// does not return exactly to itself from that frame is kept in viewport
-    /// space instead, so drawing snaps the very value layout produced.
-    pub(crate) fn observe<H: crate::view::base_component::ElementTrait + ?Sized>(
-        host: &H,
-        arena: &crate::view::node_arena::NodeArena,
-        frame: Option<LayoutPositionNodeId>,
-    ) -> Self {
-        let points = host.paint_snap_points(arena);
-        if points == [None, None] {
-            return Self::INHERIT;
-        }
-        let viewport = Self {
-            frame: None,
-            points_bits: points.map(|point| point.map(|point| point.map(f32::to_bits))),
-        };
-        let Some((frame, frame_node)) = frame.and_then(|frame| Some((frame, arena.get(frame.0)?)))
-        else {
-            return viewport;
-        };
-        let bounds = frame_node.element.box_model_snapshot();
-        let origin = [bounds.x, bounds.y];
-        let mut points_bits = [None; 2];
-        for (relative, point) in points_bits.iter_mut().zip(points) {
-            let Some(point) = point else {
-                continue;
-            };
-            let local = [point[0] - origin[0], point[1] - origin[1]];
-            if [origin[0] + local[0], origin[1] + local[1]].map(f32::to_bits)
-                != point.map(f32::to_bits)
-            {
-                return viewport;
-            }
-            *relative = Some(local.map(f32::to_bits));
-        }
-        Self {
-            frame: Some(frame),
-            points_bits,
-        }
-    }
+/// One chunk and the commands it draws.
+#[derive(Clone, Debug)]
+pub(crate) struct RecordedChunk {
+    pub(crate) metadata: PaintChunkMetadata,
+    pub(crate) ops: Vec<PaintOp>,
 }
 
 /// The frame a chunk's geometry — bounds, payload identity and commands — is
@@ -242,21 +117,6 @@ pub(crate) enum PaintChunkFrame {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PaintChunk {
-    pub(crate) id: PaintChunkId,
-    pub(crate) owner: NodeKey,
-    pub(crate) op_range: Range<usize>,
-    pub(crate) frame: PaintChunkFrame,
-    pub(crate) bounds: Rect,
-    /// Observational identity only in this slice. Property trees do not drive
-    /// rendering until transform/clip/effect coverage is complete.
-    pub(crate) properties: PropertyTreeState,
-    /// Of what this chunk draws. Group effects are not part of it.
-    pub(crate) content_revision: PaintContentRevision,
-    pub(crate) payload_identity: PaintPayloadIdentity,
-}
-
-#[derive(Clone, Debug)]
 pub(crate) struct PaintChunkMetadata {
     pub(crate) id: PaintChunkId,
     pub(crate) owner: NodeKey,
@@ -265,6 +125,23 @@ pub(crate) struct PaintChunkMetadata {
     pub(crate) properties: PropertyTreeState,
     pub(crate) content_revision: PaintContentRevision,
     pub(crate) payload_identity: PaintPayloadIdentity,
+}
+
+impl PaintChunkMetadata {
+    /// Bit for bit, so that both have the same commands.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        let bounds = |chunk: &Self| {
+            let bounds = chunk.bounds;
+            [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits)
+        };
+        self.id == other.id
+            && self.owner == other.owner
+            && self.frame == other.frame
+            && self.properties == other.properties
+            && self.content_revision == other.content_revision
+            && bounds(self) == bounds(other)
+            && self.payload_identity == other.payload_identity
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -351,6 +228,33 @@ impl RetainedChildMaskPlan {
 
     pub(crate) fn overflow_children(&self) -> &[NodeKey] {
         &self.overflow_children
+    }
+
+    /// What `owner`, which paints under `properties`, clips its contents to:
+    /// relative to the frame it paints in if that is exact, or else to the
+    /// viewport with everything scrolled to zero.
+    pub(crate) fn child_clip(
+        &self,
+        owner: NodeKey,
+        properties: PropertyTreeState,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> ChildClip {
+        let local = self.rect_in_layout_frame(arena, &properties);
+        let rect = local.unwrap_or(self.bounds);
+        ChildClip {
+            groups: GroupRefs {
+                scroll: properties.scroll,
+                layout_position: properties.layout_position.filter(|_| local.is_some()),
+                frame: match local {
+                    Some(_) => SegmentFrame::Layout,
+                    None => SegmentFrame::Viewport,
+                },
+                snap: Some(SnapNodeId(owner)),
+                ..GroupRefs::default()
+            },
+            rect: crate::ui::Rect::new(rect.x, rect.y, rect.width, rect.height),
+            radii: self.radii,
+        }
     }
 }
 

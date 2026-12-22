@@ -649,7 +649,7 @@ impl ElementTrait for Text {
         content_revision: crate::view::paint::PaintContentRevision,
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::PaintArtifact>> {
+    ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::RecordedChunk>> {
         if recording_context.inside_text_area && !self.is_paint_visible() {
             return None;
         }
@@ -668,8 +668,8 @@ impl ElementTrait for Text {
                 .into_iter()
                 .map(crate::view::paint::PaintOp::DrawRect)
                 .collect::<Vec<_>>();
-            before_children.push(crate::view::paint::PaintArtifact {
-                chunks: vec![crate::view::paint::PaintChunk {
+            before_children.push(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,
                     id: crate::view::paint::PaintChunkId {
                         owner,
@@ -679,20 +679,12 @@ impl ElementTrait for Text {
                         role: crate::view::paint::PaintChunkRole::SelectionUnderlay,
                     },
                     owner,
-                    op_range: 0..ops.len(),
                     bounds: selection.bounds,
                     properties,
                     content_revision,
                     payload_identity,
-                }]
-                .into(),
-                ops: ops.into(),
-                owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                    owner,
-                    parent: None,
-                    snap: crate::view::paint::PaintOwnerSnap::INHERIT,
-                    child_clip: None,
-                }],
+                },
+                ops,
             });
         }
         let payload_identity =
@@ -703,8 +695,8 @@ impl ElementTrait for Text {
             .cloned()
             .map(crate::view::paint::PaintOp::PreparedText)
             .collect::<Vec<_>>();
-        before_children.push(crate::view::paint::PaintArtifact {
-            chunks: vec![crate::view::paint::PaintChunk {
+        before_children.push(crate::view::paint::RecordedChunk {
+            metadata: crate::view::paint::PaintChunkMetadata {
                 frame: crate::view::paint::PaintChunkFrame::Viewport,
                 id: crate::view::paint::PaintChunkId {
                     owner,
@@ -714,20 +706,12 @@ impl ElementTrait for Text {
                     role: crate::view::paint::PaintChunkRole::TextGlyphs,
                 },
                 owner,
-                op_range: 0..ops.len(),
                 bounds: glyph_bounds,
                 properties,
                 content_revision,
                 payload_identity,
-            }]
-            .into(),
-            ops: ops.into(),
-            owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: crate::view::paint::PaintOwnerSnap::INHERIT,
-                child_clip: None,
-            }],
+            },
+            ops,
         });
         Some(crate::view::paint::PaintNodePlan {
             before_children,
@@ -776,7 +760,7 @@ impl ElementTrait for Text {
         content_revision: crate::view::paint::PaintContentRevision,
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintArtifact> {
+    ) -> Option<crate::view::paint::RecordedChunk> {
         if recording_context.inside_text_area && !self.is_paint_visible() {
             return None;
         }
@@ -792,8 +776,8 @@ impl ElementTrait for Text {
             .cloned()
             .map(crate::view::paint::PaintOp::PreparedText)
             .collect::<Vec<_>>();
-        Some(crate::view::paint::PaintArtifact {
-            chunks: vec![crate::view::paint::PaintChunk {
+        Some(crate::view::paint::RecordedChunk {
+            metadata: crate::view::paint::PaintChunkMetadata {
                 frame: crate::view::paint::PaintChunkFrame::Viewport,
                 id: crate::view::paint::PaintChunkId {
                     owner,
@@ -803,20 +787,12 @@ impl ElementTrait for Text {
                     role: crate::view::paint::PaintChunkRole::TextGlyphs,
                 },
                 owner,
-                op_range: 0..ops.len(),
                 bounds: payload_bounds,
                 properties,
                 content_revision,
                 payload_identity,
-            }]
-            .into(),
-            ops: ops.into(),
-            owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: crate::view::paint::PaintOwnerSnap::INHERIT,
-                child_clip: None,
-            }],
+            },
+            ops,
         })
     }
 

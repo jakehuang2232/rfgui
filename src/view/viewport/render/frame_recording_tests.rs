@@ -8,6 +8,7 @@ use crate::view::base_component::{
 };
 use crate::view::compositor::{PaintGenerationTracker, PropertyTrees};
 use crate::view::node_arena::{NodeArena, NodeKey};
+use crate::view::paint::record_with_checked_metadata;
 use crate::view::test_support::{commit_child, commit_element, measure_and_place, new_test_arena};
 use crate::view::{ImageSource, SvgSource, image_resource};
 use std::sync::Arc;
@@ -78,31 +79,6 @@ fn synced_paint_state(
     let mut generations = PaintGenerationTracker::default();
     generations.sync(arena, roots, &properties);
     (properties, generations)
-}
-
-/// A metadata pass and a full recording agree on what there is.
-fn assert_manifests_match(
-    label: &str,
-    arena: &NodeArena,
-    roots: &[NodeKey],
-    properties: &PropertyTrees,
-    generations: &PaintGenerationTracker,
-) {
-    use crate::view::paint::CoverageRecordingMode::{FullArtifact, MetadataOnly};
-    let [metadata, full] = [MetadataOnly, FullArtifact].map(|mode| {
-        crate::view::paint::record_coverage_manifest(
-            arena,
-            roots,
-            true,
-            mode,
-            properties,
-            generations,
-        )
-    });
-    assert!(
-        crate::view::paint::canonical_manifest_matches_for_test(&metadata, &full),
-        "{label}"
-    );
 }
 
 fn observe_compositor_state(

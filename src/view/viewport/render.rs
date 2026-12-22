@@ -963,14 +963,6 @@ impl Viewport {
                 )
                 .expect("surface present sink should register");
         }
-        crate::view::paint::work_profile::count(
-            "record_replays",
-            self.compositor.recording_cache.hits,
-        );
-        crate::view::paint::work_profile::count(
-            "record_misses",
-            self.compositor.recording_cache.misses,
-        );
         timings.build_graph_ms = phase_clock.checkpoint_ms();
         crate::view::paint::work_profile::finish(frame_number as u64, timings.build_graph_ms);
 

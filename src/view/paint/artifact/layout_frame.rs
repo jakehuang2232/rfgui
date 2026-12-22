@@ -345,76 +345,32 @@ pub(crate) fn metadata_plan_in_layout_frame(
     }
 }
 
-fn chunk_metadata(chunk: &PaintChunk) -> PaintChunkMetadata {
-    PaintChunkMetadata {
-        id: chunk.id,
-        owner: chunk.owner,
-        frame: chunk.frame,
-        bounds: chunk.bounds,
-        properties: chunk.properties,
-        content_revision: chunk.content_revision,
-        payload_identity: chunk.payload_identity.clone(),
-    }
-}
-
-/// The command form of [`metadata_plan_in_layout_frame`]: each single-chunk
-/// artifact takes exactly the frame its metadata takes, and its commands are
-/// translated with it. `None` means a command disagrees with its own payload
-/// identity after translation.
+/// The command form of [`metadata_plan_in_layout_frame`]: each chunk takes
+/// exactly the frame its metadata takes, and its commands are translated with
+/// it. `None` means a command disagrees with its own payload identity after
+/// translation.
 pub(crate) fn artifact_plan_in_layout_frame(
-    plan: PaintNodePlan<PaintArtifact>,
+    plan: PaintNodePlan<RecordedChunk>,
     arena: &crate::view::node_arena::NodeArena,
-) -> Option<PaintNodePlan<PaintArtifact>> {
+) -> Option<PaintNodePlan<RecordedChunk>> {
     let _profile = crate::view::paint::work_profile::scope("artifact_plan_in_layout_frame");
-    let localize = |artifacts: Vec<PaintArtifact>| -> Option<Vec<PaintArtifact>> {
-        artifacts
-            .into_iter()
-            .map(|artifact| {
-                let [chunk] = artifact.chunks.as_slice() else {
-                    return Some(artifact);
-                };
-                let Some(origin) = live_layout_frame_origin(arena, &chunk.properties) else {
-                    return Some(artifact);
-                };
-                let Some(local) = chunk_metadata(chunk).in_layout_frame(origin) else {
-                    return Some(artifact);
-                };
-                let to_local = [-origin[0], -origin[1]];
-                let ops = artifact
-                    .ops
-                    .iter()
-                    .map(|op| super::super::localize_artifact_surface_op(op, to_local))
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()?;
-                (local
-                    .payload_identity
-                    .rebuild_from_localized_ops(&ops)
-                    .as_ref()
-                    == Some(&local.payload_identity))
-                .then_some(())?;
-                let mut chunks = super::super::shared_sequence::SharedSequence::new();
-                chunks.push(PaintChunk {
-                    frame: PaintChunkFrame::Layout,
-                    bounds: local.bounds,
-                    payload_identity: local.payload_identity,
-                    ..chunk.clone()
-                });
-                let mut local_ops = super::super::shared_sequence::SharedSequence::new();
-                for op in ops {
-                    local_ops.push(op);
-                }
-                Some(PaintArtifact {
-                    chunks,
-                    ops: local_ops,
-                    ..artifact
-                })
-            })
-            .collect()
+    let localize = |chunk: RecordedChunk| {
+        let Some((origin, metadata)) = live_layout_frame_origin(arena, &chunk.metadata.properties)
+            .and_then(|origin| Some((origin, chunk.metadata.in_layout_frame(origin)?)))
+        else {
+            return Some(chunk);
+        };
+        let to_local = [-origin[0], -origin[1]];
+        let ops = chunk.ops.iter();
+        let ops = ops.map(|op| super::super::localize_artifact_surface_op(op, to_local));
+        let ops: Vec<_> = ops.collect::<Result<_, _>>().ok()?;
+        let identity = metadata.payload_identity.rebuild_from_localized_ops(&ops);
+        (identity.as_ref() == Some(&metadata.payload_identity))
+            .then_some(RecordedChunk { metadata, ops })
     };
+    let localize = |chunks: Vec<_>| chunks.into_iter().map(localize).collect::<Option<_>>();
     Some(PaintNodePlan {
         before_children: localize(plan.before_children)?,
         after_children: localize(plan.after_children)?,
     })
 }
-
-impl PaintChunk {}

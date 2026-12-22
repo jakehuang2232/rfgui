@@ -51,7 +51,7 @@ impl ScenePlanner {
         if last_view != Some(*view) {
             reach = Reach::Everything;
         }
-        let mut resolver = Resolver::new(nodes, scene.snap_chain(), view.scale);
+        let mut resolver = Resolver::new(nodes, view.scale);
         let changes = Changes {
             deltas,
             reach: &reach,

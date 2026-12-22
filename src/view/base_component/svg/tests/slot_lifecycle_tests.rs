@@ -47,10 +47,7 @@ fn svg_replaces_inactive_loading_and_active_error_slots_atomically() {
 
 #[test]
 fn loading_and_error_wrappers_record_active_subtree_in_canonical_order() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, PaintNodePhase, PaintPropertyScope,
-        record_coverage_manifest,
-    };
+    use crate::view::paint::{PaintNodePhase, PaintPropertyScope, record_with_checked_metadata};
 
     for (index, state) in [ActiveSlot::Loading, ActiveSlot::Error]
         .into_iter()
@@ -89,7 +86,7 @@ fn loading_and_error_wrappers_record_active_subtree_in_canonical_order() {
             crate::view::paint::PaintChunkRole::SelfDecoration
         );
         assert_eq!(
-            artifact.chunks[0].payload_identity,
+            artifact.metadata.payload_identity,
             metadata.payload_identity
         );
         assert!(matches!(
@@ -114,39 +111,11 @@ fn loading_and_error_wrappers_record_active_subtree_in_canonical_order() {
         properties.sync(&arena, &roots);
         let mut generations = PaintGenerationTracker::default();
         generations.sync(&arena, &roots, &properties);
-        let record = |mode: CoverageRecordingMode| {
-            record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations)
-        };
-        let metadata_manifest = record(CoverageRecordingMode::MetadataOnly);
-        let full_manifest = record(CoverageRecordingMode::FullArtifact);
-        let summarize = |manifest: &crate::view::paint::PaintCoverageManifest| {
-            manifest
-                .items
-                .iter()
-                .map(|item| match item {
-                    PaintCoverageItem::ArtifactChunk { chunk, .. } => (
-                        chunk.owner,
-                        chunk.id.scope,
-                        chunk.id.phase,
-                        chunk.id.slot,
-                        chunk.id.role,
-                        chunk.payload_identity.clone(),
-                    ),
-                    other => panic!("unexpected coverage item: {other:?}"),
-                })
-                .collect::<Vec<_>>()
-        };
-        let metadata_summary = summarize(&metadata_manifest);
-        assert_eq!(metadata_summary, summarize(&full_manifest));
-        assert_eq!(
-            metadata_summary
-                .iter()
-                .map(|(owner, ..)| *owner)
-                .collect::<Vec<_>>(),
-            vec![owner, active_root, active_child]
-        );
-        assert!(metadata_summary.iter().all(|(recorded, ..)| {
-            *recorded != inactive_root && *recorded != inactive_child
-        }));
+        let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+        let owners: Vec<_> = artifact.chunks.iter().map(|chunk| chunk.owner).collect();
+        assert_eq!(owners, [owner, active_root, active_child]);
+        for inactive in [inactive_root, inactive_child] {
+            assert!(!owners.contains(&inactive));
+        }
     }
 }

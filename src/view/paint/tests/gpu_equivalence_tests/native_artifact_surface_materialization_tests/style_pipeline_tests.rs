@@ -151,7 +151,7 @@ impl StyleFixture {
         );
     }
 
-    fn artifact(&self) -> crate::view::paint::scene_adapter::recorded_frame::RecordedFrame {
+    fn artifact(&self) -> crate::view::paint::RecordedFrame {
         record_surface_dag_frame_artifact(
             &self.arena,
             &[self.root],

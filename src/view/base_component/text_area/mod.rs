@@ -1329,15 +1329,14 @@ impl ElementTrait for TextArea {
         content_revision: crate::view::paint::PaintContentRevision,
         arena: &crate::view::node_arena::NodeArena,
         _recording_context: &crate::view::paint::PaintRecordingContext,
-    ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::PaintArtifact>> {
+    ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::RecordedChunk>> {
         let payload = self.prepared_plain_shadow_text_payload(arena, [0.0, 0.0]);
         let mut before_children = Vec::with_capacity(2);
         if let Some(selection) = payload.selection {
             let payload_identity =
                 crate::view::paint::PaintPayloadIdentity::prepared_rects(selection.ops.iter())?;
-            let op_count = selection.ops.len();
-            before_children.push(crate::view::paint::PaintArtifact {
-                chunks: vec![crate::view::paint::PaintChunk {
+            before_children.push(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,
                     id: crate::view::paint::PaintChunkId {
                         owner,
@@ -1347,30 +1346,22 @@ impl ElementTrait for TextArea {
                         role: crate::view::paint::PaintChunkRole::SelectionUnderlay,
                     },
                     owner,
-                    op_range: 0..op_count,
                     bounds: selection.bounds,
                     properties: contents_properties,
                     content_revision,
                     payload_identity,
-                }]
-                .into(),
+                },
                 ops: selection
                     .ops
                     .into_iter()
                     .map(crate::view::paint::PaintOp::DrawRect)
                     .collect(),
-                owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                    owner,
-                    parent: None,
-                    snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                    child_clip: None,
-                }],
             });
         }
         if let Some(op) = payload.glyph_op {
             let payload_identity = crate::view::paint::PaintPayloadIdentity::prepared_texts([&op]);
-            before_children.push(crate::view::paint::PaintArtifact {
-                chunks: vec![crate::view::paint::PaintChunk {
+            before_children.push(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,
                     id: crate::view::paint::PaintChunkId {
                         owner,
@@ -1380,29 +1371,20 @@ impl ElementTrait for TextArea {
                         role: crate::view::paint::PaintChunkRole::TextGlyphs,
                     },
                     owner,
-                    op_range: 0..1,
                     bounds: payload.glyph_bounds,
                     properties: contents_properties,
                     content_revision,
                     payload_identity,
-                }]
-                .into(),
-                ops: vec![crate::view::paint::PaintOp::PreparedText(op)].into(),
-                owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                    owner,
-                    parent: None,
-                    snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                    child_clip: None,
-                }],
+                },
+                ops: vec![crate::view::paint::PaintOp::PreparedText(op)],
             });
         }
         let mut after_children = Vec::with_capacity(2);
         if let Some(decoration) = payload.decoration {
             let payload_identity =
                 crate::view::paint::PaintPayloadIdentity::prepared_rects(decoration.ops.iter())?;
-            let op_count = decoration.ops.len();
-            after_children.push(crate::view::paint::PaintArtifact {
-                chunks: vec![crate::view::paint::PaintChunk {
+            after_children.push(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,
                     id: crate::view::paint::PaintChunkId {
                         owner,
@@ -1412,31 +1394,23 @@ impl ElementTrait for TextArea {
                         role: crate::view::paint::PaintChunkRole::TextDecoration,
                     },
                     owner,
-                    op_range: 0..op_count,
                     bounds: decoration.bounds,
                     properties: contents_properties,
                     content_revision,
                     payload_identity,
-                }]
-                .into(),
+                },
                 ops: decoration
                     .ops
                     .into_iter()
                     .map(crate::view::paint::PaintOp::DrawRect)
                     .collect(),
-                owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                    owner,
-                    parent: None,
-                    snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                    child_clip: None,
-                }],
             });
         }
         if let Some(caret) = payload.caret {
             let payload_identity =
                 crate::view::paint::PaintPayloadIdentity::prepared_rects([&caret.op])?;
-            after_children.push(crate::view::paint::PaintArtifact {
-                chunks: vec![crate::view::paint::PaintChunk {
+            after_children.push(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,
                     id: crate::view::paint::PaintChunkId {
                         owner,
@@ -1446,20 +1420,12 @@ impl ElementTrait for TextArea {
                         role: crate::view::paint::PaintChunkRole::Caret,
                     },
                     owner,
-                    op_range: 0..1,
                     bounds: caret.bounds,
                     properties: contents_properties,
                     content_revision,
                     payload_identity,
-                }]
-                .into(),
-                ops: vec![crate::view::paint::PaintOp::DrawRect(caret.op)].into(),
-                owner_nodes: vec![crate::view::paint::PaintOwnerSnapshot {
-                    owner,
-                    parent: None,
-                    snap: crate::view::paint::PaintOwnerSnap::observe(self, arena, None),
-                    child_clip: None,
-                }],
+                },
+                ops: vec![crate::view::paint::PaintOp::DrawRect(caret.op)],
             });
         }
         if before_children.is_empty() && after_children.is_empty() {

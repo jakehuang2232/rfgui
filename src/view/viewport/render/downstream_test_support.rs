@@ -286,7 +286,7 @@ impl Viewport {
                 .offscreen_render_target_pool
                 .created_texture_count()
                 - allocations_before,
-            command_replays: self.compositor.recording_cache.hits,
+            command_replays: self.compositor.scene_frames.recorder.stats.replays(),
             texture,
             resident_rasters,
             texture_bytes,

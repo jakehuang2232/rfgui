@@ -55,7 +55,7 @@ fn ready_svg_media_with_outer_shadow_records_typed_shadow_prefix() {
         .record_shadow_paint_artifact(owner, Default::default(), revision, &arena, &context)
         .expect("ready shadow SVG artifact");
     assert_eq!(
-        artifact.chunks[0].payload_identity,
+        artifact.metadata.payload_identity,
         metadata.payload_identity
     );
     assert!(
@@ -149,10 +149,7 @@ fn ready_svg_media_with_outer_shadow_records_typed_shadow_prefix() {
 
 #[test]
 fn ready_svg_exact_self_clip_shadow_metadata_and_full_are_canonical() {
-    use crate::view::paint::{
-        CoverageRecordingMode, PaintCoverageItem, PaintPayloadIdentity,
-        record_coverage_manifest,
-    };
+    use crate::view::paint::{PaintPayloadIdentity, record_with_checked_metadata};
 
     let mut svg = freeze_ready_svg(0x93b1, unique_svg("ready-exact-self-clip-shadow"), 1.0);
     let mut style = Style::new();
@@ -199,44 +196,21 @@ fn ready_svg_exact_self_clip_shadow_metadata_and_full_are_canonical() {
     properties.sync(&arena, &roots);
     let mut generations = PaintGenerationTracker::default();
     generations.sync(&arena, &roots, &properties);
-    let record = |mode: CoverageRecordingMode| {
-        record_coverage_manifest(&arena, &roots, true, mode, &properties, &generations)
+    let artifact = record_with_checked_metadata(&arena, &roots, &properties, &generations);
+    let [chunk] = artifact.chunks.as_slice() else {
+        panic!("one native chunk: {:?}", artifact.chunks)
     };
-    let metadata_manifest = record(CoverageRecordingMode::MetadataOnly);
-    let full = record(CoverageRecordingMode::FullArtifact);
-    let [
-        PaintCoverageItem::ArtifactChunk {
-            chunk: metadata, ..
-        },
-    ] = metadata_manifest.items.as_slice()
-    else {
-        panic!(
-            "exact clipped Svg metadata must remain one native chunk: {:?}",
-            metadata_manifest.items
-        )
-    };
-    let [
-        PaintCoverageItem::ArtifactChunk {
-            chunk: full_chunk,
-            ops: Some(ops),
-            ..
-        },
-    ] = full.items.as_slice()
-    else {
-        panic!("exact clipped Svg full recording must remain one chunk")
-    };
-    assert_eq!(metadata.payload_identity, full_chunk.payload_identity);
     assert!(matches!(
-        &metadata.payload_identity,
+        &chunk.payload_identity,
         PaintPayloadIdentity::SvgWithShadows(_, shadows, _) if shadows.len() == 1
     ));
     assert!(matches!(
-        ops.first(),
+        artifact.ops.first(),
         Some(crate::view::paint::PaintOp::PreparedShadow(_))
     ));
     assert!(matches!(
-        ops.last(),
+        artifact.ops.last(),
         Some(crate::view::paint::PaintOp::PreparedSvg(_))
     ));
-    assert!(full_chunk.properties.clip.is_some());
+    assert!(chunk.properties.clip.is_some());
 }

@@ -79,36 +79,18 @@ pub(super) fn append_metadata(
     }
 }
 
-/// Both cold recording and materialization on a cache miss use this path.
 pub(super) fn owner_artifacts(
-    plan: Option<PaintNodePlan<PaintArtifact>>,
+    plan: Option<PaintNodePlan<RecordedChunk>>,
     arena: &NodeArena,
     owner: NodeKey,
     properties: PropertyTreeState,
     revision: PaintContentRevision,
-) -> Option<PaintNodePlan<PaintArtifact>> {
+) -> Option<PaintNodePlan<RecordedChunk>> {
     let mut plan = plan.unwrap_or_default();
     if let Some((meta, op)) = decoration(arena, owner, properties, revision) {
-        plan.after_children.push(PaintArtifact {
-            chunks: vec![PaintChunk {
-                id: meta.id,
-                owner,
-                op_range: 0..1,
-                frame: meta.frame,
-                bounds: meta.bounds,
-                properties,
-                content_revision: revision,
-                payload_identity: meta.payload_identity,
-            }]
-            .into(),
-            ops: vec![PaintOp::DrawRect(op)].into(),
-            owner_nodes: vec![PaintOwnerSnapshot {
-                owner,
-                parent: None,
-                snap: PaintOwnerSnap::INHERIT,
-                child_clip: None,
-            }],
-            ..Default::default()
+        plan.after_children.push(RecordedChunk {
+            metadata: meta,
+            ops: vec![PaintOp::DrawRect(op)],
         });
     }
     super::artifact_plan_in_layout_frame(plan, arena)

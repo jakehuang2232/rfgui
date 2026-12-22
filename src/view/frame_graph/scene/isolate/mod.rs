@@ -255,9 +255,7 @@ impl Isolator {
                     updated.extend(scene.parent(OrderItem::Command(command)));
                 }
                 // These reach segments.
-                SceneDelta::Regroup { .. }
-                | SceneDelta::Snap { .. }
-                | SceneDelta::ChildClip { .. } => {}
+                SceneDelta::Regroup { .. } | SceneDelta::ChildClip { .. } => {}
             }
         }
         let segments = &mut self.segments;
@@ -274,7 +272,10 @@ impl Isolator {
             return ChangedRuns::Some(segments.runs_of(&updated));
         }
         segments.check(scene, resolver, view, &updated, has_new_order);
-        let old = std::mem::replace(&mut self.isolation, segments.cut(scene, view));
+        let old = std::mem::replace(
+            &mut self.isolation,
+            segments.cut(scene, resolver.properties(), view),
+        );
         decide::decide(scene, resolver, view, &mut self.isolation, fades_exactly);
         // A segment that is left out now, or no longer, moves the others.
         let segment = |run: &Run| run.segment;
