@@ -15,9 +15,9 @@ use crate::view::raster_cost::texture_desc_payload_bytes;
 
 impl Viewport {
     /// What the frame does with each target, or `None` if the root target
-    /// shows it already, which takes that it `is_root_kept`. `claim` is asked whether the
-    /// cache has room for that many bytes, and `input` which GPU source a
-    /// command shows.
+    /// shows it already, which takes that it `is_root_kept`. `claim` is asked
+    /// whether the cache has room for that many bytes, and `input` which GPU
+    /// source a command shows, if it is one that shows any.
     pub(crate) fn plan_scene_targets<C>(
         &mut self,
         scene: &Scene<C>,
@@ -25,7 +25,7 @@ impl Viewport {
         view: &View,
         (format, is_root_kept): (wgpu::TextureFormat, bool),
         mut claim: impl FnMut(u64) -> bool,
-        input: impl Fn(&C) -> Option<GpuPaintSource>,
+        input: impl Fn(&C) -> Option<Option<GpuPaintSource>>,
     ) -> Option<Vec<TargetUse>> {
         let desc = |raster: &Raster| target_texture(raster, format);
         let pool = &self.frame.offscreen_render_target_pool;

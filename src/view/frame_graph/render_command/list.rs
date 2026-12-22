@@ -185,6 +185,10 @@ impl CommandList {
         viewport: &mut Viewport,
         mut reason: impl FnMut(&Self, usize) -> Option<&'static str>,
     ) -> bool {
+        // Nearly always there is none, and nothing to collect.
+        if !(0..self.len()).any(|position| reason(self, position).is_some()) {
+            return false;
+        }
         let reasons: Vec<_> = (0..self.len())
             .map(|position| Some((self.name(position), reason(self, position)?)))
             .collect();

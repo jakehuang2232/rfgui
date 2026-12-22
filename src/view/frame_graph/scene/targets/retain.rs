@@ -8,10 +8,12 @@
 //! What a texture holds counts from the moment the frame that drew it is
 //! submitted. A frame that is not leaves nothing to rely on.
 
+use std::rc::Rc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::raster::Raster;
-use super::{Composite, Draw, DrawState, Entry, Targets};
+use super::{Composite, Draw, DrawState, Entry, EntryList, Target, Targets};
 use crate::view::frame_graph::scene::isolate::SectionKey;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{MaskEdge, Scene};
@@ -55,7 +57,8 @@ pub(crate) struct RetainedTargets<I> {
 
 /// What the frame around a target provides.
 pub(crate) struct Supply<'a, C, I> {
-    /// What a command reads this frame.
+    /// What a command reads this frame. `None` is for a command that never
+    /// reads anything, as long as it is the same.
     pub input: &'a dyn Fn(&C) -> Option<I>,
     /// Asked once for each target, inner ones first, whether its texture fits
     /// into what may be kept.
@@ -69,7 +72,7 @@ pub(crate) struct Supply<'a, C, I> {
 struct Root<I> {
     size: [u32; 2],
     scale: f32,
-    steps: Vec<Step<I>>,
+    drawn: Drawn<I>,
     /// The last submitted frame drew these steps.
     is_held: bool,
     is_drawn: bool,
@@ -81,15 +84,29 @@ struct Record<I> {
     version: u64,
     size: [u32; 2],
     scale: f32,
-    steps: Vec<Step<I>>,
+    drawn: Drawn<I>,
     /// The texture holds this version.
     is_held: bool,
     /// The open frame draws this version into the texture.
     is_drawn: bool,
 }
 
+/// What a target was last drawn from, and what the last frame would have
+/// drawn, which can differ by less than can be seen.
+struct Drawn<I> {
+    /// One for each of `entries`.
+    steps: Vec<Step<I>>,
+    /// The last frame's.
+    entries: Rc<Vec<Entry>>,
+    /// The steps that depend on more than their entry and its command.
+    open: Vec<usize>,
+    /// Not all steps are the last frame's.
+    has_drifted: bool,
+}
+
 /// An [`Entry`] with everything that decides its pixels. Steps are the same
 /// when the target moves by whole pixels with all it holds.
+#[derive(PartialEq)]
 enum Step<I> {
     Draw {
         state: DrawState,
@@ -146,11 +163,9 @@ impl<I: PartialEq> RetainedTargets<I> {
 
         // What a target shows comes before it, so it has its version by then.
         for target in &targets.targets {
-            let steps = self.steps(scene, &target.entries, supply.input);
-            self.update(target.key, &target.raster, steps);
+            self.update(scene, target, supply.input);
         }
-        let steps = self.steps(scene, &targets.root, supply.input);
-        if self.update_root(view, steps) && supply.root_is_kept {
+        if self.update_root(scene, view, &targets.root, supply.input) && supply.root_is_kept {
             return (None, released);
         }
         self.is_open = true;
@@ -223,70 +238,165 @@ impl<I: PartialEq> RetainedTargets<I> {
     }
 
     /// Whether the last submitted frame drew the same.
-    fn update_root(&mut self, view: &View, steps: Vec<Step<I>>) -> bool {
+    fn update_root<C>(
+        &mut self,
+        scene: &Scene<C>,
+        view: &View,
+        entries: &EntryList,
+        input: &dyn Fn(&C) -> Option<I>,
+    ) -> bool {
         let (size, scale) = (view.target_size, view.scale);
-        if let Some(root) = &mut self.root
-            && (root.size, root.scale) == (size, scale)
-            && are_same(&root.steps, &steps, f64::from(scale))
-        {
-            root.is_drawn = true;
-            return root.is_held;
-        }
+        let reader = Reader {
+            scene,
+            input,
+            records: &self.records,
+        };
+        let root = self.root.take();
+        let root = root.filter(|root| (root.size, root.scale) == (size, scale));
+        let (is_held, drawn) = match root {
+            Some(mut root) => {
+                let is_same = reader.update(&mut root.drawn, entries, scale);
+                (root.is_held && is_same, root.drawn)
+            }
+            None => (false, reader.read(entries)),
+        };
         self.root = Some(Root {
             size,
             scale,
-            steps,
-            is_held: false,
+            drawn,
+            is_held,
             is_drawn: true,
         });
-        false
+        is_held
     }
 
-    fn update(&mut self, key: SectionKey, raster: &Raster, steps: Vec<Step<I>>) {
-        let &Raster { size, scale, .. } = raster;
-        let mut texture = None;
-        if let Some(record) = self.records.get(&key) {
-            // The old steps stay, so that small moves do not add up.
-            if (record.size, record.scale) == (size, scale)
-                && are_same(&record.steps, &steps, f64::from(scale))
-            {
-                return;
-            }
-            texture = Some(record.texture);
-        }
-        self.last_version += 1;
-        let texture = texture.unwrap_or_else(|| {
-            self.last_texture += 1;
-            TargetTexture(self.last_texture)
-        });
-        let record = Record {
-            texture,
-            version: self.last_version,
-            size,
-            scale,
-            steps,
-            is_held: false,
-            is_drawn: false,
+    fn update<C>(&mut self, scene: &Scene<C>, target: &Target, input: &dyn Fn(&C) -> Option<I>) {
+        let Raster { size, scale, .. } = target.raster;
+        // Nothing shows itself, so the others are enough to read from.
+        let old = self.records.remove(&target.key);
+        let reader = Reader {
+            scene,
+            input,
+            records: &self.records,
         };
-        self.records.insert(key, record);
+        let record = match old {
+            Some(mut record) if (record.size, record.scale) == (size, scale) => {
+                if !reader.update(&mut record.drawn, &target.entries, scale) {
+                    self.last_version += 1;
+                    record.version = self.last_version;
+                    record.is_held = false;
+                }
+                record
+            }
+            old => {
+                let drawn = reader.read(&target.entries);
+                self.last_version += 1;
+                let texture = old.map(|record| record.texture).unwrap_or_else(|| {
+                    self.last_texture += 1;
+                    TargetTexture(self.last_texture)
+                });
+                Record {
+                    texture,
+                    version: self.last_version,
+                    size,
+                    scale,
+                    drawn,
+                    is_held: false,
+                    is_drawn: false,
+                }
+            }
+        };
+        self.records.insert(target.key, record);
+    }
+}
+
+/// Makes steps from entries.
+struct Reader<'a, C, I> {
+    scene: &'a Scene<C>,
+    input: &'a dyn Fn(&C) -> Option<I>,
+    /// Of every target the entries show.
+    records: &'a FxHashMap<SectionKey, Record<I>>,
+}
+
+impl<C, I: PartialEq> Reader<'_, C, I> {
+    fn read(&self, list: &EntryList) -> Drawn<I> {
+        let steps = self.steps(list);
+        let open = steps.iter().enumerate();
+        let open = open.filter_map(|(index, step)| step.is_open().then_some(index));
+        Drawn {
+            open: open.collect(),
+            steps,
+            entries: Rc::clone(&list.entries),
+            has_drifted: false,
+        }
     }
 
-    fn steps<C>(
-        &self,
-        scene: &Scene<C>,
-        entries: &[Entry],
-        input: &dyn Fn(&C) -> Option<I>,
-    ) -> Vec<Step<I>> {
+    /// Whether the list draws the same. If it does the old steps stay, so
+    /// that small moves do not add up.
+    fn update(&self, drawn: &mut Drawn<I>, list: &EntryList, scale: f32) -> bool {
+        let scale = f64::from(scale);
+        let places: &[usize] = match &list.change {
+            _ if Rc::ptr_eq(&list.entries, &drawn.entries) => &[],
+            Some(change) if Rc::ptr_eq(&change.before, &drawn.entries) => &change.places,
+            _ => {
+                let new = self.read(list);
+                if !are_same(&drawn.steps, &new.steps, scale) {
+                    *drawn = new;
+                    return false;
+                }
+                drawn.entries = new.entries;
+                drawn.open = new.open;
+                drawn.has_drifted = true;
+                return true;
+            }
+        };
+        drawn.entries = Rc::clone(&list.entries);
+        let mut are_same = true;
+        let mut has_new_kinds = false;
+        let mut has_drifted = drawn.has_drifted;
+        let mut read = |index: usize| {
+            let (Some(entry), Some(old)) = (list.get(index), drawn.steps.get_mut(index)) else {
+                return;
+            };
+            let new = self.step(entry);
+            has_new_kinds |= new.is_open() != old.is_open();
+            if old.is_same(&new, scale) {
+                has_drifted |= *old != new;
+            } else {
+                *old = new;
+                are_same = false;
+            }
+        };
+        places.iter().copied().for_each(&mut read);
+        for &index in &drawn.open {
+            // Read above already.
+            if places.binary_search(&index).is_err() {
+                read(index);
+            }
+        }
+        drawn.has_drifted = has_drifted;
+        // What is drawn again is drawn where everything is now.
+        if !are_same && (has_drifted || has_new_kinds) {
+            *drawn = self.read(list);
+        }
+        are_same
+    }
+
+    fn steps(&self, entries: &[Entry]) -> Vec<Step<I>> {
+        entries.iter().map(|entry| self.step(entry)).collect()
+    }
+
+    fn step(&self, entry: &Entry) -> Step<I> {
         let draw = |draw: &Draw, mask| {
-            let command = scene.command(draw.command);
+            let command = self.scene.command(draw.command);
             Step::Draw {
                 state: draw.state,
                 mask,
                 content: command.map(|command| command.content),
-                input: command.and_then(|command| input(&command.params)),
+                input: command.and_then(|command| (self.input)(&command.params)),
             }
         };
-        let step = |entry: &Entry| match entry {
+        match entry {
             Entry::Draw(it) => draw(it, None),
             Entry::PushMask(it) => draw(it, Some(MaskEdge::Push)),
             Entry::PopMask(it) => draw(it, Some(MaskEdge::Pop)),
@@ -298,12 +408,11 @@ impl<I: PartialEq> RetainedTargets<I> {
                 }
             }
             Entry::Layer(layer) => Step::Layer {
-                steps: self.steps(scene, &layer.entries, input),
+                steps: self.steps(&layer.entries),
                 scissor: layer.scissor,
                 stencil: layer.stencil,
             },
-        };
-        entries.iter().map(step).collect()
+        }
     }
 }
 
@@ -326,6 +435,14 @@ fn are_same<I: PartialEq>(old: &[Step<I>], new: &[Step<I>], scale: f64) -> bool 
 }
 
 impl<I: PartialEq> Step<I> {
+    /// Whether it can change while its entry and the command do not.
+    fn is_open(&self) -> bool {
+        match self {
+            Self::Draw { input, .. } => input.is_some(),
+            Self::Composite { .. } | Self::Layer { .. } => true,
+        }
+    }
+
     fn is_same(&self, new: &Self, scale: f64) -> bool {
         match (self, new) {
             (

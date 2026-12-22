@@ -54,7 +54,7 @@ pub(crate) fn draw_scene(
     });
     let plan = GpuPaintPlan::new(used, view.max_texture_dimension, &mut claim);
     let input = |op: &PaintOp| match op {
-        PaintOp::PreparedGpu(op) => plan.sources.get(&op.source.id.get()).cloned(),
+        PaintOp::PreparedGpu(op) => Some(plan.sources.get(&op.source.id.get()).cloned()),
         _ => None,
     };
     let root_target = (format, is_kept);

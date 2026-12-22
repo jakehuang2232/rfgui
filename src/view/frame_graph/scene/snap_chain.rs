@@ -9,12 +9,23 @@ use crate::view::compositor::property_tree::LayoutPositionNodeId;
 
 /// One owner's snap points. Each, in order, snaps the paint offset reaching
 /// it. An owner without points paints at its parent's offset.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct SnapNode {
     pub parent: Option<SnapNodeId>,
     /// The layout frame the points are relative to; `None` is the viewport.
     pub frame: Option<LayoutPositionNodeId>,
     pub points: [Option<[f32; 2]>; 2],
+}
+
+/// Bit for bit, as positions are derived.
+impl PartialEq for SnapNode {
+    fn eq(&self, other: &Self) -> bool {
+        let bits = |node: &Self| {
+            node.points
+                .map(|point| point.map(|at| at.map(f32::to_bits)))
+        };
+        (self.parent, self.frame, bits(self)) == (other.parent, other.frame, bits(other))
+    }
 }
 
 #[derive(Clone, Debug, Default)]

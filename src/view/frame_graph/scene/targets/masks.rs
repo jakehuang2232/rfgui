@@ -25,7 +25,7 @@ pub(super) fn pair<C>(scene: &Scene<C>, runs: &[Run], items: &[Item]) -> Masks {
         };
         let run = &runs[run];
         let owner = scene.groups(run.segment).and_then(|groups| groups.snap);
-        for &command in &run.commands {
+        for &command in run.commands.iter() {
             let mask = scene.command(command).and_then(|found| found.traits.mask);
             match mask {
                 None => {}

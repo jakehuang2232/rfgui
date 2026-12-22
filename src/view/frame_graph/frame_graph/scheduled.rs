@@ -41,7 +41,9 @@ pub(crate) use cache::ScheduledCache;
 /// Stands for a command list where passes are named.
 pub(super) const LIST_PASS_NAME: &str = "CommandList";
 
-/// A graph that is ready to execute.
+/// A graph that is ready to execute. It has to stay until the frame is
+/// submitted: it owns what the recorded draws read, and destroys it when
+/// dropped.
 pub(crate) struct ScheduledGraph {
     pub(crate) schedule: Schedule,
     /// By the scheduled pass that draws them.

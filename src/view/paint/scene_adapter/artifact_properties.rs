@@ -1,7 +1,7 @@
 //! Property nodes read from an artifact's snapshots, for artifacts made by
 //! hand.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::view::compositor::property_tree::{
     ClipNodeId, ClipNodeSnapshot, EffectNodeId, EffectNodeSnapshot, LayoutPositionNodeId,
@@ -38,6 +38,31 @@ impl ArtifactProperties {
                 .collect(),
         }
     }
+
+    /// The owners with other nodes than in `old`.
+    pub(crate) fn written_since(&self, old: &Self) -> FxHashSet<NodeKey> {
+        let changes = [
+            changed(&self.transforms, &old.transforms, |id| id.0),
+            changed(&self.clips, &old.clips, |id| id.owner),
+            changed(&self.effects, &old.effects, |id| id.0),
+            changed(&self.scrolls, &old.scrolls, |id| id.0),
+            changed(&self.layout_positions, &old.layout_positions, |id| id.0),
+            changed(&self.visual_offsets, &old.visual_offsets, |id| id.0),
+            changed(&self.paint_clips, &old.paint_clips, |owner| *owner),
+        ];
+        changes.into_iter().flatten().collect()
+    }
+}
+
+/// The owners of the entries that differ.
+pub(crate) fn changed<K: Copy + Eq + std::hash::Hash, V: PartialEq>(
+    new: &FxHashMap<K, V>,
+    old: &FxHashMap<K, V>,
+    owner: impl Fn(&K) -> NodeKey,
+) -> Vec<NodeKey> {
+    let ids = new.keys().chain(old.keys());
+    let ids = ids.filter(|id| new.get(id) != old.get(id));
+    ids.map(owner).collect()
 }
 
 fn by_id<K: Eq + std::hash::Hash, N: Copy>(nodes: &[N], id: impl Fn(&N) -> K) -> FxHashMap<K, N> {

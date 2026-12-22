@@ -14,23 +14,27 @@ pub(crate) mod raster;
 pub(crate) mod retain;
 mod surfaces;
 
+use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
+
 use super::bounds::Bounds;
-use super::isolate::{Isolation, SectionKey};
+use super::isolate::{ChangedRuns, Isolation, SectionKey};
 use super::resolve::properties::PropertySource;
 use super::resolve::{Resolver, SegmentPlacement};
 use super::view::View;
 use super::{CommandId, Scene};
-use lists::{Drawn, List, Receiver, ReceiverKind};
+use lists::{Drawn, KeptList, Receiver, ReceiverKind};
 use raster::Raster;
-use surfaces::Surface;
+use surfaces::{Item, Surface};
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Targets {
     /// Drawn into the root target.
-    pub root: Vec<Entry>,
+    pub root: EntryList,
     /// Every other target that shows, before the one that composites it.
     pub targets: Vec<Target>,
     pub dead: Vec<(SectionKey, DeadReason)>,
@@ -43,7 +47,39 @@ pub(crate) struct Targets {
 pub(crate) struct Target {
     pub key: SectionKey,
     pub raster: Raster,
-    pub entries: Vec<Entry>,
+    pub entries: EntryList,
+}
+
+/// What is drawn into a target, in order, and how that came about.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EntryList {
+    pub entries: Rc<Vec<Entry>>,
+    pub change: Option<ListChange>,
+}
+
+/// A list that differs from an earlier one only in some places.
+#[derive(Clone, Debug)]
+pub(crate) struct ListChange {
+    /// As long as the list itself.
+    pub before: Rc<Vec<Entry>>,
+    /// The places, in order. The entries there can be equal, and draw
+    /// something else all the same.
+    pub places: Vec<usize>,
+}
+
+impl std::ops::Deref for EntryList {
+    type Target = [Entry];
+
+    fn deref(&self) -> &[Entry] {
+        &self.entries
+    }
+}
+
+/// How it came about does not count.
+impl PartialEq for EntryList {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,73 +166,93 @@ pub(crate) struct Layer {
     pub stencil: u8,
 }
 
-/// `resolver` and `view` are the ones the scene was isolated with.
-pub(crate) fn plan<C, P: PropertySource>(
-    scene: &Scene<C>,
-    resolver: &mut Resolver<'_, P>,
-    view: &View,
-    isolation: &Isolation,
-) -> Targets {
-    let runs = &isolation.runs;
-    let root = Raster::root(view);
-    let (root_items, mut surfaces) = surfaces::dissolve(isolation);
-    surfaces::measure(scene, resolver, view, runs, &root, &mut surfaces);
+/// The targets of a scene, kept from frame to frame.
+#[derive(Default)]
+pub(super) struct TargetPlanner {
+    /// By target; the root target has no key.
+    lists: FxHashMap<Option<SectionKey>, KeptList>,
+    pub targets: Targets,
+}
 
-    let mut drawn = vec![Drawn::Nothing; surfaces.len()];
-    let mut entries = vec![Vec::new(); surfaces.len()];
-    let mut unpaired_masks = Vec::new();
-    let mut list = |receiver: Receiver<'_>, drawn: &mut [Drawn]| {
-        let List {
-            entries,
-            unpaired_masks: unpaired,
-        } = lists::list(scene, resolver, view, runs, &surfaces, receiver, drawn);
-        unpaired_masks.extend(unpaired);
-        entries
-    };
-    // What a target shows has its list first, so that nothing composites an
-    // empty target.
-    for (index, surface) in surfaces.iter().enumerate().rev() {
-        let Ok(geometry) = &surface.geometry else {
-            continue;
+impl TargetPlanner {
+    /// `resolver` and `view` are the ones the scene was isolated with, and
+    /// `changed` what differs from the last isolation.
+    pub(super) fn update<C, P: PropertySource>(
+        &mut self,
+        scene: &Scene<C>,
+        resolver: &mut Resolver<'_, P>,
+        view: &View,
+        isolation: &Isolation,
+        changed: &ChangedRuns,
+    ) {
+        let runs = &isolation.runs;
+        let root = Raster::root(view);
+        let (root_items, mut surfaces) = surfaces::dissolve(isolation);
+        surfaces::measure(scene, resolver, view, runs, &root, &mut surfaces);
+        let items: Vec<_> = surfaces
+            .iter_mut()
+            .map(|surface| std::mem::take(&mut surface.items))
+            .collect();
+
+        let mut old = std::mem::take(&mut self.lists);
+        let mut drawn = vec![Drawn::Nothing; surfaces.len()];
+        let mut entries = vec![EntryList::default(); surfaces.len()];
+        let mut unpaired_masks = Vec::new();
+        let mut list = |key, receiver: Receiver, items: Vec<Item>, drawn: &mut [Drawn]| {
+            let lists = lists::Lists {
+                scene,
+                view,
+                runs,
+                changed,
+                surfaces: &surfaces,
+            };
+            let kept = lists.list(resolver, receiver, items, old.remove(&key), drawn);
+            unpaired_masks.extend(&kept.unpaired_masks);
+            let entries = kept.entries.clone();
+            self.lists.insert(key, kept);
+            entries
         };
+        // What a target shows has its list first, so that nothing composites
+        // an empty target.
+        for ((index, surface), items) in surfaces.iter().enumerate().zip(items).rev() {
+            let Ok(geometry) = &surface.geometry else {
+                continue;
+            };
+            let receiver = Receiver {
+                raster: geometry.raster,
+                kind: ReceiverKind::Surface {
+                    boundary: surface.boundary,
+                },
+            };
+            entries[index] = list(Some(surface.key), receiver, items, &mut drawn);
+            if !entries[index].is_empty() {
+                drawn[index] = Drawn::Content;
+            }
+        }
         let receiver = Receiver {
-            raster: &geometry.raster,
-            items: &surface.items,
-            kind: ReceiverKind::Surface {
-                boundary: surface.boundary,
-            },
-        };
-        entries[index] = list(receiver, &mut drawn);
-        if !entries[index].is_empty() {
-            drawn[index] = Drawn::Content;
-        }
-    }
-    let root = list(
-        Receiver {
-            raster: &root,
-            items: &root_items,
+            raster: root,
             kind: ReceiverKind::Root,
-        },
-        &mut drawn,
-    );
+        };
+        let root = list(None, receiver, root_items, &mut drawn);
 
-    let fates = fates(&surfaces, &drawn);
-    let mut targets = Targets {
-        root,
-        unpaired_masks,
-        ..Targets::default()
-    };
-    for ((surface, fate), entries) in surfaces.iter().zip(fates).zip(entries).rev() {
-        match fate {
-            Ok(raster) => targets.targets.push(Target {
-                key: surface.key,
-                raster,
-                entries,
-            }),
-            Err(reason) => targets.dead.push((surface.key, reason)),
+        let fates = fates(&surfaces, &drawn);
+        let mut targets = Targets {
+            root,
+            unpaired_masks,
+            ..Targets::default()
+        };
+        for ((surface, fate), entries) in surfaces.iter().zip(fates).zip(entries).rev() {
+            match fate {
+                Ok(raster) => targets.targets.push(Target {
+                    key: surface.key,
+                    raster,
+                    entries,
+                }),
+                Err(reason) => targets.dead.push((surface.key, reason)),
+            }
         }
+        self.targets = targets;
     }
-    targets
 }
 
 /// A surface lives when its receiver does and composites it.

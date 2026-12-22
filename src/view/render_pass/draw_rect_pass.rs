@@ -152,9 +152,12 @@ pub(crate) struct RunRect {
     pub(crate) color_write_enabled: bool,
     pub(crate) render_mode: RectRenderMode,
     pub(crate) opaque_depth_order: Option<u32>,
+    /// Follows from the rest, once asked for.
+    pipeline_state: std::cell::OnceCell<RectPipelineState>,
 }
 
 /// The shader and fixed-function state one rectangle draws with.
+#[derive(Clone, Copy)]
 struct RectPipelineState {
     variant: RectShaderVariant,
     stencil_class: RectStencilClass,
@@ -528,6 +531,7 @@ impl DrawRectPass {
             color_write_enabled: self.color_write_enabled,
             render_mode: self.render_mode,
             opaque_depth_order: self.opaque_depth_order,
+            pipeline_state: std::cell::OnceCell::new(),
         }
     }
 }
@@ -574,6 +578,7 @@ impl RunRect {
             && let Some(clip_id) = self.pass_context.stencil_clip_id
         {
             self.stencil_mode = RectStencilMode::Test { clip_id };
+            self.pipeline_state.take();
         }
     }
 
@@ -623,6 +628,12 @@ impl RunRect {
     }
 
     fn pipeline_state(&self) -> RectPipelineState {
+        *self
+            .pipeline_state
+            .get_or_init(|| self.find_pipeline_state())
+    }
+
+    fn find_pipeline_state(&self) -> RectPipelineState {
         let variant = self.variant();
         let (stencil_class, stencil_reference) = stencil_class_and_reference(self.stencil_mode);
         let shape = RectShaderShape::detect(

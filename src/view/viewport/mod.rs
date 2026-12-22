@@ -364,7 +364,7 @@ struct FrameRuntime {
         crate::view::render_pass::shadow_module::ShadowTemplateKey,
         gpu_paint::ShadowTemplateResidency,
     >,
-    scene_targets: RetainedTargets<crate::view::gpu_paint::GpuPaintSource>,
+    scene_targets: RetainedTargets<Option<crate::view::gpu_paint::GpuPaintSource>>,
     surface_diagnostics: Vec<gpu_paint::SurfaceDiagnostic>,
     /// The nodes the last frame left out of its paint, already warned about.
     left_out_paint: FxHashSet<crate::view::node_arena::NodeKey>,

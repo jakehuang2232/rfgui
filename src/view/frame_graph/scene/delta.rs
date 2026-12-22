@@ -1,4 +1,5 @@
 use super::groups::GroupRefs;
+use super::groups::SnapNodeId;
 use super::{CommandId, OrderItem, SegmentId};
 
 /// One change the scene made. `after` is the item a new or moved one was put
@@ -29,11 +30,17 @@ pub(crate) enum SceneDelta {
     },
     UpdateContent {
         command: CommandId,
+        /// Its traits are other ones as well.
+        has_new_traits: bool,
     },
     Regroup {
         segment: SegmentId,
         old: GroupRefs,
         new: GroupRefs,
+    },
+    /// A node of the snap chain came, went or changed.
+    Snap {
+        node: SnapNodeId,
     },
 }
 

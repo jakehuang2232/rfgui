@@ -33,7 +33,7 @@ pub(super) enum Item {
 }
 
 /// What the sections drawn directly around something leave to it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Direct {
     pub shift: [f32; 2],
     pub opacity: f32,

@@ -9,17 +9,12 @@ use super::rect_instancing_tests::TextGpuCleanup;
 use super::*;
 use crate::ui::RsxNode;
 use crate::view::frame_graph::TextureDesc;
-use crate::view::frame_graph::scene::isolate::isolate;
-use crate::view::frame_graph::scene::resolve::Resolver;
-use crate::view::frame_graph::scene::targets::plan;
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::paint::planning_tests::exact_self_clip_shadow_artifact;
-use crate::view::paint::scene_adapter::SceneAdapter;
-use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
 use crate::view::paint::scene_adapter::draw::draw_scene;
-use crate::view::paint::scene_adapter::traits::fades_exactly;
 use crate::view::paint::tests::scene_tests::Random;
+use crate::view::paint::tests::scene_tests::frames::PlannedScene;
 use crate::view::paint::tests::scene_tests::planner::view;
 use crate::view::paint::tests::scene_tests::resolve_tests::{HOST_OFFSETS, INCOMING, recordings};
 use crate::view::paint::tests::scene_tests::targets_tests::{
@@ -52,7 +47,7 @@ pub(super) struct Renderers<'a> {
 /// A viewport and its scene. What the one keeps is about the other.
 struct SceneRenderer {
     viewport: Viewport,
-    adapter: SceneAdapter,
+    scene: PlannedScene,
     /// Whether frames may leave something out.
     may_miss: bool,
 }
@@ -61,7 +56,7 @@ impl SceneRenderer {
     fn new() -> Self {
         Self {
             viewport: Viewport::new(),
-            adapter: SceneAdapter::default(),
+            scene: PlannedScene::default(),
             may_miss: false,
         }
     }
@@ -73,12 +68,7 @@ impl SceneRenderer {
         view: &View,
         budget: u64,
     ) -> Result<(Vec<u8>, Vec<TargetUse>), String> {
-        assert_eq!(self.adapter.update(artifact).problems, []);
-        let scene = self.adapter.scene();
-        let properties = ArtifactProperties::new(artifact);
-        let mut resolver = Resolver::new(&properties, scene.snap_chain(), view.scale);
-        let isolation = isolate(scene, &mut resolver, view, fades_exactly);
-        let targets = plan(scene, &mut resolver, view, &isolation);
+        let (scene, targets) = self.scene.update(artifact, view);
 
         let [width, height] = view.target_size;
         let mut uses = Vec::new();
@@ -92,7 +82,7 @@ impl SceneRenderer {
             let color = graph.declare_texture::<()>(desc).handle().unwrap();
             let root = graph.add_target(color, BACKGROUND.map(f64::from));
             let root = (root, FORMAT, false);
-            uses = draw_scene(&mut graph, viewport, scene, &targets, view, root, budget).unwrap();
+            uses = draw_scene(&mut graph, viewport, scene, targets, view, root, budget).unwrap();
             add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
             let mut scheduled = graph
                 .compile_scheduled(viewport)

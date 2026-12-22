@@ -9,10 +9,10 @@ use rustc_hash::FxHashMap;
 use super::*;
 use crate::view::base_component::exact_logical_scissor_for_rect;
 use crate::view::frame_graph::scene::CommandId;
-use crate::view::frame_graph::scene::isolate::{Isolation, LayerGroup, isolate};
-use crate::view::frame_graph::scene::resolve::Resolver;
+use crate::view::frame_graph::scene::isolate::{Isolation, LayerGroup};
+use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
-use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets, plan};
+use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::paint::compiler::{
     ArtifactSurfaceCompositeGeometryStamp as Stamp, ArtifactSurfaceResolvedClip, ChunkTranslation,
@@ -66,10 +66,14 @@ impl Plans {
         let adapter = resolve_tests::adapted(artifact);
         let scene = adapter.scene();
         let properties = ArtifactProperties::new(artifact);
-        let mut resolver = Resolver::new(&properties, scene.snap_chain(), view.scale);
-        let isolation = isolate(scene, &mut resolver, &view, fades_exactly);
+        let mut planner = ScenePlanner::default();
+        let properties = Properties {
+            nodes: &properties,
+            written: None,
+        };
+        planner.plan(scene, &[], properties, &view, fades_exactly);
+        let (isolation, new) = (planner.isolation().clone(), planner.targets().clone());
         assert_eq!(isolation.excluded, [], "{label}");
-        let new = plan(scene, &mut resolver, &view, &isolation);
         assert_eq!(new.unpaired_masks, [], "{label}");
         let old = old.unwrap_or_else(|error| panic!("{label}: {error:?}"));
         Self {

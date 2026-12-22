@@ -2,7 +2,7 @@
 //! state down as recorded components do.
 
 use glam::{Mat4, Vec2, Vec3};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
 
 use crate::ui::Rect;
@@ -17,17 +17,18 @@ use crate::view::compositor::property_tree::{
     VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
-use crate::view::frame_graph::scene::isolate::{Isolation, isolate};
-use crate::view::frame_graph::scene::resolve::Resolver;
+use crate::view::frame_graph::scene::isolate::{Isolation, LoneCommand};
+use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
-use crate::view::frame_graph::scene::snap_chain::{SnapChain, SnapNode};
-use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets, plan};
+use crate::view::frame_graph::scene::snap_chain::SnapNode;
+use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{
     Command, CommandId, CommandTraits, MaskEdge, OrderItem, Scene, SegmentId,
 };
 use crate::view::frame_graph::schedule::command::{ContentVersion, EffectSet, Permits};
 use crate::view::node_arena::NodeKey;
+use crate::view::paint::scene_adapter::artifact_properties::changed;
 
 pub(in crate::view::frame_graph::scene) const VIEW: View = View {
     scale: 1.0,
@@ -45,19 +46,21 @@ pub(in crate::view::frame_graph::scene) struct World {
     pub scene: Scene<Name>,
     pub nodes: Nodes,
     keys: SlotMap<NodeKey, ()>,
-    chain: SnapChain,
     elements: FxHashMap<NodeKey, Element>,
     last_content: ContentVersion,
+    planner: ScenePlanner,
+    /// Those the planner saw last.
+    planned: Option<Nodes>,
 }
 
 /// The property nodes. Take one away to break what refers to it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::view::frame_graph::scene) struct Nodes {
     pub transforms: FxHashMap<TransformNodeId, TransformNodeSnapshot>,
     pub clips: FxHashMap<ClipNodeId, ClipNodeSnapshot>,
     pub effects: FxHashMap<EffectNodeId, EffectNodeSnapshot>,
     pub scrolls: FxHashMap<ScrollNodeId, ScrollNodeSnapshot>,
-    positions: FxHashMap<LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
+    pub positions: FxHashMap<LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
     paint_clips: FxHashMap<NodeKey, Option<ClipNodeId>>,
 }
 
@@ -97,14 +100,12 @@ pub(in crate::view::frame_graph::scene) fn faded(opacity: f32) -> Style {
 impl World {
     pub fn element(&mut self, parent: Option<NodeKey>, style: Style) -> NodeKey {
         let owner = self.keys.insert(());
-        self.chain.insert(
-            SnapNodeId(owner),
-            SnapNode {
-                parent: parent.map(SnapNodeId),
-                frame: None,
-                points: [None; 2],
-            },
-        );
+        let snap = SnapNode {
+            parent: parent.map(SnapNodeId),
+            frame: None,
+            points: [None; 2],
+        };
+        self.scene.set_snap_node(SnapNodeId(owner), Some(snap));
         let inherited =
             parent.map_or_else(GroupRefs::default, |parent| self.elements[&parent].contents);
         let mut paint = GroupRefs {
@@ -212,15 +213,32 @@ impl World {
         self.run(view).1
     }
 
-    /// Any command called "solid" fades exactly.
+    /// Any command called "solid" fades exactly. Checks that planning on from
+    /// the last run comes to the same as planning from scratch.
     pub fn run(&mut self, view: &View) -> (Isolation, Targets) {
-        self.scene.set_snap_chain(self.chain.clone());
-        let mut resolver = Resolver::new(&self.nodes, self.scene.snap_chain(), view.scale);
-        let isolation = isolate(&self.scene, &mut resolver, view, |lone| {
-            lone.command.params == "solid"
-        });
-        let targets = plan(&self.scene, &mut resolver, view, &isolation);
-        (isolation, targets)
+        let written = self
+            .planned
+            .as_ref()
+            .map(|planned| self.nodes.written_since(planned));
+        let nodes = Properties {
+            nodes: &self.nodes,
+            written: written.as_ref(),
+        };
+        let deltas = self.scene.take_deltas();
+        let fades = |lone: LoneCommand<'_, Name>| lone.command.params == "solid";
+        self.planner.plan(&self.scene, &deltas, nodes, view, fades);
+
+        let mut fresh = ScenePlanner::default();
+        let nodes = Properties {
+            nodes: &self.nodes,
+            written: None,
+        };
+        fresh.plan(&self.scene, &[], nodes, view, fades);
+        assert_eq!(self.planner.isolation(), fresh.isolation());
+        assert_eq!(self.planner.targets(), fresh.targets());
+        self.planned = Some(self.nodes.clone());
+        let (isolation, targets) = (self.planner.isolation(), self.planner.targets());
+        (isolation.clone(), targets.clone())
     }
 
     /// The commands in the order they are drawn. `[ ]` is a target, `( )` a
@@ -249,7 +267,7 @@ impl World {
 /// How `command` is drawn, wherever that is.
 pub(in crate::view::frame_graph::scene) fn drawn(targets: &Targets, command: CommandId) -> Draw {
     let lists = targets.targets.iter().map(|target| &target.entries);
-    let mut draws = lists.chain([&targets.root]).flatten();
+    let mut draws = lists.chain([&targets.root]).flat_map(|list| list.iter());
     let draw = draws.find_map(|entry| match entry {
         Entry::Draw(draw) if draw.command == command => Some(*draw),
         _ => None,
@@ -266,6 +284,18 @@ pub(in crate::view::frame_graph::scene) fn composites(entries: &[Entry]) -> Vec<
 }
 
 impl Nodes {
+    fn written_since(&self, old: &Self) -> FxHashSet<NodeKey> {
+        let changes = [
+            changed(&self.transforms, &old.transforms, |id| id.0),
+            changed(&self.clips, &old.clips, |id| id.owner),
+            changed(&self.effects, &old.effects, |id| id.0),
+            changed(&self.scrolls, &old.scrolls, |id| id.0),
+            changed(&self.positions, &old.positions, |id| id.0),
+            changed(&self.paint_clips, &old.paint_clips, |owner| *owner),
+        ];
+        changes.into_iter().flatten().collect()
+    }
+
     fn add_position(&mut self, owner: NodeKey, anchor: Option<(NodeKey, [f32; 2])>) {
         let (reference, at) = match anchor {
             Some((anchor, at)) => (SpatialPositionReference::Anchor(anchor), at),

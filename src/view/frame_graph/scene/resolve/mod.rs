@@ -184,7 +184,11 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
             return Err(ResolveError::InvalidHostOffset(snap));
         }
         let zero = self.snap_offset(snap, [0.0, 0.0])?;
-        let host = self.snap_offset(snap, host_offset)?;
+        let host = if host_offset.map(f32::to_bits) == [0; 2] {
+            zero
+        } else {
+            self.snap_offset(snap, host_offset)?
+        };
         let delta = [host[0] - zero[0], host[1] - zero[1]];
         if delta.iter().all(|value| value.is_finite()) {
             Ok(delta)

@@ -317,3 +317,39 @@ fn a_frame_like_the_last_submitted_one_is_not_drawn() {
     nested.retained.end(false);
     assert_eq!(nested.frame(), [Draw, Draw]);
 }
+
+/// What moved too little to be drawn again is drawn where it is by then, once
+/// something else changes. From there on it counts how far it moves.
+#[test]
+fn drawing_again_draws_everything_where_it_is_now() {
+    let mut world = World::default();
+    let group = world.element(None, faded(0.5));
+    let moving = world.element(Some(group), moved_by(100.0, 0.0));
+    let still = world.paint(group, "still", [0.0, 0.0, 300.0, 20.0]);
+    world.paint(moving, "moving", [0.0, 0.0, 20.0, 20.0]);
+    let mut retained = RetainedTargets::<()>::default();
+    let mut redrawn = |world: &mut World, at: f32| {
+        let id = TransformNodeId(moving);
+        let transform = world.nodes.transforms.get_mut(&id).unwrap();
+        transform.local_matrix.w_axis.x = 100.0 + at;
+        let targets = world.targets(&VIEW);
+        let supply = Supply {
+            input: &|_| None,
+            claim: &mut |_| true,
+            is_resident: &|_, _| true,
+            root_is_kept: false,
+        };
+        let uses = retained.plan(&world.scene, &targets, &VIEW, supply).0;
+        retained.end(true);
+        let mut uses = uses.unwrap().into_iter();
+        uses.any(|target_use| matches!(target_use, TargetUse::Draw(_)))
+    };
+    let nearly = 0.75 / 256.0;
+    assert!(redrawn(&mut world, 0.0));
+    assert!(!redrawn(&mut world, nearly));
+    world.change(still, |_| ());
+    assert!(redrawn(&mut world, nearly));
+    assert!(!redrawn(&mut world, nearly * 2.0));
+    // Still near where it was at first.
+    assert!(redrawn(&mut world, -nearly * 0.5));
+}

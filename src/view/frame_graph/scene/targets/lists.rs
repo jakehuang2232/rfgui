@@ -1,13 +1,15 @@
 //! What is drawn into one target, in order.
 
+use std::rc::Rc;
+
 use super::masks::{self, Masks};
 use super::raster::Raster;
 use super::surfaces::{Direct, Item, Surface, clip_below};
-use super::{Composite, Draw, DrawState, Entry, Layer};
+use super::{Composite, Draw, DrawState, Entry, EntryList, Layer, ListChange};
 use crate::view::base_component::{Rect, exact_logical_scissor_for_rect};
 use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::bounds::{Bounds, moved};
-use crate::view::frame_graph::scene::isolate::Run;
+use crate::view::frame_graph::scene::isolate::{ChangedRuns, Run};
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
@@ -16,14 +18,13 @@ use crate::view::frame_graph::scene::{CommandId, CommandTraits, MaskEdge, Scene}
 use crate::view::frame_graph::schedule::command::Permits;
 
 /// What a list is made for.
-#[derive(Clone, Copy)]
-pub(super) struct Receiver<'a> {
-    pub raster: &'a Raster,
-    pub items: &'a [Item],
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Receiver {
+    pub raster: Raster,
     pub kind: ReceiverKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum ReceiverKind {
     Root,
     /// Clipped at the boundary when it composites, not inside.
@@ -32,54 +33,194 @@ pub(super) enum ReceiverKind {
     },
 }
 
-pub(super) struct List {
-    pub entries: Vec<Entry>,
+/// A list with what it was made from, for the one the next frame makes.
+pub(super) struct KeptList {
+    receiver: Receiver,
+    items: Vec<Item>,
+    /// What each item came to.
+    marks: Vec<Mark>,
+    pub entries: EntryList,
     pub unpaired_masks: Vec<CommandId>,
 }
 
-/// `drawn` holds, for every surface, whether it has anything to show, and
-/// takes note of the ones the list shows.
-pub(super) fn list<C, P: PropertySource>(
-    scene: &Scene<C>,
-    resolver: &mut Resolver<'_, P>,
-    view: &View,
-    runs: &[Run],
-    surfaces: &[Surface],
-    receiver: Receiver<'_>,
-    drawn: &mut [Drawn],
-) -> List {
-    let Masks { paired, unpaired } = masks::pair(scene, runs, receiver.items);
-    let mut pen = Pen::new(*receiver.raster);
-    for item in receiver.items {
-        match *item {
-            Item::Run { run, direct } => {
-                let run = &runs[run];
-                let place = place(resolver, view, receiver, run, direct);
-                for &command in &run.commands {
-                    let Some(traits) = scene.command(command).map(|found| found.traits) else {
-                        continue;
-                    };
-                    match traits.mask {
-                        None => pen.draw(run, command, &traits, &place),
-                        Some(_) if !paired.contains(&command) => {}
-                        Some(MaskEdge::Push) => {
-                            let shape = pen.shape(receiver.kind, run, &traits, &place);
-                            pen.push_mask(run, command, shape, &place);
-                        }
-                        Some(MaskEdge::Pop) => pen.pop_mask(run, command, &place),
+/// The entries of one item, and what they depend on besides the item.
+#[derive(Clone, Copy)]
+struct Mark {
+    masked: ClipArea,
+    stencil: u8,
+    start: usize,
+    end: usize,
+    kind: MarkKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkKind {
+    /// Its entries are its own.
+    Plain,
+    /// It opens or closes a mask, so it can take away the entry before it.
+    /// Or its entries went into a [`Layer`].
+    Masks,
+}
+
+/// What all lists of a frame are made from.
+pub(super) struct Lists<'a, C> {
+    pub scene: &'a Scene<C>,
+    pub view: &'a View,
+    pub runs: &'a [Run],
+    pub changed: &'a ChangedRuns,
+    pub surfaces: &'a [Surface],
+}
+
+impl<C> Lists<'_, C> {
+    /// `drawn` holds, for every surface, whether it has anything to show, and
+    /// takes note of the ones the list shows.
+    pub(super) fn list<P: PropertySource>(
+        &self,
+        resolver: &mut Resolver<'_, P>,
+        receiver: Receiver,
+        items: Vec<Item>,
+        old: Option<KeptList>,
+        drawn: &mut [Drawn],
+    ) -> KeptList {
+        let is_unchanged = |old: &KeptList, index: usize| match (old.items.get(index), items[index])
+        {
+            (
+                Some(Item::Run { run, direct }),
+                Item::Run {
+                    run: at,
+                    direct: by,
+                },
+            ) => (*run, *direct) == (at, by) && !self.changed.has(at),
+            _ => false,
+        };
+        let old = old.filter(|old| old.receiver == receiver);
+        let old = match old {
+            Some(old)
+                if old.items.len() == items.len()
+                    && (0..items.len()).all(|index| is_unchanged(&old, index)) =>
+            {
+                return KeptList {
+                    entries: EntryList {
+                        change: None,
+                        ..old.entries
+                    },
+                    ..old
+                };
+            }
+            old => old,
+        };
+
+        let mut masks = None;
+        let mut pen = Pen::new(receiver.raster);
+        let capacity = old.as_ref().map_or(items.len(), |old| old.entries.len());
+        pen.entries.reserve(capacity);
+        let mut marks = Vec::with_capacity(items.len());
+        // Of the entries that may not be the old list's.
+        let mut places = Vec::new();
+        let mut are_aligned = old.is_some();
+        for (index, item) in items.iter().enumerate() {
+            let mut mark = Mark {
+                masked: pen.masked,
+                stencil: pen.stencil,
+                start: pen.entries.len(),
+                end: 0,
+                kind: MarkKind::Plain,
+            };
+            let kept = old.as_ref().and_then(|old| {
+                let kept = old.marks.get(index)?;
+                Some((*kept, &old.entries, is_unchanged(old, index)))
+            });
+            are_aligned &= kept.is_some_and(|(kept, ..)| kept.start == mark.start);
+            if let Some((kept, entries, true)) = kept
+                && kept.kind == MarkKind::Plain
+                && (kept.masked, kept.stencil) == (pen.masked, pen.stencil)
+                && !pen.has_layer
+            {
+                pen.entries
+                    .extend_from_slice(&entries[kept.start..kept.end]);
+                are_aligned &= pen.entries.len() == kept.end;
+                mark.end = pen.entries.len();
+                marks.push(mark);
+                continue;
+            }
+            let is_masking = match *item {
+                Item::Run { run, direct } => {
+                    let run = &self.runs[run];
+                    let place = place(resolver, self.view, receiver, run, direct);
+                    self.draw_run(run, &place, receiver.kind, &items, &mut masks, &mut pen)
+                }
+                Item::Surface(index) => {
+                    if drawn[index] == Drawn::Content && pen.composite(&self.surfaces[index]) {
+                        drawn[index] = Drawn::Shown;
                     }
+                    false
                 }
+            };
+            if is_masking || pen.has_layer {
+                mark.kind = MarkKind::Masks;
             }
-            Item::Surface(index) => {
-                if drawn[index] == Drawn::Content && pen.composite(&surfaces[index]) {
-                    drawn[index] = Drawn::Shown;
-                }
+            mark.end = pen.entries.len();
+            are_aligned &= kept.is_some_and(|(kept, ..)| kept.end == mark.end);
+            if are_aligned {
+                places.extend(mark.start.min(mark.end)..mark.end);
             }
+            marks.push(mark);
+        }
+        let change = old
+            .filter(|_| are_aligned && !pen.has_layer)
+            .and_then(|old| {
+                (old.entries.len() == pen.entries.len()).then_some(ListChange {
+                    before: old.entries.entries,
+                    places,
+                })
+            });
+        KeptList {
+            receiver,
+            items,
+            marks,
+            entries: EntryList {
+                entries: Rc::new(pen.entries),
+                change,
+            },
+            unpaired_masks: masks.map_or_else(Vec::new, |masks| masks.unpaired),
         }
     }
-    List {
-        entries: pen.entries,
-        unpaired_masks: unpaired,
+
+    /// Returns whether any command of the run is a mask. `masks` are those of
+    /// all `items`, once one is needed.
+    fn draw_run(
+        &self,
+        run: &Run,
+        place: &Place,
+        receiver: ReceiverKind,
+        items: &[Item],
+        masks: &mut Option<Masks>,
+        pen: &mut Pen,
+    ) -> bool {
+        let mut is_masking = false;
+        for &command in run.commands.iter() {
+            let Some(found) = self.scene.command(command) else {
+                continue;
+            };
+            let traits = &found.traits;
+            let Some(edge) = traits.mask else {
+                pen.draw(run, command, traits, place);
+                continue;
+            };
+            is_masking = true;
+            let masks = masks.get_or_insert_with(|| masks::pair(self.scene, self.runs, items));
+            if !masks.paired.contains(&command) {
+                continue;
+            }
+            match edge {
+                MaskEdge::Push => {
+                    let shape = pen.shape(receiver, run, traits, place);
+                    pen.push_mask(run, command, shape, place);
+                }
+                MaskEdge::Pop => pen.pop_mask(run, command, place),
+            }
+        }
+        is_masking
     }
 }
 
@@ -102,11 +243,11 @@ struct Place {
 fn place<P: PropertySource>(
     resolver: &mut Resolver<'_, P>,
     view: &View,
-    receiver: Receiver<'_>,
+    receiver: Receiver,
     run: &Run,
     direct: Direct,
 ) -> Place {
-    let raster = receiver.raster;
+    let raster = &receiver.raster;
     let (step, clip) = match receiver.kind {
         ReceiverKind::Root => {
             let clip = resolver.folded_clip(run.clip);
@@ -132,6 +273,8 @@ struct Pen {
     masked: ClipArea,
     stencil: u8,
     open: Vec<OpenMask>,
+    /// Some mask began a layer, in the list so far.
+    has_layer: bool,
 }
 
 /// How it was before the mask.
@@ -150,6 +293,7 @@ impl Pen {
             masked: ClipArea::Unclipped,
             stencil: 0,
             open: Vec::new(),
+            has_layer: false,
         }
     }
 
@@ -233,6 +377,7 @@ impl Pen {
             && let Some(mask) = self.open.last_mut()
         {
             mask.around = Some(std::mem::take(&mut self.entries));
+            self.has_layer = true;
             self.stencil = 0;
         }
         let state = self.state(run, place, self.masked);

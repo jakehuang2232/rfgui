@@ -1,45 +1,10 @@
 //! Frames that keep targets from the ones before, against frames that keep
 //! nothing.
 
-use glam::{Mat4, Vec3};
-
 use super::*;
 use crate::view::frame_graph::execution_failure_test_support::arm_after;
+use crate::view::paint::tests::scene_tests::frames::{change, split_into_blocks};
 use crate::view::viewport::allocation_errors::creation_failure_test_support::fail;
-
-/// Something one of the frames of an animation does to a recording.
-fn change(artifact: &mut PaintArtifact, random: &mut Random) {
-    let whole = random.one_in(2);
-    let delta = [(); 2].map(|()| {
-        let distance = random.below(80) as f32 - 40.0;
-        if whole { distance } else { distance * 0.37 }
-    });
-    match random.below(5) {
-        0 | 1 if !artifact.transform_nodes.is_empty() => {
-            let index = random.below(artifact.transform_nodes.len());
-            let matrix = &mut artifact.transform_nodes[index].local_matrix;
-            *matrix = Mat4::from_translation(Vec3::new(delta[0], delta[1], 0.0)) * *matrix;
-        }
-        2 if !artifact.effect_nodes.is_empty() => {
-            let index = random.below(artifact.effect_nodes.len());
-            artifact.effect_nodes[index].opacity = 0.2 + random.below(6) as f32 * 0.15;
-        }
-        3 => {
-            let mut chunks: Vec<_> = artifact.chunks.iter().cloned().collect();
-            let index = random.below(chunks.len());
-            // A mask would lose its other end.
-            if chunks[index].id.slot != crate::view::paint::RETAINED_CHILD_MASK_SLOT {
-                chunks.remove(index);
-                artifact.chunks = chunks.into();
-            }
-        }
-        _ => {
-            let index = random.below(artifact.layout_position_nodes.len());
-            let node = &mut artifact.layout_position_nodes[index];
-            node.translation_at_scroll_zero += glam::Vec2::from(delta);
-        }
-    }
-}
 
 fn largest_difference(a: &[u8], b: &[u8]) -> u8 {
     let differences = std::iter::zip(a, b).map(|(a, b)| a.abs_diff(*b));
@@ -57,7 +22,8 @@ fn kept_targets_draw_the_same_pixels() -> Result<(), String> {
         let mut scratch = SceneRenderer::new();
         for seed in 0..40 {
             let mut random = Random(seed);
-            let recorded = random_tree(&mut random);
+            let mut recorded = random_tree(&mut random);
+            split_into_blocks(&mut recorded);
             let mut keeping = SceneRenderer::new();
             // Now and then nothing fits, or not everything.
             let budget = [BUDGET, BUDGET, 100_000][random.below(3)];
@@ -68,7 +34,7 @@ fn kept_targets_draw_the_same_pixels() -> Result<(), String> {
                 }
                 let view = view(scale, [0.0; 2], None);
                 let (kept, uses) = keeping.draw(gpu, &artifact, &view, budget)?;
-                scratch.adapter = SceneAdapter::default();
+                scratch.scene = PlannedScene::default();
                 let (fresh, all) = scratch.draw(gpu, &artifact, &view, 0)?;
                 assert!(all.iter().all(|&it| it == TargetUse::Draw(None)));
                 let by = largest_difference(&kept, &fresh);
@@ -132,6 +98,7 @@ fn targets_come_back_once_there_is_memory_for_them() -> Result<(), String> {
     for seed in 0..20 {
         let mut random = Random(seed);
         let mut artifact = random_tree(&mut random);
+        split_into_blocks(&mut artifact);
         let mut keeping = SceneRenderer::new();
         keeping.may_miss = true;
         keeping.draw(gpu, &artifact, &view, BUDGET)?;
@@ -143,7 +110,7 @@ fn targets_come_back_once_there_is_memory_for_them() -> Result<(), String> {
             drop(failures);
             let (pixels, _) = keeping.draw(gpu, &artifact, &view, BUDGET)?;
             assert_eq!(keeping.viewport.missing_work_retries_for_test(), 0);
-            scratch.adapter = SceneAdapter::default();
+            scratch.scene = PlannedScene::default();
             let (expected, _) = scratch.draw(gpu, &artifact, &view, 0)?;
             let by = largest_difference(&pixels, &expected);
             assert!(by <= BLENDED_ONCE, "seed {seed}: {by}");

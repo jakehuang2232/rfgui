@@ -8,18 +8,20 @@
 
 use std::collections::hash_map::Entry;
 use std::ops::Range;
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::compiler::{exact_self_clip_shadow_prefix_len, neutralize_artifact_surface_opacity};
 use super::{
     ArtifactSurfaceLocalizationError, PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId,
-    PaintContentRevision, PaintOp, PaintPayloadIdentity,
+    PaintContentRevision, PaintOp, PaintOwnerSnapshot, PaintPayloadIdentity,
+    shared_sequence::SharedSequence,
 };
 use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::delta::{SceneDelta, SceneError};
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
-use crate::view::frame_graph::scene::snap_chain::{SnapChain, SnapNode};
+use crate::view::frame_graph::scene::snap_chain::SnapNode;
 use crate::view::frame_graph::scene::{Command, CommandId, OrderItem, Scene, SegmentId};
 use crate::view::frame_graph::schedule::command::ContentVersion;
 use crate::view::node_arena::NodeKey;
@@ -35,6 +37,13 @@ pub(crate) struct SceneAdapter {
     scene: Scene<PaintOp>,
     segments: FxHashMap<SegmentKey, RecordedSegment>,
     last_content: ContentVersion,
+    /// Those of the last artifact.
+    owners: Vec<PaintOwnerSnapshot>,
+    has_duplicate_owners: bool,
+    /// Of the last artifact, if all of it is in the scene.
+    chunks: Option<SharedSequence<PaintChunk>>,
+    #[cfg(test)]
+    pub(crate) compared_chunks: usize,
 }
 
 /// What one update did.
@@ -115,9 +124,67 @@ impl SceneAdapter {
     /// Makes the scene match `artifact`.
     pub(crate) fn update(&mut self, artifact: &PaintArtifact) -> SceneUpdate {
         let mut problems = Vec::new();
-        self.scene
-            .set_snap_chain(snap_chain(artifact, &mut problems));
-        let sources = segment_sources(artifact, &mut problems);
+        self.sync_owners(artifact, &mut problems);
+        let changed = self.chunks.take();
+        match changed.and_then(|old| changed_sources(&old, artifact)) {
+            Some(changed) => {
+                for source in &changed {
+                    let recorded = self.segments.get(&source.key());
+                    let after =
+                        recorded.and_then(|it| self.scene.previous(OrderItem::Segment(it.id)));
+                    self.sync_source(artifact, source, after, &mut problems);
+                }
+            }
+            None => self.sync_everything(artifact, &mut problems),
+        }
+        self.chunks = problems.is_empty().then(|| artifact.chunks.clone());
+        SceneUpdate {
+            deltas: self.scene.take_deltas(),
+            problems,
+        }
+    }
+
+    /// Makes the snap chain match the artifact's owners.
+    fn sync_owners(&mut self, artifact: &PaintArtifact, problems: &mut Vec<AdapterProblem>) {
+        let owners = &artifact.owner_nodes;
+        fn ids(owners: &[PaintOwnerSnapshot]) -> impl Iterator<Item = NodeKey> {
+            owners.iter().map(|it| it.owner)
+        }
+        if self.owners.len() == owners.len()
+            && !self.has_duplicate_owners
+            && ids(&self.owners).eq(ids(owners))
+        {
+            for (old, new) in self.owners.iter_mut().zip(owners) {
+                if old != new {
+                    let id = SnapNodeId(new.owner);
+                    self.scene.set_snap_node(id, Some(snap_node(new)));
+                    *old = *new;
+                }
+            }
+            return;
+        }
+        let mut seen = FxHashSet::default();
+        let mut duplicates = FxHashSet::default();
+        for owner in ids(owners) {
+            // More than two of the same owner are still one problem.
+            if !seen.insert(owner) && duplicates.insert(owner) {
+                problems.push(AdapterProblem::DuplicateOwner(owner));
+            }
+        }
+        for owner in ids(&self.owners).filter(|owner| !seen.contains(owner)) {
+            self.scene.set_snap_node(SnapNodeId(owner), None);
+        }
+        for new in owners {
+            let node = (!duplicates.contains(&new.owner)).then(|| snap_node(new));
+            self.scene.set_snap_node(SnapNodeId(new.owner), node);
+        }
+        self.has_duplicate_owners = !duplicates.is_empty();
+        self.owners.clone_from(owners);
+    }
+
+    /// Compares every segment with the scene.
+    fn sync_everything(&mut self, artifact: &PaintArtifact, problems: &mut Vec<AdapterProblem>) {
+        let sources = segment_sources(artifact, problems);
 
         // Everything gone leaves first, so that what is left keeps its
         // neighbours and does not look moved.
@@ -138,33 +205,47 @@ impl SceneAdapter {
 
         let mut after = None;
         for source in &sources {
-            let chunk = source.chunk.id;
-            match self.sync_segment(artifact, source, after) {
-                Ok(recorded) => {
-                    let malformed = recorded.malformed.iter();
-                    problems.extend(malformed.map(|&(index, error)| AdapterProblem::Command {
-                        chunk,
-                        index,
-                        error,
-                    }));
-                    after = Some(OrderItem::Segment(recorded.id));
-                }
-                Err(error) => {
-                    problems.push(AdapterProblem::Scene { chunk, error });
-                    // Starts over in the next frame.
-                    if let Some(recorded) = self.segments.remove(&source.key()) {
-                        let _ = self.scene.remove_segment(recorded.id);
-                    }
-                }
-            }
-        }
-        SceneUpdate {
-            deltas: self.scene.take_deltas(),
-            problems,
+            after = self
+                .sync_source(artifact, source, after, problems)
+                .or(after);
         }
     }
 
-    /// Makes one segment match its source, right after `after`.
+    /// Makes one segment match its source, right after `after`. Returns it
+    /// unless it had to be left out.
+    fn sync_source(
+        &mut self,
+        artifact: &PaintArtifact,
+        source: &SegmentSource<'_>,
+        after: Option<OrderItem>,
+        problems: &mut Vec<AdapterProblem>,
+    ) -> Option<OrderItem> {
+        let chunk = source.chunk.id;
+        #[cfg(test)]
+        {
+            self.compared_chunks += 1;
+        }
+        match self.sync_segment(artifact, source, after) {
+            Ok(recorded) => {
+                let malformed = recorded.malformed.iter();
+                problems.extend(malformed.map(|&(index, error)| AdapterProblem::Command {
+                    chunk,
+                    index,
+                    error,
+                }));
+                Some(OrderItem::Segment(recorded.id))
+            }
+            Err(error) => {
+                problems.push(AdapterProblem::Scene { chunk, error });
+                // Starts over in the next frame.
+                if let Some(recorded) = self.segments.remove(&source.key()) {
+                    let _ = self.scene.remove_segment(recorded.id);
+                }
+                None
+            }
+        }
+    }
+
     fn sync_segment(
         &mut self,
         artifact: &PaintArtifact,
@@ -298,41 +379,83 @@ fn segment_sources<'a>(
     let mut sources = Vec::with_capacity(artifact.chunks.len());
     let mut seen = FxHashSet::default();
     for chunk in artifact.chunks.iter() {
-        let range = &chunk.op_range;
-        if range.start > range.end || range.end > artifact.ops.len() {
+        let Some(mut source) = whole_chunk(artifact, chunk) else {
             problems.push(AdapterProblem::CommandRange(chunk.id));
             continue;
-        }
+        };
         if !seen.insert(chunk.id) {
             problems.push(AdapterProblem::DuplicateChunk(chunk.id));
             continue;
         }
-        let frame = match chunk.frame {
-            PaintChunkFrame::Layout => SegmentFrame::Layout,
-            PaintChunkFrame::Viewport => SegmentFrame::Viewport,
-        };
-        let snap = Some(SnapNodeId(chunk.owner));
-        let groups = GroupRefs::new(chunk.properties, frame, snap);
-        let shadows = exact_self_clip_shadow_prefix_len(artifact, chunk);
-        if let Some(shadows) = shadows {
+        if let Some(shadows) = exact_self_clip_shadow_prefix_len(artifact, chunk) {
             sources.push(SegmentSource {
                 chunk,
                 role: SegmentRole::OuterShadow,
                 ops: 0..shadows,
                 groups: GroupRefs {
                     clip: clip_above(artifact, chunk),
-                    ..groups
+                    ..source.groups
                 },
             });
+            source.ops.start = shadows;
         }
-        sources.push(SegmentSource {
-            chunk,
-            role: SegmentRole::Rest,
-            ops: shadows.unwrap_or(0)..range.len(),
-            groups,
-        });
+        sources.push(source);
     }
     sources
+}
+
+/// All of a chunk as one segment. `None` if its commands are not there.
+fn whole_chunk<'a>(artifact: &PaintArtifact, chunk: &'a PaintChunk) -> Option<SegmentSource<'a>> {
+    let range = &chunk.op_range;
+    if range.start > range.end || range.end > artifact.ops.len() {
+        return None;
+    }
+    let frame = match chunk.frame {
+        PaintChunkFrame::Layout => SegmentFrame::Layout,
+        PaintChunkFrame::Viewport => SegmentFrame::Viewport,
+    };
+    let snap = Some(SnapNodeId(chunk.owner));
+    Some(SegmentSource {
+        chunk,
+        role: SegmentRole::Rest,
+        ops: 0..range.len(),
+        groups: GroupRefs::new(chunk.properties, frame, snap),
+    })
+}
+
+/// The chunks that may differ from `old`: those not in the same block of
+/// memory. `None` if changing their segments is not all there is to do.
+fn changed_sources<'a>(
+    old: &SharedSequence<PaintChunk>,
+    artifact: &'a PaintArtifact,
+) -> Option<Vec<SegmentSource<'a>>> {
+    let new = &artifact.chunks;
+    // A chunk of its own can come to two segments.
+    if old.len() != new.len() || new.len() < 2 {
+        return None;
+    }
+    let mut changed = Vec::new();
+    let mut index = 0;
+    while index < new.len() {
+        if let (Some(old), Some(new)) = (old.shared_block_at(index), new.shared_block_at(index))
+            && old.0 == new.0
+            && Arc::ptr_eq(old.1, new.1)
+        {
+            let mut ends = new.1.iter().map(|chunk| chunk.op_range.end);
+            if ends.any(|end| end > artifact.ops.len()) {
+                return None;
+            }
+            index = new.0 + new.1.len();
+            continue;
+        }
+        let chunk = new.get(index)?;
+        if old.get(index)?.id != chunk.id {
+            return None;
+        }
+        changed.push(whole_chunk(artifact, chunk)?);
+        index += 1;
+    }
+    Some(changed)
 }
 
 /// The clip the chunk's own clip hangs from.
@@ -343,27 +466,13 @@ fn clip_above(artifact: &PaintArtifact, chunk: &PaintChunk) -> Option<ClipNodeId
         .parent
 }
 
-fn snap_chain(artifact: &PaintArtifact, problems: &mut Vec<AdapterProblem>) -> SnapChain {
-    let mut chain = SnapChain::default();
-    let mut duplicates = Vec::new();
-    for snapshot in &artifact.owner_nodes {
-        let node = SnapNode {
-            parent: snapshot.parent.map(SnapNodeId),
-            frame: snapshot.snap.frame,
-            points: snapshot
-                .snap
-                .points_bits
-                .map(|point| point.map(|bits| bits.map(f32::from_bits))),
-        };
-        if chain.insert(SnapNodeId(snapshot.owner), node).is_some() {
-            duplicates.push(snapshot.owner);
-        }
+fn snap_node(snapshot: &PaintOwnerSnapshot) -> SnapNode {
+    let snap = &snapshot.snap;
+    SnapNode {
+        parent: snapshot.parent.map(SnapNodeId),
+        frame: snap.frame,
+        points: snap
+            .points_bits
+            .map(|point| point.map(|bits| bits.map(f32::from_bits))),
     }
-    for owner in duplicates {
-        // More than two of the same owner are still one problem.
-        if chain.remove(SnapNodeId(owner)).is_some() {
-            problems.push(AdapterProblem::DuplicateOwner(owner));
-        }
-    }
-    chain
 }

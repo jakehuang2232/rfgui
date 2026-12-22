@@ -12,9 +12,11 @@
 
 pub(crate) mod bounds;
 pub(crate) mod delta;
+mod dependents;
 pub(crate) mod groups;
 pub(crate) mod isolate;
 pub(crate) mod order;
+pub(crate) mod planner;
 pub(crate) mod resolve;
 pub(crate) mod snap_chain;
 pub(crate) mod targets;
@@ -25,9 +27,9 @@ use slotmap::SlotMap;
 use super::schedule::command::{ContentVersion, EffectSet, Permits};
 use crate::ui::Rect;
 use delta::{SceneDelta, SceneError};
-use groups::GroupRefs;
+use groups::{GroupRefs, SnapNodeId};
 use order::{Links, SegmentNode};
-use snap_chain::SnapChain;
+use snap_chain::{SnapChain, SnapNode};
 
 #[cfg(test)]
 mod tests;
@@ -123,8 +125,20 @@ impl<C> Scene<C> {
         &self.snap_chain
     }
 
-    pub(crate) fn set_snap_chain(&mut self, snap_chain: SnapChain) {
-        self.snap_chain = snap_chain;
+    /// Sets or removes one node of the snap chain.
+    pub(crate) fn set_snap_node(&mut self, id: SnapNodeId, node: Option<SnapNode>) {
+        let old = match node {
+            Some(node) => self.snap_chain.insert(id, node),
+            None => self.snap_chain.remove(id),
+        };
+        if old != node {
+            self.deltas.push(SceneDelta::Snap { node: id });
+        }
+    }
+
+    /// The root included.
+    pub(crate) fn segment_count(&self) -> usize {
+        self.segments.len()
     }
 
     /// The changes made since the last call, in order.
@@ -226,8 +240,12 @@ impl<C> Scene<C> {
         command: Command<C>,
     ) -> Result<(), SceneError> {
         let node = self.commands.get_mut(id);
-        node.ok_or(SceneError::StaleCommand(id))?.command = command;
-        self.deltas.push(SceneDelta::UpdateContent { command: id });
+        let node = node.ok_or(SceneError::StaleCommand(id))?;
+        self.deltas.push(SceneDelta::UpdateContent {
+            command: id,
+            has_new_traits: node.command.traits != command.traits,
+        });
+        node.command = command;
         Ok(())
     }
 

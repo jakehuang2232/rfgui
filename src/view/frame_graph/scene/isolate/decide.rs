@@ -126,7 +126,7 @@ fn lone_command<'a, C>(
         return None;
     };
     let run = &runs[run];
-    let &[command] = run.commands.as_slice() else {
+    let &[command] = &run.commands[..] else {
         return None;
     };
     let command = scene.command(command)?;

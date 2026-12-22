@@ -39,6 +39,10 @@ impl CommandLists {
     /// Leaves out composites that would draw a list into itself, directly or
     /// through others.
     fn break_cycles(&mut self, viewport: &mut Viewport) {
+        // Drawing a single list into itself has been left out already.
+        if self.targets.len() < 2 {
+            return;
+        }
         #[derive(Clone, Copy, PartialEq)]
         enum Visit {
             Waiting,
