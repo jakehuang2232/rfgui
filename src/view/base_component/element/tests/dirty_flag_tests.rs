@@ -32,7 +32,7 @@ fn setting_opacity_marks_paint_and_composite_without_layout_or_placement() {
 }
 
 #[test]
-fn border_radius_style_sample_preserves_resolved_corner_ratios() {
+fn border_radius_style_sample_sets_each_corner() {
     let mut arena = new_test_arena();
     let mut el = Element::new(0.0, 0.0, 200.0, 150.0);
     let mut style = Style::new();
@@ -50,14 +50,11 @@ fn border_radius_style_sample_preserves_resolved_corner_ratios() {
         key,
         node_id,
         crate::transition::StyleField::BorderRadius,
-        crate::transition::StyleValue::Scalar(50.0),
+        crate::transition::StyleValue::CornerRadii([5.0, 16.0, 5.0, 50.0]),
     ));
 
     let el = crate::view::test_support::get_element::<Element>(&arena, key);
-    assert!((el.border_radii.top_left - 3.7037036).abs() < 0.001);
-    assert!((el.border_radii.top_right - 11.851851).abs() < 0.001);
-    assert!((el.border_radii.bottom_right - 3.7037036).abs() < 0.001);
-    assert!((el.border_radii.bottom_left - 50.0).abs() < 0.001);
+    assert_eq!(el.border_radii.to_array(), [5.0, 16.0, 5.0, 50.0]);
     assert!((el.border_radius - 50.0).abs() < 0.001);
 }
 

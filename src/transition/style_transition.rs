@@ -129,7 +129,8 @@ impl StyleField {
 
     pub fn default_value(self) -> StyleValue {
         match self {
-            Self::Opacity | Self::BorderRadius => StyleValue::Scalar(0.0),
+            Self::Opacity => StyleValue::Scalar(0.0),
+            Self::BorderRadius => StyleValue::CornerRadii([0.0; 4]),
             Self::BackgroundColor
             | Self::Color
             | Self::BorderTopColor
@@ -153,9 +154,17 @@ impl StyleField {
 
     pub fn interpolate_value(self, from: StyleValue, to: StyleValue, t: f32) -> StyleValue {
         match self {
-            Self::Opacity | Self::BorderRadius => match (from, to) {
+            Self::Opacity => match (from, to) {
                 (StyleValue::Scalar(from), StyleValue::Scalar(to)) => {
                     StyleValue::Scalar(f32::interpolate(&from, &to, t))
+                }
+                (_, to) => to,
+            },
+            Self::BorderRadius => match (from, to) {
+                (StyleValue::CornerRadii(from), StyleValue::CornerRadii(to)) => {
+                    StyleValue::CornerRadii(std::array::from_fn(|corner| {
+                        f32::interpolate(&from[corner], &to[corner], t)
+                    }))
                 }
                 (_, to) => to,
             },
@@ -274,6 +283,8 @@ impl StyleTransition {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StyleValue {
     Scalar(f32),
+    /// Pixels, clockwise from the top left corner.
+    CornerRadii([f32; 4]),
     Color(Color),
     Transform(Transform),
     TransformProgress {

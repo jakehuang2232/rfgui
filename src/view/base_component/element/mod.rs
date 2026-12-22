@@ -186,6 +186,15 @@ impl CornerRadii {
         Self::uniform(0.0)
     }
 
+    fn from_array([top_left, top_right, bottom_right, bottom_left]: [f32; 4]) -> Self {
+        Self {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    }
+
     fn to_array(self) -> [f32; 4] {
         [
             self.top_left,
@@ -4800,7 +4809,7 @@ fn inline_ifc_style_from_text_metadata(
 #[derive(Clone, Debug)]
 pub(crate) struct ElementStyleSnapshot {
     opacity: f32,
-    border_radius: f32,
+    border_radii: CornerRadii,
     width: f32,
     height: f32,
     background_color: Color,
@@ -5938,7 +5947,7 @@ impl Element {
         let [bl_r, bl_g, bl_b, bl_a] = self.border_colors.left.as_ref().to_rgba_u8();
         ElementStyleSnapshot {
             opacity: self.opacity,
-            border_radius: self.border_radius,
+            border_radii: self.border_radii,
             width: self.core.size.width,
             height: self.core.size.height,
             background_color: Color::rgba(bg_r, bg_g, bg_b, bg_a),
@@ -5952,6 +5961,12 @@ impl Element {
             transform_origin: self.transform_origin,
             box_lengths: self.box_lengths,
         }
+    }
+
+    /// Clockwise from the top left corner.
+    #[cfg(test)]
+    pub(crate) fn drawn_border_radii(&self) -> [f32; 4] {
+        self.border_radii.to_array()
     }
 
     pub(crate) fn map_viewport_to_paint_space(
@@ -6031,12 +6046,8 @@ impl ElementStyleSnapshot {
                     resolve_px(current.border_radii.bottom_right, radius_base, 0.0, 0.0);
                 let bottom_left =
                     resolve_px(current.border_radii.bottom_left, radius_base, 0.0, 0.0);
-                StyleValue::Scalar(
-                    top_left
-                        .max(top_right)
-                        .max(bottom_right)
-                        .max(bottom_left)
-                        .max(0.0),
+                StyleValue::CornerRadii(
+                    [top_left, top_right, bottom_right, bottom_left].map(|radius| radius.max(0.0)),
                 )
             }
             StyleField::BackgroundColor => StyleValue::Color(current.background_color),
@@ -6067,7 +6078,7 @@ impl ElementStyleSnapshot {
     fn value_for(&self, field: StyleField) -> StyleValue {
         match field {
             StyleField::Opacity => StyleValue::Scalar(self.opacity),
-            StyleField::BorderRadius => StyleValue::Scalar(self.border_radius),
+            StyleField::BorderRadius => StyleValue::CornerRadii(self.border_radii.to_array()),
             StyleField::BackgroundColor => StyleValue::Color(self.background_color),
             StyleField::Color => StyleValue::Color(self.foreground_color),
             StyleField::BorderTopColor => StyleValue::Color(self.border_top_color),
@@ -6098,6 +6109,9 @@ impl ElementStyleSnapshot {
             let next = self.current_value_for(current, field);
             let changed = match (previous, next) {
                 (StyleValue::Scalar(lhs), StyleValue::Scalar(rhs)) => !approx_eq(lhs, rhs),
+                (StyleValue::CornerRadii(lhs), StyleValue::CornerRadii(rhs)) => {
+                    lhs.iter().zip(rhs).any(|(&lhs, rhs)| !approx_eq(lhs, rhs))
+                }
                 (StyleValue::Color(lhs), StyleValue::Color(rhs)) => lhs != rhs,
                 (StyleValue::BoxShadow(lhs), StyleValue::BoxShadow(rhs)) => lhs != rhs,
                 (StyleValue::Transform(lhs), StyleValue::Transform(rhs)) => lhs != rhs,

@@ -90,7 +90,7 @@ fn border_radius_style_sample_updates_arena_paint_dirty_cache() {
         root_key,
         child_id,
         crate::transition::StyleField::BorderRadius,
-        crate::transition::StyleValue::Scalar(8.0),
+        crate::transition::StyleValue::CornerRadii([8.0; 4]),
     ));
 
     assert_style_sample_paint_dirty(&arena, root_key, child_key);

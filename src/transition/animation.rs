@@ -351,10 +351,19 @@ fn compile_style_fields(style: &Style) -> FxHashMap<StyleField, StyleValue> {
             | PropertyId::BorderRadius => {
                 if let ParsedValue::Length(value) = &declaration.value {
                     if let Some(radius) = resolve_numeric_length(*value) {
-                        out.insert(
-                            StyleField::BorderRadius,
-                            StyleValue::Scalar(radius.max(0.0)),
-                        );
+                        let corners = match declaration.property {
+                            PropertyId::BorderTopLeftRadius => 0..1,
+                            PropertyId::BorderTopRightRadius => 1..2,
+                            PropertyId::BorderBottomRightRadius => 2..3,
+                            PropertyId::BorderBottomLeftRadius => 3..4,
+                            _ => 0..4,
+                        };
+                        let radii = out
+                            .entry(StyleField::BorderRadius)
+                            .or_insert(StyleValue::CornerRadii([0.0; 4]));
+                        if let StyleValue::CornerRadii(radii) = radii {
+                            radii[corners].fill(radius.max(0.0));
+                        }
                     }
                 }
             }

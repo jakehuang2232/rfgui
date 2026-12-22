@@ -4,8 +4,8 @@
 use super::super::Viewport;
 use super::common::run_layout_for_test;
 use crate::style::{
-    Border, BoxShadow, Color, Length, Opacity, Padding, Transform, Transition, TransitionProperty,
-    Translate,
+    Border, BorderRadius, BoxShadow, Color, Length, Opacity, Padding, Transform, Transition,
+    TransitionProperty, Translate,
 };
 use crate::transition::{StyleField, StyleValue};
 use crate::ui::{RsxNode, rsx};
@@ -147,4 +147,42 @@ fn waiting_out_a_delay_repaints_nothing() {
         let flags = arena.get(key).expect("node").element.local_dirty_flags();
         assert_eq!(flags, DirtyFlags::NONE);
     }
+}
+
+/// Each corner goes its own way, also to an end without any radius.
+#[test]
+fn corners_fade_one_by_one() {
+    let mut viewport = Viewport::new();
+    viewport.set_size(400, 300);
+    let mut show = |radii: BorderRadius, now| {
+        let scene = rsx! {
+            <HostElement style={{
+                width: Length::px(100.0),
+                height: Length::px(100.0),
+                border_radius: radii,
+                transition: [Transition::new(TransitionProperty::BorderRadius, 400).linear()],
+            }} />
+        };
+        viewport.render_rsx(&scene).expect("render");
+        run_layout_for_test(&mut viewport, 400.0, 300.0);
+        transition(&mut viewport, now);
+        let arena = &viewport.scene.node_arena;
+        let node = arena.get(viewport.scene.ui_root_keys[0]).expect("box");
+        let element = node.element.as_any().downcast_ref::<Element>();
+        let radii = element.expect("element").drawn_border_radii();
+        radii.map(|radius| radius.round() as i32)
+    };
+    let none = BorderRadius::new();
+    let one = none.top_left(Length::px(20.0));
+    assert_eq!(show(one, 1.0), [20, 0, 0, 0]);
+    // The first sample is a frame, 16ms, in.
+    let _ = show(none, 1.016);
+    assert_eq!(show(none, 1.2), [10, 0, 0, 0]);
+    assert_eq!(show(none, 1.5), [0; 4]);
+
+    let other = none.bottom_right(Length::px(40.0));
+    let _ = show(one, 2.0);
+    assert_eq!(show(one, 2.5), [20, 0, 0, 0]);
+    let _ = show(other, 3.016);
+    assert_eq!(show(other, 3.2), [10, 0, 20, 0]);
 }

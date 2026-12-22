@@ -830,7 +830,7 @@ impl Element {
         match field {
             StyleField::Opacity => StyleValue::Scalar(computed.opacity.clamp(0.0, 1.0)),
             StyleField::BorderRadius => {
-                StyleValue::Scalar(self.transition_target_border_radii().max())
+                StyleValue::CornerRadii(self.computed_border_radii().to_array())
             }
             StyleField::BackgroundColor => StyleValue::Color(computed.background_color),
             StyleField::Color => StyleValue::Color(computed.color),
@@ -863,7 +863,9 @@ impl Element {
             |drawn: &dyn ColorLike, color: &Color| drawn.to_rgba_u8() == color.to_rgba_u8();
         match (field, value) {
             (StyleField::Opacity, StyleValue::Scalar(value)) => self.opacity == *value,
-            (StyleField::BorderRadius, StyleValue::Scalar(value)) => self.border_radius == *value,
+            (StyleField::BorderRadius, StyleValue::CornerRadii(radii)) => {
+                self.border_radii.to_array() == *radii
+            }
             (StyleField::BackgroundColor, StyleValue::Color(color)) => {
                 is_color(self.background_color.as_ref(), color)
             }
