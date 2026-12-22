@@ -11,6 +11,7 @@ mod lists;
 mod masks;
 mod projection;
 pub(crate) mod raster;
+pub(crate) mod retain;
 mod surfaces;
 
 use super::bounds::Bounds;

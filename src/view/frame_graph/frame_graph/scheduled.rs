@@ -161,20 +161,26 @@ impl FrameGraph {
                 self.passes[index].pass.prepare(ctx);
                 continue;
             };
+            let index = target.0 as usize;
             let Some(draw_target) = attachments
                 .as_ref()
                 .and_then(|attachments| self.draw_target(attachments, ctx))
             else {
+                self.command_lists.incomplete.insert(index);
                 continue;
             };
+            let left_out = ctx.viewport.left_out_count();
             // The first entry is the clear.
             let entries = entries.iter().cloned().flatten();
             let positions = entries.filter_map(|entry| entry.checked_sub(1));
-            let list = &self.command_lists.targets[target.0 as usize];
+            let list = &self.command_lists.targets[index];
             let prepared = PreparedListPass {
                 target: draw_target,
                 runs: list.prepare(positions, &draw_target, ctx),
             };
+            if ctx.viewport.left_out_count() != left_out {
+                self.command_lists.incomplete.insert(index);
+            }
             list_passes.insert(pass, prepared);
         }
         Ok(list_passes)
@@ -210,12 +216,13 @@ impl FrameGraph {
         let buffers = std::mem::take(&mut self.buffers);
         let mut ctx = RecordContext::new(viewport, &textures, &buffers, &scheduled.compiled);
         let mut timings = PassTimingCollector::new(false);
-        let lists = std::mem::take(&mut self.command_lists);
+        let mut lists = std::mem::take(&mut self.command_lists);
         let mut result = Ok(());
         let Schedule {
             plan, clear_values, ..
         } = &scheduled.schedule;
         for (step, clear_values) in plan.steps.iter().zip(clear_values) {
+            let left_out = ctx.viewport.left_out_count();
             result = self.execute_scheduled_step(
                 scheduled,
                 &lists.targets,
@@ -231,6 +238,15 @@ impl FrameGraph {
             if result.is_err() {
                 break;
             }
+            if ctx.viewport.left_out_count() != left_out
+                && let ExecuteStep::Render(group) = step
+            {
+                let units = group.passes.iter().map(|&pass| plan.passes[pass].unit);
+                lists.incomplete.extend(units.filter_map(|unit| match unit {
+                    Unit::Target(target) => Some(target.0 as usize),
+                    Unit::Work(_) => None,
+                }));
+            }
         }
         if result.is_err() {
             abandon_execution(ctx.viewport, &scheduled.compiled);
@@ -240,6 +256,12 @@ impl FrameGraph {
         self.buffers = buffers;
         if result.is_ok() {
             self.note_reused_gpu_paint_sources(viewport, &scheduled.schedule);
+            let incomplete = self.command_lists.incomplete_textures();
+            let stable_keys = &scheduled.compiled.texture_stable_keys;
+            let keys = incomplete
+                .iter()
+                .filter_map(|texture| stable_keys.get(texture));
+            viewport.distrust_scene_targets(keys.copied());
         }
         result
     }

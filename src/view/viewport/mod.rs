@@ -55,6 +55,7 @@ mod rect_instances;
 mod text_globals;
 mod texture_composite_draws;
 mod render;
+mod scene_targets;
 #[cfg(test)]
 pub(crate) use render::{
     AutoArtifactSurfaceEmissionForTest, emit_retained_auto_artifact_surface_for_test,
@@ -85,6 +86,7 @@ use crate::ui::{
     peek_state_dirty, take_state_dirty,
 };
 use crate::view::ElementStylePropSchema;
+use crate::view::frame_graph::scene::targets::retain::RetainedTargets;
 use crate::view::frame_graph::texture_resource::TextureDesc;
 use crate::view::frame_graph::{AllocationId, BufferDesc, FrameGraph};
 use crate::view::render_pass::render_target::{OffscreenRenderTargetPool, RenderTargetBundle};
@@ -360,11 +362,13 @@ struct FrameRuntime {
         crate::view::render_pass::shadow_module::ShadowTemplateKey,
         gpu_paint::ShadowTemplateResidency,
     >,
+    scene_targets: RetainedTargets<crate::view::gpu_paint::GpuPaintSource>,
     surface_diagnostics: Vec<gpu_paint::SurfaceDiagnostic>,
     /// The nodes the last frame left out of its paint, already warned about.
     left_out_paint: FxHashSet<crate::view::node_arena::NodeKey>,
     /// Render passes the frame graph left out, already reported.
     skipped_render_passes: FxHashSet<String>,
+    left_out_count: u64,
     /// F9 asked for a text report of the next RetainedAuto frame.
     retained_auto_report_pending: bool,
     frame_state: Option<FrameState>,
@@ -438,9 +442,11 @@ impl FrameRuntime {
             sampled_texture_upload_count: 0,
             gpu_paint_sources: FxHashMap::default(),
             shadow_templates: FxHashMap::default(),
+            scene_targets: RetainedTargets::default(),
             surface_diagnostics: Vec::new(),
             left_out_paint: FxHashSet::default(),
             skipped_render_passes: FxHashSet::default(),
+            left_out_count: 0,
             retained_auto_report_pending: false,
             frame_buffer_pool: FxHashMap::default(),
             next_buffer_generation: 0,

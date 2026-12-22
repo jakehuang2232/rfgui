@@ -47,6 +47,7 @@ pub(in crate::view::frame_graph::scene) struct World {
     keys: SlotMap<NodeKey, ()>,
     chain: SnapChain,
     elements: FxHashMap<NodeKey, Element>,
+    last_content: ContentVersion,
 }
 
 /// The property nodes. Take one away to break what refers to it.
@@ -55,7 +56,7 @@ pub(in crate::view::frame_graph::scene) struct Nodes {
     pub transforms: FxHashMap<TransformNodeId, TransformNodeSnapshot>,
     pub clips: FxHashMap<ClipNodeId, ClipNodeSnapshot>,
     pub effects: FxHashMap<EffectNodeId, EffectNodeSnapshot>,
-    scrolls: FxHashMap<ScrollNodeId, ScrollNodeSnapshot>,
+    pub scrolls: FxHashMap<ScrollNodeId, ScrollNodeSnapshot>,
     positions: FxHashMap<LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
     paint_clips: FxHashMap<NodeKey, Option<ClipNodeId>>,
 }
@@ -165,6 +166,7 @@ impl World {
         mask: Option<MaskEdge>,
     ) -> CommandId {
         let permits = Permits::MERGE | Permits::ORDER_BY_RESOURCES;
+        self.last_content.0 += 1;
         let command = Command {
             traits: CommandTraits {
                 bounds: Some(Rect::new(x, y, width, height)),
@@ -181,7 +183,7 @@ impl World {
                 retargetable: true,
                 mask,
             },
-            content: ContentVersion::default(),
+            content: self.last_content,
             params: name,
         };
         let last = self.last_of(segment);
@@ -197,6 +199,8 @@ impl World {
     pub fn change(&mut self, command: CommandId, change: impl FnOnce(&mut CommandTraits)) {
         let mut changed = self.scene.command(command).unwrap().clone();
         change(&mut changed.traits);
+        self.last_content.0 += 1;
+        changed.content = self.last_content;
         self.scene.update_content(command, changed).unwrap();
     }
 

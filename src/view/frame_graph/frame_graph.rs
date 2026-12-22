@@ -90,6 +90,8 @@ pub enum PersistentTextureKey {
     Generic(u64),
     /// A cached shadow coverage template, shared by every shadow it fits.
     ShadowTemplate(crate::view::render_pass::shadow_module::ShadowTemplateKey),
+    /// What a target of the scene shows. Its depth and stencil are not kept.
+    SceneTarget(u64),
     Retained {
         role: RetainedTextureRole,
         stable_id: u64,
@@ -139,7 +141,7 @@ impl PersistentTextureKey {
                 column,
                 row,
             } => (role, stable_id, Some((column, row))),
-            Self::Generic(_) | Self::ShadowTemplate(_) => return None,
+            Self::Generic(_) | Self::ShadowTemplate(_) | Self::SceneTarget(_) => return None,
         };
         let role = match role {
             RetainedTextureRole::TransformedColor => RetainedTextureRole::TransformedDepthStencil,
@@ -3500,6 +3502,7 @@ fn flush_frame_uploads(viewport: &mut Viewport) -> Result<(), FrameGraphError> {
 fn abandon_execution(viewport: &mut Viewport, compiled_graph: &CompiledGraph) {
     viewport.finish_gpu_paint_frame(false);
     viewport.finish_shadow_template_frame(false);
+    viewport.finish_scene_targets(false);
     let failed_retained_color_keys = compiled_graph
         .texture_stable_keys
         .values()

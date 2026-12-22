@@ -805,6 +805,7 @@ impl Viewport {
 
     pub fn release_render_resource_caches(&mut self) {
         self.frame.gpu_paint_sources.clear();
+        self.frame.scene_targets = Default::default();
         self.invalidate_retained_surfaces();
         crate::view::render_pass::release_scoped_resources(self.render_resource_scope_id());
         crate::view::render_pass::texture_composite_pass::clear_texture_composite_resources_cache(

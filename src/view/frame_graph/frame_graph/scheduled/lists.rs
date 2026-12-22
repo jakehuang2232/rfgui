@@ -28,6 +28,8 @@ pub(in crate::view::frame_graph::frame_graph) struct CommandLists {
     /// Indices of the passes that are generators.
     pub(super) generators: FxHashSet<usize>,
     pub(super) reusable_gpu_paint_sources: FxHashSet<u64>,
+    /// Indices of the lists that something was left out of.
+    pub(super) incomplete: FxHashSet<usize>,
     /// Something was added to a list the graph does not have.
     lost_command: bool,
 }
@@ -71,6 +73,7 @@ impl CommandLists {
                     }
                     Visit::Open => {
                         *next -= 1;
+                        self.incomplete.insert(target);
                         self.targets[target].leave_out(viewport, |_, candidate| {
                             (candidate == position).then_some("it draws a target into itself")
                         });
@@ -78,6 +81,30 @@ impl CommandLists {
                 }
             }
         }
+    }
+
+    /// The textures of the lists that something was left out of, and of every
+    /// list that shows one of them.
+    pub(super) fn incomplete_textures(&self) -> Vec<TextureHandle> {
+        if self.incomplete.is_empty() {
+            return Vec::new();
+        }
+        let mut shown_by = vec![Vec::new(); self.targets.len()];
+        for (index, list) in self.targets.iter().enumerate() {
+            for position in 0..list.len() {
+                if let Some(TargetId(child)) = list.child(position, &self.targets_by_color) {
+                    shown_by[child as usize].push(index);
+                }
+            }
+        }
+        let mut incomplete = self.incomplete.clone();
+        let mut open: Vec<_> = incomplete.iter().copied().collect();
+        while let Some(index) = open.pop() {
+            let new = shown_by[index].iter().copied();
+            open.extend(new.filter(|&index| incomplete.insert(index)));
+        }
+        let lists = incomplete.into_iter().map(|index| &self.targets[index]);
+        lists.map(|list| list.color).collect()
     }
 }
 
@@ -175,10 +202,13 @@ impl FrameGraph {
             report_left_out(viewport, "drawing", "its command list does not exist");
         }
         let mut lists = std::mem::take(&mut self.command_lists);
-        for list in &mut lists.targets {
-            list.leave_out(viewport, |list, position| {
+        for (index, list) in lists.targets.iter_mut().enumerate() {
+            let left_out = list.leave_out(viewport, |list, position| {
                 list.defect(position, &self.textures, &lists.targets_by_color)
             });
+            if left_out {
+                lists.incomplete.insert(index);
+            }
         }
         lists.break_cycles(viewport);
         for list in &mut lists.targets {
@@ -221,6 +251,7 @@ impl FrameGraph {
                 reader: Unit::Target(TargetId(id)),
                 resource: ResourceId::Declared(resource),
             } => lists.targets.get_mut(id as usize).is_some_and(|list| {
+                lists.incomplete.insert(id as usize);
                 list.leave_out(viewport, |list, position| {
                     list.sampled(position)
                         .any(|texture| texture.0 == resource)

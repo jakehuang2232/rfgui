@@ -1547,10 +1547,17 @@ impl Viewport {
 
     /// Reports a render pass the frame graph left out, once per message.
     pub(crate) fn report_skipped_render_pass(&mut self, message: String) {
+        self.frame.left_out_count += 1;
         if !self.frame.skipped_render_passes.contains(&message) {
             eprintln!("[error] {message}");
             self.frame.skipped_render_passes.insert(message);
         }
+    }
+
+    /// Grows whenever something is left out, also when that was already
+    /// reported.
+    pub(crate) fn left_out_count(&self) -> u64 {
+        self.frame.left_out_count
     }
 
     #[cfg(test)]
@@ -2435,6 +2442,11 @@ impl Viewport {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn abort_offscreen_test_frame(&mut self) {
+        let _ = self.abort_frame();
+    }
+
     fn complete_frame(&mut self, disposition: FrameDisposition) -> EndFrameProfile {
         match disposition {
             FrameDisposition::SubmitAndPresent => self.submit_and_present_frame(),
@@ -2453,6 +2465,7 @@ impl Viewport {
         self.frame.consecutive_aborts = self.frame.consecutive_aborts.saturating_add(1);
         self.finish_gpu_paint_frame(false);
         self.finish_shadow_template_frame(false);
+        self.finish_scene_targets(false);
         self.frame.offscreen_render_target_pool.finish_frame();
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -2530,6 +2543,7 @@ impl Viewport {
         profile.present_ms = clock.checkpoint_ms();
         self.finish_gpu_paint_frame(true);
         self.finish_shadow_template_frame(true);
+        self.finish_scene_targets(true);
         self.retire_stale_frame_buffers();
         profile.resource_cleanup_ms += clock.checkpoint_ms();
         #[cfg(not(target_arch = "wasm32"))]

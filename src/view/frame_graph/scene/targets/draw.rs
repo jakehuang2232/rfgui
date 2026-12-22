@@ -2,8 +2,9 @@
 
 use rustc_hash::FxHashMap;
 
+use super::raster::Raster;
+use super::retain::{TargetTexture, TargetUse};
 use super::{Composite, Draw, DrawState, Entry, Layer, Targets};
-use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::render_command::DrawCompositeLayer;
 use crate::view::frame_graph::scene::isolate::SectionKey;
 use crate::view::frame_graph::scene::view::View;
@@ -11,6 +12,7 @@ use crate::view::frame_graph::scene::{MaskEdge, Scene};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::slot::InSlot;
 use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
+use crate::view::frame_graph::{FrameGraph, PersistentTextureKey};
 use crate::view::render_pass::composite_layer_pass::{
     CompositeLayerInput, CompositeLayerParams, LayerIn,
 };
@@ -54,12 +56,21 @@ impl Brush {
     }
 }
 
-/// Fills a list for every target, and `root` with what the root target shows.
-/// Targets have the format of the root, `format`.
+/// The texture of a target. Every target has the format of the root.
+pub(crate) fn target_texture(raster: &Raster, format: wgpu::TextureFormat) -> TextureDesc {
+    let surface = Surface {
+        size: raster.size,
+        scale: raster.scale,
+    };
+    surface.texture(format, "Scene Target")
+}
+
+/// Fills a list for every target that `uses`, one for each of them, has
+/// drawn, and `root` with what the root target shows.
 pub(crate) fn draw<C: SceneCommand>(
     graph: &mut FrameGraph,
     scene: &Scene<C>,
-    targets: &Targets,
+    (targets, uses): (&Targets, &[TargetUse]),
     view: &View,
     root: TargetId,
     format: wgpu::TextureFormat,
@@ -71,14 +82,29 @@ pub(crate) fn draw<C: SceneCommand>(
         textures: FxHashMap::default(),
     };
     // A target is composited by a later one, or by the root.
-    for target in &targets.targets {
+    for (target, &target_use) in targets.targets.iter().zip(uses) {
         let raster = &target.raster;
-        let surface = Surface {
-            size: raster.size,
-            scale: raster.scale,
+        let desc = target_texture(raster, format);
+        let texture = match target_use {
+            TargetUse::Skip => continue,
+            TargetUse::Draw(None) => drawer.graph.declare_texture::<()>(desc),
+            TargetUse::Draw(Some(kept)) | TargetUse::Reuse(kept) => {
+                let key = PersistentTextureKey::from(kept);
+                drawer
+                    .graph
+                    .declare_persistent_texture_internal::<()>(desc, key)
+            }
         };
-        if let Some((list, texture)) = drawer.add(surface, "Scene Target") {
-            drawer.textures.insert(target.key, texture);
+        let Some(texture) = texture.handle() else {
+            continue;
+        };
+        drawer.textures.insert(target.key, texture);
+        if let TargetUse::Draw(_) = target_use {
+            let surface = Surface {
+                size: raster.size,
+                scale: raster.scale,
+            };
+            let list = drawer.graph.add_target(texture, TRANSPARENT);
             drawer.entries(&target.entries, list, surface);
         }
     }
@@ -93,7 +119,7 @@ struct Drawer<'a, C> {
     graph: &'a mut FrameGraph,
     scene: &'a Scene<C>,
     format: wgpu::TextureFormat,
-    /// Of the targets that have their list.
+    /// Of the targets that can be shown.
     textures: FxHashMap<SectionKey, TextureHandle>,
 }
 
@@ -103,17 +129,23 @@ struct Surface {
     scale: f32,
 }
 
-impl<C: SceneCommand> Drawer<'_, C> {
-    fn add(&mut self, surface: Surface, label: &str) -> Option<(TargetId, TextureHandle)> {
-        let [width, height] = surface.size;
-        let desc = TextureDesc::new(width, height, self.format, wgpu::TextureDimension::D2)
-            .with_raster_scale(surface.scale)
+impl Surface {
+    fn texture(self, format: wgpu::TextureFormat, label: &str) -> TextureDesc {
+        let [width, height] = self.size;
+        TextureDesc::new(width, height, format, wgpu::TextureDimension::D2)
+            .with_raster_scale(self.scale)
             .with_label(label)
-            .with_exact_extent();
-        let texture = self.graph.declare_texture::<()>(desc).handle()?;
-        Some((self.graph.add_target(texture, TRANSPARENT), texture))
+            .with_exact_extent()
     }
+}
 
+impl From<TargetTexture> for PersistentTextureKey {
+    fn from(TargetTexture(id): TargetTexture) -> Self {
+        Self::SceneTarget(id)
+    }
+}
+
+impl<C: SceneCommand> Drawer<'_, C> {
     fn entries(&mut self, entries: &[Entry], target: TargetId, surface: Surface) {
         for entry in entries {
             match entry {
@@ -180,9 +212,11 @@ impl<C: SceneCommand> Drawer<'_, C> {
     }
 
     fn layer(&mut self, inner: &Layer, target: TargetId, surface: Surface) {
-        let Some((list, texture)) = self.add(surface, "Scene Mask Layer") else {
+        let desc = surface.texture(self.format, "Scene Mask Layer");
+        let Some(texture) = self.graph.declare_texture::<()>(desc).handle() else {
             return;
         };
+        let list = self.graph.add_target(texture, TRANSPARENT);
         self.entries(&inner.entries, list, surface);
         let size = surface.size.map(|size| size as f32 / surface.scale);
         let pass_context = pass_context(inner.scissor, inner.stencil);

@@ -4,6 +4,7 @@ use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::render_command::DrawText;
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::{self, Brush, SceneCommand};
+use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{MaskEdge, OrderItem, Scene};
 use crate::view::frame_graph::schedule::input::TargetId;
@@ -22,18 +23,25 @@ use crate::view::sampled_texture::SampledTextureUpload;
 use crate::view::viewport::Viewport;
 
 /// Fills `root`, whose texture has the format `format`, with the planned
-/// frame, and draws it after every pass added so far. The outputs of GPU
-/// sources are kept as long as they fit into `source_budget` bytes.
+/// frame, and draws it after every pass added so far. Returns what it does
+/// with each target. The outputs of GPU sources and the targets are kept
+/// between frames as long as they fit into `budget` bytes, in that order.
+/// They are about this scene, so a viewport always draws the same one.
 pub(crate) fn draw_scene(
     graph: &mut FrameGraph,
-    viewport: &Viewport,
+    viewport: &mut Viewport,
     scene: &Scene<PaintOp>,
     targets: &Targets,
     view: &View,
     (root, format): (TargetId, wgpu::TextureFormat),
-    source_budget: u64,
-) {
-    let mut left = source_budget;
+    budget: u64,
+) -> Vec<TargetUse> {
+    let mut left = budget;
+    let mut claim = |bytes: u64| {
+        let rest = left.checked_sub(bytes);
+        left = rest.unwrap_or(left);
+        rest.is_some()
+    };
     let used = scene.paint_order().filter_map(|item| match item {
         OrderItem::Command(id) => match &scene.command(id)?.params {
             PaintOp::PreparedGpu(op) => Some(&op.source),
@@ -41,15 +49,17 @@ pub(crate) fn draw_scene(
         },
         OrderItem::Segment(_) => None,
     });
-    let plan = GpuPaintPlan::new(used, view.max_texture_dimension, |bytes| {
-        let rest = left.checked_sub(bytes);
-        left = rest.unwrap_or(left);
-        rest.is_some()
-    });
+    let plan = GpuPaintPlan::new(used, view.max_texture_dimension, &mut claim);
+    let input = |op: &PaintOp| match op {
+        PaintOp::PreparedGpu(op) => plan.sources.get(&op.source.id.get()).cloned(),
+        _ => None,
+    };
+    let uses = viewport.plan_scene_targets(scene, targets, format, &mut claim, input);
     graph.set_reusable_gpu_paint_sources(viewport.reusable_gpu_paint_sources(&plan));
     graph.set_gpu_paint_source_plan(plan.sources, plan.transient);
-    draw::draw(graph, scene, targets, view, root, format);
+    draw::draw(graph, scene, (targets, &uses), view, root, format);
     graph.place_target(root);
+    uses
 }
 
 impl SceneCommand for PaintOp {

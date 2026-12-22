@@ -162,6 +162,31 @@ fn a_command_that_cannot_be_drawn_is_left_out_alone() {
 }
 
 #[test]
+fn what_shows_an_incomplete_list_is_incomplete_as_well() {
+    let incomplete = |samples_undrawn: bool| {
+        let mut graph = new_graph();
+        let [root, outer, inner, beside] = [(); 4].map(|()| add_target(&mut graph));
+        draw_texture(&mut graph, root.0, outer.1);
+        draw_texture(&mut graph, root.0, beside.1);
+        draw_texture(&mut graph, outer.0, inner.1);
+        draw_rect(&mut graph, beside.0);
+        draw_rect(&mut graph, inner.0);
+        if samples_undrawn {
+            let undrawn = declare(&mut graph);
+            draw_texture(&mut graph, inner.0, undrawn);
+        }
+        present(&mut graph, root.0, root.1);
+        schedule_graph(&mut graph);
+        let mut incomplete = graph.command_lists.incomplete_textures();
+        incomplete.sort_by_key(|texture| texture.0);
+        (incomplete, [root.1, outer.1, inner.1])
+    };
+    assert_eq!(incomplete(false).0, []);
+    let (incomplete, expected) = incomplete(true);
+    assert_eq!(incomplete, expected);
+}
+
+#[test]
 fn a_shadow_template_is_generated_once_and_not_while_it_is_resident() {
     let build = |resident| {
         let mut graph = new_graph();

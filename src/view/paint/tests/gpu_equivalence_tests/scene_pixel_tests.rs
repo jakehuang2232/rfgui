@@ -12,6 +12,7 @@ use crate::view::frame_graph::TextureDesc;
 use crate::view::frame_graph::scene::isolate::isolate;
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::targets::plan;
+use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::paint::planning_tests::exact_self_clip_shadow_artifact;
 use crate::view::paint::scene_adapter::SceneAdapter;
@@ -30,6 +31,7 @@ use crate::view::paint::{
 };
 use crate::view::viewport::{record_rendered_frame_for_test, set_scroll_offset_by_id};
 
+mod kept_tests;
 mod trees;
 
 const EXTENT: [u32; 2] = [420, 360];
@@ -40,11 +42,67 @@ const BLENDED_ONCE: u8 = 1;
 const BLENDED_TWICE: u8 = 2;
 const BUDGET: u64 = 256 * 1024 * 1024;
 
-/// One viewport for each renderer, kept between frames.
+/// Both renderers, each with what it keeps between frames.
 pub(super) struct Renderers<'a> {
     gpu: &'a NativeGpu,
     old: Viewport,
-    new: Viewport,
+    new: SceneRenderer,
+}
+
+/// A viewport and its scene. What the one keeps is about the other.
+struct SceneRenderer {
+    viewport: Viewport,
+    adapter: SceneAdapter,
+}
+
+impl SceneRenderer {
+    fn new() -> Self {
+        Self {
+            viewport: Viewport::new(),
+            adapter: SceneAdapter::default(),
+        }
+    }
+
+    fn draw(
+        &mut self,
+        gpu: &NativeGpu,
+        artifact: &PaintArtifact,
+        view: &View,
+        budget: u64,
+    ) -> Result<(Vec<u8>, Vec<TargetUse>), String> {
+        assert_eq!(self.adapter.update(artifact).problems, []);
+        let scene = self.adapter.scene();
+        let properties = ArtifactProperties::new(artifact);
+        let mut resolver = Resolver::new(&properties, scene.snap_chain(), view.scale);
+        let isolation = isolate(scene, &mut resolver, view, fades_exactly);
+        let targets = plan(scene, &mut resolver, view, &isolation);
+
+        let [width, height] = view.target_size;
+        let mut uses = Vec::new();
+        let draw = |viewport: &mut Viewport| {
+            let mut graph = FrameGraph::new();
+            graph.set_max_texture_dimension_2d(view.max_texture_dimension);
+            graph.set_resident_shadow_templates(viewport.resident_shadow_templates());
+            graph.set_surface_desc(viewport.frame_surface_desc());
+            let desc = TextureDesc::new(width, height, FORMAT, wgpu::TextureDimension::D2);
+            let color = graph.declare_texture::<()>(desc).handle().unwrap();
+            let root = graph.add_target(color, BACKGROUND.map(f64::from));
+            let root = (root, FORMAT);
+            uses = draw_scene(&mut graph, viewport, scene, &targets, view, root, budget);
+            add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
+            let scheduled = graph
+                .compile_scheduled(viewport)
+                .map_err(|error| format!("{error:?}"))?;
+            graph
+                .execute_scheduled(viewport, &scheduled)
+                .map_err(|error| format!("{error:?}"))?;
+            assert_eq!(viewport.skipped_render_passes_for_test(), 0);
+            Ok(())
+        };
+        let size = view.target_size;
+        let pixels = read_back_frame(draw, gpu, &mut self.viewport, view.scale, FORMAT, size)?;
+        Ok((pixels, uses))
+    }
 }
 
 impl<'a> Renderers<'a> {
@@ -56,7 +114,7 @@ impl<'a> Renderers<'a> {
         Self {
             gpu,
             old,
-            new: Viewport::new(),
+            new: SceneRenderer::new(),
         }
     }
 
@@ -108,37 +166,7 @@ impl<'a> Renderers<'a> {
     }
 
     fn draw_new(&mut self, artifact: &PaintArtifact, view: &View) -> Result<Vec<u8>, String> {
-        let mut adapter = SceneAdapter::default();
-        assert_eq!(adapter.update(artifact).problems, []);
-        let scene = adapter.scene();
-        let properties = ArtifactProperties::new(artifact);
-        let mut resolver = Resolver::new(&properties, scene.snap_chain(), view.scale);
-        let isolation = isolate(scene, &mut resolver, view, fades_exactly);
-        let targets = plan(scene, &mut resolver, view, &isolation);
-
-        let [width, height] = view.target_size;
-        let draw = |viewport: &mut Viewport| {
-            let mut graph = FrameGraph::new();
-            graph.set_max_texture_dimension_2d(view.max_texture_dimension);
-            graph.set_resident_shadow_templates(viewport.resident_shadow_templates());
-            graph.set_surface_desc(viewport.frame_surface_desc());
-            let desc = TextureDesc::new(width, height, FORMAT, wgpu::TextureDimension::D2);
-            let color = graph.declare_texture::<()>(desc).handle().unwrap();
-            let root = graph.add_target(color, BACKGROUND.map(f64::from));
-            let root = (root, FORMAT);
-            draw_scene(&mut graph, viewport, scene, &targets, view, root, BUDGET);
-            add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
-            let scheduled = graph
-                .compile_scheduled(viewport)
-                .map_err(|error| format!("{error:?}"))?;
-            graph
-                .execute_scheduled(viewport, &scheduled)
-                .map_err(|error| format!("{error:?}"))?;
-            assert_eq!(viewport.skipped_render_passes_for_test(), 0);
-            Ok(())
-        };
-        let size = view.target_size;
-        read_back_frame(draw, self.gpu, &mut self.new, view.scale, FORMAT, size)
+        Ok(self.new.draw(self.gpu, artifact, view, BUDGET)?.0)
     }
 
     /// The largest difference of a channel, or `None` when nothing is drawn.

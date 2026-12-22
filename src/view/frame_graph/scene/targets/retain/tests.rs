@@ -1,0 +1,267 @@
+use super::*;
+use crate::view::compositor::property_tree::{EffectNodeId, TransformNodeId};
+use crate::view::frame_graph::scene::CommandId;
+use crate::view::frame_graph::scene::tests::world::{Style, VIEW, World, faded, moved_by};
+use crate::view::frame_graph::scene::view::View;
+use crate::view::node_arena::NodeKey;
+
+/// Ends inside a pixel. On the edge of one, rounding can make the target a
+/// pixel larger, which is another target.
+const HERE: [f32; 4] = [10.25, 10.25, 20.0, 20.0];
+
+/// A faded group with another one inside, each with something of its own.
+struct Nested {
+    world: World,
+    view: View,
+    outer: NodeKey,
+    inner: NodeKey,
+    content: [CommandId; 2],
+    retained: RetainedTargets<u32>,
+    /// Pixels that may be kept.
+    room: u32,
+    /// What every command reads.
+    input: u32,
+    gone: Option<TargetTexture>,
+}
+
+/// What is done with the inner target and the outer one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Skip,
+    Transient,
+    Draw,
+    Reuse,
+}
+use Use::*;
+
+impl Nested {
+    fn new(scale: f32) -> Self {
+        let mut world = World::default();
+        let scroll = Style {
+            scroll: Some([-100.0, -50.0]),
+            ..Style::default()
+        };
+        let scroll = world.element(None, scroll);
+        let outer = world.element(Some(scroll), faded(0.5));
+        let inner = world.element(Some(outer), faded(0.25));
+        let content = [
+            world.paint(outer, "outer", HERE),
+            world.paint(inner, "inner", HERE),
+        ];
+        Self {
+            world,
+            view: View {
+                scale,
+                target_size: [2400, 1800],
+                ..VIEW
+            },
+            outer,
+            inner,
+            content,
+            retained: RetainedTargets::default(),
+            room: u32::MAX,
+            input: 0,
+            gone: None,
+        }
+    }
+
+    /// By the scroll around the group.
+    fn move_to(&mut self, x: f32, y: f32) {
+        for scroll in self.world.nodes.scrolls.values_mut() {
+            scroll.offset = glam::Vec2::new(-x, -y);
+        }
+    }
+
+    fn fade(&mut self, element: NodeKey, opacity: f32) {
+        let effect = self.world.nodes.effects.get_mut(&EffectNodeId(element));
+        effect.unwrap().opacity = opacity;
+    }
+
+    fn plan(&mut self) -> ([Use; 2], Vec<TargetTexture>) {
+        let targets = self.world.targets(&self.view);
+        let mut room = self.room;
+        let (input, gone) = (self.input, self.gone);
+        let supply = Supply {
+            input: &|_| Some(input),
+            claim: &mut |raster| {
+                let left = room.checked_sub(raster.size[0] * raster.size[1]);
+                room = left.unwrap_or(room);
+                left.is_some()
+            },
+            is_resident: &|texture, _| gone != Some(texture),
+        };
+        let (uses, released) = self.retained.plan(&self.world.scene, &targets, supply);
+        let uses = uses.iter().map(|target_use| match target_use {
+            TargetUse::Skip => Skip,
+            TargetUse::Draw(None) => Transient,
+            TargetUse::Draw(Some(_)) => Draw,
+            TargetUse::Reuse(_) => Reuse,
+        });
+        (uses.collect::<Vec<_>>().try_into().unwrap(), released)
+    }
+
+    fn frame(&mut self) -> [Use; 2] {
+        let uses = self.plan().0;
+        assert_eq!(self.retained.end(true), []);
+        uses
+    }
+
+    fn textures(&self) -> [TargetTexture; 2] {
+        let mut textures: Vec<_> = self.retained.held().collect();
+        textures.sort_by_key(|texture| texture.0);
+        textures.try_into().unwrap()
+    }
+}
+
+#[test]
+fn only_what_changed_and_what_shows_it_is_drawn_again() {
+    let mut nested = Nested::new(1.0);
+    assert_eq!(nested.frame(), [Draw, Draw]);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+
+    // How a target composites is up to its receiver.
+    nested.fade(nested.outer, 0.75);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    nested.fade(nested.inner, 0.75);
+    assert_eq!(nested.frame(), [Reuse, Draw]);
+
+    let [outer, inner] = nested.content;
+    nested.world.change(outer, |_| ());
+    assert_eq!(nested.frame(), [Reuse, Draw]);
+    nested.world.change(inner, |_| ());
+    assert_eq!(nested.frame(), [Draw, Draw]);
+    nested.input += 1;
+    assert_eq!(nested.frame(), [Draw, Draw]);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+}
+
+/// Targets with something left out, and then with it again.
+#[test]
+fn content_that_goes_and_returns_is_drawn_again() {
+    let mut nested = Nested::new(1.0);
+    nested.frame();
+    let extra = nested.world.paint(nested.inner, "extra", HERE);
+    assert_eq!(nested.frame(), [Draw, Draw]);
+    nested.world.scene.remove_command(extra).unwrap();
+    assert_eq!(nested.frame(), [Draw, Draw]);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+}
+
+#[test]
+fn moving_by_whole_pixels_draws_nothing_again() {
+    // A pixel of 1.5 or 3 is no `f32`, so every place rounds differently.
+    for scale in [1.0, 1.5, 2.0, 3.0] {
+        let mut nested = Nested::new(scale);
+        nested.frame();
+        for pixels in (0..500).step_by(7) {
+            nested.move_to(100.0 + pixels as f32 / scale, 50.0 + pixels as f32 / scale);
+            assert_eq!(nested.frame(), [Skip, Reuse], "{pixels} at {scale}");
+        }
+        nested.move_to(100.0 + 0.5 / scale, 50.0);
+        assert_eq!(nested.frame(), [Draw, Draw], "{scale}");
+    }
+}
+
+/// Both places are whole pixels, but the group's other content stays.
+#[test]
+fn moving_inside_a_target_draws_it_again() {
+    let mut world = World::default();
+    let group = world.element(None, faded(0.5));
+    let moving = world.element(Some(group), moved_by(100.0, 0.0));
+    world.paint(group, "still", [0.0, 0.0, 300.0, 20.0]);
+    world.paint(moving, "moving", [0.0, 0.0, 20.0, 20.0]);
+    let mut retained = RetainedTargets::<()>::default();
+    let mut frame = |world: &mut World| {
+        let targets = world.targets(&VIEW);
+        let supply = Supply {
+            input: &|_| None,
+            claim: &mut |_| true,
+            is_resident: &|_, _| true,
+        };
+        let uses = retained.plan(&world.scene, &targets, supply).0;
+        retained.end(true);
+        uses
+    };
+    let drawn = frame(&mut world);
+    // Too little to see, until it adds up.
+    let mut redrawn = 0;
+    for step in 1..=60 {
+        let id = TransformNodeId(moving);
+        let transform = world.nodes.transforms.get_mut(&id).unwrap();
+        transform.local_matrix.w_axis.x = 160.0 + step as f32 / 1000.0;
+        redrawn += frame(&mut world)
+            .iter()
+            .filter(|&&target_use| matches!(target_use, TargetUse::Draw(_)))
+            .count();
+    }
+    assert!(!drawn.is_empty());
+    // At first for the 60 pixels, then for every 1/256 of one.
+    assert!((10..=20).contains(&redrawn), "{redrawn}");
+}
+
+#[test]
+fn a_frame_that_is_not_submitted_leaves_nothing_to_reuse() {
+    let mut nested = Nested::new(1.0);
+    nested.frame();
+    let textures = nested.textures();
+    assert_eq!(nested.plan().0, [Skip, Reuse]);
+    let mut released = nested.retained.end(false);
+    released.sort_by_key(|texture| texture.0);
+    assert_eq!(released, textures);
+    assert_eq!(nested.frame(), [Draw, Draw]);
+
+    // Nothing says how the frame ended.
+    nested.plan();
+    let (uses, released) = nested.plan();
+    assert_eq!((uses, released.len()), ([Draw, Draw], 2));
+}
+
+#[test]
+fn a_target_with_something_missing_is_drawn_again() {
+    let mut nested = Nested::new(1.0);
+    nested.frame();
+    let [first, _] = nested.textures();
+    nested.input += 1;
+    nested.plan();
+    nested.retained.distrust(&FxHashSet::from_iter([first]));
+    nested.retained.end(true);
+    let [held] = nested.retained.held().collect::<Vec<_>>()[..] else {
+        panic!("one of two");
+    };
+    assert_ne!(held, first);
+    nested.frame();
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+}
+
+/// The receiver depends on what its target would hold, kept or not.
+#[test]
+fn targets_without_room_are_drawn_only_for_a_receiver_that_is() {
+    let mut nested = Nested::new(1.0);
+    nested.frame();
+    let [inner, _] = nested.textures();
+    nested.room = 0;
+    let (uses, released) = nested.plan();
+    assert_eq!((uses, released.len()), ([Transient, Transient], 2));
+    nested.retained.end(true);
+    assert_eq!(nested.frame(), [Transient, Transient]);
+
+    nested.room = u32::MAX;
+    assert_eq!(nested.frame(), [Draw, Draw]);
+    // Gone, but nothing would have shown it.
+    nested.gone = Some(inner);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    nested.fade(nested.inner, 0.5);
+    assert_eq!(nested.frame(), [Draw, Draw]);
+
+    let [outer, inner] = nested.content;
+    nested.world.scene.remove_command(outer).unwrap();
+    nested.world.scene.remove_command(inner).unwrap();
+    let targets = nested.world.targets(&VIEW);
+    let supply = Supply {
+        input: &|_| None,
+        claim: &mut |_| true,
+        is_resident: &|_, _| true,
+    };
+    let (uses, released) = nested.retained.plan(&nested.world.scene, &targets, supply);
+    assert_eq!((uses.len(), released.len()), (0, 2));
+}
