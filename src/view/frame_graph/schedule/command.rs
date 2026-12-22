@@ -154,6 +154,17 @@ impl WriteAccess {
             | Self::Buffer { keeps_contents } => keeps_contents,
         }
     }
+
+    /// Only an attachment can give up what is written to it.
+    pub(crate) fn store_op(self) -> AttachmentStoreOp {
+        match self {
+            Self::Color(ops) => ops.store_op,
+            Self::Depth { store_op, .. } | Self::Stencil { store_op, .. } => store_op,
+            Self::Copy { .. } | Self::Storage { .. } | Self::Buffer { .. } => {
+                AttachmentStoreOp::Store
+            }
+        }
+    }
 }
 
 /// Where a command draws.

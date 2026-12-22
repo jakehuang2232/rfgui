@@ -13,6 +13,7 @@ pub(crate) use crate::view::render_pass::ClearPass;
 pub use buffer_resource::{BufferDesc, BufferHandle, BufferResource};
 pub(crate) use builder::PassBuilderState;
 pub use builder::{BufferReadUsage, ComputePassBuilder, GraphicsPassBuilder, TransferPassBuilder};
+pub(crate) use frame_graph::scheduled::ScheduledCache;
 pub(crate) use frame_graph::scheduled::lists::PassPlacement;
 pub(crate) use frame_graph::{TopologyCacheKey, FrameGraphError};
 pub use frame_graph::{

@@ -4,39 +4,79 @@
 //! list comes right before the first entry that composites it, and a
 //! generator right before the first work that reads its output. A read sees
 //! the latest write declared before it.
+//!
+//! Lists are walked by [`Run`], not by entry, because nothing can be declared
+//! inside a run.
+
+use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
-use super::command::{CommandTarget, Permits, WriteAccess};
+use super::command::{CommandTarget, Permits};
 use super::error::ScheduleError;
-use super::input::{
-    Aspects, InputIndex, ItemSource, ListEntry, ResourceId, SequenceItem, TargetClear, Unit, Work,
-    WorkId,
-};
-use crate::view::frame_graph::frame_graph::{
-    AttachmentLoadOp, PassKind, ResourceUsage, TextureAspectState,
-};
+use super::input::{Aspects, InputIndex, ItemSource, ResourceId, Unit, WorkId};
+use super::outline::{OwnPass, PassTraits, SequenceOutline, WorkOutline};
+use super::summary::{Drawing, Run};
+use crate::view::frame_graph::frame_graph::{PassKind, ResourceUsage, TextureAspectState};
 
 /// Everything in the input, in declaration order.
-pub(crate) struct Declaration {
-    pub items: Vec<DeclaredItem>,
+pub(crate) struct Declaration<'a> {
+    pub items: Vec<DeclaredItem<'a>>,
     pub reads: ReadGraph,
     pub dropped_permits: Vec<DroppedPermits>,
     accesses: Vec<Access>,
 }
 
-impl Declaration {
-    pub(super) fn accesses(&self, item: &DeclaredItem) -> &[Access] {
+impl<'a> Declaration<'a> {
+    pub(super) fn accesses(&self, item: &DeclaredItem<'a>) -> &[Access] {
         &self.accesses[item.first_access..item.end_access]
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DeclaredItem {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeclaredItem<'a> {
     pub source: ItemSource,
     pub unit: Unit,
+    pub(super) work: ItemWork<'a>,
     first_access: usize,
     end_access: usize,
+}
+
+impl DeclaredItem<'_> {
+    /// The entries the item draws into its list's target. Empty for a pass of
+    /// its own.
+    pub(crate) fn entries(&self) -> Range<usize> {
+        match self.work {
+            ItemWork::Drawing { drawing, .. } => drawing.entries.clone(),
+            ItemWork::Own(_) => 0..0,
+        }
+    }
+}
+
+/// What an item runs.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ItemWork<'a> {
+    /// Drawing into a target, which is an index into `Outline::targets`.
+    Drawing { target: usize, drawing: &'a Drawing },
+    /// A pass of its own.
+    Own(&'a OwnPass),
+}
+
+impl<'a> ItemWork<'a> {
+    pub(super) fn traits(self) -> &'a PassTraits {
+        match self {
+            Self::Drawing { drawing, .. } => &drawing.traits,
+            Self::Own(pass) => &pass.traits,
+        }
+    }
+
+    /// The work that may need something declared before it.
+    fn outline(self) -> Option<&'a WorkOutline> {
+        match self {
+            Self::Drawing { drawing, .. } => drawing.first.as_ref(),
+            Self::Own(pass) => Some(&pass.work),
+        }
+    }
 }
 
 /// Permits that were declared without the bounds they need.
@@ -49,7 +89,8 @@ pub(crate) struct DroppedPermits {
 /// Which contents every read sees, before any work is split into passes or
 /// culled.
 ///
-/// A list's drawing on top of its own target is not recorded as a read.
+/// A list's drawing on top of its own target is not recorded as a read. A run
+/// of its entries counts as one write, and no read falls inside a run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ReadGraph {
     /// In declaration order.
@@ -103,8 +144,8 @@ pub(super) struct Access {
     pub(super) empty: Aspects,
 }
 
-pub(crate) fn declare(index: &InputIndex<'_>) -> Result<Declaration, ScheduleError> {
-    let input = index.input;
+pub(crate) fn declare<'a>(index: &'a InputIndex<'a>) -> Result<Declaration<'a>, ScheduleError> {
+    let outline = index.outline;
     let mut declarer = Declarer {
         index,
         items: Vec::new(),
@@ -114,31 +155,33 @@ pub(crate) fn declare(index: &InputIndex<'_>) -> Result<Declaration, ScheduleErr
         contents: vec![Aspects::empty(); index.resources.len()],
         pending: Vec::new(),
         pending_at: vec![(usize::MAX, 0); index.resources.len()],
-        targets: vec![Progress::Waiting; input.targets.len()],
-        generators: vec![Progress::Waiting; input.generators.len()],
+        targets: vec![Progress::Waiting; outline.targets.len()],
+        generators: vec![Progress::Waiting; outline.generators.len()],
         dropped_permits: Vec::new(),
     };
-    for (position, item) in input.sequence.iter().enumerate() {
+    for (position, item) in outline.sequence.iter().enumerate() {
         match item {
-            SequenceItem::Target(id) => {
+            SequenceOutline::Target(id) => {
                 let target = index.target(*id)?;
                 if declarer.targets[target] != Progress::Waiting {
                     return Err(ScheduleError::TargetDeclaredTwice(*id));
                 }
                 declarer.walk_target(target)?;
             }
-            SequenceItem::Pass(_) => declarer.walk(Frame::item(ItemSource::Pass(position)))?,
+            SequenceOutline::Pass(pass) => {
+                declarer.walk(Frame::own(ItemSource::Pass(position), pass))?;
+            }
         }
     }
-    for target in 0..input.targets.len() {
+    for target in 0..outline.targets.len() {
         if declarer.targets[target] == Progress::Waiting {
             declarer.walk_target(target)?;
         }
     }
-    for generator in 0..input.generators.len() {
+    for (generator, pass) in outline.generators.iter().enumerate() {
         if declarer.generators[generator] == Progress::Waiting {
             declarer.generators[generator] = Progress::Walking;
-            declarer.walk(Frame::item(ItemSource::Generator(generator)))?;
+            declarer.walk(Frame::own(ItemSource::Generator(generator), pass))?;
         }
     }
     let writers = index
@@ -168,22 +211,45 @@ enum Progress {
 
 /// One level of the walk. The walk keeps its own stack because targets nest
 /// as deep as the scene does.
-enum Frame {
+enum Frame<'a> {
     List {
         target: usize,
+        /// Into the runs of the target's summary.
         next: usize,
     },
     Item {
         source: ItemSource,
+        work: ItemWork<'a>,
         next_need: usize,
     },
 }
 
-impl Frame {
-    fn item(source: ItemSource) -> Self {
+impl<'a> Frame<'a> {
+    fn own(source: ItemSource, pass: &'a OwnPass) -> Self {
         Self::Item {
             source,
+            work: ItemWork::Own(pass),
             next_need: 0,
+        }
+    }
+
+    fn run(target: usize, run: &'a Run) -> Self {
+        match run {
+            Run::Drawing(drawing) => Self::Item {
+                source: ItemSource::Entry {
+                    target,
+                    entry: drawing.entries.start,
+                },
+                work: ItemWork::Drawing { target, drawing },
+                next_need: 0,
+            },
+            Run::Own { entry, pass } => Self::own(
+                ItemSource::Entry {
+                    target,
+                    entry: *entry,
+                },
+                pass,
+            ),
         }
     }
 }
@@ -260,7 +326,7 @@ impl PendingKind {
 
 struct Declarer<'a> {
     index: &'a InputIndex<'a>,
-    items: Vec<DeclaredItem>,
+    items: Vec<DeclaredItem<'a>>,
     accesses: Vec<Access>,
     reads: Vec<DeclaredRead>,
     /// By slot: the items writing the resource so far.
@@ -276,33 +342,41 @@ struct Declarer<'a> {
     dropped_permits: Vec<DroppedPermits>,
 }
 
-impl Declarer<'_> {
+impl<'a> Declarer<'a> {
     fn walk_target(&mut self, target: usize) -> Result<(), ScheduleError> {
         self.targets[target] = Progress::Walking;
         self.walk(Frame::List { target, next: 0 })
     }
 
-    fn walk(&mut self, root: Frame) -> Result<(), ScheduleError> {
+    fn walk(&mut self, root: Frame<'a>) -> Result<(), ScheduleError> {
+        let index = self.index;
         let mut stack = vec![root];
         while let Some(frame) = stack.last_mut() {
             match frame {
                 Frame::List { target, next } => {
-                    let (target, entry) = (*target, *next);
-                    if entry == self.index.input.targets[target].entries.len() {
-                        self.targets[target] = Progress::Declared;
-                        stack.pop();
-                    } else {
-                        *next += 1;
-                        stack.push(Frame::item(ItemSource::Entry { target, entry }));
+                    let target = *target;
+                    match index.outline.targets[target].summary.runs.get(*next) {
+                        Some(run) => {
+                            *next += 1;
+                            stack.push(Frame::run(target, run));
+                        }
+                        None => {
+                            self.targets[target] = Progress::Declared;
+                            stack.pop();
+                        }
                     }
                 }
-                Frame::Item { source, next_need } => {
-                    let source = *source;
-                    if let Some(needed) = self.next_unmet_need(source, next_need)? {
+                Frame::Item {
+                    source,
+                    work,
+                    next_need,
+                } => {
+                    let (source, work) = (*source, *work);
+                    if let Some(needed) = self.next_unmet_need(source, work, next_need)? {
                         stack.push(needed);
                     } else {
                         stack.pop();
-                        self.declare_item(source)?;
+                        self.declare_item(source, work)?;
                         if let ItemSource::Generator(generator) = source {
                             self.generators[generator] = Progress::Declared;
                         }
@@ -318,13 +392,16 @@ impl Declarer<'_> {
     fn next_unmet_need(
         &mut self,
         source: ItemSource,
+        work: ItemWork<'a>,
         next_need: &mut usize,
-    ) -> Result<Option<Frame>, ScheduleError> {
+    ) -> Result<Option<Frame<'a>>, ScheduleError> {
         let index = self.index;
-        let (work, child) = index.work(source);
+        let Some(work) = work.outline() else {
+            return Ok(None);
+        };
         if *next_need == 0 {
             *next_need = 1;
-            if let Some(child) = child {
+            if let Some(child) = work.child {
                 let target = index.target(child)?;
                 match self.targets[target] {
                     Progress::Declared => {}
@@ -336,19 +413,15 @@ impl Declarer<'_> {
                 }
             }
         }
-        let Some(work) = work else {
-            return Ok(None);
-        };
-        let resources = &work.desc.resources;
-        while *next_need <= resources.reads.len() + resources.writes.len() {
+        while *next_need <= work.reads.len() + work.writes.len() {
             let position = *next_need - 1;
             *next_need += 1;
-            let needed = match resources.reads.get(position) {
+            let needed = match work.reads.get(position) {
                 Some(read) => Some(read.resource),
-                None => resources
+                None => work
                     .writes
-                    .get(position - resources.reads.len())
-                    .filter(|write| write.access.keeps_contents())
+                    .get(position - work.reads.len())
+                    .filter(|write| write.keeps_contents)
                     .map(|write| write.resource),
             };
             let Some(generator) = needed.and_then(|resource| index.generator(resource)) else {
@@ -357,74 +430,68 @@ impl Declarer<'_> {
             if source == ItemSource::Generator(generator) {
                 continue;
             }
+            let pass = &index.outline.generators[generator];
             match self.generators[generator] {
                 Progress::Declared => {}
-                Progress::Walking => {
-                    let id = index.input.generators[generator].id;
-                    return Err(ScheduleError::GeneratorCycle(id));
-                }
+                Progress::Walking => return Err(ScheduleError::GeneratorCycle(pass.work.id)),
                 Progress::Waiting => {
                     self.generators[generator] = Progress::Walking;
-                    return Ok(Some(Frame::item(ItemSource::Generator(generator))));
+                    return Ok(Some(Frame::own(ItemSource::Generator(generator), pass)));
                 }
             }
         }
         Ok(None)
     }
 
-    fn declare_item(&mut self, source: ItemSource) -> Result<(), ScheduleError> {
+    fn declare_item(
+        &mut self,
+        source: ItemSource,
+        work: ItemWork<'a>,
+    ) -> Result<(), ScheduleError> {
         let index = self.index;
-        let (work, child) = index.work(source);
-        let unit = match (source, work) {
-            (ItemSource::Entry { target, entry }, None) => {
-                let list = &index.input.targets[target];
-                if let ListEntry::Clear(clear) = &list.entries[entry] {
-                    self.attach_target(target, *clear, None, None)?;
+        let unit = match work {
+            ItemWork::Drawing { target, drawing } => {
+                let unit = Unit::Target(index.outline.targets[target].id);
+                if let Some(first) = &drawing.first
+                    && first.kind != PassKind::Graphics
+                {
+                    return Err(ScheduleError::AttachmentOutsideGraphicsPass(first.id));
                 }
-                Unit::Target(list.id)
+                self.attach_target(target, drawing)?;
+                if let Some(first) = &drawing.first
+                    && self.use_declared_resources(first, unit)?
+                {
+                    return Err(ScheduleError::AttachmentInInheritedTarget(first.id));
+                }
+                unit
             }
-            (ItemSource::Entry { target, .. }, Some(work)) => match work.desc.resources.target {
-                CommandTarget::Inherited { depth, stencil } => {
-                    let unit = Unit::Target(index.input.targets[target].id);
-                    if work.kind != PassKind::Graphics {
-                        return Err(ScheduleError::AttachmentOutsideGraphicsPass(work.id));
-                    }
-                    self.attach_target(target, TargetClear::default(), depth, stencil)?;
-                    if self.use_declared_resources(work, unit)? {
-                        return Err(ScheduleError::AttachmentInInheritedTarget(work.id));
-                    }
-                    unit
-                }
-                CommandTarget::Own | CommandTarget::Surface => self.declare_own_pass(work)?,
-            },
-            (_, Some(work)) => self.declare_own_pass(work)?,
-            (_, None) => return Ok(()),
+            ItemWork::Own(pass) => self.declare_own_pass(&pass.work)?,
         };
-        if let Some(child) = child {
+        if let Some(child) = work.outline().and_then(|work| work.child) {
             let color = index.target_slots[index.target(child)?].color;
             self.add(color, PendingKind::Read(ResourceUsage::SampledRead), unit)?;
         }
-        if let Some(work) = work {
-            let permits = work.desc.dropped_permits();
-            if !permits.is_empty() {
-                self.dropped_permits.push(DroppedPermits {
-                    work: work.id,
-                    permits,
-                });
+        match work {
+            ItemWork::Drawing { drawing, .. } => {
+                self.dropped_permits.extend(&drawing.dropped_permits);
             }
+            ItemWork::Own(pass) if pass.dropped_permits.is_empty() => {}
+            ItemWork::Own(pass) => self.dropped_permits.push(DroppedPermits {
+                work: pass.work.id,
+                permits: pass.dropped_permits,
+            }),
         }
-        self.finish_item(source, unit);
+        self.finish_item(source, work, unit);
         Ok(())
     }
 
     /// Declares work that forms a pass of its own.
-    fn declare_own_pass(&mut self, work: &Work) -> Result<Unit, ScheduleError> {
-        let resources = &work.desc.resources;
-        let draws_surface = resources.writes.iter().any(|write| {
+    fn declare_own_pass(&mut self, work: &WorkOutline) -> Result<Unit, ScheduleError> {
+        let draws_surface = work.writes.iter().any(|write| {
             write.resource == ResourceId::SurfaceColor
-                && matches!(write.access, WriteAccess::Color(_))
+                && write.usage == ResourceUsage::ColorAttachmentWrite
         });
-        let targets_surface = match resources.target {
+        let targets_surface = match work.target {
             CommandTarget::Inherited { .. } => {
                 return Err(ScheduleError::InheritedOutsideList(work.id));
             }
@@ -445,26 +512,22 @@ impl Declarer<'_> {
         }
     }
 
-    /// Adds the attachments a list entry uses in its own target.
-    fn attach_target(
-        &mut self,
-        target: usize,
-        clear: TargetClear,
-        depth: Option<TextureAspectState>,
-        stencil: Option<TextureAspectState>,
-    ) -> Result<(), ScheduleError> {
+    /// Adds the attachments a run uses in its list's target.
+    fn attach_target(&mut self, target: usize, drawing: &Drawing) -> Result<(), ScheduleError> {
         let index = self.index;
-        let id = index.input.targets[target].id;
+        let id = index.outline.targets[target].id;
         let slots = &index.target_slots[target];
+        let color = Aspects::COLOR;
         self.add(
             slots.color,
-            PendingKind::attach(Aspects::COLOR, clear.color.is_some(), true),
+            PendingKind::attach(color, drawing.clears(color), true),
             Unit::Target(id),
         )?;
-        for (aspect, clears, access) in [
-            (Aspects::DEPTH, clear.depth.is_some(), depth),
-            (Aspects::STENCIL, clear.stencil.is_some(), stencil),
+        for (aspect, access) in [
+            (Aspects::DEPTH, drawing.depth),
+            (Aspects::STENCIL, drawing.stencil),
         ] {
+            let clears = drawing.clears(aspect);
             if !clears && access.is_none() {
                 continue;
             }
@@ -484,12 +547,16 @@ impl Declarer<'_> {
         Ok(())
     }
 
-    /// Adds the reads and writes a description lists. Returns whether any of
-    /// them is an attachment.
-    fn use_declared_resources(&mut self, work: &Work, unit: Unit) -> Result<bool, ScheduleError> {
+    /// Adds the reads and writes the work lists. Returns whether any of them
+    /// is an attachment.
+    fn use_declared_resources(
+        &mut self,
+        work: &WorkOutline,
+        unit: Unit,
+    ) -> Result<bool, ScheduleError> {
         let index = self.index;
         let mut attaches = false;
-        for read in &work.desc.resources.reads {
+        for read in &work.reads {
             let slot = index.slot(read.resource)?;
             index.check_usage(slot, read.usage)?;
             let kind = match read.usage {
@@ -517,25 +584,19 @@ impl Declarer<'_> {
             attaches |= matches!(kind, PendingKind::Attachment { .. });
             self.add(slot, kind, unit)?;
         }
-        for write in &work.desc.resources.writes {
+        for write in &work.writes {
             let slot = index.slot(write.resource)?;
-            let usage = write.access.usage();
-            index.check_usage(slot, usage)?;
-            let kind = match write.access {
-                WriteAccess::Color(ops) => {
-                    PendingKind::attach(Aspects::COLOR, ops.load_op != AttachmentLoadOp::Load, true)
+            index.check_usage(slot, write.usage)?;
+            let clears = !write.keeps_contents;
+            let kind = match write.usage {
+                ResourceUsage::ColorAttachmentWrite => {
+                    PendingKind::attach(Aspects::COLOR, clears, true)
                 }
-                WriteAccess::Depth { load_op, .. } => {
-                    PendingKind::attach(Aspects::DEPTH, load_op != AttachmentLoadOp::Load, true)
-                }
-                WriteAccess::Stencil { load_op, .. } => {
-                    PendingKind::attach(Aspects::STENCIL, load_op != AttachmentLoadOp::Load, true)
-                }
-                WriteAccess::Copy { keeps_contents }
-                | WriteAccess::Storage { keeps_contents }
-                | WriteAccess::Buffer { keeps_contents } => PendingKind::Write {
+                ResourceUsage::DepthWrite => PendingKind::attach(Aspects::DEPTH, clears, true),
+                ResourceUsage::StencilWrite => PendingKind::attach(Aspects::STENCIL, clears, true),
+                usage => PendingKind::Write {
                     usage,
-                    keeps_contents,
+                    keeps_contents: write.keeps_contents,
                 },
             };
             attaches |= matches!(kind, PendingKind::Attachment { .. });
@@ -565,7 +626,7 @@ impl Declarer<'_> {
 
     /// Turns the pending accesses into the item's accesses, and records what
     /// they leave in each resource.
-    fn finish_item(&mut self, source: ItemSource, unit: Unit) {
+    fn finish_item(&mut self, source: ItemSource, work: ItemWork<'a>, unit: Unit) {
         let item = self.items.len();
         let first_access = self.accesses.len();
         let mut pending = std::mem::take(&mut self.pending);
@@ -634,6 +695,7 @@ impl Declarer<'_> {
         self.items.push(DeclaredItem {
             source,
             unit,
+            work,
             first_access,
             end_access: self.accesses.len(),
         });

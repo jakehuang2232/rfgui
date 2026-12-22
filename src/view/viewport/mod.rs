@@ -396,6 +396,8 @@ struct FrameRuntime {
     last_completion_phases: [f64; 6],
     last_frame_graph: Option<FrameGraph>,
     compile_cache: Option<CachedCompiledGraph>,
+    /// Holds no GPU objects, so releasing the GPU caches leaves it alone.
+    scheduled_cache: crate::view::frame_graph::ScheduledCache,
     debug_overlay_vertices: Vec<super::render_pass::debug_overlay_pass::DebugOverlayVertex>,
     debug_overlay_indices: Vec<u32>,
     last_retained_auto_debug: Option<crate::view::debug::DebugRetainedAutoCaptureInput>,
@@ -458,6 +460,7 @@ impl FrameRuntime {
             last_completion_phases: [0.; 6],
             last_frame_graph: None,
             compile_cache: None,
+            scheduled_cache: crate::view::frame_graph::ScheduledCache::default(),
             debug_overlay_vertices: Vec::new(),
             debug_overlay_indices: Vec::new(),
             last_retained_auto_debug: None,

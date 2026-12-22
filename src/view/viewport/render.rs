@@ -2270,6 +2270,10 @@ impl Viewport {
         Some(BeginFrameProfile { create_encoder_ms })
     }
 
+    pub(crate) fn scheduled_cache(&mut self) -> &mut crate::view::frame_graph::ScheduledCache {
+        &mut self.frame.scheduled_cache
+    }
+
     /// The surface this frame presents to, with the depth/stencil attachment
     /// the frame records with when it covers the whole surface.
     pub(crate) fn frame_surface_desc(&self) -> Option<crate::view::frame_graph::SurfaceDesc> {

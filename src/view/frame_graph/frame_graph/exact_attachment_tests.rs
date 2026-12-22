@@ -40,8 +40,8 @@ fn allocations(
         &[],
         &[],
         &TextureBindings::default(),
-        sharing,
-        &graph,
+        |handle| graph.slot_desc(handle, sharing),
+        |_| None,
     );
     (ids[&TextureHandle(0)], ids[&TextureHandle(1)])
 }

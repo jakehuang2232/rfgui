@@ -4,6 +4,7 @@ use crate::view::frame_graph::schedule::command::{
     Permits, ResourceRead, ResourceWrite, SideEffects, WriteAccess,
 };
 use crate::view::frame_graph::schedule::input::{SequenceItem, Work};
+use crate::view::frame_graph::schedule::schedule;
 use crate::view::frame_graph::slot::OutSlot;
 use crate::view::frame_graph::texture_resource::TextureResource;
 use crate::view::frame_graph::{BufferReadUsage, BufferResource, GraphicsPassBuilder};
@@ -120,10 +121,10 @@ fn a_texture_sink_keeps_what_the_last_writer_leaves() {
         .unwrap();
 
     let schedule = schedule_graph(&mut graph);
-    assert_eq!(schedule.roots, [1]);
-    assert_eq!(schedule.order, [0, 1]);
-    let Some(ExecuteStep::Render(last)) = schedule.steps.last() else {
-        panic!("{:?}", schedule.steps);
+    assert_eq!(schedule.structure.roots, [1]);
+    assert_eq!(schedule.plan.order, [0, 1]);
+    let Some(ExecuteStep::Render(last)) = schedule.plan.steps.last() else {
+        panic!("{:?}", schedule.plan.steps);
     };
     assert_eq!(last.ops.colors[0].store_op, AttachmentStoreOp::Store);
 }
@@ -158,8 +159,8 @@ fn without_sinks_only_the_surface_and_passes_that_always_run_are_drawn() {
     });
 
     let schedule = schedule_graph(&mut graph);
-    assert_eq!(schedule.culled, [0]);
-    assert_eq!(schedule.order, [1, 2]);
+    assert_eq!(schedule.structure.culled, [0]);
+    assert_eq!(schedule.plan.order, [1, 2]);
 }
 
 #[test]
@@ -246,8 +247,8 @@ fn a_root_drawn_into_the_surface_is_bound_and_not_allocated() {
         .unwrap();
 
     let schedule = schedule_graph(&mut graph);
-    assert_eq!(schedule.order, [0]);
-    let compiled = graph.lower(&schedule);
+    assert_eq!(schedule.plan.order, [0]);
+    let compiled = ScheduledCache::default().allocate(&graph, &schedule);
     assert_eq!(
         compiled.texture_bindings.get(&color),
         Some(&ExternalTextureBinding::SurfaceColor)
@@ -348,7 +349,7 @@ fn a_failure_names_the_resource_and_the_live_passes_using_it() {
     });
 
     let schedule = schedule_graph(&mut graph);
-    let compiled = graph.lower(&schedule);
+    let compiled = ScheduledCache::default().allocate(&graph, &schedule);
     let failures = graph.check_resources(&device_support(8), &schedule, &compiled);
     let [failure] = failures.as_slice() else {
         panic!("{failures:?}");

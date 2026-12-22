@@ -13,7 +13,7 @@ use super::error::ScheduleError;
 use super::input::ResourceId;
 use crate::view::frame_graph::frame_graph::PassKind;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExecuteStep {
     Render(RenderPassGroup),
     Compute { pass: usize },
@@ -21,7 +21,7 @@ pub(crate) enum ExecuteStep {
 }
 
 /// Logical passes run in one GPU render pass.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RenderPassGroup {
     pub passes: Vec<usize>,
     pub ops: RenderPassOps,
@@ -57,7 +57,7 @@ impl Compatibility {
             let Some(attachments) = &pass.attachments else {
                 continue;
             };
-            if !live[position] || !pass.mergeable {
+            if !live[position] || !pass.traits.mergeable {
                 continue;
             }
             let next = numbers.len();

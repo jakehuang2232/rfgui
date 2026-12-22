@@ -2,35 +2,37 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::attachments::{AspectAttachment, PassAttachments};
+use super::attachments::{LoadKind, PassAttachments};
 use super::cut::LogicalPass;
-use super::input::{InputIndex, ResourceId};
+use super::input::ResourceId;
+use super::structure::Structure;
 use crate::view::frame_graph::frame_graph::{AttachmentLoadOp, AttachmentStoreOp};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ColorOps {
     pub resource: ResourceId,
-    pub load_op: AttachmentLoadOp<[f64; 4]>,
+    pub load_op: LoadKind,
     pub store_op: AttachmentStoreOp,
     /// Resolve the multisampled contents when the pass ends.
     pub resolve: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct AspectOps<V> {
-    pub load_op: AttachmentLoadOp<V>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AspectOps {
+    pub load_op: LoadKind,
     pub store_op: AttachmentStoreOp,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DepthStencilOps {
     pub resource: ResourceId,
-    pub depth: Option<AspectOps<f32>>,
-    pub stencil: Option<AspectOps<u32>>,
+    pub depth: Option<AspectOps>,
+    pub stencil: Option<AspectOps>,
 }
 
-/// A render pass's attachments with their final operations.
-#[derive(Clone, Debug, PartialEq)]
+/// A render pass's attachments with their final operations. The values they
+/// are cleared to are in `Schedule::clear_values`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RenderPassOps {
     pub colors: Vec<ColorOps>,
     pub depth_stencil: Option<DepthStencilOps>,
@@ -41,7 +43,7 @@ impl RenderPassOps {
     /// Makes a render pass that begins as `self` does end as `last` does.
     /// Both have the same attachments.
     pub(super) fn end_with(&mut self, last: &Self) {
-        fn end_like<V>(first: &mut Option<AspectOps<V>>, last: &Option<AspectOps<V>>) {
+        fn end_like(first: &mut Option<AspectOps>, last: &Option<AspectOps>) {
             if let (Some(first), Some(last)) = (first, last) {
                 first.store_op = last.store_op;
             }
@@ -75,7 +77,7 @@ struct LaterUse {
 /// again at all. Depth and stencil are discarded as soon as what the pass
 /// leaves is not read, because they are cleared often and never presented.
 pub(super) fn attachment_ops(
-    index: &InputIndex<'_>,
+    structure: &Structure,
     passes: &[LogicalPass],
     order: &[usize],
 ) -> Vec<Option<RenderPassOps>> {
@@ -102,7 +104,7 @@ pub(super) fn attachment_ops(
         if let Some(attachments) = &pass.attachments {
             let store = |resource: ResourceId, needed_later: bool, declared: AttachmentStoreOp| {
                 let outlives_frame = exported.contains(&resource)
-                    || (index.carries_over(resource) && declared == AttachmentStoreOp::Store);
+                    || (structure.carries_over(resource) && declared == AttachmentStoreOp::Store);
                 if needed_later || outlives_frame {
                     AttachmentStoreOp::Store
                 } else {
@@ -124,7 +126,7 @@ pub(super) fn attachment_ops(
                     ColorOps {
                         resource,
                         load_op: color.load_op,
-                        store_op: store(resource, later.read, color.declared.store_op),
+                        store_op: store(resource, later.read, color.declared_store_op),
                         // The last version always resolves: what leaves the
                         // frame is the resolved texture.
                         resolve: attachments.sample_count > 1 && (is_sampled || !later.written),
@@ -174,9 +176,6 @@ fn need_aspects_before(
     resource: ResourceId,
     later: &mut LaterUse,
 ) {
-    fn loads<V>(attachment: &AspectAttachment<V>) -> bool {
-        matches!(attachment.load_op, AttachmentLoadOp::Load)
-    }
     let Some(attachment) = attachments
         .and_then(|attachments| attachments.depth_stencil)
         .filter(|attachment| attachment.resource == resource)
@@ -184,9 +183,9 @@ fn need_aspects_before(
         return;
     };
     if let Some(depth) = &attachment.depth {
-        later.depth = loads(depth);
+        later.depth = depth.load_op == AttachmentLoadOp::Load;
     }
     if let Some(stencil) = &attachment.stencil {
-        later.stencil = loads(stencil);
+        later.stencil = stencil.load_op == AttachmentLoadOp::Load;
     }
 }

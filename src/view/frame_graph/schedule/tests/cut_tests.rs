@@ -1,5 +1,7 @@
 use super::*;
 use crate::view::frame_graph::schedule::declare::{DeclaredRead, declare};
+use crate::view::frame_graph::schedule::outline::Outline;
+use crate::view::frame_graph::schedule::summary::ListSummary;
 
 /// The root draws a background, the child blurs what is there so far, and the
 /// root composites the result.
@@ -39,7 +41,7 @@ fn reading_a_target_while_it_is_drawn_splits_it() {
     let (scene, root) = backdrop_scene();
     let schedule = scene.schedule();
 
-    let units: Vec<_> = schedule.passes.iter().map(|pass| pass.unit).collect();
+    let units: Vec<_> = schedule.plan.passes.iter().map(|pass| pass.unit).collect();
     assert_eq!(
         units,
         [
@@ -49,17 +51,18 @@ fn reading_a_target_while_it_is_drawn_splits_it() {
             Unit::Work(WorkId(4)),
         ]
     );
-    assert_eq!(versions(&schedule.passes[0], root), (None, Some(1)));
-    assert_eq!(versions(&schedule.passes[1], root), (Some(1), None));
-    assert_eq!(versions(&schedule.passes[2], root), (Some(1), Some(2)));
-    assert_eq!(versions(&schedule.passes[3], root), (Some(2), None));
+    assert_eq!(versions(&schedule.plan.passes[0], root), (None, Some(1)));
+    assert_eq!(versions(&schedule.plan.passes[1], root), (Some(1), None));
+    assert_eq!(versions(&schedule.plan.passes[2], root), (Some(1), Some(2)));
+    assert_eq!(versions(&schedule.plan.passes[3], root), (Some(2), None));
     assert_eq!(steps(&schedule), [[0], [1], [2], [3]]);
 }
 
 #[test]
 fn the_read_graph_places_each_read_among_the_writes() {
     let (scene, root) = backdrop_scene();
-    let index = InputIndex::new(&scene.input).unwrap();
+    let outline = Outline::new(&scene.input, |list| Rc::new(ListSummary::of(&list.entries)));
+    let index = InputIndex::new(&outline).unwrap();
     let declaration = declare(&index).unwrap();
 
     let reads: Vec<_> = declaration
@@ -85,6 +88,7 @@ fn the_read_graph_places_each_read_among_the_writes() {
     assert!(declaration.reads.reads_intermediate(&reads[0]));
     assert!(!declaration.reads.reads_intermediate(&reads[1]));
     assert_eq!(declaration.reads.writer_of(&reads[0]), Some(0));
+    assert_eq!(declaration.items[0].entries(), 0..1);
     assert_eq!(declaration.reads.writer_of(&reads[1]), Some(2));
 }
 
@@ -196,12 +200,12 @@ fn a_barrier_splits_targets_it_does_not_touch_until_it_is_culled() {
     };
 
     let needed = schedule_with(compute(2).requested());
-    assert_eq!(needed.constraints.barriers, [1]);
+    assert_eq!(needed.structure.constraints.barriers, [1]);
     assert_eq!(steps(&needed), [[0], [1], [2]]);
 
     let unneeded = schedule_with(compute(2));
-    assert_eq!(unneeded.culled, [1]);
-    assert!(unneeded.constraints.barriers.is_empty());
+    assert_eq!(unneeded.structure.culled, [1]);
+    assert!(unneeded.structure.constraints.barriers.is_empty());
     assert_eq!(steps(&unneeded), [[0, 2]]);
 }
 
@@ -232,6 +236,6 @@ fn work_without_permits_runs_alone_in_declaration_order() {
     ]);
     let schedule = scene.schedule();
 
-    assert_eq!(schedule.constraints.barriers, [0, 1, 2]);
+    assert_eq!(schedule.structure.constraints.barriers, [0, 1, 2]);
     assert_eq!(steps(&schedule), [[0], [1], [2]]);
 }

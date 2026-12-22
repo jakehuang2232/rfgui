@@ -229,11 +229,16 @@ impl FrameGraph {
         let id = self.resource_id(resource);
         let passes_where = |uses: fn(&ResourceUse) -> bool| {
             schedule
+                .plan
                 .order
                 .iter()
-                .filter(|&&pass| schedule.passes[pass].resource_use(id).is_some_and(uses))
+                .filter(|&&pass| {
+                    schedule.plan.passes[pass]
+                        .resource_use(id)
+                        .is_some_and(uses)
+                })
                 .map(|&pass| AffectedPass {
-                    unit: schedule.passes[pass].unit,
+                    unit: schedule.plan.passes[pass].unit,
                     name: self.scheduled_pass_name(schedule, pass),
                 })
                 .collect()

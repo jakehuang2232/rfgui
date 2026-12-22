@@ -48,7 +48,7 @@ impl Constraints {
         let mut histories = FxHashMap::<ResourceId, ResourceHistory>::default();
         let mut segment = Vec::new();
         for (position, pass) in passes.iter().enumerate().filter(|(pass, _)| live[*pass]) {
-            if pass.barrier {
+            if pass.traits.barrier {
                 constraints.barriers.push(position);
                 if !segment.is_empty() {
                     constraints.segments.push(std::mem::take(&mut segment));

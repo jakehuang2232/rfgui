@@ -1,42 +1,42 @@
 //! The attachments of a logical pass, as declared and as they will load.
+//!
+//! What they are cleared to is not part of it: see
+//! [`ClearValues`](super::values::ClearValues).
 
-use super::command::{CommandTarget, WriteAccess};
-use super::error::{AttachmentMismatch, ScheduleError};
-use super::input::{Aspects, InputIndex, ResourceId, TargetClear, Work};
+use super::error::ScheduleError;
+use super::input::{Aspects, InputIndex, ResourceId};
+use super::outline::WorkOutline;
+use super::summary::Drawing;
 use crate::view::frame_graph::frame_graph::{
-    AttachmentLoadOp, AttachmentStoreOp, GraphicsColorAttachmentOps, ResourceUsage,
-    TextureAspectState,
+    AttachmentLoadOp, AttachmentStoreOp, ResourceUsage, TextureAspectState,
 };
 
-/// What a texture holds when nothing has drawn into it yet.
-const EMPTY_COLOR: [f64; 4] = [0.0; 4];
-const EMPTY_DEPTH: f32 = 1.0;
-const EMPTY_STENCIL: u32 = 0;
+/// Whether an attachment is loaded or cleared, without the value.
+pub(crate) type LoadKind = AttachmentLoadOp<()>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ColorAttachment {
     pub resource: ResourceId,
-    pub declared: GraphicsColorAttachmentOps,
-    /// `declared.load_op`, or a clear when there was nothing to load.
-    pub load_op: AttachmentLoadOp<[f64; 4]>,
+    pub declared_load_op: LoadKind,
+    /// `declared_load_op`, or a clear when there was nothing to load.
+    pub load_op: LoadKind,
+    /// `Discard` gives up contents that would otherwise outlive the frame.
+    pub declared_store_op: AttachmentStoreOp,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct AspectAttachment<V> {
-    pub declared_load_op: AttachmentLoadOp<V>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AspectAttachment {
+    pub declared_load_op: LoadKind,
     /// `declared_load_op`, or a clear when there was nothing to load.
-    pub load_op: AttachmentLoadOp<V>,
+    pub load_op: LoadKind,
     /// `Discard` gives up contents that would otherwise outlive the frame.
     pub declared_store_op: AttachmentStoreOp,
     pub access: TextureAspectState,
 }
 
-impl<V: Copy> AspectAttachment<V> {
-    fn new(
-        load_op: AttachmentLoadOp<V>,
-        store_op: AttachmentStoreOp,
-        access: TextureAspectState,
-    ) -> Self {
+impl AspectAttachment {
+    fn new(clears: bool, store_op: AttachmentStoreOp, access: TextureAspectState) -> Self {
+        let load_op = load_kind(clears);
         Self {
             declared_load_op: load_op,
             load_op,
@@ -45,36 +45,37 @@ impl<V: Copy> AspectAttachment<V> {
         }
     }
 
-    /// An aspect of a list's target: loaded, or cleared to `clear`.
-    fn in_list(clear: Option<V>, access: Option<TextureAspectState>) -> Option<Self> {
-        let store = AttachmentStoreOp::Store;
-        match (clear, access) {
-            (Some(value), _) => Some(Self::new(
-                AttachmentLoadOp::Clear(value),
-                store,
-                TextureAspectState::Write,
-            )),
-            (None, Some(access)) => Some(Self::new(AttachmentLoadOp::Load, store, access)),
-            (None, None) => None,
-        }
+    /// An aspect of a list's target, if it is cleared or used.
+    fn in_list(clears: bool, access: Option<TextureAspectState>) -> Option<Self> {
+        let access = if clears {
+            Some(TextureAspectState::Write)
+        } else {
+            access
+        };
+        access.map(|access| Self::new(clears, AttachmentStoreOp::Store, access))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DepthStencilAttachment {
-    pub resource: ResourceId,
-    pub depth: Option<AspectAttachment<f32>>,
-    pub stencil: Option<AspectAttachment<u32>>,
+fn load_kind(clears: bool) -> LoadKind {
+    if clears {
+        AttachmentLoadOp::Clear(())
+    } else {
+        AttachmentLoadOp::Load
+    }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DepthStencilAttachment {
+    pub resource: ResourceId,
+    pub depth: Option<AspectAttachment>,
+    pub stencil: Option<AspectAttachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PassAttachments {
     pub colors: Vec<ColorAttachment>,
     pub depth_stencil: Option<DepthStencilAttachment>,
     pub sample_count: u32,
-    /// Set when the attachments do not fit together. The pass cannot be drawn,
-    /// but keeps its place so that the rest of the frame is.
-    pub mismatch: Option<AttachmentMismatch>,
 }
 
 /// What two passes must agree on to share a render pass, going only by what
@@ -90,28 +91,18 @@ pub(crate) struct AttachmentShape {
 }
 
 impl PassAttachments {
-    /// The attachments of a list entry that draws into its target.
-    pub(super) fn for_target(
-        index: &InputIndex<'_>,
-        target: usize,
-        clear: TargetClear,
-        depth: Option<TextureAspectState>,
-        stencil: Option<TextureAspectState>,
-    ) -> Self {
-        let list = &index.input.targets[target];
-        let load_op = clear
-            .color
-            .map_or(AttachmentLoadOp::Load, AttachmentLoadOp::Clear);
-        let depth = AspectAttachment::in_list(clear.depth, depth);
-        let stencil = AspectAttachment::in_list(clear.stencil, stencil);
+    /// The attachments of a run that draws into its list's target.
+    pub(super) fn for_target(index: &InputIndex<'_>, target: usize, drawing: &Drawing) -> Self {
+        let list = &index.outline.targets[target];
+        let load_op = load_kind(drawing.clears(Aspects::COLOR));
+        let depth = AspectAttachment::in_list(drawing.clears(Aspects::DEPTH), drawing.depth);
+        let stencil = AspectAttachment::in_list(drawing.clears(Aspects::STENCIL), drawing.stencil);
         Self {
             colors: vec![ColorAttachment {
                 resource: list.color,
-                declared: GraphicsColorAttachmentOps {
-                    load_op,
-                    store_op: AttachmentStoreOp::Store,
-                },
+                declared_load_op: load_op,
                 load_op,
+                declared_store_op: AttachmentStoreOp::Store,
             }],
             depth_stencil: list
                 .depth_stencil
@@ -122,7 +113,6 @@ impl PassAttachments {
                     stencil,
                 }),
             sample_count: index.resources[index.target_slots[target].color].sample_count,
-            mismatch: None,
         }
     }
 
@@ -130,23 +120,14 @@ impl PassAttachments {
     /// it declares none.
     pub(super) fn for_work(
         index: &InputIndex<'_>,
-        work: &Work,
+        work: &WorkOutline,
     ) -> Result<Option<Self>, ScheduleError> {
         let mut colors = Vec::new();
         let mut depth_stencil: Option<DepthStencilAttachment> = None;
-        let mut first_slot = None;
-        let mut mismatch = None;
-        let mut attach = |resource: ResourceId| -> Result<(), ScheduleError> {
-            let slot = index.slot(resource)?;
-            let first_slot = *first_slot.get_or_insert(slot);
-            mismatch = mismatch.or_else(|| index.attachment_mismatch(first_slot, slot));
-            Ok(())
-        };
         let mut attach_depth_stencil = |resource: ResourceId,
-                                        depth: Option<AspectAttachment<f32>>,
-                                        stencil: Option<AspectAttachment<u32>>|
+                                        depth: Option<AspectAttachment>,
+                                        stencil: Option<AspectAttachment>|
          -> Result<(), ScheduleError> {
-            attach(resource)?;
             let attachment = depth_stencil.get_or_insert(DepthStencilAttachment {
                 resource,
                 depth: None,
@@ -159,54 +140,54 @@ impl PassAttachments {
             attachment.stencil = attachment.stencil.or(stencil);
             Ok(())
         };
-        for write in &work.desc.resources.writes {
-            match write.access {
-                WriteAccess::Depth { load_op, store_op } => {
-                    let depth = AspectAttachment::new(load_op, store_op, TextureAspectState::Write);
-                    attach_depth_stencil(write.resource, Some(depth), None)?;
+        for write in &work.writes {
+            let clears = !write.keeps_contents;
+            let aspect =
+                || AspectAttachment::new(clears, write.store_op, TextureAspectState::Write);
+            match write.usage {
+                ResourceUsage::DepthWrite => {
+                    attach_depth_stencil(write.resource, Some(aspect()), None)?;
                 }
-                WriteAccess::Stencil { load_op, store_op } => {
-                    let stencil =
-                        AspectAttachment::new(load_op, store_op, TextureAspectState::Write);
-                    attach_depth_stencil(write.resource, None, Some(stencil))?;
+                ResourceUsage::StencilWrite => {
+                    attach_depth_stencil(write.resource, None, Some(aspect()))?;
                 }
-                _ => {}
-            }
-        }
-        for read in &work.desc.resources.reads {
-            let store = AttachmentStoreOp::Store;
-            let access = TextureAspectState::Read;
-            match read.usage {
-                ResourceUsage::DepthRead => {
-                    let depth = AspectAttachment::new(AttachmentLoadOp::Load, store, access);
-                    attach_depth_stencil(read.resource, Some(depth), None)?;
-                }
-                ResourceUsage::StencilRead => {
-                    let stencil = AspectAttachment::new(AttachmentLoadOp::Load, store, access);
-                    attach_depth_stencil(read.resource, None, Some(stencil))?;
-                }
-                _ => {}
-            }
-        }
-        for write in &work.desc.resources.writes {
-            if let WriteAccess::Color(ops) = write.access {
-                attach(write.resource)?;
-                colors.push(ColorAttachment {
+                ResourceUsage::ColorAttachmentWrite => colors.push(ColorAttachment {
                     resource: write.resource,
-                    declared: ops,
-                    load_op: ops.load_op,
-                });
+                    declared_load_op: load_kind(clears),
+                    load_op: load_kind(clears),
+                    declared_store_op: write.store_op,
+                }),
+                _ => {}
             }
         }
-        let Some(first_slot) = first_slot else {
+        for read in &work.reads {
+            let aspect = AspectAttachment::in_list(false, Some(TextureAspectState::Read));
+            match read.usage {
+                ResourceUsage::DepthRead => attach_depth_stencil(read.resource, aspect, None)?,
+                ResourceUsage::StencilRead => attach_depth_stencil(read.resource, None, aspect)?,
+                _ => {}
+            }
+        }
+        let attachments = Self {
+            colors,
+            depth_stencil,
+            sample_count: 1,
+        };
+        let Some(first) = attachments.resources().next() else {
             return Ok(None);
         };
         Ok(Some(Self {
-            colors,
-            depth_stencil,
-            sample_count: index.resources[first_slot].sample_count,
-            mismatch,
+            sample_count: index.resources[index.slot(first)?].sample_count,
+            ..attachments
         }))
+    }
+
+    /// Every attached texture, depth/stencil first.
+    pub(super) fn resources(&self) -> impl Iterator<Item = ResourceId> + '_ {
+        let depth_stencil = self.depth_stencil.map(|attachment| attachment.resource);
+        depth_stencil
+            .into_iter()
+            .chain(self.colors.iter().map(|color| color.resource))
     }
 
     /// Turns the loads of `aspects` of `resource` into clears, because there
@@ -215,7 +196,7 @@ impl PassAttachments {
         if aspects.contains(Aspects::COLOR) {
             for color in &mut self.colors {
                 if color.resource == resource {
-                    color.load_op = AttachmentLoadOp::Clear(EMPTY_COLOR);
+                    color.load_op = AttachmentLoadOp::Clear(());
                 }
             }
         }
@@ -229,19 +210,22 @@ impl PassAttachments {
         if aspects.contains(Aspects::DEPTH)
             && let Some(depth) = &mut attachment.depth
         {
-            depth.load_op = AttachmentLoadOp::Clear(EMPTY_DEPTH);
+            depth.load_op = AttachmentLoadOp::Clear(());
         }
         if aspects.contains(Aspects::STENCIL)
             && let Some(stencil) = &mut attachment.stencil
         {
-            stencil.load_op = AttachmentLoadOp::Clear(EMPTY_STENCIL);
+            stencil.load_op = AttachmentLoadOp::Clear(());
         }
     }
 
-    /// Widens the depth and stencil access to include that of a command
-    /// joining the pass.
-    pub(super) fn include_access(&mut self, target: CommandTarget) {
-        let (depth, stencil) = target.depth_stencil();
+    /// Widens the depth and stencil access to include that of a run joining
+    /// the pass.
+    pub(super) fn include_access(
+        &mut self,
+        depth: Option<TextureAspectState>,
+        stencil: Option<TextureAspectState>,
+    ) {
         let Some(attachment) = &mut self.depth_stencil else {
             return;
         };
@@ -260,18 +244,17 @@ impl PassAttachments {
     /// Whether anything is cleared when the pass begins. Such a pass can only
     /// be the first one in a render pass.
     pub(super) fn clears(&self) -> bool {
-        fn is_clear<V>(load_op: &AttachmentLoadOp<V>) -> bool {
-            matches!(load_op, AttachmentLoadOp::Clear(_))
-        }
-        self.colors.iter().any(|color| is_clear(&color.load_op))
-            || self.depth_stencil.is_some_and(|attachment| {
-                attachment
-                    .depth
-                    .is_some_and(|depth| is_clear(&depth.load_op))
-                    || attachment
-                        .stencil
-                        .is_some_and(|stencil| is_clear(&stencil.load_op))
-            })
+        let aspects = self.depth_stencil.iter().flat_map(|attachment| {
+            [attachment.depth, attachment.stencil]
+                .into_iter()
+                .flatten()
+                .map(|aspect| aspect.load_op)
+        });
+        self.colors
+            .iter()
+            .map(|color| color.load_op)
+            .chain(aspects)
+            .any(|load_op| load_op == AttachmentLoadOp::Clear(()))
     }
 
     /// Whether depth and stencil are attached.

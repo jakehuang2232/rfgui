@@ -3,32 +3,38 @@
 //!
 //! 1. [`lists`] removes commands that cannot be drawn. Every pass runs
 //!    `setup`, and [`translate`] describes passes and lists to the scheduler.
-//! 2. The schedule is lowered into the parts of a [`CompiledGraph`] that the
-//!    pass contexts read.
+//! 2. [`cache`] lowers the schedule into the parts of a [`CompiledGraph`]
+//!    that the pass contexts read. It also keeps what the last frame computed
+//!    in this step and the one before.
 //! 3. [`allocate`] checks and creates everything the passes use.
 //! 4. The passes and the commands prepare.
 //!
 //! Execution then follows the schedule's own steps and attachment operations.
 
 mod allocate;
+mod cache;
 pub(crate) mod lists;
 mod translate;
 
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
+
 use super::*;
 use crate::view::base_component::transient_target_texture_descriptors;
 use crate::view::frame_graph::render_command::{PreparedRun, report_left_out};
+use crate::view::frame_graph::schedule::Schedule;
 use crate::view::frame_graph::schedule::attachment_ops::{ColorOps, RenderPassOps};
 use crate::view::frame_graph::schedule::attachments::PassAttachments;
 use crate::view::frame_graph::schedule::cut::LogicalPass;
 use crate::view::frame_graph::schedule::error::ScheduleError;
 use crate::view::frame_graph::schedule::input::{ResourceId, Unit, WorkId};
 use crate::view::frame_graph::schedule::order::ExecuteStep;
-use crate::view::frame_graph::schedule::{Schedule, schedule};
+use crate::view::frame_graph::schedule::values::ClearValues;
 use crate::view::render_pass::render_target::{DrawTarget, render_target_bundle};
 pub(crate) use allocate::AllocationFailure;
+pub(crate) use cache::ScheduledCache;
 
 /// Stands for a command list where passes are named.
 pub(super) const LIST_PASS_NAME: &str = "CommandList";
@@ -38,9 +44,9 @@ pub(crate) struct ScheduledGraph {
     pub(crate) schedule: Schedule,
     /// By the scheduled pass that draws them.
     list_passes: FxHashMap<usize, PreparedListPass>,
-    /// What the pass contexts look resources up in. Its passes and its
-    /// execution plan are empty: the schedule has both.
-    compiled: CompiledGraph,
+    /// What the pass contexts look resources up in. It names no passes: the
+    /// schedule has them.
+    compiled: Rc<CompiledGraph>,
 }
 
 /// The commands of a list that one scheduled pass draws.
@@ -76,17 +82,28 @@ impl FrameGraph {
         &mut self,
         viewport: &mut Viewport,
     ) -> Result<ScheduledGraph, ScheduledCompileError> {
-        let schedule = self.schedule_drawable(viewport)?;
-        let mut order = Vec::with_capacity(schedule.order.len());
-        for &pass in &schedule.order {
-            if matches!(schedule.passes[pass].unit, Unit::Work(_)) {
+        let mut cache = std::mem::take(viewport.scheduled_cache());
+        let result = self.compile_scheduled_with(&mut cache, viewport);
+        *viewport.scheduled_cache() = cache;
+        result
+    }
+
+    fn compile_scheduled_with(
+        &mut self,
+        cache: &mut ScheduledCache,
+        viewport: &mut Viewport,
+    ) -> Result<ScheduledGraph, ScheduledCompileError> {
+        let schedule = self.schedule_drawable(cache, viewport)?;
+        let mut order = Vec::with_capacity(schedule.plan.order.len());
+        for &pass in &schedule.plan.order {
+            if matches!(schedule.plan.passes[pass].unit, Unit::Work(_)) {
                 order.push(self.graph_pass(&schedule, pass)?);
             }
         }
         for &index in &order {
             validate_pass_descriptor(&self.passes[index].descriptor, &self.textures)?;
         }
-        let compiled = self.lower(&schedule);
+        let compiled = cache.allocate(self, &schedule);
         // Prepare already looks targets up, which would create them unchecked.
         self.create_resources(viewport, &schedule, &compiled)
             .map_err(ScheduledCompileError::Allocation)?;
@@ -110,13 +127,14 @@ impl FrameGraph {
     /// Schedules the passes and the commands that can be drawn.
     fn schedule_drawable(
         &mut self,
+        cache: &mut ScheduledCache,
         viewport: &mut Viewport,
     ) -> Result<Schedule, ScheduledCompileError> {
         self.settle_command_lists(viewport);
         self.set_up_passes()?;
         viewport.touch_persistent_render_targets(self.declared_persistent_texture_keys());
         loop {
-            match schedule(&self.schedule_input()?) {
+            match cache.schedules.schedule(&self.schedule_input()?) {
                 Ok(schedule) => return Ok(schedule),
                 Err(error) if self.leave_out_unschedulable(&error, viewport) => {}
                 Err(error) => return Err(error.into()),
@@ -131,13 +149,13 @@ impl FrameGraph {
         ctx: &mut PrepareContext<'_, '_>,
     ) -> Result<FxHashMap<usize, PreparedListPass>, FrameGraphError> {
         let mut list_passes = FxHashMap::default();
-        for &pass in &schedule.order {
+        for &pass in &schedule.plan.order {
             let LogicalPass {
                 unit,
                 entries,
                 attachments,
                 ..
-            } = &schedule.passes[pass];
+            } = &schedule.plan.passes[pass];
             let Unit::Target(target) = unit else {
                 let index = self.graph_pass(schedule, pass)?;
                 self.passes[index].pass.prepare(ctx);
@@ -145,13 +163,13 @@ impl FrameGraph {
             };
             let Some(draw_target) = attachments
                 .as_ref()
-                .filter(|attachments| attachments.mismatch.is_none())
                 .and_then(|attachments| self.draw_target(attachments, ctx))
             else {
                 continue;
             };
             // The first entry is the clear.
-            let positions = entries.iter().filter_map(|entry| entry.checked_sub(1));
+            let entries = entries.iter().cloned().flatten();
+            let positions = entries.filter_map(|entry| entry.checked_sub(1));
             let list = &self.command_lists.targets[target.0 as usize];
             let prepared = PreparedListPass {
                 target: draw_target,
@@ -194,11 +212,15 @@ impl FrameGraph {
         let mut timings = PassTimingCollector::new(false);
         let lists = std::mem::take(&mut self.command_lists);
         let mut result = Ok(());
-        for step in &scheduled.schedule.steps {
+        let Schedule {
+            plan, clear_values, ..
+        } = &scheduled.schedule;
+        for (step, clear_values) in plan.steps.iter().zip(clear_values) {
             result = self.execute_scheduled_step(
                 scheduled,
                 &lists.targets,
                 step,
+                clear_values,
                 &mut ctx,
                 &mut timings,
             );
@@ -227,7 +249,7 @@ impl FrameGraph {
         if self.command_lists.reusable_gpu_paint_sources.is_empty() {
             return;
         }
-        let spans = schedule.resource_spans.iter();
+        let spans = schedule.plan.resource_spans.iter();
         let read: FxHashSet<_> = spans.map(|span| span.resource).collect();
         for (&id, &texture) in &self.gpu_paint_sources {
             let resource = self.resource_id(ResourceHandle::Texture(texture));
@@ -239,7 +261,7 @@ impl FrameGraph {
 
     /// The pass added to this graph that a scheduled pass stands for.
     fn graph_pass(&self, schedule: &Schedule, pass: usize) -> Result<usize, FrameGraphError> {
-        let unit = schedule.passes[pass].unit;
+        let unit = schedule.plan.passes[pass].unit;
         match unit {
             Unit::Work(WorkId(id)) => usize::try_from(id)
                 .ok()
@@ -255,82 +277,12 @@ impl FrameGraph {
             .map_or(LIST_PASS_NAME, |index| self.passes[index].descriptor.name)
     }
 
-    /// Plans allocations for the resources the schedule's passes use. Uses
-    /// are counted in steps, not passes, because everything in one render
-    /// pass is in use at once. Who writes and reads a resource stays with the
-    /// schedule.
-    fn lower(&self, schedule: &Schedule) -> CompiledGraph {
-        let mut texture_bindings = TextureBindings::default();
-        if let Ok(forwarding) = &schedule.rewrite {
-            let depth_stencil = forwarding
-                .depth_stencil
-                .map(|resource| (resource, ExternalTextureBinding::SurfaceDepthStencil));
-            let color = (forwarding.color, ExternalTextureBinding::SurfaceColor);
-            for (resource, binding) in std::iter::once(color).chain(depth_stencil) {
-                if let Some(ResourceHandle::Texture(handle)) = self.resource_handle(resource) {
-                    texture_bindings.insert(handle, binding);
-                }
-            }
-        }
-        let mut resources: Vec<_> = schedule
-            .resource_spans
-            .iter()
-            .filter_map(|span| {
-                let handle = self.resource_handle(span.resource)?;
-                let metadata = self.resource_metadata(handle);
-                Some(CompiledResource {
-                    handle,
-                    stable_key: metadata.stable_key,
-                    kind: metadata.kind,
-                    allocation_class: metadata.allocation_class,
-                    lifetime: metadata.lifetime,
-                    first_use_pass_index: span.first_step,
-                    last_use_pass_index: span.last_step,
-                    producer_passes: Vec::new(),
-                    consumer_passes: Vec::new(),
-                    allocation_id: None,
-                    allocation_owner: AllocationOwner::AllocatorManaged,
-                    external_binding: None,
-                })
-            })
-            .collect();
-        resources.sort_by_key(|resource| resource_sort_key(resource.handle));
-        let (resources, allocation_plan, texture_allocation_ids, buffer_bindings) = self
-            .allocate_compiled_resources(
-                resources,
-                &[],
-                &[],
-                &texture_bindings,
-                TextureSharing::SameExtent,
-            );
-        let texture_stable_keys = resources
-            .iter()
-            .filter_map(|resource| match resource.handle {
-                ResourceHandle::Texture(handle) => Some((handle, resource.stable_key?)),
-                ResourceHandle::Buffer(_) => None,
-            })
-            .collect();
-        CompiledGraph {
-            resources,
-            allocation_plan,
-            culled_passes: schedule
-                .culled
-                .iter()
-                .filter_map(|&pass| self.graph_pass(schedule, pass).ok())
-                .collect(),
-            texture_allocation_ids,
-            buffer_bindings,
-            texture_stable_keys,
-            texture_bindings,
-            ..CompiledGraph::default()
-        }
-    }
-
     fn execute_scheduled_step(
         &mut self,
         scheduled: &ScheduledGraph,
         lists: &[CommandList],
         step: &ExecuteStep,
+        clear_values: &ClearValues,
         ctx: &mut RecordContext<'_, '_>,
         timings: &mut PassTimingCollector,
     ) -> Result<(), FrameGraphError> {
@@ -355,7 +307,7 @@ impl FrameGraph {
         };
         let mut passes = Vec::with_capacity(group.passes.len());
         for &pass in &group.passes {
-            passes.push(match schedule.passes[pass].unit {
+            passes.push(match schedule.plan.passes[pass].unit {
                 Unit::Work(_) => RecordedPass::Graph(self.graph_pass(schedule, pass)?),
                 Unit::Target(target) => {
                     // Without anything prepared there is nothing to draw.
@@ -370,7 +322,7 @@ impl FrameGraph {
         if let Some(mismatch) = group
             .passes
             .first()
-            .and_then(|&pass| schedule.passes[pass].attachments.as_ref()?.mismatch)
+            .and_then(|pass| schedule.mismatches.get(pass))
         {
             let reason = format!("its attachments do not fit together: {mismatch:?}");
             report_skipped_passes(ctx, &names(self), &reason);
@@ -385,7 +337,7 @@ impl FrameGraph {
             return Err(FrameGraphError::SurfaceUnavailable);
         }
         self.record_graphics_group(names, ctx, |graph, ctx, encoder| {
-            graph.record_scheduled_group(&passes, &group.ops, ctx, encoder, timings);
+            graph.record_scheduled_group(&passes, &group.ops, clear_values, ctx, encoder, timings);
         })
     }
 
@@ -393,6 +345,7 @@ impl FrameGraph {
         &mut self,
         passes: &[RecordedPass<'_>],
         ops: &RenderPassOps,
+        clear_values: &ClearValues,
         ctx: &mut RecordContext<'_, '_>,
         encoder: &mut wgpu::CommandEncoder,
         timings: &mut PassTimingCollector,
@@ -415,12 +368,17 @@ impl FrameGraph {
             .colors
             .iter()
             .zip(&color_views)
-            .map(|(color, (view, resolve_target))| {
+            .enumerate()
+            .map(|(position, (color, (view, resolve_target)))| {
+                let load_op = color.load_op.map(|()| clear_values.color(position));
                 Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: resolve_target.as_ref(),
-                    ops: wgpu_operations(color.load_op, color.store_op, |[r, g, b, a]| {
-                        wgpu::Color { r, g, b, a }
+                    ops: wgpu_operations(load_op, color.store_op, |[r, g, b, a]| wgpu::Color {
+                        r,
+                        g,
+                        b,
+                        a,
                     }),
                     depth_slice: None,
                 })
@@ -432,12 +390,14 @@ impl FrameGraph {
             .map(
                 |(depth_stencil, view)| wgpu::RenderPassDepthStencilAttachment {
                     view,
-                    depth_ops: depth_stencil
-                        .depth
-                        .map(|depth| wgpu_operations(depth.load_op, depth.store_op, |v| v)),
-                    stencil_ops: depth_stencil
-                        .stencil
-                        .map(|stencil| wgpu_operations(stencil.load_op, stencil.store_op, |v| v)),
+                    depth_ops: depth_stencil.depth.map(|depth| {
+                        wgpu_operations(depth.load_op, depth.store_op, |()| clear_values.depth)
+                    }),
+                    stencil_ops: depth_stencil.stencil.map(|stencil| {
+                        wgpu_operations(stencil.load_op, stencil.store_op, |()| {
+                            clear_values.stencil
+                        })
+                    }),
                 },
             );
         self.record_render_pass(

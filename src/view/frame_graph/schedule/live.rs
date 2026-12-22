@@ -2,11 +2,11 @@
 //!
 //! Decided from data dependencies alone. Order never keeps a pass alive.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::cut::LogicalPass;
 use super::error::ScheduleError;
-use super::input::{InputIndex, ResourceId};
+use super::input::ResourceId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Liveness {
@@ -17,8 +17,9 @@ pub(crate) struct Liveness {
     pub roots: Vec<usize>,
 }
 
+/// `carried_over` are the resources that hold contents from before the frame.
 pub(super) fn find_live(
-    index: &InputIndex<'_>,
+    carried_over: &FxHashSet<ResourceId>,
     passes: &[LogicalPass],
 ) -> Result<Liveness, ScheduleError> {
     let mut producers = FxHashMap::<(ResourceId, u32), usize>::default();
@@ -35,7 +36,7 @@ pub(super) fn find_live(
     }
 
     let roots: Vec<_> = (0..passes.len())
-        .filter(|&pass| passes[pass].requested || presented == Some(pass))
+        .filter(|&pass| passes[pass].traits.requested || presented == Some(pass))
         .collect();
     let mut live = vec![false; passes.len()];
     let mut stack = roots.clone();
@@ -55,7 +56,9 @@ pub(super) fn find_live(
 
     for (pass, _) in passes.iter().zip(&live).filter(|(_, live)| **live) {
         for resource_use in &pass.uses {
-            if resource_use.read_version == Some(0) && !index.carries_over(resource_use.resource) {
+            if resource_use.read_version == Some(0)
+                && !carried_over.contains(&resource_use.resource)
+            {
                 return Err(ScheduleError::MissingWriter {
                     reader: pass.unit,
                     resource: resource_use.resource,

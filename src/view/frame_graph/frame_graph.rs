@@ -4,7 +4,7 @@ mod rewrite;
 pub(crate) mod scheduled;
 mod texture_slots;
 use depth_stencil_store::DepthStencilStores;
-use texture_slots::TextureSharing;
+use texture_slots::{SlotDesc, TextureSharing};
 pub use rewrite::ExternalTextureBinding;
 use rewrite::TextureBindings;
 
@@ -3110,24 +3110,25 @@ impl FrameGraph {
             ResourceHandle::Texture(handle) => (0, handle.0),
             ResourceHandle::Buffer(handle) => (1, handle.0),
         });
-        self.allocate_compiled_resources(
+        Self::allocate_compiled_resources(
             ordered,
             ordered_passes,
             descriptors,
             texture_bindings,
-            TextureSharing::Fitting,
+            |handle| self.slot_desc(handle, TextureSharing::Fitting),
+            |handle| Some(self.buffers.get(handle.0 as usize)?.usage),
         )
     }
 
     /// Plans allocations for `ordered`, which is in handle order, and records
     /// in each resource where it ended up.
-    fn allocate_compiled_resources(
-        &self,
+    fn allocate_compiled_resources<'a>(
         mut ordered: Vec<CompiledResource>,
         ordered_passes: &[usize],
         descriptors: &[PassDescriptor],
         texture_bindings: &TextureBindings,
-        sharing: TextureSharing,
+        slot_desc: impl Fn(TextureHandle) -> Option<SlotDesc<'a>>,
+        buffer_usage: impl Fn(BufferHandle) -> Option<wgpu::BufferUsages>,
     ) -> (
         Vec<CompiledResource>,
         AllocationPlan,
@@ -3139,8 +3140,8 @@ impl FrameGraph {
             ordered_passes,
             descriptors,
             texture_bindings,
-            sharing,
-            self,
+            slot_desc,
+            buffer_usage,
         );
 
         for resource in &mut ordered {
@@ -3170,6 +3171,11 @@ impl FrameGraph {
             texture_allocation_ids,
             buffer_bindings,
         )
+    }
+
+    fn slot_desc(&self, handle: TextureHandle, sharing: TextureSharing) -> Option<SlotDesc<'_>> {
+        let desc = self.textures.get(handle.0 as usize)?;
+        Some(SlotDesc::new(desc, sharing))
     }
 
     fn build_resource_state_timelines(
@@ -4990,13 +4996,13 @@ fn batch_trace_enabled() -> bool {
     })
 }
 
-fn build_allocation_plan(
+fn build_allocation_plan<'a>(
     resources: &[CompiledResource],
     ordered_passes: &[usize],
     descriptors: &[PassDescriptor],
     texture_bindings: &TextureBindings,
-    sharing: TextureSharing,
-    graph: &FrameGraph,
+    slot_desc: impl Fn(TextureHandle) -> Option<SlotDesc<'a>>,
+    buffer_usage: impl Fn(BufferHandle) -> Option<wgpu::BufferUsages>,
 ) -> (
     AllocationPlan,
     FxHashMap<TextureHandle, AllocationId>,
@@ -5004,7 +5010,7 @@ fn build_allocation_plan(
 ) {
     struct TextureCandidate<'a> {
         handle: TextureHandle,
-        desc: &'a TextureDesc,
+        desc: SlotDesc<'a>,
         first_use_pass_index: usize,
         last_use_pass_index: usize,
     }
@@ -5027,23 +5033,20 @@ fn build_allocation_plan(
             if texture_bindings.contains_key(&handle) {
                 return None;
             }
-            let desc = graph.textures.get(handle.0 as usize)?;
             Some(TextureCandidate {
                 handle,
-                desc,
+                desc: slot_desc(handle)?,
                 first_use_pass_index: resource.first_use_pass_index,
                 last_use_pass_index: resource.last_use_pass_index,
             })
         })
         .collect::<Vec<_>>();
     texture_candidates.sort_by(|a, b| {
-        let a_area = a.desc.width() as u64 * a.desc.height() as u64;
-        let b_area = b.desc.width() as u64 * b.desc.height() as u64;
         a.first_use_pass_index
             .cmp(&b.first_use_pass_index)
-            .then_with(|| b_area.cmp(&a_area))
-            .then_with(|| b.desc.width().cmp(&a.desc.width()))
-            .then_with(|| b.desc.height().cmp(&a.desc.height()))
+            .then_with(|| b.desc.area().cmp(&a.desc.area()))
+            .then_with(|| b.desc.width.cmp(&a.desc.width))
+            .then_with(|| b.desc.height.cmp(&a.desc.height))
             .then_with(|| a.last_use_pass_index.cmp(&b.last_use_pass_index))
             .then_with(|| a.handle.0.cmp(&b.handle.0))
     });
@@ -5051,7 +5054,6 @@ fn build_allocation_plan(
     for candidate in texture_candidates {
         let index = texture_slots.assign(
             candidate.desc,
-            sharing,
             candidate.first_use_pass_index,
             candidate.last_use_pass_index,
             texture_allocations.len(),
@@ -5078,11 +5080,11 @@ fn build_allocation_plan(
         if resource.lifetime != ResourceLifetime::Transient {
             continue;
         }
-        let Some(desc) = graph.buffers.get(handle.0 as usize) else {
+        let Some(usage) = buffer_usage(handle) else {
             continue;
         };
         let id = AllocationId((texture_allocations.len() + buffer_allocations.len()) as u32);
-        let slot = next_slot.entry(desc.usage).or_default();
+        let slot = next_slot.entry(usage).or_default();
         buffer_bindings.insert(handle, BufferAllocation { id, slot: *slot });
         *slot += 1;
         buffer_allocations.push(BufferAllocationPlanEntry {

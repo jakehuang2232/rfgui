@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::Schedule;
 use super::command::*;
 use super::cut::LogicalPass;
@@ -13,9 +15,11 @@ use crate::view::frame_graph::frame_graph::{
 use crate::view::frame_graph::{BufferDesc, TextureDesc};
 
 mod attachment_tests;
+mod cache_tests;
 mod cut_tests;
 mod input_tests;
 mod order_tests;
+mod random_scenes;
 mod rewrite_tests;
 
 const ROOT: TargetId = TargetId(0);
@@ -103,12 +107,19 @@ impl Scene {
             id,
             color,
             depth_stencil,
-            entries,
+            entries: entries.into(),
         });
     }
 
     fn sequence(&mut self, items: Vec<SequenceItem>) {
         self.input.sequence = items;
+    }
+
+    fn change_entries(&mut self, target: usize, change: impl FnOnce(&mut Vec<ListEntry>)) {
+        let entries = &mut self.input.targets[target].entries;
+        let mut changed = entries.to_vec();
+        change(&mut changed);
+        *entries = changed.into();
     }
 
     fn schedule(&self) -> Schedule {
@@ -207,6 +218,7 @@ fn present(id: u64, source: ResourceId) -> Work {
 /// The pass made of the work with this id alone.
 fn pass_of(schedule: &Schedule, id: u64) -> usize {
     schedule
+        .plan
         .passes
         .iter()
         .position(|pass| pass.unit == Unit::Work(WorkId(id)))
@@ -216,16 +228,18 @@ fn pass_of(schedule: &Schedule, id: u64) -> usize {
 /// The list entries each of the target's passes draws.
 fn split(schedule: &Schedule, target: TargetId) -> Vec<Vec<usize>> {
     schedule
+        .plan
         .passes
         .iter()
         .filter(|pass| pass.unit == Unit::Target(target))
-        .map(|pass| pass.entries.clone())
+        .map(|pass| pass.entries.iter().cloned().flatten().collect())
         .collect()
 }
 
 /// The logical passes in each execution step.
 fn steps(schedule: &Schedule) -> Vec<Vec<usize>> {
     schedule
+        .plan
         .steps
         .iter()
         .map(|step| match step {

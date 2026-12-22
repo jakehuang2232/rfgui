@@ -1,16 +1,18 @@
-//! The scheduler's input, and the lookups built from it.
+//! The scheduler's input, and the lookups built from its outline.
+
+use std::rc::Rc;
 
 use bitflags::bitflags;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::command::RenderCommandDesc;
-use super::error::{AttachmentMismatch, ScheduleError};
+use super::error::ScheduleError;
+use super::outline::{Outline, ResourceInfo};
 use crate::view::frame_graph::frame_graph::{
     ColorAlphaEffect, CopyConversion, PassKind, PersistentTextureKey, ResourceKind,
     ResourceLifetime, ResourceUsage, SurfaceDesc,
 };
 use crate::view::frame_graph::{BufferDesc, TextureDesc};
-use crate::view::render_pass::render_target::transient_extent;
 
 /// Names a resource. The caller assigns the number of a declared resource;
 /// the surface is always available when the frame has one.
@@ -115,7 +117,8 @@ pub(crate) struct TargetList {
     pub id: TargetId,
     pub color: ResourceId,
     pub depth_stencil: Option<ResourceId>,
-    pub entries: Vec<ListEntry>,
+    /// Shared, so that a list handed over again is known to be unchanged.
+    pub entries: Rc<[ListEntry]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,7 +143,7 @@ pub(crate) struct ScheduleInput {
     pub sequence: Vec<SequenceItem>,
 }
 
-/// Which input a declared item came from.
+/// Where the input holds the work an item or a pass begins with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ItemSource {
     /// Indices into `ScheduleInput::targets` and that target's entries.
@@ -162,29 +165,17 @@ bitflags! {
     }
 }
 
-pub(super) struct ResourceInfo<'a> {
-    pub(super) id: ResourceId,
-    pub(super) kind: ResourceKind,
-    pub(super) aspects: Aspects,
-    /// As allocated, which is what attachments have to agree on.
-    pub(super) extent: (u32, u32),
-    pub(super) sample_count: u32,
-    /// Contents enter the frame with the resource and leave it again.
-    pub(super) carries_over: bool,
-    pub(super) decl: Option<&'a ResourceDecl>,
-}
-
 /// Dense indices of a target's attachments.
 pub(super) struct TargetSlots {
     pub(super) color: usize,
     pub(super) depth_stencil: Option<usize>,
 }
 
-/// A checked input. A resource's slot is its position in `resources`.
+/// A checked outline. A resource's slot is its position in `resources`.
 pub(crate) struct InputIndex<'a> {
-    pub(super) input: &'a ScheduleInput,
-    pub(super) resources: Vec<ResourceInfo<'a>>,
-    /// Parallel to `input.targets`.
+    pub(super) outline: &'a Outline,
+    pub(super) resources: &'a [ResourceInfo],
+    /// Parallel to `outline.targets`.
     pub(super) target_slots: Vec<TargetSlots>,
     resource_slots: FxHashMap<ResourceId, usize>,
     targets: FxHashMap<TargetId, usize>,
@@ -192,11 +183,11 @@ pub(crate) struct InputIndex<'a> {
 }
 
 impl<'a> InputIndex<'a> {
-    pub(crate) fn new(input: &'a ScheduleInput) -> Result<Self, ScheduleError> {
+    pub(crate) fn new(outline: &'a Outline) -> Result<Self, ScheduleError> {
         let mut index = Self {
-            input,
-            resources: Vec::with_capacity(input.resources.len() + 2),
-            target_slots: Vec::with_capacity(input.targets.len()),
+            outline,
+            resources: &outline.resources,
+            target_slots: Vec::with_capacity(outline.targets.len()),
             resource_slots: FxHashMap::default(),
             targets: FxHashMap::default(),
             generators: FxHashMap::default(),
@@ -208,67 +199,18 @@ impl<'a> InputIndex<'a> {
     }
 
     fn add_resources(&mut self) -> Result<(), ScheduleError> {
-        if let Some(surface) = &self.input.surface {
-            let info = |id, format, carries_over| ResourceInfo {
-                id,
-                kind: ResourceKind::Texture,
-                aspects: format_aspects(format),
-                extent: (surface.width, surface.height),
-                sample_count: surface.sample_count,
-                carries_over,
-                decl: None,
-            };
-            self.add_resource(info(ResourceId::SurfaceColor, surface.format, true))?;
-            if let Some(format) = surface.depth_stencil_format {
-                self.add_resource(info(ResourceId::SurfaceDepthStencil, format, false))?;
+        self.resource_slots.reserve(self.resources.len());
+        for (slot, info) in self.resources.iter().enumerate() {
+            if self.resource_slots.insert(info.id, slot).is_some() {
+                return Err(ScheduleError::DuplicateResource(info.id));
             }
-        }
-        let mut stable_keys = FxHashSet::default();
-        for decl in &self.input.resources {
-            if let Some(key) = decl.stable_key
-                && !stable_keys.insert(key)
-            {
-                return Err(ScheduleError::DuplicateStableKey(key));
-            }
-            let (kind, aspects, extent, sample_count) = match &decl.desc {
-                ResourceDesc::Texture(desc) => (
-                    ResourceKind::Texture,
-                    format_aspects(desc.format()),
-                    if decl.lifetime == ResourceLifetime::Transient {
-                        transient_extent(desc)
-                    } else {
-                        (desc.width(), desc.height())
-                    },
-                    desc.sample_count(),
-                ),
-                ResourceDesc::Buffer(_) => (ResourceKind::Buffer, Aspects::COLOR, (0, 0), 1),
-            };
-            self.add_resource(ResourceInfo {
-                id: ResourceId::Declared(decl.id),
-                kind,
-                aspects,
-                extent,
-                sample_count,
-                carries_over: decl.lifetime != ResourceLifetime::Transient,
-                decl: Some(decl),
-            })?;
         }
         Ok(())
     }
 
-    fn add_resource(&mut self, info: ResourceInfo<'a>) -> Result<(), ScheduleError> {
-        let id = info.id;
-        let slot = self.resources.len();
-        self.resources.push(info);
-        match self.resource_slots.insert(id, slot) {
-            None => Ok(()),
-            Some(_) => Err(ScheduleError::DuplicateResource(id)),
-        }
-    }
-
     fn add_targets(&mut self) -> Result<(), ScheduleError> {
         let mut attached = vec![false; self.resources.len()];
-        for (position, target) in self.input.targets.iter().enumerate() {
+        for (position, target) in self.outline.targets.iter().enumerate() {
             if self.targets.insert(target.id, position).is_some() {
                 return Err(ScheduleError::DuplicateTarget(target.id));
             }
@@ -289,9 +231,6 @@ impl<'a> InputIndex<'a> {
                 if info.kind != ResourceKind::Texture || info.aspects.contains(Aspects::COLOR) {
                     return Err(ScheduleError::AttachmentFormat(info.id));
                 }
-                if let Some(mismatch) = self.attachment_mismatch(color, slot) {
-                    return Err(ScheduleError::MismatchedTarget(target.id, mismatch));
-                }
             }
             self.target_slots.push(TargetSlots {
                 color,
@@ -302,8 +241,8 @@ impl<'a> InputIndex<'a> {
     }
 
     fn add_generators(&mut self) -> Result<(), ScheduleError> {
-        for (position, work) in self.input.generators.iter().enumerate() {
-            for write in &work.desc.resources.writes {
+        for (position, generator) in self.outline.generators.iter().enumerate() {
+            for write in &generator.work.writes {
                 if self
                     .generators
                     .insert(write.resource, position)
@@ -330,38 +269,14 @@ impl<'a> InputIndex<'a> {
             .ok_or(ScheduleError::UnknownTarget(id))
     }
 
-    pub(super) fn info(&self, id: ResourceId) -> Option<&ResourceInfo<'a>> {
+    /// The slots by id.
+    pub(super) fn into_resource_slots(self) -> FxHashMap<ResourceId, usize> {
         self.resource_slots
-            .get(&id)
-            .map(|&slot| &self.resources[slot])
-    }
-
-    pub(super) fn carries_over(&self, id: ResourceId) -> bool {
-        self.info(id).is_some_and(|info| info.carries_over)
     }
 
     /// The generator that writes `id`.
     pub(super) fn generator(&self, id: ResourceId) -> Option<usize> {
         self.generators.get(&id).copied()
-    }
-
-    /// The work behind an item, or `None` for a clear, and the target it
-    /// composites.
-    pub(super) fn work(&self, source: ItemSource) -> (Option<&'a Work>, Option<TargetId>) {
-        match source {
-            ItemSource::Entry { target, entry } => {
-                match &self.input.targets[target].entries[entry] {
-                    ListEntry::Command(work) => (Some(work), None),
-                    ListEntry::Composite { child, work } => (Some(work), Some(*child)),
-                    ListEntry::Clear(_) => (None, None),
-                }
-            }
-            ItemSource::Generator(position) => (Some(&self.input.generators[position]), None),
-            ItemSource::Pass(position) => match &self.input.sequence[position] {
-                SequenceItem::Pass(work) => (Some(work), None),
-                SequenceItem::Target(_) => (None, None),
-            },
-        }
     }
 
     /// Checks that a resource of this kind and format can be used this way.
@@ -403,25 +318,9 @@ impl<'a> InputIndex<'a> {
             Err(ScheduleError::AttachmentFormat(info.id))
         }
     }
-
-    /// What keeps two textures from being attached to one render pass.
-    pub(super) fn attachment_mismatch(
-        &self,
-        first: usize,
-        other: usize,
-    ) -> Option<AttachmentMismatch> {
-        let (first, other) = (&self.resources[first], &self.resources[other]);
-        if first.sample_count != other.sample_count {
-            Some(AttachmentMismatch::SampleCount(other.id))
-        } else if first.extent != other.extent {
-            Some(AttachmentMismatch::Extent(other.id))
-        } else {
-            None
-        }
-    }
 }
 
-fn format_aspects(format: wgpu::TextureFormat) -> Aspects {
+pub(super) fn format_aspects(format: wgpu::TextureFormat) -> Aspects {
     let mut aspects = Aspects::empty();
     aspects.set(Aspects::DEPTH, format.has_depth_aspect());
     aspects.set(Aspects::STENCIL, format.has_stencil_aspect());

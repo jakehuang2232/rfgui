@@ -29,9 +29,9 @@ fn order_is_kept_between_live_passes_only() {
     ]));
     let schedule = scene.schedule();
 
-    assert_eq!(schedule.culled, [2]);
+    assert_eq!(schedule.structure.culled, [2]);
     assert_eq!(
-        schedule.constraints.edges,
+        schedule.structure.constraints.edges,
         [
             edge(0, 1, shared, EdgeKind::ReadAfterWrite),
             edge(0, 3, shared, EdgeKind::WriteAfterWrite),
@@ -39,7 +39,7 @@ fn order_is_kept_between_live_passes_only() {
             edge(3, 4, shared, EdgeKind::ReadAfterWrite),
         ]
     );
-    assert_eq!(schedule.order, [0, 1, 3, 4]);
+    assert_eq!(schedule.plan.order, [0, 1, 3, 4]);
 }
 
 #[test]
@@ -56,7 +56,10 @@ fn a_barrier_keeps_unrelated_passes_on_their_side() {
             color_pass(4, second, load()).requested(),
         ]));
         let schedule = scene.schedule();
-        (steps(&schedule), schedule.constraints.segments)
+        (
+            steps(&schedule),
+            schedule.structure.constraints.segments.clone(),
+        )
     };
 
     let (barrier_steps, segments) = order_with(Permits::empty());
@@ -83,7 +86,8 @@ fn writing_the_same_resource_orders_passes_that_read_nothing() {
             compute(0).writes(first, access).requested(),
             compute(1).writes(second, access).requested(),
         ]));
-        (scene.schedule().constraints.edges, first)
+        let edges = scene.schedule().structure.constraints.edges.clone();
+        (edges, first)
     };
 
     assert!(edges_for(false).0.is_empty());
@@ -127,7 +131,7 @@ fn work_grows_linearly_with_the_passes() {
     let schedule = scene.schedule();
 
     // One edge into each reader, one out of it, and one between the writers.
-    assert_eq!(schedule.constraints.edges.len(), 2 * READERS + 1);
+    assert_eq!(schedule.structure.constraints.edges.len(), 2 * READERS + 1);
     // A pass enters and leaves at most two heaps.
-    assert!(schedule.heap_operations <= 4 * schedule.order.len());
+    assert!(schedule.plan.heap_operations <= 4 * schedule.plan.order.len());
 }

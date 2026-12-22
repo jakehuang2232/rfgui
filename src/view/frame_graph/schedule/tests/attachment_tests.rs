@@ -1,5 +1,6 @@
 use super::*;
 use crate::view::frame_graph::schedule::attachment_ops::RenderPassOps;
+use crate::view::frame_graph::schedule::values::ClearValues;
 
 const STORE: AttachmentStoreOp = AttachmentStoreOp::Store;
 const DISCARD: AttachmentStoreOp = AttachmentStoreOp::Discard;
@@ -7,6 +8,7 @@ const DISCARD: AttachmentStoreOp = AttachmentStoreOp::Discard;
 /// The operations of the render pass that runs `pass`.
 fn ops_of(schedule: &Schedule, pass: usize) -> &RenderPassOps {
     schedule
+        .plan
         .steps
         .iter()
         .find_map(|step| match step {
@@ -14,6 +16,13 @@ fn ops_of(schedule: &Schedule, pass: usize) -> &RenderPassOps {
             _ => None,
         })
         .expect("the pass runs in a render pass")
+}
+
+/// What the render pass that starts with `pass` clears to.
+fn clear_values_of(schedule: &Schedule, pass: usize) -> &ClearValues {
+    let mut steps = steps(schedule).into_iter();
+    let step = steps.position(|passes| passes[0] == pass);
+    &schedule.clear_values[step.expect("a render pass starts with the pass")]
 }
 
 /// How a render pass stores its color, depth and stencil.
@@ -54,8 +63,11 @@ fn contents_are_stored_only_for_later_readers() {
 
     let (schedule, depth) = schedule_with(true);
     // Changing the stencil is a write, so the next pass depends on it.
-    assert_eq!(versions(&schedule.passes[1], depth), (Some(1), Some(2)));
-    assert_eq!(versions(&schedule.passes[2], depth), (Some(2), None));
+    assert_eq!(
+        versions(&schedule.plan.passes[1], depth),
+        (Some(1), Some(2))
+    );
+    assert_eq!(versions(&schedule.plan.passes[2], depth), (Some(2), None));
     assert_eq!(stores(ops_of(&schedule, 0)), [STORE, STORE, STORE]);
     assert_eq!(stores(ops_of(&schedule, 1)), [STORE, STORE, STORE]);
     assert_eq!(stores(ops_of(&schedule, 2)), [STORE, DISCARD, DISCARD]);
@@ -84,18 +96,19 @@ fn a_target_is_cleared_at_its_first_use() {
     let schedule = scene.schedule();
 
     let first = ops_of(&schedule, 0);
-    assert_eq!(first.colors[0].load_op, AttachmentLoadOp::Clear([0.0; 4]));
+    assert_eq!(first.colors[0].load_op, AttachmentLoadOp::Clear(()));
+    assert_eq!(clear_values_of(&schedule, 0).color(0), [0.0; 4]);
     let second = ops_of(&schedule, 1);
     assert_eq!(second.colors[0].load_op, AttachmentLoadOp::Load);
     let attached = second.depth_stencil.unwrap();
-    assert_eq!(
-        attached.depth.unwrap().load_op,
-        AttachmentLoadOp::Clear(1.0)
-    );
+    let clear_values = clear_values_of(&schedule, 1);
+    assert_eq!(attached.depth.unwrap().load_op, AttachmentLoadOp::Clear(()));
+    assert_eq!(clear_values.depth, 1.0);
     assert_eq!(
         attached.stencil.unwrap().load_op,
-        AttachmentLoadOp::Clear(0)
+        AttachmentLoadOp::Clear(())
     );
+    assert_eq!(clear_values.stencil, 0);
 }
 
 #[test]
@@ -154,8 +167,11 @@ fn merged_passes_begin_like_the_first_and_end_like_the_last() {
     // The last pass clears, so it cannot continue the render pass before it.
     assert_eq!(steps(&schedule), vec![vec![0, 1, 2], vec![3]]);
     let merged = ops_of(&schedule, 0);
-    assert_eq!(merged.colors[0].load_op, clear().load_op);
+    let clear_values = clear_values_of(&schedule, 0);
+    let color = merged.colors[0].load_op;
+    assert_eq!(color.map(|()| clear_values.color(0)), clear().load_op);
     let merged_depth = merged.depth_stencil.unwrap().depth.unwrap();
-    assert_eq!(merged_depth.load_op, clear_depth);
+    let depth = merged_depth.load_op;
+    assert_eq!(depth.map(|()| clear_values.depth), clear_depth);
     assert_eq!(merged_depth.store_op, DISCARD);
 }

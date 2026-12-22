@@ -62,16 +62,24 @@ fn draw_texture(graph: &mut FrameGraph, target: TargetId, source: TextureHandle)
 }
 
 fn schedule_graph(graph: &mut FrameGraph) -> Schedule {
-    graph.schedule_drawable(&mut Viewport::new()).unwrap()
+    graph
+        .schedule_drawable(&mut ScheduledCache::default(), &mut Viewport::new())
+        .unwrap()
+}
+
+fn entries_of(schedule: &Schedule, pass: usize) -> Vec<usize> {
+    let ranges = &schedule.plan.passes[pass].entries;
+    ranges.iter().cloned().flatten().collect()
 }
 
 /// The list passes that run, in order, with the entries each draws.
 fn list_passes(schedule: &Schedule) -> Vec<(TargetId, Vec<usize>)> {
     schedule
+        .plan
         .order
         .iter()
-        .filter_map(|&pass| match schedule.passes[pass].unit {
-            Unit::Target(target) => Some((target, schedule.passes[pass].entries.clone())),
+        .filter_map(|&pass| match schedule.plan.passes[pass].unit {
+            Unit::Target(target) => Some((target, entries_of(schedule, pass))),
             Unit::Work(_) => None,
         })
         .collect()
@@ -79,6 +87,7 @@ fn list_passes(schedule: &Schedule) -> Vec<(TargetId, Vec<usize>)> {
 
 fn count_named(graph: &FrameGraph, schedule: &Schedule, name: &str) -> usize {
     schedule
+        .plan
         .order
         .iter()
         .filter(|&&pass| graph.scheduled_pass_name(schedule, pass).ends_with(name))
@@ -102,7 +111,7 @@ fn a_list_is_one_pass_after_the_child_it_composites() {
         list_passes(&schedule),
         [(child, vec![0, 1]), (root, vec![0, 1, 2, 3])]
     );
-    assert_eq!(schedule.steps.len(), 3);
+    assert_eq!(schedule.plan.steps.len(), 3);
 }
 
 #[test]

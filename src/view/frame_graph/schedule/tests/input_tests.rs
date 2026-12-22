@@ -31,7 +31,7 @@ fn shared_inputs_are_declared_once_before_their_first_reader() {
     scene.sequence(vec![SequenceItem::Target(ROOT)]);
     let schedule = scene.schedule();
 
-    let units: Vec<_> = schedule.passes.iter().map(|pass| pass.unit).collect();
+    let units: Vec<_> = schedule.plan.passes.iter().map(|pass| pass.unit).collect();
     assert_eq!(
         units,
         [
@@ -56,8 +56,8 @@ fn requested_work_nothing_reaches_still_runs() {
     ];
     let schedule = scene.schedule();
 
-    assert_eq!(schedule.order, [pass_of(&schedule, 2)]);
-    assert_eq!(schedule.culled, [pass_of(&schedule, 1)]);
+    assert_eq!(schedule.plan.order, [pass_of(&schedule, 2)]);
+    assert_eq!(schedule.structure.culled, [pass_of(&schedule, 1)]);
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn permits_that_need_bounds_are_dropped_and_reported_without_them() {
     scene.sequence(vec![SequenceItem::Target(ROOT)]);
     let schedule = scene.schedule();
 
-    let [dropped] = schedule.dropped_permits.as_slice() else {
+    let [dropped] = schedule.structure.dropped_permits.as_slice() else {
         panic!("one command drops permits");
     };
     assert_eq!(dropped.work, WorkId(1));
@@ -94,8 +94,8 @@ fn attachments_that_do_not_fit_together_only_spoil_their_own_pass() {
         let pass = color_pass(1, color, clear()).writes(other, WriteAccess::Color(clear()));
         scene.sequence(vec![SequenceItem::Pass(pass.requested())]);
         let schedule = scene.schedule();
-        assert_eq!(schedule.order, [0]);
-        schedule.passes[0].attachments.as_ref().unwrap().mismatch
+        assert_eq!(schedule.plan.order, [0]);
+        schedule.mismatches.get(&0).copied()
     };
     let other = ResourceId::Declared(1);
 

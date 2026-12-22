@@ -5,7 +5,7 @@ const PRESENT: u64 = 100;
 const COLOR: ResourceId = ResourceId::Declared(0);
 const DEPTH: ResourceId = ResourceId::Declared(1);
 
-fn cleared(alpha: f64) -> TargetClear {
+pub(super) fn cleared(alpha: f64) -> TargetClear {
     TargetClear {
         color: Some([0.1, 0.2, 0.3, alpha]),
         depth: Some(1.0),
@@ -15,7 +15,7 @@ fn cleared(alpha: f64) -> TargetClear {
 
 /// A frame that clears and draws a root texture, then copies it to the
 /// surface.
-fn root_scene() -> Scene {
+pub(super) fn root_scene() -> Scene {
     let mut scene = Scene::new();
     let color = scene.transient(color_desc());
     let depth = scene.transient(depth_stencil_desc());
@@ -46,7 +46,7 @@ fn present_work(scene: &mut Scene) -> &mut Work {
 }
 
 /// Makes the copy to the surface divide by alpha.
-fn unpremultiply(scene: &mut Scene) {
+pub(super) fn unpremultiply(scene: &mut Scene) {
     present_work(scene).full_target_copy = Some(TargetCopy {
         source: COLOR,
         conversion: CopyConversion::Unpremultiply,
@@ -58,7 +58,7 @@ fn before_present(scene: &mut Scene, work: Work) {
     scene.input.sequence.insert(1, SequenceItem::Pass(work));
 }
 
-fn redeclare(scene: &mut Scene, position: usize, desc: TextureDesc) {
+pub(super) fn redeclare(scene: &mut Scene, position: usize, desc: TextureDesc) {
     scene.input.resources[position].desc = ResourceDesc::Texture(desc);
 }
 
@@ -79,9 +79,10 @@ fn the_root_is_drawn_straight_into_the_surface() {
         removed_pass: pass_of(&schedule, PRESENT),
         new_root: 1,
     };
-    assert_eq!(schedule.rewrite, Ok(forwarding));
+    assert_eq!(schedule.rewrite, Ok(Rc::new(forwarding)));
     assert_eq!(steps(&schedule), [[0], [1]]);
     let resources: Vec<_> = schedule
+        .plan
         .resource_spans
         .iter()
         .map(|span| span.resource)
@@ -90,7 +91,7 @@ fn the_root_is_drawn_straight_into_the_surface() {
         resources,
         [ResourceId::SurfaceColor, ResourceId::SurfaceDepthStencil]
     );
-    for step in &schedule.steps {
+    for step in &schedule.plan.steps {
         let ExecuteStep::Render(group) = step else {
             panic!("every step draws");
         };
@@ -100,11 +101,35 @@ fn the_root_is_drawn_straight_into_the_surface() {
 }
 
 #[test]
+fn textures_allocated_with_different_sizes_fit_once_the_surface_replaces_them() {
+    let mut scene = Scene::new();
+    let small =
+        |desc: TextureDesc| TextureDesc::new(50, 50, desc.format(), wgpu::TextureDimension::D2);
+    let color = scene.transient(small(color_desc()));
+    let depth = scene.transient(small(depth_stencil_desc()).with_exact_extent());
+    let clears_depth = WriteAccess::Depth {
+        load_op: AttachmentLoadOp::Clear(1.0),
+        store_op: AttachmentStoreOp::Store,
+    };
+    scene.sequence(vec![
+        SequenceItem::Pass(color_pass(1, color, clear()).writes(depth, clears_depth)),
+        SequenceItem::Pass(present(PRESENT, color)),
+    ]);
+    assert!(scene.schedule().mismatches.contains_key(&0));
+
+    let surface = scene.input.surface.as_mut().unwrap();
+    (surface.width, surface.height) = (50, 50);
+    let schedule = scene.schedule();
+    assert!(schedule.rewrite.is_ok());
+    assert!(schedule.mismatches.is_empty());
+}
+
+#[test]
 fn translucent_clears_keep_the_copy_without_changing_the_structure() {
     let schedule_with = |alpha| {
         let mut scene = root_scene();
         unpremultiply(&mut scene);
-        scene.input.targets[0].entries[0] = ListEntry::Clear(cleared(alpha));
+        scene.change_entries(0, |entries| entries[0] = ListEntry::Clear(cleared(alpha)));
         scene.schedule()
     };
     let opaque = schedule_with(1.0);
@@ -113,8 +138,11 @@ fn translucent_clears_keep_the_copy_without_changing_the_structure() {
     assert!(opaque.rewrite.is_ok());
     assert_eq!(translucent.rewrite, Err(ForwardingRefusal::AlphaMayChange));
     let present = pass_of(&translucent, PRESENT);
-    assert_eq!(translucent.order.last(), Some(&present));
-    assert_eq!(opaque.constraints, translucent.constraints);
+    assert_eq!(translucent.plan.order.last(), Some(&present));
+    assert_eq!(
+        opaque.structure.constraints,
+        translucent.structure.constraints
+    );
 }
 
 #[test]
@@ -154,21 +182,25 @@ fn each_condition_keeps_the_copy() {
             before_present(scene, writer);
         }),
         (Refusal::NotStartedByClear, |scene| {
-            scene.input.targets[0].entries[0] = ListEntry::Clear(TargetClear {
+            let clear = TargetClear {
                 color: None,
                 ..cleared(1.0)
-            });
+            };
+            scene.change_entries(0, |entries| entries[0] = ListEntry::Clear(clear));
         }),
         (Refusal::WriterNotCopied, |scene| {
             let replaced = draw(3, READ, READ).requested();
-            let entries = &mut scene.input.targets[0].entries;
-            entries.insert(0, ListEntry::Command(replaced));
+            scene.change_entries(0, |entries| {
+                entries.insert(0, ListEntry::Command(replaced));
+            });
         }),
         (Refusal::AlphaMayChange, |scene| {
             unpremultiply(scene);
-            if let ListEntry::Command(work) = &mut scene.input.targets[0].entries[1] {
-                work.alpha_effect = ColorAlphaEffect::Unknown;
-            }
+            scene.change_entries(0, |entries| {
+                if let ListEntry::Command(work) = &mut entries[1] {
+                    work.alpha_effect = ColorAlphaEffect::Unknown;
+                }
+            });
         }),
         (Refusal::DepthStencilOutlivesWriters, |scene| {
             scene.input.resources[1].lifetime = ResourceLifetime::Persistent;
@@ -187,10 +219,11 @@ fn each_condition_keeps_the_copy() {
             before_present(scene, reader.requested());
         }),
         (Refusal::DepthStencilNotCleared, |scene| {
-            scene.input.targets[0].entries[0] = ListEntry::Clear(TargetClear {
+            let clear = TargetClear {
                 stencil: None,
                 ..cleared(1.0)
-            });
+            };
+            scene.change_entries(0, |entries| entries[0] = ListEntry::Clear(clear));
         }),
     ];
     for (refusal, change) in cases {

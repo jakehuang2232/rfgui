@@ -10,37 +10,33 @@
 //! passes by their last entry therefore satisfies every dependency, and the
 //! split can never create a cycle.
 
+use std::ops::Range;
+
 use rustc_hash::FxHashMap;
 
 use super::attachments::PassAttachments;
-use super::command::{Permits, SideEffects};
-use super::declare::{Access, Declaration, DeclaredItem};
+use super::command::SideEffects;
+use super::declare::{Access, Declaration, DeclaredItem, ItemWork};
 use super::error::ScheduleError;
-use super::input::{
-    InputIndex, ItemSource, ListEntry, ResourceId, TargetClear, TargetCopy, Unit, Work,
-};
-use crate::view::frame_graph::frame_graph::{ColorAlphaEffect, PassKind};
+use super::input::{InputIndex, ItemSource, ResourceId, Unit};
+use super::outline::PassTraits;
+use super::summary::Drawing;
+use crate::view::frame_graph::frame_graph::PassKind;
 
 /// A pass before render passes are merged. Passes are indexed in declaration
 /// order, by their last entry.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogicalPass {
     pub unit: Unit,
-    /// For a target's pass, the entries of its list the pass draws.
-    pub entries: Vec<usize>,
+    /// The work the pass begins with.
+    pub source: ItemSource,
+    /// For a target's pass, the entries of its list the pass draws, in order.
+    /// Neighbouring ranges have a gap between them.
+    pub entries: Vec<Range<usize>>,
     pub kind: PassKind,
     pub uses: Vec<ResourceUse>,
     pub attachments: Option<PassAttachments>,
-    /// May share a render pass with compatible neighbours.
-    pub mergeable: bool,
-    /// Everything declared before the pass runs before it, and everything
-    /// after runs after.
-    pub barrier: bool,
-    pub side_effects: SideEffects,
-    /// Holds work whose side effects have been asked for.
-    pub requested: bool,
-    pub alpha_effect: ColorAlphaEffect,
-    pub full_target_copy: Option<TargetCopy>,
+    pub traits: PassTraits,
 }
 
 impl LogicalPass {
@@ -54,8 +50,11 @@ impl LogicalPass {
     /// into the resource. A command drawing into its list's target exports
     /// only the resources it declares, not the target.
     pub(super) fn exports(&self, resource_use: &ResourceUse) -> bool {
-        self.requested
-            && self.side_effects.contains(SideEffects::EXTERNAL_OUTPUT)
+        self.traits.requested
+            && self
+                .traits
+                .side_effects
+                .contains(SideEffects::EXTERNAL_OUTPUT)
             && resource_use.writes
             && (matches!(self.unit, Unit::Work(_)) || !resource_use.attachment)
     }
@@ -79,13 +78,13 @@ pub(crate) struct ResourceUse {
 
 pub(super) fn cut(
     index: &InputIndex<'_>,
-    declaration: &Declaration,
+    declaration: &Declaration<'_>,
 ) -> Result<Vec<LogicalPass>, ScheduleError> {
     let mut cutter = Cutter {
         index,
         drafts: Vec::new(),
         open_drafts: Vec::new(),
-        open_by_target: vec![None; index.input.targets.len()],
+        open_by_target: vec![None; index.outline.targets.len()],
         users: vec![OpenUsers::default(); index.resources.len()],
         use_positions: FxHashMap::default(),
     };
@@ -130,85 +129,73 @@ impl Cutter<'_> {
     fn add_item(
         &mut self,
         position: usize,
-        item: &DeclaredItem,
+        item: &DeclaredItem<'_>,
         accesses: &[Access],
     ) -> Result<(), ScheduleError> {
-        let (work, _) = self.index.work(item.source);
-        // Clears are the scheduler's own work, so they carry both permits.
-        let permits = work.map_or(Permits::MERGE | Permits::ORDER_BY_RESOURCES, |work| {
-            work.desc.effective_permits()
-        });
-        let barrier = !permits.contains(Permits::ORDER_BY_RESOURCES);
-        let mergeable = !barrier && permits.contains(Permits::MERGE);
-        if barrier {
+        let traits = item.work.traits();
+        if traits.barrier {
             for draft in self.open_drafts.drain(..) {
                 self.drafts[draft].open = false;
             }
         }
 
-        let own_target = match (item.source, item.unit) {
-            (ItemSource::Entry { target, .. }, Unit::Target(_)) => Some(target),
-            _ => None,
+        let own_target = match item.work {
+            ItemWork::Drawing { target, drawing } => Some((target, drawing)),
+            ItemWork::Own(_) => None,
         };
-        let joined = own_target
-            .and_then(|target| self.open_by_target[target])
-            .filter(|&draft| {
-                mergeable
-                    && self.drafts[draft].open
-                    && work.is_some_and(|work| self.can_join(draft, work, accesses))
-            });
+        let joined = own_target.and_then(|(target, drawing)| {
+            let draft = self.open_by_target[target]?;
+            let joins = traits.mergeable
+                && self.drafts[draft].open
+                && self.can_join(draft, drawing, accesses);
+            joins.then_some((draft, drawing))
+        });
         for access in accesses {
-            self.close_conflicting(access, joined);
+            self.close_conflicting(access, joined.map(|(draft, _)| draft));
         }
 
-        let draft = match (joined, item.source) {
-            (Some(draft), ItemSource::Entry { entry, .. }) => {
+        let draft = match joined {
+            Some((draft, drawing)) => {
                 let Draft {
                     pass, last_item, ..
                 } = &mut self.drafts[draft];
                 *last_item = position;
-                pass.entries.push(entry);
-                if let Some(work) = work {
-                    pass.side_effects |= work.desc.side_effects;
-                    pass.requested |= work.is_requested();
-                    if work.alpha_effect == ColorAlphaEffect::Unknown {
-                        pass.alpha_effect = ColorAlphaEffect::Unknown;
+                match pass.entries.last_mut() {
+                    Some(last) if last.end == drawing.entries.start => {
+                        last.end = drawing.entries.end;
                     }
-                    if let Some(attachments) = &mut pass.attachments {
-                        attachments.include_access(work.desc.resources.target);
-                    }
+                    _ => pass.entries.push(drawing.entries.clone()),
                 }
-                pass.full_target_copy = None;
+                pass.traits.include(traits);
+                if let Some(attachments) = &mut pass.attachments {
+                    attachments.include_access(drawing.depth, drawing.stencil);
+                }
                 draft
             }
-            _ => {
+            None => {
                 let attachments = self.attachments(item, accesses)?;
-                let entries = match (item.source, own_target) {
-                    (ItemSource::Entry { entry, .. }, Some(_)) => vec![entry],
-                    _ => Vec::new(),
+                let (entries, kind) = match item.work {
+                    ItemWork::Drawing { drawing, .. } => {
+                        (vec![drawing.entries.clone()], PassKind::Graphics)
+                    }
+                    ItemWork::Own(pass) => (Vec::new(), pass.work.kind),
                 };
                 self.drafts.push(Draft {
                     pass: LogicalPass {
                         unit: item.unit,
+                        source: item.source,
                         entries,
-                        kind: work.map_or(PassKind::Graphics, |work| work.kind),
+                        kind,
                         uses: Vec::with_capacity(accesses.len()),
                         attachments,
-                        mergeable,
-                        barrier,
-                        side_effects: work
-                            .map_or(SideEffects::empty(), |work| work.desc.side_effects),
-                        requested: work.is_some_and(|work| work.is_requested()),
-                        alpha_effect: work
-                            .map_or(ColorAlphaEffect::PreservesOpaque, |work| work.alpha_effect),
-                        full_target_copy: work.and_then(|work| work.full_target_copy),
+                        traits: *traits,
                     },
                     last_item: position,
                     open: false,
                 });
                 let draft = self.drafts.len() - 1;
-                if let Some(target) = own_target
-                    && mergeable
+                if let Some((target, _)) = own_target
+                    && traits.mergeable
                 {
                     self.drafts[draft].open = true;
                     self.open_drafts.push(draft);
@@ -224,27 +211,14 @@ impl Cutter<'_> {
     /// The attachments of a pass that starts with the item.
     fn attachments(
         &self,
-        item: &DeclaredItem,
+        item: &DeclaredItem<'_>,
         accesses: &[Access],
     ) -> Result<Option<PassAttachments>, ScheduleError> {
-        let mut attachments = match (item.source, item.unit) {
-            (ItemSource::Entry { target, entry }, Unit::Target(_)) => {
-                let (clear, (depth, stencil)) =
-                    match &self.index.input.targets[target].entries[entry] {
-                        ListEntry::Clear(clear) => (*clear, (None, None)),
-                        ListEntry::Command(work) | ListEntry::Composite { work, .. } => (
-                            TargetClear::default(),
-                            work.desc.resources.target.depth_stencil(),
-                        ),
-                    };
-                Some(PassAttachments::for_target(
-                    self.index, target, clear, depth, stencil,
-                ))
+        let mut attachments = match item.work {
+            ItemWork::Drawing { target, drawing } => {
+                Some(PassAttachments::for_target(self.index, target, drawing))
             }
-            (source, _) => match self.index.work(source) {
-                (Some(work), _) => PassAttachments::for_work(self.index, work)?,
-                (None, _) => None,
-            },
+            ItemWork::Own(pass) => PassAttachments::for_work(self.index, &pass.work)?,
         };
         if let Some(attachments) = &mut attachments {
             for access in accesses {
@@ -254,14 +228,13 @@ impl Cutter<'_> {
         Ok(attachments)
     }
 
-    /// Whether a command of the draft's own list can be drawn in its pass.
-    fn can_join(&self, draft: usize, work: &Work, accesses: &[Access]) -> bool {
+    /// Whether a run of the draft's own list can be drawn in its pass.
+    fn can_join(&self, draft: usize, drawing: &Drawing, accesses: &[Access]) -> bool {
         let pass = &self.drafts[draft].pass;
-        let (depth, stencil) = work.desc.resources.target.depth_stencil();
         let same_attachments = pass
             .attachments
             .as_ref()
-            .is_some_and(|open| open.aspects() == (depth.is_some(), stencil.is_some()));
+            .is_some_and(|open| open.aspects() == drawing.aspects());
         // Within a render pass a resource is either attached, only read, or
         // written by a single command.
         let resources_agree = accesses
@@ -273,7 +246,8 @@ impl Cutter<'_> {
                     .map(|&position| &pass.uses[position])
                     .is_none_or(|used| !used.attachment && !used.writes && !access.writes)
             });
-        let clears = accesses.iter().any(|access| !access.empty.is_empty());
+        let clears =
+            drawing.cleared.is_some() || accesses.iter().any(|access| !access.empty.is_empty());
         same_attachments && resources_agree && !clears
     }
 

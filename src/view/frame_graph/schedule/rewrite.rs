@@ -4,16 +4,20 @@
 //! surface instead would present the same pixels, the texture's writers are
 //! pointed at the surface and the copy is dropped. Each condition is a
 //! separate check, so the result can name the one that failed.
+//!
+//! Most conditions only depend on the structure and are settled with it. The
+//! ones about sizes, formats and a clear value are checked every frame.
 
-use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
-use super::attachments::{ColorAttachment, DepthStencilAttachment};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::attachments::{AspectAttachment, ColorAttachment, DepthStencilAttachment};
 use super::command::SideEffects;
 use super::cut::LogicalPass;
-use super::input::{InputIndex, ResourceDesc, ResourceId, TargetCopy};
-use crate::view::frame_graph::frame_graph::{
-    AttachmentLoadOp, ColorAlphaEffect, CopyConversion, ResourceLifetime, SurfaceDesc,
-};
+use super::input::{ResourceDesc, ResourceId, TargetCopy};
+use super::values::FrameValues;
+use crate::view::frame_graph::frame_graph::{AttachmentLoadOp, ColorAlphaEffect, CopyConversion};
 
 /// The change the rewrite makes to the live passes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,19 +71,27 @@ pub(crate) enum ForwardingRefusal {
     DepthStencilNotCleared,
 }
 
-pub(super) fn plan(
-    index: &InputIndex<'_>,
+/// A rewrite the structure allows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ForwardingCandidate {
+    forwarding: Rc<SurfaceForwarding>,
+    /// The copy divides by alpha, so the writers have to start from alpha 1.
+    needs_opaque_clear: bool,
+}
+
+/// Checks every condition that sizes, formats and clear values have no part
+/// in. `carried_over` are the resources that outlive the frame.
+pub(super) fn find_candidate(
+    has_surface: bool,
+    carried_over: &FxHashSet<ResourceId>,
     passes: &[LogicalPass],
     live: &[bool],
-) -> Result<SurfaceForwarding, ForwardingRefusal> {
-    let surface = index
-        .input
-        .surface
-        .as_ref()
-        .ok_or(ForwardingRefusal::NoSurface)?;
+) -> Result<ForwardingCandidate, ForwardingRefusal> {
+    if !has_surface {
+        return Err(ForwardingRefusal::NoSurface);
+    }
     let rules = Rules {
-        index,
-        surface,
+        carried_over,
         passes,
         live,
     };
@@ -87,26 +99,76 @@ pub(super) fn plan(
     let source = copy.source;
     rules.check_copy_does_nothing_else(copy_pass, source)?;
     rules.check_source_ends_with_copy(copy_pass, source)?;
-    rules.check_source_matches_surface(source)?;
     let writers = rules.source_writers(copy_pass, source)?;
     rules.check_writers_draw_only_source(&writers, source)?;
     let chain = rules.chain_from_clear(copy_pass, source)?;
     rules.check_all_writers_copied(&writers, &chain)?;
-    rules.check_alpha_stays_opaque(&chain, copy.conversion)?;
+    rules.check_alpha_is_preserved(&chain, copy.conversion)?;
     let depth_stencil = rules.shared_depth_stencil(&chain)?;
     if let Some(resource) = depth_stencil {
-        rules.check_depth_stencil_matches_surface(resource)?;
         rules.check_depth_stencil_is_private(&chain, resource)?;
         rules.check_depth_stencil_starts_cleared(&chain)?;
     }
     let new_root = *chain.last().ok_or(ForwardingRefusal::NotStartedByClear)?;
-    Ok(SurfaceForwarding {
-        color: source,
-        depth_stencil,
-        rebound_passes: chain,
-        removed_pass: copy_pass,
-        new_root,
+    Ok(ForwardingCandidate {
+        forwarding: Rc::new(SurfaceForwarding {
+            color: source,
+            depth_stencil,
+            rebound_passes: chain,
+            removed_pass: copy_pass,
+            new_root,
+        }),
+        needs_opaque_clear: copy.conversion != CopyConversion::Identity,
     })
+}
+
+impl ForwardingCandidate {
+    /// Checks the remaining conditions. `passes` are the ones the candidate
+    /// was found in.
+    pub(super) fn settle(
+        &self,
+        passes: &[LogicalPass],
+        values: &FrameValues<'_>,
+    ) -> Result<Rc<SurfaceForwarding>, ForwardingRefusal> {
+        let forwarding = &self.forwarding;
+        let surface = values
+            .input
+            .surface
+            .as_ref()
+            .ok_or(ForwardingRefusal::NoSurface)?;
+        let matches_surface = |resource: ResourceId, format: wgpu::TextureFormat| {
+            let Some(ResourceDesc::Texture(desc)) = values.decl(resource).map(|decl| &decl.desc)
+            else {
+                return false;
+            };
+            desc.format() == format
+                && desc.width() == surface.width
+                && desc.height() == surface.height
+                && desc.origin() == (0, 0)
+                && desc.dimension() == wgpu::TextureDimension::D2
+                && desc.raster_scale().is_none()
+                && desc.sample_count() == surface.sample_count
+        };
+        if surface.sample_count != 1 || !matches_surface(forwarding.color, surface.format) {
+            return Err(ForwardingRefusal::SourceDiffersFromSurface);
+        }
+        if self.needs_opaque_clear {
+            let first = forwarding.rebound_passes.first();
+            let clear = first.map(|&position| values.clear_values(&passes[position]).color(0));
+            if !clear.is_some_and(|[.., alpha]| alpha == 1.0) {
+                return Err(ForwardingRefusal::AlphaMayChange);
+            }
+        }
+        // A surface without a depth/stencil attachment has no format to match.
+        if let Some(resource) = forwarding.depth_stencil
+            && !surface
+                .depth_stencil_format
+                .is_some_and(|format| matches_surface(resource, format))
+        {
+            return Err(ForwardingRefusal::DepthStencilDiffersFromSurface);
+        }
+        Ok(Rc::clone(forwarding))
+    }
 }
 
 impl SurfaceForwarding {
@@ -134,8 +196,7 @@ impl SurfaceForwarding {
 }
 
 struct Rules<'a> {
-    index: &'a InputIndex<'a>,
-    surface: &'a SurfaceDesc,
+    carried_over: &'a FxHashSet<ResourceId>,
     passes: &'a [LogicalPass],
     live: &'a [bool],
 }
@@ -167,10 +228,7 @@ impl<'a> Rules<'a> {
     }
 
     fn is_transient(&self, resource: ResourceId) -> bool {
-        self.index
-            .info(resource)
-            .and_then(|info| info.decl)
-            .is_some_and(|decl| decl.lifetime == ResourceLifetime::Transient)
+        matches!(resource, ResourceId::Declared(_)) && !self.carried_over.contains(&resource)
     }
 
     fn is_exported(&self, resource: ResourceId) -> bool {
@@ -180,25 +238,11 @@ impl<'a> Rules<'a> {
         })
     }
 
-    fn matches_surface(&self, resource: ResourceId, format: Option<wgpu::TextureFormat>) -> bool {
-        let decl = self.index.info(resource).and_then(|info| info.decl);
-        let Some(ResourceDesc::Texture(desc)) = decl.map(|decl| &decl.desc) else {
-            return false;
-        };
-        Some(desc.format()) == format
-            && desc.width() == self.surface.width
-            && desc.height() == self.surface.height
-            && desc.origin() == (0, 0)
-            && desc.dimension() == wgpu::TextureDimension::D2
-            && desc.raster_scale().is_none()
-            && desc.sample_count() == self.surface.sample_count
-    }
-
     /// Other uses of the surface refuse the rewrite anyway, so at most one
     /// copy can qualify.
     fn surface_copy(&self) -> Result<(usize, TargetCopy), ForwardingRefusal> {
         let mut copies = self.live_passes().filter_map(|(position, pass)| {
-            let copy = pass.full_target_copy?;
+            let copy = pass.traits.full_target_copy?;
             let attachments = pass.attachments.as_ref()?;
             attachments
                 .attaches(ResourceId::SurfaceColor)
@@ -227,7 +271,7 @@ impl<'a> Rules<'a> {
         if draws_only_surface
             && samples_source
             && pass.uses.len() == 2
-            && SideEffects::EXTERNAL_OUTPUT.contains(pass.side_effects)
+            && SideEffects::EXTERNAL_OUTPUT.contains(pass.traits.side_effects)
         {
             Ok(())
         } else {
@@ -256,15 +300,6 @@ impl<'a> Rules<'a> {
             Ok(())
         } else {
             Err(ForwardingRefusal::SourceOutlivesCopy)
-        }
-    }
-
-    fn check_source_matches_surface(&self, source: ResourceId) -> Result<(), ForwardingRefusal> {
-        if self.surface.sample_count == 1 && self.matches_surface(source, Some(self.surface.format))
-        {
-            Ok(())
-        } else {
-            Err(ForwardingRefusal::SourceDiffersFromSurface)
         }
     }
 
@@ -341,12 +376,12 @@ impl<'a> Rules<'a> {
                 .and_then(|resource_use| resource_use.read_version);
             let load_op = self
                 .only_color(writer)
-                .map(|color| color.declared.load_op)
+                .map(|color| color.declared_load_op)
                 .ok_or(ForwardingRefusal::WriterDrawsMore)?;
             match (load_op, previous) {
                 (AttachmentLoadOp::Load, Some(_)) => version = previous,
-                (AttachmentLoadOp::Clear(_), None) => break,
-                (AttachmentLoadOp::Load, None) | (AttachmentLoadOp::Clear(_), Some(_)) => {
+                (AttachmentLoadOp::Clear(()), None) => break,
+                (AttachmentLoadOp::Load, None) | (AttachmentLoadOp::Clear(()), Some(_)) => {
                     return Err(ForwardingRefusal::NotStartedByClear);
                 }
             }
@@ -369,24 +404,16 @@ impl<'a> Rules<'a> {
         }
     }
 
-    fn check_alpha_stays_opaque(
+    /// Whether alpha starts at 1 is left to [`ForwardingCandidate::settle`].
+    fn check_alpha_is_preserved(
         &self,
         chain: &[usize],
         conversion: CopyConversion,
     ) -> Result<(), ForwardingRefusal> {
-        if conversion == CopyConversion::Identity {
-            return Ok(());
-        }
-        let starts_opaque = chain
-            .first()
-            .and_then(|&position| self.only_color(position))
-            .is_some_and(|color| {
-                matches!(color.declared.load_op, AttachmentLoadOp::Clear([.., alpha]) if alpha == 1.0)
-            });
-        let stays_opaque = chain.iter().all(|&position| {
-            self.passes[position].alpha_effect == ColorAlphaEffect::PreservesOpaque
+        let is_preserved = chain.iter().all(|&position| {
+            self.passes[position].traits.alpha_effect == ColorAlphaEffect::PreservesOpaque
         });
-        if starts_opaque && stays_opaque {
+        if conversion == CopyConversion::Identity || is_preserved {
             Ok(())
         } else {
             Err(ForwardingRefusal::AlphaMayChange)
@@ -412,20 +439,6 @@ impl<'a> Rules<'a> {
             Ok(Some(resource))
         } else {
             Err(ForwardingRefusal::DepthStencilOutlivesWriters)
-        }
-    }
-
-    fn check_depth_stencil_matches_surface(
-        &self,
-        resource: ResourceId,
-    ) -> Result<(), ForwardingRefusal> {
-        // A surface without a depth/stencil attachment has no format to match.
-        if self.surface.depth_stencil_format.is_some()
-            && self.matches_surface(resource, self.surface.depth_stencil_format)
-        {
-            Ok(())
-        } else {
-            Err(ForwardingRefusal::DepthStencilDiffersFromSurface)
         }
     }
 
@@ -463,12 +476,10 @@ impl<'a> Rules<'a> {
         let Some(&first) = attachments.peek() else {
             return Ok(());
         };
-        let clears_depth = first
-            .depth
-            .is_some_and(|depth| matches!(depth.declared_load_op, AttachmentLoadOp::Clear(_)));
-        let clears_stencil = first
-            .stencil
-            .is_some_and(|stencil| matches!(stencil.declared_load_op, AttachmentLoadOp::Clear(_)));
+        let clears = |aspect: Option<AspectAttachment>| {
+            aspect.is_some_and(|aspect| aspect.declared_load_op == AttachmentLoadOp::Clear(()))
+        };
+        let (clears_depth, clears_stencil) = (clears(first.depth), clears(first.stencil));
         if attachments.all(|used| {
             (clears_depth || used.depth.is_none()) && (clears_stencil || used.stencil.is_none())
         }) {
