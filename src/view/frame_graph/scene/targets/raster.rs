@@ -187,7 +187,7 @@ impl Raster {
 
 /// The physical pixel `at` lies in, and how far behind its edge that is in
 /// logical pixels.
-fn first_pixel(at: f32, scale: f32) -> Option<(i64, f32)> {
+pub(crate) fn first_pixel(at: f32, scale: f32) -> Option<(i64, f32)> {
     let distance = |pixel: f32| at - pixel / scale;
     let pixel = (at * scale).floor();
     let behind = distance(pixel);

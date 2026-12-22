@@ -287,17 +287,11 @@ fn boundary_transfer(
                         .expect("derived transform checked above")
                 };
                 let current = finite_translation(derived(id)).ok_or(RetainedNonTranslation)?;
-                let parent = match snapshot.parent {
-                    Some(parent) => {
-                        finite_translation(derived(parent)).ok_or(RetainedNonTranslation)?
-                    }
-                    None => [0.0; 2],
-                };
-                let delta = [current[0] - parent[0], current[1] - parent[1]];
-                if !delta.into_iter().all(f32::is_finite) {
-                    return Err(RetainedNonTranslation);
+                if let Some(parent) = snapshot.parent {
+                    finite_translation(derived(parent)).ok_or(RetainedNonTranslation)?;
                 }
-                transfer.composite_translation_bits = delta.map(f32::to_bits);
+                // The parent's own surface applies the parent's translation.
+                transfer.composite_translation_bits = current.map(f32::to_bits);
             }
             SurfaceDagNodeKind::Effect(id) => {
                 let snapshot = effects.get(&id).expect("snapshot checked above");

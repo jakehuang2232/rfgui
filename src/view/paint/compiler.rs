@@ -7,6 +7,7 @@ use crate::view::compositor::property_tree::{
     SpatialProjectionError, TransformNodeId, TransformNodeSnapshot,
 };
 use crate::view::frame_graph::FrameGraph;
+use crate::view::frame_graph::scene::targets::raster::first_pixel;
 use crate::view::node_arena::NodeKey;
 use crate::view::render_pass::TextureCompositePass;
 use crate::view::render_pass::draw_rect_pass::{DrawRectInput, DrawRectOutput, DrawRectPass};
@@ -1653,19 +1654,11 @@ impl ArtifactSurfaceRasterOriginProjection {
         {
             return None;
         }
-        let physical_left = finite_f32_to_i64((x * scale).floor())?;
-        let physical_top = finite_f32_to_i64((y * scale).floor())?;
+        let (physical_left, x) = first_pixel(x, scale)?;
+        let (physical_top, y) = first_pixel(y, scale)?;
         let logical_origin = [physical_left as f32 / scale, physical_top as f32 / scale];
         let translation = [-logical_origin[0], -logical_origin[1]];
-        let normalized = [x + translation[0], y + translation[1], width, height];
-        if normalized.into_iter().any(|value| !value.is_finite())
-            || normalized[0] < 0.0
-            || normalized[1] < 0.0
-            || normalized[0] >= 1.0 / scale
-            || normalized[1] >= 1.0 / scale
-        {
-            return None;
-        }
+        let normalized = [x, y, width, height];
         // Size the target from the normalized bounds, exactly as a descriptor
         // derived from them is sized: at a scale that is not a whole number,
         // the raw bounds can round one pixel apart.

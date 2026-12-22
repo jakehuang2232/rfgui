@@ -9,15 +9,14 @@ use rustc_hash::FxHashMap;
 use super::*;
 use crate::view::base_component::exact_logical_scissor_for_rect;
 use crate::view::frame_graph::scene::CommandId;
-use crate::view::frame_graph::scene::isolate::{Decision, Isolation, LayerGroup, Section, isolate};
+use crate::view::frame_graph::scene::isolate::{Isolation, LayerGroup, isolate};
 use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
-use crate::view::frame_graph::scene::targets::{Composite, DeadReason, Draw, Entry, Targets, plan};
+use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets, plan};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::paint::compiler::{
-    ArtifactSurfaceCompositeGeometryStamp as Stamp, ArtifactSurfaceRasterPlanError,
-    ArtifactSurfaceResolvedClip, ChunkTranslation, PreparedArtifactSurfaceRasterStep,
-    RetainedSurfaceRasterRole,
+    ArtifactSurfaceCompositeGeometryStamp as Stamp, ArtifactSurfaceResolvedClip, ChunkTranslation,
+    PreparedArtifactSurfaceRasterStep, RetainedSurfaceRasterRole,
 };
 use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
 use crate::view::paint::scene_adapter::traits::fades_exactly;
@@ -48,14 +47,7 @@ pub(super) fn view(scale: f32, host_offset: [f32; 2], incoming: Option<[u32; 4]>
 }
 
 impl Plans {
-    /// `None` when the planner is no measure:
-    ///
-    /// - It gives up on the frame when rounding moves the start of a target
-    ///   across the edge of a pixel. The new targets have to be there all the
-    ///   same.
-    /// - It loses the outer one of two translations around an opacity when it
-    ///   folds the inner one.
-    pub(super) fn new(label: &str, artifact: &PaintArtifact, view: View) -> Option<Self> {
+    pub(super) fn new(label: &str, artifact: &PaintArtifact, view: View) -> Self {
         let context = ArtifactSurfaceRasterContext::new(
             view.scale,
             wgpu::TextureFormat::Bgra8Unorm,
@@ -75,37 +67,15 @@ impl Plans {
         assert_eq!(isolation.excluded, [], "{label}");
         let new = plan(scene, &mut resolver, &view, &isolation);
         assert_eq!(new.unpaired_masks, [], "{label}");
-        let old = match old {
-            Ok(old) => old,
-            Err(ArtifactSurfaceRasterPlanError::InvalidRasterOrigin(_)) => {
-                let lost = new.dead.iter().find(|dead| dead.1 == DeadReason::NoSize);
-                assert_eq!(lost, None, "{label}");
-                return None;
-            }
-            Err(error) => panic!("{label}: {error:?}"),
-        };
-        if folds_inside_a_transform(&isolation) {
-            return None;
-        }
-        Some(Self {
+        let old = old.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        Self {
             old,
             isolation,
             new,
             view,
             origins: origins(artifact, scene),
-        })
+        }
     }
-}
-
-fn folds_inside_a_transform(isolation: &Isolation) -> bool {
-    let sections = &isolation.sections;
-    let is_transform = |section: &Section| matches!(section.key.group, LayerGroup::Transform(_));
-    sections.iter().any(|section| {
-        let outer = |section: &Section| section.parent.map(|parent| &sections[parent]);
-        is_transform(section)
-            && section.decision == Decision::Direct
-            && std::iter::successors(outer(section), |&at| outer(at)).any(is_transform)
-    })
 }
 
 fn origins(
@@ -142,12 +112,9 @@ struct Receiver {
     masks: Vec<ClipArea>,
 }
 
-/// Returns whether there was something to compare with.
-pub(super) fn assert_same_targets(label: &str, artifact: &PaintArtifact, view: View) -> bool {
+pub(super) fn assert_same_targets(label: &str, artifact: &PaintArtifact, view: View) {
     let label = format!("{label} in {view:?}");
-    let Some(plans) = Plans::new(&label, artifact, view) else {
-        return false;
-    };
+    let plans = Plans::new(&label, artifact, view);
     let steps = plans.old.roots().iter().flat_map(|root| root.steps());
     let root = Receiver {
         scale: view.scale,
@@ -156,7 +123,6 @@ pub(super) fn assert_same_targets(label: &str, artifact: &PaintArtifact, view: V
         masks: Vec::new(),
     };
     plans.assert_same_list(&label, steps, &plans.new.root, root);
-    true
 }
 
 impl Plans {

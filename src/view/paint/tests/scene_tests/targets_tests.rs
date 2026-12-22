@@ -17,18 +17,14 @@ use crate::view::viewport::Viewport;
 
 const EXTENT: [f32; 2] = [420.0, 360.0];
 
-/// Returns in how many surroundings there was something to compare with.
-fn compare(label: &str, artifact: &PaintArtifact) -> usize {
-    let mut compared = 0;
+fn compare(label: &str, artifact: &PaintArtifact) {
     for scale in SCALES {
         for host in HOST_OFFSETS {
             for incoming in [None, Some(INCOMING)] {
-                let view = view(scale, host, incoming);
-                compared += usize::from(assert_same_targets(label, artifact, view));
+                assert_same_targets(label, artifact, view(scale, host, incoming));
             }
         }
     }
-    compared
 }
 
 /// Gives every chunk that draws nothing one invisible rectangle. The planner
@@ -58,7 +54,8 @@ fn recordings_without_scrolls_get_the_planners_targets() {
     for (label, _, mut artifact) in recordings() {
         if artifact.scroll_nodes.is_empty() {
             with_something_everywhere(&mut artifact);
-            compared += usize::from(compare(&label, &artifact) >= 24);
+            compare(&label, &artifact);
+            compared += 1;
         }
     }
     assert!(compared >= 18, "{compared}");
@@ -75,7 +72,7 @@ fn recordings_with_scrolls_isolate_the_same_groups() {
         }
         compared += 1;
         with_something_everywhere(&mut artifact);
-        let plans = Plans::new(&label, &artifact, view(2.0, [0.0; 2], None)).unwrap();
+        let plans = Plans::new(&label, &artifact, view(2.0, [0.0; 2], None));
         let old = plans.old.nodes().iter().map(|node| node.identity());
         let mut old: Vec<_> = old
             .filter(|identity| identity.role != RetainedSurfaceRasterRole::ScrollContent)
@@ -106,7 +103,7 @@ fn recordings_with_scrolls_isolate_the_same_groups() {
 #[test]
 fn a_chunk_with_two_clips_keeps_both() {
     let artifact = crate::view::paint::planning_tests::exact_self_clip_shadow_artifact();
-    assert!(compare("shadow outside a self clip", &artifact) >= 18);
+    compare("shadow outside a self clip", &artifact);
 }
 
 struct Tree {
@@ -288,7 +285,8 @@ fn random_trees_get_the_planners_targets() {
     for seed in 0..40 {
         let artifact = random_tree(&mut Random(seed));
         if !paints_late_in_a_group(&artifact) {
-            compared += usize::from(compare(&format!("seed {seed}"), &artifact) > 0);
+            compare(&format!("seed {seed}"), &artifact);
+            compared += 1;
         }
     }
     assert!(compared >= 8, "{compared}");
@@ -316,9 +314,9 @@ fn a_plain_fill_fades_directly_when_the_planner_does_it() {
     tree.add(around, [10.0, 10.0], inner);
     let mut artifact = tree.record();
     with_something_everywhere(&mut artifact);
-    assert!(compare("plain fills", &artifact) >= 18);
+    compare("plain fills", &artifact);
     for (scale, targets) in [(1.0, 2), (1.25, 3), (2.0, 2)] {
-        let plans = Plans::new("plain fills", &artifact, view(scale, [0.0; 2], None)).unwrap();
+        let plans = Plans::new("plain fills", &artifact, view(scale, [0.0; 2], None));
         assert_eq!(plans.new.targets.len(), targets, "{scale}");
     }
 }
@@ -343,8 +341,8 @@ fn large_groups_get_the_planners_windows() {
     tree.add(tree.root, [400.0, 12000.0], flat);
     let mut artifact = tree.record();
     with_something_everywhere(&mut artifact);
-    assert!(compare("large groups", &artifact) >= 18);
-    let plans = Plans::new("large groups", &artifact, view(1.0, [0.0; 2], None)).unwrap();
+    compare("large groups", &artifact);
+    let plans = Plans::new("large groups", &artifact, view(1.0, [0.0; 2], None));
     let rasters: Vec<_> = plans.new.targets.iter().map(|t| t.raster).collect();
     assert_eq!(rasters.len(), 3);
     let windows = rasters.iter().filter(|raster| raster.size[1] < 3000);
@@ -382,8 +380,8 @@ fn late_content_of_a_clipped_group_composites_as_the_planner_does() {
     let mut artifact = tree.record();
     with_something_everywhere(&mut artifact);
     clip_contents(&mut artifact, outer, [20, 10, 100, 90]);
-    assert!(compare("late content", &artifact) >= 18);
-    let plans = Plans::new("late content", &artifact, view(1.0, [0.0; 2], None)).unwrap();
+    compare("late content", &artifact);
+    let plans = Plans::new("late content", &artifact, view(1.0, [0.0; 2], None));
     let escapes = plans
         .isolation
         .sections
@@ -419,7 +417,7 @@ fn the_planner_loses_a_translation_around_another_transform() {
             .unwrap()
             .matrix
             .w_axis;
-        let plans = Plans::new("shell", &artifact, view(1.0, [0.0; 2], None)).unwrap();
+        let plans = Plans::new("shell", &artifact, view(1.0, [0.0; 2], None));
         let [node] = plans.old.nodes() else {
             panic!("the planner folds the shell");
         };

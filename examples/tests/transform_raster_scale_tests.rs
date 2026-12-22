@@ -114,3 +114,35 @@ fn content_scaled_up_paints_like_content_laid_out_that_large() -> Result<(), Str
     }
     Ok(())
 }
+
+/// 1.3 is no `f32`, so a box scaled by it starts next to the edge of a pixel
+/// of its raster instead of on it. The frame shows nevertheless.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn rounding_at_the_edge_of_a_pixel_does_not_lose_the_frame() -> Result<(), String> {
+    let gpu = gpu::Gpu::new()?;
+    for dpr in [1_u32, 2] {
+        for left in [15_u32, 30, 60, 210] {
+            let tree = rsx! {
+                <Element style={{width: Length::px(400.), height: Length::px(400.)}}>
+                    <Element style={{
+                        position: Position::absolute()
+                            .left(Length::px(left as f32))
+                            .top(Length::px(15.)),
+                        width: Length::px(40.),
+                        height: Length::px(40.),
+                        background: Color::rgb(255, 0, 0),
+                        transform: Transform::new([Scale::uniform(1.3)]),
+                    }} />
+                </Element>
+            };
+            let pixels = render(&gpu, &tree, dpr)?;
+            assert_eq!(
+                physical_pixel(&pixels, dpr, [(left + 20) * dpr, 35 * dpr]),
+                [255, 0, 0, 255],
+                "DPR {dpr}, left {left}"
+            );
+        }
+    }
+    Ok(())
+}
