@@ -243,6 +243,22 @@ fn masks_count_up_and_down_around_what_they_hold() {
     assert_eq!(edges.collect::<Vec<_>>(), [0, 1, 2, 1]);
 }
 
+/// What is kept of the last list can be past the end of it.
+#[test]
+fn a_kept_item_without_entries_can_be_in_an_empty_mask() {
+    let mut world = World::default();
+    let owner = world.element(None, Style::default());
+    let inside = world.element(Some(owner), Style::default());
+    let after = world.element(None, Style::default());
+    mask(&mut world, owner, MaskEdge::Push);
+    world.paint(inside, "unseen", [900.0, 0.0, 10.0, 10.0]);
+    mask(&mut world, owner, MaskEdge::Pop);
+    let last = world.paint(after, "after", [900.0, 0.0, 10.0, 10.0]);
+    assert!(world.targets(&VIEW).root.is_empty());
+    world.change(last, |_| ());
+    assert!(world.targets(&VIEW).root.is_empty());
+}
+
 #[test]
 fn a_mask_outside_the_target_hides_what_it_holds() {
     let mut world = World::default();

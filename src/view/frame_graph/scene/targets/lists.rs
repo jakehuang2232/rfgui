@@ -136,8 +136,10 @@ impl<C> Lists<'_, C> {
                 && (kept.masked, kept.stencil) == (pen.masked, pen.stencil)
                 && !pen.has_layer
             {
-                pen.entries
-                    .extend_from_slice(&entries[kept.start..kept.end]);
+                // Without entries of its own it can be past the end, once a
+                // mask around it was taken away.
+                let entries = entries.get(kept.start..kept.end);
+                pen.entries.extend_from_slice(entries.unwrap_or_default());
                 are_aligned &= pen.entries.len() == kept.end;
                 mark.end = pen.entries.len();
                 marks.push(mark);
