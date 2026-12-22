@@ -172,3 +172,4 @@ fn absolute_diagnostic_roots(
 mod absolute_hit_test_tests;
 mod animation_tick_tests;
 mod hit_test_tests;
+mod transformed_hit_test_tests;

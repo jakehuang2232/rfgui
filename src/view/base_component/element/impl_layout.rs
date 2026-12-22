@@ -1322,12 +1322,21 @@ impl Element {
     }
 
     pub(crate) fn current_child_hit_test_clip_rect(&self) -> Rect {
-        self.child_hit_test_clip_rect(self.anchor_parent_clip_rect)
+        let own = self.anchor_parent_clip_rect.map_or(
+            Rect {
+                x: self.layout_state.layout_position.x,
+                y: self.layout_state.layout_position.y,
+                width: self.layout_state.layout_size.width.max(0.0),
+                height: self.layout_state.layout_size.height.max(0.0),
+            },
+            |inherited| self.own_hit_test_clip_rect(inherited),
+        );
+        self.to_children_space(intersect_rect(own, self.inner_clip_rect()))
     }
 
-    /// The clip a hit on this element must fall in, given the clip it
+    /// The clip placement hands on through this element, given the clip it
     /// inherits.
-    pub(crate) fn own_hit_test_clip_rect(&self, inherited: Rect) -> Rect {
+    fn own_hit_test_clip_rect(&self, inherited: Rect) -> Rect {
         if self.computed_style.position.mode() != PositionMode::Absolute {
             return inherited;
         }
@@ -1347,20 +1356,27 @@ impl Element {
         }
     }
 
-    /// The clip a hit on this element's children must fall in, in their
-    /// layout space, given the clip this element inherits; with none, its
-    /// own box clips them.
-    pub(crate) fn child_hit_test_clip_rect(&self, inherited: Option<Rect>) -> Rect {
-        let own = inherited.map_or(
-            Rect {
-                x: self.layout_state.layout_position.x,
-                y: self.layout_state.layout_position.y,
-                width: self.layout_state.layout_size.width.max(0.0),
-                height: self.layout_state.layout_size.height.max(0.0),
-            },
-            |inherited| self.own_hit_test_clip_rect(inherited),
-        );
-        self.to_children_space(intersect_rect(own, self.inner_clip_rect()))
+    /// The clip that replaces those of the ancestors around this element, in
+    /// the space it is laid out in.
+    pub(crate) fn replaced_hit_clip(&self) -> Option<(ClipMode, Rect)> {
+        if self.computed_style.position.mode() != PositionMode::Absolute {
+            return None;
+        }
+        match self.computed_style.position.clip_mode() {
+            ClipMode::Parent => None,
+            mode @ (ClipMode::Viewport | ClipMode::AnchorParent) => {
+                self.absolute_clip_rect.map(|clip| (mode, clip))
+            }
+        }
+    }
+
+    /// Whether painting cuts what children show outside the inner clip.
+    pub(crate) fn clips_children(&self, arena: &crate::view::node_arena::NodeArena) -> bool {
+        self.child_clip_classification(arena).clip_children
+    }
+
+    pub(crate) fn is_transformed(&self) -> bool {
+        self.resolved_transform.is_some()
     }
 
     /// `rect`, in this element's layout space, in its children's: they sit

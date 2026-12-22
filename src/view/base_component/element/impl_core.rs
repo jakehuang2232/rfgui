@@ -292,7 +292,7 @@ impl Element {
             .then_some(geometry)
     }
 
-    fn inner_clip_rect(&self) -> Rect {
+    pub(crate) fn inner_clip_rect(&self) -> Rect {
         let (frame_width, frame_height) = self.current_clip_layout_size();
         self.inner_rect_for_frame_size(frame_width, frame_height)
     }
