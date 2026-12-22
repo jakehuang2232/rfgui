@@ -338,9 +338,8 @@ impl Image {
     fn classify_shadow_paint(&self) -> Option<ImageShadowPaintClass> {
         match (&self.frozen_snapshot, self.active_slot) {
             (Some(ImageSnapshot::Ready(_)), ActiveSlot::None) => {
-                let opacity = self.element.retained_paint_properties().opacity;
                 Some(ImageShadowPaintClass::ReadyExact(
-                    self.prepared_image_op([0.0, 0.0], opacity.clamp(0.0, 1.0))?,
+                    self.prepared_image_op([0.0, 0.0])?,
                 ))
             }
             (Some(ImageSnapshot::Loading), ActiveSlot::Loading)
@@ -355,7 +354,6 @@ impl Image {
         &self,
         upload: SampledTextureUpload,
         paint_offset: [f32; 2],
-        opacity: f32,
     ) -> Option<crate::view::paint::PreparedImageOp> {
         let (inner_x, inner_y, inner_w, inner_h) = self.element.inner_content_rect_for_render();
         if inner_w <= 0.0 || inner_h <= 0.0 {
@@ -381,7 +379,7 @@ impl Image {
                 mask_uv_bounds: None,
                 use_mask: false,
                 source_is_premultiplied: false,
-                opacity: opacity.clamp(0.0, 1.0),
+                opacity: 1.0,
                 scissor_rect: None,
                 nine_patch: None,
             },
@@ -392,9 +390,8 @@ impl Image {
     fn prepared_image_op(
         &self,
         paint_offset: [f32; 2],
-        opacity: f32,
     ) -> Option<crate::view::paint::PreparedImageOp> {
-        self.prepared_image_op_with_upload(self.frozen_upload()?, paint_offset, opacity)
+        self.prepared_image_op_with_upload(self.frozen_upload()?, paint_offset)
     }
 
     fn apply_intrinsic_measurement(
@@ -615,7 +612,7 @@ impl ElementTrait for Image {
                 metadata.id.role = crate::view::paint::PaintChunkRole::ImageContent;
                 let decoration = self
                     .element
-                    .self_decoration_paint_ops(prepared.params.opacity, [0.0, 0.0])
+                    .self_decoration_paint_ops([0.0, 0.0])
                     .into_iter()
                     .collect::<Vec<_>>();
                 let shadows = self.element.prepared_outer_shadow_ops()?;
@@ -658,7 +655,7 @@ impl ElementTrait for Image {
                     .collect::<Vec<_>>();
                 ops.extend(
                     self.element
-                        .self_decoration_paint_ops(prepared.params.opacity, [0.0, 0.0])
+                        .self_decoration_paint_ops([0.0, 0.0])
                         .into_iter()
                         .map(crate::view::paint::PaintOp::DrawRect),
                 );

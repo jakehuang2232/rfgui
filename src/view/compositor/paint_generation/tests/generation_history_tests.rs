@@ -45,7 +45,7 @@ fn foreign_lost_and_bulk_generation_history_cannot_certify_no_change() {
             .is_none()
     );
     for _ in 0..4097 {
-        tracker.nodes.get_mut(&root).unwrap().composite_revision += 1;
+        tracker.nodes.get_mut(&root).unwrap().topology_revision += 1;
     }
     assert!(tracker.generation_writes_since(&before).is_none());
     let before_bulk = tracker.generation_store_stamp();

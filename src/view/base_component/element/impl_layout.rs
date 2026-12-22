@@ -791,7 +791,6 @@ impl Element {
         // Padding and border alone paint like any box, as in CSS: an empty
         // content box does not hide the background, border or shadow.
         self.core.should_paint = self.layout_state.should_render
-            && self.computed_style.opacity > 0.0
             && has_visible_self_paint;
         self.last_parent_layout_x = parent_x;
         self.last_parent_layout_y = parent_y;

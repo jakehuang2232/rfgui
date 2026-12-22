@@ -14,7 +14,6 @@ pub(super) struct NativeSelfPaintInputs {
     shadow_radii: [u32; 4],
     shadow_params: Vec<([u32; 8], bool)>,
     shadow_enabled: bool,
-    opacity: u32,
     shadows: Arc<[PreparedShadowOp]>,
     payload: PaintPayloadIdentity,
 }
@@ -127,7 +126,6 @@ impl NativeSelfPaintInputs {
         self.shadow_enabled
             && element.core.should_paint
             && !element.box_shadows.is_empty()
-            && self.opacity == element.opacity.clamp(0.0, 1.0).to_bits()
             && self.shadow_radii == element.border_radii.to_array().map(f32::to_bits)
             && self.shadow_rects.iter().copied().eq(shadow_rects(element))
             && self
@@ -150,8 +148,7 @@ impl Element {
         &self,
         geometry: SelfPaintRecordingGeometry,
     ) -> Option<PreparedSelfPaintRecord> {
-        let opacity = self.opacity.clamp(0.0, 1.0);
-        let decoration = self.self_decoration_paint_ops(opacity, [0.0, 0.0]);
+        let decoration = self.self_decoration_paint_ops([0.0, 0.0]);
         let enabled = self.core.should_paint && !self.box_shadows.is_empty();
         let radii = self.border_radii.to_array().map(f32::to_bits);
         let memo = self.paint_recording_inputs.borrow();
@@ -160,8 +157,7 @@ impl Element {
                 && rect_eq(&old.decoration.border, &decoration.border)
                 && old.shadow_enabled == enabled
                 && (!enabled
-                    || (old.opacity == opacity.to_bits()
-                        && old.shadow_radii == radii
+                    || (old.shadow_radii == radii
                         && old.shadow_rects.iter().copied().eq(shadow_rects(self))
                         && old
                             .shadow_params
@@ -198,7 +194,6 @@ impl Element {
                 Vec::new()
             },
             shadow_enabled: enabled,
-            opacity: opacity.to_bits(),
             shadows: shadows.clone(),
             payload: payload.clone(),
         };

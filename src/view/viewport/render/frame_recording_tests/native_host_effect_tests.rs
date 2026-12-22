@@ -155,13 +155,14 @@ fn hosts_with_a_transform_or_an_opacity_record_and_draw_completely() {
                 assert_manifests_match(&label, &arena, &roots, &properties, &generations);
                 let mut recorder = FrameRecorder::default();
                 let planned = recorder.frame(&arena, &roots, &properties, &generations, 1.0);
-                planned.assert_complete(&label);
+                let is_hidden = |owner| *opacity == 0.0 && owner == key;
+                planned.assert_complete_except(&label, is_hidden);
                 let shows = matches!(
                     host,
                     Host::Text | Host::Image(Resource::Ready) | Host::Svg(Resource::Ready)
                 );
                 let drawn = planned.drawn.contains(&key);
-                assert!(!shows || *opacity == 0.0 || drawn, "{label}");
+                assert!(!shows || drawn == (*opacity != 0.0), "{label}");
             }
         }
     }

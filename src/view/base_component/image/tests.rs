@@ -125,7 +125,6 @@ fn record_image_metadata_and_artifact(
     let context = image_recording_context(arena, root);
     let revision = crate::view::paint::PaintContentRevision {
         self_paint_revision: 1,
-        composite_revision: 1,
         topology_revision: 1,
     };
     let node = arena.get(root).unwrap();

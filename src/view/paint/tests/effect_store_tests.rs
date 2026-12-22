@@ -50,7 +50,6 @@ fn direct_element_text_and_image_recordings_draw_without_the_arena() {
                 PropertyTreeState::default(),
                 PaintContentRevision {
                     self_paint_revision: 1,
-                    composite_revision: 1,
                     topology_revision: 1,
                 },
                 arena,

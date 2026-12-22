@@ -102,7 +102,6 @@ struct FrozenSvgPaint {
     plan: SvgRasterPlan,
     inner_origin: [f32; 2],
     upload: SampledTextureUpload,
-    opacity: f32,
 }
 
 /// Post-layout request state paired with the frozen upload. A valid frame may
@@ -575,7 +574,6 @@ impl Svg {
     fn prepared_svg_op(
         &self,
         paint_offset: [f32; 2],
-        opacity: f32,
     ) -> Option<crate::view::paint::PreparedSvgOp> {
         let frozen = self.frozen_paint.as_ref()?;
         Some(crate::view::paint::PreparedSvgOp {
@@ -591,7 +589,7 @@ impl Svg {
                 mask_uv_bounds: None,
                 use_mask: false,
                 source_is_premultiplied: false,
-                opacity: opacity.clamp(0.0, 1.0),
+                opacity: 1.0,
                 scissor_rect: None,
                 nine_patch: None,
             },
@@ -795,11 +793,6 @@ impl Svg {
             plan: active_plan,
             inner_origin: [inner_x, inner_y],
             upload,
-            opacity: self
-                .element
-                .retained_paint_properties()
-                .opacity
-                .clamp(0.0, 1.0),
         });
         self.frozen_request_is_exact = self.active_raster_request == Some(desired_plan.request)
             && self.active_device_scale_bits == Some(device_scale_bits)
@@ -825,9 +818,8 @@ impl Svg {
     fn classify_shadow_paint(&self) -> Option<SvgShadowPaintClass> {
         match (&self.frozen_document, self.active_slot) {
             (Some(SvgDocumentSnapshot::Ready { .. }), ActiveSlot::None) => {
-                let opacity = self.frozen_paint.as_ref().map_or(0.0, |p| p.opacity);
                 Some(SvgShadowPaintClass::ReadyPrepared(
-                    self.prepared_svg_op([0.0, 0.0], opacity.clamp(0.0, 1.0))?,
+                    self.prepared_svg_op([0.0, 0.0])?,
                 ))
             }
             (Some(_), ActiveSlot::Loading | ActiveSlot::Error) => {
@@ -923,11 +915,6 @@ impl Svg {
             plan,
             inner_origin: [inner_x, inner_y],
             upload,
-            opacity: self
-                .element
-                .retained_paint_properties()
-                .opacity
-                .clamp(0.0, 1.0),
         });
         self.active_slot = ActiveSlot::None;
         self.loading_slot.clear();
@@ -985,9 +972,8 @@ pub(crate) fn prepare_svg_fixture_for_test(
         plan,
         inner_origin: [destination[0], destination[1]],
         upload,
-        opacity: 1.0,
     });
-    svg.prepared_svg_op([0.0, 0.0], 1.0)
+    svg.prepared_svg_op([0.0, 0.0])
         .ok_or_else(|| "failed to prepare SVG fixture".to_string())
 }
 
@@ -1177,7 +1163,7 @@ impl ElementTrait for Svg {
                 metadata.id.role = crate::view::paint::PaintChunkRole::SvgContent;
                 let decoration = self
                     .element
-                    .self_decoration_paint_ops(prepared.params.opacity, [0.0, 0.0])
+                    .self_decoration_paint_ops([0.0, 0.0])
                     .into_iter()
                     .collect::<Vec<_>>();
                 let shadows = self.element.prepared_outer_shadow_ops()?;
@@ -1221,7 +1207,7 @@ impl ElementTrait for Svg {
                     .collect::<Vec<_>>();
                 ops.extend(
                     self.element
-                        .self_decoration_paint_ops(prepared.params.opacity, [0.0, 0.0])
+                        .self_decoration_paint_ops([0.0, 0.0])
                         .into_iter()
                         .map(crate::view::paint::PaintOp::DrawRect),
                 );

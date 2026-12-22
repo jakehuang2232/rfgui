@@ -13,7 +13,6 @@ pub(super) struct GenerationRecords {
 fn projection(record: &NodeGenerationRecord) -> Option<LocalPaintGenerations> {
     record.active.then_some(LocalPaintGenerations {
         self_paint_revision: record.self_paint_revision,
-        composite_revision: record.composite_revision,
         topology_revision: record.topology_revision,
     })
 }

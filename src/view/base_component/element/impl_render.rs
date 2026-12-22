@@ -407,7 +407,6 @@ impl Element {
 
     pub(super) fn self_decoration_paint_ops(
         &self,
-        opacity: f32,
         paint_offset: [f32; 2],
     ) -> SelfDecorationPaintOps {
         if !self.core.should_paint {
@@ -455,7 +454,7 @@ impl Element {
                 self.layout_state.layout_size.height,
             ],
             fill_color,
-            opacity,
+            opacity: 1.0,
             gradient: gradient_paint,
             ..Default::default()
         };
@@ -477,7 +476,7 @@ impl Element {
                 self.layout_state.layout_size.height,
             ],
             fill_color: [0.0, 0.0, 0.0, 0.0],
-            opacity,
+            opacity: 1.0,
             border_gradient: border_gradient_paint,
             ..Default::default()
         };
@@ -634,7 +633,6 @@ impl Element {
         }) {
             return None;
         }
-        let opacity = self.opacity.clamp(0.0, 1.0);
         let mut prepared = Vec::with_capacity(fragment_rects.len() * self.box_shadows.len());
         for fragment in fragment_rects {
             let outer_radii =
@@ -675,7 +673,7 @@ impl Element {
                         offset_y: shadow.offset_y,
                         blur_radius: shadow.blur.max(0.0),
                         color,
-                        opacity,
+                        opacity: 1.0,
                         clip_to_geometry: shadow.inset,
                         caster: (!shadow.inset).then_some(crate::view::render_pass::ShadowCaster {
                             spread,
@@ -735,7 +733,7 @@ impl Element {
                 ],
                 size: metadata.size,
                 fill_color: metadata.fill_color,
-                opacity: metadata.opacity,
+                opacity: 1.0,
                 ..Default::default()
             };
             params.set_border_widths(left, right, top, bottom);
@@ -752,7 +750,7 @@ impl Element {
                 ],
                 size: metadata.size,
                 fill_color: [0.0, 0.0, 0.0, 0.0],
-                opacity: metadata.opacity,
+                opacity: 1.0,
                 border_color: metadata.border_colors[0],
                 ..Default::default()
             };
@@ -811,13 +809,8 @@ impl Element {
         let mut right = f32::NEG_INFINITY;
         let mut bottom = f32::NEG_INFINITY;
         for fragment in &package.fragments {
-            let mut prepared =
+            let prepared =
                 self.inline_ifc_fragment_draw_rect_pass_metadata(fragment, [0.0, 0.0]);
-            let opacity = fragment.metadata.opacity.clamp(0.0, 1.0);
-            prepared.fill.opacity = opacity;
-            if let Some(border) = &mut prepared.border {
-                border.opacity = opacity;
-            }
             let descriptor = crate::view::paint::PreparedInlineIfcDecorationDescriptor {
                 source: fragment.source.0,
                 line_index: fragment.line_index,

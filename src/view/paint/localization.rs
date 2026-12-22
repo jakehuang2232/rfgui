@@ -1,5 +1,4 @@
-//! Moves recorded commands between coordinate spaces, and takes out the
-//! opacity the recorder baked into them.
+//! Moves recorded commands between coordinate spaces.
 
 use super::{PaintOp, PreparedInlineIfcDecorationOp, PreparedShadowOp, PreparedTextOp};
 
@@ -152,64 +151,4 @@ fn translate_artifact_surface_text(
     }
     text.translate(delta)
         .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))
-}
-
-pub(super) fn neutralize_artifact_surface_opacity(
-    op: PaintOp,
-) -> Result<PaintOp, ArtifactSurfaceLocalizationError> {
-    // The recorder bakes an owner-local effect into every opacity it writes.
-    // Its group applies the effect once instead.
-    let kind = artifact_surface_paint_op_kind(&op);
-    let neutral = 1.0_f32;
-    let rebuilt = match op {
-        PaintOp::PreparedGpu(mut gpu) => {
-            gpu.params.opacity = neutral;
-            PaintOp::PreparedGpu(gpu)
-        }
-        PaintOp::DrawRect(mut rect) => {
-            rect.params.opacity = neutral;
-            PaintOp::DrawRect(rect)
-        }
-        PaintOp::PreparedInlineIfcDecoration(decoration) => {
-            let decoration = std::sync::Arc::unwrap_or_clone(decoration);
-            let mut fill = decoration.fill;
-            fill.opacity = neutral;
-            let border = decoration.border.map(|mut border| {
-                border.opacity = neutral;
-                border
-            });
-            PreparedInlineIfcDecorationOp::new(decoration.descriptor, fill, border)
-                .map(PaintOp::inline_decoration)
-                .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))?
-        }
-        PaintOp::PreparedShadow(shadow) => {
-            let mut params = shadow.params;
-            params.opacity = neutral;
-            PreparedShadowOp::new(shadow.shape, params)
-                .map(PaintOp::PreparedShadow)
-                .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))?
-        }
-        PaintOp::PreparedScrollbarOverlay(overlay) => overlay
-            .with_baked_opacity(neutral)
-            .map(PaintOp::scrollbar_overlay)
-            .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))?,
-        PaintOp::PreparedText(text) => {
-            let mut params = std::sync::Arc::unwrap_or_clone(text.params);
-            for glyph in &mut params.staging_input.glyphs {
-                glyph.paint.opacity = neutral;
-            }
-            PreparedTextOp::new(params)
-                .map(PaintOp::PreparedText)
-                .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))?
-        }
-        PaintOp::PreparedImage(mut image) => {
-            image.params.opacity = neutral;
-            PaintOp::PreparedImage(image)
-        }
-        PaintOp::PreparedSvg(mut svg) => {
-            svg.params.opacity = neutral;
-            PaintOp::PreparedSvg(svg)
-        }
-    };
-    Ok(rebuilt)
 }

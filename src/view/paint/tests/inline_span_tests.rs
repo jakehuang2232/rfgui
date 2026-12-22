@@ -242,7 +242,7 @@ fn inline_span_paint_mutation_refreshes_same_constraints_frame() {
         first.fill.fill_color.map(f32::to_bits),
         Color::rgb(22, 163, 74).to_rgba_f32().map(f32::to_bits)
     );
-    assert_eq!(first.fill.opacity.to_bits(), 0.6_f32.to_bits());
+    assert_eq!(first.fill.opacity.to_bits(), 1.0_f32.to_bits());
     assert_eq!(
         first.border.as_ref().unwrap().border_side_colors[0].map(f32::to_bits),
         Color::rgb(126, 34, 206).to_rgba_f32().map(f32::to_bits)

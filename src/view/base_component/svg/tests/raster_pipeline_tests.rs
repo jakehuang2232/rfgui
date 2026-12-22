@@ -149,9 +149,8 @@ fn prepared_svg_payload_owns_straight_srgb_upload_and_intrinsic_mapping() {
         plan,
         inner_origin: [10.0, 20.0],
         upload,
-        opacity: 0.75,
     });
-    let prepared = svg.prepared_svg_op([0.25, -0.5], 0.75).unwrap();
+    let prepared = svg.prepared_svg_op([0.25, -0.5]).unwrap();
     assert_eq!(
         prepared.upload.alpha_mode,
         crate::view::sampled_texture::SampledTextureAlphaMode::Straight

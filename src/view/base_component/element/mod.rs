@@ -5979,7 +5979,6 @@ impl Element {
                 brush: self.computed_style.background_color.to_rgba_u8(),
             },
             self.background_color.as_ref().to_rgba_f32(),
-            self.opacity,
             [
                 self.border_widths.left,
                 self.border_widths.right,

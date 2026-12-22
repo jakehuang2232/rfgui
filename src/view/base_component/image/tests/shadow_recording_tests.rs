@@ -160,7 +160,6 @@ fn ready_image_media_with_outer_shadow_records_typed_shadow_prefix() {
     );
     let revision = crate::view::paint::PaintContentRevision {
         self_paint_revision: 1,
-        composite_revision: 1,
         topology_revision: 1,
     };
     let metadata = node

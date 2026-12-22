@@ -4,7 +4,7 @@ use super::*;
 fn self_decoration_ops_use_fixed_fill_and_border_slots() {
     let mut element = Element::new(0.0, 0.0, 40.0, 20.0);
 
-    let fill_only = element.self_decoration_paint_ops(1.0, [0.0, 0.0]);
+    let fill_only = element.self_decoration_paint_ops([0.0, 0.0]);
     assert_eq!(fill_only.test_len(), 1);
     let mut fill_only = fill_only.into_iter();
     assert!(matches!(
@@ -14,7 +14,7 @@ fn self_decoration_ops_use_fixed_fill_and_border_slots() {
     assert!(fill_only.next().is_none());
 
     element.border_widths.left = 1.0;
-    let fill_and_border = element.self_decoration_paint_ops(1.0, [0.0, 0.0]);
+    let fill_and_border = element.self_decoration_paint_ops([0.0, 0.0]);
     assert_eq!(fill_and_border.test_len(), 2);
     let mut fill_and_border = fill_and_border.into_iter();
     assert!(matches!(

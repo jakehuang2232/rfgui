@@ -985,7 +985,6 @@ pub(crate) struct InlineIfcDrawRectMetadata {
     pub(crate) position: [f32; 2],
     pub(crate) size: [f32; 2],
     pub(crate) fill_color: [f32; 4],
-    pub(crate) opacity: f32,
     pub(crate) border_widths: [f32; 4],
     pub(crate) border_colors: [[f32; 4]; 4],
 }
@@ -994,7 +993,6 @@ pub(crate) struct InlineIfcDrawRectMetadata {
 pub(crate) struct InlineIfcElementDecorationDrawRectStyle {
     pub(crate) style_key: InlineIfcPaintStyleKey,
     pub(crate) fill_color: [f32; 4],
-    pub(crate) opacity: f32,
     pub(crate) border_widths: [f32; 4],
     pub(crate) border_colors: [[f32; 4]; 4],
 }
@@ -1003,14 +1001,12 @@ impl InlineIfcElementDecorationDrawRectStyle {
     pub(crate) fn new(
         style_key: InlineIfcPaintStyleKey,
         fill_color: [f32; 4],
-        opacity: f32,
         border_widths: [f32; 4],
         border_color: [f32; 4],
     ) -> Self {
         Self::new_with_side_colors(
             style_key,
             fill_color,
-            opacity,
             border_widths,
             [border_color; 4],
         )
@@ -1019,14 +1015,12 @@ impl InlineIfcElementDecorationDrawRectStyle {
     pub(crate) fn new_with_side_colors(
         style_key: InlineIfcPaintStyleKey,
         fill_color: [f32; 4],
-        opacity: f32,
         border_widths: [f32; 4],
         border_colors: [[f32; 4]; 4],
     ) -> Self {
         Self {
             style_key,
             fill_color,
-            opacity: opacity.clamp(0.0, 1.0),
             border_widths: border_widths.map(|width| width.max(0.0)),
             border_colors,
         }
@@ -1036,7 +1030,6 @@ impl InlineIfcElementDecorationDrawRectStyle {
         Self::new(
             InlineIfcPaintStyleKey::from_style(style),
             brush_to_text_color(style.brush),
-            1.0,
             [0.0; 4],
             [0.0; 4],
         )
@@ -3418,7 +3411,6 @@ where
                     position: [rect.x, rect.y],
                     size: [rect.width, rect.height],
                     fill_color: style.fill_color,
-                    opacity: style.opacity,
                     border_widths: style.border_widths,
                     border_colors: style.border_colors,
                 },

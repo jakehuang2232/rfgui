@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn zero_opacity_sets_should_paint_false_but_keeps_render() {
+fn zero_opacity_leaves_painting_to_the_effect_group() {
     let mut arena = new_test_arena();
     let mut el = Element::new(0.0, 0.0, 100.0, 40.0);
     let mut style = Style::new();
@@ -40,7 +40,7 @@ fn zero_opacity_sets_should_paint_false_but_keeps_render() {
 
     let el = crate::view::test_support::get_element::<Element>(&arena, key);
     assert!(el.layout_state.should_render);
-    assert!(!el.core.should_paint);
+    assert!(el.core.should_paint);
 }
 
 #[test]

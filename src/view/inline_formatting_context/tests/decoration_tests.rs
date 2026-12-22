@@ -210,7 +210,6 @@ fn element_decoration_draw_rect_package_preserves_source_style_and_slice_metadat
     let draw_style = InlineIfcElementDecorationDrawRectStyle::new(
         InlineIfcPaintStyleKey::from_style(&outer_style),
         [0.1, 0.2, 0.3, 1.0],
-        0.5,
         [1.0, 2.0, 3.0, 4.0],
         [0.8, 0.7, 0.6, 1.0],
     );
@@ -238,7 +237,6 @@ fn element_decoration_draw_rect_package_preserves_source_style_and_slice_metadat
             [fragment.rect.width, fragment.rect.height]
         );
         assert_eq!(fragment.metadata.fill_color, draw_style.fill_color);
-        assert_eq!(fragment.metadata.opacity, draw_style.opacity);
         assert_eq!(fragment.metadata.border_widths, draw_style.border_widths);
         assert_eq!(fragment.metadata.border_colors, draw_style.border_colors);
     }
@@ -262,14 +260,12 @@ fn element_package_distributor_splits_nested_atomic_and_missing_sources() {
     let outer_draw_style = InlineIfcElementDecorationDrawRectStyle::new(
         InlineIfcPaintStyleKey::from_style(&style([2, 2, 2, 255], 400)),
         [0.2, 0.3, 0.4, 1.0],
-        0.8,
         [1.0, 1.0, 1.0, 1.0],
         [0.1, 0.1, 0.1, 1.0],
     );
     let inner_draw_style = InlineIfcElementDecorationDrawRectStyle::new(
         InlineIfcPaintStyleKey::from_style(&style([3, 3, 3, 255], 700)),
         [0.7, 0.2, 0.2, 1.0],
-        0.7,
         [2.0, 2.0, 2.0, 2.0],
         [0.6, 0.0, 0.0, 1.0],
     );
@@ -366,7 +362,6 @@ fn element_package_distributor_keeps_multiple_sibling_sources_separate() {
             1.25,
         )),
         [0.1, 0.2, 0.3, 1.0],
-        0.9,
         [1.0, 2.0, 3.0, 4.0],
         [0.0, 0.0, 0.0, 1.0],
     );
@@ -378,7 +373,6 @@ fn element_package_distributor_keeps_multiple_sibling_sources_separate() {
             1.25,
         )),
         [0.4, 0.5, 0.6, 1.0],
-        0.85,
         [4.0, 3.0, 2.0, 1.0],
         [1.0, 0.0, 0.0, 1.0],
     );

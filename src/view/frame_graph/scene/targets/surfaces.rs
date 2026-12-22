@@ -178,6 +178,9 @@ pub(super) fn measure<C, P: PropertySource>(
     for index in 0..surfaces.len() {
         surfaces[index].geometry = sizes[index].and_then(|(raster, projection)| {
             let surface = &surfaces[index];
+            if surface.opacity == 0.0 {
+                return Err(DeadReason::Transparent);
+            }
             let (receiver, clip) = match surface.receiver {
                 None => (*root, root_clip(resolver, view, surface)),
                 Some(outer) => {

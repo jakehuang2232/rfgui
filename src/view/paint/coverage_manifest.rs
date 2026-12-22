@@ -613,7 +613,6 @@ pub(super) fn record_cached_coverage_manifest(
             let live_contents_properties = property_states.descendants;
             let revision = PaintContentRevision {
                 self_paint_revision: generations.self_paint_revision,
-                composite_revision: generations.composite_revision,
                 topology_revision: generations.topology_revision,
             };
             let mut recording_context = node

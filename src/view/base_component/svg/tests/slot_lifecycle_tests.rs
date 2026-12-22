@@ -71,7 +71,6 @@ fn loading_and_error_wrappers_record_active_subtree_in_canonical_order() {
         );
         let revision = crate::view::paint::PaintContentRevision {
             self_paint_revision: 1,
-            composite_revision: 1,
             topology_revision: 1,
         };
         let metadata = node

@@ -96,7 +96,6 @@ fn first_raster_request_records_loading_without_observing_late_completion() {
     let owner = commit_element(&mut arena, Box::new(svg));
     let revision = crate::view::paint::PaintContentRevision {
         self_paint_revision: 1,
-        composite_revision: 1,
         topology_revision: 1,
     };
     let node = arena.get(owner).unwrap();

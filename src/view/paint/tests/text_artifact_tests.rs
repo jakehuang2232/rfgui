@@ -58,10 +58,10 @@ fn unchanged_text_records_the_same_again() {
 }
 
 #[test]
-fn hidden_empty_and_zero_opacity_text_are_transparent_without_chunks() {
-    for kind in 0..3 {
+fn empty_text_is_transparent_without_chunks() {
+    for kind in 0..2 {
         let mut arena = new_test_arena();
-        let mut text = Text::new_with_id(
+        let text = Text::new_with_id(
             181 + kind,
             0.0,
             0.0,
@@ -69,9 +69,6 @@ fn hidden_empty_and_zero_opacity_text_are_transparent_without_chunks() {
             30.0,
             if kind == 0 { "" } else { "text" },
         );
-        if kind == 2 {
-            text.set_opacity(0.0);
-        }
         let root = commit_element(&mut arena, Box::new(text));
         let (measure, place) = constraints();
         measure_and_place(&mut arena, root, measure, place);

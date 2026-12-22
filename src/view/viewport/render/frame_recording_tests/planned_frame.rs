@@ -122,17 +122,17 @@ impl PlannedFrame {
         self.assert_complete_except(label, |_| false);
     }
 
-    /// The same, but what `is_outside` draws is outside of the view.
+    /// The same, but what `is_hidden` draws does not show.
     pub(in crate::view::viewport::render) fn assert_complete_except(
         &self,
         label: &str,
-        is_outside: impl Fn(NodeKey) -> bool,
+        is_hidden: impl Fn(NodeKey) -> bool,
     ) {
         assert!(self.left_out.is_empty(), "{label}: {:?}", self.left_out);
         assert!(self.excluded.is_empty(), "{label}: {:?}", self.excluded);
         assert_eq!(self.recorded.len(), self.artifact.ops.len(), "{label}");
         let shown = self.recorded.iter().copied();
-        let shown: Vec<_> = shown.filter(|owner| !is_outside(*owner)).collect();
+        let shown: Vec<_> = shown.filter(|owner| !is_hidden(*owner)).collect();
         assert_eq!(self.drawn, shown, "{label}");
     }
 }

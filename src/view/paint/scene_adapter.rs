@@ -12,11 +12,9 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::localization::neutralize_artifact_surface_opacity;
 use super::{
-    ArtifactSurfaceLocalizationError, PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId,
-    PaintContentRevision, PaintOp, PaintOwnerSnapshot, PaintPayloadIdentity,
-    shared_sequence::SharedSequence,
+    PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId, PaintContentRevision, PaintOp,
+    PaintOwnerSnapshot, PaintPayloadIdentity, shared_sequence::SharedSequence,
 };
 use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::delta::{SceneDelta, SceneError};
@@ -64,12 +62,6 @@ pub(crate) enum AdapterProblem {
     CommandRange(PaintChunkId),
     /// An earlier chunk has the same id. This one is left out.
     DuplicateChunk(PaintChunkId),
-    /// The chunk's command at `index` is malformed.
-    Command {
-        chunk: PaintChunkId,
-        index: usize,
-        error: ArtifactSurfaceLocalizationError,
-    },
     /// The artifact describes the owner more than once. It is left out of the
     /// snap chain, so segments that need it do not resolve.
     DuplicateOwner(NodeKey),
@@ -102,10 +94,7 @@ struct SegmentSource<'a> {
 struct RecordedSegment {
     id: SegmentId,
     content: SegmentContent,
-    /// By index within the segment; `None` for a malformed command.
-    commands: Vec<Option<CommandId>>,
-    /// Malformed commands, by index within the chunk.
-    malformed: Vec<(usize, ArtifactSurfaceLocalizationError)>,
+    commands: Vec<CommandId>,
 }
 
 /// What a segment's commands were made from. Equal content means equal
@@ -228,15 +217,7 @@ impl SceneAdapter {
             self.compared_chunks += 1;
         }
         match self.sync_segment(artifact, source, after) {
-            Ok(recorded) => {
-                let malformed = recorded.malformed.iter();
-                problems.extend(malformed.map(|&(index, error)| AdapterProblem::Command {
-                    chunk,
-                    index,
-                    error,
-                }));
-                Some(OrderItem::Segment(recorded.id))
-            }
+            Ok(recorded) => Some(OrderItem::Segment(recorded.id)),
             Err(error) => {
                 problems.push(AdapterProblem::Scene { chunk, error });
                 // Starts over in the next frame.
@@ -275,7 +256,6 @@ impl SceneAdapter {
                 id: scene.insert_segment(scene.root(), after, source.groups)?,
                 content: SegmentContent::new(source),
                 commands: Vec::new(),
-                malformed: Vec::new(),
             }),
         };
         recorded.sync_commands(scene, artifact, source, &mut self.last_content)?;
@@ -292,58 +272,39 @@ impl RecordedSegment {
         source: &SegmentSource<'_>,
         last_content: &mut ContentVersion,
     ) -> Result<(), SceneError> {
-        for id in self
-            .commands
-            .drain(source.ops.len().min(self.commands.len())..)
-        {
-            if let Some(id) = id {
-                scene.remove_command(id)?;
-            }
+        let kept = source.ops.len().min(self.commands.len());
+        for id in self.commands.drain(kept..) {
+            scene.remove_command(id)?;
         }
-        self.commands.resize(source.ops.len(), None);
-        self.malformed.clear();
 
         let mut after = None;
-        for (command, index) in self.commands.iter_mut().zip(source.ops.clone()) {
-            let Some(op) = artifact.ops.get(source.chunk.op_range.start + index) else {
-                continue;
-            };
+        for (at, index) in source.ops.clone().enumerate() {
+            let op = &artifact.ops[source.chunk.op_range.start + index];
             let traits = command_traits(source.chunk, op);
-            // Opacity comes from the segment's effect, not from the command.
-            match neutralize_artifact_surface_opacity(op.clone()) {
-                Ok(params) => {
-                    // What was recorded can differ in just the opacity.
-                    if let Some(id) = *command
-                        && scene
-                            .command(id)
-                            .is_some_and(|old| old.traits == traits && old.params == params)
-                    {
-                        after = Some(OrderItem::Command(id));
-                        continue;
-                    }
+            let old = self.commands.get(at).copied();
+            let is_same = old
+                .and_then(|id| scene.command(id))
+                .is_some_and(|old| old.traits == traits && old.params == *op);
+            let id = match old {
+                Some(id) if is_same => id,
+                _ => {
                     last_content.0 += 1;
                     let new = Command {
                         traits,
                         content: *last_content,
-                        params,
+                        params: op.clone(),
                     };
-                    let id = match *command {
-                        Some(id) => {
-                            scene.update_content(id, new)?;
-                            id
-                        }
-                        None => scene.insert_command(self.id, after, new)?,
-                    };
-                    *command = Some(id);
-                    after = Some(OrderItem::Command(id));
-                }
-                Err(error) => {
-                    if let Some(id) = command.take() {
-                        scene.remove_command(id)?;
+                    if let Some(id) = old {
+                        scene.update_content(id, new)?;
+                        id
+                    } else {
+                        let id = scene.insert_command(self.id, after, new)?;
+                        self.commands.push(id);
+                        id
                     }
-                    self.malformed.push((index, error));
                 }
-            }
+            };
+            after = Some(OrderItem::Command(id));
         }
         Ok(())
     }

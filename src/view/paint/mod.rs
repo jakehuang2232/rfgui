@@ -37,7 +37,7 @@ pub(crate) use frame_recorder::{
     record_surface_dag_frame_artifact, record_surface_dag_frame_artifact_cached,
 };
 
-pub(crate) use localization::{ArtifactSurfaceLocalizationError, localize_artifact_surface_op};
+pub(crate) use localization::localize_artifact_surface_op;
 pub(crate) use recording_context::PaintRecordingContext;
 #[cfg(test)]
 pub(crate) fn canonical_manifest_matches_for_test(

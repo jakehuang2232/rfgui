@@ -244,7 +244,6 @@ fn content_and_path_ready_record_matching_typed_owning_artifacts() {
             crate::view::compositor::property_tree::PropertyTreeState::default(),
             crate::view::paint::PaintContentRevision {
                 self_paint_revision: 1,
-                composite_revision: 1,
                 topology_revision: 1,
             },
             &arena,
@@ -306,7 +305,6 @@ fn content_and_path_ready_record_matching_typed_owning_artifacts() {
     );
     let revision = crate::view::paint::PaintContentRevision {
         self_paint_revision: 2,
-        composite_revision: 2,
         topology_revision: 2,
     };
     let metadata = path_node
@@ -374,7 +372,6 @@ fn path_generation_and_pixel_arc_are_frozen_across_metadata_and_full_recording()
     let root = commit_element(&mut arena, Box::new(svg));
     let revision = crate::view::paint::PaintContentRevision {
         self_paint_revision: 7,
-        composite_revision: 7,
         topology_revision: 7,
     };
     let metadata = arena

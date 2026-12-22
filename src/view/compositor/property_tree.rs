@@ -671,10 +671,6 @@ impl PropertyTrees {
         self.epoch
     }
 
-    pub(super) fn effect_generation_for_owner(&self, owner: NodeKey) -> Option<u64> {
-        self.effect_generations.get(&EffectNodeId(owner)).copied()
-    }
-
     pub(super) fn transform_generation_for_owner(&self, owner: NodeKey) -> Option<u64> {
         self.transform_generations
             .get(&TransformNodeId(owner))

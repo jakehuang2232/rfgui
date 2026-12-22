@@ -2,8 +2,6 @@ use super::*;
 use crate::view::compositor::property_tree::ScrollNodeId;
 use crate::view::frame_graph::scene::delta::SceneDelta;
 use crate::view::frame_graph::scene::groups::GroupRefs;
-use crate::view::paint::localization::ArtifactSurfacePaintOpKind;
-use crate::view::render_pass::shadow_module::{ShadowParams, ShadowShape};
 
 #[derive(Clone, Debug)]
 struct Chunk {
@@ -63,7 +61,6 @@ fn artifact(owner: NodeKey, chunks: &[Chunk]) -> PaintArtifact {
             },
             content_revision: PaintContentRevision {
                 self_paint_revision: 1,
-                composite_revision: 1,
                 topology_revision: 1,
             },
             payload_identity,
@@ -256,23 +253,6 @@ fn malformed_parts_are_left_out_alone() {
     broken.chunks[1].id = ids[0];
     let problem = AdapterProblem::DuplicateChunk(ids[0]);
     check(&broken, problem, without_second);
-
-    let shape = ShadowShape::rounded_rect(0.0, 0.0, 5.0, 5.0, 0.0);
-    let mut shadow = PreparedShadowOp::new(shape, ShadowParams::default()).unwrap();
-    shadow.params.color[0] = f32::NAN;
-    let mut broken = healthy.clone();
-    broken.ops[2] = PaintOp::PreparedShadow(shadow);
-    broken.chunks[1].content_revision.self_paint_revision += 1;
-    let problem = AdapterProblem::Command {
-        chunk: ids[1],
-        index: 0,
-        error: ArtifactSurfaceLocalizationError::InvalidLocalizedOp(
-            ArtifactSurfacePaintOpKind::Shadow,
-        ),
-    };
-    let mut expected = whole.clone();
-    expected[1].1.remove(0);
-    check(&broken, problem, expected);
 
     let mut broken = healthy.clone();
     broken.owner_nodes.push(broken.owner_nodes[0]);

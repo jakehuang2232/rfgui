@@ -1,7 +1,7 @@
 //! Renderer-neutral retained paint-generation observations.
 //!
-//! Stable, `NodeKey`-scoped revisions let retained planning validate paint,
-//! composite, and topology identity against one coherent live snapshot.
+//! Stable, `NodeKey`-scoped revisions let retained planning validate paint
+//! and topology identity against one coherent live snapshot.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -33,11 +33,9 @@ pub(crate) enum PaintGenerationCoverage {
 struct NodeGenerationRecord {
     native_observation: Option<(std::sync::Arc<()>, u64)>,
     self_paint_revision: u64,
-    composite_revision: u64,
     topology_revision: u64,
     observed_self_signature: u64,
     observed_transform_generation: Option<u64>,
-    observed_effect_generation: Option<u64>,
     observed_scroll_generation: Option<u64>,
     observed_parent: Option<NodeKey>,
     observed_children: Vec<NodeKey>,
@@ -50,11 +48,9 @@ struct NodeGenerationRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PaintGenerationSnapshot {
     pub(crate) self_paint_revision: u64,
-    pub(crate) composite_revision: u64,
     pub(crate) topology_revision: u64,
     pub(crate) observed_self_signature: u64,
     pub(crate) observed_transform_generation: Option<u64>,
-    pub(crate) observed_effect_generation: Option<u64>,
     pub(crate) observed_scroll_generation: Option<u64>,
     pub(crate) observed_parent: Option<NodeKey>,
     pub(crate) observed_children: Vec<NodeKey>,
@@ -78,7 +74,6 @@ pub(crate) struct PaintGenerationTracker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocalPaintGenerations {
     pub(crate) self_paint_revision: u64,
-    pub(crate) composite_revision: u64,
     pub(crate) topology_revision: u64,
 }
 
@@ -105,7 +100,6 @@ pub(crate) enum LiveSnapshotField {
     Coverage,
     SelfSignature,
     TransformGeneration,
-    EffectGeneration,
     ScrollGeneration,
     UnreachableRecord,
 }
@@ -147,7 +141,6 @@ impl PaintGenerationTracker {
             .filter(|record| record.active)
             .map(|record| LocalPaintGenerations {
                 self_paint_revision: record.self_paint_revision,
-                composite_revision: record.composite_revision,
                 topology_revision: record.topology_revision,
             })
     }
@@ -219,10 +212,6 @@ impl PaintGenerationTracker {
                 != property_trees.transform_generation_for_owner(key)
             {
                 Some(LiveSnapshotField::TransformGeneration)
-            } else if record.observed_effect_generation
-                != property_trees.effect_generation_for_owner(key)
-            {
-                Some(LiveSnapshotField::EffectGeneration)
             } else if record.observed_scroll_generation
                 != property_trees.scroll_generation_for_owner(key)
             {
@@ -319,7 +308,6 @@ impl PaintGenerationTracker {
         }
         let coverage = coverage_for(element);
         let transform_generation = property_trees.transform_generation_for_owner(key);
-        let effect_generation = property_trees.effect_generation_for_owner(key);
         let scroll_generation = property_trees.scroll_generation_for_owner(key);
 
         // The full observation above is unchanged. Reuse the existing record
@@ -332,7 +320,6 @@ impl PaintGenerationTracker {
                 && previous.coverage == coverage
                 && previous.observed_self_signature == self_signature
                 && previous.observed_transform_generation == transform_generation
-                && previous.observed_effect_generation == effect_generation
                 && previous.observed_scroll_generation == scroll_generation
                 && previous.observed_parent == parent
                 && previous.observed_children == children
@@ -340,72 +327,54 @@ impl PaintGenerationTracker {
                 previous.last_seen_epoch = self.epoch;
                 return LocalPaintGenerations {
                     self_paint_revision: previous.self_paint_revision,
-                    composite_revision: previous.composite_revision,
                     topology_revision: previous.topology_revision,
                 };
             }
         }
 
-        let (self_paint_revision, composite_revision, topology_revision) =
-            if self.nodes.contains_key(&key) {
-                let (
-                    self_changed,
-                    composite_changed,
-                    topology_changed,
-                    previous_self_paint_revision,
-                    previous_composite_revision,
-                    previous_topology_revision,
-                ) = {
-                    let previous = &self.nodes[&key];
-                    (
-                        coverage == PaintGenerationCoverage::Untracked
-                            || previous.coverage != coverage
-                            || previous.observed_self_signature != self_signature
-                            || previous.observed_transform_generation != transform_generation
-                            || previous.observed_scroll_generation != scroll_generation,
-                        previous.coverage != coverage
-                            || previous.observed_effect_generation != effect_generation,
-                        !previous.active
-                            || previous.observed_parent != parent
-                            || previous.observed_children != children,
-                        previous.self_paint_revision,
-                        previous.composite_revision,
-                        previous.topology_revision,
-                    )
-                };
-
+        let (self_paint_revision, topology_revision) = if self.nodes.contains_key(&key) {
+            let (
+                self_changed,
+                topology_changed,
+                previous_self_paint_revision,
+                previous_topology_revision,
+            ) = {
+                let previous = &self.nodes[&key];
                 (
-                    if self_changed {
-                        self.allocate_revision()
-                    } else {
-                        previous_self_paint_revision
-                    },
-                    if composite_changed {
-                        self.allocate_revision()
-                    } else {
-                        previous_composite_revision
-                    },
-                    if topology_changed {
-                        self.allocate_revision()
-                    } else {
-                        previous_topology_revision
-                    },
-                )
-            } else {
-                (
-                    self.allocate_revision(),
-                    self.allocate_revision(),
-                    self.allocate_revision(),
+                    coverage == PaintGenerationCoverage::Untracked
+                        || previous.coverage != coverage
+                        || previous.observed_self_signature != self_signature
+                        || previous.observed_transform_generation != transform_generation
+                        || previous.observed_scroll_generation != scroll_generation,
+                    !previous.active
+                        || previous.observed_parent != parent
+                        || previous.observed_children != children,
+                    previous.self_paint_revision,
+                    previous.topology_revision,
                 )
             };
 
+            (
+                if self_changed {
+                    self.allocate_revision()
+                } else {
+                    previous_self_paint_revision
+                },
+                if topology_changed {
+                    self.allocate_revision()
+                } else {
+                    previous_topology_revision
+                },
+            )
+        } else {
+            (self.allocate_revision(), self.allocate_revision())
+        };
+
         if let Some(mut record) = self.nodes.get_mut(&key) {
             record.self_paint_revision = self_paint_revision;
-            record.composite_revision = composite_revision;
             record.topology_revision = topology_revision;
             record.observed_self_signature = self_signature;
             record.observed_transform_generation = transform_generation;
-            record.observed_effect_generation = effect_generation;
             record.observed_scroll_generation = scroll_generation;
             record.observed_parent = parent;
             if record.observed_children.as_slice() != children {
@@ -421,11 +390,9 @@ impl PaintGenerationTracker {
                 NodeGenerationRecord {
                     native_observation: None,
                     self_paint_revision,
-                    composite_revision,
                     topology_revision,
                     observed_self_signature: self_signature,
                     observed_transform_generation: transform_generation,
-                    observed_effect_generation: effect_generation,
                     observed_scroll_generation: scroll_generation,
                     observed_parent: parent,
                     observed_children: children.to_vec(),
@@ -438,7 +405,6 @@ impl PaintGenerationTracker {
 
         LocalPaintGenerations {
             self_paint_revision,
-            composite_revision,
             topology_revision,
         }
     }
@@ -529,11 +495,9 @@ impl PaintGenerationTracker {
     pub(crate) fn snapshot(&self, key: NodeKey) -> Option<PaintGenerationSnapshot> {
         self.nodes.get(&key).map(|record| PaintGenerationSnapshot {
             self_paint_revision: record.self_paint_revision,
-            composite_revision: record.composite_revision,
             topology_revision: record.topology_revision,
             observed_self_signature: record.observed_self_signature,
             observed_transform_generation: record.observed_transform_generation,
-            observed_effect_generation: record.observed_effect_generation,
             observed_scroll_generation: record.observed_scroll_generation,
             observed_parent: record.observed_parent,
             observed_children: record.observed_children.clone(),

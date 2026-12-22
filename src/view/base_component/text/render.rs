@@ -9,15 +9,10 @@ use super::paint_cache::{TextPaintKey, TextPaintMemo};
 use std::sync::Arc;
 
 impl Text {
-    /// Exact visibility gate for retained recording.
-    /// Callers supply the effective opacity. Neutral root-effect recording
-    /// uses 1.0, while baked paths use the clamped local opacity.
-    pub(super) fn is_paint_visible(&self, effective_opacity: f32) -> bool {
-        self.layout_state.should_render
-            && !self.backface_culled
-            && !self.content.is_empty()
-            && effective_opacity.is_finite()
-            && effective_opacity > 0.0
+    /// Whether there is anything to record. Opacity has no say: it belongs to
+    /// the effect group.
+    pub(super) fn is_paint_visible(&self) -> bool {
+        self.layout_state.should_render && !self.backface_culled && !self.content.is_empty()
     }
 
     pub(super) fn standalone_paint_bounds(&self) -> super::super::Rect {
@@ -35,7 +30,7 @@ impl Text {
     /// Either way the glyphs take the drawn color: an IFC shapes them with
     /// this Text's color as their brush, and an animating color changes the
     /// drawn one without reshaping.
-    fn shadow_text_paint_source(&self, opacity: f32) -> Option<ShadowTextPaintSource<'_>> {
+    fn shadow_text_paint_source(&self) -> Option<ShadowTextPaintSource<'_>> {
         if let Some(input) = self.inline_ifc_owned_paint_input() {
             let installed = self.inline_ifc_owned_paint_bounds()?;
             let bounds = super::super::Rect {
@@ -46,12 +41,12 @@ impl Text {
             };
             return Some(ShadowTextPaintSource {
                 bounds,
-                input: self.is_paint_visible(opacity).then_some(input),
+                input: self.is_paint_visible().then_some(input),
                 color_override: Some(self.drawn_color().to_rgba_f32()),
             });
         }
         let bounds = self.standalone_paint_bounds();
-        if !self.is_paint_visible(opacity) {
+        if !self.is_paint_visible() {
             return Some(ShadowTextPaintSource {
                 bounds,
                 input: None,
@@ -73,16 +68,15 @@ impl Text {
     pub(super) fn prepared_shadow_text_payload(
         &self,
         paint_offset: [f32; 2],
-        opacity: f32,
     ) -> Option<Arc<PreparedShadowTextPayload>> {
-        let source = self.shadow_text_paint_source(opacity)?;
+        let source = self.shadow_text_paint_source()?;
         let Some(input) = source.input.filter(|input| !input.glyphs.is_empty()) else {
             return Some(Arc::new(PreparedShadowTextPayload {
                 bounds: source.bounds,
                 op: None,
             }));
         };
-        let key = TextPaintKey::new(self, &source, paint_offset, opacity);
+        let key = TextPaintKey::new(self, &source, paint_offset);
         if let Some(memo) = self
             .paint_memo
             .borrow()
@@ -95,9 +89,7 @@ impl Text {
         let params = TextPassPreparedParams {
             staging_input: crate::view::render_pass::text_pass::TextPassPreparedStagingInput {
                 scale_factor: 1.0,
-                glyphs: source
-                    .staged_glyphs(input, fragment.origin, opacity)
-                    .collect(),
+                glyphs: source.staged_glyphs(input, fragment.origin).collect(),
             },
             fragments: vec![fragment],
             scissor_rect: None,
@@ -181,7 +173,6 @@ impl ShadowTextPaintSource<'_> {
         &self,
         input: &'a crate::view::inline_formatting_context::InlineIfcTextPassPaintInput,
         origin: [f32; 2],
-        opacity: f32,
     ) -> impl ExactSizeIterator<
         Item = crate::view::render_pass::text_pass::TextPassPreparedStagingGlyphInput,
     > + 'a {
@@ -193,7 +184,7 @@ impl ShadowTextPaintSource<'_> {
                 );
             let mut paint =
                 crate::view::inline_text_pass_adapter::inline_ifc_glyph_to_text_pass_paint_input(
-                    input, glyph, opacity, 0,
+                    input, glyph, 1.0, 0,
                 );
             if let Some(color) = color_override {
                 paint.color = color;

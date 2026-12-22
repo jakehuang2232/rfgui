@@ -57,7 +57,9 @@ fn replay_preserves_full_recording_across_content_and_opacity_edits() {
             );
             assert_eq!(recording.scope_store_effect_updates, 1);
         }
-        if frame == 1 || frame == 3 {
+        if frame == 4 {
+            assert_eq!(recording.hits, 1, "opacity is no input of what is drawn");
+        } else if frame == 1 || frame == 3 {
             assert_eq!(
                 recording.scope_hits, 1,
                 "unchanged live scopes share immutable storage"

@@ -133,7 +133,9 @@ fn native_observation_replay_keeps_external_color_and_manual_observations_live()
 fn current_property_generations_are_read_without_relying_on_dirty_hints() {
     let mut arena = NodeArena::new();
     let root = commit_element(&mut arena, Box::new(Element::new(0., 0., 10., 10.)));
-    get_element_mut::<Element>(&arena, root).set_opacity(0.5);
+    let mut style = Style::new();
+    style.set_transform(Transform::new([Translate::x(Length::px(4.0))]));
+    get_element_mut::<Element>(&arena, root).apply_style(style);
     let mut trees = PropertyTrees::default();
     trees.sync(&arena, &[root]);
     let mut cached = PaintGenerationTracker::default();

@@ -87,12 +87,11 @@ fn background_signature_change_only_bumps_self_paint() {
     let second = tracker.snapshot(root).unwrap();
 
     assert_ne!(second.self_paint_revision, first.self_paint_revision);
-    assert_eq!(second.composite_revision, first.composite_revision);
     assert_eq!(second.topology_revision, first.topology_revision);
 }
 
 #[test]
-fn opacity_effect_only_bumps_composite() {
+fn opacity_bumps_nothing() {
     let mut arena = NodeArena::new();
     let root = insert_element(&mut arena, 1);
     let mut trees = PropertyTrees::default();
@@ -105,7 +104,6 @@ fn opacity_effect_only_bumps_composite() {
     let second = tracker.snapshot(root).unwrap();
 
     assert_eq!(second.self_paint_revision, first.self_paint_revision);
-    assert_ne!(second.composite_revision, first.composite_revision);
     assert_eq!(second.topology_revision, first.topology_revision);
 }
 
@@ -143,7 +141,6 @@ fn scroll_generation_conservatively_bumps_self_paint() {
     let second = tracker.snapshot(root).unwrap();
 
     assert_ne!(second.self_paint_revision, first.self_paint_revision);
-    assert_eq!(second.composite_revision, first.composite_revision);
     assert_ne!(
         second.observed_scroll_generation,
         first.observed_scroll_generation
@@ -166,7 +163,6 @@ fn transform_generation_conservatively_bumps_only_self_paint() {
     let second = tracker.snapshot(root).unwrap();
 
     assert_ne!(second.self_paint_revision, first.self_paint_revision);
-    assert_eq!(second.composite_revision, first.composite_revision);
     assert_eq!(second.topology_revision, first.topology_revision);
     assert_ne!(
         second.observed_transform_generation,
@@ -257,7 +253,6 @@ fn live_detach_retains_record_and_remove_prunes_without_key_aliasing() {
     assert!(!inactive.active);
     assert_ne!(inactive.topology_revision, first.topology_revision);
     assert_eq!(inactive.self_paint_revision, first.self_paint_revision);
-    assert_eq!(inactive.composite_revision, first.composite_revision);
 
     arena.set_parent(child, Some(root));
     arena.push_child(root, child);
@@ -266,7 +261,6 @@ fn live_detach_retains_record_and_remove_prunes_without_key_aliasing() {
     assert!(reattached.active);
     assert_ne!(reattached.topology_revision, inactive.topology_revision);
     assert_eq!(reattached.self_paint_revision, first.self_paint_revision);
-    assert_eq!(reattached.composite_revision, first.composite_revision);
 
     arena.remove_subtree(child);
     sync(&mut tracker, &mut trees, &arena, &[root]);
@@ -337,7 +331,6 @@ fn generic_tracker_tracks_untracked_custom_hosts() {
 
     assert_eq!(first.coverage, PaintGenerationCoverage::Untracked);
     assert_ne!(first.self_paint_revision, second.self_paint_revision);
-    assert_eq!(first.composite_revision, second.composite_revision);
     assert_eq!(first.topology_revision, second.topology_revision);
     assert!(tracker.matches_live_snapshot(&arena, &[root], &trees));
 }

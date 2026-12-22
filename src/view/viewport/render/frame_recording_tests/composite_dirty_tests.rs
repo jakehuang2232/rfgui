@@ -42,10 +42,6 @@ fn opacity_composite_dirty_is_observed_in_frame_then_cleared_after_execute() {
     let mut properties = PropertyTrees::default();
     let mut generations = PaintGenerationTracker::default();
     observe_compositor_state(&arena, &roots, &mut properties, &mut generations);
-    let initial_composite_revision = generations
-        .snapshot(root)
-        .expect("initial generation should exist")
-        .composite_revision;
     finish_frame_dirty_lifecycle(&mut arena, &roots, true);
 
     set_opacity_with_invalidation(&mut arena, root, 0.5);
@@ -62,15 +58,6 @@ fn opacity_composite_dirty_is_observed_in_frame_then_cleared_after_execute() {
         properties.effects[&effect].opacity.to_bits(),
         0.5_f32.to_bits()
     );
-    assert_ne!(
-        generations
-            .snapshot(root)
-            .expect("updated generation should exist")
-            .composite_revision,
-        initial_composite_revision,
-        "paint generation must consume this frame's effect change before dirty clear"
-    );
-
     finish_frame_dirty_lifecycle(&mut arena, &roots, true);
     assert_consumed_dirty_cleared(&arena, root);
 }

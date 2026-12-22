@@ -151,6 +151,7 @@ fn a_target_nothing_shows_of_is_dead() {
     let plain = Style::default();
     let edge_on = transformed(Mat4::from_cols(Vec4::X, Vec4::ZERO, Vec4::Z, Vec4::W));
     assert_eq!(die(plain, edge_on, HERE), [Receiver, NoPlace]);
+    assert_eq!(die(plain, faded(0.0), HERE), [Receiver, Transparent]);
     let clipped = Style {
         clip_contents: Some([0, 0, 0, 0]),
         ..plain

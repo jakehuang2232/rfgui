@@ -346,7 +346,7 @@ fn text_area_projection_selection_utf8_local_range_and_metadata_full_identity_ar
 
 #[test]
 fn text_area_projection_selection_visibility_gate_prevents_artifact_only_underlay() {
-    for case in ["should_render", "opacity_zero"] {
+    {
         let fixture = || {
             let (arena, roots, root, _projection, projected_text) =
                 prepared_projection_text_area_tree();
@@ -363,11 +363,7 @@ fn text_area_projection_selection_visibility_gate_prevents_artifact_only_underla
             {
                 let mut node = arena.get_mut(projected_text).unwrap();
                 let text = node.element.as_any_mut().downcast_mut::<Text>().unwrap();
-                match case {
-                    "should_render" => text.set_should_render_for_test(false),
-                    "opacity_zero" => text.set_opacity(0.0),
-                    _ => unreachable!(),
-                }
+                text.set_should_render_for_test(false);
             }
             (arena, roots, root, projected_text)
         };
@@ -378,7 +374,7 @@ fn text_area_projection_selection_visibility_gate_prevents_artifact_only_underla
             artifact.chunks.iter().all(|chunk| {
                 chunk.owner != projected_text && chunk.id.role != PaintChunkRole::SelectionUnderlay
             }),
-            "{case} must not emit a projected Text glyph or selection underlay"
+            "must not emit a projected Text glyph or selection underlay"
         );
     }
 

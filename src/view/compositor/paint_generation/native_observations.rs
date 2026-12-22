@@ -42,8 +42,6 @@ impl PaintGenerationTracker {
                         })
                     && record.observed_transform_generation
                         == properties.transform_generation_for_owner(key)
-                    && record.observed_effect_generation
-                        == properties.effect_generation_for_owner(key)
                     && record.observed_scroll_generation
                         == properties.scroll_generation_for_owner(key)
                 {

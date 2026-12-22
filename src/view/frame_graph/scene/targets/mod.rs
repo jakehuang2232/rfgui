@@ -95,6 +95,8 @@ pub(crate) enum DeadReason {
     Clipped,
     /// It lies outside of what its receiver holds.
     Outside,
+    /// Its opacity leaves nothing.
+    Transparent,
     /// Nothing passes the masks around it.
     Masked,
     /// The target it composites into is dead.

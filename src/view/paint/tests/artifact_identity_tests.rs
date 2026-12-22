@@ -31,7 +31,7 @@ fn paint_artifact_chunk_identity_stays_stable_and_revision_tracks_paint() {
 }
 
 #[test]
-fn opacity_change_keeps_chunk_id_but_changes_baked_content_revision() {
+fn opacity_change_leaves_what_a_chunk_draws_alone() {
     let (arena, root, mut properties, mut generations) =
         prepared_leaf(12, Color::rgb(10, 20, 30), 1.0, false);
     let first = whole_frame_artifact(&arena, &[root], &properties, &generations);
@@ -50,17 +50,12 @@ fn opacity_change_keeps_chunk_id_but_changes_baked_content_revision() {
 
     assert_eq!(first.chunks[0].id, second.chunks[0].id);
     assert_eq!(
-        first.chunks[0].content_revision.self_paint_revision,
-        second.chunks[0].content_revision.self_paint_revision,
-        "opacity remains excluded from the self-paint signature"
+        first.chunks[0].content_revision,
+        second.chunks[0].content_revision
     );
-    assert_ne!(
-        first.chunks[0].content_revision.composite_revision,
-        second.chunks[0].content_revision.composite_revision
-    );
-    assert_ne!(
-        first.chunks[0].content_revision, second.chunks[0].content_revision,
-        "opacity is still baked into DrawRectOp in this slice"
+    assert_eq!(
+        first.chunks[0].payload_identity,
+        second.chunks[0].payload_identity
     );
 }
 

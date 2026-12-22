@@ -485,7 +485,7 @@ impl Text {
         let witness = recording_context.text_area_selection?;
         if witness.target_owner != owner
             || witness.target_stable_id != self.node_id
-            || !self.is_paint_visible(self.opacity.clamp(0.0, 1.0))
+            || !self.is_paint_visible()
         {
             return None;
         }
@@ -570,8 +570,8 @@ impl ElementTrait for Text {
         _deferred_phase_root: bool,
         _recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> super::ShadowPaintRecordingCapability {
-        // Empty, culled and fully transparent Text has nothing to draw.
-        if self.is_paint_visible(self.opacity.clamp(0.0, 1.0)) {
+        // Empty and culled Text has nothing to draw.
+        if self.is_paint_visible() {
             super::ShadowPaintRecordingCapability::Recordable
         } else {
             super::ShadowPaintRecordingCapability::Transparent
@@ -588,11 +588,10 @@ impl ElementTrait for Text {
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::PaintChunkMetadata>> {
-        let effective_opacity = self.opacity.clamp(0.0, 1.0);
-        if recording_context.inside_text_area && !self.is_paint_visible(effective_opacity) {
+        if recording_context.inside_text_area && !self.is_paint_visible() {
             return None;
         }
-        let glyph = self.prepared_shadow_text_payload([0.0, 0.0], effective_opacity)?;
+        let glyph = self.prepared_shadow_text_payload([0.0, 0.0])?;
         let glyph_bounds = glyph.bounds;
         let selection = self.prepared_shadow_text_selection_payload(owner, &recording_context);
         let glyph_slot = u16::from(recording_context.inside_text_area);
@@ -649,11 +648,10 @@ impl ElementTrait for Text {
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> Option<crate::view::paint::PaintNodePlan<crate::view::paint::PaintArtifact>> {
-        let effective_opacity = self.opacity.clamp(0.0, 1.0);
-        if recording_context.inside_text_area && !self.is_paint_visible(effective_opacity) {
+        if recording_context.inside_text_area && !self.is_paint_visible() {
             return None;
         }
-        let glyph = self.prepared_shadow_text_payload([0.0, 0.0], effective_opacity)?;
+        let glyph = self.prepared_shadow_text_payload([0.0, 0.0])?;
         let glyph_bounds = glyph.bounds;
         let selection = self.prepared_shadow_text_selection_payload(owner, &recording_context);
         #[cfg(test)]
@@ -756,11 +754,10 @@ impl ElementTrait for Text {
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> Option<crate::view::paint::PaintChunkMetadata> {
-        let effective_opacity = self.opacity.clamp(0.0, 1.0);
-        if recording_context.inside_text_area && !self.is_paint_visible(effective_opacity) {
+        if recording_context.inside_text_area && !self.is_paint_visible() {
             return None;
         }
-        let payload = self.prepared_shadow_text_payload([0.0, 0.0], effective_opacity)?;
+        let payload = self.prepared_shadow_text_payload([0.0, 0.0])?;
         let payload_bounds = payload.bounds;
         Some(crate::view::paint::PaintChunkMetadata {
             frame: crate::view::paint::PaintChunkFrame::Viewport,
@@ -790,11 +787,10 @@ impl ElementTrait for Text {
         _arena: &crate::view::node_arena::NodeArena,
         recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> Option<crate::view::paint::PaintArtifact> {
-        let effective_opacity = self.opacity.clamp(0.0, 1.0);
-        if recording_context.inside_text_area && !self.is_paint_visible(effective_opacity) {
+        if recording_context.inside_text_area && !self.is_paint_visible() {
             return None;
         }
-        let payload = self.prepared_shadow_text_payload([0.0, 0.0], effective_opacity)?;
+        let payload = self.prepared_shadow_text_payload([0.0, 0.0])?;
         let payload_bounds = payload.bounds;
         #[cfg(test)]
         crate::view::paint::note_full_artifact_record();

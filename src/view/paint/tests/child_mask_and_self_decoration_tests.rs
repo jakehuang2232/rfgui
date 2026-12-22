@@ -118,28 +118,3 @@ fn retained_child_mask_keeps_window_like_overflow_handles_outside_mask_scope() {
         );
     }
 }
-
-#[test]
-fn css_opacity_zero_records_canonical_empty_self_decoration_and_shadow_identity() {
-    let mut element = Element::new_with_id(0x6d28, 10.25, 20.75, 80.0, 40.0);
-    let mut style = Style::new();
-    style.insert(
-        PropertyId::BackgroundColor,
-        ParsedValue::color_like(Color::rgb(40, 80, 160)),
-    );
-    style.set_box_shadow(two_outer_shadows());
-    style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.0)));
-    element.apply_style(style);
-    let mut arena = new_test_arena();
-    let root = commit_element(&mut arena, Box::new(element));
-    let (measure, place) = constraints();
-    measure_and_place(&mut arena, root, measure, place);
-    let (properties, generations) = sync_identity(&arena, &[root]);
-    let artifact = whole_frame_artifact(&arena, &[root], &properties, &generations);
-    assert!(artifact.ops.is_empty());
-    assert!(matches!(
-        &artifact.chunks[0].payload_identity,
-        PaintPayloadIdentity::PreparedShadows(identities, decoration)
-            if identities.is_empty() && decoration.is_empty()
-    ));
-}

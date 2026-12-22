@@ -268,7 +268,6 @@ fn retained_caret_phase_flip_changes_only_self_paint_generation() {
     generations.sync(&arena, &roots, &properties);
     let flipped = generations.snapshot(root).unwrap();
     assert_ne!(flipped.self_paint_revision, initial.self_paint_revision);
-    assert_eq!(flipped.composite_revision, initial.composite_revision);
     assert_eq!(flipped.topology_revision, initial.topology_revision);
 }
 
@@ -409,7 +408,6 @@ fn plain_text_area_selection_metadata_and_full_hooks_reread_live_color_and_range
     let generation = generations.local_generations_for(root).unwrap();
     let revision = PaintContentRevision {
         self_paint_revision: generation.self_paint_revision,
-        composite_revision: generation.composite_revision,
         topology_revision: generation.topology_revision,
     };
     let metadata = arena

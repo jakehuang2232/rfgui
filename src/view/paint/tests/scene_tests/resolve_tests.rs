@@ -425,7 +425,6 @@ fn random_artifact(random: &mut Random) -> PaintArtifact {
             },
             content_revision: PaintContentRevision {
                 self_paint_revision: 1,
-                composite_revision: 1,
                 topology_revision: 1,
             },
             payload_identity: PaintPayloadIdentity::None,

@@ -103,9 +103,7 @@ pub(crate) struct PaintArtifact {
     /// leaf referenced by `chunks` or `owner_property_states`.
     pub(crate) clip_nodes: Vec<ClipNodeSnapshot>,
     /// Complete, arena-independent transitive effect snapshot for every
-    /// effect leaf referenced by `chunks` or `owner_property_states`. M6B
-    /// validates this store but keeps the existing per-op baked opacity as
-    /// visual authority.
+    /// effect leaf referenced by `chunks` or `owner_property_states`.
     pub(crate) effect_nodes: Vec<EffectNodeSnapshot>,
     /// Complete arena-independent transform graph referenced by `chunks` or
     /// `owner_property_states`, including canonical derived owner projection.
@@ -238,9 +236,7 @@ pub(crate) struct PaintChunk {
     /// Observational identity only in this slice. Property trees do not drive
     /// rendering until transform/clip/effect coverage is complete.
     pub(crate) properties: PropertyTreeState,
-    /// Everything currently baked into this chunk's raster content. Opacity
-    /// remains baked in Phase 4, so composite/topology revisions are part of
-    /// the content key even though the eventual compositor will split them.
+    /// Of what this chunk draws. Group effects are not part of it.
     pub(crate) content_revision: PaintContentRevision,
     pub(crate) payload_identity: PaintPayloadIdentity,
 }
@@ -259,7 +255,6 @@ pub(crate) struct PaintChunkMetadata {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PaintContentRevision {
     pub(crate) self_paint_revision: u64,
-    pub(crate) composite_revision: u64,
     pub(crate) topology_revision: u64,
 }
 
@@ -999,47 +994,6 @@ impl PreparedScrollbarOverlayOp {
             translated.secondary.as_deref(),
         )?;
         Some(translated)
-    }
-
-    /// Rebuilds the frozen overlay identity after the owner-local opacity
-    /// is taken out, because its group applies it. Every primitive participates; a partially neutralized overlay is
-    /// not representable.
-    pub(crate) fn with_baked_opacity(&self, opacity: f32) -> Option<Self> {
-        if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
-            return None;
-        }
-        let mut rebuilt = self.clone();
-        let set_axis = |track_shadow: &mut PreparedScrollbarShadowOp,
-                        track: &mut DrawRectOp,
-                        thumb_shadow: &mut PreparedScrollbarShadowOp,
-                        thumb: &mut DrawRectOp| {
-            track_shadow.params.opacity = opacity;
-            track.params.opacity = opacity;
-            thumb_shadow.params.opacity = opacity;
-            thumb.params.opacity = opacity;
-        };
-        set_axis(
-            &mut rebuilt.track_shadow,
-            &mut rebuilt.track,
-            &mut rebuilt.thumb_shadow,
-            &mut rebuilt.thumb,
-        );
-        if let Some(axis) = rebuilt.secondary.as_deref_mut() {
-            set_axis(
-                &mut axis.track_shadow,
-                &mut axis.track,
-                &mut axis.thumb_shadow,
-                &mut axis.thumb,
-            );
-        }
-        rebuilt.identity = PreparedScrollbarOverlayIdentity::from_parts(
-            &rebuilt.track_shadow,
-            &rebuilt.track,
-            &rebuilt.thumb_shadow,
-            &rebuilt.thumb,
-            rebuilt.secondary.as_deref(),
-        )?;
-        Some(rebuilt)
     }
 }
 

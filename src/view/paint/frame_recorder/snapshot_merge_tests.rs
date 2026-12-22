@@ -130,7 +130,6 @@ fn artifact_snapshots_complete_spatial_ancestor_graphs_without_arena_queries() {
             properties: trees.states[&child].paint,
             content_revision: PaintContentRevision {
                 self_paint_revision: 1,
-                composite_revision: 1,
                 topology_revision: 1,
             },
             payload_identity: PaintPayloadIdentity::None,
@@ -287,7 +286,6 @@ fn artifact_snapshot_closure_includes_named_anchor_visual_chain() {
             properties: trees.states[&child].paint,
             content_revision: PaintContentRevision {
                 self_paint_revision: 1,
-                composite_revision: 1,
                 topology_revision: 1,
             },
             payload_identity: PaintPayloadIdentity::None,

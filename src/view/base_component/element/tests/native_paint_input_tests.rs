@@ -24,7 +24,6 @@ fn native_shadow_capsule_tracks_raw_geometry_and_every_shadow_parameter() {
         |e| e.box_shadows[0].color = crate::style::StyleColor::Srgb(Color::rgb(0, 0, 255)),
         |e| e.layout_state.layout_size.width = 24.,
         |e| e.layout_state.layout_position.x = -2.,
-        |e| e.opacity = 0.5,
     ];
     for (index, edit) in edits.iter().enumerate() {
         edit(element); // Direct mutation deliberately bypasses dirty reporting.
@@ -104,7 +103,6 @@ fn child_mask_capsule_rechecks_geometry_order_partition_and_capability() {
             PropertyTreeState::default(),
             PaintContentRevision {
                 self_paint_revision: 1,
-                composite_revision: 1,
                 topology_revision: 1,
             },
         )

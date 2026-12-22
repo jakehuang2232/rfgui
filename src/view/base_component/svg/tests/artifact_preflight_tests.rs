@@ -36,7 +36,6 @@ fn an_svg_recording_owns_its_pixels() {
             crate::view::compositor::property_tree::PropertyTreeState::default(),
             crate::view::paint::PaintContentRevision {
                 self_paint_revision: 2,
-                composite_revision: 2,
                 topology_revision: 2,
             },
             &arena,

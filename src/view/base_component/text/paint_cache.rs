@@ -30,7 +30,6 @@ pub(super) struct TextPaintKey {
     source: TextPaintSource,
     bounds: [u32; 4],
     offset: [u32; 2],
-    opacity: u32,
     color: Option<[u32; 4]>,
 }
 
@@ -41,7 +40,6 @@ impl TextPaintKey {
         text: &Text,
         source: &super::render::ShadowTextPaintSource<'_>,
         offset: [f32; 2],
-        opacity: f32,
     ) -> Self {
         let bounds = source.bounds;
         Self {
@@ -51,7 +49,6 @@ impl TextPaintKey {
             },
             bounds: [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits),
             offset: offset.map(f32::to_bits),
-            opacity: opacity.to_bits(),
             color: source.color_override.map(|color| color.map(f32::to_bits)),
         }
     }
@@ -65,7 +62,6 @@ impl TextPaintKey {
         same_source
             && self.bounds == other.bounds
             && self.offset == other.offset
-            && self.opacity == other.opacity
             && self.color == other.color
     }
 }
