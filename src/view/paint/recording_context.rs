@@ -16,6 +16,9 @@ use super::artifact::*;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PaintRecordingContext {
     pub(crate) inside_text_area: bool,
+    /// What is around the node is not drawn, and it hides with it unless a
+    /// clip of its own lets it out.
+    pub(crate) is_culled: bool,
     /// Path-scoped authority for a single projection-owned Text selection.
     /// The coverage walker derives this independently for every child edge;
     /// it must never be treated as ambient frame state.

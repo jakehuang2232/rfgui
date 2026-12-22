@@ -1068,6 +1068,8 @@ impl Element {
             let mut runtime = runtime.borrow_mut();
             if runtime.depth == 0 {
                 runtime.anchors.clear();
+                runtime.has_moved_anchor = false;
+                runtime.has_moved_context = false;
                 runtime.ancestor_stack.clear();
                 runtime.child_clip_stack.clear();
                 runtime.hit_test_clip_stack.clear();
@@ -1087,6 +1089,8 @@ impl Element {
             }
             if runtime.depth == 0 {
                 runtime.anchors.clear();
+                runtime.has_moved_anchor = false;
+                runtime.has_moved_context = false;
                 runtime.ancestor_stack.clear();
                 runtime.child_clip_stack.clear();
                 runtime.hit_test_clip_stack.clear();
@@ -1296,10 +1300,26 @@ impl Element {
         if self.computed_style.position.mode() == PositionMode::Absolute {
             return true;
         }
+        self.inherited_clip_matches_current_placement(placement)
+    }
+
+    pub(crate) fn inherited_clip_matches_current_placement(
+        &self,
+        placement: LayoutPlacement,
+    ) -> bool {
         rect_approx_eq(
             self.anchor_parent_clip_rect,
             Some(self.current_inherited_hit_test_clip_rect(placement)),
         )
+    }
+
+    /// Tells what is placed from here on whether something around it moved.
+    pub(crate) fn set_moved_context(has_moved: bool) {
+        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow_mut().has_moved_context = has_moved);
+    }
+
+    pub(crate) fn is_in_moved_context(&self) -> bool {
+        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().has_moved_context)
     }
 
     pub(crate) fn current_child_hit_test_clip_rect(&self) -> Rect {
@@ -1370,10 +1390,56 @@ impl Element {
         })
     }
 
-    fn register_anchor_snapshot(&self) {
-        let Some(anchor_name) = self.anchor_name.as_ref() else {
+    /// Makes this element known as an anchor once it is placed.
+    fn update_anchor_snapshot(&mut self) {
+        if self.anchor_name.is_none() {
             return;
-        };
+        }
+        let snapshot = self.register_anchor_snapshot();
+        if snapshot != self.placed_anchor.as_deref().copied() {
+            self.placed_anchor = snapshot.map(Box::new);
+            PLACEMENT_RUNTIME.with(|runtime| runtime.borrow_mut().has_moved_anchor = true);
+        }
+    }
+
+    /// Makes the anchors in this subtree known, which keeps its placement, in
+    /// the order in which placing it would.
+    fn register_subtree_anchors(&self, arena: &crate::view::node_arena::NodeArena) {
+        // Nothing outside of a root looks for them.
+        if PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().depth == 0) {
+            return;
+        }
+        self.register_anchor_snapshot();
+        let has_anchor =
+            |child| arena.cached_placement_eligibility_metadata(child).contains_anchor_name;
+        if !self.children.iter().copied().any(has_anchor) {
+            return;
+        }
+        self.push_children_scroll_scope();
+        let is_absolute = self.compute_children_absolute_mask(arena);
+        for absolute in [false, true] {
+            for (index, &child) in self.children.iter().enumerate() {
+                if is_absolute.get(index).copied().unwrap_or(false) == absolute && has_anchor(child)
+                {
+                    register_anchors_below(child, arena);
+                }
+            }
+        }
+        self.pop_children_scroll_scope();
+    }
+
+    /// Whether something in this subtree hangs from an anchor and one of
+    /// those placed so far has moved.
+    fn hangs_from_a_moved_anchor(&self, arena: &crate::view::node_arena::NodeArena) -> bool {
+        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().has_moved_anchor)
+            && (self.computed_style.position.anchor_ref().is_some()
+                || self.children.iter().any(|&child| {
+                    arena.cached_placement_eligibility_metadata(child).contains_anchor_ref
+                }))
+    }
+
+    fn register_anchor_snapshot(&self) -> Option<AnchorSnapshot> {
+        let anchor_name = self.anchor_name.as_ref()?;
         let parent_clip_rect = self.anchor_parent_clip_rect.unwrap_or(Rect {
             x: self.last_parent_layout_x,
             y: self.last_parent_layout_y,
@@ -1387,6 +1453,7 @@ impl Element {
                 .anchors
                 .insert(anchor_name.as_str().to_string(), snapshot);
         });
+        Some(snapshot)
     }
 
     /// The anchor this element is positioned against, in its own layout
@@ -1546,8 +1613,10 @@ impl Element {
             );
         let mut candidates = narrow.then(Vec::new);
         let mut escapes = false;
+        let mut lets_out = false;
         for &child_key in &self.children {
             let (child_escapes, hittable) = arena.get(child_key).map_or((false, false), |node| {
+                lets_out |= lets_out_with(child_key, node.element.as_ref(), arena);
                 let host = node.element.as_any();
                 if let Some(el) = host.downcast_ref::<Element>() {
                     let child_escapes = el.is_absolute_positioned_for_hit_test()
@@ -1568,6 +1637,7 @@ impl Element {
             }
         }
         self.has_absolute_descendant_for_hit_test = escapes;
+        self.lets_out_descendant = lets_out;
         self.hit_test_children = candidates.map(Vec::into_boxed_slice);
     }
 
@@ -2336,4 +2406,33 @@ fn reads_placement_context(
     metadata.contains_anchor_name
         || metadata.contains_anchor_ref
         || metadata.contains_absolute_descendant
+}
+
+fn register_anchors_below(
+    key: crate::view::node_arena::NodeKey,
+    arena: &crate::view::node_arena::NodeArena,
+) {
+    let Some(node) = arena.get(key) else {
+        return;
+    };
+    match node.element.as_any().downcast_ref::<Element>() {
+        Some(element) => element.register_subtree_anchors(arena),
+        None => {
+            for &child in node.element.children() {
+                register_anchors_below(child, arena);
+            }
+        }
+    }
+}
+
+/// Whether an `AnchorParent` clip lets `child`, or something below it, out of
+/// its parent.
+fn lets_out_with(
+    key: crate::view::node_arena::NodeKey,
+    child: &dyn super::ElementTrait,
+    arena: &crate::view::node_arena::NodeArena,
+) -> bool {
+    child.lets_out_descendant()
+        || child.retained_absolute_clip_mode_witness(key, arena)
+            == super::RetainedAbsoluteClipModeWitness::AnchorParentEscape
 }

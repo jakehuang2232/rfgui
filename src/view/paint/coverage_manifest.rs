@@ -652,13 +652,57 @@ pub(super) fn record_cached_coverage_manifest(
             }
             drop(context_profile);
             let capability_profile = super::work_profile::scope("observe_recording_capability");
-            let capability = node.element.shadow_paint_recording_capability(
-                self.arena,
-                deferred_phase_root,
-                &recording_context,
-            );
+            if recording_context.is_culled {
+                let witness = node
+                    .element
+                    .retained_absolute_clip_mode_witness(key, self.arena);
+                recording_context.is_culled = witness
+                    != crate::view::base_component::RetainedAbsoluteClipModeWitness::AnchorParentEscape;
+            }
+            let capability = if recording_context.is_culled {
+                ShadowPaintRecordingCapability::CulledSubtree
+            } else {
+                node.element.shadow_paint_recording_capability(
+                    self.arena,
+                    deferred_phase_root,
+                    &recording_context,
+                )
+            };
             drop(capability_profile);
             match capability {
+                ShadowPaintRecordingCapability::CulledSubtree
+                    if node.element.lets_out_descendant() =>
+                {
+                    self.items.push(PaintCoverageItem::TransparentNode {
+                        order,
+                        owner: key,
+                        stable_id,
+                        properties,
+                        content_revision: revision,
+                    });
+                    recording_context.is_culled = true;
+                    let children = node.element.children();
+                    let escaping = escaping_child_phases(self.arena, node.element.as_ref(), children);
+                    let is_late = |index: usize| escaping.as_ref().is_some_and(|it| it[index]);
+                    for late in [false, true] {
+                        for (index, &child) in children.iter().enumerate() {
+                            if is_late(index) != late {
+                                continue;
+                            }
+                            let child_recording_context = node
+                                .element
+                                .shadow_paint_recording_context_for_child(
+                                    child,
+                                    self.arena,
+                                    &recording_context,
+                                )
+                                .without_owner_scope();
+                            path.push(index);
+                            self.walk(child, root_index, path, false, &child_recording_context);
+                            path.pop();
+                        }
+                    }
+                }
                 ShadowPaintRecordingCapability::CulledSubtree => {
                     self.items.push(PaintCoverageItem::CulledSubtree {
                         order,

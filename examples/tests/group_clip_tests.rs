@@ -81,6 +81,21 @@ impl Item {
         }
     }
 
+    fn count(&self) -> usize {
+        1 + self.children.iter().map(Self::count).sum::<usize>()
+    }
+
+    /// Moves the one that `index` counts down to.
+    fn move_nth(&mut self, index: &mut usize, at: [f32; 2]) {
+        if *index == 0 {
+            self.at = at;
+        }
+        *index = index.wrapping_sub(1);
+        for child in &mut self.children {
+            child.move_nth(index, at);
+        }
+    }
+
     fn element(&self, group: Group) -> RsxNode {
         let [fades, moves] = [group.fades, group.moves].map(|on| on && self.is_marked);
         let shift = self.shift.or(moves.then_some(0.0));
@@ -115,32 +130,43 @@ impl Item {
     }
 }
 
+fn random_items(random: &mut Random) -> [Item; 2] {
+    [3, 0].map(|depth| Item::random(random, depth))
+}
+
+fn render(
+    gpu: &gpu::Gpu,
+    viewport: &mut Viewport,
+    items: &[Item],
+    group: Group,
+) -> Result<Vec<u8>, String> {
+    let children: Vec<_> = items.iter().map(|item| item.element(group)).collect();
+    let tree = rsx! {
+        <Element style={{
+            width: Length::px(SIZE[0] as f32),
+            height: Length::px(SIZE[1] as f32),
+            background: Color::rgb(20, 20, 20),
+        }}>
+            {children}
+        </Element>
+    };
+    let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+    let now = Instant::now();
+    let frame = viewport.render_rsx_offscreen_for_test(&tree, device, queue, SIZE, 1.0, now)?;
+    gpu.read(&frame.texture, SIZE)
+}
+
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn groups_change_neither_order_nor_clips() -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
     let render = |items: &[Item], fades: bool, moves: bool| {
-        let group = Group { fades, moves };
-        let children: Vec<_> = items.iter().map(|item| item.element(group)).collect();
-        let tree = rsx! {
-            <Element style={{
-                width: Length::px(SIZE[0] as f32),
-                height: Length::px(SIZE[1] as f32),
-                background: Color::rgb(20, 20, 20),
-            }}>
-                {children}
-            </Element>
-        };
-        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
-        let now = Instant::now();
-        let mut viewport = Viewport::new();
-        let frame = viewport.render_rsx_offscreen_for_test(&tree, device, queue, SIZE, 1.0, now)?;
-        gpu.read(&frame.texture, SIZE)
+        render(&gpu, &mut Viewport::new(), items, Group { fades, moves })
     };
     let mut failures = Vec::new();
     for seed in 1..=300_u64 {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let items = [3, 0].map(|depth| Item::random(&mut random, depth));
+        let items = random_items(&mut random);
         let expected = render(&items, false, false)?;
         for (fades, moves) in [(true, false), (false, true), (true, true)] {
             let pixels = render(&items, fades, moves)?;
@@ -153,6 +179,42 @@ fn groups_change_neither_order_nor_clips() -> Result<(), String> {
                 failures.push(format!(
                     "seed {seed} fades {fades} moves {moves}: {differing} pixels"
                 ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+/// Moves one element at a time, which leaves most of the others alone.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn what_is_kept_of_the_last_frame_comes_to_what_a_first_frame_does() -> Result<(), String> {
+    let gpu = gpu::Gpu::new()?;
+    let mut failures = Vec::new();
+    for seed in 1..=150_u64 {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut items = random_items(&mut random);
+        let mut kept = Viewport::new();
+        for step in 0..5 {
+            let group = Group {
+                fades: step % 2 == 1,
+                moves: false,
+            };
+            let actual = render(&gpu, &mut kept, &items, group)?;
+            let expected = render(&gpu, &mut Viewport::new(), &items, group)?;
+            let pairs = std::iter::zip(&actual, &expected);
+            if pairs.into_iter().any(|(a, b)| a.abs_diff(*b) > 2) {
+                failures.push(format!("seed {seed} step {step}"));
+                break;
+            }
+            // Every other time far enough to leave what is around it.
+            let far = random.below(2) as f32 * 90.0;
+            let at = [random.pixels(0, 60), random.pixels(0, 60) + far];
+            let count = items.iter().map(Item::count).sum::<usize>();
+            let mut index = random.below(count as u64) as usize;
+            for item in &mut items {
+                item.move_nth(&mut index, at);
             }
         }
     }

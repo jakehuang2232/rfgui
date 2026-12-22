@@ -412,14 +412,17 @@ impl Layoutable for Element {
         let scroll_chain = self.current_scroll_chain();
         let scroll_chain_moved =
             std::mem::replace(&mut self.last_scroll_chain, scroll_chain) != scroll_chain;
+        let is_in_moved_context = self.is_in_moved_context();
         let context_moved = (scroll_chain_moved
-            || !self.parent_clip_matches_current_placement(placement)
+            || is_in_moved_context
+            || !self.inherited_clip_matches_current_placement(placement)
             || (!self.children.is_empty()
                 && !rect_approx_eq(
                     self.last_child_hit_test_clip_rect,
                     Some(self.current_child_hit_test_clip_rect()),
                 )))
-            && self.subtree_reads_placement_context(arena);
+            && self.subtree_reads_placement_context(arena)
+            || self.hangs_from_a_moved_anchor(arena);
         // A new scroll offset of its own moves none of the children, which
         // sit at their scroll-zero positions. Only the interest handed to
         // them and boxes placed against the scroll can change.
@@ -438,6 +441,7 @@ impl Layoutable for Element {
             && self.adopt_paint_cull_scope()
             && (self.children.is_empty() || self.child_paint_cull_matches_last_place())
         {
+            self.register_subtree_anchors(arena);
             if scrolled_only {
                 // The offset changed, so this is not a clean place.
                 with_layout_place_profile(|p| p.place_scrolled_only += 1);
@@ -476,6 +480,12 @@ impl Layoutable for Element {
         });
 
         self.begin_place_scope(placement);
+        // What moves this element can leave some below it where they are, and
+        // still move or clip what is in those.
+        let has_moved_context = is_in_moved_context
+            || context_moved
+            || self.last_layout_placement != Some(placement);
+        Self::set_moved_context(has_moved_context);
         with_layout_place_profile(|profile| {
             profile.node_count += 1;
         });
@@ -498,7 +508,7 @@ impl Layoutable for Element {
                 placement.visual_offset_y,
             );
         });
-        self.register_anchor_snapshot();
+        self.update_anchor_snapshot();
         self.push_ancestor_anchor_scope();
         self.resolve_corner_radii_from_self_box(proposal);
         let max_bw = (self
@@ -579,6 +589,7 @@ impl Layoutable for Element {
             self.run_inline_ifc_root_after_place(arena, placement, child_layout_inner_size.width);
         });
         self.pop_ancestor_anchor_scope();
+        Self::set_moved_context(is_in_moved_context);
         self.end_place_scope();
         self.last_layout_placement = Some(placement);
         self.dirty_flags = self.dirty_flags.without(DirtyPassMask::PLACEMENT);

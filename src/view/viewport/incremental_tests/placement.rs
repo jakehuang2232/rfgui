@@ -64,6 +64,7 @@ fn nested_default_layout_tree(depth: usize, fanout: usize, idx: usize) -> RsxNod
     }
 }
 
+mod anchor_tests;
 mod eligibility_tests;
 mod cached_metadata_tests;
 mod flex_replay_tests;

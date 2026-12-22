@@ -218,7 +218,7 @@ struct EdgeColors {
     bottom: Box<dyn ColorLike>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 /// Resolved clip bounds exposed by [`ElementTrait`] for translation checks.
 ///
 /// Although the value is engine-internal in practice, it is part of the
@@ -543,7 +543,7 @@ fn round_layout_size(width: f32, height: f32) -> Size {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct AnchorSnapshot {
     stable_id: Option<u64>,
     x: f32,
@@ -576,6 +576,11 @@ struct PlacementRuntime {
     viewport_width: f32,
     viewport_height: f32,
     anchors: FxHashMap<String, AnchorSnapshot>,
+    /// Whether one of `anchors` is not where it was after the last place.
+    has_moved_anchor: bool,
+    /// Whether something around the element being placed moved or is clipped
+    /// by something else than after the last place.
+    has_moved_context: bool,
     ancestor_stack: Vec<AnchorSnapshot>,
     child_clip_stack: Vec<Rect>,
     hit_test_clip_stack: Vec<Rect>,
@@ -2101,6 +2106,12 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
             let _ = (owner, arena);
             RetainedAbsoluteClipModeWitness::Normal
         }
+    }
+
+    /// Whether something below this host can show while the host does not.
+    #[doc(hidden)]
+    fn lets_out_descendant(&self) -> bool {
+        false
     }
 
     /// Whether this host's ordinary-then-overflow child traversal is an exact
@@ -4906,6 +4917,8 @@ impl ElementInlineIfcRolloutPackages {
 pub struct Element {
     core: ElementCore,
     anchor_name: Option<AnchorName>,
+    /// This element as an anchor of that name, as of the last place.
+    placed_anchor: Option<Box<AnchorSnapshot>>,
     debug_type: DebugType,
     pub(crate) layout_state: crate::view::layout::LayoutState,
     intrinsic_size_is_percent_base: bool,
@@ -5007,6 +5020,9 @@ pub struct Element {
     last_layout_proposal: Option<LayoutProposal>,
     flex_info: Option<Box<crate::view::layout::FlexLayoutInfo>>,
     has_absolute_descendant_for_hit_test: bool,
+    /// Whether an `AnchorParent` clip lets a descendant out of this element,
+    /// as of the last place.
+    lets_out_descendant: bool,
     /// Of a long child list, the children a hit can land in, in child order,
     /// as of the last place; `None` means all of them.
     hit_test_children: Option<Box<[crate::view::node_arena::NodeKey]>>,
@@ -6230,6 +6246,11 @@ impl ElementTrait for Element {
             ClipMode::Viewport => RetainedAbsoluteClipModeWitness::ViewportDeferred,
             ClipMode::AnchorParent => RetainedAbsoluteClipModeWitness::AnchorParentEscape,
         }
+    }
+
+    fn lets_out_descendant(&self) -> bool {
+        // The back of a face hides everything on it.
+        self.lets_out_descendant && !self.backface_culled
     }
 
     fn tick_post_layout_animation_frame(&mut self, now: crate::time::Instant) -> DirtyFlags {

@@ -642,6 +642,7 @@ impl Element {
                 ElementCore::new_with_id(id, x, y, width, height)
             },
             anchor_name: None,
+            placed_anchor: None,
             debug_type: DebugType::empty(),
             layout_state: crate::view::layout::LayoutState::new(x, y, width, height),
             intrinsic_size_is_percent_base: true,
@@ -729,6 +730,7 @@ impl Element {
             last_layout_proposal: None,
             flex_info: None,
             has_absolute_descendant_for_hit_test: false,
+            lets_out_descendant: false,
             hit_test_children: None,
             absolute_clip_rect: None,
             anchor_parent_clip_rect: None,
@@ -879,6 +881,7 @@ impl Element {
 
     pub fn set_anchor_name(&mut self, name: Option<AnchorName>) {
         self.anchor_name = name;
+        self.placed_anchor = None;
         self.mark_place_dirty();
     }
 
