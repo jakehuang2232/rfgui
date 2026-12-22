@@ -38,6 +38,11 @@ fn install_resource_scene(viewport: &mut Viewport) -> ResourceScene {
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(ScrollDirection::Vertical),
     );
+    // Scrolled content alone is drawn directly; this gives it a target.
+    style.set_transform(Transform::new([Translate::xy(
+        Length::px(0.0),
+        Length::px(0.0),
+    )]));
     root.apply_style(style);
     let root = commit_element(&mut arena, Box::new(root));
     let mut image = Image::new_with_id(0xc4_7002, source);
@@ -105,13 +110,13 @@ fn check_resource_retention(
     viewport: &Viewport,
     observed: &crate::view::viewport::SingleViewportFrameObservation,
     dpr: u32,
-    action: RetainedSurfaceCompileAction,
+    action: DebugSurfaceAction,
 ) {
     assert_eq!(observed.actions, [action]);
-    assert_eq!(observed.texture_bytes, 20 * 32 * 4 * u64::from(dpr * dpr));
     assert_eq!(observed.color_targets.len(), 1);
     let (key, desc) = &observed.color_targets[0];
     assert_eq!((desc.width(), desc.height()), (20 * dpr, 32 * dpr));
+    assert_eq!(observed.texture_bytes, 20 * 32 * 4 * u64::from(dpr * dpr));
     assert!(viewport.has_compatible_persistent_render_target(*key, desc));
 }
 
@@ -204,9 +209,9 @@ fn run_resource_transitions() -> Result<(), String> {
                 &observed,
                 dpr,
                 if frame % 2 == 0 {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 },
             );
         }
@@ -275,9 +280,9 @@ fn native_single_viewport_completion_after_freeze_waits_until_next_frame() -> Re
                 &observed,
                 dpr,
                 if frame % 2 == 0 {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 },
             );
         }

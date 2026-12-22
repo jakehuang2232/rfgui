@@ -229,9 +229,9 @@ fn look<P: PropertySource>(
                 (view.scale, Some(root.source), clip)
             }
             Some(outer) => {
-                // The whole chain: the clips above the receiver's boundary
-                // apply to this content as well.
-                let clip = clip_below(resolver, surface.boundary, None);
+                // The clips from the receiver's boundary on are in what is
+                // visible of it. They do not move with it.
+                let clip = clip_below(resolver, surface.boundary, surfaces[outer].boundary);
                 (views[outer].scale, views[outer].visible, clip)
             }
         };

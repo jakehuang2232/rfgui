@@ -1,12 +1,10 @@
 use super::buffer_resource::{BufferDesc, BufferHandle, BufferResource};
 use super::frame_graph::{
     AttachmentLoadOp, AttachmentTarget, ColorAlphaEffect, CopyConversion, FrameGraphError,
-    FullTargetCopy, GraphicsColorAttachmentDescriptor,
-    GraphicsColorAttachmentOps, GraphicsDepthAspectDescriptor,
-    GraphicsDepthStencilAttachmentDescriptor, GraphicsPassMergePolicy,
-    GraphicsStencilAspectDescriptor, PassDescriptor, PassResourceUsage, ResourceHandle,
-    ResourceLifetime, ResourceMetadata, ResourceUsage, SampleCountPolicy, ScissorPolicy,
-    ViewportPolicy,
+    FullTargetCopy, GraphicsColorAttachmentDescriptor, GraphicsColorAttachmentOps,
+    GraphicsDepthAspectDescriptor, GraphicsDepthStencilAttachmentDescriptor,
+    GraphicsPassMergePolicy, GraphicsStencilAspectDescriptor, PassDescriptor, PassResourceUsage,
+    ResourceHandle, ResourceLifetime, ResourceMetadata, ResourceUsage, SampleCountPolicy,
 };
 use super::slot::{InSlot, OutSlot, ResourceType};
 use super::texture_resource::{TextureDesc, TextureHandle, TextureResource};
@@ -84,12 +82,7 @@ pub(crate) struct PassBuilderState<'a> {
 
 impl<'a> PassBuilderState<'a> {
     fn push_usage(&mut self, resource: ResourceHandle, usage: ResourceUsage) {
-        self.usages.push(PassResourceUsage {
-            resource,
-            usage,
-            read_version: None,
-            write_version: None,
-        });
+        self.usages.push(PassResourceUsage { resource, usage });
     }
 
     fn bind_read_usage<R: UsageTrackedResource, Tag>(
@@ -170,8 +163,6 @@ impl<'a> PassBuilderState<'a> {
         self.textures.push(desc);
         self.texture_metadata.push(ResourceMetadata {
             stable_key: stable_key.map(super::frame_graph::PersistentTextureKey::Generic),
-            kind: super::frame_graph::ResourceKind::Texture,
-            allocation_class: super::frame_graph::AllocationClass::Texture,
             lifetime,
         });
         self.push_usage(ResourceHandle::Texture(handle), ResourceUsage::Produced);
@@ -192,8 +183,6 @@ impl<'a> PassBuilderState<'a> {
         self.buffers.push(desc);
         self.buffer_metadata.push(ResourceMetadata {
             stable_key: stable_key.map(super::frame_graph::PersistentTextureKey::Generic),
-            kind: super::frame_graph::ResourceKind::Buffer,
-            allocation_class: super::frame_graph::AllocationClass::Buffer,
             lifetime,
         });
         self.push_usage(ResourceHandle::Buffer(handle), ResourceUsage::Produced);
@@ -498,14 +487,6 @@ impl<'a, 'b> GraphicsPassBuilder<'a, 'b> {
                 super::frame_graph::PassDetails::Graphics(Default::default());
         }
         Self { state }
-    }
-
-    pub fn set_viewport_policy(&mut self, policy: ViewportPolicy) {
-        self.state.descriptor.graphics_mut().viewport_policy = policy;
-    }
-
-    pub fn set_scissor_policy(&mut self, policy: ScissorPolicy) {
-        self.state.descriptor.graphics_mut().scissor_policy = policy;
     }
 
     pub fn set_graphics_merge_policy(&mut self, policy: GraphicsPassMergePolicy) {

@@ -24,14 +24,14 @@ pub enum GradientKindGpu {
 
 /// Packed gradient stop layout matching the WGSL storage buffer element.
 /// 32 bytes stride: `color: vec4<f32>`, `pos: vec4<f32>` (.x is position).
-#[derive(Default, Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Default, Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable, PartialEq)]
 #[repr(C)]
 pub struct GradientStopGpu {
     pub color: [f32; 4],
     pub pos: [f32; 4],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GradientPaint {
     pub kind: GradientKindGpu,
     /// Linear: [p0.x, p0.y, p1.x, p1.y] in local paint-box pixels (pre-scale).
@@ -53,7 +53,7 @@ impl Default for GradientPaint {
     }
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct RectPassParams {
     pub position: [f32; 2],
     pub size: [f32; 2],
@@ -389,14 +389,6 @@ pub struct DrawRectOutput {
 const OPAQUE_RECT_DEPTH_BUCKETS: u32 = 1 << 20;
 
 impl DrawRectPass {
-    pub(crate) fn draw_rect_input_mut(&mut self) -> &mut DrawRectInput {
-        &mut self.input
-    }
-
-    pub(crate) fn draw_rect_output_mut(&mut self) -> &mut DrawRectOutput {
-        &mut self.output
-    }
-
     pub fn new(params: RectPassParams, input: DrawRectInput, output: DrawRectOutput) -> Self {
         Self {
             params,
@@ -565,11 +557,6 @@ impl RectRunPass {
         self.rects.push(rect.into_run_rect());
         Ok(())
     }
-
-    /// The name each rectangle had as a pass of its own, for batch traces.
-    pub(crate) fn rect_trace_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.rects.iter().map(RunRect::trace_name)
-    }
 }
 
 impl RunRect {
@@ -587,43 +574,6 @@ impl RunRect {
             RectShaderVariant::Opaque
         } else {
             RectShaderVariant::Alpha
-        }
-    }
-
-    fn trace_name(&self) -> &'static str {
-        match (self.variant(), self.stencil_mode) {
-            (RectShaderVariant::Alpha, RectStencilMode::Increment { .. }) => {
-                "DrawRectPass::StencilIncrement"
-            }
-            (RectShaderVariant::Alpha, RectStencilMode::Decrement { .. }) => {
-                "DrawRectPass::StencilDecrement"
-            }
-            (RectShaderVariant::Alpha, RectStencilMode::Test { .. }) => match self.render_mode {
-                RectRenderMode::Combined => "DrawRectPass::StencilTestCombined",
-                RectRenderMode::FillOnly => "DrawRectPass::StencilTestFill",
-                RectRenderMode::BorderOnly => "DrawRectPass::StencilTestBorder",
-            },
-            (RectShaderVariant::Alpha, RectStencilMode::Disabled) => match self.render_mode {
-                RectRenderMode::Combined => "DrawRectPass::Combined",
-                RectRenderMode::FillOnly => "DrawRectPass::FillOnly",
-                RectRenderMode::BorderOnly => "DrawRectPass::BorderOnly",
-            },
-            (RectShaderVariant::Opaque, RectStencilMode::Increment { .. }) => {
-                "OpaqueRectPass::StencilIncrement"
-            }
-            (RectShaderVariant::Opaque, RectStencilMode::Decrement { .. }) => {
-                "OpaqueRectPass::StencilDecrement"
-            }
-            (RectShaderVariant::Opaque, RectStencilMode::Test { .. }) => match self.render_mode {
-                RectRenderMode::Combined => "OpaqueRectPass::StencilTestCombined",
-                RectRenderMode::FillOnly => "OpaqueRectPass::StencilTestFill",
-                RectRenderMode::BorderOnly => "OpaqueRectPass::StencilTestBorder",
-            },
-            (RectShaderVariant::Opaque, RectStencilMode::Disabled) => match self.render_mode {
-                RectRenderMode::Combined => "OpaqueRectPass::Combined",
-                RectRenderMode::FillOnly => "OpaqueRectPass::FillOnly",
-                RectRenderMode::BorderOnly => "OpaqueRectPass::BorderOnly",
-            },
         }
     }
 

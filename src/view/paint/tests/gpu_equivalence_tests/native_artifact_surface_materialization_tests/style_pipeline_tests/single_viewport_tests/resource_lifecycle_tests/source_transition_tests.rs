@@ -102,6 +102,10 @@ fn native_single_viewport_resource_sources_stay_retained_through_preparation() -
                 PropertyId::ScrollDirection,
                 ParsedValue::ScrollDirection(ScrollDirection::Vertical),
             );
+            root_style.set_transform(Transform::new([Translate::xy(
+                Length::px(0.0),
+                Length::px(0.0),
+            )]));
             root.apply_style(root_style);
             let root = commit_element(&mut arena, Box::new(root));
             let mut host_style = sized_grid(20.0, 32.0);
@@ -224,9 +228,9 @@ fn native_single_viewport_resource_sources_stay_retained_through_preparation() -
                     &observed,
                     dpr,
                     if reuse {
-                        RetainedSurfaceCompileAction::Reuse
+                        DebugSurfaceAction::Reuse
                     } else {
-                        RetainedSurfaceCompileAction::Reraster
+                        DebugSurfaceAction::Reraster
                     },
                 );
                 if reuse {

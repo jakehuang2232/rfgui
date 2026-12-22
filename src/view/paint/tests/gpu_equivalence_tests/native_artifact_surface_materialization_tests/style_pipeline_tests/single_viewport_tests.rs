@@ -44,9 +44,9 @@ fn run_single_viewport_frames() -> Result<(), String> {
             assert_eq!(observed.frame_number, frame as u64 + 1);
             assert!(viewport.node_arena().get(root).is_some());
             let expected = if frame == 0 {
-                RetainedSurfaceCompileAction::Reraster
+                DebugSurfaceAction::Reraster
             } else {
-                RetainedSurfaceCompileAction::Reuse
+                DebugSurfaceAction::Reuse
             };
             assert_eq!(observed.actions, [expected]);
             assert_eq!(observed.texture_bytes, 20 * 16 * 4 * u64::from(dpr * dpr));

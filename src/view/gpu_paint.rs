@@ -1,5 +1,5 @@
 //! Immutable, engine-scheduled GPU paint. A source owns only its declared
-//! offscreen output. Scene clips, transforms and effects belong to the compiler.
+//! offscreen output. Scene clips, transforms and effects belong to the scene.
 //! The initial protocol supports one triangle-list draw, one vertex stream and
 //! one uniform block. External textures, queues, callbacks and storage writes
 //! are deliberately outside this protocol: they need explicit dependencies.
@@ -327,10 +327,7 @@ impl GpuPaintSource {
             })
     }
     pub(crate) fn key(&self) -> crate::view::frame_graph::PersistentTextureKey {
-        crate::view::frame_graph::PersistentTextureKey::retained(
-            crate::view::frame_graph::RetainedTextureRole::GpuSourceColor,
-            self.id.get(),
-        )
+        crate::view::frame_graph::PersistentTextureKey::GpuSource(self.id.get())
     }
     pub(crate) fn descriptor(
         &self,

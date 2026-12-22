@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn custom_leaf_typed_adapter_records_canonical_fill_and_compiles() {
+fn custom_leaf_typed_adapter_records_canonical_fill() {
     let host = CustomLeafPaintHost::fill(0x8f10);
     let expected = host.bounds;
     let (arena, root, properties, generations) = custom_leaf_fixture(host);
@@ -14,24 +14,12 @@ fn custom_leaf_typed_adapter_records_canonical_fill_and_compiles() {
     assert_eq!(artifact.chunks[0].id.phase, PaintNodePhase::BeforeChildren);
     assert_eq!(artifact.chunks[0].id.slot, 0);
     assert_eq!(artifact.chunks[0].id.role, PaintChunkRole::SelfDecoration);
-    assert!(matches!(
-        artifact.ops.as_slice(),
-        [PaintOp::DrawRect(rect)]
-            if rect.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-    ));
-    let graph = compiled_whole_frame_graph(&artifact);
-    let rects = graph.test_rect_pass_snapshots();
-    let [rect] = rects.as_slice() else {
-        panic!("custom fill must compile to exactly one rect pass")
+    let [PaintOp::DrawRect(rect)] = artifact.ops.as_slice() else {
+        panic!("a custom fill is one rectangle: {:?}", artifact.ops)
     };
-    assert_eq!(
-        rect.position_bits,
-        [expected.x, expected.y].map(f32::to_bits)
-    );
-    assert_eq!(
-        rect.size_bits,
-        [expected.width, expected.height].map(f32::to_bits)
-    );
-    assert_eq!(rect.opacity_bits, 1.0_f32.to_bits());
-    assert_eq!(rect.fill_color_bits[3], 0.75_f32.to_bits());
+    assert_eq!(rect.mode, RectRenderMode::FillOnly);
+    assert_eq!(rect.params.position, [expected.x, expected.y]);
+    assert_eq!(rect.params.size, [expected.width, expected.height]);
+    assert_eq!(rect.params.opacity, 1.0);
+    assert_eq!(rect.params.fill_color[3], 0.75);
 }

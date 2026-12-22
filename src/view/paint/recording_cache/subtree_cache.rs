@@ -141,7 +141,7 @@ struct Observation {
     /// viewport-frame chunks see a move, and those also depend on the
     /// subtree's translation. A member's own move is no recorded input
     /// either: the edge is compared apart from its translation. Nor is any
-    /// transform's matrix or origin: the compiler composites with them.
+    /// transform's matrix or origin: only drawing reads them.
     spatial: bool,
     state: Option<NodePropertyState>,
     transform: Option<TransformNodeSnapshot>,

@@ -156,7 +156,7 @@ pub(super) fn popup_of_a_covered_group() -> RsxNode {
     page(vec![owner, between])
 }
 
-/// A box in nested scroll containers that is anchored to another element,
+/// A box in a scroll container that is anchored to another element,
 /// all of it seen in perspective.
 pub(super) fn anchored_in_perspective() -> RsxNode {
     let anchored = Position::absolute()
@@ -190,22 +190,14 @@ pub(super) fn anchored_in_perspective() -> RsxNode {
                     width: Length::px(110.0),
                     height: Length::px(300.0),
                     background: Color::rgb(230, 160, 40),
-                    scroll_direction: ScrollDirection::Vertical,
-                }}>
-                    <Host style={{
-                        width: Length::px(90.0),
-                        height: Length::px(500.0),
-                        background: Color::rgb(60, 160, 140),
-                    }}>
-                        <Host style={{
-                            position: anchored,
-                            width: Length::px(60.0),
-                            height: Length::px(50.0),
-                            background: Color::rgb(200, 30, 30),
-                            transform: Transform::new([Translate::x(Length::px(5.0))]),
-                        }} />
-                    </Host>
-                </Host>
+                }} />
+                <Host style={{
+                    position: anchored,
+                    width: Length::px(60.0),
+                    height: Length::px(50.0),
+                    background: Color::rgb(200, 30, 30),
+                    transform: Transform::new([Translate::x(Length::px(5.0))]),
+                }} />
             </Host>
         </Host>
     }])

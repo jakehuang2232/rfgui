@@ -19,9 +19,8 @@ pub struct GraphicsPassContext {
 ///
 /// Logical scissors still require viewport scaling and target-origin
 /// subtraction. Target-physical scissors have already been projected into the
-/// destination texture and must not be transformed a second time. This is a
-/// value-space distinction, not a derivation proof; the C3b raster planner owns
-/// the future production construction of `TargetPhysical` values.
+/// destination texture and must not be transformed a second time. The list a
+/// scene draws a target with carries `TargetPhysical` values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsPassScissor {
     Logical([u32; 4]),
@@ -130,32 +129,26 @@ pub struct TextureRef {
 }
 
 impl TextureRef {
-    #[allow(dead_code)]
     pub fn uv_offset_x(&self) -> f32 {
         self.logical_origin_x as f32 / self.physical_width.max(1) as f32
     }
 
-    #[allow(dead_code)]
     pub fn uv_offset_y(&self) -> f32 {
         self.logical_origin_y as f32 / self.physical_height.max(1) as f32
     }
 
-    #[allow(dead_code)]
     pub fn uv_scale_x(&self) -> f32 {
         self.logical_width as f32 / self.physical_width.max(1) as f32
     }
 
-    #[allow(dead_code)]
     pub fn uv_scale_y(&self) -> f32 {
         self.logical_height as f32 / self.physical_height.max(1) as f32
     }
 
-    #[allow(dead_code)]
     pub fn logical_size(&self) -> (u32, u32) {
         (self.logical_width, self.logical_height)
     }
 
-    #[allow(dead_code)]
     pub fn physical_size(&self) -> (u32, u32) {
         (self.physical_width, self.physical_height)
     }
@@ -290,18 +283,6 @@ struct PersistentRenderTargetBinding {
     last_used_epoch: u64,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PersistentRenderTargetObservation {
-    pub(crate) stable_key: PersistentTextureKey,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) format: wgpu::TextureFormat,
-    pub(crate) dimension: wgpu::TextureDimension,
-    pub(crate) sample_count: u32,
-    pub(crate) last_used_epoch: u64,
-}
-
 impl OffscreenRenderTargetPool {
     const MAX_ENTRIES: usize = 64;
     const MAX_TOTAL_PIXELS: u64 = 16_000_000;
@@ -405,7 +386,6 @@ impl OffscreenRenderTargetPool {
         }
     }
 
-    #[allow(dead_code)] // C2b build-time reuse decision consumes this read-only query.
     pub fn has_compatible_persistent(
         &self,
         stable_key: PersistentTextureKey,
@@ -416,35 +396,6 @@ impl OffscreenRenderTargetPool {
             .get(&stable_key)
             .and_then(|binding| self.entries.get(&binding.entry_id))
             .is_some_and(|entry| entry.compatibility.matches_desc(desc, sample_count))
-    }
-
-    pub fn release_persistent_pair(&mut self, color_key: PersistentTextureKey) -> bool {
-        let mut released = self.release_persistent(color_key);
-        if let Some(depth_key) = color_key.depth_stencil() {
-            released |= self.release_persistent(depth_key);
-        }
-        released
-    }
-
-    #[cfg(test)]
-    pub(crate) fn persistent_resident_observations(
-        &self,
-    ) -> Vec<PersistentRenderTargetObservation> {
-        self.persistent_bindings
-            .iter()
-            .filter_map(|(&stable_key, binding)| {
-                let entry = self.entries.get(&binding.entry_id)?;
-                Some(PersistentRenderTargetObservation {
-                    stable_key,
-                    width: entry.compatibility.width,
-                    height: entry.compatibility.height,
-                    format: entry.compatibility.format,
-                    dimension: entry.compatibility.dimension,
-                    sample_count: entry.compatibility.sample_count,
-                    last_used_epoch: binding.last_used_epoch,
-                })
-            })
-            .collect()
     }
 
     pub fn clear(&mut self) {
@@ -805,7 +756,7 @@ impl OffscreenRenderTargetPool {
         }
     }
 
-    fn release_persistent(&mut self, stable_key: PersistentTextureKey) -> bool {
+    pub(crate) fn release_persistent(&mut self, stable_key: PersistentTextureKey) -> bool {
         let Some(binding) = self.persistent_bindings.remove(&stable_key) else {
             return false;
         };
@@ -923,7 +874,7 @@ pub(crate) fn resolve_texture_ref_with_view(
     (resolved, Some(bundle.view))
 }
 
-/// The size of a texture the compiler bound to an external target. The target
+/// The size of a texture the schedule bound to an external target. The target
 /// is exactly the declared size, so content and allocation sizes agree. Needs
 /// no view, so it also answers before the target is acquired.
 fn bound_texture_ref(ctx: &impl FrameResourceContext, handle: TextureHandle) -> Option<TextureRef> {
@@ -978,7 +929,6 @@ pub(crate) fn render_target_bundle(
     Some(bundle)
 }
 
-#[allow(dead_code)]
 pub(crate) fn render_target_ref(
     ctx: &mut impl FrameResourceContext,
     handle: TextureHandle,
@@ -989,15 +939,6 @@ pub(crate) fn render_target_ref(
     Some(render_target_bundle(ctx, handle)?.texture_ref)
 }
 
-#[allow(dead_code)]
-pub(crate) fn render_target_logical_size(
-    ctx: &mut impl FrameResourceContext,
-    handle: TextureHandle,
-) -> Option<(u32, u32)> {
-    Some(render_target_ref(ctx, handle)?.logical_size())
-}
-
-#[allow(dead_code)]
 pub(crate) fn render_target_physical_size(
     ctx: &mut impl FrameResourceContext,
     handle: TextureHandle,

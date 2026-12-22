@@ -26,7 +26,6 @@ struct Capture {
     submits: usize,
     presents: usize,
     frame_counts: [usize; 3],
-    surface_forwarding: bool,
 }
 
 pub fn set_surface(compact: bool, width: u32, height: u32) {
@@ -35,10 +34,6 @@ pub fn set_surface(compact: bool, width: u32, height: u32) {
         c.width = width;
         c.height = height;
     });
-}
-
-pub fn set_surface_forwarding(enabled: bool) {
-    CAPTURE.with_borrow_mut(|c| c.surface_forwarding = enabled);
 }
 
 thread_local! {
@@ -109,9 +104,8 @@ pub fn finish() -> Option<String> {
 
 fn report(c: &Capture) -> String {
     let mut out = format!(
-        "{{\"compact\":{},\"surface_forwarding\":{},\"surface_px\":[{},{}],\"timed\":{},\"frames\":{},\"invalid_frames\":{},\"builds\":{},\"submits\":{},\"presents\":{},\"phases\":{{",
+        "{{\"compact\":{},\"surface_px\":[{},{}],\"timed\":{},\"frames\":{},\"invalid_frames\":{},\"builds\":{},\"submits\":{},\"presents\":{},\"phases\":{{",
         c.compact,
-        c.surface_forwarding,
         c.width,
         c.height,
         c.timed,

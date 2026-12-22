@@ -3,7 +3,7 @@ use crate::view::frame_graph::PrepareContext;
 use crate::view::frame_graph::slot::{InSlot, OutSlot};
 use crate::view::frame_graph::texture_resource::TextureResource;
 use crate::view::frame_graph::{
-    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, GraphicsRecordContext,
+    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
@@ -51,7 +51,7 @@ pub struct TextureCompositeRunPass {
     prepared: Vec<Option<PreparedComposite>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextureCompositeParams {
     pub bounds: [f32; 4],
     pub quad_positions: Option<[[f32; 2]; 4]>,
@@ -973,184 +973,6 @@ fn render_target_pixel_preserving(
 
 #[cfg(test)]
 mod sampling_tests;
-
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-pub(crate) fn composite_immediate(
-    ctx: &mut GraphicsRecordContext<'_, '_>,
-    source_view: &wgpu::TextureView,
-    mask_view: Option<&wgpu::TextureView>,
-    offscreen_view: Option<&wgpu::TextureView>,
-    offscreen_msaa_view: Option<&wgpu::TextureView>,
-    target_size: (u32, u32),
-    bounds: [f32; 4],
-    scissor_rect_physical: Option<[u32; 4]>,
-    use_mask: bool,
-    opacity: f32,
-) {
-    let Some(device) = ctx.viewport.device().cloned() else {
-        return;
-    };
-    let format = ctx.viewport.offscreen_format();
-    let resource_scope_id = ctx.viewport.render_resource_scope_id();
-    let sample_count = if offscreen_msaa_view.is_some() {
-        ctx.viewport.msaa_sample_count()
-    } else {
-        1
-    };
-    with_texture_composite_resources_cache(|cache| {
-        let cache_key = texture_composite_resources_key(resource_scope_id, format, sample_count);
-        let resources = cache.get_or_insert_with(cache_key, || {
-            create_resources(&device, resource_scope_id, format, sample_count)
-        });
-        if !texture_composite_resources_match(resources, resource_scope_id, format, sample_count) {
-            *resources = create_resources(&device, resource_scope_id, format, sample_count);
-        }
-
-        let uniform = TextureCompositeUniform::new(
-            &TextureCompositeParams {
-                use_mask,
-                opacity,
-                ..Default::default()
-            },
-            [0.0, 0.0],
-        );
-        let uniform_buffer = super::create_transient_buffer(
-            &device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("TextureComposite Immediate Uniform"),
-                contents: bytemuck::bytes_of(&uniform),
-                usage: wgpu::BufferUsages::UNIFORM,
-            },
-        );
-        let (vertices, indices) = quad_for_bounds(
-            bounds,
-            target_size.0 as f32,
-            target_size.1 as f32,
-            [0.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0, 1.0, 1.0],
-        );
-        let vertex_buffer = super::create_transient_buffer(
-            &device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("TextureComposite Immediate Vertex"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        );
-        let index_buffer = super::create_transient_buffer(
-            &device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("TextureComposite Immediate Index"),
-                contents: bytemuck::cast_slice(&indices),
-                usage: wgpu::BufferUsages::INDEX,
-            },
-        );
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("TextureComposite Immediate Bind Group"),
-            layout: &resources.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(mask_view.unwrap_or(source_view)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&resources.linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &uniform_buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE),
-                    }),
-                },
-            ],
-        });
-
-        let msaa_enabled = sample_count > 1;
-        if offscreen_view.is_none() && !ctx.viewport.acquire_frame_surface() {
-            return;
-        }
-        let Some(parts) = ctx.viewport.frame_parts() else {
-            return;
-        };
-        let surface_resolve = if msaa_enabled {
-            parts.resolve_view
-        } else {
-            None
-        };
-        let (color_view, resolve_target) = match (offscreen_view, offscreen_msaa_view) {
-            (Some(resolve_view), Some(msaa_view)) => (msaa_view, Some(resolve_view)),
-            (Some(resolve_view), None) => (resolve_view, None),
-            (None, _) => {
-                let Some(view) = parts.view else {
-                    return;
-                };
-                (view, surface_resolve)
-            }
-        };
-        let mut pass = parts
-            .encoder
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("TextureComposite Immediate"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                    resolve_target,
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-        encode_raw_pass(
-            &mut pass,
-            &resources.pipeline_no_depth,
-            &bind_group,
-            &vertex_buffer,
-            &index_buffer,
-            target_size,
-            scissor_rect_physical,
-            None,
-        );
-    });
-}
-
-fn encode_raw_pass(
-    pass: &mut wgpu::RenderPass<'_>,
-    pipeline: &wgpu::RenderPipeline,
-    bind_group: &wgpu::BindGroup,
-    vertex_buffer: &wgpu::Buffer,
-    index_buffer: &wgpu::Buffer,
-    target_size: (u32, u32),
-    scissor_rect_physical: Option<[u32; 4]>,
-    stencil_clip_id: Option<u8>,
-) {
-    if let Some([x, y, w, h]) = scissor_rect_physical {
-        pass.set_scissor_rect(x, y, w, h);
-    } else {
-        pass.set_scissor_rect(0, 0, target_size.0, target_size.1);
-    }
-    if let Some(clip_id) = stencil_clip_id {
-        pass.set_stencil_reference(clip_id as u32);
-    } else {
-        pass.set_stencil_reference(0);
-    }
-    pass.set_pipeline(pipeline);
-    // The one uniform sits at the start of its buffer.
-    pass.set_bind_group(0, bind_group, &[0]);
-    pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-    pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-    pass.draw_indexed(0..6, 0, 0..1);
-}
 
 fn create_resources(
     device: &wgpu::Device,

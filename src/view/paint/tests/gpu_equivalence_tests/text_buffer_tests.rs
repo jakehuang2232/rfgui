@@ -1,20 +1,11 @@
+use super::rect_instancing_tests::TextGpuCleanup;
 use super::*;
+use crate::view::frame_graph::render_command::DrawText;
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcInput, InlineIfcItem, InlineIfcLayoutOptions,
     InlineIfcSourceId, InlineIfcStyle,
 };
-use crate::view::render_pass::text_pass::{
-    TextInput, TextOutput, TextPassPreparedFragment, TextPassPreparedParams, TextPreparedInputPass,
-};
-
-// Release thread-local GPU objects before wgpu's own thread-local teardown,
-// including when a pixel assertion panics (same lifetime as other Text gates).
-struct TextGpuCleanup;
-impl Drop for TextGpuCleanup {
-    fn drop(&mut self) {
-        crate::view::render_pass::text_pass::clear_text_resources_cache();
-    }
-}
+use crate::view::render_pass::text_pass::{TextPassPreparedFragment, TextPassPreparedParams};
 
 fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPreparedParams {
     let color = if row == 0 {
@@ -68,7 +59,7 @@ fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPrepare
 
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn native_text_globals_reuse_buffers_without_overwriting_other_passes() -> Result<(), String> {
+fn native_text_globals_reuse_buffers_without_overwriting_other_text() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let gpu = gpu.as_ref().expect("native graphics context");
     let _cleanup = TextGpuCleanup;
@@ -100,18 +91,14 @@ fn native_text_globals_reuse_buffers_without_overwriting_other_passes() -> Resul
             let size = [width * dpr, 64 * dpr];
             let mut cold_buffers = None;
             for warm in [false, true] {
-                let (mut graph, ctx, target) =
-                    transformed_graph_prelude_with_size(dpr as f32, None, size);
+                let (mut graph, list, target) = target_graph(size, FORMAT);
                 for row in 0..2 {
-                    graph.add_graphics_pass(TextPreparedInputPass::new(
-                        text_params(dpr, row, shift, doubled),
-                        TextInput {
-                            pass_context: ctx.graphics_pass_context(),
-                        },
-                        TextOutput {
-                            render_target: target,
-                        },
-                    ));
+                    let text = DrawText {
+                        params: Arc::new(text_params(dpr, row, shift, doubled)),
+                        origin_translation: Default::default(),
+                        pass_context: pass_context(),
+                    };
+                    graph.draw_text(list, text);
                 }
                 add_present(&mut graph, &target)?;
                 let pixels = render_on_viewport_with_size(
@@ -123,7 +110,7 @@ fn native_text_globals_reuse_buffers_without_overwriting_other_passes() -> Resul
                     size,
                 )?;
                 // Independent color and region assertions prevent an empty
-                // image, or two passes overwriting one another, from becoming
+                // image, or two texts overwriting one another, from becoming
                 // a valid temporal reference. Font raster shape itself is not
                 // this gate's oracle: translations/duplication below use the
                 // first frame of this same path.
@@ -173,7 +160,7 @@ fn native_text_globals_reuse_buffers_without_overwriting_other_passes() -> Resul
                 } else {
                     baseline = Some(pixels);
                 }
-                // Both Text passes share one draw uniform buffer and one
+                // Both texts share one draw uniform buffer and one
                 // fragment buffer, outside the graph's buffer pool.
                 assert!(viewport.frame_buffers_for_test().is_empty());
                 let buffers = viewport
@@ -194,7 +181,7 @@ fn native_text_globals_reuse_buffers_without_overwriting_other_passes() -> Resul
         }
     }
     eprintln!(
-        "Text globals: 2 passes, 6 state pairs, DPR 1/2; each warm frame reuses both Text globals buffers; pixels verified"
+        "Text globals: 2 texts, 6 state pairs, DPR 1/2; each warm frame reuses both Text globals buffers; pixels verified"
     );
     Ok(())
 }

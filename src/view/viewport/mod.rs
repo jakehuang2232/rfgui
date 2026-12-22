@@ -55,21 +55,18 @@ mod lifecycle;
 mod modal_tests;
 mod rect_instances;
 mod render;
-mod scene_targets;
-mod text_globals;
-mod texture_composite_draws;
-#[cfg(test)]
-pub(crate) use render::{
-    AutoArtifactSurfaceEmissionForTest, emit_retained_auto_artifact_surface_for_test,
-};
 #[cfg(test)]
 mod runtime_isolation_tests;
+mod scene_frame;
 pub(crate) mod scene_helpers;
+mod scene_targets;
 mod scroll_transfer;
 #[cfg(test)]
 mod state_queue_tests;
 #[cfg(any())]
 mod tests;
+mod text_globals;
+mod texture_composite_draws;
 pub(crate) mod transitions_tick;
 
 use crate::style::{ColorLike, Cursor, HexColor, PropertyId, Style};
@@ -350,10 +347,6 @@ struct FrameRuntime {
     offscreen_redraw_target: Option<render::downstream_test_support::OffscreenRedrawTarget>,
     #[cfg(feature = "renderer-test-support")]
     fail_next_surface_acquisition: bool,
-    /// A/B switch: leave the surface undescribed, so the compiler never
-    /// renders into the surface in place of the root target.
-    #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
-    surface_forwarding_disabled: bool,
     #[cfg(feature = "renderer-test-support")]
     diagnostics_enabled: bool,
     #[cfg(feature = "renderer-test-support")]
@@ -406,8 +399,15 @@ struct FrameRuntime {
     last_cpu_phases: [f64; 10],
     #[cfg(any(test, feature = "renderer-test-support"))]
     last_completion_phases: [f64; 6],
-    last_frame_graph: Option<FrameGraph>,
-    compile_cache: Option<CachedCompiledGraph>,
+    /// What the last submitted frame drew the scene on, if the surface
+    /// still shows it and nothing else.
+    shown_background: Option<[f32; 4]>,
+    /// The next frame has to be drawn even if it looks the same.
+    draw_required: bool,
+    /// The last frame looked the same as the one before.
+    drew_nothing: bool,
+    #[cfg(any(test, feature = "renderer-test-support"))]
+    drawn_persistent_textures: Vec<(crate::view::frame_graph::PersistentTextureKey, TextureDesc)>,
     /// Holds no GPU objects, so releasing the GPU caches leaves it alone.
     scheduled_cache: crate::view::frame_graph::ScheduledCache,
     debug_overlay_vertices: Vec<super::render_pass::debug_overlay_pass::DebugOverlayVertex>,
@@ -436,8 +436,6 @@ impl FrameRuntime {
             phase_observer: None,
             #[cfg(feature = "renderer-test-support")]
             fail_next_surface_acquisition: false,
-            #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
-            surface_forwarding_disabled: false,
             #[cfg(feature = "renderer-test-support")]
             diagnostics_enabled: false,
             #[cfg(feature = "renderer-test-support")]
@@ -474,8 +472,11 @@ impl FrameRuntime {
             last_cpu_phases: [0.; 10],
             #[cfg(any(test, feature = "renderer-test-support"))]
             last_completion_phases: [0.; 6],
-            last_frame_graph: None,
-            compile_cache: None,
+            shown_background: None,
+            draw_required: false,
+            drew_nothing: false,
+            #[cfg(any(test, feature = "renderer-test-support"))]
+            drawn_persistent_textures: Vec::new(),
             scheduled_cache: crate::view::frame_graph::ScheduledCache::default(),
             debug_overlay_vertices: Vec::new(),
             debug_overlay_indices: Vec::new(),
@@ -617,59 +618,8 @@ fn next_render_resource_scope_id() -> u64 {
 #[cfg(test)]
 mod render_resource_scope_id_tests;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct RetainedSurfaceResidentState {
-    entries: FxHashMap<
-        crate::view::paint::RetainedSurfaceResidentKey,
-        crate::view::paint::RetainedSurfaceRasterStamp,
-    >,
-}
-
-impl RetainedSurfaceResidentState {
-    #[cfg(test)]
-    fn compile_action(
-        &self,
-        stamp: &crate::view::paint::RetainedSurfaceRasterStamp,
-        key: crate::view::frame_graph::PersistentTextureKey,
-        pair_compatible: bool,
-    ) -> crate::view::paint::RetainedSurfaceCompileAction {
-        let resident_key = stamp.identity.resident_key();
-        if pair_compatible
-            && stamp
-                .target
-                .has_canonical_descriptor_pair_for(stamp.identity)
-            && key == stamp.identity.color_key
-            && self.entries.get(&resident_key) == Some(stamp)
-        {
-            crate::view::paint::RetainedSurfaceCompileAction::Reuse
-        } else {
-            crate::view::paint::RetainedSurfaceCompileAction::Reraster
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn retained_surface_compile_action_against_resident_for_test(
-    resident: crate::view::paint::RetainedSurfaceRasterStamp,
-    candidate: &crate::view::paint::RetainedSurfaceRasterStamp,
-) -> crate::view::paint::RetainedSurfaceCompileAction {
-    let mut state = RetainedSurfaceResidentState::default();
-    state
-        .entries
-        .insert(resident.identity.resident_key(), resident);
-    state.compile_action(candidate, candidate.identity.color_key, true)
-}
-
-/// Opaque per-frame ownership proof for the shared retained staging slot.
-/// The generation is private so a renderer can only finish the transaction
-/// reserved by its matching `begin_retained_surface_frame_stage` call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RetainedSurfaceFrameStageOwner {
-    generation: u64,
-}
-
 struct CompositorState {
-    planning_cache: crate::view::paint::PlanningCache,
+    scene_frames: scene_frame::SceneFrames,
     recording_cache: crate::view::paint::RecordingCache,
     property_trees: crate::view::compositor::PropertyTrees,
     paint_generations: crate::view::compositor::PaintGenerationTracker,
@@ -677,21 +627,6 @@ struct CompositorState {
     frame_box_model_cache: std::cell::RefCell<
         FxHashMap<crate::view::node_arena::NodeKey, Vec<super::base_component::BoxModelSnapshot>>,
     >,
-    retained_surfaces: RetainedSurfaceResidentState,
-    /// Compiler-sealed residents staged by this frame, committed once its
-    /// graph executes.
-    pending_retained_surfaces: Option<crate::view::paint::SealedArtifactSurfaceResidentSet>,
-    pending_retained_surface_owner: Option<u64>,
-    active_retained_surface_frame_owner: Option<u64>,
-    next_retained_surface_owner: u64,
-    #[cfg(test)]
-    retained_surface_release_log: Vec<crate::view::frame_graph::PersistentTextureKey>,
-    /// Test-only stand-in for the GPU pool's resident pair after a forced
-    /// graph has been declared successful. It is produced only by
-    /// `finish_retained_surface_transaction(true)` and is cleared by every
-    /// production invalidation path.
-    #[cfg(test)]
-    retained_surface_pair_witnesses: FxHashSet<crate::view::frame_graph::PersistentTextureKey>,
     #[cfg(test)]
     box_model_refresh_stats: std::cell::Cell<BoxModelRefreshStats>,
 }
@@ -708,30 +643,16 @@ struct BoxModelRefreshStats {
 impl CompositorState {
     fn new() -> Self {
         Self {
-            planning_cache: Default::default(),
+            scene_frames: Default::default(),
             recording_cache: Default::default(),
             property_trees: crate::view::compositor::PropertyTrees::default(),
             paint_generations: crate::view::compositor::PaintGenerationTracker::default(),
             frame_box_models: Default::default(),
             frame_box_model_cache: Default::default(),
-            retained_surfaces: RetainedSurfaceResidentState::default(),
-            pending_retained_surfaces: None,
-            pending_retained_surface_owner: None,
-            active_retained_surface_frame_owner: None,
-            next_retained_surface_owner: 1,
-            #[cfg(test)]
-            retained_surface_release_log: Vec::new(),
-            #[cfg(test)]
-            retained_surface_pair_witnesses: FxHashSet::default(),
             #[cfg(test)]
             box_model_refresh_stats: Default::default(),
         }
     }
-}
-
-struct CachedCompiledGraph {
-    topology_key: crate::view::frame_graph::TopologyCacheKey,
-    graph: super::frame_graph::CompiledGraph,
 }
 
 /// Keep custom resource contexts separate from compiled graph slots.

@@ -67,27 +67,6 @@ fn rect_to_scissor_rect(rect: Rect) -> Option<[u32; 4]> {
     exact_logical_scissor_for_rect(rect)
 }
 
-fn intersect_scissor_rects(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(rect), None) | (None, Some(rect)) => Some(rect),
-        (Some([ax, ay, aw, ah]), Some([bx, by, bw, bh])) => {
-            let a_right = ax.saturating_add(aw);
-            let a_bottom = ay.saturating_add(ah);
-            let b_right = bx.saturating_add(bw);
-            let b_bottom = by.saturating_add(bh);
-            let left = ax.max(bx);
-            let top = ay.max(by);
-            let right = a_right.min(b_right);
-            let bottom = a_bottom.min(b_bottom);
-            if right <= left || bottom <= top {
-                return None;
-            }
-            Some([left, top, right - left, bottom - top])
-        }
-    }
-}
-
 /// How far content may end past its box and still fit. Positions and sizes
 /// are summed in different orders, so content that fits can end a rounding
 /// error past the edge; counting that as overflow would clip the box's

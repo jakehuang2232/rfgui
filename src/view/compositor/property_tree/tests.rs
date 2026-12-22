@@ -516,19 +516,6 @@ mod incremental_sync_tests;
 mod incremental_prune_tests;
 
 impl ClipGeometry {
-    /// The same clip moved by whole logical pixels in its own frame.
-    pub(crate) fn translated_for_test(self, dx: u32, dy: u32) -> Self {
-        match self {
-            Self::Viewport([x, y, width, height]) => {
-                Self::Viewport([x + dx, y + dy, width, height])
-            }
-            Self::OwnerLocal(rect) => Self::OwnerLocal(Rect {
-                x: rect.x + dx as f32,
-                y: rect.y + dy as f32,
-                ..rect
-            }),
-        }
-    }
 
     /// The same clip with no width.
     pub(crate) fn emptied_for_test(self) -> Self {

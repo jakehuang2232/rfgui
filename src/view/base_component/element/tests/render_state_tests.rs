@@ -1,58 +1,6 @@
 use super::*;
 
 #[test]
-fn texture_desc_for_logical_bounds_keeps_logical_scale_mapping() {
-    let bounds = super::super::RetainedSurfaceBounds {
-        x: 10.0,
-        y: 20.0,
-        width: 30.0,
-        height: 40.0,
-        corner_radii: [0.0; 4],
-    };
-
-    let unscaled = super::super::texture_desc_for_logical_bounds(
-        bounds,
-        1.0,
-        None,
-        wgpu::TextureFormat::Bgra8Unorm,
-    );
-    let scaled = super::super::texture_desc_for_logical_bounds(
-        bounds,
-        1.0,
-        Some(Mat4::from_scale(Vec3::new(2.0, 2.0, 1.0))),
-        wgpu::TextureFormat::Bgra8Unorm,
-    );
-
-    assert_eq!(unscaled.width(), 30);
-    assert_eq!(unscaled.height(), 40);
-    assert_eq!(scaled.width(), 30);
-    assert_eq!(scaled.height(), 40);
-}
-
-#[test]
-fn layer_subtree_does_not_inherit_ancestor_stencil_clip_id() {
-    let mut ctx = UiBuildContext::new(120, 120, wgpu::TextureFormat::Bgra8Unorm, 1.0);
-    assert_eq!(
-        ctx.graphics_pass_context().stencil_clip_id,
-        None,
-        "fresh build context should not start with an active clip"
-    );
-
-    let pushed = ctx.push_clip_id();
-    assert_eq!(pushed, Some(1), "first pushed clip id should be 1");
-
-    let ancestor_clip = ctx.ancestor_clip_context();
-    let layer_state = ctx.layer_subtree_state_with_ancestor_clip(ancestor_clip);
-    let layer_ctx = UiBuildContext::from_parts(ctx.viewport(), layer_state);
-
-    assert_eq!(
-        layer_ctx.graphics_pass_context().stencil_clip_id,
-        None,
-        "offscreen layer subtree should not inherit ancestor stencil clip id"
-    );
-}
-
-#[test]
 fn zero_opacity_sets_should_paint_false_but_keeps_render() {
     let mut arena = new_test_arena();
     let mut el = Element::new(0.0, 0.0, 100.0, 40.0);

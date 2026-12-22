@@ -151,3 +151,53 @@ fn shadows_sharing_a_template_declare_and_produce_it_once() {
     assert_eq!(graph.test_texture_composite_snapshots().len(), 2);
     assert_eq!(graph.declared_persistent_texture_keys().count(), 1);
 }
+
+#[test]
+fn blur_and_inset_decide_what_a_template_takes() {
+    use crate::view::frame_graph::FrameGraph;
+    for (blur_radius, clip_to_geometry, fills, blurs) in [
+        (0.0005, false, 1, 0),
+        (8.5, false, 1, 2),
+        // The shape itself masks an inset shadow.
+        (7.25, true, 2, 2),
+    ] {
+        let mut graph = FrameGraph::new();
+        let mut spec = spec(20.0);
+        spec.scale_factor = 1.0;
+        spec.params.blur_radius = blur_radius;
+        spec.params.clip_to_geometry = clip_to_geometry;
+        assert!(super::build_shadow_module(&mut graph, spec));
+        let names = pass_names(&graph);
+        let count = |name| names.iter().filter(|&&other| other == name).count();
+        assert_eq!(
+            (count("ShadowFillPass"), count("BlurStagePass")),
+            (fills, blurs),
+            "{blur_radius} {clip_to_geometry}: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shadow_tints_a_template_without_color() {
+    use crate::view::frame_graph::FrameGraph;
+    let mut graph = FrameGraph::new();
+    let colors = [[0.5, 0.25, 0.0, 1.0], [0.0, 0.25, 1.0, 1.0]];
+    for (x, color) in [20.0, 400.0].into_iter().zip(colors) {
+        let mut spec = spec(x);
+        spec.params.color = color;
+        spec.params.opacity = 0.5;
+        assert!(super::build_shadow_module(&mut graph, spec));
+    }
+    let fills = graph.test_graphics_passes::<super::ShadowFillPass>();
+    assert_eq!(fills.len(), 1);
+    assert_eq!(
+        fills[0].test_snapshot().color_bits,
+        [1.0_f32; 4].map(f32::to_bits)
+    );
+    let composites = graph.test_texture_composite_snapshots();
+    let tints: Vec<_> = composites
+        .iter()
+        .map(|composite| composite.nine_patch_tint_bits.unwrap().map(f32::from_bits))
+        .collect();
+    assert_eq!(tints, [[0.25, 0.125, 0.0, 0.5], [0.0, 0.125, 0.5, 0.5]]);
+}

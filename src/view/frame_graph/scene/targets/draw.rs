@@ -240,7 +240,6 @@ fn layer(
             corner_radii: [0.0; 4],
             opacity,
             scissor_rect: None,
-            clear_target: false,
         },
         input: CompositeLayerInput {
             layer: LayerIn::with_handle(texture),

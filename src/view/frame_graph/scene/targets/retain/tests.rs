@@ -117,7 +117,7 @@ impl Nested {
 
     fn frame(&mut self) -> [Use; 2] {
         let uses = self.plan().0;
-        assert_eq!(self.retained.end(true), []);
+        self.retained.end(true);
         uses
     }
 
@@ -216,20 +216,38 @@ fn moving_inside_a_target_draws_it_again() {
 }
 
 #[test]
-fn a_frame_that_is_not_submitted_leaves_nothing_to_reuse() {
+fn a_frame_that_is_not_submitted_only_costs_what_it_drew() {
     let mut nested = Nested::new(1.0);
     nested.frame();
     let textures = nested.textures();
     assert_eq!(nested.plan().0, [Skip, Reuse]);
-    let mut released = nested.retained.end(false);
-    released.sort_by_key(|texture| texture.0);
-    assert_eq!(released, textures);
-    assert_eq!(nested.frame(), [Draw, Draw]);
+    nested.retained.end(false);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
 
-    // Nothing says how the frame ended.
+    // The outer target draws again and still shows the inner one.
+    let content = nested.content[0];
+    nested.world.scene.remove_command(content).unwrap();
+    assert_eq!(nested.plan(), ([Reuse, Draw], vec![]));
+    nested.retained.end(false);
+    // Nothing says how this frame ended.
+    assert_eq!(nested.plan(), ([Reuse, Draw], vec![]));
+    assert_eq!(nested.frame(), [Reuse, Draw]);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    assert_eq!(nested.textures(), textures);
+}
+
+#[test]
+fn only_targets_nothing_shows_make_room() {
+    let mut nested = Nested::new(1.0);
+    nested.frame();
+    let [inner, outer] = nested.textures();
     nested.plan();
-    let (uses, released) = nested.plan();
-    assert_eq!((uses, released.len()), ([Draw, Draw], 2));
+    assert_eq!(nested.retained.release_unshown(), [inner]);
+    assert_eq!(nested.retained.held().collect::<Vec<_>>(), [outer]);
+    nested.retained.end(true);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    nested.fade(nested.inner, 0.5);
+    assert_eq!(nested.frame(), [Draw, Draw]);
 }
 
 #[test]
@@ -315,7 +333,8 @@ fn a_frame_like_the_last_submitted_one_is_not_drawn() {
     nested.retained.end(true);
     assert_eq!(nested.plan().0, [Skip, Reuse]);
     nested.retained.end(false);
-    assert_eq!(nested.frame(), [Draw, Draw]);
+    assert_eq!(nested.frame(), [Skip, Reuse]);
+    assert_eq!(nested.plan_if_needed().0, None);
 }
 
 /// What moved too little to be drawn again is drawn where it is by then, once

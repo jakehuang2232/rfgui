@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn outer_shadow_artifact_owns_ordered_fractional_payload_and_strict_pass_sequence() {
+fn outer_shadows_record_in_order_before_the_decoration() {
     let (arena, root, properties, generations) =
         prepared_shadow_leaf(0x6d10, 1.0, two_outer_shadows(), true);
     let artifact = whole_frame_artifact(&arena, &[root], &properties, &generations);
@@ -24,94 +24,17 @@ fn outer_shadow_artifact_owns_ordered_fractional_payload_and_strict_pass_sequenc
     );
     assert_eq!([shadows[0].shape.x, shadows[0].shape.y], [10.0, 21.0]);
 
-    drop(arena);
-    let mut graph = compiled_whole_frame_graph(&artifact);
-    let snapshot = graph.test_compile_snapshot().unwrap();
-    let payloads = snapshot.pass_payloads();
-    assert!(
-        matches!(payloads, [
-        FramePassTestPayload::ShadowFill(_),
-        FramePassTestPayload::ShadowFill(_),
-        FramePassTestPayload::Clear(_),
-        FramePassTestPayload::TextureComposite(_),
-        FramePassTestPayload::TextureComposite(_),
-        FramePassTestPayload::DrawRect(fill),
-        FramePassTestPayload::DrawRect(border),
-    ] if fill.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-        && border.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::BorderOnly),
-        "payloads={payloads:?}"
-    );
-    let shadow_fills = payloads
-        .iter()
-        .filter_map(|payload| match payload {
-            FramePassTestPayload::ShadowFill(fill) => Some(fill),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(shadow_fills.len(), 2);
-    let mut cleared_fills = 0;
-    for pass in &graph.compiled_graph().unwrap().passes {
-        if pass.descriptor.name.contains("ShadowFillPass") {
-            let crate::view::frame_graph::PassDetails::Graphics(graphics) =
-                &pass.descriptor.details
-            else {
-                panic!("shadow fill must be graphics");
-            };
-            assert_eq!(graphics.color_attachments.len(), 1);
-            assert_eq!(
-                graphics.color_attachments[0].load_op,
-                crate::view::frame_graph::AttachmentLoadOp::Clear([0.; 4])
-            );
-            cleared_fills += 1;
-        }
-    }
-    assert_eq!(
-        cleared_fills, 2,
-        "each fill clears its own template attachment"
-    );
-    // Templates hold color-independent coverage; each shadow tints its own.
-    assert!(
-        shadow_fills
-            .iter()
-            .all(|fill| fill.color_bits == [1.0_f32; 4].map(f32::to_bits))
-    );
-    let tints = payloads
-        .iter()
-        .filter_map(|payload| match payload {
-            FramePassTestPayload::TextureComposite(composite) => composite.nine_patch_tint_bits,
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        tints,
-        vec![
-            Color::rgb(220, 30, 20).to_rgba_f32().map(f32::to_bits),
-            Color::rgb(20, 40, 220).to_rgba_f32().map(f32::to_bits),
-        ]
-    );
-    let first_rect = payloads
-        .iter()
-        .position(|payload| matches!(payload, FramePassTestPayload::DrawRect(_)))
-        .unwrap();
-    assert!(
-        payloads[..first_rect]
-            .iter()
-            .any(|payload| { matches!(payload, FramePassTestPayload::TextureComposite(_)) })
-    );
-    let rect_modes = payloads
-        .iter()
-        .filter_map(|payload| match payload {
-            FramePassTestPayload::DrawRect(rect) => Some(rect.mode),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rect_modes,
-        vec![
-            crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly,
-            crate::view::render_pass::draw_rect_pass::RectRenderMode::BorderOnly,
-        ]
-    );
+    let [
+        PaintOp::PreparedShadow(_),
+        PaintOp::PreparedShadow(_),
+        PaintOp::DrawRect(fill),
+        PaintOp::DrawRect(border),
+    ] = artifact.ops.as_slice()
+    else {
+        panic!("shadows, fill, border: {:?}", artifact.ops);
+    };
+    assert_eq!(fill.mode, RectRenderMode::FillOnly);
+    assert_eq!(border.mode, RectRenderMode::BorderOnly);
 }
 
 #[test]
@@ -254,7 +177,7 @@ fn outer_shadow_owner_native_child_boundaries_record_retained_artifact() {
 
 #[test]
 fn nonzero_blur_outer_shadow_is_auto_recordable() {
-    for (index, blur, expected_blur_stages) in [(0_u64, 0.000_5_f32, 0_usize), (1, 8.5, 2)] {
+    for (index, blur) in [(0, 0.000_5_f32), (1, 8.5)] {
         let shadow = || {
             BoxShadow::new()
                 .color(Color::rgb(30, 90, 210))
@@ -266,8 +189,8 @@ fn nonzero_blur_outer_shadow_is_auto_recordable() {
         let id = 0x6d1f + index;
         let (arena, root, properties, generations) =
             prepared_shadow_leaf(id, 1.0, vec![shadow()], true);
-        let outcome = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
-        let artifact = outcome;
+        let artifact =
+            record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
         let prepared = artifact
             .ops
             .iter()
@@ -277,24 +200,11 @@ fn nonzero_blur_outer_shadow_is_auto_recordable() {
             })
             .expect("blur shadow must be frozen into the artifact");
         assert_eq!(prepared.params.blur_radius.to_bits(), blur.to_bits());
-
-        drop(arena);
-
-        let artifact_graph = compiled_whole_frame_graph(&artifact);
-        assert_eq!(
-            artifact_graph
-                .pass_descriptors()
-                .iter()
-                .filter(|pass| pass.name.ends_with("blur_module::BlurStagePass"))
-                .count(),
-            expected_blur_stages,
-            "blur stages follow the physical blur threshold"
-        );
     }
 }
 
 #[test]
-fn inset_blur_shadow_is_auto_recordable_with_a_mask_fill() {
+fn inset_blur_shadow_is_auto_recordable() {
     let shadow = || {
         BoxShadow::new()
             .color(Color::rgb(180, 40, 90))
@@ -306,8 +216,7 @@ fn inset_blur_shadow_is_auto_recordable_with_a_mask_fill() {
     };
     let (arena, root, properties, generations) =
         prepared_shadow_leaf(0x6d21, 1.0, vec![shadow()], true);
-    let outcome = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
-    let artifact = outcome;
+    let artifact = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
     let prepared = artifact
         .ops
         .iter()
@@ -318,23 +227,4 @@ fn inset_blur_shadow_is_auto_recordable_with_a_mask_fill() {
         .expect("inset blur shadow must be frozen into the artifact");
     assert!(prepared.params.clip_to_geometry);
     assert_eq!(prepared.params.blur_radius.to_bits(), 7.25_f32.to_bits());
-
-    drop(arena);
-
-    let artifact_graph = compiled_whole_frame_graph(&artifact);
-    assert_eq!(
-        artifact_graph
-            .test_graphics_passes::<crate::view::render_pass::shadow_module::ShadowFillPass>()
-            .len(),
-        2,
-        "inset shadow requires one colored shadow fill and one geometry-mask fill"
-    );
-    assert_eq!(
-        artifact_graph
-            .pass_descriptors()
-            .iter()
-            .filter(|pass| pass.name.ends_with("blur_module::BlurStagePass"))
-            .count(),
-        2
-    );
 }

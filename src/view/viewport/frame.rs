@@ -21,6 +21,8 @@ pub(super) struct EndFrameProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FrameDisposition {
     SubmitAndPresent,
+    /// The surface shows the frame already.
+    Unchanged,
     Abort,
 }
 

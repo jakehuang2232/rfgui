@@ -157,7 +157,7 @@ fn resource_infos(input: &ScheduleInput) -> Vec<ResourceInfo> {
                 format_aspects(desc.format()),
                 desc.sample_count(),
             ),
-            ResourceDesc::Buffer(_) => (ResourceKind::Buffer, Aspects::COLOR, 1),
+            ResourceDesc::Buffer => (ResourceKind::Buffer, Aspects::COLOR, 1),
         };
         ResourceInfo {
             id: ResourceId::Declared(decl.id),

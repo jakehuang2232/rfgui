@@ -7,7 +7,7 @@ struct FrameChange {
     rgb: [u8; 3],
     opacity: f32,
     dpr: u32,
-    expected_action: RetainedSurfaceCompileAction,
+    expected_action: DebugSurfaceAction,
     expected_pixel: [u8; 4],
 }
 
@@ -17,7 +17,7 @@ const BASE: FrameChange = FrameChange {
     rgb: [224, 36, 28],
     opacity: 0.5,
     dpr: 1,
-    expected_action: RetainedSurfaceCompileAction::Reraster,
+    expected_action: DebugSurfaceAction::Reraster,
     expected_pixel: [190, 4, 3, 128],
 };
 
@@ -25,14 +25,14 @@ fn content_and_scale_changes() -> Vec<FrameChange> {
     let moved = FrameChange {
         label: "placement only",
         tx: 17.0,
-        expected_action: RetainedSurfaceCompileAction::Reuse,
+        expected_action: DebugSurfaceAction::Reuse,
         ..BASE
     };
     let blue = FrameChange {
         label: "content red to blue",
         rgb: [24, 72, 224],
         expected_pixel: [2, 17, 190, 128],
-        expected_action: RetainedSurfaceCompileAction::Reraster,
+        expected_action: DebugSurfaceAction::Reraster,
         ..moved
     };
     let faded = FrameChange {
@@ -42,13 +42,13 @@ fn content_and_scale_changes() -> Vec<FrameChange> {
         // divides RGB by stored alpha: round([1,4,48] * 255 / 64).
         // Keep the 1-LSB tolerance; do not compare to unquantized straight RGB.
         expected_pixel: [4, 16, 191, 64],
-        expected_action: RetainedSurfaceCompileAction::Reuse,
+        expected_action: DebugSurfaceAction::Reuse,
         ..blue
     };
     let scaled = FrameChange {
         label: "DPR 1 to 2",
         dpr: 2,
-        expected_action: RetainedSurfaceCompileAction::Reraster,
+        expected_action: DebugSurfaceAction::Reraster,
         ..faded
     };
     vec![
@@ -57,7 +57,7 @@ fn content_and_scale_changes() -> Vec<FrameChange> {
         blue,
         FrameChange {
             label: "unchanged blue",
-            expected_action: RetainedSurfaceCompileAction::Reuse,
+            expected_action: DebugSurfaceAction::Reuse,
             ..blue
         },
         faded,
@@ -65,7 +65,7 @@ fn content_and_scale_changes() -> Vec<FrameChange> {
         FrameChange {
             label: "DPR 2 placement",
             tx: 9.0,
-            expected_action: RetainedSurfaceCompileAction::Reuse,
+            expected_action: DebugSurfaceAction::Reuse,
             ..scaled
         },
         FrameChange {
@@ -126,7 +126,7 @@ fn run_changes(changes: &[FrameChange]) -> Result<(), String> {
         // Validate pixels before reuse counters: stale content is a correctness
         // failure even if the action and allocation accounting look plausible.
         for (probe_index, (x, y, expected)) in
-            style_pixel_probes(StyleScene::TranslucentFill, [change.tx, 4.0], 0.0)?
+            style_pixel_probes(StyleScene::TranslucentFill, [change.tx, 4.0], 0.0)
                 .into_iter()
                 .enumerate()
         {

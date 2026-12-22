@@ -16,20 +16,6 @@ fn plain_text_area_preedit_variants_emit_exact_decoration() {
             Some((0, 6)),
         ),
     ] {
-        eligible_whole_frame_rects(
-            || {
-                let (arena, roots, _) = prepared_plain_text_area_preedit_tree(
-                    content,
-                    width,
-                    cursor_char,
-                    preedit,
-                    preedit_cursor,
-                );
-                (arena, roots)
-            },
-            PaintParityConfig::default(),
-        );
-
         let (arena, roots, root) = prepared_plain_text_area_preedit_tree(
             content,
             width,
@@ -153,40 +139,29 @@ fn plain_text_area_preedit_selection_glyph_underline_caret_order_and_clip_are_ex
             && chunk.id.scope == PaintPropertyScope::Contents
             && chunk.properties == properties.node_state_for(root).unwrap().descendants
     }));
-    let mut graph = compiled_whole_frame_graph(&artifact);
-    let snapshot = graph.test_compile_snapshot().unwrap();
-    let payloads = snapshot.pass_payloads();
-    assert!(
-        matches!(
-            payloads,
-            [
-                FramePassTestPayload::Clear(_),
-                FramePassTestPayload::DrawRect(selection),
-                FramePassTestPayload::PreparedText(glyphs),
-                FramePassTestPayload::DrawRect(underline),
-                FramePassTestPayload::DrawRect(caret),
-            ] if selection.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-                && underline.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-                && caret.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-                && selection.effective_scissor_rect == underline.effective_scissor_rect
-                && underline.effective_scissor_rect == caret.effective_scissor_rect
-                && glyphs.pass_context.logical_scissor_rect() == caret.effective_scissor_rect
-                && glyphs.pass_context.stencil_clip_id == caret.pass_context.stencil_clip_id
-        ),
-        "payloads={payloads:?}"
-    );
+    let draws = root_draws(&artifact, None);
+    let [
+        (PaintOp::DrawRect(selection), selection_state),
+        (PaintOp::PreparedText(_), glyph_state),
+        (PaintOp::DrawRect(underline), underline_state),
+        (PaintOp::DrawRect(caret), caret_state),
+    ] = draws.as_slice()
+    else {
+        panic!("selection, glyphs, underline, caret: {draws:?}");
+    };
+    for rect in [selection, underline, caret] {
+        assert_eq!(rect.mode, RectRenderMode::FillOnly);
+    }
+    assert!(selection_state.scissor.is_some());
+    for state in [glyph_state, underline_state, caret_state] {
+        assert_eq!(state.scissor, selection_state.scissor);
+    }
 
     let (arena, roots, _) = make(true);
     let (properties, generations) = sync_identity(&arena, &roots);
     let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
     assert_eq!(artifact.chunks.len(), 4);
-    let graph = compiled_whole_frame_graph(&artifact);
-    assert!(graph.test_rect_pass_snapshots().is_empty());
-    assert!(
-        graph
-            .test_graphics_passes::<crate::view::render_pass::text_pass::TextPreparedInputPass>()
-            .is_empty()
-    );
+    assert!(root_draws(&artifact, None).is_empty());
 }
 
 #[test]
@@ -212,8 +187,6 @@ fn plain_text_area_bounded_baked_scroll_is_canonical() {
         place_text_area_with_baked_scroll(&mut arena, root, 108.0, 28.0, [0.0, 9.0]);
         (arena, roots)
     };
-
-    eligible_whole_frame_rects(fixture, PaintParityConfig::default());
 
     let (arena, roots) = fixture();
     let root = roots[0];

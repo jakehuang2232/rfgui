@@ -353,7 +353,7 @@ impl TemplatePlan {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowParams {
     pub offset_x: f32,
     pub offset_y: f32,
@@ -522,7 +522,6 @@ pub fn build_shadow_module(graph: &mut FrameGraph, spec: ShadowModuleSpec) -> bo
 
 /// Draws a shadow into `target`'s command list, whatever `spec.output` says.
 /// The template it stretches is generated before the list needs it.
-#[allow(dead_code, reason = "frames still draw with passes only")]
 pub(crate) fn draw_shadow(
     graph: &mut FrameGraph,
     target: TargetId,

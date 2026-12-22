@@ -1,6 +1,8 @@
 //! Opt-in downstream integration-test observation: controls run their real RSX
 //! reconciliation and renderer.
 use super::*;
+use crate::view::debug::DebugSurfaceAction;
+use crate::view::frame_graph::PersistentTextureKey;
 mod diagnostics;
 pub use diagnostics::RendererTestDiagnostics;
 
@@ -16,10 +18,6 @@ pub struct RendererTestFrame {
     /// compile, execute, finish, end. Offscreen acquisition excludes host present.
     pub cpu_ms: [f64; 10],
     pub command_replays: usize,
-    /// Chunks whose commands an earlier frame already proved for raster
-    /// preparation, wherever they land now.
-    pub localized_replays: usize,
-    pub geometry_replays: usize,
     pub texture: wgpu::Texture,
     pub rerasterizations: usize,
     pub reuses: usize,
@@ -91,27 +89,6 @@ impl Viewport {
     /// discarded, not submitted.
     #[doc(hidden)]
     pub fn execute_frame_graph_offscreen_for_test(
-        &mut self,
-        graph: &mut crate::view::frame_graph::FrameGraph,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        size: [u32; 2],
-    ) -> Result<wgpu::Texture, String> {
-        self.draw_offscreen_for_test(device, queue, size, |viewport| {
-            graph
-                .compile_with_upload(viewport)
-                .map_err(|error| format!("graph compile failed: {error:?}"))?;
-            graph
-                .execute_profiled(viewport, false)
-                .map_err(|error| format!("graph execute failed: {error:?}"))?;
-            Ok(())
-        })
-    }
-
-    /// As `execute_frame_graph_offscreen_for_test`, but with the scheduler
-    /// that frames do not use yet.
-    #[doc(hidden)]
-    pub fn execute_scheduled_graph_offscreen_for_test(
         &mut self,
         graph: &mut crate::view::frame_graph::FrameGraph,
         device: wgpu::Device,
@@ -274,7 +251,6 @@ impl Viewport {
             .offscreen_texture
             .clone()
             .unwrap();
-        let _ = crate::view::paint::take_last_production_actions_for_test();
         let before = self.frame_completion_counts_for_test();
         self.render_rsx_at(root, now, None)?;
         let after = self.frame_completion_counts_for_test();
@@ -283,37 +259,18 @@ impl Viewport {
                 "frame did not submit cleanly: {before:?} -> {after:?}"
             ));
         }
-        let actions = crate::view::paint::take_last_production_actions_for_test();
+        let actions = self.scene_target_actions_for_test();
         let mut resident_rasters = 0;
         let mut texture_bytes = 0;
         let mut persistent_targets = Vec::new();
-        let graph = self
-            .frame
-            .last_frame_graph
-            .as_ref()
-            .ok_or("missing executed graph")?;
-        let compiled = &self
-            .frame
-            .compile_cache
-            .as_ref()
-            .ok_or("missing compiled graph")?
-            .graph;
-        let used = compiled.used_persistent_textures();
-        for (key, desc) in graph.declared_persistent_textures() {
-            // A declared target can be culled with its enclosing raster. Only
-            // resources in the executed graph require physical residency.
+        for (key, desc) in &self.frame.drawn_persistent_textures {
             // Shadow templates are a shared cache, not surface residency.
-            if !used.contains(&key)
-                || matches!(
-                    key,
-                    crate::view::frame_graph::PersistentTextureKey::ShadowTemplate(_)
-                )
-            {
+            if matches!(key, PersistentTextureKey::ShadowTemplate(_)) {
                 continue;
             }
             texture_bytes += crate::view::raster_cost::texture_desc_payload_bytes(desc).bytes;
-            if key.depth_stencil().is_some() {
-                if !self.has_compatible_persistent_render_target(key, desc) {
+            if matches!(key, PersistentTextureKey::SceneTarget(_)) {
+                if !self.has_compatible_persistent_render_target(*key, desc) {
                     return Err("missing resident color".into());
                 }
                 resident_rasters += 1;
@@ -330,24 +287,17 @@ impl Viewport {
                 .created_texture_count()
                 - allocations_before,
             command_replays: self.compositor.recording_cache.hits,
-            localized_replays: self.compositor.planning_cache.content_hits,
-            geometry_replays: self.compositor.planning_cache.geometry_hits,
             texture,
             resident_rasters,
             texture_bytes,
             persistent_targets,
             rerasterizations: actions
                 .iter()
-                .filter(|a| {
-                    matches!(
-                        a,
-                        crate::view::paint::RetainedSurfaceCompileAction::Reraster
-                    )
-                })
+                .filter(|action| **action == DebugSurfaceAction::Reraster)
                 .count(),
             reuses: actions
                 .iter()
-                .filter(|a| matches!(a, crate::view::paint::RetainedSurfaceCompileAction::Reuse))
+                .filter(|action| **action == DebugSurfaceAction::Reuse)
                 .count(),
         })
     }

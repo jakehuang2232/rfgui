@@ -3,16 +3,14 @@
 //! Stable, `NodeKey`-scoped revisions let retained planning validate paint,
 //! composite, and topology identity against one coherent live snapshot.
 
-#![allow(dead_code)]
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::PropertyTrees;
 use crate::view::base_component::ElementTrait;
 use crate::view::node_arena::{NodeArena, NodeKey};
-mod native_signatures;
-mod native_observations;
 mod generation_records;
+mod native_observations;
+mod native_signatures;
 
 /// Hasher for host retained paint signatures. A signature is compared
 /// without its inputs, so it needs a well-distributed 64-bit hash; a fixed
@@ -85,6 +83,7 @@ pub(crate) struct LocalPaintGenerations {
 }
 
 /// Why a [`PaintGenerationTracker`] no longer describes the live arena.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LiveSnapshotMismatch {
     /// The node that disagreed, or `None` for a whole-scene mismatch.
@@ -92,6 +91,7 @@ pub(crate) struct LiveSnapshotMismatch {
     pub(crate) field: LiveSnapshotField,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LiveSnapshotField {
     ObservedRoots,
@@ -108,28 +108,6 @@ pub(crate) enum LiveSnapshotField {
     EffectGeneration,
     ScrollGeneration,
     UnreachableRecord,
-}
-
-impl LiveSnapshotField {
-    /// Stable lowercase code for debug reporting.
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Self::ObservedRoots => "live-snapshot-observed-roots",
-            Self::RepeatedNode => "live-snapshot-repeated-node",
-            Self::MissingNode => "live-snapshot-missing-node",
-            Self::MissingRecord => "live-snapshot-missing-record",
-            Self::InactiveRecord => "live-snapshot-inactive-record",
-            Self::Epoch => "live-snapshot-epoch",
-            Self::Parent => "live-snapshot-parent",
-            Self::Children => "live-snapshot-children",
-            Self::Coverage => "live-snapshot-coverage",
-            Self::SelfSignature => "live-snapshot-self-signature",
-            Self::TransformGeneration => "live-snapshot-transform-generation",
-            Self::EffectGeneration => "live-snapshot-effect-generation",
-            Self::ScrollGeneration => "live-snapshot-scroll-generation",
-            Self::UnreachableRecord => "live-snapshot-unreachable-record",
-        }
-    }
 }
 
 struct GenerationWriteQuery {
@@ -178,6 +156,7 @@ impl PaintGenerationTracker {
     /// describe the exact live arena snapshot they observed. Retained scene
     /// preparation uses this immediately before recording so a stale
     /// generation map cannot bless freshly changed paint payloads.
+    #[cfg(test)]
     pub(crate) fn matches_live_snapshot(
         &self,
         arena: &NodeArena,
@@ -196,6 +175,7 @@ impl PaintGenerationTracker {
     /// somewhere in a few thousand nodes is not actionable on its own, so this
     /// reports the node and the field that first disagreed. Traversal order is
     /// deterministic, so the reported node is stable for a given snapshot.
+    #[cfg(test)]
     pub(crate) fn live_snapshot_mismatch(
         &self,
         arena: &NodeArena,
@@ -276,6 +256,7 @@ impl PaintGenerationTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_node(
         &mut self,
         key: NodeKey,
@@ -483,10 +464,6 @@ impl PaintGenerationTracker {
         self.nodes.retain(|key, _| arena.contains_key(*key));
     }
 
-    pub(crate) fn root_topology_revision_value(&self) -> u64 {
-        self.root_topology_revision
-    }
-
     #[cfg(test)]
     pub(crate) fn sync(
         &mut self,
@@ -504,6 +481,7 @@ impl PaintGenerationTracker {
         self.finish_frame(arena);
     }
 
+    #[cfg(test)]
     fn sync_subtree(
         &mut self,
         arena: &NodeArena,

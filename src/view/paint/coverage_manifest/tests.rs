@@ -4,9 +4,8 @@ use std::any::Any;
 use crate::style::{Layout, ParsedValue, PropertyId, Style};
 use crate::view::base_component::{
     BoxModelSnapshot, Element, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement,
-    Layoutable, ShadowPaintRecordingCapability, UiBuildContext,
+    Layoutable, ShadowPaintRecordingCapability,
 };
-use crate::view::frame_graph::FrameGraph;
 use crate::view::node_arena::Node;
 
 #[derive(Clone)]

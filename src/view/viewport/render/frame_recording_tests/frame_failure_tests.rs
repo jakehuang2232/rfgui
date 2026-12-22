@@ -1,29 +1,6 @@
 use super::*;
 
 #[test]
-fn compile_or_execute_failure_aborts_the_frame() {
-    let mut graph = FrameGraph::new();
-    let desc = crate::view::frame_graph::TextureDesc::new(
-        1,
-        1,
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureDimension::D2,
-    );
-    let duplicate_key = crate::view::frame_graph::PersistentTextureKey::Generic(0xab07);
-    graph.declare_persistent_texture_internal::<()>(desc.clone(), duplicate_key);
-    graph.declare_persistent_texture_internal::<()>(desc, duplicate_key);
-    assert!(
-        graph.compile().is_err(),
-        "duplicate persistent keys are a compile-terminal fixture"
-    );
-    assert_eq!(frame_disposition(false, false), FrameDisposition::Abort);
-    // `execute_profiled` reports this state after stopping at a failed
-    // execute step; preceding steps may already have recorded commands.
-    assert_eq!(frame_disposition(true, false), FrameDisposition::Abort);
-    assert!(!should_store_compile_cache(true, false));
-}
-
-#[test]
 #[ignore = "requires a native GPU adapter"]
 fn abort_frame_discards_encoder_resets_staging_and_next_frame_submits() -> Result<(), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {

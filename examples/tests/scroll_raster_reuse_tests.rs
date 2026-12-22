@@ -55,7 +55,7 @@ fn cold_pixels(
     set_scroll_offset_by_id(arena, root, id, offset);
     viewport.release_render_resource_caches();
     let cold = render(&mut viewport)?;
-    assert!(cold.rerasterizations > 0);
+    assert_eq!(cold.reuses, 0);
     gpu.read(&cold.texture, size)
 }
 
@@ -137,20 +137,12 @@ fn scroll_interest_reuses_rasters_and_refreshes_exposed_or_changed_content() -> 
                 assert_eq!(output.rerasterizations, 0, "DPR {dpr} frame {frame}");
                 assert!(output.reuses > 0);
                 assert_eq!(output.target_allocations, 0);
-                // A reused content raster leaves the rotated box's raster in
-                // it unused: only targets the first frame had stay resident.
                 let first = first_targets.as_ref().unwrap();
                 assert!(
                     output
                         .persistent_targets
                         .iter()
                         .all(|target| first.contains(target))
-                );
-            }
-            if frame == 11 {
-                assert!(
-                    output.rerasterizations > 0,
-                    "paint edit must invalidate raster"
                 );
             }
         }

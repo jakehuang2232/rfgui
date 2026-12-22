@@ -1,25 +1,6 @@
 use super::*;
 
 #[test]
-fn paint_artifact_leaf_fill_border_opacity_and_opaque() {
-    for (opacity, expected_opaque) in [(1.0, true), (0.65, false)] {
-        let (arena, root, properties, generations) =
-            prepared_leaf(10, Color::rgb(220, 30, 40), opacity, true);
-        let artifact = artifact_graph(&arena, root, &properties, &generations);
-
-        assert_eq!(
-            artifact.test_rect_pass_snapshots()[0].opaque,
-            expected_opaque
-        );
-        assert_eq!(
-            artifact.test_rect_pass_snapshots()[0].opacity_bits,
-            opacity.to_bits()
-        );
-        assert_eq!(artifact.test_rect_pass_snapshots().len(), 2);
-    }
-}
-
-#[test]
 fn paint_artifact_chunk_identity_stays_stable_and_revision_tracks_paint() {
     let (arena, root, mut properties, mut generations) =
         prepared_leaf(11, Color::rgb(10, 20, 30), 1.0, false);

@@ -73,6 +73,12 @@ pub(crate) fn report_left_out(viewport: &mut Viewport, command: &str, reason: &s
     viewport.report_skipped_render_pass(format!("a {command} command was left out: {reason}"));
 }
 
+/// Like [`report_left_out`], for what may work when it is tried again.
+fn report_failed(viewport: &mut Viewport, command: &str, reason: &str) {
+    report_left_out(viewport, command, &format!("it failed ({reason})"));
+    viewport.note_missing_work();
+}
+
 /// The description every built-in command starts from.
 fn describe_drawing(
     samples: impl IntoIterator<Item = TextureHandle>,

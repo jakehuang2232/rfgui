@@ -4,17 +4,16 @@
 //! (`layout_position`: the owner's own frame, or the nearest ancestor's) when
 //! every coordinate of its bounds and payload identity survives the round
 //! trip back to the frame origin bit for bit; otherwise it stays in viewport
-//! space. The compiler translates layout-frame chunks to the frame's derived
+//! space. Drawing moves layout-frame chunks to the frame's
 //! origin, which therefore reproduces the recorded viewport geometry exactly.
 //!
-//! Identity translation mirrors the compiler's op localization field for
-//! field, so a translated identity equals the identity rebuilt from the
+//! Identity translation mirrors op translation field for field, so a translated identity equals the identity rebuilt from the
 //! translated ops.
 use super::*;
 
 /// Live viewport origin of the layout frame a chunk's own property state
-/// names. The chunk is recorded relative to it, and the compiler places it
-/// back at the same frame's origin derived from the spatial graph. Without a
+/// names. The chunk is recorded relative to it, and drawing places it
+/// back at the same frame's origin. Without a
 /// frame, the chunk stays in viewport space.
 fn live_layout_frame_origin(
     arena: &crate::view::node_arena::NodeArena,
@@ -179,52 +178,6 @@ impl PreparedTextOp {
         }
         self.identity = identity;
         Some(())
-    }
-
-    /// This op's frozen identity moved by `delta` as [`Self::translate`]
-    /// moves it, without moving or copying the glyph run. Only for proving
-    /// where a payload lands: the result's identity no longer describes its
-    /// glyph run, so it must never be drawn.
-    pub(crate) fn with_translated_identity(&self, delta: [f32; 2]) -> Option<Self> {
-        Some(Self {
-            params: self.params.clone(),
-            identity: self
-                .identity
-                .translated(&|bits| translated_point_bits(bits, delta))?,
-        })
-    }
-
-    /// The first of `steps` at which [`Self::translate`], applied once per
-    /// step, fails; `None` when none does. Nothing is moved or copied.
-    ///
-    /// `translate` fails when a moved fragment origin is not finite, or a
-    /// glyph's moved fragment origin plus its local position is not. Rounding
-    /// is monotone, so with one origin `o` and the fragment's local positions
-    /// between `min` and `max` on an axis, every `o + local` lies between
-    /// `o + min` and `o + max`, and all are finite exactly when those two
-    /// are (both are glyph sums themselves). Each step is checked, as each
-    /// `translate` checks.
-    pub(crate) fn first_failing_translation(&self, steps: &[[f32; 2]]) -> Option<usize> {
-        self.identity
-            .fragments
-            .iter()
-            .filter_map(|fragment| {
-                let mut origin = fragment.origin_bits.map(f32::from_bits);
-                let extent = fragment
-                    .local_extent_bits
-                    .map(|extent| extent.map(|point| point.map(f32::from_bits)));
-                steps.iter().position(|delta| {
-                    origin = [origin[0] + delta[0], origin[1] + delta[1]];
-                    !origin.iter().all(|value| value.is_finite())
-                        || extent.is_some_and(|extent| {
-                            extent.iter().any(|local| {
-                                !(origin[0] + local[0]).is_finite()
-                                    || !(origin[1] + local[1]).is_finite()
-                            })
-                        })
-                })
-            })
-            .min()
     }
 }
 
@@ -413,7 +366,7 @@ pub(crate) fn artifact_plan_in_layout_frame(
                 let ops = artifact
                     .ops
                     .iter()
-                    .map(|op| super::super::compiler::localize_artifact_surface_op(op, to_local))
+                    .map(|op| super::super::localize_artifact_surface_op(op, to_local))
                     .collect::<Result<Vec<_>, _>>()
                     .ok()?;
                 (local
@@ -447,17 +400,4 @@ pub(crate) fn artifact_plan_in_layout_frame(
     })
 }
 
-impl PaintChunk {
-    /// This chunk's recorded bounds moved by each of `deltas` in turn, or
-    /// `None` when a moved origin is not finite. The translations stay
-    /// separate so each coordinate is the recorded value plus the first
-    /// delta, then plus the next.
-    pub(crate) fn translated_bounds(
-        &self,
-        deltas: impl IntoIterator<Item = [f32; 2]>,
-    ) -> Option<Rect> {
-        deltas.into_iter().try_fold(self.bounds, |bounds, delta| {
-            translated_rect(&|bits| translated_point_bits(bits, delta), bounds)
-        })
-    }
-}
+impl PaintChunk {}

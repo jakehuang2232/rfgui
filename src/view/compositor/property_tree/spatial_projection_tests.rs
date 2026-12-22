@@ -6,6 +6,9 @@ use crate::style::{
     Transitions,
 };
 use crate::view::base_component::{Element, LayoutConstraints, LayoutPlacement};
+use crate::view::frame_graph::scene::resolve::Resolver;
+use crate::view::frame_graph::scene::resolve::error::ResolveError;
+use crate::view::frame_graph::scene::snap_chain::SnapChain;
 use crate::view::test_support::{
     commit_child, commit_element, get_element_mut, measure_and_place, new_test_arena,
 };
@@ -47,6 +50,20 @@ fn transformed_element(id: u64, x: f32, y: f32, width: f32, height: f32) -> Elem
 
 fn matrix_bits(matrix: Mat4) -> [u32; 16] {
     matrix.to_cols_array().map(f32::to_bits)
+}
+
+/// Where drawing puts the owner's transform, and the origin of its frame.
+fn viewport_transform(trees: &PropertyTrees, owner: NodeKey) -> Mat4 {
+    let snap_chain = SnapChain::default();
+    let mut resolver = Resolver::new(trees, &snap_chain, 1.0);
+    resolver.transform(TransformNodeId(owner)).unwrap().matrix
+}
+
+fn viewport_origin(trees: &PropertyTrees, owner: NodeKey) -> [u32; 2] {
+    let snap_chain = SnapChain::default();
+    let mut resolver = Resolver::new(trees, &snap_chain, 1.0);
+    let origin = resolver.frame_origin(owner).unwrap();
+    origin.to_array().map(f32::to_bits)
 }
 
 fn projection_scroll_node(owner: NodeKey, offset: Vec2) -> ScrollNode {
@@ -112,6 +129,7 @@ fn transition_visual_offset_changes_only_the_composite_spatial_edge() {
     let position_id = LayoutPositionNodeId(root);
     let visual_id = VisualOffsetNodeId(root);
     let first_transform = trees.transforms[&transform_id];
+    let first_matrix = viewport_transform(&trees, root);
     let first_position = trees.layout_positions[&position_id];
     let first_visual = trees.visual_offsets[&visual_id];
 
@@ -145,19 +163,9 @@ fn transition_visual_offset_changes_only_the_composite_spatial_edge() {
         first_transform.local_origin.to_array().map(f32::to_bits),
     );
     assert_ne!(
-        matrix_bits(
-            next_transform
-                .derived_projection
-                .expect("next derived projection")
-                .owner_viewport_transform,
-        ),
-        matrix_bits(
-            first_transform
-                .derived_projection
-                .expect("first derived projection")
-                .owner_viewport_transform,
-        ),
-        "the derived composite projection follows the animation",
+        matrix_bits(viewport_transform(&trees, root)),
+        matrix_bits(first_matrix),
+        "the drawn matrix follows the animation",
     );
 }
 
@@ -194,11 +202,9 @@ fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
 
     let mut trees = PropertyTrees::default();
     trees.sync(&arena, &[root]);
-    trees.scrolls.insert(
-        ScrollNodeId(root),
-        projection_scroll_node(root, Vec2::ZERO),
-    );
-    trees.refresh_derived_spatial_projections();
+    trees
+        .scrolls
+        .insert(ScrollNodeId(root), projection_scroll_node(root, Vec2::ZERO));
     let position_id = LayoutPositionNodeId(child);
     let transform_id = TransformNodeId(child);
     let first_position = trees.layout_positions[&position_id];
@@ -207,6 +213,7 @@ fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
         SpatialPositionReference::LayoutParent(Some(root)),
     );
     let first_transform = trees.transforms[&transform_id];
+    let first_matrix = viewport_transform(&trees, child);
 
     arena
         .get_mut(root)
@@ -219,7 +226,6 @@ fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
         ScrollNodeId(root),
         projection_scroll_node(root, Vec2::new(0.0, 24.0)),
     );
-    trees.refresh_derived_spatial_projections();
 
     let next_position = trees.layout_positions[&position_id];
     let next_transform = trees.transforms[&transform_id];
@@ -233,18 +239,8 @@ fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
         first_transform.local_generation,
     );
     assert_ne!(
-        matrix_bits(
-            next_transform
-                .derived_projection
-                .expect("next derived projection")
-                .owner_viewport_transform,
-        ),
-        matrix_bits(
-            first_transform
-                .derived_projection
-                .expect("first derived projection")
-                .owner_viewport_transform,
-        ),
+        matrix_bits(viewport_transform(&trees, child)),
+        matrix_bits(first_matrix),
     );
 }
 
@@ -282,12 +278,7 @@ fn local_transform_composes_after_layout_and_visual_position() {
     );
     assert_eq!(
         matrix_bits(recomposed),
-        matrix_bits(
-            transform
-                .derived_projection
-                .expect("derived projection")
-                .owner_viewport_transform,
-        ),
+        matrix_bits(viewport_transform(&trees, root)),
         "visual position is applied after layout placement and before transform conjugation",
     );
 
@@ -315,68 +306,10 @@ fn local_transform_composes_after_layout_and_visual_position() {
         Some(VisualOffsetNodeId(root)),
         "viewport layout anchoring must not erase arena-parent visual inheritance",
     );
-    let state = trees.states[&child].paint;
-    let transforms = trees
-        .transform_snapshot_chain_for(state.transform)
-        .expect("transform snapshots");
-    let positions = trees
-        .layout_position_snapshot_chain_for(state.layout_position)
-        .expect("layout-position snapshots");
-    let visuals = trees
-        .visual_offset_snapshot_chain_for(state.visual_offset)
-        .expect("visual-offset snapshots");
-    let graph = SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &[])
-        .expect("viewport-anchored graph");
-    let child_transform = transforms
-        .iter()
-        .find(|snapshot| snapshot.id == TransformNodeId(child))
-        .expect("child transform");
     assert_eq!(
-        matrix_bits(
-            graph
-                .derive_owner_viewport_transform(child_transform.id)
-                .expect("viewport-anchored projection")
-                .owner_viewport_transform,
-        ),
-        matrix_bits(
-            trees.transforms[&child_transform.id]
-                .derived_projection
-                .expect("sealed projection")
-                .owner_viewport_transform
-        ),
-    );
-}
-
-#[test]
-fn property_state_transition_keeps_layout_and_visual_dimensions_distinct() {
-    let mut arena = new_test_arena();
-    let from_owner = commit_element(
-        &mut arena,
-        Box::new(Element::new_with_id(0xb1d0, 0.0, 0.0, 10.0, 10.0)),
-    );
-    let to_owner = commit_element(
-        &mut arena,
-        Box::new(Element::new_with_id(0xb1d1, 0.0, 0.0, 10.0, 10.0)),
-    );
-    let from = PropertyTreeState {
-        layout_position: Some(LayoutPositionNodeId(from_owner)),
-        visual_offset: Some(VisualOffsetNodeId(from_owner)),
-        ..PropertyTreeState::default()
-    };
-    let to = PropertyTreeState {
-        layout_position: Some(LayoutPositionNodeId(to_owner)),
-        visual_offset: Some(VisualOffsetNodeId(from_owner)),
-        ..PropertyTreeState::default()
-    };
-
-    let transition = PropertyStateTransition::between(from, to);
-    assert!(transition.layout_position.is_changed());
-    assert!(!transition.visual_offset.is_changed());
-    assert!(!transition.transform.is_changed());
-    assert_eq!(
-        from.legacy_boundary_dimensions(),
-        to.legacy_boundary_dimensions(),
-        "only the explicitly named legacy grammar projection may erase spatial identities",
+        viewport_origin(&trees, child),
+        [25.0_f32, 14.0].map(f32::to_bits),
+        "the viewport anchor replaces the layout position, not the inherited offset",
     );
 }
 
@@ -411,11 +344,9 @@ fn spatial_snapshots_are_bitwise_and_chains_are_transitively_complete() {
 
     let mut trees = PropertyTrees::default();
     trees.sync(&arena, &[root]);
-    trees.scrolls.insert(
-        ScrollNodeId(root),
-        projection_scroll_node(root, Vec2::ZERO),
-    );
-    trees.refresh_derived_spatial_projections();
+    trees
+        .scrolls
+        .insert(ScrollNodeId(root), projection_scroll_node(root, Vec2::ZERO));
     let state = trees.states[&grandchild].paint;
     assert_eq!(
         trees
@@ -465,7 +396,7 @@ fn spatial_snapshots_are_bitwise_and_chains_are_transitively_complete() {
 }
 
 #[test]
-fn interleaved_projection_matches_owner_compatibility_matrix() {
+fn resolved_origins_match_where_layout_put_the_owners() {
     let mut root_element = transformed_element(0xb1f0, 20.0, 18.0, 180.0, 100.0);
     let mut root_style = Style::new();
     root_style.set_transform(Transform::new([Scale::uniform(1.1)]));
@@ -514,75 +445,25 @@ fn interleaved_projection_matches_owner_compatibility_matrix() {
         ScrollNodeId(root),
         projection_scroll_node(root, Vec2::new(0.0, 24.0)),
     );
-    trees.refresh_derived_spatial_projections();
-    let state = trees.states[&child].paint;
-    let transforms = trees
-        .transform_snapshot_chain_for(state.transform)
-        .unwrap_or_else(|| {
-            panic!(
-                "transform snapshots: {:?}",
-                trees.spatial_validation_errors
-            )
-        });
-    let positions = trees
-        .layout_position_snapshot_chain_for(state.layout_position)
-        .expect("layout-position snapshots");
-    let visuals = trees
-        .visual_offset_snapshot_chain_for(state.visual_offset)
-        .expect("visual-offset snapshots");
-    let scrolls = trees
-        .scroll_snapshot_chain_for(Some(ScrollNodeId(root)))
-        .expect("scroll snapshots");
-    let graph = SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &scrolls)
-        .expect("complete spatial graph");
-
     assert_eq!(
-        positions
-            .iter()
-            .find(|snapshot| snapshot.owner == root)
-            .expect("root position")
-            .child_reference_offset_at_scroll_zero,
+        trees.layout_positions[&LayoutPositionNodeId(root)].child_reference_offset_at_scroll_zero,
         Vec2::splat(8.0),
         "the parent content reference must be frozen explicitly",
     );
-    for snapshot in &transforms {
-        let derived = graph
-            .derive_owner_viewport_transform(snapshot.id)
-            .expect("derived owner projection");
+    for owner in [root, child] {
+        let node = arena.get(owner).expect("owner");
+        let element = node.element.as_any().downcast_ref::<Element>();
+        let position = element.expect("Element").layout_state.layout_position;
+        let [dx, dy] = arena.viewport_offset(owner);
         assert_eq!(
-            matrix_bits(derived.owner_viewport_transform),
-            matrix_bits(
-                trees.transforms[&snapshot.id]
-                    .derived_projection
-                    .expect("sealed projection")
-                    .owner_viewport_transform
-            ),
-            "the arena-independent graph must reproduce the sealed owner projection bitwise: owner={:?} derived_position={:?} scrolls={:?}",
-            snapshot.owner,
-            derived.owner_viewport_position,
-            scrolls
-                .iter()
-                .map(|scroll| (scroll.owner, scroll.offset))
-                .collect::<Vec<_>>(),
-        );
-        let owner = arena.get(snapshot.owner).expect("projection owner");
-        let element = owner
-            .element
-            .as_any()
-            .downcast_ref::<Element>()
-            .expect("Element projection owner");
-        let [dx, dy] = arena.viewport_offset(snapshot.owner);
-        assert_eq!(
-            derived.owner_viewport_position.to_array().map(f32::to_bits),
-            [
-                (element.layout_state.layout_position.x + dx).to_bits(),
-                (element.layout_state.layout_position.y + dy).to_bits(),
-            ],
+            viewport_origin(&trees, owner),
+            [(position.x + dx).to_bits(), (position.y + dy).to_bits()],
         );
     }
 }
 
-fn interleaved_projection_rejection_fixture() -> (NodeKey, NodeKey, PropertyTrees) {
+#[test]
+fn a_broken_spatial_edge_leaves_the_transform_unresolved() {
     let mut arena = new_test_arena();
     let root = commit_element(
         &mut arena,
@@ -594,80 +475,39 @@ fn interleaved_projection_rejection_fixture() -> (NodeKey, NodeKey, PropertyTree
         Box::new(transformed_element(0xb201, 3.0, 4.0, 30.0, 20.0)),
     );
     measure_and_place(&mut arena, root, constraints(), placement());
+    let resolve = |damage: &dyn Fn(&mut PropertyTrees)| {
+        let mut trees = PropertyTrees::default();
+        trees.sync(&arena, &[root]);
+        damage(&mut trees);
+        let snap_chain = SnapChain::default();
+        let mut resolver = Resolver::new(&trees, &snap_chain, 1.0);
+        resolver.transform(TransformNodeId(child)).err()
+    };
 
-    let mut trees = PropertyTrees::default();
-    trees.sync(&arena, &[root]);
-    (root, child, trees)
-}
-
-#[test]
-fn interleaved_projection_rejects_missing_layout_position() {
-    let (root, child, trees) = interleaved_projection_rejection_fixture();
-    let state = trees.states[&child].paint;
-    let transforms = trees
-        .transform_snapshot_chain_for(state.transform)
-        .expect("transform snapshots");
-    let positions = trees
-        .layout_position_snapshot_chain_for(state.layout_position)
-        .expect("layout-position snapshots");
-    let visuals = trees
-        .visual_offset_snapshot_chain_for(state.visual_offset)
-        .expect("visual-offset snapshots");
-
-    let incomplete = SpatialProjectionGraph::try_new(&transforms, &positions[..1], &visuals, &[]);
+    assert_eq!(resolve(&|_| {}), None);
     assert_eq!(
-        incomplete.err(),
-        Some(SpatialProjectionError::MissingLayoutPosition(
-            LayoutPositionNodeId(root),
-        )),
+        resolve(&|trees| {
+            trees.layout_positions.remove(&LayoutPositionNodeId(root));
+        }),
+        Some(ResolveError::Missing(LayoutPositionNodeId(root).into())),
     );
-}
-
-#[test]
-fn interleaved_projection_rejects_missing_scroll() {
-    let (root, child, trees) = interleaved_projection_rejection_fixture();
-    let state = trees.states[&child].paint;
-    let transforms = trees
-        .transform_snapshot_chain_for(state.transform)
-        .expect("transform snapshots");
-    let mut positions = trees
-        .layout_position_snapshot_chain_for(state.layout_position)
-        .expect("layout-position snapshots");
-    let visuals = trees
-        .visual_offset_snapshot_chain_for(state.visual_offset)
-        .expect("visual-offset snapshots");
-    positions[0].reference_scroll = Some(ScrollNodeId(root));
-    let missing_scroll = SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &[]);
     assert_eq!(
-        missing_scroll.err(),
-        Some(SpatialProjectionError::MissingScroll(ScrollNodeId(root))),
-        "an applied scroll edge may not disappear from the owning snapshot graph",
+        resolve(&|trees| {
+            let id = LayoutPositionNodeId(child);
+            let mut position = trees.layout_positions[&id];
+            position.reference_scroll = Some(ScrollNodeId(root));
+            trees.layout_positions.insert(id, position);
+        }),
+        Some(ResolveError::Missing(ScrollNodeId(root).into())),
     );
-}
-
-#[test]
-fn interleaved_projection_rejects_cyclic_visual_offset() {
-    let (root, child, trees) = interleaved_projection_rejection_fixture();
-    let state = trees.states[&child].paint;
-    let transforms = trees
-        .transform_snapshot_chain_for(state.transform)
-        .expect("transform snapshots");
-    let positions = trees
-        .layout_position_snapshot_chain_for(state.layout_position)
-        .expect("layout-position snapshots");
-    let visuals = trees
-        .visual_offset_snapshot_chain_for(state.visual_offset)
-        .expect("visual-offset snapshots");
-    let mut cyclic_visuals = visuals.clone();
-    cyclic_visuals
-        .iter_mut()
-        .find(|snapshot| snapshot.id == VisualOffsetNodeId(root))
-        .expect("root visual")
-        .parent = Some(VisualOffsetNodeId(child));
-    let cyclic = SpatialProjectionGraph::try_new(&transforms, &positions, &cyclic_visuals, &[]);
     assert!(matches!(
-        cyclic,
-        Err(SpatialProjectionError::CyclicVisualOffset(_))
+        resolve(&|trees| {
+            let id = VisualOffsetNodeId(root);
+            let mut visual = trees.visual_offsets[&id];
+            visual.parent = Some(VisualOffsetNodeId(child));
+            trees.visual_offsets.insert(id, visual);
+        }),
+        Some(ResolveError::Cyclic(_)),
     ));
 }
 
@@ -717,7 +557,6 @@ fn named_anchor_projection_uses_canonical_reference_edge() {
         "canonical named-anchor projection: {:?}",
         trees.spatial_validation_errors,
     );
-    let state = trees.states[&child].paint;
     let child_position = trees
         .layout_position_snapshot_for(LayoutPositionNodeId(child))
         .expect("anchored child position snapshot");
@@ -732,60 +571,20 @@ fn named_anchor_projection_uses_canonical_reference_edge() {
             .map(f32::to_bits),
         [7.0_f32.to_bits(), 9.0_f32.to_bits()],
     );
-    let cached = trees.transforms[&TransformNodeId(child)]
-        .derived_projection
-        .expect("canonical projection cache");
     assert_eq!(
-        cached.owner_viewport_position.to_array().map(f32::to_bits),
-        [127.0_f32.to_bits(), 39.0_f32.to_bits()],
+        viewport_origin(&trees, child),
+        [127.0_f32, 39.0].map(f32::to_bits),
     );
 
-    let transforms = trees
-        .transform_snapshot_chain_for(state.transform)
-        .expect("transform snapshots");
-    let positions = trees
-        .layout_position_snapshot_chain_for(state.layout_position)
-        .expect("layout-position snapshots");
-    let mut visuals = trees
-        .visual_offset_snapshot_chain_for(state.visual_offset)
-        .expect("child visual-offset snapshots");
-    let incomplete_graph = SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &[])
-        .expect("position graph remains structurally complete");
-    assert_eq!(
-        incomplete_graph
-            .derive_owner_viewport_transform(TransformNodeId(child))
-            .err(),
-        Some(SpatialProjectionError::MissingVisualOffset(
-            VisualOffsetNodeId(anchor),
-        )),
-        "a named-anchor projection may not infer a missing anchor visual edge",
-    );
-    for snapshot in trees
-        .visual_offset_snapshot_chain_for(Some(VisualOffsetNodeId(anchor)))
-        .expect("anchor visual-offset snapshots")
-    {
-        if !visuals.iter().any(|existing| existing.id == snapshot.id) {
-            visuals.push(snapshot);
-        }
+    for (owner, offset) in [(anchor, Vec2::new(5.0, -3.0)), (root, Vec2::new(10.0, 0.0))] {
+        let id = VisualOffsetNodeId(owner);
+        let mut visual = trees.visual_offsets[&id];
+        visual.offset = offset;
+        trees.visual_offsets.insert(id, visual);
     }
-    visuals
-        .iter_mut()
-        .find(|snapshot| snapshot.id == VisualOffsetNodeId(anchor))
-        .expect("anchor visual snapshot")
-        .offset = Vec2::new(5.0, -3.0);
-    visuals
-        .iter_mut()
-        .find(|snapshot| snapshot.id == VisualOffsetNodeId(root))
-        .expect("shared root visual snapshot")
-        .offset = Vec2::new(10.0, 0.0);
-    let graph = SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &[])
-        .expect("anchor snapshot graph");
-    let shifted = graph
-        .derive_owner_viewport_transform(TransformNodeId(child))
-        .expect("projection follows the canonical anchor visual edge");
     assert_eq!(
-        shifted.owner_viewport_position.to_array().map(f32::to_bits),
-        [152.0_f32.to_bits(), 36.0_f32.to_bits()],
-        "C0b preserves placement compatibility: the shared root visual contributes through both the anchor and owner chains",
+        viewport_origin(&trees, child),
+        [152.0_f32, 36.0].map(f32::to_bits),
+        "the shared root offset counts through both the anchor and the owner",
     );
 }

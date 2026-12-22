@@ -1,4 +1,4 @@
-//! The resolver against the compiler it takes over from, bit for bit.
+//! The resolver against [`Reference`], bit for bit.
 
 use glam::{Mat4, Vec2};
 use rustc_hash::FxHashSet;
@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 use super::*;
 use crate::view::base_component::{
     ScrollAxisSnapshot, ScrollbarInteractionWitness, ScrollbarOverlayWitness,
-    ScrollbarPaintStateWitness, Size,
+    ScrollbarPaintStateWitness, Size, snap_to_device_pixel,
 };
 use crate::view::compositor::property_tree::{
     ClipGeometry, LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId,
@@ -14,13 +14,10 @@ use crate::view::compositor::property_tree::{
     VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::frame_graph::scene::groups::{GroupId, SnapNodeId};
-use crate::view::frame_graph::scene::resolve::Resolver;
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
 use crate::view::frame_graph::scene::resolve::error::ResolveError;
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
-use crate::view::paint::compiler::{
-    ArtifactSurfaceHostPlacementProjection, ChunkTranslation, place_artifact_chunks,
-};
+use crate::view::frame_graph::scene::resolve::{Resolver, SegmentPlacement};
 use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
 use crate::view::paint::tests::retained_acceptance_fixtures::Scene as Recorded;
 use crate::view::paint::tests::translation_invariance_tests::hosted;
@@ -36,15 +33,169 @@ pub(super) fn adapted(artifact: &PaintArtifact) -> SceneAdapter {
     adapter
 }
 
-fn matrix_bits(matrix: Mat4) -> [u32; 16] {
-    matrix.to_cols_array().map(f32::to_bits)
-}
-
 fn point_bits(point: [f32; 2]) -> [u32; 2] {
     point.map(f32::to_bits)
 }
 
-fn assert_matches_compiler(
+/// What the resolver has to find, worked out again for every question. It
+/// adds in the same order, so the results have the same bits.
+struct Reference<'a> {
+    artifact: &'a PaintArtifact,
+    scale: f32,
+}
+
+impl Reference<'_> {
+    fn layout_position(&self, owner: NodeKey) -> Vec2 {
+        let mut nodes = self.artifact.layout_position_nodes.iter();
+        let node = nodes.find(|node| node.owner == owner).unwrap();
+        let mut position = match node.reference {
+            SpatialPositionReference::Viewport | SpatialPositionReference::LayoutParent(None) => {
+                return node.translation_at_scroll_zero;
+            }
+            SpatialPositionReference::LayoutParent(Some(parent)) => {
+                let mut nodes = self.artifact.layout_position_nodes.iter();
+                let above = nodes.find(|node| node.owner == parent).unwrap();
+                self.layout_position(parent) + above.child_reference_offset_at_scroll_zero
+            }
+            SpatialPositionReference::Anchor(anchor) => self.frame_origin(anchor),
+        };
+        if let Some(scroll) = node.reference_scroll {
+            position -= self.scroll(scroll).offset;
+        }
+        position + node.translation_at_scroll_zero
+    }
+
+    fn visual_offset(&self, owner: NodeKey) -> Vec2 {
+        let mut nodes = self.artifact.visual_offset_nodes.iter();
+        let node = nodes.find(|node| node.owner == owner).unwrap();
+        let above = node
+            .parent
+            .map_or(Vec2::ZERO, |id| self.visual_offset(id.0));
+        above + node.offset
+    }
+
+    fn frame_origin(&self, owner: NodeKey) -> Vec2 {
+        self.layout_position(owner) + self.visual_offset(owner)
+    }
+
+    fn scroll(&self, id: ScrollNodeId) -> &ScrollNodeSnapshot {
+        let mut nodes = self.artifact.scroll_nodes.iter();
+        nodes.find(|node| node.id == id).unwrap()
+    }
+
+    fn snap_offset(&self, owner: NodeKey, start: [f32; 2]) -> [f32; 2] {
+        let mut nodes = self.artifact.owner_nodes.iter();
+        let node = nodes.find(|node| node.owner == owner).unwrap();
+        let mut offset = match node.parent {
+            Some(parent) => self.snap_offset(parent, start),
+            None => start,
+        };
+        let frame = node.snap.frame.map(|frame| self.frame_origin(frame.0));
+        let frame = frame.unwrap_or(Vec2::ZERO).to_array();
+        for point in node.snap.points_bits.into_iter().flatten() {
+            for axis in 0..2 {
+                let point = frame[axis] + f32::from_bits(point[axis]);
+                let painted = point + offset[axis];
+                offset[axis] += snap_to_device_pixel(painted, self.scale) - painted;
+            }
+        }
+        offset
+    }
+
+    fn placement(&self, chunk: &PaintChunk) -> SegmentPlacement {
+        let origin = match chunk.frame {
+            PaintChunkFrame::Layout => {
+                Some(self.frame_origin(chunk.properties.layout_position.unwrap().0))
+            }
+            PaintChunkFrame::Viewport => {
+                let mut scrolled = Vec2::ZERO;
+                let mut next = chunk.properties.scroll;
+                while let Some(id) = next {
+                    scrolled += self.scroll(id).offset;
+                    next = self.scroll(id).parent;
+                }
+                (scrolled != Vec2::ZERO).then_some(-scrolled)
+            }
+        };
+        let snap = self.snap_offset(chunk.owner, [0.0; 2]);
+        SegmentPlacement {
+            origin: origin.map(|at| at.to_array()),
+            snap: Some(snap).filter(|snap| point_bits(*snap) != [0; 2]),
+        }
+    }
+
+    /// Left, top, right and bottom of what the clip chain leaves visible, and
+    /// whether that is under the incoming scissor too.
+    fn clip(&self, leaf: Option<ClipNodeId>) -> ([u32; 4], bool) {
+        let everything = [0, 0, u32::MAX, u32::MAX];
+        let Some(leaf) = leaf else {
+            return (everything, true);
+        };
+        let mut nodes = self.artifact.clip_nodes.iter();
+        let node = nodes.find(|node| node.id == leaf).unwrap();
+        let origin = if node.geometry.is_owner_local() {
+            self.frame_origin(node.owner)
+        } else {
+            Vec2::ZERO
+        };
+        let placed = node.geometry.placed_at(origin).unwrap();
+        let own = edges(placed.viewport_scissor().unwrap());
+        match node.behavior {
+            ClipBehavior::Replace => (own, false),
+            ClipBehavior::Intersect => {
+                let (above, is_under_incoming) = self.clip(node.parent);
+                (shared(above, own), is_under_incoming)
+            }
+        }
+    }
+
+    fn clip_area(&self, leaf: Option<ClipNodeId>, incoming: Option<[u32; 4]>) -> ClipArea {
+        let (mut area, is_under_incoming) = self.clip(leaf);
+        let incoming = incoming.filter(|_| is_under_incoming);
+        if let Some(incoming) = incoming {
+            area = shared(area, edges(incoming));
+        }
+        let [left, top, right, bottom] = area;
+        if leaf.is_none() && incoming.is_none() {
+            ClipArea::Unclipped
+        } else if left >= right || top >= bottom {
+            ClipArea::Empty
+        } else {
+            ClipArea::Scissor([left, top, right - left, bottom - top])
+        }
+    }
+
+    fn transform(&self, node: &TransformNodeSnapshot) -> Mat4 {
+        let origin = self.frame_origin(node.owner).extend(0.0) + node.local_origin;
+        Mat4::from_translation(origin) * node.local_matrix * Mat4::from_translation(-origin)
+    }
+
+    fn host_delta(&self, owner: NodeKey, host: [f32; 2]) -> [f32; 2] {
+        let [x, y] = self.snap_offset(owner, host);
+        let [at_zero_x, at_zero_y] = self.snap_offset(owner, [0.0; 2]);
+        [x - at_zero_x, y - at_zero_y]
+    }
+}
+
+fn edges([x, y, width, height]: [u32; 4]) -> [u32; 4] {
+    [x, y, x + width, y + height]
+}
+
+fn shared(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let [left, top, right, bottom] = a;
+    [
+        left.max(b[0]),
+        top.max(b[1]),
+        right.min(b[2]),
+        bottom.min(b[3]),
+    ]
+}
+
+fn placement_bits(placement: SegmentPlacement) -> [Option<[u32; 2]>; 2] {
+    [placement.origin, placement.snap].map(|step| step.map(point_bits))
+}
+
+fn assert_matches_reference(
     label: &str,
     artifact: &PaintArtifact,
     properties: &impl PropertySource,
@@ -52,54 +203,49 @@ fn assert_matches_compiler(
     let adapter = adapted(artifact);
     let scene = adapter.scene();
     let segments = segments(scene);
-    let spatial = ArtifactSpatialProjection::try_new(artifact).unwrap();
-    let mut clips = artifact.clip_nodes.clone();
-    spatial.place_clips(&mut clips).unwrap();
     for scale in SCALES {
         let label = format!("{label} at {scale}");
+        let reference = Reference { artifact, scale };
         let mut resolver = Resolver::new(properties, scene.snap_chain(), scale);
-        let placements = place_artifact_chunks(artifact, &spatial, scale).unwrap();
         for (index, &segment) in segments.iter().enumerate() {
             // Only a frame of one chunk splits it.
             let chunk = if artifact.chunks.len() == 1 { 0 } else { index };
+            let chunk = &artifact.chunks[chunk];
             let placed = resolver.placement(&scene.groups(segment).unwrap()).unwrap();
             assert_eq!(
-                ChunkTranslation::for_test(placed.origin, placed.snap, [0.0, 0.0]),
-                placements.get(chunk).unwrap().in_span([0.0, 0.0]),
-                "{label}: chunk {chunk}"
+                placement_bits(placed),
+                placement_bits(reference.placement(chunk)),
+                "{label}: {:?}",
+                chunk.id
             );
         }
         let leaves = artifact.clip_nodes.iter().map(|clip| Some(clip.id));
         for leaf in leaves.chain([None]) {
             let folded = resolver.folded_clip(leaf).unwrap();
             for incoming in [None, Some(INCOMING)] {
-                let expected =
-                    resolve_artifact_surface_clip_for_test(leaf, &clips, incoming).unwrap();
-                let expected = match expected {
-                    ResolvedClip::Unclipped => ClipArea::Unclipped,
-                    ResolvedClip::Scissor(scissor) => ClipArea::Scissor(scissor),
-                    ResolvedClip::Empty => ClipArea::Empty,
-                };
-                let area = folded.within(incoming);
-                assert_eq!(area, expected, "{label}: {leaf:?} in {incoming:?}");
+                assert_eq!(
+                    folded.within(incoming),
+                    reference.clip_area(leaf, incoming),
+                    "{label}: {leaf:?} in {incoming:?}"
+                );
             }
         }
-        for transform in &artifact.transform_nodes {
+        for node in &artifact.transform_nodes {
+            let matrix = resolver.transform(node.id).unwrap().matrix;
+            let bits = |matrix: Mat4| matrix.to_cols_array().map(f32::to_bits);
             assert_eq!(
-                matrix_bits(resolver.transform(transform.id).unwrap().matrix),
-                matrix_bits(spatial.owner_viewport_transform(transform.id).unwrap()),
+                bits(matrix),
+                bits(reference.transform(node)),
                 "{label}: {:?}",
-                transform.id
+                node.id
             );
         }
-        let host_placement = ArtifactSurfaceHostPlacementProjection::new(&spatial);
         for host in HOST_OFFSETS {
-            let expected = host_placement.resolve(host, scale).unwrap();
             for node in &artifact.owner_nodes {
                 let delta = resolver.host_delta(Some(SnapNodeId(node.owner)), host);
                 assert_eq!(
                     point_bits(delta.unwrap()),
-                    point_bits(expected.owner_paint_offset(node.owner).unwrap()),
+                    point_bits(reference.host_delta(node.owner, host)),
                     "{label}: {:?} in a host at {host:?}",
                     node.owner
                 );
@@ -128,17 +274,17 @@ pub(in crate::view::paint::tests) fn recordings() -> Vec<(String, PropertyTrees,
 }
 
 #[test]
-fn recordings_resolve_as_the_compiler_places_them() {
+fn recordings_resolve_to_the_reference() {
     for (label, trees, mut artifact) in recordings() {
         // The live trees and the recorded copy hold the same nodes.
-        assert_matches_compiler(&label, &artifact, &trees);
-        assert_matches_compiler(&label, &artifact, &ArtifactProperties::new(&artifact));
+        assert_matches_reference(&label, &artifact, &trees);
+        assert_matches_reference(&label, &artifact, &ArtifactProperties::new(&artifact));
         // As in the middle of layout transitions.
         for (index, node) in artifact.visual_offset_nodes.iter_mut().enumerate() {
             node.offset += Vec2::new(0.3, -1.7) * (index + 1) as f32;
         }
         let label = format!("{label}, moving");
-        assert_matches_compiler(&label, &artifact, &ArtifactProperties::new(&artifact));
+        assert_matches_reference(&label, &artifact, &ArtifactProperties::new(&artifact));
     }
 }
 
@@ -335,11 +481,11 @@ fn scroll_node(id: ScrollNodeId, parent: Option<ScrollNodeId>, offset: Vec2) -> 
 }
 
 #[test]
-fn random_property_graphs_resolve_as_the_compiler_places_them() {
+fn random_property_graphs_resolve_to_the_reference() {
     for seed in 0..40 {
         let artifact = random_artifact(&mut Random(seed));
         let properties = ArtifactProperties::new(&artifact);
-        assert_matches_compiler(&format!("seed {seed}"), &artifact, &properties);
+        assert_matches_reference(&format!("seed {seed}"), &artifact, &properties);
     }
 }
 

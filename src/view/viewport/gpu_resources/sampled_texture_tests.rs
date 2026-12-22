@@ -127,11 +127,12 @@ fn execute_texture_composite(
         ),
         TextureCompositeOutput::default(),
     ));
-    graph
-        .compile_with_upload(viewport)
+    graph.set_surface_desc(viewport.frame_surface_desc());
+    let mut scheduled = graph
+        .compile_scheduled(viewport)
         .map_err(|error| format!("TextureComposite graph compile failed: {error:?}"))?;
     graph
-        .execute_profiled(viewport, false)
+        .execute_scheduled(viewport, &mut scheduled)
         .map_err(|error| format!("TextureComposite graph execute failed: {error:?}"))?;
     viewport.end_offscreen_test_frame()
 }

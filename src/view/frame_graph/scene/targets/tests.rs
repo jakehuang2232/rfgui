@@ -307,3 +307,27 @@ fn masks_past_the_last_stencil_value_go_into_a_layer() {
     };
     assert_eq!((first.state.stencil, deep.state.stencil), (0, 1));
 }
+
+/// The clip is around the transform, so it does not move with what is inside.
+/// It leaves only what the transform moves into it.
+#[test]
+fn a_clip_around_a_transform_shows_what_moves_into_it() {
+    let mut world = World::default();
+    let clips = Style {
+        clip_contents: Some([0, 0, 50, 50]),
+        ..Style::default()
+    };
+    let outer = world.element(None, clips);
+    let moved = world.element(Some(outer), moved_by(-100.0, 0.0));
+    let group = world.element(Some(moved), faded(0.5));
+    let unknown = world.paint(group, "unknown", HERE);
+    world.change(unknown, |traits| traits.bounds = None);
+    let targets = world.targets(&VIEW);
+    assert_eq!(world.outline(&targets), "[[unknown]]");
+    let steps: Vec<_> = targets
+        .targets
+        .iter()
+        .map(|t| t.raster.translation)
+        .collect();
+    assert_eq!(steps, [[-100.0, 0.0]; 2]);
+}

@@ -52,9 +52,9 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
             assert_eq!(
                 observed.actions,
                 [if [0, 3, 5, 6, 7].contains(&frame) {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 }]
             );
             assert_eq!(observed.texture_bytes, 20 * 16 * 4 * u64::from(dpr * dpr));

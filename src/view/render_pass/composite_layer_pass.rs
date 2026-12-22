@@ -1,16 +1,11 @@
-use crate::view::frame_graph::slot::{InSlot, OutSlot};
-#[cfg(test)]
-use crate::view::frame_graph::texture_resource::TextureHandle;
+use crate::view::frame_graph::PrepareContext;
+use crate::view::frame_graph::slot::InSlot;
 use crate::view::frame_graph::texture_resource::TextureResource;
-use crate::view::frame_graph::{
-    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, PrepareContext,
-};
-use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
+use crate::view::render_pass::GraphicsCtx;
 use crate::view::render_pass::render_target::{
-    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_origin, render_target_view,
+    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_origin,
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
 };
-use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use rustc_hash::FxHashSet;
 
 const COMPOSITE_LAYER_RESOURCES: u64 = 201;
@@ -18,15 +13,6 @@ const COMPOSITE_LAYER_RESOURCES: u64 = 201;
 #[derive(Clone, Copy)]
 pub struct LayerTag;
 pub type LayerIn = InSlot<TextureResource, LayerTag>;
-
-pub struct CompositeLayerPass {
-    params: CompositeLayerParams,
-    #[cfg(test)]
-    explicit_scissor_rect: Option<[u32; 4]>,
-    prepared: PreparedCompositeLayer,
-    input: CompositeLayerInput,
-    output: CompositeLayerOutput,
-}
 
 /// A layer's geometry for the frame. No geometry draws nothing.
 #[derive(Default)]
@@ -43,7 +29,6 @@ pub struct CompositeLayerParams {
     pub corner_radii: [f32; 4], // [top_left, top_right, bottom_right, bottom_left]
     pub opacity: f32,
     pub scissor_rect: Option<[u32; 4]>,
-    pub clear_target: bool,
 }
 
 /// One composite's range in the frame's shared vertex and index buffers.
@@ -63,11 +48,6 @@ pub struct CompositeLayerInput {
     /// descriptor; a texture-local artifact surface supplies the sealed raw
     /// raster origin while its descriptor intentionally stays at `(0, 0)`.
     pub source_physical_origin: Option<[f32; 2]>,
-}
-
-#[derive(Default)]
-pub struct CompositeLayerOutput {
-    pub render_target: RenderTargetOut,
 }
 
 #[derive(Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -130,150 +110,6 @@ impl CompositeLayerResources {
 struct DebugVertex {
     position: [f32; 2],
     color: [f32; 4],
-}
-
-impl CompositeLayerPass {
-    pub fn new(
-        params: CompositeLayerParams,
-        input: CompositeLayerInput,
-        output: CompositeLayerOutput,
-    ) -> Self {
-        #[cfg(test)]
-        let explicit_scissor_rect = params.scissor_rect;
-        Self {
-            params,
-            #[cfg(test)]
-            explicit_scissor_rect,
-            prepared: PreparedCompositeLayer::default(),
-            input,
-            output,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_params(&self) -> &CompositeLayerParams {
-        &self.params
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_source_physical_origin_bits(&self) -> Option<[u32; 2]> {
-        self.input
-            .source_physical_origin
-            .map(|origin| origin.map(f32::to_bits))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_snapshot(&self) -> CompositeLayerPassTestSnapshot {
-        CompositeLayerPassTestSnapshot {
-            rect_pos_bits: self.params.rect_pos.map(f32::to_bits),
-            rect_size_bits: self.params.rect_size.map(f32::to_bits),
-            corner_radii_bits: self.params.corner_radii.map(f32::to_bits),
-            opacity_bits: self.params.opacity.to_bits(),
-            explicit_scissor_rect: self.explicit_scissor_rect,
-            effective_scissor_rect: intersect_scissor_rects(
-                self.input.pass_context.logical_scissor_rect(),
-                self.params.scissor_rect,
-            ),
-            clear_target: self.params.clear_target,
-            layer_handle: self.input.layer.handle(),
-            pass_context: self.input.pass_context,
-            output_target: self.output.render_target.handle(),
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CompositeLayerPassTestSnapshot {
-    pub(crate) rect_pos_bits: [u32; 2],
-    pub(crate) rect_size_bits: [u32; 2],
-    pub(crate) corner_radii_bits: [u32; 4],
-    pub(crate) opacity_bits: u32,
-    pub(crate) explicit_scissor_rect: Option<[u32; 4]>,
-    pub(crate) effective_scissor_rect: Option<[u32; 4]>,
-    pub(crate) clear_target: bool,
-    pub(crate) layer_handle: Option<TextureHandle>,
-    pub(crate) pass_context: RenderPassContext,
-    pub(crate) output_target: Option<TextureHandle>,
-}
-
-impl GraphicsPass for CompositeLayerPass {
-    fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
-        builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
-        // Premultiplied source-over for layers and straight-alpha
-        // source-over for debug outlines both keep alpha at 1.0 on an opaque
-        // target.
-        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
-        if let Some(source) = self.input.layer.handle().map(OutSlot::with_handle) {
-            builder.read_texture(&mut self.input.layer, &source);
-        }
-        if let Some(target) = builder.texture_target(&self.output.render_target) {
-            let _ = target;
-            builder.write_color(
-                &self.output.render_target,
-                if self.params.clear_target {
-                    GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0])
-                } else {
-                    GraphicsColorAttachmentOps::load()
-                },
-            );
-        } else {
-            builder.write_surface_color(if self.params.clear_target {
-                GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0])
-            } else {
-                GraphicsColorAttachmentOps::load()
-            });
-        }
-        if self.input.pass_context.uses_depth_stencil {
-            if self.params.clear_target {
-                builder.write_output_depth(crate::view::frame_graph::AttachmentLoadOp::Clear(1.0));
-                builder.write_output_stencil(crate::view::frame_graph::AttachmentLoadOp::Clear(0));
-            } else {
-                builder.read_output_depth();
-                builder.read_output_stencil();
-            }
-        }
-    }
-
-    fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
-        if self.input.layer.handle().is_none() {
-            return;
-        }
-        let target = DrawTarget::of_output(
-            self.output.render_target.handle(),
-            self.input.pass_context.uses_depth_stencil,
-            ctx,
-        );
-        if let Some(prepared) = prepare_composite_layer(&self.params, &self.input, &target, ctx) {
-            self.prepared = prepared;
-        }
-    }
-
-    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        let Some(layer_handle) = self.input.layer.handle() else {
-            ctx.mark_execution_failed();
-            return;
-        };
-        let Some(layer_view) = render_target_view(ctx.frame_resources(), layer_handle) else {
-            ctx.mark_execution_failed();
-            return;
-        };
-        let target = DrawTarget::of_output(
-            self.output.render_target.handle(),
-            self.input.pass_context.uses_depth_stencil,
-            ctx.frame_resources(),
-        );
-        if !draw_composite_layer(
-            &self.params,
-            self.input.pass_context,
-            &self.prepared,
-            &layer_view,
-            &target,
-            ctx,
-        ) {
-            ctx.mark_execution_failed();
-        }
-    }
 }
 
 /// Tessellates a layer and stages its geometry in the frame's shared
@@ -741,28 +577,6 @@ pub(crate) fn begin_composite_layer_resources_frame(scope: u64) {
             true
         });
     });
-}
-
-#[cfg(test)]
-fn intersect_scissor_rects(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(rect), None) | (None, Some(rect)) => Some(rect),
-        (Some([ax, ay, aw, ah]), Some([bx, by, bw, bh])) => {
-            let a_right = ax.saturating_add(aw);
-            let a_bottom = ay.saturating_add(ah);
-            let b_right = bx.saturating_add(bw);
-            let b_bottom = by.saturating_add(bh);
-            let left = ax.max(bx);
-            let top = ay.max(by);
-            let right = a_right.min(b_right);
-            let bottom = a_bottom.min(b_bottom);
-            if right <= left || bottom <= top {
-                return None;
-            }
-            Some([left, top, right - left, bottom - top])
-        }
-    }
 }
 
 fn tessellate_composite_layer(

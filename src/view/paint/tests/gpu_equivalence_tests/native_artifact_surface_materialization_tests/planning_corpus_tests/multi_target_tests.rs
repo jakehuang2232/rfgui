@@ -48,99 +48,6 @@ fn forest() -> Fixture {
     }
 }
 
-fn prepared_forest(dpr: f32) -> crate::view::paint::PreparedArtifactSurfaceFrame {
-    let mut f = forest();
-    let mut layout = Viewport::new();
-    for &root in &f.roots {
-        crate::view::viewport::layout_artifact_style_scene_for_test(
-            &mut layout,
-            &mut f.arena,
-            root,
-            SIZE.map(|v| v as f32),
-        );
-    }
-    let plan = prepare(record(&f), dpr, [0.0; 2]);
-    assert_eq!(plan.roots().len(), 2);
-    assert_eq!(
-        plan.nodes().len(),
-        4,
-        "two branches, their receiver, an independent root"
-    );
-    seal_prepared_artifact_surface_frame(plan).unwrap()
-}
-
-/// A surface whose color or depth key the graph already declared is drawn
-/// into a frame-local target and dropped from the cache; the rest are not.
-#[test]
-fn surface_with_a_taken_color_or_depth_key_alone_is_drawn_without_being_kept() {
-    let entries = prepared_forest(1.0)
-        .residents()
-        .ordered_entries()
-        .iter()
-        .map(|e| {
-            (
-                e.resident_key(),
-                e.stamp().identity.color_key,
-                e.stamp().target.clone(),
-            )
-        })
-        .collect::<Vec<_>>();
-    for (index, (resident_key, color, target)) in entries.iter().enumerate() {
-        for (key, desc) in [
-            (*color, target.color.clone()),
-            (color.depth_stencil().unwrap(), target.depth.clone()),
-        ] {
-            let mut viewport = Viewport::new();
-            let owner = viewport.begin_retained_surface_frame_stage().unwrap();
-            emit_prepared_artifact_surface_frame_from_pool(
-                &mut viewport,
-                Some(owner),
-                prepared_forest(1.0),
-                &mut FrameGraph::new(),
-                UiBuildContext::new(96, 64, FORMAT, 1.0),
-            );
-            assert!(viewport.finish_retained_surface_transaction_for_frame(Some(owner), true));
-            assert_eq!(
-                viewport
-                    .committed_retained_surface_resident_keys_for_test()
-                    .len(),
-                4
-            );
-            let owner = viewport.begin_retained_surface_frame_stage().unwrap();
-            let mut graph = FrameGraph::new();
-            graph.declare_persistent_texture_internal::<()>(desc, key);
-            let _ = take_last_production_actions_for_test();
-            emit_prepared_artifact_surface_frame_from_pool(
-                &mut viewport,
-                Some(owner),
-                prepared_forest(1.0),
-                &mut graph,
-                UiBuildContext::new(96, 64, FORMAT, 1.0),
-            );
-            let transient = take_last_production_actions_for_test()
-                .into_iter()
-                .map(|action| action == RetainedSurfaceCompileAction::Transient)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                transient,
-                (0..4).map(|i| i == index).collect::<Vec<_>>(),
-                "entry {index}"
-            );
-            let kept = viewport
-                .pending_artifact_surface_resident_keys_for_test()
-                .unwrap();
-            assert_eq!(kept.len(), 3, "entry {index}");
-            assert!(!kept.contains(resident_key), "entry {index}");
-            assert!(viewport.finish_retained_surface_transaction_for_frame(Some(owner), true));
-            assert_eq!(
-                viewport.retained_surface_release_log_for_test(),
-                [*color],
-                "entry {index}"
-            );
-        }
-    }
-}
-
 fn install() -> Viewport {
     let f = forest();
     let mut viewport = Viewport::new();
@@ -175,6 +82,16 @@ fn pixels(pixels: &[u8], dpr: u32) {
     }
 }
 
+/// A warm frame has no use for the branches: their group's target already
+/// shows them.
+fn actions(warm: bool) -> Vec<DebugSurfaceAction> {
+    if warm {
+        vec![DebugSurfaceAction::Reuse; 2]
+    } else {
+        vec![DebugSurfaceAction::Reraster; 4]
+    }
+}
+
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn native_multi_target_failure_at_every_execution_step_recovers_the_whole_forest()
@@ -184,7 +101,6 @@ fn native_multi_target_failure_at_every_execution_step_recovers_the_whole_forest
     for dpr in [1_u32, 2] {
         let mut baseline = install();
         let mut counts = Vec::new();
-        let mut targets = Vec::new();
         for warm in [false, true] {
             begin(&mut baseline, gpu, dpr)?;
             let counter = arm_after(usize::MAX);
@@ -193,18 +109,8 @@ fn native_multi_target_failure_at_every_execution_step_recovers_the_whole_forest
                 &read_submitted_texture(&observed.texture, gpu, SIZE.map(|v| v * dpr))?,
                 dpr,
             );
-            assert_eq!(observed.color_targets.len(), 4);
-            assert_eq!(
-                observed.actions,
-                vec![
-                    if warm {
-                        RetainedSurfaceCompileAction::Reuse
-                    } else {
-                        RetainedSurfaceCompileAction::Reraster
-                    };
-                    4
-                ]
-            );
+            assert_eq!(observed.actions, actions(warm));
+            assert_eq!(observed.color_targets.len(), observed.actions.len());
             assert!(!counter.fired());
             assert!(counter.steps() > 0);
             if !warm {
@@ -214,7 +120,6 @@ fn native_multi_target_failure_at_every_execution_step_recovers_the_whole_forest
                 );
             }
             counts.push(counter.steps());
-            targets = observed.color_targets;
         }
         // Enumerate every actual cold and warm execute step, including the last
         // one just before commit/submit. No hard-coded pass order is assumed.
@@ -232,23 +137,9 @@ fn native_multi_target_failure_at_every_execution_step_recovers_the_whole_forest
                     assert!(fault.fired());
                     assert_eq!(fault.steps(), step);
                 }
-                assert!(
-                    viewport
-                        .committed_retained_surface_resident_keys_for_test()
-                        .is_empty()
-                );
-                assert_eq!(
-                    viewport.pending_artifact_surface_resident_keys_for_test(),
-                    None
-                );
-                for (key, desc) in &targets {
-                    assert!(
-                        !viewport.has_compatible_persistent_render_target(*key, desc),
-                        "every physical pair must be discarded, including unexecuted targets"
-                    );
-                }
-                // The next frame redraws every surface, then reuses them.
-                // All outputs still have independent geometry/color probes.
+                // A failed cold frame leaves nothing to rely on, and a warm one
+                // had no target to draw. The frame after it redraws no more
+                // than that. All outputs still have independent probes.
                 for recovery in 0..2 {
                     begin(&mut viewport, gpu, dpr)?;
                     let observed = viewport.render_single_viewport_scene_for_test()?;
@@ -256,18 +147,8 @@ fn native_multi_target_failure_at_every_execution_step_recovers_the_whole_forest
                         &read_submitted_texture(&observed.texture, gpu, SIZE.map(|v| v * dpr))?,
                         dpr,
                     );
-                    assert_eq!(
-                        observed.actions,
-                        vec![
-                            if recovery == 0 {
-                                RetainedSurfaceCompileAction::Reraster
-                            } else {
-                                RetainedSurfaceCompileAction::Reuse
-                            };
-                            4
-                        ]
-                    );
-                    assert_eq!(observed.color_targets, targets);
+                    assert_eq!(observed.actions, actions(warm || recovery == 1));
+                    assert_eq!(observed.color_targets.len(), observed.actions.len());
                     for (key, desc) in &observed.color_targets {
                         assert!(viewport.has_compatible_persistent_render_target(*key, desc));
                     }

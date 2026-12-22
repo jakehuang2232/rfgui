@@ -3,14 +3,27 @@
 use slotmap::SlotMap;
 
 use super::*;
+use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::scene::{OrderItem, Scene, SegmentId};
 use crate::view::paint::scene_adapter::{AdapterProblem, SceneAdapter};
 
 mod adapter_tests;
 pub(super) mod frames;
-pub(super) mod planner;
 pub(super) mod resolve_tests;
 pub(super) mod targets_tests;
+
+const EXTENT: [f32; 2] = [420.0, 360.0];
+
+/// All of [`EXTENT`] in physical pixels.
+pub(super) fn view(scale: f32, host_offset: [f32; 2], incoming: Option<[u32; 4]>) -> View {
+    View {
+        scale,
+        host_offset,
+        incoming_scissor: incoming,
+        target_size: EXTENT.map(|size| (size * scale) as u32),
+        max_texture_dimension: 8192,
+    }
+}
 
 /// SplitMix64.
 pub(crate) struct Random(pub(crate) u64);

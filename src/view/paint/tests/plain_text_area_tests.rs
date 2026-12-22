@@ -24,17 +24,11 @@ fn plain_text_area_records_one_contents_glyph_chunk_and_transparent_runs() {
     let state = properties.node_state_for(root).unwrap();
     assert_eq!(artifact.chunks[0].properties, state.descendants);
     assert_ne!(state.paint.clip, state.descendants.clip);
-    let graph = compiled_whole_frame_graph(&artifact);
-    let passes =
-        graph.test_graphics_passes::<crate::view::render_pass::text_pass::TextPreparedInputPass>();
-    assert_eq!(passes.len(), 1);
+    let draws = root_draws(&artifact, None);
+    assert_eq!(draws.len(), 1);
     assert!(
-        passes[0]
-            .test_snapshot()
-            .pass_context
-            .scissor_rect
-            .is_some(),
-        "ContentsClip must reach the pass while the prepared op keeps scissor None"
+        draws[0].1.scissor.is_some(),
+        "the contents clip applies while the recorded command has no scissor"
     );
 }
 
@@ -159,33 +153,22 @@ fn focused_plain_text_area_records_contents_caret_after_children() {
         );
 
         if selection.is_some() {
-            let mut graph = compiled_whole_frame_graph(&artifact);
-            let snapshot = graph.test_compile_snapshot().unwrap();
-            let payloads = snapshot.pass_payloads();
-            assert!(
-                matches!(payloads, [
-                    FramePassTestPayload::Clear(_),
-                    FramePassTestPayload::DrawRect(selection),
-                    FramePassTestPayload::PreparedText(glyphs),
-                    FramePassTestPayload::DrawRect(caret),
-                ] if selection.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-                    && caret.mode == crate::view::render_pass::draw_rect_pass::RectRenderMode::FillOnly
-                    && selection.effective_scissor_rect == caret.effective_scissor_rect
-                    && glyphs.pass_context.logical_scissor_rect()
-                        == caret.effective_scissor_rect
-                    && glyphs.pass_context.stencil_clip_id == caret.pass_context.stencil_clip_id),
-                "selection, glyphs, children boundary, and caret must compile in phased order with one Contents clip/stencil authority: {payloads:?}"
-            );
+            let draws = root_draws(&artifact, None);
+            let [
+                (PaintOp::DrawRect(selection), selection_state),
+                (PaintOp::PreparedText(_), glyph_state),
+                (PaintOp::DrawRect(caret), caret_state),
+            ] = draws.as_slice()
+            else {
+                panic!("selection, glyphs, caret: {draws:?}");
+            };
+            assert_eq!(selection.mode, RectRenderMode::FillOnly);
+            assert_eq!(caret.mode, RectRenderMode::FillOnly);
+            assert!(selection_state.scissor.is_some());
+            assert_eq!(glyph_state.scissor, selection_state.scissor);
+            assert_eq!(caret_state.scissor, selection_state.scissor);
         }
     }
-
-    eligible_whole_frame_rects(
-        || {
-            let (arena, roots, _) = focused_fixture("focused caret parity", Some((1, 7)));
-            (arena, roots)
-        },
-        PaintParityConfig::default(),
-    );
 }
 
 #[test]
@@ -218,12 +201,7 @@ fn empty_focused_plain_text_area_is_caret_only_and_contents_clip_can_cull_it() {
     assert_eq!(artifact.chunks[0].id.phase, PaintNodePhase::AfterChildren);
     assert_eq!(artifact.ops.len(), 1);
     assert!(arena.children_of(root).is_empty());
-    assert_eq!(
-        compiled_whole_frame_graph(&artifact)
-            .test_rect_pass_snapshots()
-            .len(),
-        1
-    );
+    assert_eq!(root_draws(&artifact, None).len(), 1);
 
     let (arena, roots, _) = make(true);
     let (properties, generations) = sync_identity(&arena, &roots);
@@ -235,11 +213,7 @@ fn empty_focused_plain_text_area_is_caret_only_and_contents_clip_can_cull_it() {
             .iter()
             .any(|clip| clip.geometry.is_empty_for_test())
     );
-    assert!(
-        compiled_whole_frame_graph(&artifact)
-            .test_rect_pass_snapshots()
-            .is_empty()
-    );
+    assert!(root_draws(&artifact, None).is_empty());
 }
 
 #[test]
@@ -360,16 +334,6 @@ fn plain_caret_artifact_honours_soft_wrap_affinity() {
         upstream[1] < downstream[1],
         "upstream caret must remain on the upper visual line: up={upstream:?}, down={downstream:?}"
     );
-
-    for upstream in [true, false] {
-        eligible_whole_frame_rects(
-            || {
-                let (arena, roots, _) = fixture(upstream);
-                (arena, roots)
-            },
-            PaintParityConfig::default(),
-        );
-    }
 }
 
 #[test]
@@ -385,15 +349,6 @@ fn plain_text_area_selection_multiline_wrapped_and_clamped_cases_are_recordable(
         ("clamp this selection", 108.0, 0, usize::MAX),
         ("aé中🙂z", 108.0, 1, 4),
     ] {
-        eligible_whole_frame_rects(
-            || {
-                let (arena, roots, _) =
-                    prepared_plain_text_area_selection_tree(content, width, anchor, focus);
-                (arena, roots)
-            },
-            PaintParityConfig::default(),
-        );
-
         let (arena, roots, _) =
             prepared_plain_text_area_selection_tree(content, width, anchor, focus);
         let (properties, generations) = sync_identity(&arena, &roots);
@@ -442,13 +397,7 @@ fn plain_text_area_selection_contents_clip_handles_explicit_empty_viewport() {
         "clips={:?}",
         artifact.clip_nodes
     );
-    let graph = compiled_whole_frame_graph(&artifact);
-    assert!(graph.test_rect_pass_snapshots().is_empty());
-    assert!(
-        graph
-            .test_graphics_passes::<crate::view::render_pass::text_pass::TextPreparedInputPass>()
-            .is_empty()
-    );
+    assert!(root_draws(&artifact, None).is_empty());
 }
 
 #[test]

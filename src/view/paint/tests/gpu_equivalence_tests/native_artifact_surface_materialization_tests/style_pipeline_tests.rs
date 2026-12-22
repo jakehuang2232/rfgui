@@ -20,13 +20,6 @@ impl StyleScene {
     }
 }
 
-// Coverage boundary: this fixture owns a layout Viewport, while the GPU tests
-// use a separate Viewport for rendering and the retained pool. They prove that
-// production layout output feeds recording/painting correctly, including the
-// explicitly tested selector path. They do not prove the production coupling
-// of layout, paint, and resident state within a single Viewport. The separate
-// single_viewport_tests gates exercise that lifecycle for TranslucentFill;
-// ScrollingGradient still has no equivalent artifact-selector integration gate.
 struct StyleFixture {
     scene: StyleScene,
     layout_viewport: Viewport,
@@ -104,11 +97,7 @@ impl StyleFixture {
     }
 
     fn update(&mut self, translation: [f32; 2], scroll_y: f32) {
-        self.content_style
-            .set_transform(Transform::new([Translate::xy(
-                Length::px(translation[0]),
-                Length::px(translation[1]),
-            )]));
+        self.content_style.set_transform(translate(translation));
         get_element_mut::<Element>(&self.arena, self.transformed)
             .apply_style(self.content_style.clone());
         // set_scroll_offset only installs the offset and marks placement dirty;
@@ -132,9 +121,6 @@ impl StyleFixture {
             .values()
             .find(|node| node.owner == self.transformed)
             .unwrap();
-        // Match surface_dag::finite_translation's exact numeric comparison.
-        // Changes to its precision policy require reviewing this production-
-        // matrix witness too; an epsilon needs separate raster-identity proof.
         assert_eq!(
             snapshot.local_matrix.to_cols_array(),
             glam::Mat4::from_translation(glam::Vec3::new(translation[0], translation[1], 0.0))
@@ -166,147 +152,65 @@ impl StyleFixture {
     }
 
     fn artifact(&self) -> crate::view::paint::PaintArtifact {
-        let outcome = record_surface_dag_frame_artifact(
+        record_surface_dag_frame_artifact(
             &self.arena,
             &[self.root],
             &self.properties,
             &self.generations,
-        );
-        let artifact = outcome;
-        artifact
+        )
     }
 }
 
-#[test]
-fn materialization_style_pipeline_resolves_and_eliminates_translation_boundaries() {
-    for scene in [StyleScene::ScrollingGradient, StyleScene::TranslucentFill] {
-        let mut fixture = StyleFixture::new(scene);
-        for (translation, scroll_y) in scene.states() {
-            fixture.update(translation, scroll_y);
-            for dpr in [1.0, 2.0] {
-                let plan = prepare_artifact_surface_raster_plan(
-                    fixture.artifact(),
-                    ArtifactSurfaceRasterContext::new(
-                        dpr,
-                        FORMAT,
-                        [0.0, 0.0],
-                        None,
-                        [4096, 4096],
-                        4096,
-                        128 * 1024 * 1024,
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-
-                assert_eq!(
-                    plan.nodes().len(),
-                    1,
-                    "{scene:?} {:?}",
-                    plan.materialization_decisions()
-                );
-                assert_eq!(plan.materialization_decisions().len(), 2);
-                assert_eq!(
-                    plan.materialization_decisions()
-                        .iter()
-                        .filter(|decision| decision.outcome()
-                            == SurfaceMaterializationOutcome::EliminatedPassThrough)
-                        .count(),
-                    1
-                );
-            }
-        }
-    }
-}
-
+/// Scrolled content with a transform is drawn where the scroll and the
+/// transform put it, inside the scrollport only.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn native_materialization_style_pipeline_scroll_executor_pixels_and_reuse() -> Result<(), String> {
-    run_style_pipeline_pixels_and_reuse(StyleScene::ScrollingGradient)
-}
-
-#[test]
-#[ignore = "requires native hardware graphics adapter"]
-fn native_materialization_style_pipeline_transform_effect_production_pixels_and_reuse()
--> Result<(), String> {
-    run_style_pipeline_pixels_and_reuse(StyleScene::TranslucentFill)
-}
-
-fn run_style_pipeline_pixels_and_reuse(scene: StyleScene) -> Result<(), String> {
+fn native_scrolled_and_translated_gradient_pixels() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let gpu = gpu.as_ref().expect("native hardware graphics context");
+    let scene = StyleScene::ScrollingGradient;
     for dpr in [1_u32, 2] {
-        let mut fixture = StyleFixture::new(scene);
+        let StyleFixture {
+            arena,
+            root,
+            transformed,
+            mut content_style,
+            ..
+        } = StyleFixture::new(scene);
         let mut viewport = Viewport::new();
+        viewport.install_single_viewport_scene_for_test(arena, root);
         for (frame, (translation, scroll_y)) in scene.states().into_iter().enumerate() {
-            fixture.update(translation, scroll_y);
-            let (graph, owner, actions, bytes) = match scene {
-                // Preserve the isolated common-executor geometry gate.
-                // Single-Viewport selection is exercised by the C-3 corpus.
-                StyleScene::ScrollingGradient => {
-                    materialized_two_boundary_graph(&mut viewport, fixture.artifact(), dpr as f32)?
-                }
-                StyleScene::TranslucentFill => {
-                    // This scene already has production Artifact admission.
-                    // Exercise the real selector/dispatch in addition to style
-                    // resolution and persistent property/generation snapshots.
-                    let (mut graph, ctx, target) = transformed_graph_prelude_with_size(
-                        dpr as f32,
-                        None,
-                        [WIDTH * dpr, HEIGHT * dpr],
-                    );
-                    let emitted = emit_retained_auto_artifact_surface_for_test(
-                        &mut viewport,
-                        &fixture.arena,
-                        &[fixture.root],
-                        &fixture.properties,
-                        &fixture.generations,
-                        &mut graph,
-                        &ctx,
-                    )?;
-                    assert_eq!(emitted.surface_count, 1);
-                    add_present(&mut graph, &target)?;
-                    (
-                        graph,
-                        emitted.frame_owner,
-                        emitted.actions,
-                        emitted.aggregate_texture_bytes,
-                    )
-                }
-            };
-            let expected_action = if frame == 0 {
-                RetainedSurfaceCompileAction::Reraster
-            } else {
-                RetainedSurfaceCompileAction::Reuse
-            };
-            let expected_bytes = match scene {
-                StyleScene::ScrollingGradient => 48 * 120 * 12,
-                StyleScene::TranslucentFill => 20 * 16 * 12,
-            } * u64::from(dpr * dpr);
-            if actions != [expected_action] || bytes != expected_bytes {
-                return Err(format!(
-                    "{scene:?} DPR {dpr} frame {frame}: actions={actions:?}, bytes={bytes}, expected={expected_bytes}"
-                ));
-            }
-            let pixels = render_on_viewport_with_size(
-                graph,
-                gpu,
-                &mut viewport,
-                dpr as f32,
+            content_style.set_transform(translate(translation));
+            let arena = viewport.node_arena();
+            get_element_mut::<Element>(arena, transformed).apply_style(content_style.clone());
+            get_element_mut::<Element>(arena, root).set_scroll_offset((0.0, scroll_y));
+            viewport.begin_offscreen_test_frame(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                WIDTH * dpr,
+                HEIGHT * dpr,
                 FORMAT,
-                [WIDTH * dpr, HEIGHT * dpr],
             )?;
-            if !viewport.finish_retained_surface_transaction_for_frame(Some(owner), true) {
-                return Err("style pipeline commit failed".into());
-            }
+            viewport.set_scale_factor(dpr as f32);
+            let observed = viewport.render_single_viewport_scene_for_test()?;
+            let pixels =
+                read_submitted_texture(&observed.texture, gpu, [WIDTH * dpr, HEIGHT * dpr])?;
             validate_style_pixels(&pixels, scene, translation, scroll_y, dpr, frame)?;
+            // Neither moving nor scrolling the content draws it again.
+            let action = match frame {
+                0 => DebugSurfaceAction::Reraster,
+                _ => DebugSurfaceAction::Reuse,
+            };
+            assert_eq!(observed.actions, [action], "DPR {dpr} frame {frame}");
+            let bytes = 48 * 120 * 4 * u64::from(dpr * dpr);
+            assert_eq!(observed.texture_bytes, bytes);
         }
     }
-    eprintln!(
-        "style pipeline materialization pixels/live-generation reuse passed on {}",
-        gpu.label()
-    );
     Ok(())
+}
+
+fn translate([x, y]: [f32; 2]) -> Transform {
+    Transform::new([Translate::xy(Length::px(x), Length::px(y))])
 }
 
 // Absolute expectations are derived from fixture geometry, not a readback.
@@ -314,7 +218,7 @@ fn style_pixel_probes(
     scene: StyleScene,
     translation: [f32; 2],
     scroll_y: f32,
-) -> Result<Vec<(u32, u32, [u8; 4])>, String> {
+) -> Vec<(u32, u32, [u8; 4])> {
     let probes = match scene {
         StyleScene::ScrollingGradient => {
             let boundary_y = 24.0 + translation[1] - scroll_y;
@@ -334,18 +238,13 @@ fn style_pixel_probes(
             (translation[0] + 22.0, 7.0, [0, 0, 0, 0]),
         ],
     };
-    // Validate before converting: float-to-u32 saturates negative coordinates,
-    // and subsequent unsigned subtraction would hide the invalid fixture state.
-    probes.into_iter().map(|(x, y, expected)| {
-        if !x.is_finite() || !y.is_finite()
-            || x < 0.0 || x >= WIDTH as f32 || y < 0.0 || y >= HEIGHT as f32
-            || x.fract() != 0.0 || y.fract() != 0.0 {
-            return Err(format!(
-                "{scene:?} invalid pixel probe ({x}, {y}) for translation={translation:?}, scroll_y={scroll_y}; expected integer coordinates inside {WIDTH}x{HEIGHT}"
-            ));
-        }
-        Ok((x as u32, y as u32, expected))
-    }).collect()
+    let probes = probes.into_iter();
+    let probes = probes.inspect(|(x, y, _)| {
+        assert!((0.0..WIDTH as f32).contains(x) && (0.0..HEIGHT as f32).contains(y));
+    });
+    probes
+        .map(|(x, y, expected)| (x as u32, y as u32, expected))
+        .collect()
 }
 
 fn validate_style_pixels(
@@ -356,7 +255,7 @@ fn validate_style_pixels(
     dpr: u32,
     frame: usize,
 ) -> Result<(), String> {
-    let probes = style_pixel_probes(scene, translation, scroll_y)?;
+    let probes = style_pixel_probes(scene, translation, scroll_y);
     for (x, y, expected) in probes {
         let i = ((y * dpr * WIDTH * dpr + x * dpr) * 4) as usize;
         let actual: [u8; 4] = pixels[i..i + 4].try_into().unwrap();
@@ -385,7 +284,7 @@ fn validate_style_pixels(
 }
 
 #[test]
-fn materialization_style_pipeline_records_gradient_after_layout() {
+fn a_gradient_without_a_fill_records_after_layout() {
     let mut fixture = StyleFixture::new(StyleScene::ScrollingGradient);
     fixture.update([3.0, 0.0], 8.0);
     let artifact = fixture.artifact();
@@ -410,39 +309,7 @@ fn materialization_style_pipeline_records_gradient_after_layout() {
 }
 
 #[test]
-fn materialization_style_pipeline_invalid_probe_coordinates_return_errors() {
-    for (scene, translation, scroll_y) in [
-        (StyleScene::ScrollingGradient, [3.0, 0.0], 40.0),
-        (StyleScene::TranslucentFill, [1.0, 4.0], 0.0),
-        (StyleScene::TranslucentFill, [f32::NAN, 4.0], 0.0),
-        (StyleScene::TranslucentFill, [WIDTH as f32, 4.0], 0.0),
-    ] {
-        let error = style_pixel_probes(scene, translation, scroll_y).unwrap_err();
-        assert!(error.contains("invalid pixel probe"), "{error}");
-    }
-}
-
-#[test]
-fn materialization_style_pipeline_bottom_probe_is_inside_content_outside_scrollport() {
-    for (translation, scroll_y) in StyleScene::ScrollingGradient.states() {
-        let probes =
-            style_pixel_probes(StyleScene::ScrollingGradient, translation, scroll_y).unwrap();
-        let &(x, y, expected) = probes.last().unwrap();
-        let (x, y) = (x as f32, y as f32);
-        assert_eq!(expected, [0; 4]);
-        assert!(
-            x >= translation[0] && x < translation[0] + 48.0,
-            "bottom probe must be inside translated content: {translation:?}, x={x}"
-        );
-        assert!((0.0..48.0).contains(&x), "must not test a side clip");
-        let content_top = translation[1] - scroll_y;
-        assert!(y >= content_top && y < content_top + 120.0);
-        assert!(y >= 40.0, "must test below the scrollport");
-    }
-}
-
-#[test]
-fn materialization_style_pipeline_unchanged_layout_preserves_dirty_and_generations() {
+fn unchanged_layout_preserves_dirty_and_generations() {
     // These fixtures have no asynchronous resource hosts. This verifies their
     // repeated-layout behavior, not universal run_layout_pass idempotence.
     for scene in [StyleScene::ScrollingGradient, StyleScene::TranslucentFill] {

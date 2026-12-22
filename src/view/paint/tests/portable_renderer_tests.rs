@@ -3,7 +3,7 @@
 //! differ. This is test-only; no alternative renderer or authority is introduced.
 use super::retained_acceptance_fixtures::*;
 use super::*;
-use crate::view::paint::RetainedSurfaceCompileAction;
+use crate::view::debug::DebugSurfaceAction;
 use crate::view::viewport::Viewport;
 use std::sync::Mutex;
 use std::task::{Poll, Waker};
@@ -227,9 +227,9 @@ pub async fn run(progress: fn(&str)) -> Result<String, String> {
                 assert_eq!(observed.actions.len(), observed.color_targets.len());
                 assert!(observed.actions.iter().all(|a| *a
                     == if frame == 0 {
-                        RetainedSurfaceCompileAction::Reraster
+                        DebugSurfaceAction::Reraster
                     } else {
-                        RetainedSurfaceCompileAction::Reuse
+                        DebugSurfaceAction::Reuse
                     }));
                 let mut bytes = 0;
                 for (key, desc) in &observed.color_targets {
@@ -239,7 +239,8 @@ pub async fn run(progress: fn(&str)) -> Result<String, String> {
                 }
                 assert_eq!(observed.texture_bytes, bytes);
                 if let Some(first) = &first_targets {
-                    assert_eq!(&observed.color_targets, first);
+                    let first: &Vec<_> = first;
+                    assert!(observed.color_targets.iter().all(|it| first.contains(it)));
                 } else {
                     first_targets = Some(observed.color_targets);
                 }

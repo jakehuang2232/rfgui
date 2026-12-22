@@ -1,7 +1,9 @@
 //! What the last frame scheduled and allocated, kept for the next one.
 
+use super::texture_slots::{SlotDesc, TextureSlots};
 use super::*;
 use crate::view::frame_graph::schedule::cache::ScheduleCache;
+use std::cmp::Reverse;
 
 #[cfg(test)]
 mod tests;
@@ -117,8 +119,9 @@ impl FrameGraph {
                 let desc = match handle {
                     _ if metadata.lifetime != ResourceLifetime::Transient => None,
                     ResourceHandle::Texture(handle) => self
-                        .slot_desc(handle, TextureSharing::SameExtent)
-                        .map(AllocationDesc::Texture),
+                        .textures
+                        .get(handle.0 as usize)
+                        .map(|desc| AllocationDesc::Texture(SlotDesc::new(desc))),
                     ResourceHandle::Buffer(BufferHandle(id)) => self
                         .buffers
                         .get(id as usize)
@@ -140,61 +143,84 @@ impl FrameGraph {
     }
 }
 
-/// Who writes and reads a resource stays with the schedule.
 fn plan_allocations(input: &AllocationInput<'_>) -> CompiledGraph {
-    let descs: FxHashMap<_, _> = input
+    let mut textures: Vec<_> = input
         .resources
         .iter()
-        .map(|resource| (resource.handle, &resource.desc))
-        .collect();
-    let mut resources: Vec<_> = input
-        .resources
-        .iter()
-        .map(|resource| CompiledResource {
-            handle: resource.handle,
-            stable_key: resource.metadata.stable_key,
-            kind: resource.metadata.kind,
-            allocation_class: resource.metadata.allocation_class,
-            lifetime: resource.metadata.lifetime,
-            first_use_pass_index: resource.first_step,
-            last_use_pass_index: resource.last_step,
-            producer_passes: Vec::new(),
-            consumer_passes: Vec::new(),
-            allocation_id: None,
-            allocation_owner: AllocationOwner::AllocatorManaged,
-            external_binding: None,
+        .filter_map(|resource| match (resource.handle, &resource.desc) {
+            (ResourceHandle::Texture(handle), AllocationDesc::Texture(desc))
+                if !input.texture_bindings.contains_key(&handle) =>
+            {
+                Some((handle, desc, resource))
+            }
+            _ => None,
         })
         .collect();
-    resources.sort_by_key(|resource| resource_sort_key(resource.handle));
-    let (resources, allocation_plan, texture_allocation_ids, buffer_bindings) =
-        FrameGraph::allocate_compiled_resources(
-            resources,
-            &[],
-            &[],
-            &input.texture_bindings,
-            |handle| match descs.get(&ResourceHandle::Texture(handle)) {
-                Some(AllocationDesc::Texture(desc)) => Some(desc.clone()),
-                _ => None,
-            },
-            |handle| match descs.get(&ResourceHandle::Buffer(handle)) {
-                Some(AllocationDesc::Buffer(usage)) => Some(*usage),
-                _ => None,
-            },
+    textures.sort_by_key(|(TextureHandle(handle), desc, resource)| {
+        let size = Reverse((desc.area(), desc.width, desc.height));
+        (resource.first_step, size, resource.last_step, *handle)
+    });
+    let mut texture_slots = TextureSlots::default();
+    let mut texture_allocations: Vec<TextureAllocation> = Vec::new();
+    let mut texture_allocation_ids = FxHashMap::default();
+    for (handle, desc, resource) in textures {
+        let index = texture_slots.assign(
+            desc,
+            resource.first_step,
+            resource.last_step,
+            texture_allocations.len(),
         );
-    let texture_stable_keys = resources
-        .iter()
-        .filter_map(|resource| match resource.handle {
-            ResourceHandle::Texture(handle) => Some((handle, resource.stable_key?)),
-            ResourceHandle::Buffer(_) => None,
+        let allocation_id = AllocationId(index as u32);
+        if index == texture_allocations.len() {
+            texture_allocations.push(TextureAllocation {
+                allocation_id,
+                textures: Vec::new(),
+            });
+        }
+        texture_allocations[index].textures.push(handle);
+        texture_allocation_ids.insert(handle, allocation_id);
+    }
+
+    let mut ordered: Vec<_> = input.resources.iter().collect();
+    ordered.sort_by_key(|resource| resource_sort_key(resource.handle));
+    // Every transient buffer has its own slot among those of its usage.
+    let mut next_slot = FxHashMap::<wgpu::BufferUsages, u32>::default();
+    let mut buffer_bindings = BufferAllocations::default();
+    let mut texture_stable_keys = FxHashMap::default();
+    let resources = ordered
+        .into_iter()
+        .map(|resource| {
+            let allocation_id = match (resource.handle, &resource.desc) {
+                (ResourceHandle::Buffer(handle), AllocationDesc::Buffer(usage)) => {
+                    let next_id = texture_allocations.len() + buffer_bindings.len();
+                    let id = AllocationId(next_id as u32);
+                    let slot = next_slot.entry(*usage).or_default();
+                    buffer_bindings.insert(handle, BufferAllocation { id, slot: *slot });
+                    *slot += 1;
+                    Some(id)
+                }
+                (ResourceHandle::Buffer(_), _) => None,
+                (ResourceHandle::Texture(handle), _) => {
+                    if let Some(key) = resource.metadata.stable_key {
+                        texture_stable_keys.insert(handle, key);
+                    }
+                    texture_allocation_ids.get(&handle).copied()
+                }
+            };
+            CompiledResource {
+                handle: resource.handle,
+                stable_key: resource.metadata.stable_key,
+                lifetime: resource.metadata.lifetime,
+                allocation_id,
+            }
         })
         .collect();
     CompiledGraph {
         resources,
-        allocation_plan,
+        texture_allocations,
         texture_allocation_ids,
         buffer_bindings,
         texture_stable_keys,
         texture_bindings: input.texture_bindings.clone(),
-        ..CompiledGraph::default()
     }
 }

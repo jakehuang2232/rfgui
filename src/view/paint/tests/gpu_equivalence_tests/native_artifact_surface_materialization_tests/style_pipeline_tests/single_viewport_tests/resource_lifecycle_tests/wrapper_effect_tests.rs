@@ -162,9 +162,9 @@ fn run_wrapper_effect() -> Result<(), String> {
                     &observed,
                     dpr,
                     if frame == 0 || frame == 4 {
-                        RetainedSurfaceCompileAction::Reraster
+                        DebugSurfaceAction::Reraster
                     } else {
-                        RetainedSurfaceCompileAction::Reuse
+                        DebugSurfaceAction::Reuse
                     },
                 );
             }

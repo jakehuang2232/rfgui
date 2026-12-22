@@ -141,7 +141,7 @@ fn it_does_not_matter_what_was_kept() {
                 change(&mut artifact, &mut random);
             }
             let scale = if frame > 20 { 1.5 } else { 1.0 };
-            scene.update(&artifact, &planner::view(scale, [0.0; 2], None));
+            scene.update(&artifact, &view(scale, [0.0; 2], None));
         }
     }
 }

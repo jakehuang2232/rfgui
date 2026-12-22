@@ -96,7 +96,9 @@ fn apply_event(viewport: &mut Viewport, owner: NodeKey, frame: usize, now: crate
         15 => click(viewport, 219.0, 95.0),
         // IME needs an active owner. A key fallback root cannot accept it.
         16 => {
-            assert!(!viewport.dispatch_ime_preedit_event("must not reach blurred owner".into(), None));
+            assert!(
+                !viewport.dispatch_ime_preedit_event("must not reach blurred owner".into(), None)
+            );
         }
         18 | 20 => assert!(viewport.dispatch_ime_preedit_event(String::new(), None)),
         19 => assert!(viewport.dispatch_ime_preedit_event("x".into(), Some((1, 1)))),
@@ -323,9 +325,9 @@ fn native_text_area_ime_event_lifecycle_stays_retained() -> Result<(), String> {
             assert_eq!(
                 observed.actions,
                 [if is_warm(frame) {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 } else {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 }],
                 "frame {frame} DPR {dpr}"
             );

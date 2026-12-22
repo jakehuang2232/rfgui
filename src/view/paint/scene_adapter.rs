@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::compiler::{exact_self_clip_shadow_prefix_len, neutralize_artifact_surface_opacity};
+use super::localization::neutralize_artifact_surface_opacity;
 use super::{
     ArtifactSurfaceLocalizationError, PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId,
     PaintContentRevision, PaintOp, PaintOwnerSnapshot, PaintPayloadIdentity,
@@ -25,11 +25,13 @@ use crate::view::frame_graph::scene::snap_chain::SnapNode;
 use crate::view::frame_graph::scene::{Command, CommandId, OrderItem, Scene, SegmentId};
 use crate::view::frame_graph::schedule::command::ContentVersion;
 use crate::view::node_arena::NodeKey;
+use outer_shadows::exact_self_clip_shadow_prefix_len;
 use traits::command_traits;
 
 #[cfg(test)]
 pub(crate) mod artifact_properties;
 pub(crate) mod draw;
+mod outer_shadows;
 pub(crate) mod traits;
 
 #[derive(Default)]
@@ -310,6 +312,15 @@ impl RecordedSegment {
             // Opacity comes from the segment's effect, not from the command.
             match neutralize_artifact_surface_opacity(op.clone()) {
                 Ok(params) => {
+                    // What was recorded can differ in just the opacity.
+                    if let Some(id) = *command
+                        && scene
+                            .command(id)
+                            .is_some_and(|old| old.traits == traits && old.params == params)
+                    {
+                        after = Some(OrderItem::Command(id));
+                        continue;
+                    }
                     last_content.0 += 1;
                     let new = Command {
                         traits,

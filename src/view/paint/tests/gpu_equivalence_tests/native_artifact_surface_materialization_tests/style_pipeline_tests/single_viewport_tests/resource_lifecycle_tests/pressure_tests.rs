@@ -84,9 +84,9 @@ fn run_pressure() -> Result<(), String> {
                 &observed,
                 dpr,
                 if frame == 0 || frame == 2 {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 },
             );
             if frame == 1 {
@@ -96,7 +96,7 @@ fn run_pressure() -> Result<(), String> {
                 );
                 assert_eq!(uploads, count + 1);
                 let (key, desc) = &observed.color_targets[0];
-                assert!(viewport.release_persistent_render_target_pair(*key));
+                assert!(viewport.release_persistent_render_target(*key));
                 assert!(!viewport.has_compatible_persistent_render_target(*key, desc));
             }
             if let Some(first) = &target {
@@ -174,16 +174,14 @@ fn native_single_viewport_sampled_idle_eviction() -> Result<(), String> {
                 &observed,
                 dpr,
                 if frame == 0 || frame == expire + 1 {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 },
             );
             if frame == expire {
                 assert!(viewport.sampled_texture_view(id).is_none());
-                assert!(
-                    viewport.release_persistent_render_target_pair(observed.color_targets[0].0)
-                );
+                assert!(viewport.release_persistent_render_target(observed.color_targets[0].0));
             }
             let (source, uploads, _) = viewport.sampled_cache_observation_for_test(id);
             if frame > expire {

@@ -18,10 +18,10 @@ fn native_single_viewport_missing_backing_rerasterizes_then_reuses() -> Result<(
         // No style/layout dirty injection or retained identity invalidation is
         // performed between frames. Only the actual pool pair is released.
         for (frame, expected_action) in [
-            RetainedSurfaceCompileAction::Reraster,
-            RetainedSurfaceCompileAction::Reuse,
-            RetainedSurfaceCompileAction::Reraster,
-            RetainedSurfaceCompileAction::Reuse,
+            DebugSurfaceAction::Reraster,
+            DebugSurfaceAction::Reuse,
+            DebugSurfaceAction::Reraster,
+            DebugSurfaceAction::Reuse,
         ]
         .into_iter()
         .enumerate()
@@ -51,7 +51,7 @@ fn native_single_viewport_missing_backing_rerasterizes_then_reuses() -> Result<(
                 dpr,
                 frame,
             )?;
-            if expected_action == RetainedSurfaceCompileAction::Reuse {
+            if expected_action == DebugSurfaceAction::Reuse {
                 assert_eq!(
                     viewport.offscreen_pool_texture_creation_count_for_test(),
                     allocations_before,
@@ -69,17 +69,6 @@ fn native_single_viewport_missing_backing_rerasterizes_then_reuses() -> Result<(
             let target = &observed.color_targets[0];
             assert_eq!((target.1.width(), target.1.height()), (20 * dpr, 16 * dpr));
             assert!(viewport.has_compatible_persistent_render_target(target.0, &target.1));
-            let (_, depth) = crate::view::base_component::persistent_target_texture_descriptors(
-                target.1.clone(),
-                target.0,
-            );
-            assert!(
-                !viewport.has_compatible_persistent_render_target(
-                    target.0.depth_stencil().unwrap(),
-                    &depth
-                ),
-                "raster depth is transient; warm Reuse must depend only on valid color pixels"
-            );
             if let Some(first) = &stable_target {
                 // Stable logical identity is intentional across reallocation;
                 // it is not evidence that the physical GPU texture survived.
@@ -90,9 +79,9 @@ fn native_single_viewport_missing_backing_rerasterizes_then_reuses() -> Result<(
             if frame == 1 {
                 // Exercise genuine backing loss via the pool API, not a fake
                 // residency witness. This does not test pressure-policy choice.
-                assert!(viewport.release_persistent_render_target_pair(target.0));
+                assert!(viewport.release_persistent_render_target(target.0));
                 assert!(!viewport.has_compatible_persistent_render_target(target.0, &target.1));
-                assert!(!viewport.release_persistent_render_target_pair(target.0));
+                assert!(!viewport.release_persistent_render_target(target.0));
             }
         }
     }

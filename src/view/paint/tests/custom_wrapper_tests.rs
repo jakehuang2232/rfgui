@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn custom_wrapper_public_typed_phases_preserve_order_slots_and_compile() {
+fn custom_wrapper_public_typed_phases_preserve_order_and_slots() {
     let host = CustomWrapperPaintHost::canonical(0x8f60);
     let (arena, root, child, properties, generations) = custom_wrapper_fixture(
         host,
@@ -41,11 +41,10 @@ fn custom_wrapper_public_typed_phases_preserve_order_slots_and_compile() {
             .all(|chunk| chunk.op_range.len() == 1)
     );
 
-    let compiled_graph = compiled_whole_frame_graph(&artifact);
-    let compiled_rects = compiled_graph.test_rect_pass_snapshots();
-    assert_eq!(compiled_rects.len(), 5);
-    assert_eq!(compiled_rects[1].opacity_bits, 1.0_f32.to_bits());
-    assert_eq!(compiled_rects[1].fill_color_bits[3], 0.5_f32.to_bits());
-    assert_eq!(compiled_rects[4].opacity_bits, 1.0_f32.to_bits());
-    assert_eq!(compiled_rects[4].fill_color_bits[3], 0.25_f32.to_bits());
+    let rects = rect_ops(&artifact).collect::<Vec<_>>();
+    assert_eq!(rects.len(), 5);
+    assert_eq!(rects[1].params.opacity, 1.0);
+    assert_eq!(rects[1].params.fill_color[3], 0.5);
+    assert_eq!(rects[4].params.opacity, 1.0);
+    assert_eq!(rects[4].params.fill_color[3], 0.25);
 }

@@ -1,24 +1,22 @@
+//! What the GPU draws, read back.
+
 use super::*;
 
-use crate::style::{ColorLike, ScrollDirection};
 use crate::view::base_component::{DirtyPassMask, Size};
-use crate::view::frame_graph::ExternalSinkKind;
+use crate::view::frame_graph::schedule::input::TargetId;
+use crate::view::frame_graph::{ExternalSinkKind, TextureDesc};
 use crate::view::render_pass::draw_rect_pass::{RenderTargetIn, RenderTargetOut};
 use crate::view::render_pass::present_surface_pass::{
     PresentSurfaceInput, PresentSurfaceOutput, PresentSurfaceParams, PresentSurfacePass,
 };
-use crate::view::viewport::{Viewport, emit_retained_auto_artifact_surface_for_test};
+use crate::view::render_pass::render_target::GraphicsPassContext;
+use crate::view::viewport::Viewport;
 
 const WIDTH: u32 = 67;
 const HEIGHT: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const BYTES_PER_PIXEL: u32 = 4;
-// At DPR 1 the owner snap maps this fractional placement to the independently
-// checkable physical-pixel delta [4, -2] used by the Transform oracle below.
-const ARTIFACT_HOST_PLACEMENT_OFFSET: [f32; 2] = [3.5, -2.25];
 const COPY_BYTES_PER_ROW_ALIGNMENT: u32 = 256;
-const ROOT_GROUP_FIRST_COLOR: [f32; 4] = [1.0, 0.08, 0.02, 0.75];
-const ROOT_GROUP_SECOND_COLOR: [f32; 4] = [0.02, 0.12, 1.0, 0.65];
 
 struct NativeGpu {
     _instance: wgpu::Instance,
@@ -102,110 +100,33 @@ impl NativeGpu {
     }
 }
 
-fn fixture(with_border: bool) -> (NodeArena, Vec<NodeKey>) {
-    let mut element =
-        Element::new_with_id(if with_border { 202 } else { 201 }, 8.0, 8.0, 32.0, 24.0);
-    let mut style = Style::new();
-    style.insert(
-        PropertyId::BackgroundColor,
-        ParsedValue::color_like(Color::rgb(40, 80, 160)),
-    );
-    if with_border {
-        style.set_border(Border::uniform(Length::px(4.0), &Color::rgb(220, 60, 20)));
-    }
-    element.apply_style(style);
-
-    let mut arena = new_test_arena();
-    let root = commit_element(&mut arena, Box::new(element));
-    let (measure, place) = constraints();
-    measure_and_place(&mut arena, root, measure, place);
-    (arena, vec![root])
-}
-
-fn self_clip_fixture() -> (NodeArena, Vec<NodeKey>) {
-    let mut clipped = Element::new_with_id(301, 0.0, 0.0, 20.0, 16.0);
-    let mut clipped_style = Style::new();
-    clipped_style.insert(
-        PropertyId::BackgroundColor,
-        ParsedValue::color_like(Color::rgb(220, 40, 30)),
-    );
-    clipped_style.insert(
-        PropertyId::Position,
-        ParsedValue::position(
-            Position::absolute()
-                .left(Length::px(30.0))
-                .top(Length::px(8.0))
-                .clip(ClipMode::AnchorParent),
-        ),
-    );
-    clipped.apply_style(clipped_style);
-
-    let mut sibling = Element::new_with_id(302, 30.0, 36.0, 20.0, 16.0);
-    sibling.set_background_color_value(Color::rgb(30, 60, 220));
-
-    let mut arena = new_test_arena();
-    let clipped = commit_element(&mut arena, Box::new(clipped));
-    let sibling = commit_element(&mut arena, Box::new(sibling));
-    let measure = LayoutConstraints {
-        max_width: WIDTH as f32,
-        max_height: HEIGHT as f32,
-        viewport_width: WIDTH as f32,
-        viewport_height: HEIGHT as f32,
-        percent_base_width: Some(WIDTH as f32),
-        percent_base_height: Some(HEIGHT as f32),
-    };
-    let place = LayoutPlacement {
-        parent_x: 0.0,
-        parent_y: 0.0,
-        visual_offset_x: 0.0,
-        visual_offset_y: 0.0,
-        available_width: WIDTH as f32,
-        available_height: HEIGHT as f32,
-        viewport_width: WIDTH as f32,
-        viewport_height: HEIGHT as f32,
-        percent_base_width: Some(WIDTH as f32),
-        percent_base_height: Some(HEIGHT as f32),
-    };
-    measure_and_place(&mut arena, clipped, measure, place);
-    measure_and_place(&mut arena, sibling, measure, place);
-    (arena, vec![clipped, sibling])
-}
-
-fn graph_prelude() -> (FrameGraph, UiBuildContext, RenderTargetOut) {
-    graph_prelude_with_format(FORMAT)
-}
-
-fn graph_prelude_with_format(
+/// A graph with one target, transparent at first, and the command list that
+/// draws it. The list comes before every pass added later.
+fn target_graph(
+    [width, height]: [u32; 2],
     format: wgpu::TextureFormat,
-) -> (FrameGraph, UiBuildContext, RenderTargetOut) {
+) -> (FrameGraph, TargetId, RenderTargetOut) {
     let mut graph = FrameGraph::new();
-    let mut ctx = UiBuildContext::new(WIDTH, HEIGHT, format, 1.0);
-    let target = ctx.allocate_target(&mut graph);
-    ctx.set_current_target(target.clone());
-    let clear = crate::view::frame_graph::ClearPass::new(
-        crate::view::render_pass::clear_pass::ClearParams::new([0.0, 0.0, 0.0, 0.0]),
-        crate::view::render_pass::clear_pass::ClearInput {
-            pass_context: ctx.graphics_pass_context(),
-            clear_depth_stencil: true,
-        },
-        crate::view::render_pass::clear_pass::ClearOutput {
-            render_target: target.clone(),
-        },
-    );
-    if let Some(handle) = target.handle() {
-        ctx.set_color_target(Some(handle));
-    }
-    graph.add_graphics_pass(clear);
-    ctx.set_current_target(target.clone());
-    (graph, ctx, target)
+    let desc = TextureDesc::new(width, height, format, wgpu::TextureDimension::D2);
+    let color = graph.declare_texture(desc);
+    let list = graph.add_target(color.handle().unwrap(), [0.0; 4]);
+    graph.place_target(list);
+    (graph, list, color)
 }
 
-fn self_clip_graph_prelude() -> (FrameGraph, UiBuildContext, RenderTargetOut) {
-    let (graph, mut ctx, target) = graph_prelude();
-    ctx.replace_graphics_pass_scissor(Some(
-        crate::view::render_pass::render_target::GraphicsPassScissor::Logical([0, 0, 16, HEIGHT]),
-    ));
-    (graph, ctx, target)
+/// Every target of a scene has a depth and stencil attachment.
+fn pass_context() -> GraphicsPassContext {
+    GraphicsPassContext {
+        uses_depth_stencil: true,
+        ..Default::default()
+    }
+}
+
+fn rect_input(pass_context: GraphicsPassContext) -> DrawRectInput {
+    DrawRectInput {
+        pass_context,
+        ..Default::default()
+    }
 }
 
 fn add_present(graph: &mut FrameGraph, target: &RenderTargetOut) -> Result<(), String> {
@@ -226,305 +147,6 @@ fn add_present(graph: &mut FrameGraph, target: &RenderTargetOut) -> Result<(), S
         .add_pass_sink(present_handle, ExternalSinkKind::SurfacePresent)
         .map_err(|error| format!("failed to register pixel parity sink: {error:?}"))?;
     Ok(())
-}
-
-fn artifact_graph(with_border: bool) -> Result<FrameGraph, String> {
-    let (arena, roots) = fixture(with_border);
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
-    let (mut graph, ctx, target) = graph_prelude();
-    let _ = compile_artifact(&artifact, &mut graph, ctx);
-    add_present(&mut graph, &target)?;
-    Ok(graph)
-}
-
-fn zero_surface_v2_graph(with_border: bool) -> Result<FrameGraph, String> {
-    let (arena, roots) = fixture(with_border);
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let (mut graph, ctx, target) = graph_prelude();
-    let mut viewport = Viewport::new();
-    let emission = emit_retained_auto_artifact_surface_for_test(
-        &mut viewport,
-        &arena,
-        &roots,
-        &properties,
-        &generations,
-        &mut graph,
-        &ctx,
-    )?;
-    if emission.surface_count != 0
-        || emission.aggregate_texture_bytes != 0
-        || !emission.actions.is_empty()
-    {
-        return Err(format!(
-            "production zero-surface gate must stage no residents: surfaces={}, bytes={}, actions={:?}",
-            emission.surface_count, emission.aggregate_texture_bytes, emission.actions,
-        ));
-    }
-    if !viewport.finish_retained_surface_transaction_for_frame(Some(emission.frame_owner), true) {
-        return Err("production zero-surface transaction owner was not current".to_owned());
-    }
-    add_present(&mut graph, &target)?;
-    Ok(graph)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GpuScrollbarCase {
-    Hidden,
-}
-
-fn transformed_rect_fixture() -> (NodeArena, NodeKey) {
-    let mut element = Element::new_with_id(0xc3_a001, 10.0, 8.0, 28.0, 20.0);
-    let mut style = Style::new();
-    style.insert(
-        PropertyId::BackgroundColor,
-        ParsedValue::color_like(Color::rgb(210, 55, 25)),
-    );
-    style.set_border(Border::uniform(Length::px(2.0), &Color::rgb(30, 190, 80)));
-    style.set_transform(Transform::new([Translate::x(Length::px(6.0))]));
-    element.apply_style(style);
-
-    let mut arena = new_test_arena();
-    let root = commit_element(&mut arena, Box::new(element));
-    let measure = LayoutConstraints {
-        max_width: WIDTH as f32,
-        max_height: HEIGHT as f32,
-        viewport_width: WIDTH as f32,
-        viewport_height: HEIGHT as f32,
-        percent_base_width: Some(WIDTH as f32),
-        percent_base_height: Some(HEIGHT as f32),
-    };
-    let place = LayoutPlacement {
-        parent_x: 0.0,
-        parent_y: 0.0,
-        visual_offset_x: 0.0,
-        visual_offset_y: 0.0,
-        available_width: WIDTH as f32,
-        available_height: HEIGHT as f32,
-        viewport_width: WIDTH as f32,
-        viewport_height: HEIGHT as f32,
-        percent_base_width: Some(WIDTH as f32),
-        percent_base_height: Some(HEIGHT as f32),
-    };
-    measure_and_place(&mut arena, root, measure, place);
-    (arena, root)
-}
-
-fn transformed_graph_prelude(
-    scale_factor: f32,
-    outer_scissor: Option<[u32; 4]>,
-) -> (FrameGraph, UiBuildContext, RenderTargetOut) {
-    transformed_graph_prelude_with_size(scale_factor, outer_scissor, [WIDTH, HEIGHT])
-}
-
-fn transformed_graph_prelude_with_size(
-    scale_factor: f32,
-    outer_scissor: Option<[u32; 4]>,
-    [width, height]: [u32; 2],
-) -> (FrameGraph, UiBuildContext, RenderTargetOut) {
-    let mut graph = FrameGraph::new();
-    let mut ctx = UiBuildContext::new(width, height, FORMAT, scale_factor);
-    let target = ctx.allocate_target(&mut graph);
-    ctx.set_current_target(target);
-    graph.add_graphics_pass(crate::view::frame_graph::ClearPass::new(
-        crate::view::render_pass::clear_pass::ClearParams::new([0.0, 0.0, 0.0, 0.0]),
-        crate::view::render_pass::clear_pass::ClearInput {
-            pass_context: ctx.graphics_pass_context(),
-            clear_depth_stencil: true,
-        },
-        crate::view::render_pass::clear_pass::ClearOutput {
-            render_target: target,
-        },
-    ));
-    if let Some(handle) = target.handle() {
-        ctx.set_color_target(Some(handle));
-    }
-    ctx.push_graphics_pass_scissor(
-        (outer_scissor).map(crate::view::render_pass::render_target::GraphicsPassScissor::Logical),
-    );
-    ctx.set_current_target(target);
-    (graph, ctx, target)
-}
-
-fn set_nested_scroll_gpu_position(element: &mut Element, x: f32, y: f32) {
-    element.layout_state.layout_position.x = x;
-    element.layout_state.layout_position.y = y;
-    element.layout_state.layout_inner_position.x = x;
-    element.layout_state.layout_inner_position.y = y;
-    element.layout_state.layout_flow_position.x = x;
-    element.layout_state.layout_flow_position.y = y;
-    element.layout_state.layout_flow_inner_position.x = x;
-    element.layout_state.layout_flow_inner_position.y = y;
-    element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NestedScrollGpuLeafKind {
-    Rect,
-
-    Svg,
-}
-
-fn nested_scroll_gpu_svg_source() -> SvgSource {
-    let source = SvgSource::Content(
-        r##"<svg width="100" height="600" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="600" fill="#24d060"/><path d="M0 0 L100 100 L0 200 Z" fill="#2040e0"/><desc>nested-r1-gpu-closure</desc></svg>"##
-            .to_string(),
-    );
-    static PRIMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    PRIMED.get_or_init(|| prime_nested_scroll_gpu_svg(&source));
-    source
-}
-
-fn prime_nested_scroll_gpu_svg(source: &SvgSource) {
-    let document_key =
-        crate::view::svg_resource::prime_svg_document_ready_for_test(source, 100.0, 600.0);
-    let (width, height) = crate::view::svg_resource::quantize_svg_raster_size(100, 600);
-    let request = crate::view::svg_resource::SvgRasterRequest::new(
-        width,
-        height,
-        crate::view::svg_resource::SvgRasterMode::Fill,
-    );
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let rgba = if (x / 12 + y / 24) % 2 == 0 {
-                [36, 208, 96, 255]
-            } else {
-                [32, 64, 224, 255]
-            };
-            pixels.extend_from_slice(&rgba);
-        }
-    }
-    crate::view::svg_resource::prime_svg_raster_ready_for_test(
-        document_key,
-        request,
-        Arc::from(pixels),
-    );
-}
-
-fn layout_nested_scroll_gpu_leaf(arena: &mut NodeArena, leaf: NodeKey) {
-    arena.with_element_taken(leaf, |element, arena| {
-        element.sync_arena(arena);
-        element.measure(
-            LayoutConstraints {
-                max_width: 100.0,
-                max_height: 600.0,
-                viewport_width: WIDTH as f32,
-                viewport_height: HEIGHT as f32,
-                percent_base_width: Some(100.0),
-                percent_base_height: Some(600.0),
-            },
-            arena,
-        );
-        element.place(
-            LayoutPlacement {
-                parent_x: 10.0,
-                parent_y: 20.0,
-                visual_offset_x: 0.0,
-                visual_offset_y: 0.0,
-                available_width: 100.0,
-                available_height: 600.0,
-                viewport_width: WIDTH as f32,
-                viewport_height: HEIGHT as f32,
-                percent_base_width: Some(100.0),
-                percent_base_height: Some(600.0),
-            },
-            arena,
-        );
-        element.clear_local_dirty_flags(crate::view::base_component::DirtyFlags::ALL);
-    });
-    arena.clear_arena_dirty_subtree(leaf, crate::view::base_component::DirtyFlags::ALL);
-}
-
-fn prepare_nested_scroll_gpu_leaf(arena: &mut NodeArena, leaf: NodeKey, frame_number: u64) {
-    arena.with_element_taken(leaf, |element, _arena| {
-        element.prepare_paint_resources(
-            crate::view::base_component::PaintResourcePreparationContext {
-                frame_number,
-                device_scale: 1.0,
-                now: crate::time::Instant::now(),
-            },
-        );
-    });
-}
-
-fn install_nested_scroll_gpu_leaf(
-    arena: &mut NodeArena,
-    leaf: NodeKey,
-    kind: NestedScrollGpuLeafKind,
-) {
-    if kind == NestedScrollGpuLeafKind::Rect {
-        return;
-    }
-    let stable_id = 0x1251_02;
-    let replacement: Box<dyn ElementTrait> = match kind {
-        NestedScrollGpuLeafKind::Rect => unreachable!(),
-
-        NestedScrollGpuLeafKind::Svg => {
-            let source = nested_scroll_gpu_svg_source();
-            let mut svg = Svg::new_with_id(stable_id, source);
-            svg.set_fit(crate::view::ImageFit::Fill);
-            let mut style = Style::new();
-            style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
-            style.insert(PropertyId::Width, ParsedValue::Length(Length::px(100.0)));
-            style.insert(PropertyId::Height, ParsedValue::Length(Length::px(600.0)));
-            svg.apply_style(style);
-            Box::new(svg)
-        }
-    };
-    *arena.get_mut(leaf).expect("nested GPU leaf exists").element = replacement;
-    arena.refresh_stable_id_index();
-    layout_nested_scroll_gpu_leaf(arena, leaf);
-    prepare_nested_scroll_gpu_leaf(arena, leaf, 1);
-    if kind == NestedScrollGpuLeafKind::Svg {
-        arena.with_element_taken(leaf, |element, arena| element.sync_arena(arena));
-        layout_nested_scroll_gpu_leaf(arena, leaf);
-        prepare_nested_scroll_gpu_leaf(arena, leaf, 2);
-    }
-}
-
-fn nested_scroll_gpu_leaf_fixture(
-    kind: NestedScrollGpuLeafKind,
-    outer_offset_y: f32,
-    inner_offset_y: f32,
-) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    let (arena, outer, inner, leaf, mut properties, mut generations) = nested_scroll_plan_fixture();
-    let mut arena = arena;
-    install_nested_scroll_gpu_leaf(&mut arena, leaf, kind);
-    let host_origin = [10.0, 20.0];
-    {
-        let mut element = crate::view::test_support::get_element_mut::<Element>(&arena, outer);
-        set_nested_scroll_gpu_position(&mut element, host_origin[0], host_origin[1]);
-        element.set_scroll_offset((0.0, outer_offset_y));
-        element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-    }
-    {
-        let mut element = crate::view::test_support::get_element_mut::<Element>(&arena, inner);
-        set_nested_scroll_gpu_position(
-            &mut element,
-            host_origin[0],
-            host_origin[1] - outer_offset_y,
-        );
-        element.set_scroll_offset((0.0, inner_offset_y));
-        element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-    }
-    {
-        let target = [
-            host_origin[0],
-            host_origin[1] - outer_offset_y - inner_offset_y,
-        ];
-        let mut node = arena.get_mut(leaf).expect("nested GPU leaf exists");
-        let bounds = node.element.box_model_snapshot();
-        node.element
-            .translate_in_place(target[0] - bounds.x, target[1] - bounds.y);
-        node.element
-            .clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-    }
-    arena.refresh_subtree_dirty_cache(outer);
-    properties.sync(&arena, &[outer]);
-    generations.sync(&arena, &[outer], &properties);
-    assert_eq!(properties.scrolls.len(), 2);
-    (arena, outer, properties, generations)
 }
 
 fn premultiply(color: [f32; 4]) -> [f32; 4] {
@@ -568,87 +190,6 @@ fn quantize_premultiplied_rgba8(color: [f32; 4]) -> [f32; 4] {
     // f32 multiplication by 255 can itself round a value just below a half
     // code onto the tie before the actual quantization (e.g. alpha 0.7).
     color.map(|v| ((f64::from(v.clamp(0.0, 1.0)) * 255.0).round() / 255.0) as f32)
-}
-
-fn artifact_image_graph(
-    pixels: Arc<[u8]>,
-    fit: crate::view::ImageFit,
-    sampling: crate::view::ImageSampling,
-    opacity: f32,
-    decorated: bool,
-) -> Result<FrameGraph, String> {
-    let (arena, roots) = if decorated {
-        prepared_image_fixture(pixels, fit, sampling, opacity)
-    } else {
-        bare_image_fixture(pixels, fit, sampling, opacity)
-    };
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
-    let image_asset_id = artifact.ops.iter().find_map(|op| match op {
-        PaintOp::PreparedImage(prepared) => match prepared.upload.id {
-            crate::view::sampled_texture::SampledTextureId::Image(asset_id) => Some(asset_id),
-            crate::view::sampled_texture::SampledTextureId::SvgRaster(_) => None,
-        },
-        PaintOp::DrawRect(_)
-        | PaintOp::PreparedInlineIfcDecoration(_)
-        | PaintOp::PreparedShadow(_)
-        | PaintOp::PreparedScrollbarOverlay(_)
-        | PaintOp::PreparedText(_)
-        | PaintOp::PreparedSvg(_)
-        | PaintOp::PreparedGpu(_) => None,
-    });
-    drop(arena);
-    if let Some(asset_id) = image_asset_id {
-        crate::view::image_resource::remove_image_entry_for_test(asset_id);
-    }
-    let (mut graph, ctx, target) = graph_prelude();
-    let _ = compile_artifact(&artifact, &mut graph, ctx);
-    add_present(&mut graph, &target)?;
-    Ok(graph)
-}
-
-fn artifact_self_clip_graph() -> Result<FrameGraph, String> {
-    let (arena, roots) = self_clip_fixture();
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
-    drop(arena);
-    let (mut graph, ctx, target) = self_clip_graph_prelude();
-    let _ = compile_artifact(&artifact, &mut graph, ctx);
-    add_present(&mut graph, &target)?;
-    Ok(graph)
-}
-
-fn zero_surface_v2_self_clip_graph() -> Result<FrameGraph, String> {
-    let (arena, roots) = self_clip_fixture();
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let (mut graph, ctx, target) = self_clip_graph_prelude();
-    let mut viewport = Viewport::new();
-    let emission = emit_retained_auto_artifact_surface_for_test(
-        &mut viewport,
-        &arena,
-        &roots,
-        &properties,
-        &generations,
-        &mut graph,
-        &ctx,
-    )?;
-    if emission.surface_count != 0
-        || emission.aggregate_texture_bytes != 0
-        || !emission.actions.is_empty()
-    {
-        return Err(format!(
-            "production self-clip zero-surface gate must stage no residents: surfaces={}, bytes={}, actions={:?}",
-            emission.surface_count, emission.aggregate_texture_bytes, emission.actions,
-        ));
-    }
-    if !viewport.finish_retained_surface_transaction_for_frame(Some(emission.frame_owner), true) {
-        return Err(
-            "production self-clip zero-surface transaction owner was not current".to_owned(),
-        );
-    }
-    drop(arena);
-    add_present(&mut graph, &target)?;
-    Ok(graph)
 }
 
 fn padded_bytes_per_row(width: u32) -> u32 {
@@ -716,16 +257,18 @@ fn render_on_viewport_with_size(
     format: wgpu::TextureFormat,
     size: [u32; 2],
 ) -> Result<Vec<u8>, String> {
-    let draw = |viewport: &mut Viewport| -> Result<(), String> {
-        graph
-            .compile_with_upload(viewport)
-            .map_err(|error| format!("pixel graph compile failed: {error:?}"))?;
-        graph
-            .execute_profiled(viewport, false)
-            .map_err(|error| format!("pixel graph execute failed: {error:?}"))?;
-        Ok(())
-    };
+    let draw = |viewport: &mut Viewport| execute(&mut graph, viewport);
     read_back_frame(draw, gpu, viewport, scale_factor, format, size)
+}
+
+fn execute(graph: &mut FrameGraph, viewport: &mut Viewport) -> Result<(), String> {
+    graph.set_surface_desc(viewport.frame_surface_desc());
+    let mut scheduled = graph
+        .compile_scheduled(viewport)
+        .map_err(|error| format!("pixel graph compile failed: {error:?}"))?;
+    graph
+        .execute_scheduled(viewport, &mut scheduled)
+        .map_err(|error| format!("pixel graph execute failed: {error:?}"))
 }
 
 /// Draws one frame with `draw` and returns its pixels.
@@ -784,19 +327,14 @@ fn direct_sampled_image_graph(
     params: crate::view::render_pass::texture_composite_pass::TextureCompositeParams,
     format: wgpu::TextureFormat,
 ) -> Result<FrameGraph, String> {
-    let (mut graph, ctx, target) = graph_prelude_with_format(format);
-    let pass = crate::view::render_pass::TextureCompositePass::new(
-        params,
-        crate::view::render_pass::texture_composite_pass::TextureCompositeInput::from_sampled_texture(
-            upload,
-            Default::default(),
-            ctx.graphics_pass_context(),
-        ),
-        crate::view::render_pass::texture_composite_pass::TextureCompositeOutput {
-            render_target: target.clone(),
-        },
+    use crate::view::render_pass::{TextureCompositeInput, TextureCompositePass};
+    let (mut graph, list, target) = target_graph([WIDTH, HEIGHT], format);
+    let input =
+        TextureCompositeInput::from_sampled_texture(upload, Default::default(), pass_context());
+    graph.draw_texture(
+        list,
+        TextureCompositePass::new(params, input, Default::default()),
     );
-    graph.add_texture_composite_pass(pass);
     add_present(&mut graph, &target)?;
     Ok(graph)
 }
@@ -881,36 +419,6 @@ fn srgb_byte_to_linear_surface_byte(channel: u8) -> u8 {
     (linear * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-fn validate_nearest_fill_image_anchors(
-    pixels: &[u8],
-    path: &str,
-    adapter: &str,
-) -> Result<(), String> {
-    for (x, y, expected, source) in [
-        (5, 5, [255, 0, 0, 255], "top-left opaque red"),
-        (40, 5, [0, 255, 0, 128], "top-right half-alpha green"),
-        (5, 25, [0, 0, 255, 255], "bottom-left opaque blue"),
-        (
-            40,
-            25,
-            [255, 255, 0, 64],
-            "bottom-right quarter-alpha yellow",
-        ),
-    ] {
-        let actual = pixel_at(pixels, x, y)?;
-        if actual
-            .iter()
-            .zip(expected)
-            .any(|(actual, expected)| actual.abs_diff(expected) > 1)
-        {
-            return Err(format!(
-                "prepared-image/{path} {source} anchor is wrong on {adapter}: actual={actual:?}, expected={expected:?}"
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Geometry oracle for an axis-aligned rect on whole pixels: pixels at least
 /// one pixel inside `rect` read `inside(x, y)` exactly (`None` skips one), and
 /// pixels at least one pixel outside it read transparent. The pixel on each
@@ -953,530 +461,16 @@ fn assert_rect_geometry(
     }
 }
 
-/// The `fixture` rect at [8, 8, 32, 24]: its fill and, when bordered, a
-/// four-pixel border; the pixel either side of the border's inner edge is
-/// skipped.
-fn assert_fixture_geometry(
-    pixels: &[u8],
-    with_border: bool,
-    adapter: &str,
-    case: &str,
-) -> Result<(), String> {
-    let fill = rgba8_unorm(Color::rgb(40, 80, 160));
-    let border = rgba8_unorm(Color::rgb(220, 60, 20));
-    assert_rect_geometry(
-        pixels,
-        [8, 8, 32, 24],
-        |x, y| {
-            if !with_border {
-                return Some(fill);
-            }
-            let inner = |value: u32, start: u32, end: u32| value >= start && value < end;
-            if inner(x, 13, 35) && inner(y, 13, 27) {
-                Some(fill)
-            } else if !inner(x, 11, 37) || !inner(y, 11, 29) {
-                Some(border)
-            } else {
-                None
-            }
-        },
-        adapter,
-        case,
-    )
-}
-
-fn validate_color_anchors(
-    pixels: &[u8],
-    with_border: bool,
-    path: &str,
-    adapter: &str,
-) -> Result<(), String> {
-    let fill = rgba8_unorm(Color::rgb(40, 80, 160));
-    let center = pixel_at(pixels, 20, 20)?;
-    if center != fill {
-        return Err(format!(
-            "{path} center fill anchor is wrong on {adapter}: actual={center:?}, expected={fill:?}"
-        ));
-    }
-    if with_border {
-        let expected_border = rgba8_unorm(Color::rgb(220, 60, 20));
-        let border = pixel_at(pixels, 10, 20)?;
-        if border != expected_border {
-            return Err(format!(
-                "{path} border anchor is wrong on {adapter}: actual={border:?}, expected={expected_border:?}"
-            ));
-        }
-    }
-    let outside = pixel_at(pixels, 0, 0)?;
-    if outside != [0, 0, 0, 0] {
-        return Err(format!(
-            "{path} transparent anchor is wrong on {adapter}: actual={outside:?}, expected=[0, 0, 0, 0]"
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct PixelDiff {
-    mismatched_pixels: usize,
-    max_channel_delta: u8,
-    bounds: Option<[u32; 4]>,
-}
-
-fn compare_pixels(
-    expected: &[u8],
-    actual: &[u8],
-    exact_interior: [u32; 4],
-    adapter: &str,
-    case: &str,
-) -> Result<(), String> {
-    if expected.len() != actual.len() {
-        return Err(format!(
-            "{case}: pixel buffer lengths differ on {adapter}: expected={}, actual={}",
-            expected.len(),
-            actual.len()
-        ));
-    }
-    let [ix, iy, iw, ih] = exact_interior;
-    let mut diff = PixelDiff::default();
-    for pixel_index in 0..(WIDTH * HEIGHT) as usize {
-        let x = pixel_index as u32 % WIDTH;
-        let y = pixel_index as u32 / WIDTH;
-        let inside = x >= ix && x < ix + iw && y >= iy && y < iy + ih;
-        let offset = pixel_index * BYTES_PER_PIXEL as usize;
-        let mut pixel_failed = false;
-        for channel in 0..BYTES_PER_PIXEL as usize {
-            let delta = expected[offset + channel].abs_diff(actual[offset + channel]);
-            diff.max_channel_delta = diff.max_channel_delta.max(delta);
-            if delta > 1 || (inside && delta != 0) {
-                pixel_failed = true;
-            }
-        }
-        if !pixel_failed {
-            continue;
-        }
-        diff.mismatched_pixels += 1;
-        diff.bounds = Some(match diff.bounds {
-            None => [x, y, x, y],
-            Some([left, top, right, bottom]) => {
-                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
-            }
-        });
-    }
-    if diff.mismatched_pixels == 0 {
-        return Ok(());
-    }
-    Err(format!(
-        "{case}: pixel mismatch on {adapter}: mismatched_pixels={}, max_channel_delta={}, bounds={:?}, rule=interior exact and whole-frame delta<=1",
-        diff.mismatched_pixels, diff.max_channel_delta, diff.bounds
-    ))
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DirectScrollTransformGpuCase {
-    label: &'static str,
-    scroll_offset_y: f32,
-    translation: [f32; 2],
-}
-
-impl DirectScrollTransformGpuCase {
-    const BASELINE: Self = Self {
-        label: "baseline",
-        scroll_offset_y: 8.0,
-        translation: [3.0, 0.0],
-    };
-    const SCROLL_ONLY: Self = Self {
-        label: "scroll-only",
-        scroll_offset_y: 16.0,
-        translation: [3.0, 0.0],
-    };
-}
-
-const DIRECT_SCROLL_TRANSFORM_SCROLLPORT: [u32; 2] = [48, 40];
-const DIRECT_SCROLL_TRANSFORM_CONTENT_HEIGHT: f32 = 120.0;
-const DIRECT_SCROLL_TRANSFORM_GRADIENT_TRANSITION_Y: f32 = 24.0;
-
-fn direct_scroll_transform_gpu_fixture(
-    case: DirectScrollTransformGpuCase,
-) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    // Mirrors planning_tests::property_scroll_interleave_fixture's exact
-    // ScrollTransform topology. The sharp gradient is deliberately stronger
-    // than that CPU fixture's uniform fill: a scroll-only composite error must
-    // move visible red/blue coverage instead of producing the same pixels.
-    let mut root = Element::new_with_id(
-        0xb4_3f01,
-        0.0,
-        0.0,
-        DIRECT_SCROLL_TRANSFORM_SCROLLPORT[0] as f32,
-        DIRECT_SCROLL_TRANSFORM_SCROLLPORT[1] as f32,
-    );
-    let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
-    root_style.insert(
-        PropertyId::ScrollDirection,
-        ParsedValue::ScrollDirection(ScrollDirection::Vertical),
-    );
-    root.apply_style(root_style);
-    root.layout_state.content_size = Size {
-        width: DIRECT_SCROLL_TRANSFORM_SCROLLPORT[0] as f32,
-        height: DIRECT_SCROLL_TRANSFORM_CONTENT_HEIGHT,
-    };
-    root.set_scroll_offset((0.0, case.scroll_offset_y));
-    root.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-
-    let mut content = Element::new_with_id(
-        0xb4_3f02,
-        0.0,
-        -case.scroll_offset_y,
-        DIRECT_SCROLL_TRANSFORM_SCROLLPORT[0] as f32,
-        DIRECT_SCROLL_TRANSFORM_CONTENT_HEIGHT,
-    );
-    let transition_percent = DIRECT_SCROLL_TRANSFORM_GRADIENT_TRANSITION_Y
-        / DIRECT_SCROLL_TRANSFORM_CONTENT_HEIGHT
-        * 100.0;
-    let gradient = Gradient::linear(SideOrCorner::Bottom)
-        .stop(Color::rgb(224, 36, 28), Some(Length::percent(0.0)))
-        .stop(
-            Color::rgb(224, 36, 28),
-            Some(Length::percent(transition_percent)),
-        )
-        .stop(
-            Color::rgb(24, 72, 224),
-            Some(Length::percent(transition_percent)),
-        )
-        .stop(Color::rgb(24, 72, 224), Some(Length::percent(100.0)))
-        .build();
-    let mut content_style = Style::new();
-    content_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
-    content_style.set_background_image(gradient);
-    content.apply_style(content_style);
-    content.set_resolved_transform_for_test(Some(glam::Mat4::from_translation(glam::Vec3::new(
-        case.translation[0],
-        case.translation[1],
-        0.0,
-    ))));
-    content.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-
-    let mut arena = NodeArena::new();
-    let root = arena.insert(Node::new(Box::new(root)));
-    let content = arena.insert(Node::new(Box::new(content)));
-    arena.set_parent(content, Some(root));
-    arena.push_child(root, content);
-    arena.refresh_subtree_dirty_cache(root);
-
-    let mut properties = PropertyTrees::default();
-    properties.sync(&arena, &[root]);
-    assert!(
-        properties.validation_errors.is_empty(),
-        "direct S->T GPU fixture property errors: {:?}",
-        properties.validation_errors
-    );
-    let mut generations = PaintGenerationTracker::default();
-    generations.sync(&arena, &[root], &properties);
-    (arena, root, properties, generations)
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DirectScrollTransformGradientCoverage {
-    red: usize,
-    blue: usize,
-}
-
-fn direct_scroll_transform_is_red(pixel: [u8; 4]) -> bool {
-    pixel[0] > 160 && pixel[1] < 100 && pixel[2] < 100 && pixel[3] > 180
-}
-
-fn direct_scroll_transform_is_blue(pixel: [u8; 4]) -> bool {
-    pixel[2] > 160 && pixel[0] < 100 && pixel[1] < 130 && pixel[3] > 180
-}
-
-fn validate_direct_scroll_transform_gradient_coverage(
-    pixels: &[u8],
-    case: DirectScrollTransformGpuCase,
-    path: &str,
-    adapter: &str,
-) -> Result<DirectScrollTransformGradientCoverage, String> {
-    let transition_y =
-        case.translation[1] + DIRECT_SCROLL_TRANSFORM_GRADIENT_TRANSITION_Y - case.scroll_offset_y;
-    let red_anchor = (
-        (case.translation[0] + 4.0) as u32,
-        (transition_y - 4.0).max(1.0) as u32,
-    );
-    let blue_anchor = (
-        (case.translation[0] + 4.0) as u32,
-        (transition_y + 4.0).min(DIRECT_SCROLL_TRANSFORM_SCROLLPORT[1] as f32 - 2.0) as u32,
-    );
-    let red_pixel = pixel_at(pixels, red_anchor.0, red_anchor.1)?;
-    let blue_pixel = pixel_at(pixels, blue_anchor.0, blue_anchor.1)?;
-    if !direct_scroll_transform_is_red(red_pixel) || !direct_scroll_transform_is_blue(blue_pixel) {
-        return Err(format!(
-            "direct S->T {} {path} sharp-gradient anchors drifted on {adapter}: red@{red_anchor:?}={red_pixel:?}, blue@{blue_anchor:?}={blue_pixel:?}",
-            case.label
-        ));
-    }
-
-    let mut coverage = DirectScrollTransformGradientCoverage { red: 0, blue: 0 };
-    for y in 0..DIRECT_SCROLL_TRANSFORM_SCROLLPORT[1] {
-        for x in 0..DIRECT_SCROLL_TRANSFORM_SCROLLPORT[0] {
-            let pixel = pixel_at(pixels, x, y)?;
-            coverage.red += usize::from(direct_scroll_transform_is_red(pixel));
-            coverage.blue += usize::from(direct_scroll_transform_is_blue(pixel));
-        }
-    }
-    if coverage.red < 32 || coverage.blue < 32 {
-        return Err(format!(
-            "direct S->T {} {path} lost non-uniform gradient coverage on {adapter}: {coverage:?}",
-            case.label
-        ));
-    }
-    Ok(coverage)
-}
-
 mod buffer_binding_tests;
 mod command_list_tests;
-mod native_pixel_oracle_tests;
-mod oracle_tests;
-mod rect_instancing_tests;
-mod scene_pixel_tests;
-mod skipped_render_pass_tests;
-mod text_buffer_tests;
-
-mod artifact_scroll_content_contract_tests;
 mod native_artifact_scroll_content_tests;
 mod native_artifact_surface_materialization_tests;
 mod native_artifact_surface_tests;
-
+mod native_pixel_oracle_tests;
 mod native_svg_pixel_tests;
-mod native_transform_surface_tests;
-
-#[derive(Clone, Copy, Debug)]
-struct ScrollSceneGpuCase {
-    offset_y: f32,
-    content_height: f32,
-
-    transition_local_y: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum NestedTextFallbackKind {
-    InlineIfcOwned,
-}
-
-fn layout_nested_media_leaf(arena: &mut NodeArena, leaf: NodeKey) {
-    arena.with_element_taken(leaf, |element, arena| {
-        element.sync_arena(arena);
-        element.measure(
-            LayoutConstraints {
-                max_width: 100.0,
-                max_height: 600.0,
-                viewport_width: 640.0,
-                viewport_height: 480.0,
-                percent_base_width: Some(100.0),
-                percent_base_height: Some(600.0),
-            },
-            arena,
-        );
-        element.place(
-            LayoutPlacement {
-                parent_x: 10.0,
-                parent_y: 20.0,
-                visual_offset_x: 0.0,
-                visual_offset_y: 0.0,
-                available_width: 100.0,
-                available_height: 600.0,
-                viewport_width: 640.0,
-                viewport_height: 480.0,
-                percent_base_width: Some(100.0),
-                percent_base_height: Some(600.0),
-            },
-            arena,
-        );
-        element.clear_local_dirty_flags(crate::view::base_component::DirtyFlags::ALL);
-    });
-    arena.clear_arena_dirty_subtree(leaf, crate::view::base_component::DirtyFlags::ALL);
-}
-
-fn nested_scroll_text_fixture() -> (
-    NodeArena,
-    NodeKey,
-    NodeKey,
-    NodeKey,
-    PropertyTrees,
-    PaintGenerationTracker,
-) {
-    let (mut arena, outer, inner, leaf, _properties, _generations) =
-        crate::view::paint::planning_tests::nested_scroll_plan_fixture();
-    let mut text = Text::new_with_id(
-        0x1251_03,
-        0.0,
-        0.0,
-        100.0,
-        600.0,
-        "standalone nested retained text at a fractional origin",
-    );
-    text.set_font("sans-serif");
-    text.set_font_size(18.5);
-    text.set_color(Color::rgb(31, 91, 173));
-    text.set_opacity(1.0);
-    {
-        let mut node = arena.get_mut(leaf).unwrap();
-        *node.element = Box::new(text);
-    }
-    arena.refresh_stable_id_index();
-    layout_nested_media_leaf(&mut arena, leaf);
-    arena.refresh_subtree_dirty_cache(outer);
-    let mut properties = PropertyTrees::default();
-    properties.sync(&arena, &[outer]);
-    assert!(
-        properties.validation_errors.is_empty(),
-        "Text property sync failed: {:?}",
-        properties.validation_errors
-    );
-    let mut generations = PaintGenerationTracker::default();
-    generations.sync(&arena, &[outer], &properties);
-    (arena, outer, inner, leaf, properties, generations)
-}
-
-pub(crate) fn nested_scroll_unready_text_fixture_for_test(
-    kind: NestedTextFallbackKind,
-) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    let (arena, outer, _inner, leaf, _properties, _generations) = nested_scroll_text_fixture();
-    match kind {
-        NestedTextFallbackKind::InlineIfcOwned => {
-            let (paint_input, bounds) = {
-                let node = arena.get(leaf).unwrap();
-                let text = node.element.as_any().downcast_ref::<Text>().unwrap();
-                let bounds = node.element.box_model_snapshot();
-                (
-                    text.shaped_context_for_test()
-                        .unwrap()
-                        .text_pass_paint_input(),
-                    bounds,
-                )
-            };
-            arena
-                .get_mut(leaf)
-                .unwrap()
-                .element
-                .as_any_mut()
-                .downcast_mut::<Text>()
-                .unwrap()
-                .install_inline_ifc_owned_geometry(
-                    Vec::new(),
-                    std::sync::Arc::new(paint_input),
-                    crate::ui::Rect {
-                        x: bounds.x,
-                        y: bounds.y,
-                        width: bounds.width,
-                        height: bounds.height,
-                    },
-                    crate::view::node_arena::NodeChange::Mutation,
-                );
-        }
-    }
-    arena.refresh_subtree_dirty_cache(outer);
-    let mut properties = PropertyTrees::default();
-    properties.sync(&arena, &[outer]);
-    let mut generations = PaintGenerationTracker::default();
-    generations.sync(&arena, &[outer], &properties);
-    (arena, outer, properties, generations)
-}
-
-fn scroll_scene_gpu_fixture(
-    case: ScrollSceneGpuCase,
-    scrollbar: GpuScrollbarCase,
-) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    const ROOT_X: f32 = 8.0;
-    const ROOT_Y: f32 = 8.0;
-    const SCROLLPORT_WIDTH: f32 = 48.0;
-    const SCROLLPORT_HEIGHT: f32 = 40.0;
-
-    let mut root = Element::new_with_id(
-        0x5c_1101,
-        ROOT_X,
-        ROOT_Y,
-        SCROLLPORT_WIDTH,
-        SCROLLPORT_HEIGHT,
-    );
-    let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
-    root_style.insert(
-        PropertyId::ScrollDirection,
-        ParsedValue::ScrollDirection(crate::style::ScrollDirection::Vertical),
-    );
-    root_style.insert(
-        PropertyId::BackgroundColor,
-        ParsedValue::color_like(Color::rgb(12, 18, 28)),
-    );
-    root.apply_style(root_style);
-
-    let mut child = Element::new_with_id(
-        0x5c_1102,
-        ROOT_X,
-        ROOT_Y - case.offset_y,
-        SCROLLPORT_WIDTH,
-        case.content_height,
-    );
-    let transition_percent =
-        (case.transition_local_y / case.content_height * 100.0).clamp(0.0, 100.0);
-    let sharp_gradient = Gradient::linear(SideOrCorner::Bottom)
-        .stop(Color::rgb(224, 36, 28), Some(Length::percent(0.0)))
-        .stop(
-            Color::rgb(224, 36, 28),
-            Some(Length::percent(transition_percent)),
-        )
-        .stop(
-            Color::rgb(24, 72, 224),
-            Some(Length::percent(transition_percent)),
-        )
-        .stop(Color::rgb(24, 72, 224), Some(Length::percent(100.0)))
-        .build();
-    let mut child_style = Style::new();
-    child_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
-    child_style.insert(
-        PropertyId::BackgroundColor,
-        ParsedValue::color_like(Color::rgb(224, 36, 28)),
-    );
-    child_style.set_background_image(sharp_gradient);
-    child.apply_style(child_style);
-
-    let mut arena = NodeArena::new();
-    let root = arena.insert(Node::new(Box::new(root)));
-    let child = arena.insert(Node::new(Box::new(child)));
-    arena.set_parent(child, Some(root));
-    arena.push_child(root, child);
-    {
-        let mut root_node = arena.get_mut(root).unwrap();
-        let root_element = root_node
-            .element
-            .as_any_mut()
-            .downcast_mut::<Element>()
-            .unwrap();
-        root_element.layout_state.content_size = Size {
-            width: SCROLLPORT_WIDTH,
-            height: case.content_height,
-        };
-        root_element.set_scroll_offset((0.0, case.offset_y));
-        root_element.set_scrollbar_shadow_blur_radius(3.0);
-        match scrollbar {
-            GpuScrollbarCase::Hidden => {}
-        }
-        root_element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-    }
-    arena
-        .get_mut(child)
-        .unwrap()
-        .element
-        .clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
-    arena.refresh_subtree_dirty_cache(root);
-    let mut properties = PropertyTrees::default();
-    properties.sync(&arena, &[root]);
-    assert!(
-        properties.validation_errors.is_empty(),
-        "GPU scroll-scene fixture property errors: {:?}",
-        properties.validation_errors
-    );
-    let mut generations = PaintGenerationTracker::default();
-    generations.sync(&arena, &[root], &properties);
-    (arena, root, properties, generations)
-}
+mod oracle_tests;
+mod rect_instancing_tests;
+mod scene_pixel_tests;
+mod scene_renderer;
+mod skipped_render_pass_tests;
+mod text_buffer_tests;

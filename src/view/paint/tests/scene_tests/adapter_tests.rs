@@ -2,6 +2,7 @@ use super::*;
 use crate::view::compositor::property_tree::ScrollNodeId;
 use crate::view::frame_graph::scene::delta::SceneDelta;
 use crate::view::frame_graph::scene::groups::GroupRefs;
+use crate::view::paint::localization::ArtifactSurfacePaintOpKind;
 use crate::view::render_pass::shadow_module::{ShadowParams, ShadowShape};
 
 #[derive(Clone, Debug)]
@@ -149,15 +150,9 @@ fn content_groups_and_order_change_separately() {
 
     chunks[1].colors[0] = 0.75;
     let deltas = update(&mut adapter, &artifact(owner, &chunks));
-    // Both commands of the chunk: the comparison is by chunk.
+    // The other command of the chunk was recorded again, the same.
     assert!(
-        matches!(
-            deltas[..],
-            [
-                SceneDelta::UpdateContent { .. },
-                SceneDelta::UpdateContent { .. }
-            ]
-        ),
+        matches!(deltas[..], [SceneDelta::UpdateContent { .. }]),
         "{deltas:?}"
     );
 
@@ -204,7 +199,7 @@ fn outer_shadows_get_their_own_segment_only_where_they_escape_the_self_clip() {
     let alone = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
     let self_clip = alone.chunks[0].properties.clip;
     assert!(self_clip.is_some());
-    // The compiler only tells the shadow apart in a frame of one chunk.
+    // The shadow is only told apart in a frame of one chunk.
     let mut accompanied = alone.clone();
     let mut second = alone.chunks[0].clone();
     second.id.slot += 1;

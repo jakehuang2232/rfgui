@@ -72,6 +72,11 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
         self.rect_batch.flush(self.render_pass);
     }
 
+    /// Binds every buffer again, whatever is bound now.
+    pub(crate) fn forget_buffer_bindings(&mut self) {
+        *self.buffer_bindings = buffer_bindings::GraphicsBufferBindings::default();
+    }
+
     /// Adds one prepared rectangle to the pending instanced draw, starting a
     /// new run when it cannot extend the current one. Returns false when the
     /// frame's instance storage cannot be bound.
@@ -231,7 +236,7 @@ impl<'a, 'ctx, 'res, 'pass> ComputeCtx<'a, 'ctx, 'res, 'pass> {
         self.frame_resources.viewport()
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "no pass of this crate needs it yet")]
     pub(crate) fn raw_compute_pass(&mut self) -> Option<&mut wgpu::ComputePass<'pass>> {
         match &mut self.scope {
             BackendComputeScope::Compute(pass) => Some(*pass),
@@ -263,7 +268,7 @@ impl<'a, 'ctx, 'res> TransferCtx<'a, 'ctx, 'res> {
         self.frame_resources.viewport()
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "no pass of this crate needs it yet")]
     pub(crate) fn command_encoder(&mut self) -> &mut wgpu::CommandEncoder {
         self.encoder
     }
@@ -297,6 +302,7 @@ pub(crate) trait PassNodeDyn {
     fn execute_compute(&mut self, ctx: &mut ComputeCtx<'_, '_, '_, '_>);
     fn execute_transfer(&mut self, ctx: &mut TransferCtx<'_, '_, '_>);
     fn name(&self) -> &'static str;
+    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
@@ -384,6 +390,7 @@ impl<P: GraphicsPass + 'static> PassNodeDyn for GraphicsPassWrapper<P> {
         self.pass.name()
     }
 
+    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -423,6 +430,7 @@ impl<P: ComputePass + 'static> PassNodeDyn for ComputePassWrapper<P> {
         std::any::type_name::<P>()
     }
 
+    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -462,6 +470,7 @@ impl<P: TransferPass + 'static> PassNodeDyn for TransferPassWrapper<P> {
         std::any::type_name::<P>()
     }
 
+    #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

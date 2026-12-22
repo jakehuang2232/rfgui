@@ -1,6 +1,6 @@
 use super::super::super::super::scene_pixel_tests::Renderers;
 use super::*;
-use crate::view::paint::tests::scene_tests::planner::view;
+use crate::view::paint::tests::scene_tests::view;
 
 /// Its texture is new, then kept, then drawn again for new content.
 #[test]

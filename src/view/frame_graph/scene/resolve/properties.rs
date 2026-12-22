@@ -58,9 +58,10 @@ macro_rules! checked_reads {
     ($($name:ident($id:ty) -> $node:ty;)*) => {
         $(pub(super) fn $name(properties: &impl PropertySource, id: $id) -> Resolved<$node> {
             let node = properties.$name(id).ok_or(ResolveError::Missing(id.into()))?;
-            match node.validate_projection_value() {
-                Ok(()) => Ok(node),
-                Err(_) => Err(ResolveError::Invalid(id.into())),
+            if node.has_valid_values() {
+                Ok(node)
+            } else {
+                Err(ResolveError::Invalid(id.into()))
             }
         })*
     };

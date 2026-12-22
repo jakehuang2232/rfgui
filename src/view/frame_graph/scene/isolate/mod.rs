@@ -86,11 +86,20 @@ pub(crate) struct Section {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SectionKey {
     pub group: LayerGroup,
-    /// Set for content that no clip of the group's owner applies to: the
-    /// clip it hangs from instead.
-    pub escape: Option<ClipNodeId>,
+    /// Set for content that no clip of the group's owner applies to.
+    pub escape: Option<Escape>,
     /// Counts the sections that are alike otherwise, in paint order.
     pub ordinal: u32,
+}
+
+/// How content composites that the clip of its group's owner does not apply
+/// to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Escape {
+    /// Under this clip, which is fixed to the viewport.
+    Viewport(ClipNodeId),
+    /// Under none. What clips it moves with the group.
+    Unclipped,
 }
 
 /// A group that can need a target.

@@ -10,7 +10,7 @@ pub struct ViewportDebugOptions {
     pub trace_compile_detail: bool,
     pub trace_execute_detail: bool,
     pub geometry_overlay: bool,
-    /// Outline every retained surface, colored by what the cache did with it.
+    /// Outline every kept texture, colored by what this frame did with it.
     pub retained_auto_overlay: bool,
     /// Which surface actions the overlay shows.
     pub retained_auto_show_reuse: bool,

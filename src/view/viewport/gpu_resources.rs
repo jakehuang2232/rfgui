@@ -7,338 +7,12 @@
 use super::allocation_errors::CreationErrors;
 use super::*;
 
-/// One emission-scoped binding between sealed residents and actions derived
-/// from the pool's current state. It is consumed before staging so an action
-/// snapshot never outlives the emission it was derived for.
-#[derive(Debug)]
-pub(crate) struct PreparedArtifactSurfacePoolEmission<'pool> {
-    residents: crate::view::paint::SealedArtifactSurfaceResidentSet,
-    ordered_actions: Vec<(
-        crate::view::paint::RetainedSurfaceResidentKey,
-        crate::view::paint::RetainedSurfaceCompileAction,
-    )>,
-    pool: std::marker::PhantomData<&'pool Viewport>,
-}
-
-impl PreparedArtifactSurfacePoolEmission<'_> {
-    pub(crate) fn residents(&self) -> &crate::view::paint::SealedArtifactSurfaceResidentSet {
-        &self.residents
-    }
-
-    pub(crate) fn ordered_actions(
-        &self,
-    ) -> &[(
-        crate::view::paint::RetainedSurfaceResidentKey,
-        crate::view::paint::RetainedSurfaceCompileAction,
-    )] {
-        &self.ordered_actions
-    }
-
-    pub(crate) fn into_residents(self) -> crate::view::paint::SealedArtifactSurfaceResidentSet {
-        self.residents
-    }
-}
-
 impl Viewport {
     #[cfg(test)]
     pub(crate) fn offscreen_pool_texture_creation_count_for_test(&self) -> u64 {
         self.frame
             .offscreen_render_target_pool
             .created_texture_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_surface_transaction_shape_for_test(&self) -> (usize, Option<usize>) {
-        (
-            self.compositor.retained_surfaces.entries.len(),
-            self.compositor
-                .pending_retained_surfaces
-                .as_ref()
-                .map(|residents| residents.len()),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_artifact_surface_resident_keys_for_test(
-        &self,
-    ) -> Option<Vec<crate::view::paint::RetainedSurfaceResidentKey>> {
-        let residents = self.compositor.pending_retained_surfaces.as_ref()?;
-        Some(
-            residents
-                .ordered_entries()
-                .iter()
-                .map(crate::view::paint::SealedArtifactSurfaceResidentEntry::resident_key)
-                .collect(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn committed_retained_surface_resident_keys_for_test(
-        &self,
-    ) -> FxHashSet<crate::view::paint::RetainedSurfaceResidentKey> {
-        self.compositor
-            .retained_surfaces
-            .entries
-            .keys()
-            .copied()
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_surface_release_log_for_test(
-        &self,
-    ) -> &[crate::view::frame_graph::PersistentTextureKey] {
-        &self.compositor.retained_surface_release_log
-    }
-
-    fn prepare_artifact_surface_pool_emission(
-        &self,
-        residents: crate::view::paint::SealedArtifactSurfaceResidentSet,
-        allow_forced_pair_witness: bool,
-    ) -> PreparedArtifactSurfacePoolEmission<'_> {
-        let _profile =
-            crate::view::paint::work_profile::scope("prepare_artifact_surface_pool_emission");
-        let ordered_actions = residents
-            .ordered_entries()
-            .iter()
-            .map(|entry| {
-                let key = entry.resident_key();
-                let stamp = entry.stamp();
-                (
-                    key,
-                    self.retained_surface_compile_action_against_resident(
-                        stamp,
-                        self.compositor.retained_surfaces.entries.get(&key),
-                        allow_forced_pair_witness,
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        PreparedArtifactSurfacePoolEmission {
-            residents,
-            ordered_actions,
-            pool: std::marker::PhantomData,
-        }
-    }
-
-    /// Binds compiler-sealed artifact residents to actions derived from the
-    /// pool's current state. Only the residents survive past emission; the
-    /// action snapshot does not.
-    pub(crate) fn prepare_artifact_surface_pool_emission_from_pool(
-        &self,
-        residents: crate::view::paint::SealedArtifactSurfaceResidentSet,
-    ) -> PreparedArtifactSurfacePoolEmission<'_> {
-        self.prepare_artifact_surface_pool_emission(residents, false)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prepare_artifact_surface_pool_emission_for_forced_test(
-        &self,
-        residents: crate::view::paint::SealedArtifactSurfaceResidentSet,
-    ) -> PreparedArtifactSurfacePoolEmission<'_> {
-        self.prepare_artifact_surface_pool_emission(residents, true)
-    }
-
-    fn retained_surface_compile_action_against_resident(
-        &self,
-        stamp: &crate::view::paint::RetainedSurfaceRasterStamp,
-        resident: Option<&crate::view::paint::RetainedSurfaceRasterStamp>,
-        allow_forced_pair_witness: bool,
-    ) -> crate::view::paint::RetainedSurfaceCompileAction {
-        let color_key = stamp.identity.color_key;
-        let forced_pair_witness = {
-            #[cfg(test)]
-            {
-                allow_forced_pair_witness
-                    && self
-                        .compositor
-                        .retained_surface_pair_witnesses
-                        .contains(&color_key)
-            }
-            #[cfg(not(test))]
-            {
-                let _ = allow_forced_pair_witness;
-                false
-            }
-        };
-        let color_compatible = stamp
-            .target
-            .has_canonical_descriptor_pair_for(stamp.identity)
-            && (self.has_compatible_persistent_render_target(color_key, &stamp.target.color)
-                || forced_pair_witness);
-        if color_compatible && resident.is_some_and(|resident| stamp.raster_content_eq(resident)) {
-            crate::view::paint::RetainedSurfaceCompileAction::Reuse
-        } else {
-            crate::view::paint::RetainedSurfaceCompileAction::Reraster
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn forget_retained_surface_pair_witness_for_test(
-        &mut self,
-        color_key: crate::view::frame_graph::PersistentTextureKey,
-    ) {
-        self.compositor
-            .retained_surface_pair_witnesses
-            .remove(&color_key);
-    }
-
-    fn release_retained_surface_pair(
-        &mut self,
-        color_key: crate::view::frame_graph::PersistentTextureKey,
-    ) {
-        #[cfg(test)]
-        {
-            self.compositor
-                .retained_surface_pair_witnesses
-                .remove(&color_key);
-            self.compositor.retained_surface_release_log.push(color_key);
-        }
-        self.frame
-            .offscreen_render_target_pool
-            .release_persistent_pair(color_key);
-    }
-
-    /// Stages compiler-sealed artifact `(resident key, stamp)` pairs for this
-    /// exact frame owner.
-    pub(crate) fn stage_artifact_surface_resident_set(
-        &mut self,
-        owner: RetainedSurfaceFrameStageOwner,
-        residents: crate::view::paint::SealedArtifactSurfaceResidentSet,
-    ) -> bool {
-        if !self.retained_surface_frame_stage_owner_is_active(owner) {
-            return false;
-        }
-        debug_assert!(self.compositor.pending_retained_surfaces.is_none());
-        self.compositor.pending_retained_surfaces = Some(residents);
-        self.compositor.pending_retained_surface_owner = Some(owner.generation);
-        true
-    }
-
-    fn allocate_retained_surface_owner(&mut self) -> u64 {
-        let owner = self.compositor.next_retained_surface_owner;
-        self.compositor.next_retained_surface_owner = owner
-            .checked_add(1)
-            .expect("retained surface owner generation exhausted");
-        assert_ne!(owner, 0, "retained surface owner generation is non-zero");
-        owner
-    }
-
-    /// Reserves the owner generation inherited by every retained stage in
-    /// this frame. An already-pending transaction belongs to another owner,
-    /// so the frame receives no finish capability and must leave it intact.
-    pub(crate) fn begin_retained_surface_frame_stage(
-        &mut self,
-    ) -> Option<RetainedSurfaceFrameStageOwner> {
-        if self.compositor.pending_retained_surfaces.is_some()
-            || self
-                .compositor
-                .active_retained_surface_frame_owner
-                .is_some()
-        {
-            return None;
-        }
-        let generation = self.allocate_retained_surface_owner();
-        self.compositor.active_retained_surface_frame_owner = Some(generation);
-        Some(RetainedSurfaceFrameStageOwner { generation })
-    }
-
-    pub(crate) fn retained_surface_frame_stage_owner_is_active(
-        &self,
-        owner: RetainedSurfaceFrameStageOwner,
-    ) -> bool {
-        self.compositor.active_retained_surface_frame_owner == Some(owner.generation)
-            && self.compositor.pending_retained_surfaces.is_none()
-    }
-
-    pub(crate) fn finish_retained_surface_transaction(&mut self, succeeded: bool) {
-        if !succeeded {
-            self.invalidate_retained_surfaces();
-            return;
-        }
-        match self.compositor.pending_retained_surfaces.take() {
-            Some(residents) => {
-                let ordered_entries = residents.into_ordered_entries();
-                let next_color_keys = ordered_entries
-                    .iter()
-                    .map(|entry| entry.stamp().identity.color_key)
-                    .collect::<FxHashSet<_>>();
-                let next = ordered_entries
-                    .into_iter()
-                    .map(crate::view::paint::SealedArtifactSurfaceResidentEntry::into_parts)
-                    .collect::<FxHashMap<_, _>>();
-                let previous = std::mem::take(&mut self.compositor.retained_surfaces.entries);
-                for color_key in previous
-                    .values()
-                    .map(|stamp| stamp.identity.color_key)
-                    .collect::<FxHashSet<_>>()
-                {
-                    if !next_color_keys.contains(&color_key) {
-                        self.release_retained_surface_pair(color_key);
-                    }
-                }
-                self.compositor.retained_surfaces.entries = next;
-                #[cfg(test)]
-                self.compositor
-                    .retained_surface_pair_witnesses
-                    .extend(next_color_keys);
-            }
-            None => self.invalidate_retained_surfaces(),
-        }
-        self.compositor.pending_retained_surface_owner = None;
-    }
-
-    /// Consumes only the pending transaction staged by this exact frame
-    /// owner. Missing, wrong, or stale tokens are graph-result agnostic and
-    /// cannot mutate a foreign pending transaction or resident state.
-    pub(crate) fn finish_retained_surface_transaction_for_frame(
-        &mut self,
-        owner: Option<RetainedSurfaceFrameStageOwner>,
-        succeeded: bool,
-    ) -> bool {
-        let Some(owner) = owner else {
-            return false;
-        };
-        if self.compositor.active_retained_surface_frame_owner != Some(owner.generation) {
-            return false;
-        }
-        match self.compositor.pending_retained_surface_owner {
-            Some(pending_owner) if pending_owner != owner.generation => return false,
-            _ => {}
-        }
-        self.compositor.active_retained_surface_frame_owner = None;
-        if self.compositor.pending_retained_surfaces.is_some() {
-            self.finish_retained_surface_transaction(succeeded);
-        }
-        true
-    }
-
-    pub(crate) fn invalidate_retained_surfaces(&mut self) {
-        let mut color_keys = self
-            .compositor
-            .retained_surfaces
-            .entries
-            .values()
-            .map(|stamp| stamp.identity.color_key)
-            .collect::<FxHashSet<_>>();
-        if let Some(residents) = self.compositor.pending_retained_surfaces.as_ref() {
-            color_keys.extend(
-                residents
-                    .ordered_entries()
-                    .iter()
-                    .map(|entry| entry.stamp().identity.color_key),
-            );
-        }
-
-        self.compositor.retained_surfaces.entries.clear();
-        self.compositor.pending_retained_surfaces = None;
-        self.compositor.pending_retained_surface_owner = None;
-        self.compositor.active_retained_surface_frame_owner = None;
-        for color_key in color_keys {
-            self.release_retained_surface_pair(color_key);
-        }
-        #[cfg(test)]
-        self.compositor.retained_surface_pair_witnesses.clear();
     }
 
     pub(crate) fn reclaim_idle_frame_gpu_pools(&mut self) {
@@ -386,7 +60,6 @@ impl Viewport {
         )
     }
 
-    #[allow(dead_code)] // C2b threads this pool fact into artifact compilation.
     pub(crate) fn has_compatible_persistent_render_target(
         &self,
         stable_key: crate::view::frame_graph::PersistentTextureKey,
@@ -397,13 +70,13 @@ impl Viewport {
             .has_compatible_persistent(stable_key, desc, desc.sample_count().max(1))
     }
 
-    pub(crate) fn release_persistent_render_target_pair(
+    pub(crate) fn release_persistent_render_target(
         &mut self,
-        color_key: crate::view::frame_graph::PersistentTextureKey,
+        stable_key: crate::view::frame_graph::PersistentTextureKey,
     ) -> bool {
         self.frame
             .offscreen_render_target_pool
-            .release_persistent_pair(color_key)
+            .release_persistent(stable_key)
     }
 
     pub(crate) fn ensure_sampled_texture(
@@ -806,7 +479,7 @@ impl Viewport {
     pub fn release_render_resource_caches(&mut self) {
         self.frame.gpu_paint_sources.clear();
         self.frame.scene_targets = Default::default();
-        self.invalidate_retained_surfaces();
+        self.frame.shown_background = None;
         crate::view::render_pass::release_scoped_resources(self.render_resource_scope_id());
         crate::view::render_pass::texture_composite_pass::clear_texture_composite_resources_cache(
             self.render_resource_scope_id(),

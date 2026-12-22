@@ -1,28 +1,25 @@
 use super::*;
 
 #[test]
-fn plain_text_area_placeholder_newline_fractional_and_empty_cases_are_recordable() {
-    for (content, placeholder, width, origin) in [
-        ("", "placeholder text", 108.0, [7.25, 11.75]),
-        ("first\nsecond", "", 108.0, [7.25, 11.75]),
-        (
-            "soft wrapping text across several visual lines",
-            "",
-            64.0,
-            [13.375, 17.625],
-        ),
-    ] {
-        let config = PaintParityConfig::default();
-        eligible_whole_frame_rects(
-            || {
-                let (arena, roots, _) =
-                    prepared_plain_text_area_tree_with(content, placeholder, width, origin);
-                (arena, roots)
-            },
-            config,
+fn placeholder_and_multiline_text_record_glyphs() {
+    for (content, placeholder) in [("", "placeholder text"), ("first\nsecond", "")] {
+        let (arena, roots, root) =
+            prepared_plain_text_area_tree_with(content, placeholder, 108.0, [7.25, 11.75]);
+        let (properties, generations) = sync_identity(&arena, &roots);
+        let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
+        let chunks: Vec<_> = artifact.chunks.iter().map(|chunk| chunk.id).collect();
+        let [glyphs] = chunks.as_slice() else {
+            panic!("one chunk of glyphs: {chunks:?}");
+        };
+        assert_eq!(
+            (glyphs.owner, glyphs.role),
+            (root, PaintChunkRole::TextGlyphs)
         );
     }
+}
 
+#[test]
+fn an_empty_text_area_records_nothing() {
     let (arena, roots, root) = prepared_plain_text_area_tree("");
     let (properties, generations) = sync_identity(&arena, &roots);
     take_full_artifact_record_count();
@@ -120,8 +117,11 @@ fn text_area_leaf_deferred_records_and_orphan_run_is_transparent() {
         .downcast_ref::<TextArea>()
         .unwrap();
     assert_eq!(
-        text_area
-            .shadow_paint_recording_capability(&arena, true, &PaintRecordingContext::default(),),
+        text_area.shadow_paint_recording_capability(
+            &arena,
+            true,
+            &PaintRecordingContext::default(),
+        ),
         ShadowPaintRecordingCapability::Recordable
     );
     drop(root_node);

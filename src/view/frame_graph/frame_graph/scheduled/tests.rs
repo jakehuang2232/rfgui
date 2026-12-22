@@ -263,7 +263,64 @@ fn a_root_drawn_into_the_surface_is_bound_and_not_allocated() {
         compiled.texture_bindings.get(&depth),
         Some(&ExternalTextureBinding::SurfaceDepthStencil)
     );
-    assert!(compiled.allocation_plan.texture_allocations.is_empty());
+    assert!(compiled.texture_allocations.is_empty());
+}
+
+#[test]
+fn only_equal_transient_textures_take_turns_in_an_allocation() {
+    let mut graph = FrameGraph::new();
+    let [first, second, wider, overlapping]: [Texture; 4] =
+        [1, 1, 600, 1].map(|width| graph.declare_texture(texture_desc(width)));
+    let kept: Texture =
+        graph.declare_texture_internal(texture_desc(1), ResourceLifetime::Persistent, Some(0xCAFE));
+    for textures in [
+        vec![first],
+        vec![second, overlapping],
+        vec![wider],
+        vec![kept],
+    ] {
+        add_pass(&mut graph, move |builder| {
+            for texture in &textures {
+                builder.write_color(texture, GraphicsColorAttachmentOps::clear([0.0; 4]));
+            }
+            builder.always_run();
+        });
+    }
+
+    let schedule = schedule_graph(&mut graph);
+    let compiled = ScheduledCache::default().allocate(&graph, &schedule);
+    let handle = |texture: Texture| texture.handle().unwrap();
+    let mut allocated: Vec<_> = compiled
+        .texture_allocations
+        .iter()
+        .map(|allocation| allocation.textures.clone())
+        .collect();
+    allocated.sort_by_key(|textures| textures[0].0);
+    assert_eq!(
+        allocated,
+        [
+            vec![handle(first), handle(second)],
+            vec![handle(wider)],
+            vec![handle(overlapping)],
+        ]
+    );
+}
+
+#[test]
+fn a_persistent_key_can_only_be_declared_once() {
+    let mut graph = FrameGraph::new();
+    for _ in 0..2 {
+        let _: Texture = graph.declare_texture_internal(
+            texture_desc(1),
+            ResourceLifetime::Persistent,
+            Some(0xA11CE),
+        );
+    }
+    assert!(matches!(
+        graph.set_up_passes(),
+        Err(FrameGraphError::Validation(message))
+            if message.contains("duplicate persistent texture key")
+    ));
 }
 
 fn device_support(max_texture_dimension_2d: u32) -> DeviceSupport {

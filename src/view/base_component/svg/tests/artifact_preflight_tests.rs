@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn actual_svg_artifact_compiles_after_arena_drop_and_forced_registry_removal() {
+fn an_svg_recording_owns_its_pixels() {
     let mut svg = Svg::new_with_id(67, unique_svg("owning-artifact-drop"));
     wait_until_document_ready(svg.source_key);
     layout_svg_element(&mut svg, 80.0, 40.0);
@@ -48,15 +48,10 @@ fn actual_svg_artifact_compiles_after_arena_drop_and_forced_registry_removal() {
     remove_svg_raster_entry_for_test(raster_key);
     remove_svg_document_entry_for_test(document_key);
 
-    let mut graph = crate::view::frame_graph::FrameGraph::new();
-    let mut ctx = crate::view::base_component::UiBuildContext::new(
-        80,
-        40,
-        wgpu::TextureFormat::Bgra8Unorm,
-        1.0,
-    );
-    let target = ctx.allocate_target(&mut graph);
-    ctx.set_current_target(target);
-    let _ = crate::view::paint::compile_artifact(&artifact, &mut graph, ctx);
-    assert_eq!(graph.test_texture_composite_snapshots().len(), 1);
+    let [crate::view::paint::PaintOp::PreparedSvg(op)] = artifact.ops.as_slice() else {
+        panic!("one image of the SVG: {:?}", artifact.ops);
+    };
+    let [width, height] = [op.upload.width, op.upload.height];
+    assert!(width > 0 && height > 0);
+    assert_eq!(op.upload.pixels.len(), (width * height * 4) as usize);
 }

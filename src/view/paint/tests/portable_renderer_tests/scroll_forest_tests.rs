@@ -1,6 +1,5 @@
-//! Independent replacement for the retired multi-root / branching scroll
-//! planner's runtime coverage. Expectations come from authored geometry; no
-//! historical planner, detached recorder or readback supplies them.
+//! Scroll containers side by side, nested, and in several roots.
+//! Expectations come from authored geometry.
 use super::*;
 use crate::view::test_support::get_element_mut;
 
@@ -85,12 +84,8 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
         get_element_mut::<Element>(&arena, independent).set_scroll_offset((0.0, 16.0));
         let mut viewport = Viewport::new();
         viewport.install_single_viewport_forest_for_test(arena, vec![root, independent]);
-        let mut first_targets = None;
         // Ordered sequence: an independent-root offset round trip, then an
-        // ancestor-scroll round trip. The latter moves the child scrollports
-        // in viewport space, but their clips are relative to their owners
-        // and every receiver-space composite input is unchanged, so both
-        // round trips reuse every target.
+        // ancestor-scroll round trip, which moves the child scrollports.
         for (frame, (outer, independent_offset)) in
             [(8_u32, 16_u32), (8, 24), (8, 16), (16, 16), (8, 16)]
                 .into_iter()
@@ -138,41 +133,10 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
                     .map_err(|e| format!("{label}: {e}"))?;
             }
             assert_eq!(
-                observed.actions.len(),
-                4,
-                "two roots plus two nested sibling targets"
+                observed.color_targets,
+                [],
+                "{label}: scrolled content is drawn directly"
             );
-            let action = if frame == 0 {
-                RetainedSurfaceCompileAction::Reraster
-            } else {
-                RetainedSurfaceCompileAction::Reuse
-            };
-            assert!(
-                observed.actions.iter().all(|a| *a == action),
-                "{label}: {:?}",
-                observed.actions
-            );
-            #[cfg(not(target_arch = "wasm32"))]
-            eprintln!("{label}: actions={:?}", observed.actions);
-            // The parent conservatively unions complete child destinations,
-            // before receiver clipping: y in [-4,92] and [-12,84],
-            // plus its own [0,40]. The union is [-12,92], height 104.
-            // Child targets stay 20x96; the other root is 20x80.
-            // Every target has four color and eight depth bytes.
-            assert_eq!(
-                observed.texture_bytes,
-                (48 * 104 + 2 * 20 * 96 + 20 * 80) * 4 * u64::from(dpr * dpr),
-                "{label}: descriptors={:?}",
-                observed.color_targets
-            );
-            for (key, desc) in &observed.color_targets {
-                assert!(viewport.has_compatible_persistent_render_target(*key, desc));
-            }
-            if let Some(first) = &first_targets {
-                assert_eq!(&observed.color_targets, first);
-            } else {
-                first_targets = Some(observed.color_targets);
-            }
             frames += 1;
         }
     }

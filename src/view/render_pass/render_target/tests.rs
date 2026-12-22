@@ -1,5 +1,4 @@
 use super::*;
-use crate::view::frame_graph::RetainedTextureRole;
 
 fn generic(key: u64) -> PersistentTextureKey {
     PersistentTextureKey::Generic(key)
@@ -71,29 +70,6 @@ fn persistent_compatibility_rejects_every_recreate_field_mismatch() {
 }
 
 #[test]
-fn targeted_persistent_release_removes_color_depth_pair_only() {
-    let mut pool = OffscreenRenderTargetPool::new();
-    let color = PersistentTextureKey::retained(RetainedTextureRole::TransformedColor, 9);
-    let depth = color.depth_stencil().expect("transformed depth key");
-    let unrelated = generic(99);
-    for (key, entry_id) in [(color, 10), (depth, 11), (unrelated, 12)] {
-        pool.persistent_bindings.insert(
-            key,
-            PersistentRenderTargetBinding {
-                entry_id,
-                last_used_epoch: 0,
-            },
-        );
-    }
-
-    assert!(pool.release_persistent_pair(color));
-    assert!(!pool.persistent_bindings.contains_key(&color));
-    assert!(!pool.persistent_bindings.contains_key(&depth));
-    assert!(pool.persistent_bindings.contains_key(&unrelated));
-    assert!(!pool.release_persistent_pair(color));
-}
-
-#[test]
 fn logical_scissor_to_target_physical_preserves_fractional_scaled_coverage() {
     let physical = logical_scissor_to_target_physical(1.25, [10, 20, 101, 51], (3, 7), (200, 200));
 
@@ -162,15 +138,6 @@ fn persistent_binding_last_use_refreshes_expiration_budget() {
         .get_mut(&generic(7))
         .expect("binding should still be alive")
         .last_used_epoch = pool.frame_epoch;
-    let epoch_before_observation = pool.frame_epoch;
-    let last_used_before_observation = pool.persistent_bindings[&generic(7)].last_used_epoch;
-    let _ = pool.persistent_resident_observations();
-    assert_eq!(pool.frame_epoch, epoch_before_observation);
-    assert_eq!(
-        pool.persistent_bindings[&generic(7)].last_used_epoch,
-        last_used_before_observation,
-        "readonly resident observation must not refresh persistent lifetime"
-    );
     for _ in 0..OffscreenRenderTargetPool::EVICT_UNUSED_AFTER_FRAMES - 1 {
         pool.begin_frame();
     }

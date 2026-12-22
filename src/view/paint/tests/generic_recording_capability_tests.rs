@@ -113,8 +113,8 @@ fn generic_recording_deferred_phase_and_scrollbar_overlay_keep_canonical_order()
                 );
             }
         }
-        let outcome = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
-        let artifact = outcome;
+        let artifact =
+            record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
         if let Some(late) = late {
             assert_eq!(
                 artifact
@@ -151,19 +151,6 @@ fn generic_recording_deferred_phase_and_scrollbar_overlay_keep_canonical_order()
                 "overlay must return to host scope, outside contents clip"
             );
         }
-        drop(arena);
-        let context = ArtifactSurfaceRasterContext::new(
-            1.0,
-            wgpu::TextureFormat::Rgba8Unorm,
-            [0.0, 0.0],
-            None,
-            [4096, 4096],
-            8192,
-            128 * 1024 * 1024,
-        )
-        .unwrap();
-        let plan = prepare_artifact_surface_raster_plan(artifact, context).unwrap();
-        seal_prepared_artifact_surface_frame(plan).unwrap();
     }
 }
 
@@ -246,9 +233,8 @@ fn generic_recording_transparent_resource_slots_preserve_only_active_children() 
                     [64.0, 64.0],
                 );
                 let (properties, generations) = sync_identity(&arena, &[owner]);
-                let outcome =
+                let artifact =
                     record_surface_dag_frame_artifact(&arena, &[owner], &properties, &generations);
-                let artifact = outcome;
                 // The recorder preserves a canonical empty owner chunk; it
                 // must neither invent paint nor skip the active descendants.
                 for chunk in artifact.chunks.iter().filter(|chunk| chunk.owner == owner) {
@@ -272,12 +258,8 @@ fn generic_recording_transparent_resource_slots_preserve_only_active_children() 
     }
 }
 
-// C-1.4's executable recording inventory. It calls the same generic recorder
-// for every row and compiles only the frozen result, after dropping the arena.
-// This is recording/compiler evidence; native pixel evidence is tracked
-// separately, never inferred from these fixture names or op counts.
 #[test]
-fn generic_recording_capability_matrix_closes_and_compiles_native_commands() {
+fn native_content_records_its_own_kind_of_command() {
     let mut cases = Vec::new();
     let (arena, roots, _) = prepared_plain_tree();
     cases.push(("fill", arena, roots));
@@ -299,8 +281,7 @@ fn generic_recording_capability_matrix_closes_and_compiles_native_commands() {
     cases.push(("culled and visible roots", arena, roots));
     for (name, arena, roots) in cases {
         let (properties, generations) = sync_identity(&arena, &roots);
-        let result = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
-        let artifact = result;
+        let artifact = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
         let present = artifact.ops.iter().any(|op| match name {
             "shadow" => matches!(op, PaintOp::PreparedShadow(_)),
             "text" => matches!(op, PaintOp::PreparedText(_)),
@@ -309,23 +290,6 @@ fn generic_recording_capability_matrix_closes_and_compiles_native_commands() {
             "inline SVG" => matches!(op, PaintOp::PreparedSvg(_)),
             _ => matches!(op, PaintOp::DrawRect(_)),
         });
-        assert!(present, "{name} must retain its command kind");
-        drop(arena);
-        drop(properties);
-        drop(generations);
-        let context = ArtifactSurfaceRasterContext::new(
-            1.0,
-            wgpu::TextureFormat::Rgba8Unorm,
-            [0.0, 0.0],
-            None,
-            [4096, 4096],
-            8192,
-            128 * 1024 * 1024,
-        )
-        .unwrap();
-        let plan = prepare_artifact_surface_raster_plan(artifact, context)
-            .unwrap_or_else(|error| panic!("{name} plan: {error:?}"));
-        seal_prepared_artifact_surface_frame(plan)
-            .unwrap_or_else(|error| panic!("{name} seal: {error:?}"));
+        assert!(present, "{name} keeps its kind of command");
     }
 }

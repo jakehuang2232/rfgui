@@ -202,3 +202,25 @@ pub(crate) fn nth_child_snapshot(
     let k = child_key(arena, parent, i);
     child_snapshot(arena, k)
 }
+
+/// Declares a texture to draw into, with a depth and stencil of its own.
+pub(crate) fn declare_target(
+    graph: &mut crate::view::frame_graph::FrameGraph,
+    [width, height]: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> crate::view::render_pass::draw_rect_pass::RenderTargetOut {
+    use crate::view::frame_graph::AttachmentTarget;
+    use crate::view::frame_graph::texture_resource::TextureDesc;
+
+    let desc = |format| TextureDesc::new(width, height, format, wgpu::TextureDimension::D2);
+    let color = graph.declare_texture(desc(format).with_label("Offscreen Render Target"));
+    let depth_stencil = graph.declare_texture::<()>(
+        desc(wgpu::TextureFormat::Depth24PlusStencil8)
+            .with_usage(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            .with_label("Offscreen Render Target / Depth-Stencil"),
+    );
+    if let (Some(color), Some(depth_stencil)) = (color.handle(), depth_stencil.handle()) {
+        graph.pair_texture_attachment(color, AttachmentTarget::Texture(depth_stencil));
+    }
+    color
+}

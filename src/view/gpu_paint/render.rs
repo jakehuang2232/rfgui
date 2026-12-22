@@ -1,5 +1,4 @@
 use super::*;
-use crate::view::base_component::UiBuildContext;
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::slot::{InSlot, OutSlot};
 use crate::view::frame_graph::{
@@ -14,38 +13,9 @@ use crate::view::render_pass::texture_composite_pass::{
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 
 impl GpuPaintSource {
-    pub(crate) fn emit(
-        &self,
-        graph: &mut FrameGraph,
-        ctx: &mut UiBuildContext,
-        params: TextureCompositeParams,
-    ) {
-        let (output, producer) = self.declare_output(graph);
-        if let Some(producer) = producer {
-            graph.add_graphics_pass(producer);
-        }
-        let target = ctx.current_target().unwrap_or_else(|| {
-            let target = ctx.allocate_target(graph);
-            ctx.set_current_target(target);
-            target
-        });
-        graph.add_texture_composite_pass(TextureCompositePass::new(
-            params,
-            TextureCompositeInput::from_render_target(
-                InSlot::with_handle(output.handle().expect("declared source")),
-                Default::default(),
-                ctx.graphics_pass_context(),
-            ),
-            TextureCompositeOutput {
-                render_target: target,
-            },
-        ));
-    }
-
     /// Draws the source into `target`'s command list. Its texture is
     /// generated before the list needs it, unless an earlier frame's is still
     /// good.
-    #[allow(dead_code, reason = "frames still draw with passes only")]
     pub(crate) fn draw(
         &self,
         graph: &mut FrameGraph,
@@ -57,7 +27,10 @@ impl GpuPaintSource {
         if let Some(producer) = producer
             && !graph.reuses_gpu_paint_source(self.id.get())
         {
-            graph.add_generator(producer);
+            graph.add_generator(SourcePass {
+                may_reuse: false,
+                ..producer
+            });
         }
         let source = output.handle().map(InSlot::with_handle).unwrap_or_default();
         graph.draw_texture(
@@ -95,6 +68,7 @@ impl GpuPaintSource {
             uniform: Default::default(),
             vertices: Default::default(),
             uploaded: false,
+            may_reuse: !transient,
             reuse: false,
             resources: None,
         };
@@ -109,6 +83,9 @@ struct SourcePass {
     uniform: OutSlot<BufferResource, ()>,
     vertices: OutSlot<BufferResource, ()>,
     uploaded: bool,
+    /// Its texture can turn out to be good still. Once it is scheduled its
+    /// texture exists anyway, so that says nothing.
+    may_reuse: bool,
     reuse: bool,
     resources: Option<Arc<SourceResources>>,
 }
@@ -143,7 +120,7 @@ impl GraphicsPass for SourcePass {
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
         let (reuse, resources) = ctx
             .viewport()
-            .prepare_gpu_paint_source(&self.source, !self.transient);
+            .prepare_gpu_paint_source(&self.source, self.may_reuse);
         self.reuse = reuse;
         self.resources = Some(resources);
         if reuse {

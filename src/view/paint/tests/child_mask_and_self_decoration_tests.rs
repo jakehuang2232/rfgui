@@ -142,7 +142,4 @@ fn css_opacity_zero_records_canonical_empty_self_decoration_and_shadow_identity(
         PaintPayloadIdentity::PreparedShadows(identities, decoration)
             if identities.is_empty() && decoration.is_empty()
     ));
-    let _ = take_artifact_compile_count();
-    let _ = compiled_whole_frame_graph(&artifact);
-    assert_eq!(take_artifact_compile_count(), 1);
 }

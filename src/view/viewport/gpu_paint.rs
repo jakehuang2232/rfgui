@@ -27,8 +27,9 @@ pub(super) struct CachedSource {
 pub(crate) struct SurfaceDiagnostic {
     pub(crate) owner: crate::view::node_arena::NodeKey,
     pub(crate) kind: crate::view::debug::DebugSurfaceKind,
-    pub(crate) action: crate::view::paint::RetainedSurfaceCompileAction,
-    pub(crate) key: crate::view::frame_graph::PersistentTextureKey,
+    pub(crate) action: crate::view::debug::DebugSurfaceAction,
+    /// Of the texture that is kept, if one is.
+    pub(crate) key: Option<crate::view::frame_graph::PersistentTextureKey>,
     pub(crate) desc: crate::view::frame_graph::texture_resource::TextureDesc,
     pub(crate) scale_factor: f32,
 }
@@ -55,7 +56,9 @@ impl Viewport {
                 entry.desc.width(),
                 entry.desc.height(),
                 entry.action,
-                self.has_compatible_persistent_render_target(entry.key, &entry.desc)
+                entry.key.is_some_and(|key| {
+                    self.has_compatible_persistent_render_target(key, &entry.desc)
+                })
             );
         }
     }
@@ -74,24 +77,7 @@ impl Viewport {
             .is_some_and(|entry| entry.valid && resident && entry.source == *source)
     }
 
-    /// The action `prepare_gpu_paint_source` will take for `source`.
-    pub(crate) fn planned_gpu_paint_source_action(
-        &self,
-        source: &GpuPaintSource,
-        retain: bool,
-    ) -> crate::view::paint::RetainedSurfaceCompileAction {
-        use crate::view::paint::RetainedSurfaceCompileAction as Action;
-        if !retain {
-            Action::Transient
-        } else if self.gpu_paint_source_reusable(source) {
-            Action::Reuse
-        } else {
-            Action::Reraster
-        }
-    }
-
     /// The sources whose kept output is what `plan` would draw again.
-    #[allow(dead_code, reason = "frames still draw with passes only")]
     pub(crate) fn reusable_gpu_paint_sources(&self, plan: &GpuPaintPlan) -> FxHashSet<u64> {
         let kept = plan.sources.iter().filter(|(id, source)| {
             !plan.transient.contains(id) && self.gpu_paint_source_reusable(source)
@@ -185,7 +171,7 @@ impl Viewport {
             entry.written = false;
         }
         for key in release {
-            self.release_persistent_render_target_pair(key);
+            self.release_persistent_render_target(key);
         }
     }
     /// Valid templates whose backing is still resident. Evicted or
@@ -209,7 +195,7 @@ impl Viewport {
         }
         for key in stale {
             self.frame.shadow_templates.remove(&key);
-            self.release_persistent_render_target_pair(
+            self.release_persistent_render_target(
                 crate::view::frame_graph::PersistentTextureKey::ShadowTemplate(key),
             );
         }
@@ -253,7 +239,7 @@ impl Viewport {
             state.valid
         });
         for key in release {
-            self.release_persistent_render_target_pair(
+            self.release_persistent_render_target(
                 crate::view::frame_graph::PersistentTextureKey::ShadowTemplate(key),
             );
         }
@@ -282,7 +268,7 @@ impl Viewport {
             }
         });
         for key in release {
-            self.release_persistent_render_target_pair(key);
+            self.release_persistent_render_target(key);
         }
     }
 }

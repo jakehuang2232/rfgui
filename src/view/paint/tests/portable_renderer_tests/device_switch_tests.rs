@@ -43,7 +43,7 @@ pub(super) async fn run(
                     observed
                         .actions
                         .iter()
-                        .all(|a| *a == RetainedSurfaceCompileAction::Reraster)
+                        .all(|a| *a == DebugSurfaceAction::Reraster)
                 );
                 for (key, desc) in &observed.color_targets {
                     assert!(viewport.has_compatible_persistent_render_target(*key, desc));

@@ -108,13 +108,13 @@ fn native_gpu_sources_update_independently_and_recover_from_execution_failure() 
                 expected,
                 "source work frame={frame}"
             );
-            // The failed frame dropped every resident, so frame 5 redraws.
+            // The failed frame drew only the sources, so the group is kept.
             assert_eq!(
                 observed.actions,
-                [if matches!(frame, 0 | 3 | 5) {
-                    RetainedSurfaceCompileAction::Reraster
+                [if matches!(frame, 0 | 3) {
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 }],
                 "native work frame={frame}"
             );
@@ -203,9 +203,7 @@ fn native_gpu_source_visibility_resize_and_opacity_use_current_pixels() -> Resul
             }
             if frame > 0 {
                 assert!(
-                    observed
-                        .actions
-                        .contains(&RetainedSurfaceCompileAction::Reuse),
+                    observed.actions.contains(&DebugSurfaceAction::Reuse),
                     "independent native remains reusable: frame={frame} actions={:?}",
                     observed.actions
                 );

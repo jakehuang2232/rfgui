@@ -12,7 +12,7 @@ use super::*;
 use super::super::core::Position as LayoutPosition;
 use super::{
     DirtyFlags, Element, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement,
-    Layoutable, ScrollbarAxis, ScrollbarDragState, Size, UiBuildContext,
+    Layoutable, ScrollbarAxis, ScrollbarDragState, Size,
     expand_corner_radii_for_spread, main_axis_start_and_gap, normalize_corner_radii,
     resolve_px_with_base, resolve_signed_px_with_base,
 };
@@ -467,7 +467,6 @@ mod style_sample_tests;
 mod inline_layout_tests;
 mod inline_ifc_package_tests;
 mod vertical_align_tests;
-mod persistent_target_key_tests;
 mod translation_sync_tests;
 mod backface_tests;
 

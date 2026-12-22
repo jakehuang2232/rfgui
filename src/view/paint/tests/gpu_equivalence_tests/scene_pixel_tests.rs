@@ -1,29 +1,13 @@
-//! Frames drawn from a scene against the renderer frames still use, from the
-//! same recordings.
-//!
-//! Elements that paint nothing count towards the size of the old renderer's
-//! surfaces, and not of a scene's targets. That moves the edges a transform
-//! resamples, so whatever is transformed here paints something itself.
+//! Recordings drawn from their scene.
 
 use super::rect_instancing_tests::TextGpuCleanup;
+use super::scene_renderer::{BUDGET, SceneRenderer};
 use super::*;
 use crate::ui::RsxNode;
-use crate::view::frame_graph::TextureDesc;
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
-use crate::view::frame_graph::scene::view::View;
-use crate::view::paint::planning_tests::exact_self_clip_shadow_artifact;
-use crate::view::paint::scene_adapter::draw::draw_scene;
-use crate::view::paint::tests::scene_tests::Random;
 use crate::view::paint::tests::scene_tests::frames::PlannedScene;
-use crate::view::paint::tests::scene_tests::planner::view;
-use crate::view::paint::tests::scene_tests::resolve_tests::{HOST_OFFSETS, INCOMING, recordings};
-use crate::view::paint::tests::scene_tests::targets_tests::{
-    paints_late_in_a_group, random_tree, with_something_everywhere,
-};
-use crate::view::paint::{
-    ArtifactSurfaceRasterContext, emit_prepared_artifact_surface_frame_from_pool,
-    prepare_artifact_surface_raster_plan, seal_prepared_artifact_surface_frame,
-};
+use crate::view::paint::tests::scene_tests::targets_tests::random_tree;
+use crate::view::paint::tests::scene_tests::{Random, view};
 use crate::view::viewport::{record_rendered_frame_for_test, set_scroll_offset_by_id};
 
 mod kept_tests;
@@ -33,157 +17,113 @@ const EXTENT: [u32; 2] = [420, 360];
 const BACKGROUND: [f32; 4] = [0.2, 0.4, 0.6, 1.0];
 /// What rounding a blend can change.
 const BLENDED_ONCE: u8 = 1;
-/// The renderer in use draws scrolled content into a texture first.
-const BLENDED_TWICE: u8 = 2;
-const BUDGET: u64 = 256 * 1024 * 1024;
+/// The page all the trees are on.
+const PAPER: [u8; 3] = [240, 236, 228];
+const RED: [u8; 3] = [200, 30, 30];
+const BLUE: [u8; 3] = [30, 30, 200];
 
-/// Both renderers, each with what it keeps between frames.
+/// Two renderers: one goes on from what it drew before, the other starts over
+/// for every frame.
 pub(super) struct Renderers<'a> {
     gpu: &'a NativeGpu,
-    old: Viewport,
-    new: SceneRenderer,
+    keeping: SceneRenderer,
+    fresh: SceneRenderer,
 }
 
-/// A viewport and its scene. What the one keeps is about the other.
-struct SceneRenderer {
-    viewport: Viewport,
-    scene: PlannedScene,
-    /// Whether frames may leave something out.
-    may_miss: bool,
+/// A frame at some scale.
+struct Drawn {
+    pixels: Vec<u8>,
+    width: usize,
+    scale: f32,
 }
 
-impl SceneRenderer {
-    fn new() -> Self {
-        Self {
-            viewport: Viewport::new(),
-            scene: PlannedScene::default(),
-            may_miss: false,
+impl Drawn {
+    /// The color at a point in logical pixels.
+    fn at(&self, at: [f32; 2]) -> [f32; 3] {
+        let [x, y] = at.map(|at| (at * self.scale) as usize);
+        let start = (y * self.width + x) * 4;
+        std::array::from_fn(|channel| f32::from(self.pixels[start + channel]))
+    }
+
+    fn assert_colors<const N: usize>(&self, label: &str, expected: [([f32; 2], [f32; 3]); N]) {
+        for (at, expected) in expected {
+            let drawn = self.at(at);
+            let is_close = std::iter::zip(drawn, expected).all(|(a, b)| (a - b).abs() < 2.0);
+            let scale = self.scale;
+            assert!(
+                is_close,
+                "{label} at {scale}: {drawn:?} at {at:?} instead of {expected:?}"
+            );
         }
     }
+}
 
-    fn draw(
-        &mut self,
-        gpu: &NativeGpu,
-        artifact: &PaintArtifact,
-        view: &View,
-        budget: u64,
-    ) -> Result<(Vec<u8>, Vec<TargetUse>), String> {
-        let (scene, targets) = self.scene.update(artifact, view);
+fn linear(color: [u8; 3]) -> [f32; 3] {
+    color.map(|channel| f32::from(srgb_byte_to_linear_surface_byte(channel)))
+}
 
-        let [width, height] = view.target_size;
-        let mut uses = Vec::new();
-        let may_miss = self.may_miss;
-        let draw = |viewport: &mut Viewport| {
-            let mut graph = FrameGraph::new();
-            graph.set_max_texture_dimension_2d(view.max_texture_dimension);
-            graph.set_resident_shadow_templates(viewport.resident_shadow_templates());
-            graph.set_surface_desc(viewport.frame_surface_desc());
-            let desc = TextureDesc::new(width, height, FORMAT, wgpu::TextureDimension::D2);
-            let color = graph.declare_texture::<()>(desc).handle().unwrap();
-            let root = graph.add_target(color, BACKGROUND.map(f64::from));
-            let root = (root, FORMAT, false);
-            uses = draw_scene(&mut graph, viewport, scene, targets, view, root, budget).unwrap();
-            add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
-            let mut scheduled = graph
-                .compile_scheduled(viewport)
-                .map_err(|error| format!("{error:?}"))?;
-            graph
-                .execute_scheduled(viewport, &mut scheduled)
-                .map_err(|error| format!("{error:?}"))?;
-            assert!(may_miss || viewport.skipped_render_passes_for_test() == 0);
-            Ok(())
-        };
-        let size = view.target_size;
-        let pixels = read_back_frame(draw, gpu, &mut self.viewport, view.scale, FORMAT, size)?;
-        Ok((pixels, uses))
-    }
+/// `over` at half opacity.
+fn mix(over: [u8; 3], under: [u8; 3]) -> [f32; 3] {
+    let (over, under) = (linear(over), linear(under));
+    std::array::from_fn(|channel| (over[channel] + under[channel]) / 2.0)
+}
+
+fn largest_difference(a: &[u8], b: &[u8]) -> u8 {
+    let differences = std::iter::zip(a, b).map(|(a, b)| a.abs_diff(*b));
+    differences.max().unwrap_or(0)
 }
 
 impl<'a> Renderers<'a> {
     pub(super) fn new(gpu: &'a NativeGpu) -> Self {
-        let mut old = Viewport::new();
-        // It would draw masks nested past the stencil's depth at the wrong
-        // size.
-        old.set_surface_forwarding_enabled(false);
         Self {
             gpu,
-            old,
-            new: SceneRenderer::new(),
+            keeping: SceneRenderer::new(BACKGROUND),
+            fresh: SceneRenderer::new(BACKGROUND),
         }
     }
 
-    fn draw_old(&mut self, artifact: &PaintArtifact, view: &View) -> Result<Vec<u8>, String> {
-        let [width, height] = view.target_size;
-        let draw = |viewport: &mut Viewport| {
-            let context = ArtifactSurfaceRasterContext::new(
-                view.scale,
-                FORMAT,
-                view.host_offset,
-                view.incoming_scissor,
-                view.target_size,
-                view.max_texture_dimension,
-                BUDGET,
-            );
-            let plan = prepare_artifact_surface_raster_plan(artifact.clone(), context.unwrap())
-                .map_err(|error| format!("{error:?}"))?;
-            let frame =
-                seal_prepared_artifact_surface_frame(plan).map_err(|error| format!("{error:?}"))?;
-            let mut graph = FrameGraph::new();
-            graph.set_max_texture_dimension_2d(view.max_texture_dimension);
-            graph.set_resident_shadow_templates(viewport.resident_shadow_templates());
-            graph.set_surface_desc(viewport.frame_surface_desc());
-            let mut ctx = UiBuildContext::new(width, height, FORMAT, view.scale);
-            let target = ctx.allocate_target(&mut graph);
-            ctx.set_current_target(target);
-            graph.add_graphics_pass(crate::view::frame_graph::ClearPass::new(
-                crate::view::render_pass::clear_pass::ClearParams::new(BACKGROUND),
-                crate::view::render_pass::clear_pass::ClearInput {
-                    pass_context: ctx.graphics_pass_context(),
-                    clear_depth_stencil: true,
-                },
-                crate::view::render_pass::clear_pass::ClearOutput {
-                    render_target: target,
-                },
-            ));
-            emit_prepared_artifact_surface_frame_from_pool(viewport, None, frame, &mut graph, ctx);
-            add_present(&mut graph, &target)?;
-            graph
-                .compile_with_upload(viewport)
-                .map_err(|error| format!("{error:?}"))?;
-            graph
-                .execute_profiled(viewport, false)
-                .map_err(|error| format!("{error:?}"))?;
-            Ok(())
-        };
-        let size = view.target_size;
-        read_back_frame(draw, self.gpu, &mut self.old, view.scale, FORMAT, size)
+    /// What both draw, the one that keeps its targets first.
+    fn draw_both(&mut self, artifact: &PaintArtifact, view: &View) -> Result<[Vec<u8>; 2], String> {
+        let (kept, _) = self.keeping.draw(self.gpu, artifact, view, BUDGET)?;
+        self.fresh.scene = PlannedScene::default();
+        let (fresh, _) = self.fresh.draw(self.gpu, artifact, view, 0)?;
+        Ok([kept, fresh])
     }
 
-    fn draw_new(&mut self, artifact: &PaintArtifact, view: &View) -> Result<Vec<u8>, String> {
-        Ok(self.new.draw(self.gpu, artifact, view, BUDGET)?.0)
+    fn draw(
+        &mut self,
+        label: &str,
+        artifact: &PaintArtifact,
+        view: &View,
+    ) -> Result<Vec<u8>, String> {
+        let [kept, fresh] = self.draw_both(artifact, view)?;
+        let by = largest_difference(&kept, &fresh);
+        assert!(by <= BLENDED_ONCE, "{label} in {view:?}: {by}");
+        Ok(kept)
     }
 
-    /// The largest difference of a channel, or `None` when nothing is drawn.
+    /// The largest difference between the two, or `None` when nothing is
+    /// drawn.
     pub(super) fn difference(
         &mut self,
         label: &str,
         artifact: &PaintArtifact,
         view: &View,
     ) -> Option<u8> {
-        let label = format!("{label} in {view:?}");
-        let old = self.draw_old(artifact, view);
-        let old = old.unwrap_or_else(|error| panic!("{label}: {error}"));
-        let new = self.draw_new(artifact, view);
-        let new = new.unwrap_or_else(|error| panic!("{label}: {error}"));
+        let drawn = self.draw_both(artifact, view);
+        let [kept, fresh] = drawn.unwrap_or_else(|error| panic!("{label}: {error}"));
         let is_plain = |pixels: &[u8]| pixels.chunks_exact(4).all(|pixel| pixel == &pixels[..4]);
-        let differences = std::iter::zip(&old, &new).map(|(old, new)| old.abs_diff(*new));
-        let (index, largest) = (0_usize..).zip(differences).max_by_key(|&(_, by)| by)?;
-        if largest > BLENDED_ONCE {
-            let pixel = index / 4;
-            let width = view.target_size[0] as usize;
-            println!("{label}: {largest} at {:?}", [pixel % width, pixel / width]);
-        }
-        (!is_plain(&old) || !is_plain(&new)).then_some(largest)
+        (!is_plain(&kept)).then(|| largest_difference(&kept, &fresh))
+    }
+
+    fn draw_tree(&mut self, label: &str, tree: &RsxNode, scale: f32) -> Result<Drawn, String> {
+        let artifact = self.record(tree, &[], scale, |_| true)?;
+        let view = view(scale, [0.0; 2], None);
+        Ok(Drawn {
+            pixels: self.draw(label, &artifact, &view)?,
+            width: view.target_size[0] as usize,
+            scale,
+        })
     }
 
     /// What `tree` records, its scroll containers from the outside in at
@@ -227,71 +167,12 @@ impl<'a> Renderers<'a> {
         }
         Err("the resources never got ready".to_owned())
     }
-
-    fn compare_trees<const N: usize>(
-        &mut self,
-        trees: [(&str, RsxNode); N],
-        tolerance: u8,
-    ) -> Result<(), String> {
-        for scale in [1.0, 1.5, 2.0] {
-            // In order, so that later ones find what earlier ones kept.
-            for (label, tree) in &trees {
-                let artifact = self.record(tree, &[], scale, |_| true)?;
-                let difference = self.difference(label, &artifact, &view(scale, [0.0; 2], None));
-                assert!(difference.is_some_and(|by| by <= tolerance), "{label}");
-            }
-        }
-        Ok(())
-    }
-}
-
-#[test]
-#[ignore = "requires native hardware graphics adapter"]
-fn recordings_draw_the_same_pixels() -> Result<(), String> {
-    let gpu = native_gpu_test_context()?;
-    let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
-    let _cleanup = TextGpuCleanup;
-    for (label, _, mut artifact) in recordings() {
-        with_something_everywhere(&mut artifact);
-        for scale in [1.0, 1.5, 2.0] {
-            for (host, incoming) in [([0.0; 2], None), (HOST_OFFSETS[2], Some(INCOMING))] {
-                let view = view(scale, host, incoming);
-                // The incoming clip leaves nothing of some.
-                let difference = renderers.difference(&label, &artifact, &view);
-                assert!(difference.is_none_or(|by| by <= BLENDED_ONCE), "{label}");
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires native hardware graphics adapter"]
-fn random_trees_draw_the_same_pixels() -> Result<(), String> {
-    let gpu = native_gpu_test_context()?;
-    let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
-    for seed in 0..100 {
-        let artifact = random_tree(&mut Random(seed));
-        // The old renderer refuses some of these.
-        if paints_late_in_a_group(&artifact) {
-            continue;
-        }
-        for scale in [1.0, 1.5] {
-            let view = view(scale, [0.0; 2], None);
-            let difference = renderers.difference(&format!("seed {seed}"), &artifact, &view);
-            assert!(
-                difference.is_none_or(|by| by <= BLENDED_ONCE),
-                "seed {seed}"
-            );
-        }
-    }
-    Ok(())
 }
 
 /// The scroll offsets put the content fully in view, partly, and out of it.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn scrolled_content_draws_the_same_pixels() -> Result<(), String> {
+fn scrolled_content_draws_the_same_from_any_offset() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
     let _cleanup = TextGpuCleanup;
@@ -300,12 +181,56 @@ fn scrolled_content_draws_the_same_pixels() -> Result<(), String> {
         let is_svg = |op: &PaintOp| matches!(op, PaintOp::PreparedSvg(_));
         artifact.ops.iter().any(is_svg)
     };
-    for scale in [1.0, 1.5, 2.0] {
+    for scale in [1.0, 1.5] {
+        let mut frames = Vec::new();
         for (outer, inner) in [(0.0, 0.0), (13.0, 7.0), (60.5, 31.25), (150.0, 60.0)] {
             let artifact = renderers.record(&tree, &[outer, inner], scale, has_all)?;
             let label = format!("scrolled by {outer} and {inner}");
-            let difference = renderers.difference(&label, &artifact, &view(scale, [0.0; 2], None));
-            assert!(difference.is_some_and(|by| by <= BLENDED_TWICE), "{label}");
+            let view = view(scale, [0.0; 2], None);
+            let pixels = renderers.draw(&label, &artifact, &view)?;
+            let width = view.target_size[0] as usize;
+            let drawn = Drawn {
+                pixels,
+                width,
+                scale,
+            };
+            // Around the container, whose content is taller.
+            let around = [[130.0, 5.0], [15.0, 100.0], [245.0, 100.0], [60.0, 215.0]];
+            drawn.assert_colors(&label, around.map(|at| (at, linear(PAPER))));
+            frames.push(drawn.pixels);
+        }
+        frames.dedup();
+        assert_eq!(frames.len(), 4, "every offset shows something else");
+    }
+    Ok(())
+}
+
+/// The opacity applies once where the boxes overlap. In order, so that later
+/// frames find what earlier ones kept.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn boxes_of_a_group_fade_together() -> Result<(), String> {
+    let gpu = native_gpu_test_context()?;
+    let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
+    let (red, blue) = (mix(RED, PAPER), mix(BLUE, PAPER));
+    for scale in [1.0, 1.5, 2.0] {
+        for (label, tree) in trees::boxes_in_a_group() {
+            let drawn = renderers.draw_tree(label, &tree, scale)?;
+            let overlaps = label.contains("overlapping");
+            let [shared, right] = if overlaps {
+                [blue, linear(PAPER)]
+            } else {
+                [red, blue]
+            };
+            drawn.assert_colors(
+                label,
+                [
+                    ([30.0, 25.0], red),
+                    ([50.0, 45.0], shared),
+                    ([110.0, 60.0], right),
+                    ([150.0, 100.0], linear(PAPER)),
+                ],
+            );
         }
     }
     Ok(())
@@ -313,56 +238,77 @@ fn scrolled_content_draws_the_same_pixels() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn groups_draw_the_same_pixels() -> Result<(), String> {
+fn overlapping_letters_of_a_group_fade_together() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
     let _cleanup = TextGpuCleanup;
-    renderers.compare_trees(trees::boxes_in_a_group(), BLENDED_ONCE)?;
-    renderers.compare_trees(trees::text_in_a_group(), BLENDED_ONCE)?;
-    renderers.compare_trees(
-        [("an anchored box", trees::anchored_in_perspective())],
-        BLENDED_TWICE,
-    )
+    let faded = mix([180, 20, 60], PAPER);
+    for (label, tree) in trees::text_in_a_group() {
+        let drawn = renderers.draw_tree(label, &tree, 1.0)?;
+        // Above the box, which is 60 pixels down.
+        let points = (20..140).flat_map(|x| (20..75).map(move |y| [x as f32, y as f32]));
+        let greens: Vec<_> = points.map(|at| drawn.at(at)[1]).collect();
+        let darkest = greens.iter().copied().fold(255.0, f32::min);
+        assert!((darkest - faded[1]).abs() < 2.0, "{label}: {darkest}");
+    }
+    Ok(())
 }
 
-/// The renderer in use draws the popup with the rest of its group, below
-/// what comes after the group.
+/// The box is 60 by 50 and hangs 5 pixels to the right of [190, 70] in the
+/// plane, which turns by 25 degrees about [160, 130], seen from 600 away.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn an_anchored_box_is_seen_in_the_perspective_of_its_plane_once() -> Result<(), String> {
+    let gpu = native_gpu_test_context()?;
+    let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
+    let tree = trees::anchored_in_perspective();
+    let seen = |[x, y]: [f32; 2]| {
+        let (sin, cos) = 25.0_f32.to_radians().sin_cos();
+        let (x, y) = (x - 160.0, y - 130.0);
+        let nearer = 1.0 + x * sin / 600.0;
+        [160.0 + x * cos / nearer, 130.0 + y / nearer]
+    };
+    for scale in [1.0, 2.0] {
+        let drawn = renderers.draw_tree("an anchored box", &tree, scale)?;
+        let is_red = |at| drawn.at(at)[1] < 20.0;
+        let (left, top, right, bottom) = (195.0, 70.0, 255.0, 120.0);
+        for (inside, outside) in [
+            ([left + 3.0, 95.0], [left - 3.0, 95.0]),
+            ([right - 3.0, 95.0], [right + 3.0, 95.0]),
+            ([225.0, bottom - 3.0], [225.0, bottom + 3.0]),
+            ([225.0, top + 3.0], [225.0, top - 3.0]),
+        ] {
+            assert!(is_red(seen(inside)), "{inside:?} at {scale}");
+            assert!(!is_red(seen(outside)), "{outside:?} at {scale}");
+        }
+    }
+    Ok(())
+}
+
+/// The popup is above what comes after its group, and fades like the group.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn a_popup_shows_over_what_covers_its_group() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
-    let tree = trees::popup_of_a_covered_group();
-    let artifact = renderers.record(&tree, &[], 1.0, |_| true)?;
-    let pixels = renderers.draw_new(&artifact, &view(1.0, [0.0; 2], None))?;
-    let mix = |over: [u8; 3], under: [u8; 3]| {
-        let channel = |axis: usize| {
-            let [over, under] = [over, under]
-                .map(|color: [u8; 3]| f32::from(srgb_byte_to_linear_surface_byte(color[axis])));
-            (over + under) / 2.0
-        };
-        [channel(0), channel(1), channel(2)]
-    };
-    let [red, green, blue, paper] = [[200, 30, 30], [30, 160, 60], [30, 30, 200], [240, 236, 228]];
-    for (at, expected) in [
-        ([40, 40], mix(red, paper)),
-        ([90, 65], mix(blue, blue)),
-        ([120, 75], mix(green, blue)),
-        ([120, 120], mix(green, paper)),
-    ] {
-        let start = ((at[1] * EXTENT[0] + at[0]) * 4) as usize;
-        let drawn = &pixels[start..start + 3];
-        let is_close =
-            std::iter::zip(drawn, expected).all(|(a, b)| (f32::from(*a) - b).abs() < 2.0);
-        assert!(is_close, "{drawn:?} at {at:?} instead of {expected:?}");
-    }
+    let green = [30, 160, 60];
+    let drawn = renderers.draw_tree("popup", &trees::popup_of_a_covered_group(), 1.0)?;
+    drawn.assert_colors(
+        "popup",
+        [
+            ([40.0, 40.0], mix(RED, PAPER)),
+            ([90.0, 65.0], linear(BLUE)),
+            ([120.0, 75.0], mix(green, BLUE)),
+            ([120.0, 120.0], mix(green, PAPER)),
+        ],
+    );
     Ok(())
 }
 
-/// Its clip applies to the shadow it casts and to nothing after it.
+/// The clip of the box applies to the box, and not to the shadow it casts.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn a_clipped_shadow_that_goes_and_returns_draws_the_same_pixels() -> Result<(), String> {
+fn a_clipped_box_shows_its_shadow_when_it_has_one() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
     let with_shadow = exact_self_clip_shadow_artifact();
@@ -380,26 +326,57 @@ fn a_clipped_shadow_that_goes_and_returns_draws_the_same_pixels() -> Result<(), 
     };
     *identity = PaintPayloadIdentity::PreparedRects(Arc::clone(rects));
     let view = view(2.0, [0.0; 2], None);
-    for (label, artifact) in [
-        ("with a shadow", &with_shadow),
-        ("without it", &without),
-        ("with it again", &with_shadow),
+    let nothing = [51.0, 102.0, 153.0];
+    for (label, artifact, beside) in [
+        ("with a shadow", &with_shadow, linear([20, 40, 220])),
+        ("without it", &without, nothing),
+        ("with it again", &with_shadow, linear([20, 40, 220])),
     ] {
-        let difference = renderers.difference(label, artifact, &view);
-        assert!(difference.is_some_and(|by| by <= BLENDED_ONCE), "{label}");
+        let drawn = Drawn {
+            pixels: renderers.draw(label, artifact, &view)?,
+            width: view.target_size[0] as usize,
+            scale: view.scale,
+        };
+        // The box is at [10.25, 12.75, 80, 40], the shadow 3 pixels further
+        // left and 4.5 further down.
+        drawn.assert_colors(
+            label,
+            [
+                ([50.0, 30.0], linear([220, 40, 30])),
+                ([8.5, 30.0], beside),
+                ([50.0, 55.0], beside),
+                ([95.0, 30.0], nothing),
+            ],
+        );
     }
     Ok(())
 }
 
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn masks_past_the_stencil_depth_draw_the_same_pixels() -> Result<(), String> {
+fn masks_past_the_stencil_depth_still_mask() -> Result<(), String> {
     // Layout and recording recurse once for each level.
     let thread = std::thread::Builder::new().stack_size(256 * 1024 * 1024);
-    let compared = thread.spawn(|| {
+    let drawn = thread.spawn(|| {
         let gpu = native_gpu_test_context()?;
         let mut renderers = Renderers::new(gpu.as_ref().expect("native graphics context"));
-        renderers.compare_trees([("deep masks", trees::deeply_masked())], BLENDED_ONCE)
+        let tree = trees::deeply_masked();
+        for scale in [1.0, 1.5] {
+            let drawn = renderers.draw_tree("deep masks", &tree, scale)?;
+            // All of it is inside a box of 200 with round corners.
+            drawn.assert_colors(
+                "deep masks",
+                [
+                    ([100.0, 100.0], linear(RED)),
+                    ([100.0, 3.0], linear(RED)),
+                    ([195.0, 100.0], linear(RED)),
+                    ([5.0, 5.0], linear(PAPER)),
+                    ([195.0, 195.0], linear(PAPER)),
+                    ([205.0, 100.0], linear(PAPER)),
+                ],
+            );
+        }
+        Ok(())
     });
-    compared.unwrap().join().unwrap()
+    drawn.unwrap().join().unwrap()
 }

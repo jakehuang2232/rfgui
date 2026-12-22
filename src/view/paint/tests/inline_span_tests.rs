@@ -54,7 +54,7 @@ fn wrapping_inline_span_shadows_preserve_fragment_order() {
             .unwrap();
         (
             span.inline_fragment_rects().to_vec(),
-            // The compiler snaps the span over an unsnapped root.
+            // The span is snapped, its root is not.
             crate::view::base_component::paint_offset_after_owner_snap(
                 [
                     span.layout_state.layout_position.x,
@@ -138,25 +138,6 @@ fn wrapping_inline_span_shadows_preserve_fragment_order() {
         assert!(!outer.params.clip_to_geometry);
         assert!(inset.params.clip_to_geometry);
     }
-    drop(arena);
-
-    let artifact_graph = compiled_whole_frame_graph(&artifact);
-    assert_eq!(
-        artifact_graph
-            .test_graphics_passes::<crate::view::render_pass::shadow_module::ShadowFillPass>()
-            .len(),
-        fragment_count * 3,
-        "each fragment emits one outer fill plus inset shadow and mask fills"
-    );
-    assert_eq!(
-        artifact_graph
-            .pass_descriptors()
-            .iter()
-            .filter(|pass| pass.name.ends_with("blur_module::BlurStagePass"))
-            .count(),
-        fragment_count * 4,
-        "each fragment has two independently blurred shadows"
-    );
 }
 
 #[test]
@@ -337,7 +318,7 @@ fn non_painting_inline_span_uses_only_typed_empty_decoration() {
         .clear();
     drop(node);
     let (properties, generations) = sync_identity(&arena, &roots);
-    let mut artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
+    let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
     let span_chunk = artifact
         .chunks
         .iter()
@@ -349,9 +330,4 @@ fn non_painting_inline_span_uses_only_typed_empty_decoration() {
         PaintPayloadIdentity::InlineIfcDecorations(shadows, decorations)
             if shadows.is_empty() && decorations.is_empty()
     ));
-    artifact.chunks[0].bounds.width = 0.0;
-    artifact.chunks[0].bounds.height = 0.0;
-    take_artifact_compile_count();
-    let _ = compiled_whole_frame_graph(&artifact);
-    assert_eq!(take_artifact_compile_count(), 1);
 }

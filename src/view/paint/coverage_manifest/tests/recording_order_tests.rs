@@ -1,4 +1,6 @@
 use super::*;
+use crate::view::compositor::property_tree::{ClipBehavior, ClipGeometry};
+use crate::view::paint::scene_adapter::SceneAdapter;
 
 #[test]
 fn phase_plan_preserves_vector_order_around_dom_children() {
@@ -46,11 +48,10 @@ fn phase_plan_preserves_vector_order_around_dom_children() {
         4,
         "same owner must retain every distinct phase/slot chunk"
     );
-    let mut graph = FrameGraph::new();
-    let ctx = UiBuildContext::new(16, 16, wgpu::TextureFormat::Bgra8Unorm, 1.0);
-    assert!(
-        crate::view::paint::try_compile_artifact(&artifact, &mut graph, ctx).is_ok(),
-        "compiler/store must accept same-owner chunks with distinct phase/slot ids"
+    assert_eq!(
+        SceneAdapter::default().update(&artifact).problems,
+        [],
+        "chunks of one owner are told apart by phase and slot"
     );
 }
 
@@ -96,7 +97,7 @@ fn transparent_parent_and_leaf_are_canonical_coverage_without_chunks() {
 }
 
 #[test]
-fn contents_scope_uses_descendants_properties_and_compiles_intersect_clip() {
+fn contents_scope_uses_descendants_properties_and_an_intersecting_clip() {
     let mut arena = NodeArena::new();
     let mut host = PlanHost::recordable(0x8f18, &[0], &[]);
     host.metadata_scope = PaintPropertyScope::Contents;
@@ -122,9 +123,12 @@ fn contents_scope_uses_descendants_properties_and_compiles_intersect_clip() {
     );
     assert_eq!(artifact.chunks[0].id.scope, PaintPropertyScope::Contents);
     assert_eq!(artifact.chunks[0].properties, states.descendants);
-    let mut graph = FrameGraph::new();
-    let ctx = UiBuildContext::new(32, 32, wgpu::TextureFormat::Bgra8Unorm, 1.0);
-    assert!(crate::view::paint::try_compile_artifact(&artifact, &mut graph, ctx).is_ok());
+    let [clip] = artifact.clip_nodes.as_slice() else {
+        panic!("only the contents are clipped: {:?}", artifact.clip_nodes);
+    };
+    assert_eq!(Some(clip.id), states.descendants.clip);
+    assert_eq!(clip.behavior, ClipBehavior::Intersect);
+    assert_eq!(clip.geometry, ClipGeometry::Viewport([3, 4, 20, 10]));
 }
 
 #[test]

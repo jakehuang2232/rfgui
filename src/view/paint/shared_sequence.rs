@@ -57,9 +57,6 @@ impl<T: Clone> SharedSequence<T> {
             Storage::Shared(storage) => storage.ends.last().copied().unwrap_or(0),
         }
     }
-    pub(crate) fn clear(&mut self) {
-        *self = Self::new();
-    }
     pub(crate) fn push(&mut self, value: T) {
         match &mut self.storage {
             Storage::Owned(values) => values.push(value),
@@ -122,14 +119,6 @@ impl<T: Clone> SharedSequence<T> {
             .checked_sub(1)
             .map_or(0, |previous| storage.ends[previous]);
         Some((start, &storage.blocks[block]))
-    }
-
-    /// A range reader traverses existing blocks without creating a flat copy.
-    pub(crate) fn view(&self, range: Range<usize>) -> Option<SequenceView<'_, T>> {
-        (range.start <= range.end && range.end <= self.len()).then_some(SequenceView {
-            sequence: self,
-            range,
-        })
     }
 
     pub(crate) fn freeze_blocks(&mut self) -> Vec<Arc<[T]>> {
@@ -248,71 +237,6 @@ impl<T: Clone> SharedSequence<T> {
     }
 }
 
-pub(crate) struct SequenceView<'a, T> {
-    sequence: &'a SharedSequence<T>,
-    range: Range<usize>,
-}
-/// Own only the immutable blocks intersecting a range. Partial block slices
-/// retain their offsets; no whole-frame schedule or unrelated block is held.
-pub(crate) struct SequenceSnapshot<T> {
-    blocks: Vec<(Arc<[T]>, Range<usize>)>,
-}
-impl<T: Clone> SequenceSnapshot<T> {
-    #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.blocks
-            .iter()
-            .flat_map(|(block, range)| block[range.clone()].iter())
-    }
-    /// The immutable blocks, each with the range of it the snapshot holds,
-    /// in order.
-    pub(crate) fn blocks(&self) -> &[(Arc<[T]>, Range<usize>)] {
-        &self.blocks
-    }
-}
-impl<T> Clone for SequenceView<'_, T> {
-    fn clone(&self) -> Self {
-        Self {
-            sequence: self.sequence,
-            range: self.range.clone(),
-        }
-    }
-}
-impl<'a, T: Clone> SequenceView<'a, T> {
-    pub(crate) fn snapshot(&self) -> SequenceSnapshot<T> {
-        let mut blocks = Vec::new();
-        let mut index = self.range.start;
-        while index < self.range.end {
-            if let Some((start, block)) = self.sequence.shared_block_at(index) {
-                let end = self.range.end.min(start + block.len());
-                blocks.push((block.clone(), index - start..end - start));
-                index = end;
-            } else {
-                let block: Arc<[T]> = self.iter().cloned().collect::<Vec<_>>().into();
-                blocks.push((block, 0..self.len()));
-                break;
-            }
-        }
-        SequenceSnapshot { blocks }
-    }
-    pub(crate) fn len(&self) -> usize {
-        self.range.len()
-    }
-    pub(crate) fn first(&self) -> Option<&'a T> {
-        self.iter().next()
-    }
-    pub(crate) fn last(&self) -> Option<&'a T> {
-        self.iter().next_back()
-    }
-    pub(crate) fn iter(
-        &self,
-    ) -> impl ExactSizeIterator<Item = &'a T> + DoubleEndedIterator + use<'a, T> {
-        let sequence = self.sequence;
-        self.range
-            .clone()
-            .map(move |index| sequence.item(index).unwrap())
-    }
-}
 impl<T: Clone> Clone for SharedSequence<T> {
     fn clone(&self) -> Self {
         let storage = match &self.storage {

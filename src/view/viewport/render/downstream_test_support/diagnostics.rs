@@ -316,11 +316,6 @@ impl RendererTestDiagnostics {
                     compositor.paint_generations.native_observation_replays,
                 ),
                 ("recording_replayed", compositor.recording_cache.hits),
-                (
-                    "planning_chunk_content",
-                    compositor.planning_cache.content_hits,
-                ),
-                ("planning_geometry", compositor.planning_cache.geometry_hits),
             ],
         }
     }

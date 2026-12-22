@@ -2,12 +2,13 @@ use super::*;
 
 pub(crate) struct SingleViewportFrameObservation {
     pub(crate) texture: wgpu::Texture,
-    pub(crate) actions: Vec<crate::view::paint::RetainedSurfaceCompileAction>,
+    /// What the frame did with each target it shows.
+    pub(crate) actions: Vec<crate::view::debug::DebugSurfaceAction>,
     pub(crate) color_targets: Vec<(
         crate::view::frame_graph::PersistentTextureKey,
         crate::view::frame_graph::TextureDesc,
     )>,
-    /// Declared persistent payload only; scratch raster depth is not retained.
+    /// Persistent textures only.
     pub(crate) texture_bytes: u64,
     pub(crate) frame_number: u64,
 }
@@ -83,7 +84,6 @@ impl Viewport {
             .as_ref()
             .and_then(|frame| frame.offscreen_texture.clone())
             .ok_or("single-viewport test requires an active offscreen frame")?;
-        let _ = crate::view::paint::take_last_production_actions_for_test();
         let before = self.frame_completion_counts_for_test();
         // The bool reports transition/animation redraw demand, not render
         // success. Submission/abort counts below establish success. Event-loop redraw scheduling is outside this harness.
@@ -94,14 +94,9 @@ impl Viewport {
                 "frame did not submit cleanly: before={before:?}, after={after:?}"
             ));
         }
-        let graph = self
-            .frame
-            .last_frame_graph
-            .as_ref()
-            .ok_or("missing executed frame graph")?;
         let mut texture_bytes = 0_u64;
         let mut color_targets = Vec::new();
-        for (key, desc) in graph.declared_persistent_textures() {
+        for (key, desc) in &self.frame.drawn_persistent_textures {
             // Shadow templates are a shared cache, not surface residency.
             if matches!(
                 key,
@@ -109,16 +104,19 @@ impl Viewport {
             ) {
                 continue;
             }
-            texture_bytes = texture_bytes
-                .checked_add(crate::view::raster_cost::texture_desc_payload_bytes(desc).bytes)
-                .ok_or("frame texture accounting overflow")?;
-            if key.depth_stencil().is_some() {
-                color_targets.push((key, desc.clone()));
+            texture_bytes += crate::view::raster_cost::texture_desc_payload_bytes(desc).bytes;
+            if matches!(
+                key,
+                crate::view::frame_graph::PersistentTextureKey::SceneTarget(_)
+            ) {
+                color_targets.push((*key, desc.clone()));
             }
         }
+        // Frames declare what they reuse in another order.
+        color_targets.sort_by_key(|(key, _)| format!("{key:?}"));
         Ok(SingleViewportFrameObservation {
             texture,
-            actions: crate::view::paint::take_last_production_actions_for_test(),
+            actions: self.scene_target_actions_for_test(),
             color_targets,
             texture_bytes,
             frame_number: self.frame.frame_number,
@@ -142,11 +140,6 @@ impl Viewport {
             return Err(format!(
                 "failed frame must abort without submission: {before:?} -> {after:?}"
             ));
-        }
-        if self.frame.compile_cache.is_some()
-            || self.retained_surface_transaction_shape_for_test() != (0, None)
-        {
-            return Err("failed frame left a compile cache or surface transaction".into());
         }
         Ok(())
     }

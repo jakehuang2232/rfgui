@@ -1,5 +1,5 @@
 //! Production redraw admission, with acquisition deferred until surface execution.
-use rfgui::style::{Color, Length, Transition, TransitionProperty};
+use rfgui::style::{Color, Length, Opacity, Transition, TransitionProperty};
 use rfgui::time::{Duration, Instant};
 use rfgui::ui::{RsxNode, rsx};
 use rfgui::view::{Element, TextArea, Viewport};
@@ -257,7 +257,8 @@ fn asynchronous_resource_completion_wakes_a_clean_scene() -> Result<(), String> 
             let hold_raster = hold_next_resource_load_for_test();
             for v in views.iter_mut().rev() {
                 assert!(v.drain_platform_requests().request_redraw);
-                draw(v, tree)?.unwrap();
+                // The document alone shows nothing new, so nothing is drawn.
+                assert!(draw(v, tree)?.is_none());
                 assert!(draw(v, tree)?.is_none());
             }
             drop(hold_raster);
@@ -353,6 +354,49 @@ fn transition_final_sample_renders_then_settles() -> Result<(), String> {
         )?
         .is_none()
     );
+    Ok(())
+}
+
+/// Without a presentation there is no vertical sync to pace the frames.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn animation_that_shows_nothing_waits_on_a_timer_and_does_not_submit() -> Result<(), String> {
+    let gpu = gpu::Gpu::new()?;
+    let root = rsx! { <Element style={{
+        width: Length::px(40.), height: Length::px(40.), opacity: Opacity::new(1.),
+        transition: [Transition::new(TransitionProperty::Opacity, 100)],
+        hover: { opacity: Opacity::new(0.5) },
+    }} /> };
+    let mut viewport = Viewport::new();
+    let now = Instant::now();
+    let size = [64, 64];
+    redraw(&gpu, &mut viewport, &root, size, 1., now)?.unwrap();
+    let now = now + Duration::from_secs(1);
+    let _ = redraw(&gpu, &mut viewport, &root, size, 1., now)?;
+    let counts = viewport.renderer_performance_sample().2;
+    let acquired = viewport.frame_acquisition_count_for_test();
+    viewport.set_pointer_position_viewport(10., 10.);
+    viewport.dispatch_pointer_move_event();
+    viewport.drain_platform_requests();
+    for millis in [1, 25, 50] {
+        let now = now + Duration::from_millis(millis);
+        assert!(redraw(&gpu, &mut viewport, &root, size, 1., now)?.is_none());
+        assert!(viewport.is_animating());
+        assert!(!viewport.drain_platform_requests().request_redraw);
+        assert_eq!(
+            rfgui::ui::next_timer_deadline(),
+            Some(now + Duration::from_millis(8))
+        );
+    }
+    // The last sample asks for one more frame, which finds nothing to do.
+    for millis in [200, 208] {
+        let now = now + Duration::from_millis(millis);
+        assert!(redraw(&gpu, &mut viewport, &root, size, 1., now)?.is_none());
+        assert!(!viewport.is_animating());
+    }
+    assert_eq!(rfgui::ui::next_timer_deadline(), None);
+    assert_eq!(viewport.renderer_performance_sample().2, counts);
+    assert_eq!(viewport.frame_acquisition_count_for_test(), acquired);
     Ok(())
 }
 

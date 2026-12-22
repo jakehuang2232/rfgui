@@ -325,7 +325,7 @@ impl TextArea {
 
     /// What this TextArea draws itself, with its content placed at
     /// `effective_offset`: the owner's paint offset after its own and its
-    /// content anchor's snaps. Recording passes zero; the compiler applies
+    /// content anchor's snaps. Recording passes zero; drawing applies
     /// those snaps.
     pub(super) fn prepared_plain_shadow_text_payload(
         &self,

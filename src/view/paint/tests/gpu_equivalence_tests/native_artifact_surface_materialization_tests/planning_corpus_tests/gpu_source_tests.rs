@@ -4,7 +4,7 @@ use crate::view::base_component::{
     BoxModelSnapshot, DirtyFlags, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement,
     Layoutable, PaintResourcePreparationContext,
 };
-use crate::view::gpu_paint::{GpuPaintProgram, GpuPaintSource, GpuPaintSourceId};
+use crate::view::gpu_paint::{GpuPaintPlan, GpuPaintProgram, GpuPaintSource, GpuPaintSourceId};
 use std::sync::Arc;
 mod deferred_tests;
 mod inline_atomic_tests;
@@ -201,7 +201,7 @@ fn scene() -> (NodeArena, NodeKey, NodeKey, NodeKey) {
     (a, root, host, native)
 }
 #[test]
-fn gpu_source_recording_freezes_owner_payload_and_budget() {
+fn a_gpu_source_records_once_and_is_drawn_past_the_budget() {
     let (mut arena, root, host, _) = scene();
     let mut viewport = Viewport::new();
     crate::view::viewport::layout_artifact_style_scene_for_test(
@@ -221,13 +221,6 @@ fn gpu_source_recording_freezes_owner_payload_and_budget() {
         artifact.chunks.iter().filter(|c| c.owner == host).count(),
         1
     );
-    assert!(matches!(
-        &artifact
-            .ops
-            .iter()
-            .find(|op| matches!(op, PaintOp::PreparedGpu(_))),
-        Some(PaintOp::PreparedGpu(_))
-    ));
     let chunk = artifact.chunks.iter().find(|c| c.owner == host).unwrap();
     let ctx = crate::view::paint::PaintRecordingContext::default();
     let owner = arena.get(host).unwrap();
@@ -244,18 +237,17 @@ fn gpu_source_recording_freezes_owner_payload_and_budget() {
             .is_some()
     );
     drop(owner);
-    prepare(artifact.clone(), 1., [0.; 2]);
-    let budget =
-        ArtifactSurfaceRasterContext::new(1., FORMAT, [0.; 2], None, [4096, 4096], 8192, 1280)
-            .unwrap();
+    let used = || {
+        artifact.ops.iter().filter_map(|op| match op {
+            PaintOp::PreparedGpu(op) => Some(&op.source),
+            _ => None,
+        })
+    };
     // A source past the cache budget is still drawn, without being kept.
-    let over_budget = prepare_artifact_surface_raster_plan(artifact.clone(), budget).unwrap();
-    assert_eq!(over_budget.transient_gpu_sources().len(), 1);
-    assert!(
-        prepare(artifact.clone(), 1., [0.; 2])
-            .transient_gpu_sources()
-            .is_empty()
-    );
+    for (fits, transient) in [(true, 0), (false, 1)] {
+        let plan = GpuPaintPlan::new(used(), 8192, |_| fits);
+        assert_eq!((plan.sources.len(), plan.transient.len()), (1, transient));
+    }
 }
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
@@ -312,7 +304,7 @@ fn native_gpu_source_updates_preserve_independent_native_raster() -> Result<(), 
                     observed
                         .actions
                         .iter()
-                        .all(|a| *a == RetainedSurfaceCompileAction::Reuse)
+                        .all(|a| *a == DebugSurfaceAction::Reuse)
                 );
             }
             if frame == 2 {
@@ -320,7 +312,7 @@ fn native_gpu_source_updates_preserve_independent_native_raster() -> Result<(), 
                     observed
                         .actions
                         .iter()
-                        .filter(|a| **a == RetainedSurfaceCompileAction::Reuse)
+                        .filter(|a| **a == DebugSurfaceAction::Reuse)
                         .count(),
                     1
                 );

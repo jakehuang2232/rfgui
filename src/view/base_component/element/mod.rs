@@ -31,10 +31,6 @@ use crate::ui::{
 use crate::view::base_component::round_layout_value;
 use crate::view::base_component::text::TextIfcOwnedLine;
 use crate::view::debug::DebugType;
-use crate::view::frame_graph::texture_resource::TextureHandle;
-use crate::view::frame_graph::{
-    AttachmentTarget, FrameGraph, PersistentTextureKey, RetainedTextureRole, TextureDesc,
-};
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAtomicBoxPlacement, InlineIfcAtomicBoxPlacementPackage,
     InlineIfcAtomicMeasureConstraints, InlineIfcAtomicSizingRules, InlineIfcCacheKey,
@@ -51,16 +47,13 @@ use crate::view::inline_formatting_context::{
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
 use crate::view::render_pass::draw_rect_pass::RectPassParams;
-use crate::view::render_pass::draw_rect_pass::{RenderTargetIn, RenderTargetOut, RenderTargetTag};
-use crate::view::render_pass::render_target::{GraphicsPassContext, GraphicsPassScissor};
-use crate::view::render_pass::{DrawRectPass, RectRenderMode, ShadowParams, ShadowShape};
+use crate::view::render_pass::{RectRenderMode, ShadowParams, ShadowShape};
 use crate::view::viewport::ViewportControl;
 use glam::{Mat4, Vec3, Vec4};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 include!("event_target.rs");
 include!("layout_trait.rs");
 include!("impl_core.rs");
@@ -81,28 +74,6 @@ mod tests;
 mod paint_cull_tests;
 
 use crate::time::{Duration, Instant};
-
-/// Draws `pass` into the context's current target, allocating one when the
-/// context has none yet.
-fn emit_draw_rect_into_current_target(
-    graph: &mut FrameGraph,
-    ctx: &mut UiBuildContext,
-    mut pass: DrawRectPass,
-) {
-    let input = ctx.current_target().unwrap_or_else(|| {
-        let target = ctx.allocate_target(graph);
-        ctx.set_current_target(target);
-        target
-    });
-    if let Some(handle) = input.handle() {
-        pass.draw_rect_input_mut().render_target = RenderTargetIn::with_handle(handle);
-    }
-    pass.draw_rect_input_mut().pass_context = ctx.graphics_pass_context();
-    pass.set_scissor_rect(ctx.scissor_rect());
-    pass.draw_rect_output_mut().render_target = input;
-    graph.add_draw_rect_pass(pass);
-    ctx.set_current_target(input);
-}
 
 #[derive(Clone, Copy, Debug)]
 struct EdgeInsets {
@@ -317,9 +288,8 @@ pub(crate) const SCROLLBAR_MARGIN: f32 = 3.0;
 pub(crate) const SCROLLBAR_MIN_THUMB: f32 = 24.0;
 
 /// Reconstructs the exact vertical scrollbar geometry without reading
-/// element state or wall-clock time. Recording and retained-scroll
-/// validation use this helper so the compiler cannot accept a merely
-/// plausible track/thumb pair.
+/// element state or wall-clock time. Recording and placing
+/// the overlay both use this helper, so they agree exactly.
 pub(crate) fn canonical_vertical_scrollbar_geometry(
     viewport: Rect,
     content_height: f32,
@@ -447,7 +417,7 @@ pub enum ScrollGeometryObservation {
     Inactive,
     /// One complete exact rectangular scroll observation.
     Exact(ScrollGeometrySnapshot),
-    /// The host is active but outside the narrow M10E0 contract.
+    /// The host is active but cannot be observed exactly.
     Unsupported,
 }
 
@@ -571,18 +541,6 @@ fn round_layout_size(width: f32, height: f32) -> Size {
         width: round_layout_value(width.max(0.0)),
         height: round_layout_value(height.max(0.0)),
     }
-}
-
-pub(crate) fn transformed_layer_stable_key(node_id: u64) -> PersistentTextureKey {
-    PersistentTextureKey::retained(RetainedTextureRole::TransformedColor, node_id)
-}
-
-pub(crate) fn isolation_layer_stable_key(node_id: u64) -> PersistentTextureKey {
-    PersistentTextureKey::retained(RetainedTextureRole::IsolationColor, node_id)
-}
-
-pub(crate) fn scroll_content_layer_stable_key(node_id: u64) -> PersistentTextureKey {
-    PersistentTextureKey::retained(RetainedTextureRole::ScrollContentColor, node_id)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1099,577 +1057,11 @@ struct ScrollbarGeometry {
     horizontal_thumb: Option<Rect>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct AncestorClipContext {
-    scissor_rect: Option<[u32; 4]>,
-}
-
-/// A snapshot of the viewport configuration exposed to low-level build code.
-#[derive(Clone)]
-pub struct ViewportContext {
-    frame_build_token: u64,
-    color_target: Option<TextureHandle>,
-    depth_stencil_target: Option<AttachmentTarget>,
-    target_width: u32,
-    target_height: u32,
-    target_format: wgpu::TextureFormat,
-    scale_factor: f32,
-    /// Whether `scale_factor` is a surface's own raster scale rather than the
-    /// device's; targets built here then record it for the passes drawing
-    /// into them.
-    rescaled: bool,
-    paint_offset: [f32; 2],
-}
-
 /// Mutable build state threaded through low-level render graph construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct DeferredRenderNode {
     pub key: crate::view::node_arena::NodeKey,
     pub stable_id: u64,
-}
-
-#[derive(Clone)]
-pub struct BuildState {
-    frame_build_token: u64,
-    target: Option<RenderTargetOut>,
-    depth_stencil_target: Option<AttachmentTarget>,
-    target_pairs: FxHashMap<u32, AttachmentTarget>,
-    graphics_pass_scissor: Option<GraphicsPassScissor>,
-    clip_id_stack: Vec<u8>,
-    dfs_opaque_rect_order: u32,
-}
-
-const GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH: &str =
-    "one render target cannot mix logical and target-physical scissors";
-
-fn graphics_pass_scissor_spaces_match(
-    left: Option<GraphicsPassScissor>,
-    right: Option<GraphicsPassScissor>,
-) -> bool {
-    matches!(
-        (left, right),
-        (None, _)
-            | (_, None)
-            | (
-                Some(GraphicsPassScissor::Logical(_)),
-                Some(GraphicsPassScissor::Logical(_))
-            )
-            | (
-                Some(GraphicsPassScissor::TargetPhysical(_)),
-                Some(GraphicsPassScissor::TargetPhysical(_))
-            )
-    )
-}
-
-fn intersect_graphics_pass_scissors(
-    left: Option<GraphicsPassScissor>,
-    right: Option<GraphicsPassScissor>,
-) -> Option<GraphicsPassScissor> {
-    match (left, right) {
-        (None, right) => right,
-        (left, None) => left,
-        (Some(GraphicsPassScissor::Logical(left)), Some(GraphicsPassScissor::Logical(right))) => {
-            intersect_scissor_rects(Some(left), Some(right)).map(GraphicsPassScissor::Logical)
-        }
-        (
-            Some(GraphicsPassScissor::TargetPhysical(left)),
-            Some(GraphicsPassScissor::TargetPhysical(right)),
-        ) => intersect_scissor_rects(Some(left), Some(right))
-            .map(GraphicsPassScissor::TargetPhysical),
-        _ => unreachable!("{}", GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH),
-    }
-}
-
-impl BuildState {
-    pub fn current_target(&self) -> Option<RenderTargetOut> {
-        self.target
-    }
-
-    pub(crate) fn opaque_rect_order(&self) -> u32 {
-        self.dfs_opaque_rect_order
-    }
-
-    pub(crate) fn replay_opaque_rect_order_exact(&mut self, expected_start: u32, terminal: u32) {
-        assert_eq!(
-            self.dfs_opaque_rect_order, expected_start,
-            "opaque replay must start at the prepared local cursor"
-        );
-        assert!(
-            terminal >= expected_start,
-            "opaque replay terminal cannot move the cursor backwards"
-        );
-        self.dfs_opaque_rect_order = terminal;
-    }
-
-    fn for_layer_subtree(ancestor_clip: AncestorClipContext, frame_build_token: u64) -> Self {
-        Self {
-            frame_build_token,
-            target: None,
-            depth_stencil_target: None,
-            target_pairs: FxHashMap::default(),
-            graphics_pass_scissor: ancestor_clip.scissor_rect.map(GraphicsPassScissor::Logical),
-            clip_id_stack: Vec::new(),
-            dfs_opaque_rect_order: 0,
-        }
-    }
-
-    pub(crate) fn merge_child_target_pairs(&mut self, child: &BuildState) {
-        for (&color_handle, &depth_target) in &child.target_pairs {
-            self.target_pairs.insert(color_handle, depth_target);
-        }
-    }
-}
-
-fn next_frame_build_token() -> u64 {
-    static NEXT_FRAME_BUILD_TOKEN: AtomicU64 = AtomicU64::new(1);
-    NEXT_FRAME_BUILD_TOKEN.fetch_add(1, Ordering::Relaxed)
-}
-
-pub struct UiBuildContext {
-    viewport: ViewportContext,
-    state: BuildState,
-}
-
-pub(crate) fn texture_desc_for_logical_bounds(
-    bounds: RetainedSurfaceBounds,
-    scale_factor: f32,
-    _render_transform: Option<Mat4>,
-    target_format: wgpu::TextureFormat,
-) -> TextureDesc {
-    let scale = scale_factor.max(0.0001);
-    let origin_x = (bounds.x * scale).floor().max(0.0) as u32;
-    let origin_y = (bounds.y * scale).floor().max(0.0) as u32;
-    let max_x = ((bounds.x + bounds.width.max(0.0)) * scale).ceil().max(0.0) as u32;
-    let max_y = ((bounds.y + bounds.height.max(0.0)) * scale)
-        .ceil()
-        .max(0.0) as u32;
-    let width = max_x.saturating_sub(origin_x).max(1);
-    let height = max_y.saturating_sub(origin_y).max(1);
-    TextureDesc::new(width, height, target_format, wgpu::TextureDimension::D2)
-        .with_origin(origin_x, origin_y)
-}
-
-pub(crate) fn persistent_target_texture_descriptors(
-    mut color: TextureDesc,
-    stable_key: PersistentTextureKey,
-) -> (TextureDesc, TextureDesc) {
-    if color.label().is_none() {
-        color = color.with_label(format!("Persistent Render Target [{stable_key:?}]"));
-    }
-    let depth_label = color
-        .label()
-        .map(|label| format!("{label} / Depth-Stencil"))
-        .unwrap_or_else(|| "Persistent Depth-Stencil".to_string());
-    let depth = TextureDesc::new(
-        color.width(),
-        color.height(),
-        wgpu::TextureFormat::Depth24PlusStencil8,
-        wgpu::TextureDimension::D2,
-    )
-    .with_usage(wgpu::TextureUsages::RENDER_ATTACHMENT)
-    .with_sample_count(color.sample_count())
-    .with_label(depth_label);
-    let depth = match color.raster_scale() {
-        Some(scale) => depth.with_raster_scale(scale),
-        None => depth,
-    };
-    (color, depth)
-}
-
-/// Canonical descriptor pair for one frame-local offscreen target.  Keeping
-/// this derivation shared lets graph-inert preparation budget the exact pair
-/// that `UiBuildContext` will eventually allocate without minting a stable
-/// key or touching the persistent target pool.
-pub(crate) fn transient_target_texture_descriptors(
-    color: TextureDesc,
-) -> (TextureDesc, TextureDesc) {
-    let depth_label = color
-        .label()
-        .map(|label| format!("{label} / Depth-Stencil"))
-        .unwrap_or_else(|| "Offscreen Depth-Stencil".to_string());
-    let depth = TextureDesc::new(
-        color.width(),
-        color.height(),
-        wgpu::TextureFormat::Depth24PlusStencil8,
-        wgpu::TextureDimension::D2,
-    )
-    .with_usage(wgpu::TextureUsages::RENDER_ATTACHMENT)
-    .with_sample_count(color.sample_count())
-    .with_label(depth_label);
-    let depth = match color.raster_scale() {
-        Some(scale) => depth.with_raster_scale(scale),
-        None => depth,
-    };
-    (color, depth)
-}
-
-impl UiBuildContext {
-    pub fn new(
-        viewport_width: u32,
-        viewport_height: u32,
-        viewport_format: wgpu::TextureFormat,
-        scale_factor: f32,
-    ) -> Self {
-        let frame_build_token = next_frame_build_token();
-        Self {
-            viewport: ViewportContext {
-                frame_build_token,
-                color_target: None,
-                depth_stencil_target: Some(AttachmentTarget::Surface),
-                target_width: viewport_width.max(1),
-                target_height: viewport_height.max(1),
-                target_format: viewport_format,
-                scale_factor: scale_factor.max(0.0001),
-                rescaled: false,
-                paint_offset: [0.0, 0.0],
-            },
-            state: BuildState {
-                frame_build_token,
-                target: None,
-                depth_stencil_target: Some(AttachmentTarget::Surface),
-                target_pairs: FxHashMap::default(),
-                graphics_pass_scissor: None,
-                clip_id_stack: Vec::new(),
-                dfs_opaque_rect_order: 0,
-            },
-        }
-    }
-
-    pub fn from_parts(viewport: ViewportContext, mut state: BuildState) -> Self {
-        state.frame_build_token = viewport.frame_build_token;
-        Self { viewport, state }
-    }
-
-    pub fn viewport(&self) -> ViewportContext {
-        self.viewport.clone()
-    }
-
-    pub fn set_state(&mut self, mut state: BuildState) {
-        state.frame_build_token = self.viewport.frame_build_token;
-        self.state = state;
-    }
-
-    pub fn state_clone(&self) -> BuildState {
-        self.state.clone()
-    }
-
-    pub fn into_state(self) -> BuildState {
-        self.state
-    }
-
-    pub(crate) fn layer_subtree_state_with_ancestor_clip(
-        &self,
-        ancestor_clip: AncestorClipContext,
-    ) -> BuildState {
-        BuildState::for_layer_subtree(ancestor_clip, self.state.frame_build_token)
-    }
-
-    pub fn allocate_target(&mut self, graph: &mut FrameGraph) -> RenderTargetOut {
-        self.next_target(graph)
-    }
-
-    pub fn set_current_target(&mut self, target: RenderTargetOut) {
-        self.state.depth_stencil_target = match target.handle() {
-            Some(handle) => self.state.target_pairs.get(&handle.0).copied(),
-            None => Some(AttachmentTarget::Surface),
-        };
-        self.state.target = Some(target);
-    }
-
-    pub fn current_target(&self) -> Option<RenderTargetOut> {
-        self.state.target
-    }
-
-    pub(crate) fn emit_draw_rect_pass(&mut self, graph: &mut FrameGraph, mut pass: DrawRectPass) {
-        if pass.is_opaque_candidate() {
-            pass.set_opaque_depth_order(self.next_opaque_rect_order());
-        }
-        emit_draw_rect_into_current_target(graph, self, pass);
-    }
-
-    fn next_target(&mut self, graph: &mut FrameGraph) -> RenderTargetOut {
-        self.next_target_with_desc(
-            graph,
-            TextureDesc::new(
-                self.viewport.target_width,
-                self.viewport.target_height,
-                self.viewport.target_format,
-                wgpu::TextureDimension::D2,
-            )
-            .with_label("Offscreen Render Target"),
-        )
-    }
-
-    fn next_target_with_desc(
-        &mut self,
-        graph: &mut FrameGraph,
-        desc: TextureDesc,
-    ) -> RenderTargetOut {
-        let (color_desc, depth_desc) =
-            transient_target_texture_descriptors(self.viewport.scaled_target_desc(desc));
-        self.declare_target_pair(graph, color_desc, depth_desc)
-    }
-
-    /// A frame-local color target and its own depth/stencil.
-    fn declare_target_pair(
-        &mut self,
-        graph: &mut FrameGraph,
-        color_desc: TextureDesc,
-        depth_desc: TextureDesc,
-    ) -> RenderTargetOut {
-        let color = graph.declare_texture::<RenderTargetTag>(color_desc);
-        let depth_stencil = graph.declare_texture::<RenderTargetTag>(depth_desc);
-        if let (Some(color_handle), Some(depth_handle)) = (color.handle(), depth_stencil.handle()) {
-            self.state
-                .target_pairs
-                .insert(color_handle.0, AttachmentTarget::Texture(depth_handle));
-            graph.pair_texture_attachment(color_handle, AttachmentTarget::Texture(depth_handle));
-        }
-        color
-    }
-
-    /// A scratch target with `target`'s exact color descriptor, origin and
-    /// raster scale included, and a depth/stencil of its own.
-    pub(crate) fn allocate_target_like(
-        &mut self,
-        graph: &mut FrameGraph,
-        target: RenderTargetOut,
-    ) -> RenderTargetOut {
-        let Some(desc) = target
-            .handle()
-            .and_then(|handle| graph.texture_desc(handle))
-        else {
-            return self.next_target(graph);
-        };
-        let (color_desc, depth_desc) = transient_target_texture_descriptors(
-            desc.with_usage(
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::COPY_DST,
-            )
-            .with_label("Scratch Render Target"),
-        );
-        self.declare_target_pair(graph, color_desc, depth_desc)
-    }
-
-    /// A frame-local target with a surface raster's exact extent, for a raster
-    /// the surface cache does not keep.
-    pub(crate) fn allocate_transient_raster_target(
-        &mut self,
-        graph: &mut FrameGraph,
-        desc: TextureDesc,
-    ) -> RenderTargetOut {
-        let (color_desc, depth_desc) = transient_target_texture_descriptors(
-            desc.with_label("Transient Surface Raster")
-                .with_exact_extent(),
-        );
-        self.declare_target_pair(graph, color_desc, depth_desc.with_exact_extent())
-    }
-
-    /// Retained pixels own only color backing. Depth/stencil is scratch space
-    /// for an actual raster pass and must not become a cross-frame reuse dependency.
-    pub(crate) fn allocate_retained_raster_target(
-        &mut self,
-        graph: &mut FrameGraph,
-        color_desc: TextureDesc,
-        stable_key: PersistentTextureKey,
-        depth_desc: Option<TextureDesc>,
-    ) -> RenderTargetOut {
-        let color =
-            graph.declare_persistent_texture_internal::<RenderTargetTag>(color_desc, stable_key);
-        if let Some(depth_desc) = depth_desc {
-            let depth = graph.declare_texture::<RenderTargetTag>(depth_desc.with_exact_extent());
-            if let (Some(color), Some(depth)) = (color.handle(), depth.handle()) {
-                self.state
-                    .target_pairs
-                    .insert(color.0, AttachmentTarget::Texture(depth));
-                graph.pair_texture_attachment(color, AttachmentTarget::Texture(depth));
-            }
-        }
-        color
-    }
-
-    pub(crate) fn depth_stencil_target(&self) -> Option<AttachmentTarget> {
-        if self.state.target.is_some() {
-            self.state.depth_stencil_target
-        } else {
-            self.state
-                .depth_stencil_target
-                .or(self.viewport.depth_stencil_target)
-        }
-    }
-
-    pub(crate) fn set_color_target(&mut self, color_target: Option<TextureHandle>) {
-        self.viewport.color_target = color_target;
-    }
-
-    pub(crate) fn paint_offset(&self) -> [f32; 2] {
-        self.viewport.paint_offset
-    }
-
-    #[cfg(test)]
-    pub(crate) fn translate_paint_offset(&mut self, dx: f32, dy: f32) {
-        self.viewport.paint_offset[0] += dx;
-        self.viewport.paint_offset[1] += dy;
-    }
-
-    fn scissor_rect(&self) -> Option<[u32; 4]> {
-        match self.state.graphics_pass_scissor {
-            Some(GraphicsPassScissor::Logical(scissor_rect)) => Some(scissor_rect),
-            None | Some(GraphicsPassScissor::TargetPhysical(_)) => None,
-        }
-    }
-
-    fn graphics_pass_scissor(&self) -> Option<GraphicsPassScissor> {
-        self.state.graphics_pass_scissor
-    }
-
-    #[cfg(test)]
-    pub(crate) fn ancestor_clip_context(&self) -> AncestorClipContext {
-        AncestorClipContext {
-            scissor_rect: self.scissor_rect(),
-        }
-    }
-
-    pub(crate) fn current_clip_id(&self) -> u8 {
-        self.state.clip_id_stack.last().copied().unwrap_or(0)
-    }
-
-    fn active_clip_id(&self) -> Option<u8> {
-        self.state.clip_id_stack.last().copied()
-    }
-
-    pub(crate) fn push_clip_id(&mut self) -> Option<u8> {
-        let current = self.current_clip_id();
-        if current == u8::MAX {
-            return None;
-        }
-        let next = current.saturating_add(1);
-        self.state.clip_id_stack.push(next);
-        Some(next)
-    }
-
-    pub(crate) fn pop_clip_id(&mut self) {
-        let _ = self.state.clip_id_stack.pop();
-    }
-
-    /// Detach the stencil scopes, so a scratch target starts with none.
-    pub(crate) fn take_clip_ids(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.state.clip_id_stack)
-    }
-
-    pub(crate) fn restore_clip_ids(&mut self, clip_ids: Vec<u8>) {
-        self.state.clip_id_stack = clip_ids;
-    }
-
-    pub(crate) fn push_graphics_pass_scissor(
-        &mut self,
-        scissor: Option<GraphicsPassScissor>,
-    ) -> Option<GraphicsPassScissor> {
-        debug_assert!(
-            graphics_pass_scissor_spaces_match(self.state.graphics_pass_scissor, scissor,),
-            "{}",
-            GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH,
-        );
-        let previous = self.state.graphics_pass_scissor;
-        self.state.graphics_pass_scissor =
-            intersect_graphics_pass_scissors(self.state.graphics_pass_scissor, scissor);
-        previous
-    }
-
-    pub(crate) fn replace_graphics_pass_scissor(
-        &mut self,
-        scissor: Option<GraphicsPassScissor>,
-    ) -> Option<GraphicsPassScissor> {
-        debug_assert!(
-            graphics_pass_scissor_spaces_match(self.state.graphics_pass_scissor, scissor,),
-            "{}",
-            GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH,
-        );
-        if !graphics_pass_scissor_spaces_match(self.state.graphics_pass_scissor, scissor) {
-            unreachable!("{}", GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH);
-        }
-        let previous = self.state.graphics_pass_scissor;
-        self.state.graphics_pass_scissor = scissor;
-        previous
-    }
-
-    pub(crate) fn restore_graphics_pass_scissor(&mut self, previous: Option<GraphicsPassScissor>) {
-        debug_assert!(
-            graphics_pass_scissor_spaces_match(self.state.graphics_pass_scissor, previous,),
-            "{}",
-            GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH,
-        );
-        if !graphics_pass_scissor_spaces_match(self.state.graphics_pass_scissor, previous) {
-            unreachable!("{}", GRAPHICS_PASS_SCISSOR_SPACE_MISMATCH);
-        }
-        self.state.graphics_pass_scissor = previous;
-    }
-
-    pub(crate) fn next_opaque_rect_order(&mut self) -> u32 {
-        let order = self.state.dfs_opaque_rect_order;
-        self.state.dfs_opaque_rect_order = self.state.dfs_opaque_rect_order.saturating_add(1);
-        order
-    }
-
-    pub(crate) fn opaque_rect_order(&self) -> u32 {
-        self.state.opaque_rect_order()
-    }
-
-    pub(crate) fn replay_opaque_rect_order_exact(&mut self, expected_start: u32, terminal: u32) {
-        self.state
-            .replay_opaque_rect_order_exact(expected_start, terminal);
-    }
-
-    pub(crate) fn graphics_pass_context(&self) -> GraphicsPassContext {
-        GraphicsPassContext {
-            scissor_rect: self.graphics_pass_scissor(),
-            stencil_clip_id: self.active_clip_id(),
-            uses_depth_stencil: self.depth_stencil_target().is_some(),
-        }
-    }
-
-    pub(crate) fn merge_child_target_pairs(&mut self, child: &BuildState) {
-        self.state.merge_child_target_pairs(child);
-    }
-}
-
-impl ViewportContext {
-    pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
-    }
-
-    /// The same viewport drawing at `scale_factor` physical pixels per
-    /// logical pixel, as a surface rastered at its displayed resolution does.
-    pub(crate) fn with_scale_factor(&self, scale_factor: f32) -> Self {
-        Self {
-            scale_factor,
-            rescaled: true,
-            ..self.clone()
-        }
-    }
-
-    /// `desc`, recording this viewport's scale when it is a surface's own.
-    fn scaled_target_desc(&self, desc: TextureDesc) -> TextureDesc {
-        if self.rescaled {
-            desc.with_raster_scale(self.scale_factor)
-        } else {
-            desc
-        }
-    }
-
-    pub fn target_width(&self) -> u32 {
-        self.target_width
-    }
-
-    pub fn target_height(&self) -> u32 {
-        self.target_height
-    }
-
-    pub fn target_format(&self) -> wgpu::TextureFormat {
-        self.target_format
-    }
 }
 
 /// Layout context resolved from constraints or placement.
@@ -3070,7 +2462,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     }
 
     /// Classify one declared scroll host as inactive, exactly observed, or
-    /// unsupported by the narrow M10E0 contract. Property sync stays
+    /// unsupported. Property sync stays
     /// fail-closed and never reconstructs fields from raw box geometry.
     #[doc(hidden)]
     fn scroll_geometry_observation(
@@ -3183,7 +2575,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         None
     }
 
-    /// Placement-time spatial decomposition used by the V2 layerizer.
+    /// Placement-time spatial decomposition for the property trees.
     /// Unknown hosts remain unsupported rather than reconstructing a local
     /// edge from already-flattened viewport geometry.
     #[allow(private_interfaces)]
@@ -3630,8 +3022,7 @@ fn prepare_custom_leaf_paint<T: ElementTrait + ?Sized>(
             size: [rect.width, rect.height],
             fill_color,
             // Custom content opacity is folded into the fill alpha so the
-            // internal op remains property-neutral and satisfies the same
-            // compiler contract as an ordinary neutral leaf.
+            // internal op stays property-neutral like any other leaf.
             opacity: 1.0,
             ..Default::default()
         },
@@ -3927,15 +3318,6 @@ pub struct BoxModelSnapshot {
     pub height: f32,
     pub border_radius: f32,
     pub should_render: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct RetainedSurfaceBounds {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub corner_radii: [f32; 4],
 }
 
 /// Exact, frame-installed geometry and paint identity for one active native
@@ -5549,7 +4931,7 @@ pub struct Element {
     transform_origin: TransformOrigin,
     resolved_transform: Option<Box<Mat4>>,
     /// Test fixtures that inject a resolved matrix bypass authored style and
-    /// placement. This explicit test source keeps them on the B2-derived path.
+    /// placement. This explicit test source gives the property trees their matrix.
     #[cfg(test)]
     resolved_local_transform_for_test: Option<Mat4>,
     resolved_inverse_transform: Option<Box<Mat4>>,

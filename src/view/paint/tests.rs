@@ -20,139 +20,23 @@ use crate::view::base_component::{
     BoxModelSnapshot, CustomLeafPaintContext, CustomLeafPaintRecorder, CustomWrapperPaintContext,
     CustomWrapperPaintRecorder, DirtyFlags, Element, ElementTrait, EventTarget, Image,
     LayoutConstraints, LayoutPlacement, Layoutable, Rect, ShadowPaintRecordingCapability, Svg,
-    Text, TextArea, UiBuildContext,
+    Text, TextArea,
 };
 use crate::view::compositor::property_tree::{
     ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, PropertyTreeState,
 };
 use crate::view::compositor::{PaintGenerationTracker, PropertyTrees};
-use crate::view::frame_graph::{FrameGraph, FrameGraphTestSnapshot, FramePassTestPayload};
+use crate::view::frame_graph::FrameGraph;
+use crate::view::frame_graph::scene::targets::{DrawState, Entry};
+use crate::view::frame_graph::scene::view::View;
 use crate::view::node_arena::{Node, NodeArena, NodeKey};
 use crate::view::render_pass::draw_rect_pass::{
-    DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectPassTestSnapshot,
-    RectRenderMode,
+    DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectRenderMode,
 };
 use crate::view::test_support::{commit_child, commit_element, measure_and_place, new_test_arena};
 use crate::view::{ImageSource, SvgSource};
 
 use super::*;
-
-pub(super) fn declared_top_level_type_names(source: &str) -> std::collections::BTreeSet<String> {
-    source
-        .lines()
-        .filter(|line| {
-            line.as_bytes()
-                .first()
-                .is_some_and(|byte| !byte.is_ascii_whitespace())
-        })
-        .filter_map(|line| {
-            let mut tokens = line.split_whitespace();
-            let first = tokens.next()?;
-            let declaration = if first == "pub" || first.starts_with("pub(") {
-                tokens.next()?
-            } else {
-                first
-            };
-            if !matches!(declaration, "struct" | "enum" | "type") {
-                return None;
-            }
-            let name = tokens.next()?.trim_end_matches(|character: char| {
-                !character.is_ascii_alphanumeric() && character != '_'
-            });
-            Some(name.to_string())
-        })
-        .collect()
-}
-
-pub(super) fn declared_type_names_at_any_depth(source: &str) -> std::collections::BTreeSet<String> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let mut tokens = line.split_whitespace();
-            let first = tokens.next()?;
-            let declaration = if first == "pub" || first.starts_with("pub(") {
-                tokens.next()?
-            } else {
-                first
-            };
-            if !matches!(declaration, "struct" | "enum" | "type") {
-                return None;
-            }
-            let name = tokens.next()?.trim_end_matches(|character: char| {
-                !character.is_ascii_alphanumeric() && character != '_'
-            });
-            Some(name.to_string())
-        })
-        .collect()
-}
-
-pub(super) fn exact_isolation_fixture(
-    opacity: f32,
-) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    let styled = |id, x, y, width, height, color| {
-        let mut element = Element::new_with_id(id, x, y, width, height);
-        let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
-        style.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
-        element.apply_style(style);
-        element
-    };
-    let mut arena = new_test_arena();
-    let root = commit_element(
-        &mut arena,
-        Box::new(styled(
-            0x9f_3001,
-            8.0,
-            7.0,
-            120.0,
-            90.0,
-            Color::rgb(220, 40, 30),
-        )),
-    );
-    commit_child(
-        &mut arena,
-        root,
-        Box::new(styled(
-            0x9f_3002,
-            18.0,
-            12.0,
-            26.0,
-            20.0,
-            Color::rgb(20, 80, 230),
-        )),
-    );
-    measure_and_place(
-        &mut arena,
-        root,
-        LayoutConstraints {
-            max_width: 160.0,
-            max_height: 120.0,
-            viewport_width: 160.0,
-            viewport_height: 120.0,
-            percent_base_width: Some(160.0),
-            percent_base_height: Some(120.0),
-        },
-        LayoutPlacement {
-            parent_x: 0.0,
-            parent_y: 0.0,
-            visual_offset_x: 0.0,
-            visual_offset_y: 0.0,
-            available_width: 160.0,
-            available_height: 120.0,
-            viewport_width: 160.0,
-            viewport_height: 120.0,
-            percent_base_width: Some(160.0),
-            percent_base_height: Some(120.0),
-        },
-    );
-    crate::view::test_support::get_element_mut::<Element>(&arena, root).set_opacity(opacity);
-    let mut properties = PropertyTrees::default();
-    properties.sync(&arena, &[root]);
-    let mut generations = PaintGenerationTracker::default();
-    generations.sync(&arena, &[root], &properties);
-    (arena, root, properties, generations)
-}
 
 fn constraints() -> (LayoutConstraints, LayoutPlacement) {
     (
@@ -529,21 +413,6 @@ fn mixed_native_anchor_parent_siblings(
     (arena, vec![root], anchors)
 }
 
-fn artifact_graph(
-    arena: &NodeArena,
-    root: NodeKey,
-    properties: &PropertyTrees,
-    generations: &PaintGenerationTracker,
-) -> FrameGraph {
-    let artifact = whole_frame_artifact(arena, &[root], properties, generations);
-    let mut graph = FrameGraph::new();
-    let mut ctx = UiBuildContext::new(320, 240, wgpu::TextureFormat::Bgra8Unorm, 1.0);
-    let target = ctx.allocate_target(&mut graph);
-    ctx.set_current_target(target);
-    let _ = compile_artifact(&artifact, &mut graph, ctx);
-    graph
-}
-
 fn prepared_image_fixture(
     pixels: Arc<[u8]>,
     fit: crate::view::ImageFit,
@@ -649,7 +518,7 @@ impl ElementTrait for TransparentContentsClipParent {
     }
 
     /// The host sits at the viewport origin. Owning that frame lets its native
-    /// children record owner-local paint the compiler can place.
+    /// children record paint relative to themselves.
     fn compositor_spatial_placement_snapshot(
         &self,
     ) -> Option<crate::view::base_component::SpatialPlacementSnapshot> {
@@ -1109,13 +978,6 @@ fn malformed_host(
     (arena, root, full_records, properties, generations)
 }
 
-fn compiler_test_artifact() -> PaintArtifact {
-    let (arena, root, properties, generations) =
-        prepared_leaf(47, Color::rgb(20, 30, 40), 1.0, false);
-    let artifact = whole_frame_artifact(&arena, &[root], &properties, &generations);
-    artifact
-}
-
 fn rect_phase_op(x: f32, color: [f32; 4]) -> DrawRectOp {
     DrawRectOp {
         params: RectPassParams {
@@ -1129,70 +991,18 @@ fn rect_phase_op(x: f32, color: [f32; 4]) -> DrawRectOp {
     }
 }
 
-fn compiler_image_test_artifact(with_decoration: bool) -> PaintArtifact {
+fn image_artifact() -> PaintArtifact {
     let pixels: Arc<[u8]> = Arc::from([
         255_u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
     ]);
-    let (arena, roots) = if with_decoration {
-        prepared_image_fixture(
-            pixels,
-            crate::view::ImageFit::Fill,
-            crate::view::ImageSampling::Linear,
-            1.0,
-        )
-    } else {
-        bare_image_fixture(
-            pixels,
-            crate::view::ImageFit::Fill,
-            crate::view::ImageSampling::Linear,
-            1.0,
-        )
-    };
+    let (arena, roots) = bare_image_fixture(
+        pixels,
+        crate::view::ImageFit::Fill,
+        crate::view::ImageSampling::Linear,
+        1.0,
+    );
     let (properties, generations) = sync_identity(&arena, &roots);
     whole_frame_artifact(&arena, &roots, &properties, &generations)
-}
-
-fn compiler_svg_test_artifact(with_decoration: bool) -> PaintArtifact {
-    let mut artifact = compiler_image_test_artifact(with_decoration);
-    let chunk = artifact
-        .chunks
-        .first_mut()
-        .expect("image fixture must contain one content chunk");
-    chunk.id.role = PaintChunkRole::SvgContent;
-    let PaintPayloadIdentity::Image(_, decoration) = &chunk.payload_identity else {
-        panic!("image fixture must carry composite identity")
-    };
-    let decoration = Arc::clone(decoration);
-    let prepared = artifact
-        .ops
-        .last_mut()
-        .expect("image fixture must end in a prepared payload");
-    let PaintOp::PreparedImage(image) = prepared else {
-        panic!("image fixture must end in PreparedImage")
-    };
-    image.upload.id = crate::view::sampled_texture::SampledTextureId::SvgRaster(
-        crate::view::sampled_texture::SvgRasterAssetId::for_test(77),
-    );
-    let svg = PreparedSvgOp {
-        params: image.params,
-        upload: image.upload.clone(),
-    };
-    chunk.payload_identity = PaintPayloadIdentity::Svg(
-        PreparedSvgIdentity::from_op(&svg).expect("fixture must have typed SVG identity"),
-        decoration,
-    );
-    *prepared = PaintOp::PreparedSvg(svg);
-    artifact
-}
-
-fn compiler_clip_test_artifact() -> PaintArtifact {
-    let (arena, roots) = anchor_parent_self_clip_roots(1.0, false);
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
-    assert_eq!(artifact.clip_nodes.len(), 1);
-    assert!(artifact.chunks[0].properties.clip.is_some());
-    assert!(artifact.chunks[1].properties.clip.is_none());
-    artifact
 }
 
 fn unique_synthetic_owner(artifact: &PaintArtifact) -> NodeKey {
@@ -1248,7 +1058,7 @@ fn add_inherited_contents_clip(
     id
 }
 
-fn compiler_effect_test_artifact(
+fn nested_effect_artifact(
     parent_opacity: f32,
     child_opacity: f32,
 ) -> (PaintArtifact, NodeKey, NodeKey) {
@@ -1273,35 +1083,15 @@ fn compiler_effect_test_artifact(
     (artifact, parent, child)
 }
 
-fn assert_compiler_rejects_before_emit(artifact: &PaintArtifact, case: &str) {
-    let graph = compiled_whole_frame_graph(artifact);
-    assert!(
-        graph.test_rect_pass_snapshots().is_empty(),
-        "{case} must reject the entire store before the first pass"
-    );
-}
-
+/// The whole frame as it lands in the viewport.
 fn whole_frame_artifact(
     arena: &NodeArena,
     roots: &[NodeKey],
     properties: &PropertyTrees,
     generations: &PaintGenerationTracker,
 ) -> PaintArtifact {
-    whole_frame_artifact_at(arena, roots, properties, generations, 1.0)
-}
-
-/// The whole frame as the compiler reads it on the physical pixel grid of
-/// `scale_factor`.
-fn whole_frame_artifact_at(
-    arena: &NodeArena,
-    roots: &[NodeKey],
-    properties: &PropertyTrees,
-    generations: &PaintGenerationTracker,
-    scale_factor: f32,
-) -> PaintArtifact {
     let artifact = record_surface_dag_frame_artifact(arena, roots, properties, generations);
-    // Inspected in viewport space, as the compiler reads it.
-    super::compiler::with_placed_chunks(artifact, scale_factor)
+    placed::with_placed_chunks(artifact, 1.0)
 }
 
 fn two_outer_shadows() -> Vec<BoxShadow> {
@@ -1317,126 +1107,39 @@ fn two_outer_shadows() -> Vec<BoxShadow> {
     ]
 }
 
-fn compiled_whole_frame_graph(artifact: &PaintArtifact) -> FrameGraph {
-    compiled_whole_frame_graph_with_config(artifact, PaintParityConfig::default())
+fn rect_ops(artifact: &PaintArtifact) -> impl Iterator<Item = &DrawRectOp> {
+    artifact.ops.iter().filter_map(|op| match op {
+        PaintOp::DrawRect(rect) => Some(rect),
+        _ => None,
+    })
 }
 
-#[derive(Clone, Copy)]
-struct PaintParityConfig {
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    scale_factor: f32,
-    initial_scissor: Option<[u32; 4]>,
-}
-
-impl Default for PaintParityConfig {
-    fn default() -> Self {
-        Self {
-            width: 320,
-            height: 240,
-            format: wgpu::TextureFormat::Bgra8Unorm,
-            scale_factor: 1.0,
-            initial_scissor: None,
-        }
+fn root_view(incoming_scissor: Option<[u32; 4]>) -> View {
+    View {
+        scale: 1.0,
+        host_offset: [0.0; 2],
+        incoming_scissor,
+        target_size: [320, 240],
+        max_texture_dimension: 8192,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ViewportRasterFingerprint {
-    logical_width_bits: u32,
-    logical_height_bits: u32,
-    target_width: u32,
-    target_height: u32,
-    target_format: wgpu::TextureFormat,
-    scale_factor_bits: u32,
-}
-
-impl From<PaintParityConfig> for ViewportRasterFingerprint {
-    fn from(config: PaintParityConfig) -> Self {
-        let scale_factor = config.scale_factor.max(0.0001);
-        Self {
-            logical_width_bits: (config.width as f32 / scale_factor).to_bits(),
-            logical_height_bits: (config.height as f32 / scale_factor).to_bits(),
-            target_width: config.width,
-            target_height: config.height,
-            target_format: config.format,
-            scale_factor_bits: scale_factor.to_bits(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PaintParitySnapshot {
-    viewport: ViewportRasterFingerprint,
-    graph: FrameGraphTestSnapshot,
-}
-
-fn strict_paint_snapshot(graph: &mut FrameGraph, config: PaintParityConfig) -> PaintParitySnapshot {
-    PaintParitySnapshot {
-        viewport: config.into(),
-        graph: graph
-            .test_compile_snapshot()
-            .expect("paint parity graph must have complete strict test coverage"),
-    }
-}
-
-fn compiled_whole_frame_graph_with_config(
+/// What a frame of `artifact` draws into the target of `root_view`, in
+/// order. Nothing in it may need a target of its own.
+fn root_draws(
     artifact: &PaintArtifact,
-    config: PaintParityConfig,
-) -> FrameGraph {
-    let mut graph = FrameGraph::new();
-    let mut ctx = UiBuildContext::new(
-        config.width,
-        config.height,
-        config.format,
-        config.scale_factor,
-    );
-    let target = ctx.allocate_target(&mut graph);
-    ctx.set_current_target(target.clone());
-    let clear = crate::view::frame_graph::ClearPass::new(
-        crate::view::render_pass::clear_pass::ClearParams::new([0.0, 0.0, 0.0, 0.0]),
-        crate::view::render_pass::clear_pass::ClearInput {
-            pass_context: ctx.graphics_pass_context(),
-            clear_depth_stencil: true,
-        },
-        crate::view::render_pass::clear_pass::ClearOutput {
-            render_target: target.clone(),
-        },
-    );
-    if let Some(handle) = target.handle() {
-        ctx.set_color_target(Some(handle));
-    }
-    graph.add_graphics_pass(clear);
-    ctx.set_current_target(target);
-    if let Some(scissor) = config.initial_scissor {
-        ctx.replace_graphics_pass_scissor(Some(
-            crate::view::render_pass::render_target::GraphicsPassScissor::Logical(scissor),
-        ));
-    }
-    let _ = compile_artifact(artifact, &mut graph, ctx);
-    graph
-}
-
-/// Records the fixture as a whole-frame artifact, requires it to be eligible,
-/// and returns the rect passes of its direct compilation.
-fn eligible_whole_frame_rects<F>(fixture: F, config: PaintParityConfig) -> Vec<RectPassTestSnapshot>
-where
-    F: FnOnce() -> (NodeArena, Vec<NodeKey>),
-{
-    let (arena, roots) = fixture();
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = whole_frame_artifact_at(
-        &arena,
-        &roots,
-        &properties,
-        &generations,
-        config.scale_factor,
-    );
-    drop(arena);
-    let mut graph = compiled_whole_frame_graph_with_config(&artifact, config);
-    let _ = strict_paint_snapshot(&mut graph, config);
-    graph.test_rect_pass_snapshots()
+    incoming_scissor: Option<[u32; 4]>,
+) -> Vec<(PaintOp, DrawState)> {
+    let mut planned = scene_tests::frames::PlannedScene::default();
+    let (scene, targets) = planned.update(artifact, &root_view(incoming_scissor));
+    let draws = targets.root.iter().map(|entry| {
+        let Entry::Draw(draw) = entry else {
+            panic!("only commands are drawn: {entry:?}");
+        };
+        let command = scene.command(draw.command).unwrap();
+        (command.params.clone(), draw.state)
+    });
+    draws.collect()
 }
 
 fn prepared_text_tree(nested: bool) -> (NodeArena, Vec<NodeKey>, NodeKey) {
@@ -2577,20 +2280,33 @@ fn hidden_element_subtree(root_id: u64, child_id: u64) -> (NodeArena, NodeKey, N
     (arena, root, child)
 }
 
+pub(crate) fn exact_self_clip_shadow_artifact() -> PaintArtifact {
+    let (arena, roots) = anchor_parent_self_clip_shadow_root();
+    let mut properties = PropertyTrees::default();
+    properties.sync(&arena, &roots);
+    let mut generations = PaintGenerationTracker::default();
+    generations.sync(&arena, &roots, &properties);
+    let artifact = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
+    assert_eq!(artifact.chunks.len(), 1);
+    assert!(matches!(
+        artifact.ops.first(),
+        Some(PaintOp::PreparedShadow(_))
+    ));
+    artifact
+}
+
 mod anchor_parent_clip_tests;
 mod artifact_identity_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod subtree_self_clip_tests;
 
 mod child_mask_and_self_decoration_tests;
-mod compiler_rect_grammar_tests;
-mod compiler_svg_grammar_tests;
+mod component_independence_tests;
 mod contents_clip_tests;
 mod culling_tests;
 mod custom_leaf_tests;
 mod custom_wrapper_tests;
 mod effect_store_tests;
-mod generic_composite_edge_tests;
 
 mod inline_span_tests;
 
@@ -2599,14 +2315,14 @@ mod generic_text_area_tests;
 mod outer_shadow_tests;
 mod owning_inline_root_atomic_tests;
 mod owning_inline_root_tests;
+pub(crate) mod placed;
 mod plain_text_area_preedit_tests;
 mod plain_text_area_tests;
 mod prepared_image_tests;
 pub(crate) mod scene_tests;
+pub(crate) mod scroll_fixtures;
 
 mod stage_a_artifact_contract_tests;
-mod stage_a_producer_independence_tests;
-mod stage_c_retained_baseline_tests;
 mod text_area_projection_preedit_tests;
 mod text_area_projection_selection_tests;
 mod text_area_state_tests;

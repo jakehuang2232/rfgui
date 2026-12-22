@@ -21,6 +21,9 @@ pub(super) struct Layer {
     pub effect: SectionEffect,
     /// The clip the group's owner paints under.
     pub clip: Option<ClipNodeId>,
+    /// The clip that decides over that one and everything above it, if one
+    /// replaces what is above it.
+    pub nearest_replace: Option<ClipNodeId>,
     pub host_delta: [f32; 2],
     /// How many owners the group's is above the segment's.
     height: usize,
@@ -137,6 +140,7 @@ impl<'a> Paths<'a> {
             group,
             effect,
             clip,
+            nearest_replace: resolver.nearest_replace(clip)?,
             host_delta: resolver.host_delta(snap, self.host_offset)?,
             height,
         })

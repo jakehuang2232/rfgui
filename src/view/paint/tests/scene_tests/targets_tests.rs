@@ -1,105 +1,13 @@
-//! Stages 2 and 3 on recordings.
+//! Isolation and targets on recordings.
 
-use super::planner::{Plans, assert_same_targets, view};
-use super::resolve_tests::{HOST_OFFSETS, INCOMING, SCALES, recordings};
+use super::frames::PlannedScene;
+use super::resolve_tests::INCOMING;
 use super::*;
 use crate::style::{Angle, BorderRadius, Rotate, Scale, TransformOrigin};
 use crate::view::compositor::property_tree::ClipGeometry;
-use crate::view::frame_graph::scene::isolate::{Decision, LayerGroup};
-use crate::view::paint::compiler::RetainedSurfaceRasterRole;
+use crate::view::frame_graph::scene::targets::{Entry, Targets};
 use crate::view::paint::tests::retained_acceptance_fixtures::{element, style};
 use crate::view::viewport::Viewport;
-
-const EXTENT: [f32; 2] = [420.0, 360.0];
-
-fn compare(label: &str, artifact: &PaintArtifact) {
-    for scale in SCALES {
-        for host in HOST_OFFSETS {
-            for incoming in [None, Some(INCOMING)] {
-                assert_same_targets(label, artifact, view(scale, host, incoming));
-            }
-        }
-    }
-}
-
-/// Gives every chunk that draws nothing one invisible rectangle. The planner
-/// makes room for such a chunk and keeps a target for its owner, while for
-/// the scene there is nothing there.
-pub(in crate::view::paint::tests) fn with_something_everywhere(artifact: &mut PaintArtifact) {
-    let mut ops = Vec::new();
-    for chunk in artifact.chunks.iter_mut() {
-        let start = ops.len();
-        if chunk.op_range.is_empty() {
-            let mut rect = rect_phase_op(0.0, [0.0; 4]);
-            rect.params.position = [chunk.bounds.x, chunk.bounds.y];
-            rect.params.size = [chunk.bounds.width, chunk.bounds.height];
-            chunk.payload_identity = PaintPayloadIdentity::prepared_rects([&rect]).unwrap();
-            ops.push(PaintOp::DrawRect(rect));
-        } else {
-            ops.extend(artifact.ops[chunk.op_range.clone()].iter().cloned());
-        }
-        chunk.op_range = start..ops.len();
-    }
-    artifact.ops = ops.into();
-}
-
-#[test]
-fn recordings_without_scrolls_get_the_planners_targets() {
-    let mut compared = 0;
-    for (label, _, mut artifact) in recordings() {
-        if artifact.scroll_nodes.is_empty() {
-            with_something_everywhere(&mut artifact);
-            compare(&label, &artifact);
-            compared += 1;
-        }
-    }
-    assert!(compared >= 18, "{compared}");
-}
-
-/// What scrolls is not in a target of its own any more, so targets have other
-/// sizes and places. Which groups have one does not change.
-#[test]
-fn recordings_with_scrolls_isolate_the_same_groups() {
-    let mut compared = 0;
-    for (label, _, mut artifact) in recordings() {
-        if artifact.scroll_nodes.is_empty() {
-            continue;
-        }
-        compared += 1;
-        with_something_everywhere(&mut artifact);
-        let plans = Plans::new(&label, &artifact, view(2.0, [0.0; 2], None));
-        let old = plans.old.nodes().iter().map(|node| node.identity());
-        let mut old: Vec<_> = old
-            .filter(|identity| identity.role != RetainedSurfaceRasterRole::ScrollContent)
-            .map(|identity| {
-                let is_effect = identity.role == RetainedSurfaceRasterRole::PropertyEffect;
-                (identity.boundary_root, is_effect)
-            })
-            .collect();
-        let new = plans.isolation.sections.iter();
-        let mut new: Vec<_> = new
-            .filter(|section| section.decision != Decision::Direct)
-            .map(|section| {
-                let group = section.key.group;
-                (group.owner(), matches!(group, LayerGroup::Effect(_)))
-            })
-            .collect();
-        for groups in [&mut old, &mut new] {
-            groups.sort();
-            groups.dedup();
-        }
-        assert_eq!(old, new, "{label}");
-    }
-    assert!(compared > 0);
-}
-
-/// The outer shadow is clipped by the surroundings, the rest by the clip of
-/// the element, which replaces them.
-#[test]
-fn a_chunk_with_two_clips_keeps_both() {
-    let artifact = crate::view::paint::planning_tests::exact_self_clip_shadow_artifact();
-    compare("shadow outside a self clip", &artifact);
-}
 
 struct Tree {
     arena: NodeArena,
@@ -182,7 +90,6 @@ pub(in crate::view::paint::tests) fn random_tree(random: &mut Random) -> PaintAr
         parents.push(tree.add(parent, size, style));
     }
     let mut artifact = tree.record();
-    with_something_everywhere(&mut artifact);
     if random.one_in(2) {
         let scissor = [30, 20, 200, 170];
         clip_contents(&mut artifact, parents[random.below(4)], scissor);
@@ -200,8 +107,7 @@ fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]
     let above = |owner| parents.iter().find(|(other, _)| *other == owner)?.1;
     let is_inside =
         |inner| std::iter::successors(above(inner), |&at| above(at)).any(|at| at == owner);
-    // A contents clip that clips nothing keeps an opacity from being drawn
-    // directly in the planner only.
+    // An element without contents has no such clip.
     if !artifact.chunks.iter().any(|chunk| is_inside(chunk.owner)) {
         return;
     }
@@ -245,52 +151,36 @@ fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]
     });
 }
 
-/// Whether late content is in a group it does not escape from, as nothing
-/// clips the group. The planner draws all of such a group where it first
-/// appears. Now what is painted late stays late.
-pub(in crate::view::paint::tests) fn paints_late_in_a_group(artifact: &PaintArtifact) -> bool {
-    let clip = |id| artifact.clip_nodes.iter().find(|clip| clip.id == id);
-    let above = |owner| {
-        let mut owners = artifact.owner_nodes.iter();
-        owners.find(|node| node.owner == owner)?.parent
-    };
-    let state = |owner| {
-        let mut states = artifact.owner_property_states.iter();
-        states.find(|state| state.owner == owner).unwrap().paint
-    };
-    artifact.chunks.iter().any(|chunk| {
-        let leaf = chunk.properties.clip.and_then(clip);
-        let mut chain = std::iter::successors(leaf, |node| node.parent.and_then(clip));
-        let Some(replace) = chain.find(|node| node.behavior == ClipBehavior::Replace) else {
-            return false;
-        };
-        std::iter::successors(above(replace.owner), |&at| above(at)).any(|owner| {
-            let state = state(owner);
-            let transforms = state.transform.is_some_and(|id| id.0 == owner);
-            let fades = state.effect.is_some_and(|id| id.0 == owner);
-            (transforms || fades) && state.clip.is_none()
-        })
-    })
+/// What the root target and the others draw at `view`.
+fn planned(artifact: &PaintArtifact, view: &View) -> Targets {
+    PlannedScene::default().update(artifact, view).1.clone()
 }
 
+/// The outer shadow is clipped by the surroundings, the rest by the clip of
+/// the element, which replaces them.
 #[test]
-fn random_trees_get_the_planners_targets() {
-    let mut compared = 0;
-    // In 124, all that some nested groups hold escapes them.
-    for seed in (0..40).chain([124]) {
-        let artifact = random_tree(&mut Random(seed));
-        if !paints_late_in_a_group(&artifact) {
-            compare(&format!("seed {seed}"), &artifact);
-            compared += 1;
-        }
-    }
-    assert!(compared >= 8, "{compared}");
+fn a_chunk_with_two_clips_keeps_both() {
+    let artifact = exact_self_clip_shadow_artifact();
+    let scissors = |incoming| {
+        let targets = planned(&artifact, &view(2.0, [0.0; 2], incoming));
+        assert_eq!(targets.targets, []);
+        let scissors = targets.root.iter().map(|entry| match entry {
+            Entry::Draw(draw) => draw.state.scissor,
+            other => panic!("only commands of its own: {other:?}"),
+        });
+        scissors.collect::<Vec<_>>()
+    };
+    // All of the anchor, for the fill and the border.
+    let own = Some([0, 0, 640, 480]);
+    assert_eq!(scissors(None), [None, own, own]);
+    let incoming = INCOMING.map(|edge| edge * 2);
+    assert_eq!(scissors(Some(INCOMING)), [Some(incoming), own, own]);
 }
 
 /// The one case in which an opacity is drawn directly, and the ones next to
 /// it: ending inside a pixel, with round corners, around a child.
 #[test]
-fn a_plain_fill_fades_directly_when_the_planner_does_it() {
+fn only_a_plain_fill_on_whole_pixels_fades_directly() {
     let red = Some([255, 0, 0, 255]);
     let faded = |size, at| {
         let mut style = style(size, Some(at), red);
@@ -298,131 +188,26 @@ fn a_plain_fill_fades_directly_when_the_planner_does_it() {
         style
     };
     let mut tree = Tree::new();
-    tree.add(tree.root, [40.0, 20.0], faded([40.0, 20.0], [20.0, 12.0]));
+    let on_pixels = tree.add(tree.root, [40.0, 20.0], faded([40.0, 20.0], [20.0, 12.0]));
     // Whole pixels at 1 and 2 only.
-    tree.add(tree.root, [41.0, 21.0], faded([41.0, 21.0], [80.0, 44.0]));
-    let mut rounded = faded([40.0, 20.0], [160.0, 12.0]);
-    rounded.set_border_radius(BorderRadius::uniform(Length::px(4.0)));
-    tree.add(tree.root, [40.0, 20.0], rounded);
+    let odd = tree.add(tree.root, [41.0, 21.0], faded([41.0, 21.0], [80.0, 44.0]));
+    let mut round = faded([40.0, 20.0], [160.0, 12.0]);
+    round.set_border_radius(BorderRadius::uniform(Length::px(4.0)));
+    let round = tree.add(tree.root, [40.0, 20.0], round);
     let around = tree.add(tree.root, [40.0, 20.0], faded([40.0, 20.0], [240.0, 12.0]));
     let inner = style([10.0, 10.0], Some([4.0, 4.0]), red);
     tree.add(around, [10.0, 10.0], inner);
-    let mut artifact = tree.record();
-    with_something_everywhere(&mut artifact);
-    compare("plain fills", &artifact);
-    for (scale, targets) in [(1.0, 2), (1.25, 3), (2.0, 2)] {
-        let plans = Plans::new("plain fills", &artifact, view(scale, [0.0; 2], None));
-        assert_eq!(plans.new.targets.len(), targets, "{scale}");
+    let artifact = tree.record();
+    for (scale, odd_is_direct) in [(1.0, true), (1.25, false), (2.0, true)] {
+        let targets = planned(&artifact, &view(scale, [0.0; 2], None));
+        let isolated = |owner| {
+            let mut targets = targets.targets.iter();
+            targets.any(|target| target.key.group.owner() == owner)
+        };
+        assert_eq!(
+            [on_pixels, odd, round, around].map(isolated),
+            [false, !odd_is_direct, true, true],
+            "{scale}"
+        );
     }
-}
-
-/// One target needs a window, with another one inside it. The other needs
-/// more pixels than a texture has, even for what is seen.
-#[test]
-fn large_groups_get_the_planners_windows() {
-    let red = Some([255, 0, 0, 255]);
-    let mut tree = Tree::new();
-    let mut turned = style([6000.0, 5000.0], Some([-900.5, -700.25]), red);
-    turned.set_transform(Transform::new([Rotate::z(Angle::deg(20.0))]));
-    let turned = tree.add(tree.root, [6000.0, 5000.0], turned);
-    let mut faded = style([5500.0, 4800.0], Some([30.25, 40.5]), red);
-    faded.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
-    let faded = tree.add(turned, [5500.0, 4800.0], faded);
-    let inner = style([2000.0, 2000.0], Some([700.0, 600.0]), red);
-    tree.add(faded, [2000.0, 2000.0], inner);
-    let mut flat = style([400.0, 12000.0], Some([0.0, 0.0]), red);
-    flat.set_transform(Transform::new([Scale::xy(1.0, 0.03)]));
-    flat.set_transform_origin(TransformOrigin::px(0.0, 0.0));
-    tree.add(tree.root, [400.0, 12000.0], flat);
-    let mut artifact = tree.record();
-    with_something_everywhere(&mut artifact);
-    compare("large groups", &artifact);
-    let plans = Plans::new("large groups", &artifact, view(1.0, [0.0; 2], None));
-    let rasters: Vec<_> = plans.new.targets.iter().map(|t| t.raster).collect();
-    assert_eq!(rasters.len(), 3);
-    let windows = rasters.iter().filter(|raster| raster.size[1] < 3000);
-    assert_eq!(windows.count(), 2);
-    assert!(rasters.iter().any(|raster| raster.scale < 1.0));
-}
-
-/// A clipped group, content of it that is painted late, and more of the group
-/// between the two.
-#[test]
-fn late_content_of_a_clipped_group_composites_as_the_planner_does() {
-    let mut tree = Tree::new();
-    let red = Some([255, 0, 0, 255]);
-    let outer = tree.add(
-        tree.root,
-        [200.0, 150.0],
-        style([200.0, 150.0], Some([20.5, 10.0]), red),
-    );
-    let mut group = style([90.0, 80.0], Some([8.25, 9.0]), red);
-    group.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
-    let group = tree.add(outer, [90.0, 80.0], group);
-    let mut fixed = style([300.0, 30.0], None, red);
-    fixed.insert(PropertyId::Position, late([150.0, 20.0]));
-    tree.add(group, [300.0, 30.0], fixed);
-    tree.add(
-        group,
-        [40.0, 40.0],
-        style([40.0, 40.0], Some([3.0, 4.0]), red),
-    );
-    tree.add(
-        tree.root,
-        [60.0, 60.0],
-        style([60.0, 60.0], Some([200.0, 20.0]), red),
-    );
-    let mut artifact = tree.record();
-    with_something_everywhere(&mut artifact);
-    clip_contents(&mut artifact, outer, [20, 10, 100, 90]);
-    compare("late content", &artifact);
-    let plans = Plans::new("late content", &artifact, view(1.0, [0.0; 2], None));
-    let escapes = plans
-        .isolation
-        .sections
-        .iter()
-        .map(|s| s.key.escape.is_some());
-    assert_eq!(escapes.collect::<Vec<_>>(), [false, true]);
-}
-
-/// An element that only moves another one, and does not even have an empty
-/// chunk. The planner folds it into what is inside.
-#[test]
-fn a_folded_translation_moves_what_is_inside() {
-    let turned = |style: &mut Style| {
-        style.set_transform(Transform::new([Rotate::z(Angle::deg(30.0))]));
-    };
-    let faded = |style: &mut Style| {
-        style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
-        style.set_border_radius(BorderRadius::uniform(Length::px(5.0)));
-    };
-    for inner in [turned as fn(&mut Style), faded] {
-        let mut tree = Tree::new();
-        let mut shell = style([100.0, 80.0], Some([20.0, 10.0]), None);
-        let shift = Translate::xy(Length::px(40.0), Length::px(24.0));
-        shell.set_transform(Transform::new([shift]));
-        let shell = tree.add(tree.root, [100.0, 80.0], shell);
-        let mut style = style([30.0, 20.0], Some([5.5, 6.25]), Some([255, 0, 0, 255]));
-        inner(&mut style);
-        tree.add(shell, [30.0, 20.0], style);
-        let mut artifact = tree.record();
-        with_something_everywhere(&mut artifact);
-        let chunks = artifact.chunks.iter().filter(|chunk| chunk.owner != shell);
-        artifact.chunks = chunks.cloned().collect();
-        renumber(&mut artifact);
-        let plans = Plans::new("shell", &artifact, view(1.0, [0.0; 2], None));
-        assert_eq!(plans.old.nodes().len(), 1, "the planner folds the shell");
-        compare("shell", &artifact);
-    }
-}
-
-/// Makes the commands consecutive again after chunks were taken out.
-fn renumber(artifact: &mut PaintArtifact) {
-    let mut ops = Vec::new();
-    for chunk in artifact.chunks.iter_mut() {
-        let start = ops.len();
-        ops.extend(artifact.ops[chunk.op_range.clone()].iter().cloned());
-        chunk.op_range = start..ops.len();
-    }
-    artifact.ops = ops.into();
 }

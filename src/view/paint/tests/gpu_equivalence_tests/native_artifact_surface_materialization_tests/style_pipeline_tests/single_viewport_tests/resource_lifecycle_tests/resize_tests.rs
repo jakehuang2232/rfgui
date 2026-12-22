@@ -32,9 +32,9 @@ fn native_resize_preserves_sources_and_valid_residents() -> Result<(), String> {
         assert_eq!(
             observed.actions,
             [if first_target.is_none() {
-                RetainedSurfaceCompileAction::Reraster
+                DebugSurfaceAction::Reraster
             } else {
-                RetainedSurfaceCompileAction::Reuse
+                DebugSurfaceAction::Reuse
             }]
         );
         let target = observed.color_targets[0].clone();

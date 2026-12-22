@@ -8,11 +8,11 @@ use rustc_hash::FxHashMap;
 use super::command::RenderCommandDesc;
 use super::error::ScheduleError;
 use super::outline::{Outline, ResourceInfo};
+use crate::view::frame_graph::TextureDesc;
 use crate::view::frame_graph::frame_graph::{
     ColorAlphaEffect, CopyConversion, PassKind, PersistentTextureKey, ResourceKind,
     ResourceLifetime, ResourceUsage, SurfaceDesc,
 };
-use crate::view::frame_graph::{BufferDesc, TextureDesc};
 
 /// Names a resource. The caller assigns the number of a declared resource;
 /// the surface is always available when the frame has one.
@@ -43,7 +43,7 @@ pub(crate) enum Unit {
 #[derive(Clone)]
 pub(crate) enum ResourceDesc {
     Texture(TextureDesc),
-    Buffer(BufferDesc),
+    Buffer,
 }
 
 #[derive(Clone)]

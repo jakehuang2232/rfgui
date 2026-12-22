@@ -35,6 +35,10 @@ fn native_single_viewport_svg_raster_generation_and_freeze() -> Result<(), Strin
             PropertyId::ScrollDirection,
             ParsedValue::ScrollDirection(ScrollDirection::Vertical),
         );
+        style.set_transform(Transform::new([Translate::xy(
+            Length::px(0.0),
+            Length::px(0.0),
+        )]));
         root.apply_style(style);
         let root = commit_element(&mut arena, Box::new(root));
         let mut svg = Svg::new_with_id(0xc4_7102, source);
@@ -84,9 +88,9 @@ fn native_single_viewport_svg_raster_generation_and_freeze() -> Result<(), Strin
                 &observed,
                 dpr,
                 if frame == 0 || frame == 2 || frame == 4 {
-                    RetainedSurfaceCompileAction::Reraster
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 },
             );
         }

@@ -183,16 +183,6 @@ pub(crate) enum CommandTarget {
     Surface,
 }
 
-impl CommandTarget {
-    /// The depth and stencil access an inherited target needs.
-    pub(super) fn depth_stencil(self) -> (Option<TextureAspectState>, Option<TextureAspectState>) {
-        match self {
-            Self::Inherited { depth, stencil } => (depth, stencil),
-            Self::Own | Self::Surface => (None, None),
-        }
-    }
-}
-
 bitflags! {
     /// Effects that no declared resource shows.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

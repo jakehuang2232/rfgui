@@ -14,8 +14,8 @@ fn native_single_viewport_execute_failure_retries_next_frame() -> Result<(), Str
         )]));
         get_element_mut::<Element>(viewport.node_arena(), root).apply_style(style);
         let mut target = None;
-        // Ordered sequence: cold, warm, execute failure, cold retry, warm.
-        // Scene content never changes.
+        // Ordered sequence: cold, warm, execute failure, retry, warm. Scene
+        // content never changes, so the failed frame has no target to draw.
         for frame in 0..5 {
             viewport.begin_offscreen_test_frame(
                 gpu.device.clone(),
@@ -33,7 +33,7 @@ fn native_single_viewport_execute_failure_retries_next_frame() -> Result<(), Str
                 viewport.render_single_viewport_execution_failure_for_test()?;
                 assert!(fault.fired(), "must fail after a real execution step");
                 let (key, desc) = target.as_ref().expect("cold target");
-                assert!(!viewport.has_compatible_persistent_render_target(*key, desc));
+                assert!(viewport.has_compatible_persistent_render_target(*key, desc));
                 continue;
             }
             let observed = viewport.render_single_viewport_scene_for_test()?;
@@ -49,10 +49,10 @@ fn native_single_viewport_execute_failure_retries_next_frame() -> Result<(), Str
             )?;
             assert_eq!(
                 observed.actions,
-                [if frame == 0 || frame == 3 {
-                    RetainedSurfaceCompileAction::Reraster
+                [if frame == 0 {
+                    DebugSurfaceAction::Reraster
                 } else {
-                    RetainedSurfaceCompileAction::Reuse
+                    DebugSurfaceAction::Reuse
                 }]
             );
             assert_eq!(observed.texture_bytes, 20 * 16 * 4 * u64::from(dpr * dpr));
@@ -60,10 +60,7 @@ fn native_single_viewport_execute_failure_retries_next_frame() -> Result<(), Str
             let current = &observed.color_targets[0];
             assert!(viewport.has_compatible_persistent_render_target(current.0, &current.1));
             if let Some(first) = &target {
-                assert_eq!(
-                    current, first,
-                    "logical identity survives, physical backing need not"
-                );
+                assert_eq!(current, first);
             } else {
                 target = Some(current.clone());
             }

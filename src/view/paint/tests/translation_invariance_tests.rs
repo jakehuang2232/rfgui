@@ -1,13 +1,15 @@
 //! Rigidly translating a subtree changes only the relative edge of its root.
-//! Every other retained-pipeline input of the subtree — property snapshots
-//! and recorded chunks — must be identical, because relative-to-absolute
-//! conversion happens once, in the compiler.
+//! Everything else recorded of the subtree, property snapshots and chunks,
+//! must be identical, because positions only become absolute when a frame is
+//! resolved.
 use super::retained_acceptance_fixtures::*;
 use super::*;
 use crate::view::compositor::property_tree::{
     ClipNodeId, EffectNodeId, LayoutPositionNodeId, ScrollNodeId, TransformNodeId,
     VisualOffsetNodeId,
 };
+use crate::view::frame_graph::scene::resolve::Resolver;
+use crate::view::frame_graph::scene::snap_chain::SnapChain;
 use crate::view::test_support::get_element_mut;
 
 const HOST: [f32; 2] = [420.0, 360.0];
@@ -71,7 +73,7 @@ impl Moved {
     }
 }
 
-/// One retained-pipeline input that changed under translation.
+/// One recorded value that changed under translation.
 struct Variant {
     kind: &'static str,
     detail: String,
@@ -83,8 +85,8 @@ impl std::fmt::Debug for Variant {
     }
 }
 
-/// Every retained-pipeline input of the moved subtree that changed, other
-/// than the moved roots' own layout edges.
+/// Every recorded value of the moved subtree that changed, other than the
+/// moved roots' own layout edges.
 fn translated_inputs(scene: Scene, from: [f32; 2], to: [f32; 2]) -> Vec<Variant> {
     let mut moved = hosted(scene);
     let (before_trees, before) = moved.place(from);
@@ -241,27 +243,13 @@ fn changed_tokens(a: &str, b: &str) -> String {
 const MOVES: [([f32; 2], [f32; 2]); 2] =
     [([20.0, 10.0], [27.0, 13.0]), ([20.0, 10.0], [22.5, 10.25])];
 
-/// Input families that are already relative and must stay invariant.
-const INVARIANT: [&str; 7] = [
-    "layout_position",
-    "visual_offset",
-    "transform",
-    "effect",
-    "clip",
-    "scroll",
-    "chunk",
-];
-
 #[test]
 fn translation_keeps_relative_property_snapshots() {
     for scene in Scene::ALL {
         for (from, to) in MOVES {
             // Recording never snaps, so recorded commands stay exact under a
-            // fractional move too; the compiler re-derives every snap.
-            let variant = translated_inputs(scene, from, to)
-                .into_iter()
-                .filter(|variant| INVARIANT.contains(&variant.kind))
-                .collect::<Vec<_>>();
+            // fractional move too.
+            let variant = translated_inputs(scene, from, to);
             assert!(
                 variant.is_empty(),
                 "{scene:?} {from:?}->{to:?}: {variant:#?}"
@@ -270,62 +258,19 @@ fn translation_keeps_relative_property_snapshots() {
     }
 }
 
-#[test]
-#[ignore = "inventory: prints translation-variant retained inputs"]
-fn inventory_translation_variant_inputs() {
-    for scene in Scene::ALL {
-        let diffs = translated_inputs(scene, MOVES[0].0, MOVES[0].1);
-        eprintln!("=== {scene:?}: {} variant inputs", diffs.len());
-        for diff in diffs.iter().take(40) {
-            eprintln!("  {diff:?}");
-        }
-    }
-}
-
-/// The spatial graph's relative edges compose back to every owner's layout
-/// position bit for bit, so the compiler can be the sole relative-to-absolute
-/// conversion.
-fn assert_layout_positions_reproduced(label: &str, arena: &NodeArena, trees: &PropertyTrees) {
-    use crate::view::compositor::property_tree::SpatialProjectionGraph;
-    let transforms = trees
-        .transforms
-        .keys()
-        .filter_map(|id| trees.transform_snapshot_for(*id))
-        .collect::<Vec<_>>();
-    let positions = trees
-        .layout_positions
-        .keys()
-        .filter_map(|id| trees.layout_position_snapshot_for(*id))
-        .collect::<Vec<_>>();
-    let visuals = trees
-        .visual_offsets
-        .keys()
-        .filter_map(|id| trees.visual_offset_snapshot_for(*id))
-        .collect::<Vec<_>>();
-    let scrolls = trees
-        .scrolls
-        .keys()
-        .filter_map(|id| trees.scroll_snapshot_for(*id))
-        .collect::<Vec<_>>();
-    let graph = SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &scrolls)
-        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
-    assert!(
-        !positions.is_empty(),
-        "{label}: fixture has layout positions"
-    );
-    for snapshot in &positions {
-        let owner = snapshot.owner;
-        let layout = arena.box_model_in_viewport(
-            owner,
-            arena.get(owner).unwrap().element.box_model_snapshot(),
-        );
-        let derived = graph
-            .derive_optional_owner_viewport_position(owner)
-            .unwrap_or_else(|error| panic!("{label} {owner:?}: {error:?}"));
+/// Every owner resolves to its layout position, bit for bit.
+fn assert_layout_positions_resolve(label: &str, arena: &NodeArena, trees: &PropertyTrees) {
+    let chain = SnapChain::default();
+    let mut resolver = Resolver::new(trees, &chain, 1.0);
+    assert!(!trees.layout_positions.is_empty(), "{label}");
+    for &id in trees.layout_positions.keys() {
+        let element = &arena.get(id.0).unwrap().element;
+        let layout = arena.box_model_in_viewport(id.0, element.box_model_snapshot());
+        let resolved = resolver.layout_position(id).unwrap();
         assert_eq!(
-            derived.to_array().map(f32::to_bits),
+            resolved.to_array().map(f32::to_bits),
             [layout.x, layout.y].map(f32::to_bits),
-            "{label} {owner:?}: derived {derived:?} vs layout ({}, {})",
+            "{label} {id:?}: {resolved:?} instead of ({}, {})",
             layout.x,
             layout.y
         );
@@ -400,11 +345,11 @@ fn wrapped_inline_atomics() -> (NodeArena, NodeKey) {
 }
 
 #[test]
-fn spatial_graph_reproduces_every_layout_position() {
+fn owners_resolve_to_their_layout_positions() {
     for scene in Scene::ALL {
         let mut moved = hosted(scene);
         let (trees, _) = moved.place([20.0, 10.0]);
-        assert_layout_positions_reproduced(&format!("{scene:?}"), &moved.arena, &trees);
+        assert_layout_positions_resolve(&format!("{scene:?}"), &moved.arena, &trees);
     }
     let (mut arena, host) = wrapped_inline_atomics();
     let mut viewport = crate::view::viewport::Viewport::new();
@@ -415,24 +360,21 @@ fn spatial_graph_reproduces_every_layout_position() {
         HOST,
     );
     let (trees, _) = sync_identity(&arena, &[host]);
-    assert_layout_positions_reproduced("wrapped inline atomics", &arena, &trees);
+    assert_layout_positions_resolve("wrapped inline atomics", &arena, &trees);
 }
 
-/// Placing an owner-local self clip at its owner's derived frame reproduces
-/// the scissor legacy paint applies from the owner's live absolute geometry.
+/// A self clip that moves with its owner is placed where the live element
+/// says it is.
 #[test]
-fn placed_self_clips_reproduce_live_scissors() {
-    use crate::view::compositor::property_tree::ClipNodeRole;
+fn self_clips_resolve_to_the_live_scissors() {
     let mut checked = 0;
     for scene in Scene::ALL {
         for (_, at) in MOVES {
             let mut moved = hosted(scene);
-            let (_, mut artifact) = moved.place(at);
-            let local = artifact.clip_nodes.clone();
-            crate::view::paint::ArtifactSpatialProjection::try_new(&artifact)
-                .and_then(|spatial| spatial.place_clips(&mut artifact.clip_nodes))
-                .unwrap_or_else(|error| panic!("{scene:?} {at:?}: {error:?}"));
-            for (clip, placed) in local.iter().zip(&artifact.clip_nodes) {
+            let (trees, artifact) = moved.place(at);
+            let chain = SnapChain::default();
+            let mut resolver = Resolver::new(&trees, &chain, 1.0);
+            for clip in &artifact.clip_nodes {
                 if clip.id.role != ClipNodeRole::SelfClip || !clip.geometry.is_owner_local() {
                     continue;
                 }
@@ -441,7 +383,7 @@ fn placed_self_clips_reproduce_live_scissors() {
                     continue;
                 };
                 assert_eq!(
-                    placed.geometry.viewport_scissor(),
+                    Some(resolver.placed_clip(clip.id).unwrap().scissor),
                     element.absolute_clip_scissor_rect_in_viewport(
                         moved.arena.viewport_offset(clip.owner)
                     ),

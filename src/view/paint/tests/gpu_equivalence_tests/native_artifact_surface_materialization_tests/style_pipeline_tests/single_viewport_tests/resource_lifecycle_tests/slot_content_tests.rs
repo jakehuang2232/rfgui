@@ -59,6 +59,10 @@ fn install_slots(viewport: &mut Viewport, host: Host, dpr: u32) -> SlotScene {
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(ScrollDirection::Vertical),
     );
+    style.set_transform(Transform::new([Translate::xy(
+        Length::px(0.0),
+        Length::px(0.0),
+    )]));
     root.apply_style(style);
     let root = commit_element(&mut arena, Box::new(root));
     let extent = [(20 * dpr).div_ceil(32) * 32, 32 * dpr];
@@ -288,9 +292,9 @@ fn run_slots() -> Result<(), String> {
                     &observed,
                     dpr,
                     if reraster {
-                        RetainedSurfaceCompileAction::Reraster
+                        DebugSurfaceAction::Reraster
                     } else {
-                        RetainedSurfaceCompileAction::Reuse
+                        DebugSurfaceAction::Reuse
                     },
                 );
             }

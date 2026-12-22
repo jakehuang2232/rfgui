@@ -291,13 +291,11 @@ fn run(
         let _ = writeln!(
             stats,
             "{label} frame={frame} rebuilt={rebuild} left_out={} reraster={} reuse={} \
-             command_replays={} localized_replays={} geometry_replays={}",
+             command_replays={}",
             viewport.omitted_paint_count_for_test(),
             output.rerasterizations,
             output.reuses,
             output.command_replays,
-            output.localized_replays,
-            output.geometry_replays,
         );
         if let Some(dir) = &options.png_dir
             && (options.png_frames.is_empty() || options.png_frames.contains(&frame))

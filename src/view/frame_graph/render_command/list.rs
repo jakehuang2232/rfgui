@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rustc_hash::FxHashMap;
 
@@ -7,6 +8,9 @@ use super::rect::Rects;
 use super::text::Texts;
 use super::texture_composite::{TextureComposites, samples};
 use super::*;
+#[cfg(test)]
+use crate::view::frame_graph::execution_failure_test_support::{Stage, enter};
+use crate::view::frame_graph::frame_graph::panic_message;
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RunRect};
 use crate::view::render_pass::texture_composite_pass::{PreparedComposite, TextureCompositePass};
@@ -223,7 +227,8 @@ impl CommandList {
         with_kind!(self, kind, |K, params| K::defect(&params[index], textures))
     }
 
-    /// Prepares the commands at `positions`, which are in drawing order.
+    /// Prepares the commands at `positions`, which are in drawing order. A
+    /// run that fails is left out.
     pub(crate) fn prepare(
         &self,
         positions: impl IntoIterator<Item = usize>,
@@ -238,9 +243,11 @@ impl CommandList {
                 _ => runs.push((kind, index..index + 1)),
             }
         }
-        runs.into_iter()
-            .map(|(kind, range)| {
-                let prepared = match kind {
+        let prepare = |(kind, range): (Kind, Range<usize>)| {
+            let prepared = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(test)]
+                enter(Stage::Prepare);
+                match kind {
                     Kind::Rect => PreparedCommands::Rects(Rects::prepare(
                         &self.rects[range.clone()],
                         target,
@@ -257,10 +264,18 @@ impl CommandList {
                     Kind::CompositeLayer => PreparedCommands::CompositeLayers(
                         CompositeLayers::prepare(&self.layers[range.clone()], target, ctx),
                     ),
-                };
-                PreparedRun { range, prepared }
-            })
-            .collect()
+                }
+            }));
+            match prepared {
+                Ok(prepared) => Some(PreparedRun { range, prepared }),
+                Err(payload) => {
+                    let name = with_kind!(self, kind, |K, _params| K::NAME);
+                    report_failed(ctx.viewport, name, panic_message(&*payload));
+                    None
+                }
+            }
+        };
+        runs.into_iter().filter_map(prepare).collect()
     }
 
     /// Makes prepared commands draw nothing if they sample a missing texture.
@@ -300,7 +315,8 @@ impl CommandList {
         any
     }
 
-    /// Records runs this list prepared.
+    /// Records runs this list prepared. What of a run is not drawn when it
+    /// fails is left out.
     pub(crate) fn execute(
         &self,
         runs: &[PreparedRun],
@@ -308,27 +324,41 @@ impl CommandList {
         ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
     ) {
         for PreparedRun { range, prepared } in runs {
-            let range = range.clone();
-            let (name, complete) = match prepared {
-                PreparedCommands::Rects(prepared) => (
-                    Rects::NAME,
-                    Rects::execute(&self.rects[range], prepared, target, ctx),
-                ),
-                PreparedCommands::Texts(prepared) => (
-                    Texts::NAME,
-                    Texts::execute(&self.texts[range], prepared, target, ctx),
-                ),
-                PreparedCommands::TextureComposites(prepared) => (
-                    TextureComposites::NAME,
-                    TextureComposites::execute(&self.composites[range], prepared, target, ctx),
-                ),
-                PreparedCommands::CompositeLayers(prepared) => (
-                    CompositeLayers::NAME,
-                    CompositeLayers::execute(&self.layers[range], prepared, target, ctx),
-                ),
+            let params = range.clone();
+            let name = match prepared {
+                PreparedCommands::Rects(_) => Rects::NAME,
+                PreparedCommands::Texts(_) => Texts::NAME,
+                PreparedCommands::TextureComposites(_) => TextureComposites::NAME,
+                PreparedCommands::CompositeLayers(_) => CompositeLayers::NAME,
             };
-            if !complete {
-                report_left_out(ctx.viewport(), name, "something it draws with is missing");
+            let complete = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(test)]
+                enter(Stage::Record);
+                match prepared {
+                    PreparedCommands::Rects(prepared) => {
+                        Rects::execute(&self.rects[params], prepared, target, ctx)
+                    }
+                    PreparedCommands::Texts(prepared) => {
+                        Texts::execute(&self.texts[params], prepared, target, ctx)
+                    }
+                    PreparedCommands::TextureComposites(prepared) => {
+                        TextureComposites::execute(&self.composites[params], prepared, target, ctx)
+                    }
+                    PreparedCommands::CompositeLayers(prepared) => {
+                        CompositeLayers::execute(&self.layers[params], prepared, target, ctx)
+                    }
+                }
+            }));
+            match complete {
+                Ok(true) => {}
+                Ok(false) => {
+                    report_left_out(ctx.viewport(), name, "something it draws with is missing");
+                }
+                Err(payload) => {
+                    report_failed(ctx.viewport(), name, panic_message(&*payload));
+                    // It may have stopped halfway through binding.
+                    ctx.forget_buffer_bindings();
+                }
             }
         }
     }

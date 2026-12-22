@@ -19,8 +19,7 @@ fn run_frames() -> Result<(), String> {
             // an outer scroll scope can change projected text line wrapping.
             let (arena, roots, caret) = fixture(case);
             let text_owner = arena.children_of(roots[0])[0];
-            // Explicit outer scroll scope exercises the old selector's
-            // TextArea exclusion, in addition to the child's own paint state.
+            // The text area scrolls by itself, inside another scroll container.
             let mut outer_style = Style::new();
             outer_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
             outer_style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
@@ -62,16 +61,13 @@ fn run_frames() -> Result<(), String> {
                 // Colors and rectangle coverage still come from the same
                 // independent oracle; no recorded op/readback supplies them.
                 check_pixels(&pixels, current_caret, dpr, case);
-                assert!(
-                    !observed.actions.is_empty(),
-                    "must use common artifact pool execution"
-                );
+                assert!(!observed.actions.is_empty(), "the group has a target");
                 assert!(
                     observed.actions.iter().all(|a| *a
                         == if frame == 0 {
-                            RetainedSurfaceCompileAction::Reraster
+                            DebugSurfaceAction::Reraster
                         } else {
-                            RetainedSurfaceCompileAction::Reuse
+                            DebugSurfaceAction::Reuse
                         }),
                     "{case}/{dpr}/{frame}: {:?}",
                     observed.actions

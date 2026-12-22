@@ -1,7 +1,6 @@
 use super::*;
 
-// C-1.3: enter the generic recorder directly. No legacy TextArea coverage
-// authority, property projection, or resident-caret suppression is supplied.
+/// Records `roots`, each of whose property chains is complete.
 fn record_generic(arena: &NodeArena, roots: &[NodeKey]) -> PaintArtifact {
     let (properties, generations) = sync_identity(arena, roots);
     for (&owner, states) in &properties.states {
@@ -28,13 +27,11 @@ fn record_generic(arena: &NodeArena, roots: &[NodeKey]) -> PaintArtifact {
             );
         }
     }
-    let outcome = record_surface_dag_frame_artifact(arena, roots, &properties, &generations);
-    let artifact = outcome;
-    artifact
+    record_surface_dag_frame_artifact(arena, roots, &properties, &generations)
 }
 
 #[test]
-fn generic_text_area_records_interactive_commands_without_legacy_authority() {
+fn generic_text_area_records_interactive_commands() {
     for projection in [false, true] {
         let (arena, roots, root, projected) = if projection {
             let (arena, roots, root, _, child) =
@@ -116,22 +113,18 @@ fn generic_text_area_selection_retains_contents_state_and_caret() {
 
 #[test]
 fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scroll() {
-    use crate::view::compositor::property_tree::SpatialProjectionGraph;
+    use crate::view::frame_graph::scene::resolve::Resolver;
+    use crate::view::paint::scene_adapter::SceneAdapter;
+    use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
     let (mut arena, roots, root, projection, text) = prepared_projection_text_area_tree();
     for scroll in [0.0, 4.0, 0.0] {
         place_text_area_with_baked_scroll(&mut arena, root, 132.0, 8.0, [0.0, scroll]);
         let artifact = record_generic(&arena, &roots);
-        let graph = SpatialProjectionGraph::try_new(
-            &artifact.transform_nodes,
-            &artifact.layout_position_nodes,
-            &artifact.visual_offset_nodes,
-            &artifact.scroll_nodes,
-        )
-        .unwrap();
+        let nodes = ArtifactProperties::new(&artifact);
+        let adapter = SceneAdapter::default();
+        let mut resolver = Resolver::new(&nodes, adapter.scene().snap_chain(), 1.0);
         for owner in [root, projection, text] {
-            let resolved = graph
-                .derive_optional_owner_viewport_position(owner)
-                .unwrap();
+            let resolved = resolver.frame_origin(owner).unwrap();
             let snapshot = arena.get(owner).unwrap().element.box_model_snapshot();
             assert!(
                 (resolved.x - snapshot.x).abs() < 0.001 && (resolved.y - snapshot.y).abs() < 0.001,
@@ -141,34 +134,4 @@ fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scro
             );
         }
     }
-}
-
-#[test]
-fn generic_text_area_projection_rejects_a_missing_frozen_spatial_parent() {
-    let (arena, roots, _, projection, _) =
-        prepared_projection_text_area_preedit_tree(8, "中🙂", Some((0, 7)));
-    let artifact = record_generic(&arena, &roots);
-    drop(arena);
-    let context = ArtifactSurfaceRasterContext::new(
-        1.0,
-        wgpu::TextureFormat::Rgba8Unorm,
-        [0.0, 0.0],
-        None,
-        [4096, 4096],
-        8192,
-        128 * 1024 * 1024,
-    )
-    .unwrap();
-    prepare_artifact_surface_raster_plan(artifact.clone(), context)
-        .expect("complete frozen parent chain");
-    let mut damaged = artifact;
-    let before = damaged.layout_position_nodes.len();
-    damaged
-        .layout_position_nodes
-        .retain(|snapshot| snapshot.owner != projection);
-    assert_eq!(damaged.layout_position_nodes.len() + 1, before);
-    assert!(
-        prepare_artifact_surface_raster_plan(damaged, context).is_err(),
-        "missing parent must reject, not substitute an absolute or zero position"
-    );
 }

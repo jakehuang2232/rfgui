@@ -1,9 +1,5 @@
 use super::*;
 use crate::style::Opacity;
-use crate::view::paint::{
-    PreparedArtifactSurfaceRasterPlan, PreparedArtifactSurfaceRasterStep,
-    SurfaceDagExecutionTargetId,
-};
 use crate::view::test_support::{commit_child, commit_element};
 
 mod budget_tests;
@@ -11,7 +7,6 @@ mod contracts_tests;
 mod culling_reentry_tests;
 mod gpu_source_tests;
 mod multi_target_tests;
-mod pixel_tests;
 mod raster_window_tests;
 mod viewport_tests;
 
@@ -33,32 +28,5 @@ fn fixture(scene: Scene) -> Fixture {
 
 fn record(fixture: &Fixture) -> PaintArtifact {
     let (properties, generations) = sync_identity(&fixture.arena, &fixture.roots);
-    let artifact = record_surface_dag_frame_artifact(
-        &fixture.arena,
-        &fixture.roots,
-        &properties,
-        &generations,
-    );
-    artifact
-}
-
-fn prepare(
-    artifact: PaintArtifact,
-    dpr: f32,
-    offset: [f32; 2],
-) -> PreparedArtifactSurfaceRasterPlan {
-    prepare_artifact_surface_raster_plan(
-        artifact,
-        ArtifactSurfaceRasterContext::new(
-            dpr,
-            FORMAT,
-            offset,
-            None,
-            [4096, 4096],
-            8192,
-            128 * 1024 * 1024,
-        )
-        .unwrap(),
-    )
-    .expect("generic plan")
+    record_surface_dag_frame_artifact(&fixture.arena, &fixture.roots, &properties, &generations)
 }

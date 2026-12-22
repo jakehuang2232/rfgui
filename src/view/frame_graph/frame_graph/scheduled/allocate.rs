@@ -220,10 +220,10 @@ impl FrameGraph {
         viewport: &mut Viewport,
         compiled: &CompiledGraph,
     ) -> Result<(), (Vec<ResourceHandle>, CreationError)> {
-        for allocation in &compiled.allocation_plan.texture_allocations {
+        for allocation in &compiled.texture_allocations {
             // The textures sharing an allocation all ask for the same size.
             let Some(desc) = allocation
-                .resources
+                .textures
                 .first()
                 .and_then(|&handle| self.texture(handle))
             else {
@@ -232,7 +232,7 @@ impl FrameGraph {
             viewport
                 .create_offscreen_render_target(allocation.allocation_id, desc.clone())
                 .map_err(|error| {
-                    let textures = allocation.resources.iter().copied();
+                    let textures = allocation.textures.iter().copied();
                     (textures.map(ResourceHandle::Texture).collect(), error)
                 })?;
         }

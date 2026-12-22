@@ -16,13 +16,6 @@ fn text_area_projection_selection_is_path_scoped_and_ordered() {
         }
         (arena, roots, root, projection, projected_text)
     };
-    eligible_whole_frame_rects(
-        || {
-            let (arena, roots, ..) = selected_fixture();
-            (arena, roots)
-        },
-        PaintParityConfig::default(),
-    );
 
     let (arena, roots, root, projection, projected_text) = selected_fixture();
     let root_context = arena
@@ -199,13 +192,6 @@ fn text_area_atomic_projection_disjoint_root_selection_is_ordered() {
         }
         (arena, roots, root, projection, projected_text)
     };
-    eligible_whole_frame_rects(
-        || {
-            let (arena, roots, ..) = fixture();
-            (arena, roots)
-        },
-        PaintParityConfig::default(),
-    );
 
     let (arena, roots, root, projection, projected_text) = fixture();
     let (properties, generations) = sync_identity(&arena, &roots);
@@ -255,13 +241,6 @@ fn text_area_selection_crossing_projection_is_split_between_root_and_child() {
         }
         (arena, roots, root, projection, projected_text)
     };
-    eligible_whole_frame_rects(
-        || {
-            let (arena, roots, ..) = fixture();
-            (arena, roots)
-        },
-        PaintParityConfig::default(),
-    );
 
     let (arena, roots, root, projection, projected_text) = fixture();
     let (properties, generations) = sync_identity(&arena, &roots);
@@ -309,13 +288,6 @@ fn text_area_projection_selection_utf8_local_range_and_metadata_full_identity_ar
         }
         (arena, roots, root, projection, projected_text)
     };
-    eligible_whole_frame_rects(
-        || {
-            let (arena, roots, ..) = utf8_fixture();
-            (arena, roots)
-        },
-        PaintParityConfig::default(),
-    );
     let (arena, _roots, root, projection, _) = utf8_fixture();
     let root_context = arena
         .get(root)
@@ -399,13 +371,6 @@ fn text_area_projection_selection_visibility_gate_prevents_artifact_only_underla
             }
             (arena, roots, root, projected_text)
         };
-        eligible_whole_frame_rects(
-            || {
-                let (arena, roots, ..) = fixture();
-                (arena, roots)
-            },
-            PaintParityConfig::default(),
-        );
         let (arena, roots, _root, projected_text) = fixture();
         let (properties, generations) = sync_identity(&arena, &roots);
         let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);

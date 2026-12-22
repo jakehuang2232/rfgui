@@ -1,8 +1,8 @@
 use super::*;
 
 #[test]
-fn effect_snapshots_preserve_zero_half_one_and_parent_child_baked_semantics() {
-    let (nested, parent, child) = compiler_effect_test_artifact(0.5, 0.25);
+fn effect_snapshots_keep_the_opacity_of_each_owner_apart() {
+    let (nested, parent, child) = nested_effect_artifact(0.5, 0.25);
     assert_eq!(nested.effect_nodes.len(), 2);
     let parent_snapshot = nested
         .effect_nodes
@@ -17,14 +17,8 @@ fn effect_snapshots_preserve_zero_half_one_and_parent_child_baked_semantics() {
     assert_eq!(parent_snapshot.opacity.to_bits(), 0.5_f32.to_bits());
     assert_eq!(child_snapshot.opacity.to_bits(), 0.25_f32.to_bits());
     assert_eq!(child_snapshot.parent, Some(parent_snapshot.id));
-    assert_eq!(
-        compiled_whole_frame_graph(&nested)
-            .test_rect_pass_snapshots()
-            .len(),
-        2
-    );
 
-    let (inherited, _, inherited_child) = compiler_effect_test_artifact(0.5, 1.0);
+    let (inherited, _, inherited_child) = nested_effect_artifact(0.5, 1.0);
     assert_eq!(inherited.effect_nodes.len(), 1);
     let child_chunk = inherited
         .chunks
@@ -35,27 +29,17 @@ fn effect_snapshots_preserve_zero_half_one_and_parent_child_baked_semantics() {
         panic!("Element child must record DrawRect")
     };
     assert_eq!(child_op.params.opacity.to_bits(), 1.0_f32.to_bits());
-    assert_eq!(
-        compiled_whole_frame_graph(&inherited)
-            .test_rect_pass_snapshots()
-            .len(),
-        2
-    );
 
-    let (zero, _, _) = compiler_effect_test_artifact(0.0, 1.0);
+    let (zero, _, _) = nested_effect_artifact(0.0, 1.0);
     assert!(
         zero.effect_nodes
             .iter()
             .any(|snapshot| snapshot.opacity.to_bits() == 0.0_f32.to_bits())
     );
-    let zero_snapshots = compiled_whole_frame_graph(&zero).test_rect_pass_snapshots();
-    assert_eq!(zero_snapshots.len(), 2);
-    assert_eq!(zero_snapshots[0].opacity_bits, 0.0_f32.to_bits());
-    assert_eq!(zero_snapshots[1].opacity_bits, 1.0_f32.to_bits());
 }
 
 #[test]
-fn neutral_element_text_and_image_direct_artifacts_compile_after_arena_drop() {
+fn direct_element_text_and_image_recordings_draw_without_the_arena() {
     fn record_direct(arena: &NodeArena, owner: NodeKey) -> PaintArtifact {
         arena
             .get(owner)
@@ -72,10 +56,10 @@ fn neutral_element_text_and_image_direct_artifacts_compile_after_arena_drop() {
                 arena,
                 &PaintRecordingContext::default(),
             )
-            .expect("neutral direct host must record")
+            .expect("a direct host records")
     }
 
-    fn assert_owning_root_and_compile(artifact: PaintArtifact, owner: NodeKey) {
+    fn assert_owns_its_root_and_draws(artifact: PaintArtifact, owner: NodeKey) {
         assert!(matches!(
             artifact.owner_nodes.as_slice(),
             [PaintOwnerSnapshot {
@@ -84,11 +68,7 @@ fn neutral_element_text_and_image_direct_artifacts_compile_after_arena_drop() {
                 ..
             }] if *root == owner
         ));
-        let mut graph = FrameGraph::new();
-        let mut ctx = UiBuildContext::new(320, 240, wgpu::TextureFormat::Bgra8Unorm, 1.0);
-        let target = ctx.allocate_target(&mut graph);
-        ctx.set_current_target(target);
-        assert!(try_compile_artifact(&artifact, &mut graph, ctx).is_ok());
+        assert_eq!(root_draws(&artifact, None).len(), artifact.ops.len());
     }
 
     let mut element_arena = new_test_arena();
@@ -100,7 +80,7 @@ fn neutral_element_text_and_image_direct_artifacts_compile_after_arena_drop() {
     measure_and_place(&mut element_arena, element, measure, place);
     let element_artifact = record_direct(&element_arena, element);
     drop(element_arena);
-    assert_owning_root_and_compile(element_artifact, element);
+    assert_owns_its_root_and_draws(element_artifact, element);
 
     let mut text_arena = new_test_arena();
     let mut text = Text::new_with_id(0x6b51, 0.0, 0.0, 120.0, 40.0, "owning text");
@@ -109,7 +89,7 @@ fn neutral_element_text_and_image_direct_artifacts_compile_after_arena_drop() {
     measure_and_place(&mut text_arena, text, measure, place);
     let text_artifact = record_direct(&text_arena, text);
     drop(text_arena);
-    assert_owning_root_and_compile(text_artifact, text);
+    assert_owns_its_root_and_draws(text_artifact, text);
 
     let (image_arena, image_roots) = bare_image_fixture(
         Arc::from([255_u8; 16]),
@@ -120,5 +100,5 @@ fn neutral_element_text_and_image_direct_artifacts_compile_after_arena_drop() {
     let image = image_roots[0];
     let image_artifact = record_direct(&image_arena, image);
     drop(image_arena);
-    assert_owning_root_and_compile(image_artifact, image);
+    assert_owns_its_root_and_draws(image_artifact, image);
 }

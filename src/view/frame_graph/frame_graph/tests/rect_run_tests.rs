@@ -1,5 +1,26 @@
 use super::*;
+use crate::view::render_pass::draw_rect_pass::{
+    DrawRectInput, DrawRectOutput, RectPassParams, RenderTargetIn, RenderTargetOut,
+};
 use crate::view::render_pass::render_target::GraphicsPassContext;
+
+/// Draws nothing, but takes a place between the rectangles.
+struct EmptyPass;
+
+impl GraphicsPass for EmptyPass {
+    fn setup(&mut self, _builder: &mut crate::view::frame_graph::GraphicsPassBuilder<'_, '_>) {}
+
+    fn execute(&mut self, _ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {}
+}
+
+fn test_texture_desc() -> TextureDesc {
+    TextureDesc::new(
+        1,
+        1,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureDimension::D2,
+    )
+}
 
 fn rect_into(target: TextureHandle, x: f32, uses_depth_stencil: bool) -> DrawRectPass {
     let mut params = RectPassParams::default();
@@ -40,7 +61,7 @@ fn rectangles_join_the_last_run_only_while_it_declares_the_same_target() {
     clearing.set_clear_target(true);
     let cleared = graph.add_draw_rect_pass(clearing);
     let after_clear = graph.add_draw_rect_pass(rect_into(first, 6.0, true));
-    graph.add_graphics_pass(WritePass::default());
+    graph.add_graphics_pass(EmptyPass);
     let after_other_pass = graph.add_draw_rect_pass(rect_into(first, 7.0, true));
     graph
         .add_pass_sink(after_other_pass, ExternalSinkKind::SurfacePresent)

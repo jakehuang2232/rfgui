@@ -74,13 +74,11 @@ fn native_complete_demo_warm_frames() -> Result<(), String> {
                 warm_allocations += observation.target_allocations;
             }
             println!(
-                "demo-frame dpr={dpr} frame={frame} reuse={} reraster={} allocations={} command_replays={} localized_replays={} geometry_replays={} cpu_ms={:?}",
+                "demo-frame dpr={dpr} frame={frame} reuse={} reraster={} allocations={} command_replays={} cpu_ms={:?}",
                 observation.reuses,
                 observation.rerasterizations,
                 observation.target_allocations,
                 observation.command_replays,
-                observation.localized_replays,
-                observation.geometry_replays,
                 observation.cpu_ms
             );
             device

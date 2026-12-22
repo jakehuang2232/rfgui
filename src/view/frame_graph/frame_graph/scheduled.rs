@@ -10,11 +10,14 @@
 //! 4. The passes and the commands prepare.
 //!
 //! Execution then follows the schedule's own steps and attachment operations.
-//! When a generator fails, only what shows its output is missing.
+//! A command or a pass that fails is missing from the frame, together with
+//! what shows its output. Only without anything to present does the frame
+//! itself fail.
 
 mod allocate;
 mod cache;
 pub(crate) mod lists;
+mod texture_slots;
 mod translate;
 
 #[cfg(test)]
@@ -23,18 +26,24 @@ mod tests;
 use std::rc::Rc;
 
 use super::*;
-use crate::view::base_component::transient_target_texture_descriptors;
 use crate::view::frame_graph::render_command::{PreparedRun, report_left_out};
 use crate::view::frame_graph::schedule::Schedule;
 use crate::view::frame_graph::schedule::attachment_ops::{ColorOps, RenderPassOps};
 use crate::view::frame_graph::schedule::attachments::PassAttachments;
 use crate::view::frame_graph::schedule::cut::LogicalPass;
 use crate::view::frame_graph::schedule::error::ScheduleError;
-use crate::view::frame_graph::schedule::input::{ResourceId, Unit, WorkId};
+use crate::view::frame_graph::schedule::input::{ResourceId, TargetId, Unit, WorkId};
 use crate::view::frame_graph::schedule::order::ExecuteStep;
+use crate::view::frame_graph::schedule::plan::FinalPlan;
 use crate::view::frame_graph::schedule::values::ClearValues;
+use crate::view::render_pass::buffer_bindings::GraphicsBufferBindings;
+use crate::view::render_pass::rect_batch::RectDrawBatch;
 use crate::view::render_pass::render_target::{DrawTarget, render_target_bundle};
 use crate::view::viewport::allocation_errors::CreationError;
+#[cfg(test)]
+use execution_failure_test_support::Stage;
+use lists::CommandLists;
+
 pub(crate) use allocate::{AllocationFailure, AllocationFailureReason};
 pub(crate) use cache::ScheduledCache;
 
@@ -48,9 +57,24 @@ pub(crate) struct ScheduledGraph {
     pub(crate) schedule: Schedule,
     /// By the scheduled pass that draws them.
     list_passes: FxHashMap<usize, PreparedListPass>,
+    /// The scheduled passes that failed to prepare.
+    unprepared: FxHashSet<usize>,
     /// What the pass contexts look resources up in. It names no passes: the
     /// schedule has them.
     compiled: Rc<CompiledGraph>,
+    pub(crate) profile: ScheduledProfile,
+}
+
+/// What the parts of compiling and executing took, for the render trace.
+#[derive(Default)]
+pub(crate) struct ScheduledProfile {
+    pub(crate) setup_ms: f64,
+    /// Scheduling, and creating what the schedule needs.
+    pub(crate) schedule_ms: f64,
+    pub(crate) prepare_ms: f64,
+    /// By name, only when the viewport traces compile details.
+    pub(crate) prepared: Vec<(String, f64, usize)>,
+    pub(crate) execute: ExecuteProfile,
 }
 
 /// The commands of a list that one scheduled pass draws.
@@ -62,6 +86,7 @@ pub(super) struct PreparedListPass {
 /// Why a graph did not compile. No pass has prepared or recorded anything,
 /// unless the uploads after `prepare` are what failed.
 #[derive(Debug)]
+#[allow(dead_code, reason = "read by the warning that reports it")]
 pub(crate) enum ScheduledCompileError {
     Graph(FrameGraphError),
     Schedule(ScheduleError),
@@ -97,22 +122,35 @@ impl FrameGraph {
         cache: &mut ScheduledCache,
         viewport: &mut Viewport,
     ) -> Result<ScheduledGraph, ScheduledCompileError> {
+        let mut clock = PhaseClock::start();
         self.settle_command_lists(viewport);
         self.set_up_passes()?;
+        let setup_ms = clock.lap_ms();
         viewport.touch_persistent_render_targets(self.declared_persistent_texture_keys());
         let (schedule, compiled) = self.schedule_available(cache, viewport)?;
+        let schedule_ms = clock.lap_ms();
+        let mut timings = PassTimingCollector::new(viewport.debug_options().trace_compile_detail);
         let textures = std::mem::take(&mut self.textures);
         let buffers = std::mem::take(&mut self.buffers);
         let mut ctx = PrepareContext::new(viewport, &textures, &buffers, &compiled);
-        let list_passes = self.prepare_scheduled(&schedule, &mut ctx);
+        let prepared = self.prepare_scheduled(&schedule, &mut ctx, &mut timings);
         let uploads = flush_frame_uploads(ctx.viewport);
         self.textures = textures;
         self.buffers = buffers;
         uploads?;
+        let (list_passes, unprepared) = prepared?;
         Ok(ScheduledGraph {
             schedule,
-            list_passes: list_passes?,
+            list_passes,
+            unprepared,
             compiled,
+            profile: ScheduledProfile {
+                setup_ms,
+                schedule_ms,
+                prepare_ms: clock.lap_ms(),
+                prepared: timings.finish(),
+                execute: ExecuteProfile::default(),
+            },
         })
     }
 
@@ -175,13 +213,16 @@ impl FrameGraph {
         }
     }
 
-    /// Prepares everything that runs, in the order it runs.
+    /// Prepares everything that runs, in the order it runs. Also returns the
+    /// passes that failed to.
     fn prepare_scheduled(
         &mut self,
         schedule: &Schedule,
         ctx: &mut PrepareContext<'_, '_>,
-    ) -> Result<FxHashMap<usize, PreparedListPass>, FrameGraphError> {
+        timings: &mut PassTimingCollector,
+    ) -> Result<(FxHashMap<usize, PreparedListPass>, FxHashSet<usize>), FrameGraphError> {
         let mut list_passes = FxHashMap::default();
+        let mut unprepared = FxHashSet::default();
         for &pass in &schedule.plan.order {
             let LogicalPass {
                 unit,
@@ -189,9 +230,20 @@ impl FrameGraph {
                 attachments,
                 ..
             } = &schedule.plan.passes[pass];
+            let started_at = timings.start();
             let Unit::Target(target) = unit else {
                 let index = self.graph_pass(schedule, pass)?;
-                self.passes[index].pass.prepare(ctx);
+                let name = self.passes[index].pass.name();
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    execution_failure_test_support::enter(Stage::Prepare);
+                    self.passes[index].pass.prepare(ctx);
+                }));
+                if let Err(payload) = result {
+                    report_failed_pass(ctx.viewport, name, panic_message(&*payload));
+                    unprepared.insert(pass);
+                }
+                timings.record(name, started_at);
                 continue;
             };
             let index = target.0 as usize;
@@ -215,8 +267,9 @@ impl FrameGraph {
                 self.command_lists.incomplete.insert(index);
             }
             list_passes.insert(pass, prepared);
+            timings.record(LIST_PASS_NAME, started_at);
         }
-        Ok(list_passes)
+        Ok((list_passes, unprepared))
     }
 
     /// Describes what the attachments really are: the surface, where the
@@ -239,7 +292,8 @@ impl FrameGraph {
         }
     }
 
-    /// Records every step of a schedule this graph compiled to.
+    /// Records every step of a schedule this graph compiled to. What fails is
+    /// left out, unless that leaves nothing to present.
     pub(crate) fn execute_scheduled(
         &mut self,
         viewport: &mut Viewport,
@@ -247,101 +301,130 @@ impl FrameGraph {
     ) -> Result<(), FrameGraphError> {
         let textures = std::mem::take(&mut self.textures);
         let buffers = std::mem::take(&mut self.buffers);
-        let mut ctx = RecordContext::new(viewport, &textures, &buffers, &scheduled.compiled);
-        let mut timings = PassTimingCollector::new(false);
+        let compiled = Rc::clone(&scheduled.compiled);
+        let mut ctx = RecordContext::new(viewport, &textures, &buffers, &compiled);
+        let mut clock = PhaseClock::start();
+        let mut timings = PassTimingCollector::new(ctx.viewport.debug_options().trace_render_time);
         let mut lists = std::mem::take(&mut self.command_lists);
-        let mut result = Ok(());
+        let result = self.execute_scheduled_steps(scheduled, &mut lists, &mut ctx, &mut timings);
+        scheduled.profile.execute = ExecuteProfile {
+            total_ms: clock.lap_ms(),
+            pass_count: scheduled.schedule.plan.order.len(),
+            ordered_passes: timings.finish(),
+            detail_ordered: ctx.take_detail_timings(),
+        };
+        self.command_lists = lists;
+        self.textures = textures;
+        self.buffers = buffers;
+        result?;
+
+        let schedule = &scheduled.schedule;
+        self.note_reused_gpu_paint_sources(viewport, schedule);
+        let order = schedule.plan.order.iter();
+        let units = order.map(|&pass| schedule.plan.passes[pass].unit);
+        let textures = self.command_lists.incomplete_textures(units);
+        let keys: Vec<_> = textures
+            .into_iter()
+            .filter_map(|TextureHandle(id)| self.stable_key(ResourceId::Declared(id)))
+            .collect();
+        let is_complete = self.command_lists.incomplete.is_empty();
+        viewport.distrust_scene_targets(keys, is_complete);
+        Ok(())
+    }
+
+    fn execute_scheduled_steps(
+        &mut self,
+        scheduled: &mut ScheduledGraph,
+        lists: &mut CommandLists,
+        ctx: &mut RecordContext<'_, '_>,
+        timings: &mut PassTimingCollector,
+    ) -> Result<(), FrameGraphError> {
         let ScheduledGraph {
             schedule,
             list_passes,
+            unprepared,
             ..
         } = scheduled;
-        let Schedule {
-            plan, clear_values, ..
-        } = &*schedule;
-        // What generators were to write and did not.
+        let plan = &schedule.plan;
+        // What passes were to write and nothing did.
         let mut missing = FxHashSet::default();
-        for (step, clear_values) in plan.steps.iter().zip(clear_values) {
-            let left_out = ctx.viewport.left_out_count();
-            let passes = step_passes(step).iter().map(|&pass| &plan.passes[pass]);
-            let reads_missing = !missing.is_empty()
-                && passes.clone().any(|pass| {
-                    matches!(pass.unit, Unit::Work(_))
-                        && pass.uses.iter().any(|it| missing.contains(&it.resource))
-                });
-            result = if reads_missing {
-                Err(FrameGraphError::Execution(
-                    "a pass reads what a failed one was to write".into(),
-                ))
-            } else {
-                self.execute_scheduled_step(
+        for (step, clear_values) in plan.steps.iter().zip(&schedule.clear_values) {
+            let is_blocked = |&pass: &usize| {
+                let LogicalPass { unit, uses, .. } = &plan.passes[pass];
+                // A list has left out what it cannot show by now.
+                matches!(unit, Unit::Work(_))
+                    && (unprepared.contains(&pass)
+                        || uses
+                            .iter()
+                            .any(|it| it.reads && missing.contains(&it.resource)))
+            };
+            let (blocked, passes): (Vec<_>, Vec<_>) =
+                step_passes(step).iter().copied().partition(is_blocked);
+            let mut outcome = Outcome::default();
+            if !passes.is_empty() {
+                outcome = self.execute_scheduled_step(
                     schedule,
                     list_passes,
                     &lists.targets,
                     step,
+                    &passes,
                     clear_values,
-                    &mut ctx,
-                    &mut timings,
-                )
-            };
-            let is_incomplete = match &result {
-                Ok(()) => ctx.viewport.left_out_count() != left_out,
-                Err(FrameGraphError::Execution(_)) => true,
-                Err(_) => false,
-            };
-            if is_incomplete && passes.clone().all(|pass| lists.is_generator(pass.unit)) {
-                if let Err(FrameGraphError::Execution(reason)) = &result {
-                    ctx.viewport
-                        .report_skipped_render_pass(format!("a generator failed: {reason}"));
-                    ctx.viewport.note_missing_work();
-                }
-                ctx.execution_failed = false;
-                let uses = passes.flat_map(|pass| &pass.uses);
-                for it in uses.filter(|it| it.writes) {
-                    missing.insert(it.resource);
-                    if let Some(key) = self.stable_key(it.resource) {
-                        ctx.viewport.note_output_missing(key);
-                    }
-                }
-                lists.leave_out_prepared(plan, list_passes, &missing, ctx.viewport);
-                result = Ok(());
+                    ctx,
+                    timings,
+                )?;
             }
+            outcome.failed.extend(blocked);
+            self.note_failures(plan, lists, list_passes, outcome, &mut missing, ctx);
             #[cfg(test)]
-            {
-                result = result.and_then(|()| execution_failure_test_support::after_step());
-            }
-            if result.is_err() {
-                break;
-            }
-            if ctx.viewport.left_out_count() != left_out
-                && let ExecuteStep::Render(group) = step
-            {
-                let units = group.passes.iter().map(|&pass| plan.passes[pass].unit);
-                lists.incomplete.extend(units.filter_map(|unit| match unit {
-                    Unit::Target(target) => Some(target.0 as usize),
-                    Unit::Work(_) => None,
-                }));
+            execution_failure_test_support::after_step()?;
+        }
+        if missing.contains(&ResourceId::SurfaceColor) {
+            return Err(FrameGraphError::Execution(
+                "nothing was drawn to the surface".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Leaves out what shows something that was not drawn.
+    fn note_failures(
+        &self,
+        plan: &FinalPlan,
+        lists: &mut CommandLists,
+        list_passes: &mut FxHashMap<usize, PreparedListPass>,
+        Outcome { failed, incomplete }: Outcome,
+        missing: &mut FxHashSet<ResourceId>,
+        ctx: &mut RecordContext<'_, '_>,
+    ) {
+        for &pass in failed.iter().chain(&incomplete) {
+            if let Unit::Target(TargetId(id)) = plan.passes[pass].unit {
+                lists.incomplete.insert(id as usize);
             }
         }
-        if result.is_err() {
-            abandon_execution(ctx.viewport, &scheduled.compiled);
+        let before = missing.len();
+        // What a generator writes is of no use unless all of it is there.
+        let incomplete = incomplete.into_iter().map(|pass| (pass, false));
+        for (pass, has_failed) in failed
+            .into_iter()
+            .map(|pass| (pass, true))
+            .chain(incomplete)
+        {
+            let LogicalPass { unit, uses, .. } = &plan.passes[pass];
+            let is_generator = lists.is_generator(*unit);
+            for it in uses.iter().filter(|it| it.writes) {
+                // Otherwise what was there before the pass still is.
+                if !(is_generator || has_failed && !it.reads) {
+                    continue;
+                }
+                missing.insert(it.resource);
+                if let Some(key) = self.stable_key(it.resource) {
+                    ctx.viewport.note_output_missing(key);
+                }
+            }
         }
-        self.command_lists = lists;
-        self.textures = textures;
-        self.buffers = buffers;
-        if result.is_ok() {
-            self.note_reused_gpu_paint_sources(viewport, schedule);
-            let order = schedule.plan.order.iter();
-            let units = order.map(|&pass| schedule.plan.passes[pass].unit);
-            let textures = self.command_lists.incomplete_textures(units);
-            let keys: Vec<_> = textures
-                .into_iter()
-                .filter_map(|TextureHandle(id)| self.stable_key(ResourceId::Declared(id)))
-                .collect();
-            let is_complete = self.command_lists.incomplete.is_empty();
-            viewport.distrust_scene_targets(keys, is_complete);
+        if missing.len() != before {
+            lists.leave_out_prepared(plan, list_passes, missing, ctx.viewport);
         }
-        result
     }
 
     /// Reused sources have no pass that could note it.
@@ -377,47 +460,62 @@ impl FrameGraph {
             .map_or(LIST_PASS_NAME, |index| self.passes[index].descriptor.name)
     }
 
+    /// Records those `passes` of a step that can be.
     fn execute_scheduled_step(
         &mut self,
         schedule: &Schedule,
         list_passes: &FxHashMap<usize, PreparedListPass>,
         lists: &[CommandList],
         step: &ExecuteStep,
+        passes: &[usize],
         clear_values: &ClearValues,
         ctx: &mut RecordContext<'_, '_>,
         timings: &mut PassTimingCollector,
-    ) -> Result<(), FrameGraphError> {
+    ) -> Result<Outcome, FrameGraphError> {
         let group = match step {
-            ExecuteStep::Compute { pass } => {
+            ExecuteStep::Compute { pass } | ExecuteStep::Transfer { pass } => {
                 let index = self.graph_pass(schedule, *pass)?;
-                return self.execute_compute_pass(index, ctx, timings);
-            }
-            ExecuteStep::Transfer { pass } => {
-                let index = self.graph_pass(schedule, *pass)?;
-                return self.execute_transfer_pass(index, ctx, timings);
+                let result = if matches!(step, ExecuteStep::Compute { .. }) {
+                    self.execute_compute_pass(index, ctx, timings)
+                } else {
+                    self.execute_transfer_pass(index, ctx, timings)
+                };
+                let mut outcome = Outcome::default();
+                if let Err(error) = result {
+                    let name = self.passes[index].pass.name();
+                    report_failed_pass(ctx.viewport, name, &format!("{error:?}"));
+                    outcome.failed.push(*pass);
+                }
+                return Ok(outcome);
             }
             ExecuteStep::Render(group) => group,
         };
-        let names = |graph: &Self| {
-            let passes = group.passes.iter();
-            let names: Vec<_> = passes
-                .map(|&pass| graph.scheduled_pass_name(schedule, pass))
-                .collect();
-            names.join(", ")
-        };
-        let mut passes = Vec::with_capacity(group.passes.len());
-        for &pass in &group.passes {
-            passes.push(match schedule.plan.passes[pass].unit {
-                Unit::Work(_) => RecordedPass::Graph(self.graph_pass(schedule, pass)?),
-                Unit::Target(target) => {
+        let mut recorded = Vec::with_capacity(passes.len());
+        for &pass in passes {
+            recorded.push(match schedule.plan.passes[pass].unit {
+                Unit::Work(_) => {
+                    let index = self.graph_pass(schedule, pass)?;
+                    let name = self.passes[index].pass.name();
+                    (pass, name, RecordedPass::Graph(index))
+                }
+                Unit::Target(TargetId(id)) => {
                     // Without anything prepared there is nothing to draw.
                     let Some(prepared) = list_passes.get(&pass) else {
                         continue;
                     };
-                    RecordedPass::List(&lists[target.0 as usize], prepared)
+                    let list = &lists[id as usize];
+                    (pass, LIST_PASS_NAME, RecordedPass::List(list, prepared))
                 }
             });
         }
+        let all_failed = || Outcome {
+            failed: passes.to_vec(),
+            ..Outcome::default()
+        };
+        let names = || {
+            let names: Vec<_> = recorded.iter().map(|&(_, name, _)| name).collect();
+            names.join(", ")
+        };
         // Passes sharing a render pass have the same attachments.
         if let Some(mismatch) = group
             .passes
@@ -425,8 +523,8 @@ impl FrameGraph {
             .and_then(|pass| schedule.mismatches.get(pass))
         {
             let reason = format!("its attachments do not fit together: {mismatch:?}");
-            report_skipped_passes(ctx, &names(self), &reason);
-            return Ok(());
+            report_skipped_passes(ctx, &names(), &reason);
+            return Ok(all_failed());
         }
         let draws_surface = group
             .ops
@@ -436,32 +534,34 @@ impl FrameGraph {
         if draws_surface && !ctx.viewport.acquire_frame_surface() {
             return Err(FrameGraphError::SurfaceUnavailable);
         }
-        self.record_graphics_group(names, ctx, |graph, ctx, encoder| {
-            graph.record_scheduled_group(&passes, &group.ops, clear_values, ctx, encoder, timings);
-        })
+        let outcome =
+            self.record_scheduled_group(&recorded, &group.ops, clear_values, ctx, timings);
+        Ok(outcome.unwrap_or_else(|| {
+            report_failed_pass(ctx.viewport, &names(), "what it draws into is missing");
+            all_failed()
+        }))
     }
 
+    /// Records the passes into one render pass. `None` if there is no
+    /// attachment, or no frame, to draw into.
     fn record_scheduled_group(
         &mut self,
-        passes: &[RecordedPass<'_>],
+        passes: &[(usize, &'static str, RecordedPass<'_>)],
         ops: &RenderPassOps,
         clear_values: &ClearValues,
         ctx: &mut RecordContext<'_, '_>,
-        encoder: &mut wgpu::CommandEncoder,
         timings: &mut PassTimingCollector,
-    ) {
-        let color_views: Option<Vec<_>> = ops
+    ) -> Option<Outcome> {
+        let color_views: Vec<_> = ops
             .colors
             .iter()
             .map(|color| color_attachment_views(ctx, color))
-            .collect();
-        let depth_stencil_view = ops
-            .depth_stencil
-            .map(|depth_stencil| depth_stencil_attachment_view(ctx, depth_stencil.resource));
-        let (Some(color_views), false) = (color_views, matches!(depth_stencil_view, Some(None)))
-        else {
-            ctx.execution_failed = true;
-            return;
+            .collect::<Option<_>>()?;
+        let depth_stencil_view = match ops.depth_stencil {
+            Some(depth_stencil) => {
+                Some(depth_stencil_attachment_view(ctx, depth_stencil.resource)?)
+            }
+            None => None,
         };
 
         let color_attachments: Vec<_> = ops
@@ -484,30 +584,80 @@ impl FrameGraph {
                 })
             })
             .collect();
-        let depth_stencil_attachment = ops
-            .depth_stencil
-            .zip(depth_stencil_view.as_ref().and_then(Option::as_ref))
-            .map(
-                |(depth_stencil, view)| wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: depth_stencil.depth.map(|depth| {
-                        wgpu_operations(depth.load_op, depth.store_op, |()| clear_values.depth)
-                    }),
-                    stencil_ops: depth_stencil.stencil.map(|stencil| {
-                        wgpu_operations(stencil.load_op, stencil.store_op, |()| {
-                            clear_values.stencil
-                        })
-                    }),
-                },
-            );
-        self.record_render_pass(
-            passes.iter().copied(),
-            &color_attachments,
+        let depth_stencil_attachment =
+            ops.depth_stencil
+                .zip(depth_stencil_view.as_ref())
+                .map(
+                    |(depth_stencil, view)| wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: depth_stencil.depth.map(|depth| {
+                            wgpu_operations(depth.load_op, depth.store_op, |()| clear_values.depth)
+                        }),
+                        stencil_ops: depth_stencil.stencil.map(|stencil| {
+                            wgpu_operations(stencil.load_op, stencil.store_op, |()| {
+                                clear_values.stencil
+                            })
+                        }),
+                    },
+                );
+        let encoder = ctx.viewport.frame_parts()?.encoder as *mut wgpu::CommandEncoder;
+        // SAFETY: the encoder belongs to the frame, which stays open while
+        // its passes are recorded, and they only reach it through the render
+        // pass.
+        let encoder = unsafe { &mut *encoder };
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("FrameGraph GraphicsGroup"),
+            color_attachments: &color_attachments,
             depth_stencil_attachment,
-            ctx,
-            encoder,
-            timings,
-        );
+            ..Default::default()
+        });
+        crate::ui::work_profile::count(|p| p.render_passes_begun += 1);
+
+        // Shared by the passes of this render pass, and by no others.
+        let mut buffer_bindings = GraphicsBufferBindings::default();
+        let mut rect_batch = RectDrawBatch::default();
+        let mut outcome = Outcome::default();
+        for &(pass, name, recorded) in passes {
+            let started_at = timings.start();
+            let left_out = ctx.viewport.left_out_count();
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut graphics_ctx = GraphicsRecordContext::new(ctx);
+                let mut pass_ctx = GraphicsCtx::new(
+                    &mut graphics_ctx,
+                    &mut render_pass,
+                    &mut buffer_bindings,
+                    &mut rect_batch,
+                );
+                match recorded {
+                    RecordedPass::Graph(index) => {
+                        #[cfg(test)]
+                        execution_failure_test_support::enter(Stage::Record);
+                        self.passes[index].pass.execute_graphics(&mut pass_ctx);
+                    }
+                    RecordedPass::List(list, prepared) => {
+                        list.execute(&prepared.runs, &prepared.target, &mut pass_ctx);
+                    }
+                }
+            }));
+            crate::ui::work_profile::count(|p| p.graphics_passes_recorded += 1);
+            timings.record(name, started_at);
+            let has_failed = std::mem::take(&mut ctx.execution_failed);
+            let reason = match &result {
+                Err(payload) => Some(panic_message(&**payload)),
+                Ok(()) if has_failed => Some("something it needs is missing"),
+                Ok(()) => None,
+            };
+            if let Some(reason) = reason {
+                report_failed_pass(ctx.viewport, name, reason);
+                // It may have stopped halfway through binding.
+                buffer_bindings = GraphicsBufferBindings::default();
+                outcome.failed.push(pass);
+            } else if ctx.viewport.left_out_count() != left_out {
+                outcome.incomplete.push(pass);
+            }
+        }
+        rect_batch.flush(&mut render_pass);
+        Some(outcome)
     }
 
     /// The handle behind a scheduler resource; the surface has none.
@@ -520,6 +670,22 @@ impl FrameGraph {
             None => ResourceHandle::Texture(TextureHandle(id)),
             Some(buffer) => ResourceHandle::Buffer(BufferHandle(buffer)),
         })
+    }
+
+    /// The persistent textures the schedule draws or reads.
+    #[cfg(any(test, feature = "renderer-test-support"))]
+    pub(crate) fn scheduled_persistent_textures(
+        &self,
+        scheduled: &ScheduledGraph,
+    ) -> Vec<(PersistentTextureKey, TextureDesc)> {
+        let spans = scheduled.schedule.plan.resource_spans.iter();
+        let used: FxHashSet<_> = spans
+            .filter_map(|span| self.stable_key(span.resource))
+            .collect();
+        self.declared_persistent_textures()
+            .filter(|(key, _)| used.contains(key))
+            .map(|(key, desc)| (key, desc.clone()))
+            .collect()
     }
 
     /// The key of a texture that outlives the frame.
@@ -536,6 +702,42 @@ impl FrameGraph {
             ResourceHandle::Texture(TextureHandle(id)) => id,
             ResourceHandle::Buffer(BufferHandle(id)) => self.textures.len() as u32 + id,
         })
+    }
+}
+
+/// What one scheduled pass records into a render pass.
+#[derive(Clone, Copy)]
+enum RecordedPass<'a> {
+    /// The index of a pass added to the graph.
+    Graph(usize),
+    List(&'a CommandList, &'a PreparedListPass),
+}
+
+/// The scheduled passes of a step that did not draw all they were to.
+#[derive(Default)]
+struct Outcome {
+    failed: Vec<usize>,
+    /// They left something out themselves.
+    incomplete: Vec<usize>,
+}
+
+/// Reports a pass that is missing from the frame, which may work when it is
+/// tried again.
+fn report_failed_pass(viewport: &mut Viewport, name: &str, reason: &str) {
+    viewport.report_skipped_render_pass(format!("a render pass failed: {name} ({reason})"));
+    viewport.note_missing_work();
+}
+
+struct PhaseClock(Instant);
+
+impl PhaseClock {
+    fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    fn lap_ms(&mut self) -> f64 {
+        let last = std::mem::replace(&mut self.0, Instant::now());
+        (self.0 - last).as_secs_f64() * 1000.0
     }
 }
 

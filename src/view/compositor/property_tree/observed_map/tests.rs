@@ -30,9 +30,7 @@ fn history_covers_all_mutation_paths_and_independent_readers() {
     assert_eq!(keys, [1]);
     map.insert(3, 30);
     let before_mut = map.stamp();
-    for value in map.values_mut() {
-        *value += 1;
-    }
+    *map.get_mut(&3).unwrap() += 1;
     let mut keys = Vec::new();
     map.changed_since(&before_mut, |k| keys.push(k)).unwrap();
     assert_eq!(keys, [3]);

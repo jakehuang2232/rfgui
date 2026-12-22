@@ -5,7 +5,9 @@ use crate::view::frame_graph::{
     AttachmentLoadOp, AttachmentTarget, GraphicsColorAttachmentOps, GraphicsPassBuilder,
     TextureDesc,
 };
-use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
+use crate::view::render_pass::clear_pass::{ClearInput, ClearOutput, ClearParams};
+use crate::view::render_pass::{ClearPass, GraphicsCtx, GraphicsPass};
+use crate::view::test_support::declare_target;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,7 +30,7 @@ impl GraphicsPass for MismatchedPass {
     }
 }
 
-fn rect(x: f32, color: [f32; 4]) -> DrawRectPass {
+fn rect(target: RenderTargetOut, x: f32, color: [f32; 4]) -> DrawRectPass {
     DrawRectPass::new(
         RectPassParams {
             position: [x, 8.0],
@@ -37,8 +39,13 @@ fn rect(x: f32, color: [f32; 4]) -> DrawRectPass {
             opacity: 1.0,
             ..Default::default()
         },
-        DrawRectInput::default(),
-        DrawRectOutput::default(),
+        DrawRectInput {
+            pass_context: pass_context(),
+            render_target: RenderTargetIn::with_handle(target.handle().unwrap()),
+        },
+        DrawRectOutput {
+            render_target: target,
+        },
     )
 }
 
@@ -49,7 +56,18 @@ fn native_pass_whose_attachments_do_not_fit_is_left_out() -> Result<(), String> 
     let gpu = gpu.as_ref().expect("native graphics context");
     let mut viewport = Viewport::new();
     for frame in 0..2 {
-        let (mut graph, mut ctx, target) = transformed_graph_prelude(1.0, None);
+        let mut graph = FrameGraph::new();
+        let target = declare_target(&mut graph, [WIDTH, HEIGHT], FORMAT);
+        graph.add_graphics_pass(ClearPass::new(
+            ClearParams::new([0.0; 4]),
+            ClearInput {
+                pass_context: pass_context(),
+                clear_depth_stencil: true,
+            },
+            ClearOutput {
+                render_target: target,
+            },
+        ));
         let depth = graph
             .declare_texture::<()>(
                 TextureDesc::new(
@@ -63,13 +81,13 @@ fn native_pass_whose_attachments_do_not_fit_is_left_out() -> Result<(), String> 
             .handle()
             .ok_or("depth texture has no handle")?;
         let ran = Arc::new(AtomicBool::new(false));
-        ctx.emit_draw_rect_pass(&mut graph, rect(8.0, [0.0, 1.0, 0.0, 1.0]));
+        graph.add_draw_rect_pass(rect(target, 8.0, [0.0, 1.0, 0.0, 1.0]));
         graph.add_graphics_pass(MismatchedPass {
             target,
             depth: AttachmentTarget::Texture(depth),
             ran: ran.clone(),
         });
-        ctx.emit_draw_rect_pass(&mut graph, rect(40.0, [0.0, 0.0, 1.0, 1.0]));
+        graph.add_draw_rect_pass(rect(target, 40.0, [0.0, 0.0, 1.0, 1.0]));
         add_present(&mut graph, &target)?;
         let pixels =
             render_on_viewport_with_size(graph, gpu, &mut viewport, 1.0, FORMAT, [WIDTH, HEIGHT])?;

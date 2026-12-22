@@ -62,7 +62,7 @@ pub(crate) enum SampledTextureAlphaMode {
 /// A Viewport may outlive or reset its GPU cache independently of the global
 /// asset registries, so execute must never rely on a registry-global
 /// "already uploaded" bit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SampledTextureUpload {
     pub(crate) id: SampledTextureId,
     pub(crate) generation: u64,

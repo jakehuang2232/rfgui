@@ -39,7 +39,6 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
         let mut viewport = Viewport::new();
         viewport.install_single_viewport_scene_for_test(arena, root);
         let mut child = None;
-        let mut last_target = None;
         // Ordered states. Only frames 3/11 are no-op, frame 4 is offset-only,
         // frame 5 is hover-only. Later mutations must not be cited as
         // single-variable invalidation evidence.
@@ -123,31 +122,7 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
                 alpha.abs_diff(expected_alpha) <= 1,
                 "{label}: scrollbar alpha {alpha} != {expected_alpha}"
             );
-            assert_eq!(observed.color_targets.len(), usize::from(active), "{label}");
-            if active {
-                assert_eq!(observed.actions.len(), 1, "{label}");
-                assert_eq!(
-                    observed.actions[0],
-                    if [3, 4, 5, 11].contains(&frame) {
-                        RetainedSurfaceCompileAction::Reuse
-                    } else {
-                        RetainedSurfaceCompileAction::Reraster
-                    },
-                    "{label}"
-                );
-                let (key, desc) = &observed.color_targets[0];
-                assert!(viewport.has_compatible_persistent_render_target(*key, desc));
-                // Envelope includes the 48px scrollport width and the
-                // complete 80px content height, never just the 40px port.
-                assert_eq!(observed.texture_bytes, 48 * 80 * 4 * u64::from(dpr * dpr));
-                if [3, 4, 5, 11].contains(&frame) {
-                    assert_eq!(last_target.as_ref(), Some(&observed.color_targets));
-                }
-                last_target = Some(observed.color_targets);
-            } else {
-                assert!(observed.actions.is_empty());
-                assert_eq!(observed.texture_bytes, 0);
-            }
+            assert_eq!(observed.color_targets, [], "{label}");
             frames += 1;
         }
     }

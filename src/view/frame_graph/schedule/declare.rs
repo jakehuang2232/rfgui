@@ -8,8 +8,10 @@
 //! Lists are walked by [`Run`], not by entry, because nothing can be declared
 //! inside a run.
 
+#[cfg(test)]
 use std::ops::Range;
 
+#[cfg(test)]
 use rustc_hash::FxHashMap;
 
 use super::command::{CommandTarget, Permits};
@@ -22,6 +24,7 @@ use crate::view::frame_graph::frame_graph::{PassKind, ResourceUsage, TextureAspe
 /// Everything in the input, in declaration order.
 pub(crate) struct Declaration<'a> {
     pub items: Vec<DeclaredItem<'a>>,
+    #[cfg(test)]
     pub reads: ReadGraph,
     pub dropped_permits: Vec<DroppedPermits>,
     accesses: Vec<Access>,
@@ -42,6 +45,7 @@ pub(crate) struct DeclaredItem<'a> {
     end_access: usize,
 }
 
+#[cfg(test)]
 impl DeclaredItem<'_> {
     /// The entries the item draws into its list's target. Empty for a pass of
     /// its own.
@@ -91,6 +95,7 @@ pub(crate) struct DroppedPermits {
 ///
 /// A list's drawing on top of its own target is not recorded as a read. A run
 /// of its entries counts as one write, and no read falls inside a run.
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ReadGraph {
     /// In declaration order.
@@ -98,6 +103,7 @@ pub(crate) struct ReadGraph {
     writers: FxHashMap<ResourceId, Vec<usize>>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DeclaredRead {
     pub reader: Unit,
@@ -109,6 +115,7 @@ pub(crate) struct DeclaredRead {
     pub writes_before: usize,
 }
 
+#[cfg(test)]
 impl ReadGraph {
     /// The items writing `resource`, in declaration order.
     pub(crate) fn writers(&self, resource: ResourceId) -> &[usize] {
@@ -150,6 +157,7 @@ pub(crate) fn declare<'a>(index: &'a InputIndex<'a>) -> Result<Declaration<'a>, 
         index,
         items: Vec::new(),
         accesses: Vec::new(),
+        #[cfg(test)]
         reads: Vec::new(),
         writers: vec![Vec::new(); index.resources.len()],
         contents: vec![Aspects::empty(); index.resources.len()],
@@ -184,6 +192,7 @@ pub(crate) fn declare<'a>(index: &'a InputIndex<'a>) -> Result<Declaration<'a>, 
             declarer.walk(Frame::own(ItemSource::Generator(generator), pass))?;
         }
     }
+    #[cfg(test)]
     let writers = index
         .resources
         .iter()
@@ -194,6 +203,7 @@ pub(crate) fn declare<'a>(index: &'a InputIndex<'a>) -> Result<Declaration<'a>, 
     Ok(Declaration {
         items: declarer.items,
         accesses: declarer.accesses,
+        #[cfg(test)]
         reads: ReadGraph {
             reads: declarer.reads,
             writers,
@@ -328,6 +338,7 @@ struct Declarer<'a> {
     index: &'a InputIndex<'a>,
     items: Vec<DeclaredItem<'a>>,
     accesses: Vec<Access>,
+    #[cfg(test)]
     reads: Vec<DeclaredRead>,
     /// By slot: the items writing the resource so far.
     writers: Vec<Vec<usize>>,
@@ -678,6 +689,7 @@ impl<'a> Declarer<'a> {
                     }
                 }
             };
+            #[cfg(test)]
             if access.reads && !draws_into_own_target {
                 self.reads.push(DeclaredRead {
                     reader: unit,

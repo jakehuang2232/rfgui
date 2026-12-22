@@ -7,7 +7,7 @@ use crate::view::render_pass::composite_layer_pass::{
 use crate::view::render_pass::render_target::render_target_view;
 
 /// A layer composited at its own resolution, with corners that may be
-/// rounded. `params.clear_target` has no effect: clearing is up to the list.
+/// rounded.
 pub(crate) struct DrawCompositeLayer {
     pub(crate) params: CompositeLayerParams,
     pub(crate) input: CompositeLayerInput,

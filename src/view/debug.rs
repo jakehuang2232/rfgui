@@ -133,12 +133,14 @@ pub struct DebugViewportSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DebugFrameDisposition {
     Presented,
+    /// The surface showed the same already, so nothing was drawn.
+    Unchanged,
     /// Compilation or execution failed; the frame was discarded and the next
     /// frame paints again.
     Aborted,
 }
 
-/// What a retained surface rasters.
+/// What a kept texture holds.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DebugSurfaceKind {
@@ -265,6 +267,7 @@ impl std::fmt::Display for DebugRetainedAutoSnapshot {
         let stats = &frame.statistics;
         let disposition = match frame.disposition {
             DebugFrameDisposition::Presented => "presented",
+            DebugFrameDisposition::Unchanged => "unchanged",
             DebugFrameDisposition::Aborted => "aborted",
         };
         writeln!(

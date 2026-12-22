@@ -46,7 +46,7 @@ pub(crate) fn snap_to_device_pixel(value: f32, scale_factor: f32) -> f32 {
 
 /// Paint offset inherited past one snap point: the incoming paint offset plus
 /// the correction that moves the point onto the physical pixel grid. Hosts
-/// and the compiler's owner snap chain both use this one derivation, so they
+/// and the snap chain that drawing walks both use this one derivation, so they
 /// agree bit for bit. The correction is added as a whole, so a point already
 /// on the grid leaves the offset unchanged.
 pub(crate) fn paint_offset_after_owner_snap(

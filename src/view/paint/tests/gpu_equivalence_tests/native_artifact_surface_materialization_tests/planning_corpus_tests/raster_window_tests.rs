@@ -55,32 +55,6 @@ fn scene() -> (NodeArena, NodeKey) {
     (a, root)
 }
 #[test]
-fn long_content_window_preserves_envelope_and_seals_source_origin() {
-    let (mut arena, root) = scene();
-    let mut v = Viewport::new();
-    crate::view::viewport::layout_artifact_style_scene_for_test(
-        &mut v,
-        &mut arena,
-        root,
-        [80., 64.],
-    );
-    let (properties, generations) = sync_identity(&arena, &[root]);
-    let artifact = record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations);
-    let plan = prepare(artifact, 1., [0.; 2]);
-    let [node] = plan.nodes() else {
-        panic!("one materialized scroll target")
-    };
-    let (full, window) = node
-        .raster_window_bounds_for_test()
-        .expect("large source needs a proved window");
-    assert_eq!(full[3], 100_000.);
-    assert_eq!(window, [0., 0., 40., 256.]);
-    assert_eq!(
-        [node.target().color.width(), node.target().color.height()],
-        [40, 256]
-    );
-}
-#[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn native_long_content_windows_scroll_across_color_boundary() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
@@ -89,9 +63,7 @@ fn native_long_content_windows_scroll_across_color_boundary() -> Result<(), Stri
         let (arena, root) = scene();
         let mut v = Viewport::new();
         v.install_single_viewport_scene_for_test(arena, root);
-        // Each new source region is followed by an identical frame. The
-        // 50,000px red/blue edge proves that a different window contains
-        // newly rasterized content, not old pixels under a new position.
+        // Each new source region is followed by an identical frame.
         for (frame, scroll) in [
             0., 0., 300., 300., 49_992., 49_992., 50_008., 50_008., 0., 0.,
         ]
@@ -125,14 +97,11 @@ fn native_long_content_windows_scroll_across_color_boundary() -> Result<(), Stri
                     &pixels[at..at + 4]
                 );
             }
-            assert_eq!(observed.actions.len(), 1);
-            if frame % 2 == 1 {
-                assert_eq!(observed.actions, [RetainedSurfaceCompileAction::Reuse]);
-            }
-            for (key, desc) in &observed.color_targets {
-                assert!(desc.height() <= 512);
-                assert!(v.has_compatible_persistent_render_target(*key, desc));
-            }
+            assert_eq!(
+                observed.color_targets,
+                [],
+                "scrolled content is drawn directly"
+            );
         }
     }
     Ok(())

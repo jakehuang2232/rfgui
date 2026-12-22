@@ -87,9 +87,9 @@ fn native_persistent_retirement_preserves_unsubmitted_attachments() -> Result<()
             assert!(!pool.has_compatible_persistent(key, &desc, 1));
             assert!(pool.has_compatible_persistent(key, &new_desc, 1));
         } else {
-            assert!(pool.release_persistent_pair(key));
+            assert!(pool.release_persistent(key));
             assert!(!pool.has_compatible_persistent(key, &desc, 1));
-            assert!(!pool.release_persistent_pair(key));
+            assert!(!pool.release_persistent(key));
         }
         assert_eq!(pool.retired_frame_entries.len(), 1);
         // Releasing residency before submission must not destroy attachments

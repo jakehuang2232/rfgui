@@ -6,7 +6,8 @@
 //! not fit into the budget, does not make its receiver draw again.
 //!
 //! What a texture holds counts from the moment the frame that drew it is
-//! submitted. A frame that is not leaves nothing to rely on.
+//! submitted. A frame that is not only costs what it was to draw: the other
+//! textures still hold what they did.
 
 use std::rc::Rc;
 
@@ -89,6 +90,8 @@ struct Record<I> {
     is_held: bool,
     /// The open frame draws this version into the texture.
     is_drawn: bool,
+    /// Something the last frame drew shows it.
+    is_shown: bool,
 }
 
 /// What a target was last drawn from, and what the last frame would have
@@ -150,7 +153,8 @@ impl<I: PartialEq> RetainedTargets<I> {
         supply: Supply<'_, C, I>,
     ) -> (Option<Vec<TargetUse>>, Vec<TargetTexture>) {
         // Whether the last frame was submitted will never be known.
-        let mut released = self.end(false);
+        self.end(false);
+        let mut released = Vec::new();
 
         let alive: FxHashSet<_> = targets.targets.iter().map(|target| target.key).collect();
         self.records.retain(|key, record| {
@@ -182,10 +186,11 @@ impl<I: PartialEq> RetainedTargets<I> {
                 uses.push(TargetUse::Skip);
                 continue;
             };
+            record.is_shown = shown.contains(&target.key);
             if !keep && std::mem::take(&mut record.is_held) {
                 released.push(record.texture);
             }
-            uses.push(if !shown.contains(&target.key) {
+            uses.push(if !record.is_shown {
                 TargetUse::Skip
             } else if record.is_held && (supply.is_resident)(record.texture, &target.raster) {
                 TargetUse::Reuse(record.texture)
@@ -200,24 +205,27 @@ impl<I: PartialEq> RetainedTargets<I> {
         (Some(uses), released)
     }
 
-    /// Closes the open frame, if there is one, and returns the textures
-    /// nothing needs any more.
-    pub(crate) fn end(&mut self, submitted: bool) -> Vec<TargetTexture> {
+    /// Closes the open frame, if there is one.
+    pub(crate) fn end(&mut self, submitted: bool) {
         if !std::mem::take(&mut self.is_open) {
-            return Vec::new();
-        }
-        if !submitted {
-            self.root = None;
-            let records = self.records.drain();
-            return records.map(|(_, record)| record.texture).collect();
+            return;
         }
         for record in self.records.values_mut() {
-            record.is_held |= std::mem::take(&mut record.is_drawn);
+            record.is_held |= std::mem::take(&mut record.is_drawn) && submitted;
         }
         if let Some(root) = &mut self.root {
-            root.is_held = std::mem::take(&mut root.is_drawn);
+            root.is_held = std::mem::take(&mut root.is_drawn) && submitted;
         }
-        Vec::new()
+    }
+
+    /// Gives up the textures the open frame does not show, which it only
+    /// keeps in case a later one does.
+    pub(crate) fn release_unshown(&mut self) -> Vec<TargetTexture> {
+        let records = self.records.values_mut();
+        let unshown = records.filter(|record| !record.is_shown);
+        unshown
+            .filter_map(|record| std::mem::take(&mut record.is_held).then_some(record.texture))
+            .collect()
     }
 
     /// These textures do not hold what the open frame was to draw into them.
@@ -303,6 +311,7 @@ impl<I: PartialEq> RetainedTargets<I> {
                     drawn,
                     is_held: false,
                     is_drawn: false,
+                    is_shown: false,
                 }
             }
         };

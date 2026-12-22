@@ -202,12 +202,11 @@ impl RetainedInteractiveTextAreaPaintGrammar {
     }
 }
 
-/// Closed C3a source grammar for one realized atomic projection.
+/// Closed source grammar for one realized atomic projection.
 ///
 /// This freezes only engine-owned, post-layout facts.  The `on_render`
 /// callback is deliberately absent: admission must never execute or trust a
-/// user `FnMut` during planning.  Recorder/compiler authority is a later
-/// migration segment and must independently seal its artifact.
+/// user `FnMut` while recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetainedAtomicProjectionTextAreaTopologyKind {
     TextRun,

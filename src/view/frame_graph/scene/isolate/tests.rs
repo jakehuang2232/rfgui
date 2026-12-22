@@ -169,11 +169,33 @@ fn content_no_ancestor_clips_leaves_the_group_that_is_clipped() {
         (sections, outer, clip(fixed, ClipNodeRole::SelfClip))
     };
     let (found, outer, fixed) = sections(Some([0, 0, 50, 50]));
-    let expected = [(None, 0, outer), (fixed, 0, fixed), (None, 1, outer)];
+    let escape = fixed.map(Escape::Viewport);
+    let expected = [(None, 0, outer), (escape, 0, fixed), (None, 1, outer)];
     assert_eq!(found, expected);
     // Nothing to escape from, so everything composites together.
     let (found, ..) = sections(None);
     assert_eq!(found, [(None, 0, None)]);
+}
+
+/// Inside of the transform the clip would move.
+#[test]
+fn content_fixed_to_the_viewport_leaves_a_transform_with_what_is_inside_it() {
+    let mut world = World::default();
+    let moved = world.element(None, moved_by(-20.0, 0.0));
+    let group = world.element(Some(moved), faded(0.5));
+    let fixed = Style {
+        clip_to_viewport: Some([0, 0, 300, 300]),
+        ..Style::default()
+    };
+    let fixed = world.element(Some(group), fixed);
+    world.paint(fixed, "fixed", HERE);
+    let isolation = world.isolation(&VIEW);
+    let clip = ClipNodeId {
+        owner: fixed,
+        role: ClipNodeRole::SelfClip,
+    };
+    let boundaries: Vec<_> = isolation.sections.iter().map(|s| s.boundary).collect();
+    assert_eq!(boundaries, [Some(clip); 2]);
 }
 
 #[test]

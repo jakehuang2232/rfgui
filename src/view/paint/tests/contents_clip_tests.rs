@@ -1,25 +1,8 @@
 use super::*;
 
 #[test]
-fn image_and_svg_compile_with_validated_inherited_contents_clip() {
-    for (name, mut artifact) in [
-        ("image", compiler_image_test_artifact(false)),
-        ("svg", compiler_svg_test_artifact(false)),
-    ] {
-        add_inherited_contents_clip(&mut artifact, [2, 3, 20, 10]);
-        let mut graph = compiled_whole_frame_graph(&artifact);
-        let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-        let snapshots = graph.test_texture_composite_snapshots();
-        assert_eq!(snapshots.len(), 1, "{name} inherited clip must compile");
-        let snapshot = &snapshots[0];
-        assert!(snapshot.explicit_scissor_rect.is_none());
-        assert_eq!(snapshot.effective_scissor_rect, Some([2, 3, 20, 10]));
-    }
-}
-
-#[test]
 fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
-    let mut artifact = compiler_image_test_artifact(false);
+    let mut artifact = image_artifact();
     let contents = add_inherited_contents_clip(&mut artifact, [20, 30, 80, 80]);
     let outer_owner = unique_synthetic_owner(&artifact);
     artifact
@@ -52,11 +35,9 @@ fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
         generation: 1,
     });
 
-    let mut graph = compiled_whole_frame_graph(&artifact);
-    let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-    let snapshots = graph.test_texture_composite_snapshots();
-    assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0].effective_scissor_rect, Some([20, 30, 30, 30]));
+    let draws = root_draws(&artifact, None);
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].1.scissor, Some([20, 30, 30, 30]));
 
     let mut empty = artifact;
     empty
@@ -65,16 +46,12 @@ fn contents_clip_intersects_ancestor_replace_and_explicit_empty_culls() {
         .find(|snapshot| snapshot.id == contents)
         .expect("contents clip")
         .geometry = crate::view::compositor::property_tree::ClipGeometry::Viewport([20, 30, 0, 0]);
-    let graph = compiled_whole_frame_graph(&empty);
-    assert!(
-        graph.test_texture_composite_snapshots().is_empty(),
-        "explicit empty contents clip must suppress the clipped pass"
-    );
+    assert_eq!(root_draws(&empty, None), []);
 }
 
 #[test]
 fn nested_self_replace_escapes_ancestor_contents_intersection() {
-    let mut artifact = compiler_image_test_artifact(false);
+    let mut artifact = image_artifact();
     let leaf = artifact.chunks[0].owner;
     let outer_owner = unique_synthetic_owner(&artifact);
     artifact
@@ -120,44 +97,24 @@ fn nested_self_replace_escapes_ancestor_contents_intersection() {
     ]);
     artifact.chunks[0].properties.clip = Some(own);
 
-    let mut graph = compiled_whole_frame_graph(&artifact);
-    let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-    let snapshots = graph.test_texture_composite_snapshots();
-    assert_eq!(snapshots.len(), 1);
-    assert_eq!(snapshots[0].effective_scissor_rect, Some([5, 6, 80, 70]));
+    let draws = root_draws(&artifact, None);
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].1.scissor, Some([5, 6, 80, 70]));
 }
 
 #[test]
-fn compiler_rejects_invalid_contents_clip_role_behavior_and_ancestry() {
-    let mut valid = compiler_image_test_artifact(false);
-    let contents = add_inherited_contents_clip(&mut valid, [1, 2, 3, 4]);
-
-    let mut wrong_behavior = valid.clone();
-    wrong_behavior.clip_nodes[0].behavior = ClipBehavior::Replace;
-    assert_compiler_rejects_before_emit(&wrong_behavior, "contents clip replace behavior");
-
-    let mut wrong_role = valid.clone();
-    wrong_role.clip_nodes[0].id.role = ClipNodeRole::SelfClip;
-    wrong_role.chunks[0].properties.clip = Some(wrong_role.clip_nodes[0].id);
-    assert_compiler_rejects_before_emit(&wrong_role, "intersect self-clip role");
-
-    let mut wrong_owner = valid;
-    let unrelated = unique_synthetic_owner(&wrong_owner);
-    wrong_owner.clip_nodes[0].id.owner = unrelated;
-    wrong_owner.clip_nodes[0].owner = unrelated;
-    wrong_owner.chunks[0].properties.clip = Some(wrong_owner.clip_nodes[0].id);
-    assert_ne!(unrelated, contents.owner);
-    assert_compiler_rejects_before_emit(&wrong_owner, "clip owner outside chunk ancestry");
-}
-
-#[test]
-fn empty_clip_emits_nothing_and_does_not_consume_opaque_order() {
-    let mut artifact = compiler_clip_test_artifact();
+fn an_empty_clip_hides_only_what_it_clips() {
+    let (arena, roots) = anchor_parent_self_clip_roots(1.0, false);
+    let (properties, generations) = sync_identity(&arena, &roots);
+    let mut artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
+    assert_eq!(artifact.clip_nodes.len(), 1);
+    assert!(artifact.chunks[1].properties.clip.is_none());
     artifact.clip_nodes[0].geometry = artifact.clip_nodes[0].geometry.emptied_for_test();
 
-    let graph = compiled_whole_frame_graph(&artifact);
-    let snapshots = graph.test_rect_pass_snapshots();
-    assert_eq!(snapshots.len(), 1, "only the unclipped sibling should emit");
-    assert!(snapshots[0].opaque);
-    assert_eq!(snapshots[0].opaque_depth_order, Some(0));
+    let draws = root_draws(&artifact, None);
+    assert_eq!(draws.len(), 1);
+    assert_eq!(
+        draws[0].0, artifact.ops[artifact.chunks[1].op_range.start],
+        "only the unclipped sibling shows"
+    );
 }

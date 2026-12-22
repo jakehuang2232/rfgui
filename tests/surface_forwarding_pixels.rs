@@ -15,12 +15,12 @@ const SIZE: [u32; 2] = [203, 141];
 fn frame(
     gpu: &gpu::Gpu,
     root: &RsxNode,
-    forwarding: bool,
+    clear: Color,
     overlay: bool,
     dpr: f32,
 ) -> Result<(Vec<u8>, UiWorkProfile), String> {
     let mut viewport = Viewport::new();
-    viewport.set_surface_forwarding_enabled(forwarding);
+    viewport.set_clear_color(Box::new(clear));
     viewport.set_debug_options(ViewportDebugOptions {
         geometry_overlay: overlay,
         ..Default::default()
@@ -39,10 +39,13 @@ fn frame(
     Ok((gpu.read(&texture, SIZE)?, work))
 }
 
+/// `root` has to cover the surface. The clear behind it then does not show,
+/// but a translucent one still keeps the root offscreen.
 fn assert_forwarding_is_invisible(root: &RsxNode, overlay: bool, dpr: f32) -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
-    let (presented, presented_work) = frame(&gpu, root, false, overlay, dpr)?;
-    let (forwarded, forwarded_work) = frame(&gpu, root, true, overlay, dpr)?;
+    let [translucent, opaque] = [254, 255].map(|alpha| Color::rgba(0, 0, 0, alpha));
+    let (presented, presented_work) = frame(&gpu, root, translucent, overlay, dpr)?;
+    let (forwarded, forwarded_work) = frame(&gpu, root, opaque, overlay, dpr)?;
     let differing = presented
         .chunks_exact(4)
         .zip(forwarded.chunks_exact(4))
@@ -64,7 +67,7 @@ fn assert_forwarding_is_invisible(root: &RsxNode, overlay: bool, dpr: f32) -> Re
 fn opaque_scene() -> RsxNode {
     render_root(|| {
         rsx! {
-            <Element style={{layout: Layout::flow().column(), width: Length::px(180.), height: Length::px(130.),
+            <Element style={{layout: Layout::flow().column(), width: Length::px(210.), height: Length::px(150.),
                 background: Color::rgb(240, 236, 228), gap: Length::px(4.)}}>
                 <Element style={{width: Length::px(120.), height: Length::px(24.), background: Color::rgb(40, 90, 200),
                     border_radius: BorderRadius::uniform(Length::px(7.))}} />
@@ -82,7 +85,7 @@ fn opaque_scene() -> RsxNode {
 fn layered_scene() -> RsxNode {
     render_root(|| {
         rsx! {
-            <Element style={{layout: Layout::flow().column(), width: Length::px(190.), height: Length::px(130.),
+            <Element style={{layout: Layout::flow().column(), width: Length::px(210.), height: Length::px(150.),
                 background: Color::rgb(20, 24, 30)}}>
                 <Element style={{width: Length::px(150.), height: Length::px(50.), background: Color::rgb(220, 80, 40)}} />
                 <Element style={{layout: Layout::flow().column(), width: Length::px(160.), height: Length::px(70.),

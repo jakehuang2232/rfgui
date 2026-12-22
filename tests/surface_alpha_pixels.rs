@@ -68,10 +68,10 @@ fn assert_pixel(pixels: &[u8], [x, y]: [u32; 2], expected: [f32; 4], what: &str)
 
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn straight_surface_receives_unpremultiplied_color() -> Result<(), String> {
+fn each_surface_receives_the_color_it_composites() -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
-    let (pixels, _) = frame(&gpu, &mut Viewport::new())?;
     let clear = premultiplied(CLEAR);
+    let (pixels, converted) = frame(&gpu, &mut Viewport::new())?;
     assert_pixel(&pixels, CLEAR_PIXEL, straight(clear), "clear");
     assert_pixel(
         &pixels,
@@ -79,35 +79,22 @@ fn straight_surface_receives_unpremultiplied_color() -> Result<(), String> {
         straight(over(premultiplied(BOX), clear)),
         "box over the clear",
     );
-    Ok(())
-}
 
-#[test]
-#[ignore = "requires native hardware graphics adapter"]
-fn premultiplied_surface_receives_the_root_unchanged() -> Result<(), String> {
-    let gpu = gpu::Gpu::new()?;
-    let clear = premultiplied(CLEAR);
-    let render = |forwarding: bool| {
-        let mut viewport = Viewport::new();
-        viewport.present_premultiplied_for_test();
-        viewport.set_surface_forwarding_enabled(forwarding);
-        let (pixels, work) = frame(&gpu, &mut viewport)?;
-        assert_pixel(&pixels, CLEAR_PIXEL, clear, "clear");
-        assert_pixel(
-            &pixels,
-            BOX_PIXEL,
-            over(premultiplied(BOX), clear),
-            "box over the clear",
-        );
-        Ok::<_, String>(work)
-    };
-    let presented = render(false)?;
-    let forwarded = render(true)?;
+    let mut viewport = Viewport::new();
+    viewport.present_premultiplied_for_test();
+    let (pixels, unchanged) = frame(&gpu, &mut viewport)?;
+    assert_pixel(&pixels, CLEAR_PIXEL, clear, "premultiplied clear");
+    assert_pixel(
+        &pixels,
+        BOX_PIXEL,
+        over(premultiplied(BOX), clear),
+        "premultiplied box over the clear",
+    );
     // A translucent root needs no conversion, so it can be rendered straight
     // into the surface.
     assert_eq!(
-        forwarded.graphics_passes_recorded + 1,
-        presented.graphics_passes_recorded,
+        unchanged.graphics_passes_recorded + 1,
+        converted.graphics_passes_recorded,
         "the present pass must not run"
     );
     Ok(())

@@ -3,9 +3,8 @@ use crate::view::frame_graph::{GraphicsColorAttachmentOps, GraphicsPassBuilder};
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use wgpu::util::DeviceExt;
 
-// DrawRect no longer consumes buffers. Keep the generic GraphicsCtx cache
-// gate using an actual indexed mesh, shared across 256 logical passes, with
-// distinct dynamic uniform offsets and independently expected red/blue pixels.
+// Rectangles use no vertex or index buffers. This is an indexed mesh shared by
+// 256 passes, with a dynamic uniform offset and a color for each.
 pub(super) struct Resources {
     pipeline: wgpu::RenderPipeline,
     vertex: wgpu::Buffer,
@@ -138,6 +137,7 @@ impl GraphicsPass for Pass {
         builder.set_graphics_merge_policy(
             crate::view::frame_graph::GraphicsPassMergePolicy::Mergeable,
         );
+        builder.order_by_declared_resources();
         builder.write_color(&self.target, GraphicsColorAttachmentOps::load());
     }
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {

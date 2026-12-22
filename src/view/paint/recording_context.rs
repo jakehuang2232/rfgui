@@ -1,10 +1,8 @@
 //! Recorder-side capability context.
 //!
-//! Split out of `artifact.rs` so the artifact data model — what the V2
-//! layerizer consumes — stays free of the pre-V2 admission types. This module
-//! is held to the same rule: a recording capability is either a generic
-//! property witness or a recorder-derived behavior flag that coverage
-//! recomputes for every node it walks.
+//! A recording capability is either a generic property witness or a
+//! recorder-derived behavior flag that coverage recomputes for every node it
+//! walks.
 
 use crate::view::compositor::property_tree::{ClipNodeId, ScrollNodeId};
 use crate::view::node_arena::NodeKey;
@@ -42,7 +40,7 @@ pub(crate) struct PaintRecordingContext {
     /// native root. Coverage clears and rebinds this frozen replace-scissor
     /// witness after every component context hook.
     pub(crate) deferred_viewport_self_clip: Option<Arc<PaintDeferredViewportSelfClipWitness>>,
-    /// Owner-scoped scroll root accepted by the generic Surface DAG recorder.
+    /// Owner-scoped scroll root accepted by the recorder.
     /// Coverage binds it only when this owner's descendants state names the
     /// same owner-keyed scroll node, so foreign scroll authority cannot leak
     /// through copied component context.

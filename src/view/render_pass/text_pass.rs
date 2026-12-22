@@ -1,13 +1,9 @@
-use crate::view::frame_graph::{
-    FrameResourceContext, GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
-    PrepareContext,
-};
-use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
+use crate::view::frame_graph::{FrameResourceContext, PrepareContext};
+use crate::view::render_pass::GraphicsCtx;
 use crate::view::render_pass::render_target::{
-    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_format,
-    render_target_sample_count, resolve_graphics_pass_scissor_to_target_physical,
+    DrawTarget, GraphicsPassContext as RenderPassContext,
+    resolve_graphics_pass_scissor_to_target_physical,
 };
-use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use parley::FontData as ParleyFontData;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -18,15 +14,6 @@ use swash::scale::{
 };
 use swash::zeno::{Format as SwashFormat, Vector as SwashVector};
 use wgpu::util::DeviceExt;
-
-pub(crate) struct TextPreparedInputPass {
-    params: std::sync::Arc<TextPassPreparedParams>,
-    origin_translation: TextOriginTranslation,
-    prepared: Option<TextPreparedState>,
-    prepared_empty: bool,
-    input: TextInput,
-    output: TextOutput,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextPassPreparedParams {
@@ -61,138 +48,6 @@ impl TextOriginTranslation {
             [origin[0] + delta[0], origin[1] + delta[1]]
         })
     }
-}
-
-#[derive(Default)]
-pub struct TextInput {
-    pub pass_context: RenderPassContext,
-}
-
-#[derive(Default)]
-pub struct TextOutput {
-    pub render_target: RenderTargetOut,
-}
-
-impl TextPreparedInputPass {
-    pub(crate) fn new(
-        params: impl Into<std::sync::Arc<TextPassPreparedParams>>,
-        input: TextInput,
-        output: TextOutput,
-    ) -> Self {
-        Self {
-            params: params.into(),
-            origin_translation: TextOriginTranslation::default(),
-            prepared: None,
-            prepared_empty: false,
-            input,
-            output,
-        }
-    }
-
-    /// Draws every fragment moved by `translation`.
-    pub(crate) fn with_origin_translation(mut self, translation: TextOriginTranslation) -> Self {
-        self.origin_translation = translation;
-        self
-    }
-
-    /// The payload as drawn: fragment origins translated, and each glyph's
-    /// final position recomputed from its translated fragment origin, as
-    /// `PreparedTextOp::translate` recomputes it.
-    #[cfg(test)]
-    pub(crate) fn test_snapshot(&self) -> TextPreparedPassTestSnapshot {
-        let translated = self.origin_translation != TextOriginTranslation::default();
-        let final_paint_position = |glyph: &TextPassPreparedStagingGlyphInput| match self
-            .params
-            .fragments
-            .get(glyph.paint.fragment_index as usize)
-        {
-            Some(fragment) if translated => {
-                let origin = self.origin_translation.apply(fragment.origin);
-                [
-                    origin[0] + glyph.paint.local_pos[0],
-                    origin[1] + glyph.paint.local_pos[1],
-                ]
-            }
-            _ => glyph.final_paint_pos,
-        };
-        TextPreparedPassTestSnapshot {
-            scale_factor_bits: self.params.staging_input.scale_factor.to_bits(),
-            glyphs: self
-                .params
-                .staging_input
-                .glyphs
-                .iter()
-                .map(|glyph| TextPreparedGlyphTestSnapshot {
-                    glyph_id: glyph.raster.glyph_id,
-                    declared_font_data_id: glyph.raster.font_data_id,
-                    declared_font_index: glyph.raster.font_index,
-                    actual_font_identity: glyph
-                        .raster
-                        .font_data
-                        .as_ref()
-                        .map(|font| (font.data.id(), font.index)),
-                    font_size_bits: glyph.raster.font_size.to_bits(),
-                    normalized_coords_hash: glyph.raster.normalized_coords_hash,
-                    local_position_bits: glyph.paint.local_pos.map(f32::to_bits),
-                    final_paint_position_bits: final_paint_position(glyph).map(f32::to_bits),
-                    color_bits: glyph.paint.color.map(f32::to_bits),
-                    opacity_bits: glyph.paint.opacity.to_bits(),
-                    fragment_index: glyph.paint.fragment_index,
-                })
-                .collect(),
-            fragments: self
-                .params
-                .fragments
-                .iter()
-                .map(|fragment| TextPreparedFragmentTestSnapshot {
-                    origin_bits: self
-                        .origin_translation
-                        .apply(fragment.origin)
-                        .map(f32::to_bits),
-                    size_bits: fragment.size.map(f32::to_bits),
-                })
-                .collect(),
-            explicit_scissor_rect: self.params.scissor_rect,
-            explicit_stencil_clip_id: self.params.stencil_clip_id,
-            pass_context: self.input.pass_context,
-            output_target: self.output.render_target.handle(),
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TextPreparedGlyphTestSnapshot {
-    pub(crate) glyph_id: u32,
-    pub(crate) declared_font_data_id: u64,
-    pub(crate) declared_font_index: u32,
-    pub(crate) actual_font_identity: Option<(u64, u32)>,
-    pub(crate) font_size_bits: u32,
-    pub(crate) normalized_coords_hash: u64,
-    pub(crate) local_position_bits: [u32; 2],
-    pub(crate) final_paint_position_bits: [u32; 2],
-    pub(crate) color_bits: [u32; 4],
-    pub(crate) opacity_bits: u32,
-    pub(crate) fragment_index: u32,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TextPreparedFragmentTestSnapshot {
-    pub(crate) origin_bits: [u32; 2],
-    pub(crate) size_bits: [u32; 2],
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TextPreparedPassTestSnapshot {
-    pub(crate) scale_factor_bits: u32,
-    pub(crate) glyphs: Vec<TextPreparedGlyphTestSnapshot>,
-    pub(crate) fragments: Vec<TextPreparedFragmentTestSnapshot>,
-    pub(crate) explicit_scissor_rect: Option<[u32; 4]>,
-    pub(crate) explicit_stencil_clip_id: Option<u8>,
-    pub(crate) pass_context: RenderPassContext,
-    pub(crate) output_target: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
 }
 
 pub(crate) struct TextPreparedState {
@@ -596,57 +451,6 @@ fn with_text_resources<R>(scope: u64, f: impl FnOnce(&mut TextResources) -> R) -
     TEXT_RESOURCES.with(|slot| f(slot.borrow_mut().entry(scope).or_default()))
 }
 
-impl GraphicsPass for TextPreparedInputPass {
-    fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
-        builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
-        // Premultiplied source-over keeps alpha at 1.0 on an opaque target.
-        builder.set_color_alpha_effect(crate::view::frame_graph::ColorAlphaEffect::PreservesOpaque);
-        if builder.texture_target(&self.output.render_target).is_some() {
-            builder.write_color(
-                &self.output.render_target,
-                GraphicsColorAttachmentOps::load(),
-            );
-        } else {
-            builder.write_surface_color(GraphicsColorAttachmentOps::load());
-        }
-
-        if self.input.pass_context.uses_depth_stencil {
-            builder.read_output_depth();
-            builder.read_output_stencil();
-        }
-    }
-
-    fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
-        self.prepared_empty = false;
-        let pass_context = self.input.pass_context;
-        let output = self.output.render_target.handle();
-        self.prepared = prepare_text_prepared_input_pass(
-            &self.params,
-            self.origin_translation,
-            pass_context,
-            |ctx| text_draw_target(output, pass_context.uses_depth_stencil, ctx),
-            ctx,
-            &mut self.prepared_empty,
-        );
-    }
-
-    fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        let Some(prepared) = self.prepared.as_ref() else {
-            if !self.prepared_empty {
-                ctx.mark_execution_failed();
-            }
-            return;
-        };
-        if !prepared.draw(ctx) {
-            ctx.mark_execution_failed();
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        "TextPreparedInputPass"
-    }
-}
-
 impl TextPreparedState {
     /// Records the text's draws. Returns false when one of them is missing
     /// what it draws with.
@@ -667,25 +471,6 @@ impl TextPreparedState {
             self.color_draw.as_deref(),
         );
         mask && color
-    }
-}
-
-/// A text pass's output. Unlike the other passes, text draws in the format
-/// its output declares, and without samples into the surface.
-fn text_draw_target(
-    output: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
-    depth_stencil: bool,
-    ctx: &mut PrepareContext<'_, '_>,
-) -> DrawTarget {
-    DrawTarget {
-        format: output
-            .and_then(|handle| render_target_format(ctx, handle))
-            .unwrap_or_else(|| ctx.viewport.surface_format()),
-        sample_count: output
-            .and_then(|handle| render_target_sample_count(ctx, handle))
-            .unwrap_or(1)
-            .max(1),
-        ..DrawTarget::of_output(output, depth_stencil, ctx)
     }
 }
 

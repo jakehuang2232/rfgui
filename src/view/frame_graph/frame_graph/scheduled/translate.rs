@@ -63,7 +63,7 @@ impl FrameGraph {
         sequence.extend(placements.map(|&(_, target)| SequenceItem::Target(target)));
 
         let textures = self.textures.iter().cloned().map(ResourceDesc::Texture);
-        let buffers = self.buffers.iter().copied().map(ResourceDesc::Buffer);
+        let buffers = self.buffers.iter().map(|_| ResourceDesc::Buffer);
         let metadata = self.texture_metadata.iter().chain(&self.buffer_metadata);
         Ok(ScheduleInput {
             surface: self.surface_desc,

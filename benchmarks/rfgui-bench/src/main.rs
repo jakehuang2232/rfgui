@@ -196,12 +196,6 @@ impl ApplicationHandler for Host {
                 .expect("click-through window");
         }
         let mut viewport = Viewport::new();
-        #[cfg(feature = "fixed-cost")]
-        {
-            let forwarding = std::env::var("BENCH_SURFACE_FORWARDING").as_deref() != Ok("0");
-            viewport.set_surface_forwarding_enabled(forwarding);
-            fixed::set_surface_forwarding(forwarding);
-        }
         // Outside the fixed suite a compact window only needs the observer
         // to report its first presentation.
         #[cfg(feature = "fixed-cost")]

@@ -96,17 +96,3 @@ fn child_clip_scope_is_required_when_child_overflows_inner_rect() {
         .collect();
     assert!(parent_ref.should_clip_children(&overflow_child_indices, inner_radii, &arena));
 }
-
-#[test]
-#[should_panic(expected = "one render target cannot mix logical and target-physical scissors")]
-fn one_build_state_rejects_cross_space_scissor_intersection() {
-    let mut ctx = UiBuildContext::new(20, 20, wgpu::TextureFormat::Bgra8Unorm, 1.0);
-    ctx.push_graphics_pass_scissor(Some(
-        crate::view::render_pass::render_target::GraphicsPassScissor::Logical([0, 0, 10, 10]),
-    ));
-    ctx.push_graphics_pass_scissor(Some(
-        crate::view::render_pass::render_target::GraphicsPassScissor::TargetPhysical([
-            0, 0, 10, 10,
-        ]),
-    ));
-}

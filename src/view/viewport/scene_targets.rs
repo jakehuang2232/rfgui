@@ -50,7 +50,12 @@ impl Viewport {
     }
 
     pub(crate) fn finish_scene_targets(&mut self, submitted: bool) {
-        let released = self.frame.scene_targets.end(submitted);
+        self.frame.scene_targets.end(submitted);
+    }
+
+    /// Makes room for what the open frame needs.
+    pub(super) fn release_unshown_scene_targets(&mut self) {
+        let released = self.frame.scene_targets.release_unshown();
         self.release_scene_targets(released);
     }
 
@@ -72,7 +77,7 @@ impl Viewport {
 
     fn release_scene_targets(&mut self, textures: Vec<TargetTexture>) {
         for texture in textures {
-            self.release_persistent_render_target_pair(texture.into());
+            self.release_persistent_render_target(texture.into());
         }
     }
 }

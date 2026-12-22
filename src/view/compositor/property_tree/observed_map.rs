@@ -89,19 +89,13 @@ impl<K: Copy + Eq + Hash, V> ObservedMap<K, V> {
         self.write(*key);
         Some(value)
     }
+    #[cfg(test)]
     pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         if !self.values.contains_key(key) {
             return None;
         }
         self.write(*key);
         self.values.get_mut(key)
-    }
-    pub(crate) fn values_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, K, V> {
-        let keys = self.values.keys().copied().collect::<Vec<_>>();
-        for key in keys {
-            self.write(key);
-        }
-        self.values.values_mut()
     }
     // Read-only predicates cannot conceal a write to a retained value.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {

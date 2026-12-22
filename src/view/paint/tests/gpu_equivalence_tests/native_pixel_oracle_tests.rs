@@ -1,4 +1,67 @@
+use super::scene_renderer::{BUDGET, SceneRenderer, small_view};
 use super::*;
+
+/// The pixels outlive the element and its image: the recording holds them.
+fn artifact_image_pixels(
+    gpu: &NativeGpu,
+    pixels: Arc<[u8]>,
+    fit: crate::view::ImageFit,
+    sampling: crate::view::ImageSampling,
+    opacity: f32,
+    decorated: bool,
+) -> Result<Vec<u8>, String> {
+    let (arena, roots) = if decorated {
+        prepared_image_fixture(pixels, fit, sampling, opacity)
+    } else {
+        bare_image_fixture(pixels, fit, sampling, opacity)
+    };
+    let (properties, generations) = sync_identity(&arena, &roots);
+    let artifact = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
+    let image_asset_id = artifact.ops.iter().find_map(|op| match op {
+        PaintOp::PreparedImage(prepared) => match prepared.upload.id {
+            crate::view::sampled_texture::SampledTextureId::Image(asset_id) => Some(asset_id),
+            crate::view::sampled_texture::SampledTextureId::SvgRaster(_) => None,
+        },
+        _ => None,
+    });
+    drop(arena);
+    if let Some(asset_id) = image_asset_id {
+        crate::view::image_resource::remove_image_entry_for_test(asset_id);
+    }
+    let view = small_view([0.0; 2], None);
+    let (pixels, _) = SceneRenderer::new([0.0; 4]).draw(gpu, &artifact, &view, BUDGET)?;
+    Ok(pixels)
+}
+
+fn validate_nearest_fill_image_anchors(
+    pixels: &[u8],
+    path: &str,
+    adapter: &str,
+) -> Result<(), String> {
+    for (x, y, expected, source) in [
+        (5, 5, [255, 0, 0, 255], "top-left opaque red"),
+        (40, 5, [0, 255, 0, 128], "top-right half-alpha green"),
+        (5, 25, [0, 0, 255, 255], "bottom-left opaque blue"),
+        (
+            40,
+            25,
+            [255, 255, 0, 64],
+            "bottom-right quarter-alpha yellow",
+        ),
+    ] {
+        let actual = pixel_at(pixels, x, y)?;
+        if actual
+            .iter()
+            .zip(expected)
+            .any(|(actual, expected)| actual.abs_diff(expected) > 1)
+        {
+            return Err(format!(
+                "prepared-image/{path} {source} anchor is wrong on {adapter}: actual={actual:?}, expected={expected:?}"
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Each corner texel of the 2x2 pattern is sampled alone near its image
 /// corner, so even linear filtering reads it unblended there, and owner
@@ -49,15 +112,13 @@ fn native_prepared_image_2x2_fit_sampling_alpha_and_arena_drop_match_oracles() -
     let pixels: Arc<[u8]> = Arc::from([
         255_u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 64,
     ]);
-    let fill = render(
-        artifact_image_graph(
-            pixels.clone(),
-            crate::view::ImageFit::Fill,
-            crate::view::ImageSampling::Nearest,
-            1.0,
-            false,
-        )?,
-        &gpu,
+    let fill = artifact_image_pixels(
+        gpu,
+        pixels.clone(),
+        crate::view::ImageFit::Fill,
+        crate::view::ImageSampling::Nearest,
+        1.0,
+        false,
     )?;
     validate_nearest_fill_image_anchors(&fill, "artifact", &adapter)?;
     // Contain centers a 31-pixel square in the 47x31 box, leaving letterbox
@@ -79,10 +140,7 @@ fn native_prepared_image_2x2_fit_sampling_alpha_and_arena_drop_match_oracles() -
         ),
     ] {
         let case = format!("prepared-image-{fit:?}-{sampling:?}-{opacity}");
-        let artifact = render(
-            artifact_image_graph(pixels.clone(), fit, sampling, opacity, false)?,
-            &gpu,
-        )?;
+        let artifact = artifact_image_pixels(gpu, pixels.clone(), fit, sampling, opacity, false)?;
         validate_opacity_corner_anchors(&artifact, anchors, opacity, &case, &adapter)?;
         if let Some([x, y]) = letterbox {
             assert_pixel_near(
@@ -109,15 +167,13 @@ fn native_prepared_image_semantics_have_independent_pixel_oracles() -> Result<()
         255_u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 64,
     ]);
 
-    let contain = render(
-        artifact_image_graph(
-            pattern.clone(),
-            crate::view::ImageFit::Contain,
-            crate::view::ImageSampling::Nearest,
-            1.0,
-            false,
-        )?,
-        &gpu,
+    let contain = artifact_image_pixels(
+        gpu,
+        pattern.clone(),
+        crate::view::ImageFit::Contain,
+        crate::view::ImageSampling::Nearest,
+        1.0,
+        false,
     )?;
     assert_pixel_near(&contain, 2, 15, [0, 0, 0, 0], 0, "contain letterbox")?;
     for (x, y, expected, name) in [
@@ -129,15 +185,13 @@ fn native_prepared_image_semantics_have_independent_pixel_oracles() -> Result<()
         assert_pixel_near(&contain, x, y, expected, 1, name)?;
     }
 
-    let cover = render(
-        artifact_image_graph(
-            pattern.clone(),
-            crate::view::ImageFit::Cover,
-            crate::view::ImageSampling::Nearest,
-            1.0,
-            false,
-        )?,
-        &gpu,
+    let cover = artifact_image_pixels(
+        gpu,
+        pattern.clone(),
+        crate::view::ImageFit::Cover,
+        crate::view::ImageSampling::Nearest,
+        1.0,
+        false,
     )?;
     for (x, y, expected, name) in [
         (5, 4, [255, 0, 0, 255], "cover cropped top-left"),
@@ -148,29 +202,25 @@ fn native_prepared_image_semantics_have_independent_pixel_oracles() -> Result<()
         assert_pixel_near(&cover, x, y, expected, 1, name)?;
     }
 
-    let half_opacity = render(
-        artifact_image_graph(
-            Arc::from([
-                255_u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
-            ]),
-            crate::view::ImageFit::Fill,
-            crate::view::ImageSampling::Nearest,
-            0.5,
-            false,
-        )?,
-        &gpu,
+    let half_opacity = artifact_image_pixels(
+        gpu,
+        Arc::from([
+            255_u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+        ]),
+        crate::view::ImageFit::Fill,
+        crate::view::ImageSampling::Nearest,
+        0.5,
+        false,
     )?;
     assert_pixel_near(&half_opacity, 11, 10, [255, 0, 0, 128], 1, "opacity output")?;
 
-    let linear = render(
-        artifact_image_graph(
-            pattern,
-            crate::view::ImageFit::Fill,
-            crate::view::ImageSampling::Linear,
-            1.0,
-            false,
-        )?,
-        &gpu,
+    let linear = artifact_image_pixels(
+        gpu,
+        pattern,
+        crate::view::ImageFit::Fill,
+        crate::view::ImageSampling::Linear,
+        1.0,
+        false,
     )?;
     assert_pixel_near(
         &linear,
@@ -181,17 +231,15 @@ fn native_prepared_image_semantics_have_independent_pixel_oracles() -> Result<()
         "linear four-texel interpolation",
     )?;
 
-    let decorated = render(
-        artifact_image_graph(
-            Arc::from([
-                0_u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
-            ]),
-            crate::view::ImageFit::Contain,
-            crate::view::ImageSampling::Nearest,
-            1.0,
-            true,
-        )?,
-        &gpu,
+    let decorated = artifact_image_pixels(
+        gpu,
+        Arc::from([
+            0_u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+        ]),
+        crate::view::ImageFit::Contain,
+        crate::view::ImageSampling::Nearest,
+        1.0,
+        true,
     )?;
     assert_pixel_near(&decorated, 0, 0, [0, 0, 0, 0], 0, "decorated outside")?;
     assert_pixel_near(

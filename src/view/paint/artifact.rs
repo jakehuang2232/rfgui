@@ -138,7 +138,7 @@ pub(crate) struct PaintOwnerSnapshot {
     pub(crate) snap: PaintOwnerSnap,
 }
 
-/// Where an owner meets the pixel grid. Recording never snaps: the compiler
+/// Where an owner meets the pixel grid. Recording never snaps: drawing
 /// applies each owner's snap along the owner chain, so an owner paints at its
 /// parent's snapped paint offset plus its own snap corrections.
 ///
@@ -161,7 +161,7 @@ impl PaintOwnerSnap {
 
     /// The snap of `host`, relative to the layout frame `frame`. A point that
     /// does not return exactly to itself from that frame is kept in viewport
-    /// space instead, so the compiler snaps the very value layout produced.
+    /// space instead, so drawing snaps the very value layout produced.
     pub(crate) fn observe<H: crate::view::base_component::ElementTrait + ?Sized>(
         host: &H,
         arena: &crate::view::node_arena::NodeArena,
@@ -207,8 +207,8 @@ pub(crate) struct PaintOwnerPropertyStateSnapshot {
     /// Persistent identity for this owner across frames. This lives beside
     /// the owner's property endpoints rather than on [`PaintOwnerSnapshot`]
     /// so the lightweight topology store does not become a second identity
-    /// authority. A retained surface key still combines this value with its
-    /// surface role; `stable_id` alone is not a complete persistent key.
+    /// authority. A persistent texture key still combines this value
+    /// with what the texture is for; `stable_id` alone is not a complete key.
     pub(crate) stable_id: u64,
     pub(crate) paint: PropertyTreeState,
     pub(crate) descendants: PropertyTreeState,
@@ -221,10 +221,10 @@ pub(crate) enum PaintChunkFrame {
     /// Relative to the origin of the layout frame named by the chunk's
     /// `properties.layout_position`: the owner's own frame, or the nearest
     /// ancestor's for a host without one. Translating that frame leaves the
-    /// chunk unchanged; the compiler places it at the frame's derived origin.
+    /// chunk unchanged; drawing places it at the frame's origin.
     Layout,
-    /// Viewport space: hosts without a layout frame, and every chunk once the
-    /// compiler has placed it.
+    /// Viewport space: hosts without a layout frame, and every chunk that
+    /// has been placed.
     Viewport,
 }
 
@@ -242,19 +242,6 @@ pub(crate) struct PaintChunk {
     /// remains baked in Phase 4, so composite/topology revisions are part of
     /// the content key even though the eventual compositor will split them.
     pub(crate) content_revision: PaintContentRevision,
-    pub(crate) payload_identity: PaintPayloadIdentity,
-}
-
-/// Artifact-space identity for one raster-bearing chunk.
-///
-/// This deliberately carries no retained-policy or component grammar. Durable
-/// consumers use it to freeze the generic chunk facts that must survive
-/// preparation without retaining the complete artifact.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PaintChunkRasterIdentity {
-    pub(crate) id: PaintChunkId,
-    pub(crate) owner: NodeKey,
-    pub(crate) bounds_bits: [u32; 4],
     pub(crate) payload_identity: PaintPayloadIdentity,
 }
 
@@ -518,7 +505,7 @@ pub(crate) enum PaintChunkRole {
     FocusRing,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PaintOp {
     DrawRect(DrawRectOp),
     PreparedInlineIfcDecoration(Arc<PreparedInlineIfcDecorationOp>),
@@ -539,13 +526,13 @@ impl PaintOp {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DrawRectOp {
     pub(crate) params: RectPassParams,
     pub(crate) mode: RectRenderMode,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedInlineIfcDecorationOp {
     pub(crate) descriptor: PreparedInlineIfcDecorationDescriptor,
     pub(crate) fill: RectPassParams,
@@ -553,7 +540,7 @@ pub(crate) struct PreparedInlineIfcDecorationOp {
     identity: PreparedInlineIfcDecorationIdentity,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedInlineIfcDecorationDescriptor {
     pub(crate) source: u64,
     pub(crate) line_index: usize,
@@ -719,7 +706,7 @@ impl PreparedInlineIfcRectIdentity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedShadowOp {
     pub(crate) shape: ShadowShape,
     pub(crate) params: ShadowParams,
@@ -797,7 +784,7 @@ pub(crate) struct PreparedShadowIdentity {
 /// One indivisible, fixed-order scrollbar overlay. Keeping the two shadows
 /// and two fills behind one typed op prevents generic shadow/rect grammar from
 /// being widened for the retained scroll-host canary.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedScrollbarOverlayOp {
     pub(crate) track_shadow: PreparedScrollbarShadowOp,
     pub(crate) track: DrawRectOp,
@@ -807,7 +794,7 @@ pub(crate) struct PreparedScrollbarOverlayOp {
     identity: PreparedScrollbarOverlayIdentity,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct PreparedScrollbarAxisOp {
     track_shadow: PreparedScrollbarShadowOp,
     track: DrawRectOp,
@@ -815,7 +802,7 @@ struct PreparedScrollbarAxisOp {
     thumb: DrawRectOp,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedScrollbarShadowOp {
     pub(crate) shape: ShadowShape,
     pub(crate) params: ShadowParams,
@@ -1014,23 +1001,8 @@ impl PreparedScrollbarOverlayOp {
         Some(translated)
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_baked_opacity(&self, expected_bits: u32) -> bool {
-        self.track_shadow.params.opacity.to_bits() == expected_bits
-            && self.track.params.opacity.to_bits() == expected_bits
-            && self.thumb_shadow.params.opacity.to_bits() == expected_bits
-            && self.thumb.params.opacity.to_bits() == expected_bits
-            && self.secondary.as_deref().is_none_or(|axis| {
-                axis.track_shadow.params.opacity.to_bits() == expected_bits
-                    && axis.track.params.opacity.to_bits() == expected_bits
-                    && axis.thumb_shadow.params.opacity.to_bits() == expected_bits
-                    && axis.thumb.params.opacity.to_bits() == expected_bits
-            })
-    }
-
-    /// Rebuilds the frozen overlay identity after the surface raster planner
-    /// removes the owner-local opacity that will be applied by the composite
-    /// edge. Every primitive participates; a partially neutralized overlay is
+    /// Rebuilds the frozen overlay identity after the owner-local opacity
+    /// is taken out, because its group applies it. Every primitive participates; a partially neutralized overlay is
     /// not representable.
     pub(crate) fn with_baked_opacity(&self, opacity: f32) -> Option<Self> {
         if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
@@ -1167,6 +1139,13 @@ pub(crate) struct PreparedTextOp {
     identity: PreparedTextIdentity,
 }
 
+impl PartialEq for PreparedTextOp {
+    fn eq(&self, other: &Self) -> bool {
+        // The identity is everything the parameters say.
+        Arc::ptr_eq(&self.params, &other.params) || self.identity == other.identity
+    }
+}
+
 impl PreparedTextOp {
     pub(crate) fn new(params: impl Into<Arc<TextPassPreparedParams>>) -> Option<Self> {
         let params = params.into();
@@ -1176,21 +1155,12 @@ impl PreparedTextOp {
         Some(Self { params, identity })
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_baked_opacity(&self, expected_bits: u32) -> bool {
-        self.params
-            .staging_input
-            .glyphs
-            .iter()
-            .all(|glyph| glyph.paint.opacity.to_bits() == expected_bits)
-    }
-
     pub(crate) fn frozen_identity(&self) -> PreparedTextIdentity {
         self.identity.clone()
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedImageOp {
     pub(crate) params: TextureCompositeParams,
     pub(crate) upload: SampledTextureUpload,
@@ -1200,7 +1170,7 @@ pub(crate) struct PreparedImageOp {
 /// artifact. SVG keeps a distinct op/identity from Image even though both
 /// currently compile to `TextureCompositePass`; the typed boundary prevents
 /// the two asset namespaces from becoming interchangeable by accident.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedSvgOp {
     pub(crate) params: TextureCompositeParams,
     pub(crate) upload: SampledTextureUpload,
@@ -1228,19 +1198,9 @@ pub(crate) struct TextSelectionPayloadIdentity {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaintArtifactContractViolation {
-    CompositeOwner,
-    CompositeBounds,
-    CompositeClip,
-    CompositePayload,
     SelectionRange,
     SelectionColor,
     SelectionRectIdentity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PaintArtifactContractRejection {
-    pub(crate) owner: NodeKey,
-    pub(crate) violation: PaintArtifactContractViolation,
 }
 
 /// Component-independent source facts for one text-selection underlay.
@@ -1295,7 +1255,7 @@ impl PaintTextContentSource {
 ///
 /// This intentionally contains neither the component's exact-shape grammar
 /// nor layout/measure internals. The exact admission remains a transient
-/// selector predicate; recorder and compiler consume only the owner topology
+/// selector predicate; the recorder consumes only the owner topology
 /// and projection geometry that the emitted artifact must reproduce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PaintAtomicProjectionArtifactSource {
@@ -1856,7 +1816,6 @@ impl PaintPayloadIdentity {
     }
 
     /// Canonical ordered identity for generic rectangle-only paint phases.
-    /// Cardinality and role-specific grammar remain compiler authority.
     pub(crate) fn prepared_rects<'a>(
         rects: impl IntoIterator<Item = &'a DrawRectOp>,
     ) -> Option<Self> {
@@ -2214,7 +2173,7 @@ pub(crate) use layout_frame::{artifact_plan_in_layout_frame, metadata_plan_in_la
 #[cfg(test)]
 mod prepared_text_identity_tests;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedGpuOp {
     pub(crate) params: TextureCompositeParams,
     pub(crate) source: crate::view::gpu_paint::GpuPaintSource,

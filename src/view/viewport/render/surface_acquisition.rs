@@ -107,6 +107,8 @@ impl Viewport {
         format: wgpu::TextureFormat,
     ) -> Result<(), String> {
         self.prepare_offscreen_test_frame(device, queue, width, height, format)?;
+        // The texture is a new one.
+        self.frame.shown_background = None;
         self.acquire_frame_surface()
             .then_some(())
             .ok_or_else(|| "offscreen acquisition failed".into())

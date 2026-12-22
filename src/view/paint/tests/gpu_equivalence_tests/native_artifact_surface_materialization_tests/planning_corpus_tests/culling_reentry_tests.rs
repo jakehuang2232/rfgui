@@ -89,7 +89,6 @@ fn culled_scroll_descendant_and_deferred_scope_record_from_live_layout() {
         1,
         "late content is recorded exactly once"
     );
-    prepare(artifact, 1.0, [0.0; 2]);
 }
 
 #[test]
@@ -102,7 +101,7 @@ fn native_scroll_culling_reentry_and_deferred_pixels() -> Result<(), String> {
         let mut viewport = Viewport::new();
         viewport.install_single_viewport_scene_for_test(arena, root);
         // Each changed placement is followed by a truly unchanged frame.
-        // Re-entry must not reuse a raster missing the formerly culled red.
+        // Re-entry must show the formerly culled red.
         for (frame, scroll) in [0.0, 0.0, 160.0, 160.0, 0.0, 0.0].into_iter().enumerate() {
             get_element_mut::<Element>(viewport.node_arena(), root)
                 .set_scroll_offset((0.0, scroll));
@@ -147,13 +146,12 @@ fn native_scroll_culling_reentry_and_deferred_pixels() -> Result<(), String> {
                     &pixels[at..at + 4]
                 );
             }
-            assert!(!observed.actions.is_empty());
             if frame % 2 == 1 {
                 assert!(
                     observed
                         .actions
                         .iter()
-                        .all(|a| *a == RetainedSurfaceCompileAction::Reuse),
+                        .all(|a| *a == DebugSurfaceAction::Reuse),
                     "warm {frame}: {:?}",
                     observed.actions
                 );
@@ -289,7 +287,7 @@ fn native_nested_deferred_zero_size_reentry_preserves_late_order() -> Result<(),
                     observed
                         .actions
                         .iter()
-                        .all(|a| *a == RetainedSurfaceCompileAction::Reuse)
+                        .all(|a| *a == DebugSurfaceAction::Reuse)
                 );
             }
         }

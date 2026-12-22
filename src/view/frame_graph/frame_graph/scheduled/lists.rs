@@ -231,7 +231,6 @@ impl FrameGraph {
     }
 
     fn list_mut(&mut self, TargetId(id): TargetId) -> Option<&mut CommandList> {
-        self.compiled = false;
         let lists = &mut self.command_lists;
         let list = lists.targets.get_mut(id as usize);
         lists.lost_command |= list.is_none();
@@ -337,4 +336,26 @@ impl FrameGraph {
             _ => false,
         }
     }
+}
+
+/// The descriptors of a color target and of the depth/stencil that goes with it.
+fn transient_target_texture_descriptors(color: TextureDesc) -> (TextureDesc, TextureDesc) {
+    let depth_label = color
+        .label()
+        .map(|label| format!("{label} / Depth-Stencil"))
+        .unwrap_or_else(|| "Offscreen Depth-Stencil".to_string());
+    let depth = TextureDesc::new(
+        color.width(),
+        color.height(),
+        wgpu::TextureFormat::Depth24PlusStencil8,
+        wgpu::TextureDimension::D2,
+    )
+    .with_usage(wgpu::TextureUsages::RENDER_ATTACHMENT)
+    .with_sample_count(color.sample_count())
+    .with_label(depth_label);
+    let depth = match color.raster_scale() {
+        Some(scale) => depth.with_raster_scale(scale),
+        None => depth,
+    };
+    (color, depth)
 }

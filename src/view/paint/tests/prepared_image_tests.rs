@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn prepared_image_fill_preserves_payload_after_arena_drop() {
+fn decorated_image_records_its_decoration_before_the_image() {
     let pixels: Arc<[u8]> = Arc::from([
         255_u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 64,
     ]);
@@ -24,74 +24,11 @@ fn prepared_image_fill_preserves_payload_after_arena_drop() {
             PaintOp::PreparedImage(_)
         ]
     ));
-    drop(artifact_arena);
-
-    let recorded = compiled_whole_frame_graph(&artifact)
-        .test_compile_snapshot()
-        .unwrap();
-    let recorded_images = recorded
-        .pass_payloads()
-        .iter()
-        .filter(|pass| {
-            matches!(
-                pass,
-                FramePassTestPayload::TextureComposite(texture) if texture.sampled_source.is_some()
-            )
-        })
-        .count();
-    assert_eq!(recorded_images, 1);
-}
-
-#[test]
-fn undecorated_prepared_image_fit_sampling_opacity_scale_and_format_compile_strictly() {
-    let pixels: Arc<[u8]> = Arc::from([
-        255_u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 64,
-    ]);
-    for (fit, sampling, opacity, config) in [
-        (
-            crate::view::ImageFit::Fill,
-            crate::view::ImageSampling::Linear,
-            1.0,
-            PaintParityConfig::default(),
-        ),
-        (
-            crate::view::ImageFit::Contain,
-            crate::view::ImageSampling::Nearest,
-            0.4,
-            PaintParityConfig {
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                scale_factor: 1.5,
-                ..PaintParityConfig::default()
-            },
-        ),
-        (
-            crate::view::ImageFit::Cover,
-            crate::view::ImageSampling::Linear,
-            0.0,
-            PaintParityConfig {
-                scale_factor: 2.0,
-                ..PaintParityConfig::default()
-            },
-        ),
-    ] {
-        let (artifact_arena, artifact_roots) =
-            bare_image_fixture(pixels.clone(), fit, sampling, opacity);
-        let (properties, generations) = sync_identity(&artifact_arena, &artifact_roots);
-        let artifact =
-            whole_frame_artifact(&artifact_arena, &artifact_roots, &properties, &generations);
-        assert!(matches!(
-            artifact.ops.as_slice(),
-            [PaintOp::PreparedImage(_)]
-        ));
-        drop(artifact_arena);
-        let mut artifact_graph = compiled_whole_frame_graph_with_config(&artifact, config);
-        let _ = strict_paint_snapshot(&mut artifact_graph, config);
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn recorder_compiles_real_image_and_svg_descendants_with_parent_contents_clip() {
+fn image_and_svg_descendants_draw_within_the_contents_clip_of_their_parent() {
     const SCISSOR: [u32; 4] = [2, 3, 20, 10];
     const SVG_CONTENT: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='18'><rect width='24' height='18' fill='#22c55e'/></svg>";
 
@@ -179,11 +116,11 @@ fn recorder_compiles_real_image_and_svg_descendants_with_parent_contents_clip() 
         }] if *id == expected_clip && *owner == parent
     ));
 
-    let mut graph = compiled_whole_frame_graph(&artifact);
-    let _ = strict_paint_snapshot(&mut graph, PaintParityConfig::default());
-    let snapshots = graph.test_texture_composite_snapshots();
-    assert_eq!(snapshots.len(), 2);
-    assert!(snapshots.iter().all(|snapshot| {
-        snapshot.explicit_scissor_rect.is_none() && snapshot.effective_scissor_rect == Some(SCISSOR)
-    }));
+    let draws = root_draws(&artifact, None);
+    assert_eq!(draws.len(), 2);
+    assert!(
+        draws
+            .iter()
+            .all(|(_, state)| state.scissor == Some(SCISSOR))
+    );
 }

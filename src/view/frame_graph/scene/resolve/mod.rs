@@ -22,9 +22,10 @@ use super::bounds::{Bounds, moved};
 use super::groups::{GroupId, GroupRefs, SegmentFrame, SnapNodeId};
 use super::snap_chain::SnapChain;
 use crate::view::base_component::paint_offset_after_owner_snap;
+#[cfg(test)]
+use crate::view::compositor::property_tree::LayoutPositionNodeId;
 use crate::view::compositor::property_tree::{
-    ClipBehavior, ClipNodeId, ClipNodeRole, EffectNodeId, LayoutPositionNodeId, ScrollNodeId,
-    TransformNodeId, VisualOffsetNodeId,
+    ClipBehavior, ClipNodeId, ClipNodeRole, EffectNodeId, ScrollNodeId, TransformNodeId,
 };
 use crate::view::node_arena::NodeKey;
 use chain::ChainMemo;
@@ -46,6 +47,7 @@ pub(crate) struct Resolver<'a, P> {
     /// By the clip each chain stops below.
     folded_clips: FxHashMap<Option<ClipNodeId>, ChainMemo<ClipNodeId, FoldedClip>>,
     root_replaces: ChainMemo<ClipNodeId, Option<ClipNodeId>>,
+    nearest_replaces: ChainMemo<ClipNodeId, Option<ClipNodeId>>,
     transforms: FxHashMap<TransformNodeId, Resolved<ResolvedTransform>>,
 }
 
@@ -82,21 +84,19 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
             placed_clips: FxHashMap::default(),
             folded_clips: FxHashMap::default(),
             root_replaces: ChainMemo::default(),
+            nearest_replaces: ChainMemo::default(),
             transforms: FxHashMap::default(),
         }
     }
 
     /// The owner's position without any visual offset of its own.
+    #[cfg(test)]
     pub(crate) fn layout_position(&mut self, id: LayoutPositionNodeId) -> Resolved<Vec2> {
         self.positions.layout_position(id)
     }
 
-    /// The visual offsets of the owner and everything above it.
-    pub(crate) fn visual_offset(&mut self, id: VisualOffsetNodeId) -> Resolved<Vec2> {
-        self.positions.visual_offset(id)
-    }
-
     /// Where the origin of the owner's layout frame lands.
+    #[cfg(test)]
     pub(crate) fn frame_origin(&mut self, owner: NodeKey) -> Resolved<Vec2> {
         self.positions.frame_origin(owner)
     }
@@ -221,6 +221,7 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
     }
 
     /// One clip in the viewport, regardless of the clips above it.
+    #[cfg(test)]
     pub(crate) fn placed_clip(&mut self, id: ClipNodeId) -> Resolved<PlacedClip> {
         clip::place(&mut self.placed_clips, &mut self.positions, id)
     }
@@ -256,7 +257,7 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
     /// The clip a chain hangs from, when it replaces everything above it:
     /// that of an element painted late, fixed to the viewport. Nothing any of
     /// its ancestors is clipped by applies to it. A clip that replaces but
-    /// has a parent belongs where it is.
+    /// has a parent, or moves with its owner, belongs where it is.
     pub(crate) fn root_replace(
         &mut self,
         leaf: Option<ClipNodeId>,
@@ -272,10 +273,36 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
                 Ok((node, node.parent))
             },
             |root, id, node| {
-                let replaces = node.behavior == ClipBehavior::Replace;
+                let replaces =
+                    node.behavior == ClipBehavior::Replace && !node.geometry.is_owner_local();
                 Ok(match node.parent {
                     Some(_) => root,
                     None => replaces.then_some(id),
+                })
+            },
+        )
+    }
+
+    /// The first clip on the way up that replaces everything above it. No
+    /// clip above that one applies.
+    pub(crate) fn nearest_replace(
+        &mut self,
+        leaf: Option<ClipNodeId>,
+    ) -> Resolved<Option<ClipNodeId>> {
+        let (Some(leaf), properties) = (leaf, self.properties) else {
+            return Ok(None);
+        };
+        self.nearest_replaces.resolve(
+            leaf,
+            None,
+            |id| {
+                let node = properties::clip(properties, id)?;
+                Ok((node.behavior, clip::above(properties, id)?))
+            },
+            |nearest, id, behavior| {
+                Ok(match behavior {
+                    ClipBehavior::Replace => Some(id),
+                    ClipBehavior::Intersect => nearest,
                 })
             },
         )

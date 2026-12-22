@@ -1,4 +1,4 @@
-// C-1.2d: Ready payload and decoration share the owner's composition scope.
+// Ready payload and decoration share the owner's composition scope.
 // Geometry and opaque-source-over-background determine expected pixels;
 // no readback is an oracle. Keep failures visible until the renderer is
 // fixed. SVG's initial acquisition frame is setup, not Ready acceptance.
@@ -198,9 +198,9 @@ fn run_ready_owner_scope(svg: bool, dpr: u32) -> Result<(), String> {
             // The owner's own clip applies when its surface composites, so
             // adding it at frame 6 rasters nothing new either.
             if frame == 0 {
-                RetainedSurfaceCompileAction::Reraster
+                DebugSurfaceAction::Reraster
             } else {
-                RetainedSurfaceCompileAction::Reuse
+                DebugSurfaceAction::Reuse
             },
         );
     }

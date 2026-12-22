@@ -7,12 +7,12 @@ use super::error::{AttachmentMismatch, ScheduleError};
 use super::input::*;
 use super::order::ExecuteStep;
 use super::schedule;
+use crate::view::frame_graph::TextureDesc;
 use crate::view::frame_graph::frame_graph::{
     AttachmentLoadOp, AttachmentStoreOp, ColorAlphaEffect, CopyConversion,
     GraphicsColorAttachmentOps, PassKind, ResourceLifetime, ResourceUsage, SurfaceDesc,
     TextureAspectState,
 };
-use crate::view::frame_graph::{BufferDesc, TextureDesc};
 
 mod attachment_tests;
 mod cache_tests;
@@ -88,12 +88,7 @@ impl Scene {
 
     /// A buffer that already has contents.
     fn buffer(&mut self) -> ResourceId {
-        let desc = BufferDesc {
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE,
-            label: None,
-        };
-        self.resource(ResourceDesc::Buffer(desc), ResourceLifetime::Persistent)
+        self.resource(ResourceDesc::Buffer, ResourceLifetime::Persistent)
     }
 
     fn target(

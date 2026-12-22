@@ -1,9 +1,9 @@
 use super::*;
 use crate::style::Opacity;
 
-mod viewport_tests;
-mod ime_lifecycle_tests;
 mod alignment_tests;
+mod ime_lifecycle_tests;
+mod viewport_tests;
 
 const EXTENT: [u32; 2] = [320, 240];
 
@@ -14,8 +14,6 @@ impl Drop for TextGpuCleanup {
     }
 }
 
-// These gates exercise generic recording/planning/execution, independently of
-// the production frame entry, which viewport_tests exercises separately.
 // Expected caret coordinates come from layout's navigation geometry, not a
 // recorded op or a readback. Glyph shapes remain font-dependent.
 fn fixture(case: u8) -> (NodeArena, Vec<NodeKey>, [f32; 2]) {
@@ -120,8 +118,7 @@ fn check_pixels(pixels: &[u8], caret: [f32; 2], dpr: u32, case: u8) {
     // The rectangle raster contract uses a one-physical-pixel smoothstep
     // around its signed edge distance. A 1px-wide caret has no fully covered
     // DPR1 sample: at its center coverage is 0.84375, not 1.0. Derive the
-    // expected alpha from layout geometry and RGBA8/group quantization; do
-    // not use another renderer's pixels or assume area-conserving box AA.
+    // expected alpha from layout geometry and RGBA8/group quantization.
     let center = (x as f32 + 0.5) / dpr as f32;
     let distance = (center - (caret[0] + 0.5)).abs() - 0.5;
     let aa = 1.0 / dpr as f32;
@@ -143,132 +140,5 @@ fn check_pixels(pixels: &[u8], caret: [f32; 2], dpr: u32, case: u8) {
         &pixels[..4],
         &[0, 0, 0, 0],
         "outside content must be transparent"
-    );
-}
-
-fn run() -> Result<(), String> {
-    let gpu = native_gpu_test_context()?;
-    let gpu = gpu.as_ref().unwrap();
-    let _cleanup = TextGpuCleanup;
-    // Empty caret, selection over spaces, plain IME, projected IME.
-    for case in 0..4 {
-        for dpr in [1_u32, 2] {
-            let (arena, roots, caret) = fixture(case);
-            let (properties, generations) = sync_identity(&arena, &roots);
-            let artifact =
-                record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
-            let mut viewport = Viewport::new();
-            // Recording has finished. No live layout, IME host, or projection
-            // authority is available during compilation/execution.
-            drop(arena);
-            for frame in 0..2 {
-                let (mut graph, ctx, target) =
-                    transformed_graph_prelude_with_size(dpr as f32, None, EXTENT.map(|v| v * dpr));
-                let context = ArtifactSurfaceRasterContext::new(
-                    dpr as f32,
-                    FORMAT,
-                    ctx.paint_offset(),
-                    None,
-                    [4096, 4096],
-                    8192,
-                    128 * 1024 * 1024,
-                )
-                .unwrap();
-                let plan = prepare_artifact_surface_raster_plan(artifact.clone(), context)
-                    .map_err(|error| format!("plan case {case}: {error:?}"))?;
-                assert_eq!(plan.nodes().len(), 1);
-                let frame_plan = seal_prepared_artifact_surface_frame(plan).map_err(|error| {
-                    format!("seal case {case}, DPR {dpr}, frame {frame}: {error:?}")
-                })?;
-                let owner = viewport.begin_retained_surface_frame_stage().unwrap();
-                let _ = take_last_production_actions_for_test();
-                emit_prepared_artifact_surface_frame_from_pool(
-                    &mut viewport,
-                    Some(owner),
-                    frame_plan,
-                    &mut graph,
-                    ctx,
-                );
-                let actions = take_last_production_actions_for_test();
-                add_present(&mut graph, &target)?;
-                let pixels = render_on_viewport_with_size(
-                    graph,
-                    gpu,
-                    &mut viewport,
-                    dpr as f32,
-                    FORMAT,
-                    EXTENT.map(|v| v * dpr),
-                )?;
-                check_pixels(&pixels, caret, dpr, case);
-                assert_eq!(
-                    actions,
-                    [if frame == 0 {
-                        RetainedSurfaceCompileAction::Reraster
-                    } else {
-                        RetainedSurfaceCompileAction::Reuse
-                    }]
-                );
-                assert!(viewport.finish_retained_surface_transaction_for_frame(Some(owner), true));
-            }
-        }
-    }
-    eprintln!(
-        "generic TextArea frozen IME/caret passed on {}",
-        gpu.label()
-    );
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires native hardware graphics adapter"]
-fn native_generic_text_area_frozen_ime_caret_and_reuse() -> Result<(), String> {
-    run()
-}
-
-#[test]
-fn generic_text_area_resident_span_uses_parent_edges_not_store_order() {
-    let (arena, roots, _) = fixture(3);
-    let (properties, generations) = sync_identity(&arena, &roots);
-    let artifact = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
-    assert!(
-        artifact
-            .owner_nodes
-            .iter()
-            .enumerate()
-            .any(|(i, snapshot)| snapshot.parent.is_some_and(|parent| {
-                artifact
-                    .owner_nodes
-                    .iter()
-                    .position(|candidate| candidate.owner == parent)
-                    .unwrap()
-                    > i
-            })),
-        "fixture must expose a transparent parent discovered after its paint child"
-    );
-    drop(arena);
-    let context = ArtifactSurfaceRasterContext::new(
-        1.0,
-        FORMAT,
-        [0.0, 0.0],
-        None,
-        [4096, 4096],
-        8192,
-        128 * 1024 * 1024,
-    )
-    .unwrap();
-    for reverse in [false, true] {
-        let mut reordered = artifact.clone();
-        if reverse {
-            reordered.owner_nodes.reverse();
-        }
-        let plan = prepare_artifact_surface_raster_plan(reordered, context).unwrap();
-        seal_prepared_artifact_surface_frame(plan)
-            .expect("parent edges define canonical resident topology");
-    }
-    let mut duplicate = artifact;
-    duplicate.owner_nodes.push(duplicate.owner_nodes[0]);
-    assert!(
-        prepare_artifact_surface_raster_plan(duplicate, context).is_err(),
-        "storage order tolerance must not admit duplicate owners"
     );
 }

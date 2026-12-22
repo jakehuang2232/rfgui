@@ -1,10 +1,14 @@
+use super::scene_renderer::{BUDGET, SceneRenderer, draw_and_reuse, small_view};
 use super::*;
 
-use crate::view::viewport::{
-    AutoArtifactSurfaceEmissionForTest, emit_retained_auto_artifact_surface_for_test,
-};
+/// Snaps to [4, -2] at one pixel per point.
+const HOST_OFFSET: [f32; 2] = [3.5, -2.25];
 
-type ArtifactScrollFixture = fn() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker);
+type Fixture = (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker);
+
+fn record((arena, root, properties, generations): Fixture) -> PaintArtifact {
+    record_surface_dag_frame_artifact(&arena, &[root], &properties, &generations)
+}
 
 pub(super) struct NativeArtifactTextThreadCacheCleanup;
 
@@ -14,42 +18,67 @@ impl Drop for NativeArtifactTextThreadCacheCleanup {
     }
 }
 
-pub(super) fn zero_offset_single_scroll_content_fixture()
--> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    scroll_scene_gpu_fixture(
-        ScrollSceneGpuCase {
-            offset_y: 0.0,
-            content_height: 300.0,
-
-            transition_local_y: 33.0,
-        },
-        GpuScrollbarCase::Hidden,
-    )
+fn set_position(element: &mut Element, x: f32, y: f32) {
+    element.layout_state.layout_position.x = x;
+    element.layout_state.layout_position.y = y;
+    element.layout_state.layout_inner_position.x = x;
+    element.layout_state.layout_inner_position.y = y;
+    element.layout_state.layout_flow_position.x = x;
+    element.layout_state.layout_flow_position.y = y;
+    element.layout_state.layout_flow_inner_position.x = x;
+    element.layout_state.layout_flow_inner_position.y = y;
+    element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
 }
 
-pub(super) fn offset_single_scroll_content_fixture()
--> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    scroll_scene_gpu_fixture(
-        ScrollSceneGpuCase {
-            offset_y: 13.0,
-            content_height: 300.0,
-
-            transition_local_y: 33.0,
-        },
-        GpuScrollbarCase::Hidden,
-    )
+fn nested_scroll_leaf_fixture(
+    outer_offset_y: f32,
+    inner_offset_y: f32,
+) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
+    let (arena, outer, inner, leaf, mut properties, mut generations) = nested_scroll_plan_fixture();
+    let host_origin = [10.0, 20.0];
+    {
+        let mut element = crate::view::test_support::get_element_mut::<Element>(&arena, outer);
+        set_position(&mut element, host_origin[0], host_origin[1]);
+        element.set_scroll_offset((0.0, outer_offset_y));
+        element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
+    }
+    {
+        let mut element = crate::view::test_support::get_element_mut::<Element>(&arena, inner);
+        set_position(
+            &mut element,
+            host_origin[0],
+            host_origin[1] - outer_offset_y,
+        );
+        element.set_scroll_offset((0.0, inner_offset_y));
+        element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
+    }
+    {
+        let target = [
+            host_origin[0],
+            host_origin[1] - outer_offset_y - inner_offset_y,
+        ];
+        let mut node = arena.get_mut(leaf).expect("nested leaf exists");
+        let bounds = node.element.box_model_snapshot();
+        node.element
+            .translate_in_place(target[0] - bounds.x, target[1] - bounds.y);
+        node.element
+            .clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
+    }
+    arena.refresh_subtree_dirty_cache(outer);
+    properties.sync(&arena, &[outer]);
+    generations.sync(&arena, &[outer], &properties);
+    assert_eq!(properties.scrolls.len(), 2);
+    (arena, outer, properties, generations)
 }
 
-pub(super) fn nested_multi_leaf_fixture()
--> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    let (mut arena, outer, mut properties, mut generations) =
-        nested_scroll_gpu_leaf_fixture(NestedScrollGpuLeafKind::Rect, 13.0, 9.0);
+fn nested_multi_leaf_fixture() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
+    let (mut arena, outer, mut properties, mut generations) = nested_scroll_leaf_fixture(13.0, 9.0);
     let inner = arena.children_of(outer)[0];
     assert_eq!(arena.children_of(inner).len(), 1);
 
     let mut extra = Element::new_with_id(0xc3_c320, 62.0, 12.0, 28.0, 24.0);
     extra.set_background_color_value(Color::rgb(32, 208, 104));
-    set_nested_scroll_gpu_position(&mut extra, 62.0, 12.0);
+    set_position(&mut extra, 62.0, 12.0);
     let extra = arena.insert(Node::new(Box::new(extra)));
     arena.set_parent(extra, Some(inner));
     arena.push_child(inner, extra);
@@ -62,200 +91,197 @@ pub(super) fn nested_multi_leaf_fixture()
     arena.refresh_subtree_dirty_cache(outer);
     properties.sync(&arena, &[outer]);
     generations.sync(&arena, &[outer], &properties);
-    assert_eq!(
-        arena.children_of(inner).len(),
-        2,
-        "the Artifact nested rect gate must contain two ordinary direct leaves"
-    );
+    assert_eq!(arena.children_of(inner).len(), 2, "two ordinary leaves");
     (arena, outer, properties, generations)
 }
 
-fn nested_inline_ifc_text_fixture() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
-    let (arena, outer, properties, generations) =
-        nested_scroll_unready_text_fixture_for_test(NestedTextFallbackKind::InlineIfcOwned);
-    let inner = arena.children_of(outer)[0];
-    let text = arena.children_of(inner)[0];
-    let text_node = arena.get(text).expect("nested IFC-owned Text");
-    let text_element = text_node
+fn layout_leaf(arena: &mut NodeArena, leaf: NodeKey) {
+    arena.with_element_taken(leaf, |element, arena| {
+        element.sync_arena(arena);
+        element.measure(
+            LayoutConstraints {
+                max_width: 100.0,
+                max_height: 600.0,
+                viewport_width: 640.0,
+                viewport_height: 480.0,
+                percent_base_width: Some(100.0),
+                percent_base_height: Some(600.0),
+            },
+            arena,
+        );
+        element.place(
+            LayoutPlacement {
+                parent_x: 10.0,
+                parent_y: 20.0,
+                visual_offset_x: 0.0,
+                visual_offset_y: 0.0,
+                available_width: 100.0,
+                available_height: 600.0,
+                viewport_width: 640.0,
+                viewport_height: 480.0,
+                percent_base_width: Some(100.0),
+                percent_base_height: Some(600.0),
+            },
+            arena,
+        );
+        element.clear_local_dirty_flags(crate::view::base_component::DirtyFlags::ALL);
+    });
+    arena.clear_arena_dirty_subtree(leaf, crate::view::base_component::DirtyFlags::ALL);
+}
+
+/// Text whose geometry belongs to an inline formatting context.
+fn nested_text_fixture() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
+    let (mut arena, outer, _, leaf, _, _) = nested_scroll_plan_fixture();
+    let mut text = Text::new_with_id(
+        0x1251_03,
+        0.0,
+        0.0,
+        100.0,
+        600.0,
+        "standalone nested retained text at a fractional origin",
+    );
+    text.set_font("sans-serif");
+    text.set_font_size(18.5);
+    text.set_color(Color::rgb(31, 91, 173));
+    text.set_opacity(1.0);
+    {
+        let mut node = arena.get_mut(leaf).unwrap();
+        *node.element = Box::new(text);
+    }
+    arena.refresh_stable_id_index();
+    layout_leaf(&mut arena, leaf);
+    let (paint_input, bounds) = {
+        let node = arena.get(leaf).unwrap();
+        let text = node.element.as_any().downcast_ref::<Text>().unwrap();
+        let bounds = node.element.box_model_snapshot();
+        (
+            text.shaped_context_for_test()
+                .unwrap()
+                .text_pass_paint_input(),
+            bounds,
+        )
+    };
+    arena
+        .get_mut(leaf)
+        .unwrap()
         .element
-        .as_any()
-        .downcast_ref::<Text>()
-        .expect("nested payload is Text");
-    assert!(
-        text_element
-            .inline_ifc_owned_paint_geometry_for_test()
-            .is_some(),
-        "the Artifact nested payload gate must contain IFC-owned Text geometry"
-    );
-    drop(text_node);
+        .as_any_mut()
+        .downcast_mut::<Text>()
+        .unwrap()
+        .install_inline_ifc_owned_geometry(
+            Vec::new(),
+            std::sync::Arc::new(paint_input),
+            crate::ui::Rect {
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+            },
+            crate::view::node_arena::NodeChange::Mutation,
+        );
+    arena.refresh_subtree_dirty_cache(outer);
+    let (properties, generations) = sync_identity(&arena, &[outer]);
     (arena, outer, properties, generations)
 }
 
-pub(super) fn production_artifact_scroll_fixture_graph(
-    viewport: &mut Viewport,
-    fixture: ArtifactScrollFixture,
-) -> Result<(FrameGraph, AutoArtifactSurfaceEmissionForTest), String> {
-    production_artifact_scroll_fixture_graph_with_paint_offset(viewport, fixture, [0.0, 0.0])
-}
+/// Red content that turns blue 33 pixels down, in a box at [8, 8, 48, 40].
+fn single_scroll_fixture(
+    offset_y: f32,
+) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
+    const ROOT_X: f32 = 8.0;
+    const ROOT_Y: f32 = 8.0;
+    const SCROLLPORT_WIDTH: f32 = 48.0;
+    const SCROLLPORT_HEIGHT: f32 = 40.0;
+    const CONTENT_HEIGHT: f32 = 300.0;
 
-fn production_artifact_scroll_fixture_graph_with_paint_offset(
-    viewport: &mut Viewport,
-    fixture: ArtifactScrollFixture,
-    paint_offset: [f32; 2],
-) -> Result<(FrameGraph, AutoArtifactSurfaceEmissionForTest), String> {
-    let (arena, root, properties, generations) = fixture();
-    production_artifact_scroll_arena_graph(
-        viewport,
-        &arena,
-        root,
-        &properties,
-        &generations,
-        paint_offset,
-    )
-}
-
-fn production_artifact_scroll_arena_graph(
-    viewport: &mut Viewport,
-    arena: &NodeArena,
-    root: NodeKey,
-    properties: &PropertyTrees,
-    generations: &PaintGenerationTracker,
-    paint_offset: [f32; 2],
-) -> Result<(FrameGraph, AutoArtifactSurfaceEmissionForTest), String> {
-    let roots = [root];
-    let (mut graph, mut ctx, target) = transformed_graph_prelude(1.0, None);
-    ctx.translate_paint_offset(paint_offset[0], paint_offset[1]);
-    let emission = emit_retained_auto_artifact_surface_for_test(
-        viewport,
-        &arena,
-        &roots,
-        &properties,
-        &generations,
-        &mut graph,
-        &ctx,
-    )?;
-    add_present(&mut graph, &target)?;
-    Ok((graph, emission))
-}
-
-fn relayout_and_sync_single_scroll_fixture(
-    arena: &mut NodeArena,
-    root: NodeKey,
-) -> (PropertyTrees, PaintGenerationTracker) {
-    crate::view::test_support::measure_and_place(
-        arena,
-        root,
-        LayoutConstraints {
-            max_width: WIDTH as f32,
-            max_height: HEIGHT as f32,
-            viewport_width: WIDTH as f32,
-            viewport_height: HEIGHT as f32,
-            percent_base_width: Some(WIDTH as f32),
-            percent_base_height: Some(HEIGHT as f32),
-        },
-        LayoutPlacement {
-            parent_x: 8.0,
-            parent_y: 8.0,
-            visual_offset_x: 0.0,
-            visual_offset_y: 0.0,
-            available_width: WIDTH as f32,
-            available_height: HEIGHT as f32,
-            viewport_width: WIDTH as f32,
-            viewport_height: HEIGHT as f32,
-            percent_base_width: Some(WIDTH as f32),
-            percent_base_height: Some(HEIGHT as f32),
-        },
+    let mut root = Element::new_with_id(
+        0x5c_1101,
+        ROOT_X,
+        ROOT_Y,
+        SCROLLPORT_WIDTH,
+        SCROLLPORT_HEIGHT,
     );
-    let roots = [root];
+    let mut root_style = Style::new();
+    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::ScrollDirection,
+        ParsedValue::ScrollDirection(crate::style::ScrollDirection::Vertical),
+    );
+    root_style.insert(
+        PropertyId::BackgroundColor,
+        ParsedValue::color_like(Color::rgb(12, 18, 28)),
+    );
+    root.apply_style(root_style);
+
+    let mut child = Element::new_with_id(
+        0x5c_1102,
+        ROOT_X,
+        ROOT_Y - offset_y,
+        SCROLLPORT_WIDTH,
+        CONTENT_HEIGHT,
+    );
+    let transition_percent = 33.0 / CONTENT_HEIGHT * 100.0;
+    let sharp_gradient = Gradient::linear(SideOrCorner::Bottom)
+        .stop(Color::rgb(224, 36, 28), Some(Length::percent(0.0)))
+        .stop(
+            Color::rgb(224, 36, 28),
+            Some(Length::percent(transition_percent)),
+        )
+        .stop(
+            Color::rgb(24, 72, 224),
+            Some(Length::percent(transition_percent)),
+        )
+        .stop(Color::rgb(24, 72, 224), Some(Length::percent(100.0)))
+        .build();
+    let mut child_style = Style::new();
+    child_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    child_style.insert(
+        PropertyId::BackgroundColor,
+        ParsedValue::color_like(Color::rgb(224, 36, 28)),
+    );
+    child_style.set_background_image(sharp_gradient);
+    child.apply_style(child_style);
+
+    let mut arena = NodeArena::new();
+    let root = arena.insert(Node::new(Box::new(root)));
+    let child = arena.insert(Node::new(Box::new(child)));
+    arena.set_parent(child, Some(root));
+    arena.push_child(root, child);
+    {
+        let mut root_node = arena.get_mut(root).unwrap();
+        let root_element = root_node
+            .element
+            .as_any_mut()
+            .downcast_mut::<Element>()
+            .unwrap();
+        root_element.layout_state.content_size = Size {
+            width: SCROLLPORT_WIDTH,
+            height: CONTENT_HEIGHT,
+        };
+        root_element.set_scroll_offset((0.0, offset_y));
+        root_element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
+    }
+    arena
+        .get_mut(child)
+        .unwrap()
+        .element
+        .clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
+    arena.refresh_subtree_dirty_cache(root);
     let mut properties = PropertyTrees::default();
-    properties.sync(arena, &roots);
+    properties.sync(&arena, &[root]);
     assert!(
         properties.validation_errors.is_empty(),
-        "natural scroll-offset fixture property errors: {:?}",
+        "GPU scroll-scene fixture property errors: {:?}",
         properties.validation_errors
     );
     let mut generations = PaintGenerationTracker::default();
-    generations.sync(arena, &roots, &properties);
-    assert!(generations.matches_live_snapshot(arena, &roots, &properties));
-    (properties, generations)
-}
-
-fn verify_artifact_scroll_fixture(
-    gpu: &NativeGpu,
-    adapter: &str,
-    case: &str,
-    fixture: ArtifactScrollFixture,
-    expected: &dyn Fn(&[u8], &str) -> Result<(), String>,
-) -> Result<(usize, u64), String> {
-    let mut viewport = Viewport::new();
-
-    let (cold_graph, cold) = production_artifact_scroll_fixture_graph_with_paint_offset(
-        &mut viewport,
-        fixture,
-        ARTIFACT_HOST_PLACEMENT_OFFSET,
-    )?;
-    if cold.surface_count == 0
-        || cold.aggregate_texture_bytes == 0
-        || cold.actions.len() != cold.surface_count
-        || cold
-            .actions
-            .iter()
-            .any(|action| *action != RetainedSurfaceCompileAction::Reraster)
-    {
-        return Err(format!(
-            "{case}: cold Artifact scroll frame must reraster non-empty surfaces on {adapter}: surfaces={}, bytes={}, actions={:?}",
-            cold.surface_count, cold.aggregate_texture_bytes, cold.actions
-        ));
-    }
-    let cold_pixels = render_on_viewport(cold_graph, gpu, &mut viewport, 1.0, FORMAT)?;
-    if !viewport.finish_retained_surface_transaction_for_frame(Some(cold.frame_owner), true) {
-        return Err(format!(
-            "{case}: cold Artifact scroll transaction did not commit"
-        ));
-    }
-
-    let (warm_graph, warm) = production_artifact_scroll_fixture_graph_with_paint_offset(
-        &mut viewport,
-        fixture,
-        ARTIFACT_HOST_PLACEMENT_OFFSET,
-    )?;
-    if warm.surface_count != cold.surface_count
-        || warm.aggregate_texture_bytes != cold.aggregate_texture_bytes
-        || warm.actions.len() != warm.surface_count
-        || warm
-            .actions
-            .iter()
-            .any(|action| *action != RetainedSurfaceCompileAction::Reuse)
-    {
-        return Err(format!(
-            "{case}: warm Artifact scroll frame must reuse every surface on {adapter}: cold={:?}/{}B, warm={:?}/{}B",
-            cold.actions, cold.aggregate_texture_bytes, warm.actions, warm.aggregate_texture_bytes,
-        ));
-    }
-    let warm_pixels = render_on_viewport(warm_graph, gpu, &mut viewport, 1.0, FORMAT)?;
-    if !viewport.finish_retained_surface_transaction_for_frame(Some(warm.frame_owner), true) {
-        return Err(format!(
-            "{case}: warm Artifact scroll transaction did not commit"
-        ));
-    }
-
-    expected(&cold_pixels, &format!("{case}/cold"))?;
-    compare_pixels(
-        &cold_pixels,
-        &warm_pixels,
-        [0, 0, WIDTH, HEIGHT],
-        adapter,
-        &format!("{case}/warm-reuse"),
-    )?;
-    Ok((cold.surface_count, cold.aggregate_texture_bytes))
+    generations.sync(&arena, &[root], &properties);
+    (arena, root, properties, generations)
 }
 
 #[test]
 #[ignore = "requires native GPU adapter"]
-// Run explicitly with:
-// cargo test -q native_production_artifact_nested_scroll_multi_leaf_matches_geometry_and_reuses_real_pool -- --ignored --nocapture
-fn native_production_artifact_nested_scroll_multi_leaf_matches_geometry_and_reuses_real_pool()
--> Result<(), String> {
+fn native_nested_scroll_multi_leaf_matches_geometry() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let gpu = gpu.as_ref().expect("native GPU initialized");
     let adapter = gpu.label();
@@ -295,25 +321,14 @@ fn native_production_artifact_nested_scroll_multi_leaf_matches_geometry_and_reus
         }
         Ok(())
     };
-    let (surface_count, bytes) = verify_artifact_scroll_fixture(
-        gpu,
-        &adapter,
-        "production-artifact-nested-scroll-multi-leaf",
-        nested_multi_leaf_fixture,
-        &expected,
-    )?;
-    eprintln!(
-        "production Artifact nested multi-leaf scroll geometry/reuse passed on {adapter}: surfaces={surface_count}, aggregate_color_depth_bytes={bytes}"
-    );
-    Ok(())
+    let artifact = record(nested_multi_leaf_fixture());
+    let (_, pixels) = draw_and_reuse(gpu, &artifact, &small_view(HOST_OFFSET, None))?;
+    expected(&pixels, "nested leaves")
 }
 
 #[test]
 #[ignore = "requires native GPU adapter"]
-// Run explicitly with:
-// cargo test -q native_production_artifact_nested_scroll_inline_ifc_text_paints_inside_its_scrollport_and_reuses_real_pool -- --ignored --nocapture
-fn native_production_artifact_nested_scroll_inline_ifc_text_paints_inside_its_scrollport_and_reuses_real_pool()
--> Result<(), String> {
+fn native_nested_inline_text_paints_inside_its_scrollport() -> Result<(), String> {
     let _thread_cache_cleanup = NativeArtifactTextThreadCacheCleanup;
     crate::view::render_pass::text_pass::clear_text_resources_cache();
     let gpu = native_gpu_test_context()?;
@@ -374,153 +389,32 @@ fn native_production_artifact_nested_scroll_inline_ifc_text_paints_inside_its_sc
         }
         Ok(())
     };
-    let (surface_count, bytes) = verify_artifact_scroll_fixture(
-        gpu,
-        &adapter,
-        "production-artifact-nested-scroll-inline-ifc-text",
-        nested_inline_ifc_text_fixture,
-        &expected,
-    )?;
-    eprintln!(
-        "production Artifact nested IFC-owned Text clip/coverage/reuse passed on {adapter}: surfaces={surface_count}, aggregate_color_depth_bytes={bytes}"
-    );
-    Ok(())
+    let artifact = record(nested_text_fixture());
+    let (_, pixels) = draw_and_reuse(gpu, &artifact, &small_view(HOST_OFFSET, None))?;
+    expected(&pixels, "nested text")
 }
 
+/// One renderer draws both offsets, so the second frame starts from what the
+/// first one kept.
 #[test]
 #[ignore = "requires native GPU adapter"]
-// Run explicitly with:
-// cargo test -q native_production_artifact_scroll_offset_only_reuses_real_pool_and_scrolls_rigidly -- --ignored --nocapture
-fn native_production_artifact_scroll_offset_only_reuses_real_pool_and_scrolls_rigidly()
--> Result<(), String> {
-    const MOVED_OFFSET_Y: f32 = 13.0;
-
+fn native_scrolled_content_moves_inside_its_scrollport() -> Result<(), String> {
     let gpu = native_gpu_test_context()?;
     let gpu = gpu.as_ref().expect("native GPU initialized");
     let adapter = gpu.label();
-    let (mut arena, root, _, _) = zero_offset_single_scroll_content_fixture();
-    let (cold_properties, cold_generations) =
-        relayout_and_sync_single_scroll_fixture(&mut arena, root);
-    let mut viewport = Viewport::new();
-
-    let (cold_graph, cold) = production_artifact_scroll_arena_graph(
-        &mut viewport,
-        &arena,
-        root,
-        &cold_properties,
-        &cold_generations,
-        [0.0, 0.0],
-    )?;
-    if cold.surface_count == 0
-        || cold.aggregate_texture_bytes == 0
-        || cold.actions.len() != cold.surface_count
-        || cold
-            .actions
-            .iter()
-            .any(|action| *action != RetainedSurfaceCompileAction::Reraster)
-    {
-        return Err(format!(
-            "offset-zero cold frame must reraster non-empty Artifact surfaces on {adapter}: surfaces={}, bytes={}, actions={:?}",
-            cold.surface_count, cold.aggregate_texture_bytes, cold.actions
-        ));
+    let (red, blue) = ([224, 36, 28], [24, 72, 224]);
+    let [red, blue] = [red, blue].map(|[r, g, b]| rgba8_unorm(Color::rgb(r, g, b)));
+    let mut renderer = SceneRenderer::new([0.0; 4]);
+    for (offset, turns_blue_at) in [(0.0, 41), (13.0, 28)] {
+        let artifact = record(single_scroll_fixture(offset));
+        let view = small_view([0.0; 2], None);
+        let (pixels, _) = renderer.draw(gpu, &artifact, &view, BUDGET)?;
+        let content = |_, y: u32| {
+            let color = if y < turns_blue_at { red } else { blue };
+            (y.abs_diff(turns_blue_at) > 1).then_some(color)
+        };
+        let case = format!("scrolled by {offset}");
+        assert_rect_geometry(&pixels, [8, 8, 48, 40], content, &adapter, &case)?;
     }
-    let cold_pixels = render_on_viewport(cold_graph, gpu, &mut viewport, 1.0, FORMAT)?;
-    if !viewport.finish_retained_surface_transaction_for_frame(Some(cold.frame_owner), true) {
-        return Err("offset-zero cold Artifact transaction did not commit".to_owned());
-    }
-
-    crate::view::test_support::get_element_mut::<Element>(&arena, root)
-        .set_scroll_offset((0.0, MOVED_OFFSET_Y));
-    let (moved_properties, moved_generations) =
-        relayout_and_sync_single_scroll_fixture(&mut arena, root);
-    let moved_scroll = moved_properties
-        .scrolls
-        .get(&crate::view::compositor::property_tree::ScrollNodeId(root))
-        .ok_or_else(|| "moved frame lost its ScrollContent snapshot".to_owned())?;
-    if moved_scroll.offset.y.to_bits() != MOVED_OFFSET_Y.to_bits() {
-        return Err(format!(
-            "requested scroll offset was clamped or lost: requested={MOVED_OFFSET_Y}, actual={}",
-            moved_scroll.offset.y
-        ));
-    }
-
-    let (warm_graph, warm) = production_artifact_scroll_arena_graph(
-        &mut viewport,
-        &arena,
-        root,
-        &moved_properties,
-        &moved_generations,
-        [0.0, 0.0],
-    )?;
-    if warm.surface_count != cold.surface_count
-        || warm.aggregate_texture_bytes != cold.aggregate_texture_bytes
-        || warm.actions.len() != warm.surface_count
-        || warm
-            .actions
-            .iter()
-            .any(|action| *action != RetainedSurfaceCompileAction::Reuse)
-    {
-        return Err(format!(
-            "offset-only warm frame must reuse the cold resident set on {adapter}: cold={:?}/{}B, warm={:?}/{}B",
-            cold.actions, cold.aggregate_texture_bytes, warm.actions, warm.aggregate_texture_bytes,
-        ));
-    }
-    let warm_pixels = render_on_viewport(warm_graph, gpu, &mut viewport, 1.0, FORMAT)?;
-    if warm.intermediate_surfaces.len() != 1 {
-        return Err(format!(
-            "offset-only gate requires exactly one Artifact intermediate surface on {adapter}: observations={:?}",
-            warm.intermediate_surfaces
-        ));
-    }
-    if !viewport.finish_retained_surface_transaction_for_frame(Some(warm.frame_owner), true) {
-        return Err("offset-only warm Artifact transaction did not commit".to_owned());
-    }
-    if cold_pixels == warm_pixels {
-        return Err(format!(
-            "offset-only gate rendered identical cold and warm frames on {adapter}; the fixture did not exercise visible scrolling"
-        ));
-    }
-
-    // The reused content moves rigidly with the scroll offset: inside the
-    // scrollport every warm row equals the cold row MOVED_OFFSET_Y lower,
-    // except the rows the scroll newly exposes, which the cold scrollport
-    // clipped. Everything outside the scrollport is unchanged. The pixel
-    // either side of a scrollport edge mixes edge coverage with whatever
-    // content lies there, so it is skipped.
-    let scrollport = arena.get(root).unwrap().element.box_model_snapshot();
-    let [left, top, right, bottom] = [
-        scrollport.x,
-        scrollport.y,
-        scrollport.x + scrollport.width,
-        scrollport.y + scrollport.height,
-    ]
-    .map(|edge| edge as u32);
-    let delta = MOVED_OFFSET_Y as u32;
-    let near = |value: u32, edge: u32| value + 1 >= edge && value <= edge;
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            if near(x, left) || near(x, right) || near(y, top) || near(y, bottom) {
-                continue;
-            }
-            let inside = x >= left && x < right && y >= top && y < bottom;
-            // Newly exposed rows, and rows whose cold source lies in the
-            // bottom edge's band.
-            if inside && y + delta + 1 >= bottom {
-                continue;
-            }
-            let cold_y = if inside { y + delta } else { y };
-            let warm_pixel = pixel_at(&warm_pixels, x, y)?;
-            let cold_pixel = pixel_at(&cold_pixels, x, cold_y)?;
-            if warm_pixel != cold_pixel {
-                return Err(format!(
-                    "offset-only warm ({x},{y})={warm_pixel:?} is not cold ({x},{cold_y})={cold_pixel:?} on {adapter}"
-                ));
-            }
-        }
-    }
-    eprintln!(
-        "production Artifact scroll-offset-only reuse passed on {adapter}: offset={MOVED_OFFSET_Y}, surfaces={}, aggregate_color_depth_bytes={}",
-        warm.surface_count, warm.aggregate_texture_bytes
-    );
     Ok(())
 }

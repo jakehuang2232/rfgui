@@ -200,6 +200,7 @@ impl Viewport {
     /// Drops what this frame does not need, if there is any. Its textures
     /// have to be bound already, or unbound again.
     pub(crate) fn release_unused_render_targets(&mut self) -> bool {
+        self.release_unshown_scene_targets();
         self.frame.offscreen_render_target_pool.release_unused()
     }
 

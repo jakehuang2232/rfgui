@@ -12,20 +12,6 @@ fn hardware_gpu_adapter_type_predicate_rejects_cpu_and_unknown() {
 }
 
 #[test]
-fn root_group_cpu_oracle_distinguishes_group_from_per_op_opacity() {
-    let first = premultiply(ROOT_GROUP_FIRST_COLOR);
-    let second = premultiply(ROOT_GROUP_SECOND_COLOR);
-    let correct =
-        premultiplied_to_readback_rgba8(scale_premultiplied(source_over(second, first), 0.5));
-    let incorrectly_baked_per_op = premultiplied_to_readback_rgba8(source_over(
-        scale_premultiplied(second, 0.5),
-        scale_premultiplied(first, 0.5),
-    ));
-    assert_ne!(correct, incorrectly_baked_per_op);
-    assert_ne!(correct[3], incorrectly_baked_per_op[3]);
-}
-
-#[test]
 fn readback_padding_roundtrip_uses_non_aligned_rows() {
     let unpadded = WIDTH * BYTES_PER_PIXEL;
     let padded = padded_bytes_per_row(WIDTH);

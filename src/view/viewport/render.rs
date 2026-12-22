@@ -9,8 +9,6 @@ macro_rules! phase {
     };
 }
 
-#[cfg(test)]
-mod attempts;
 mod surface_acquisition;
 #[cfg(test)]
 mod tests;
@@ -22,292 +20,15 @@ mod single_viewport_frame_test_support;
 #[cfg(test)]
 pub(crate) use single_viewport_frame_test_support::SingleViewportFrameObservation;
 
-fn frame_disposition(compiled: bool, executed: bool) -> FrameDisposition {
-    if compiled && executed {
-        FrameDisposition::SubmitAndPresent
-    } else {
-        FrameDisposition::Abort
-    }
-}
-
-fn should_store_compile_cache(compiled: bool, executed: bool) -> bool {
-    compiled && executed
-}
-
-// What the surface cache may keep across frames: color + depth payload of
-// GPU source outputs and surface rasters (128 MiB), counted with real physical
-// descriptors after DPR and content-envelope resolution. Past it a surface is
-// still drawn, every frame, into a frame-local target. This is not a cap on
-// total GPU residency or sampled resources.
-const ARTIFACT_SURFACE_AGGREGATE_BUDGET_BYTES: u64 = 128 * 1024 * 1024;
-
-fn artifact_surface_raster_context(
-    ctx: &crate::view::base_component::UiBuildContext,
-    max_texture_dimension_2d: u32,
-    max_texture_bytes: u64,
-) -> crate::view::paint::ArtifactSurfaceRasterContext {
-    let viewport = ctx.viewport();
-    crate::view::paint::ArtifactSurfaceRasterContext::new(
-        viewport.scale_factor(),
-        viewport.target_format(),
-        ctx.paint_offset(),
-        ctx.graphics_pass_context().logical_scissor_rect(),
-        [viewport.target_width(), viewport.target_height()],
-        max_texture_dimension_2d,
-        max_texture_bytes,
-    )
-    .expect("production artifact surface raster context is canonical")
-}
-
-/// One recorded frame, planned and sealed.
-struct RecordedFrame {
-    frame: crate::view::paint::PreparedArtifactSurfaceFrame,
-    chunk_count: usize,
-    op_count: usize,
-    /// The nodes left out of the frame, each with its subtree, because their
-    /// paint inputs are incomplete.
-    left_out: FxHashSet<crate::view::node_arena::NodeKey>,
-}
-
-/// Why a recorded artifact did not become a frame.
-enum FramePlanError {
-    Plan(crate::view::paint::ArtifactSurfaceRasterPlanError),
-    Seal(crate::view::paint::ArtifactSurfaceResidentSealError),
-}
-
-fn plan_recorded_frame(
-    artifact: crate::view::paint::PaintArtifact,
-    raster_context: crate::view::paint::ArtifactSurfaceRasterContext,
-    planning_cache: Option<&mut crate::view::paint::PlanningCache>,
-) -> Result<RecordedFrame, FramePlanError> {
-    let chunk_count = artifact.chunks.len();
-    let op_count = artifact.ops.len();
-    #[cfg(test)]
-    attempts::record("raster-plan");
-    let plan = match planning_cache {
-        Some(cache) => crate::view::paint::prepare_artifact_surface_raster_plan_cached(
-            artifact,
-            raster_context,
-            cache,
-        ),
-        None => crate::view::paint::prepare_artifact_surface_raster_plan(artifact, raster_context),
-    }
-    .map_err(FramePlanError::Plan)?;
-    #[cfg(test)]
-    attempts::record("resident-seal");
-    Ok(RecordedFrame {
-        frame: crate::view::paint::seal_prepared_artifact_surface_frame(plan)
-            .map_err(FramePlanError::Seal)?,
-        chunk_count,
-        op_count,
-        left_out: FxHashSet::default(),
-    })
-}
-
-/// Records the frame's paint and plans its surfaces. The caches only reuse
-/// work: whatever they cannot replay is recorded and planned again. A node
-/// whose paint cannot be recorded or planned is left out with its subtree
-/// and the rest of the frame still draws; `None` only when the plan fails
-/// without naming a node.
-fn record_frame(
-    arena: &crate::view::node_arena::NodeArena,
-    roots: &[crate::view::node_arena::NodeKey],
-    property_trees: &crate::view::compositor::PropertyTrees,
-    paint_generations: &crate::view::compositor::PaintGenerationTracker,
-    raster_context: crate::view::paint::ArtifactSurfaceRasterContext,
-    mut recording_cache: Option<&mut crate::view::paint::RecordingCache>,
-    mut planning_cache: Option<&mut crate::view::paint::PlanningCache>,
-    #[cfg(feature = "frame-profiling")] observer: Option<fn(&'static str)>,
-) -> Option<RecordedFrame> {
-    #[cfg(test)]
-    attempts::record("generic-record");
-    phase!(observer, "record");
-    let mut left_out = FxHashSet::default();
-    let mut artifact = crate::view::paint::record_frame_artifact(
-        arena,
-        roots,
-        property_trees,
-        paint_generations,
-        recording_cache.as_deref_mut(),
-        &mut left_out,
-    );
-    if let Some(cache) = planning_cache.as_deref_mut() {
-        cache.observe_property_changes(property_trees);
-        cache.observe_recording_changes(arena);
-    }
-    loop {
-        phase!(observer, "plan");
-        let error =
-            match plan_recorded_frame(artifact, raster_context, planning_cache.as_deref_mut()) {
-                Ok(mut recorded) => {
-                    recorded.left_out = left_out;
-                    return Some(recorded);
-                }
-                Err(error) => error,
-            };
-        let owner = match error {
-            FramePlanError::Plan(error) => error.owner(),
-            FramePlanError::Seal(_) => None,
-        };
-        // Each pass leaves out one more node, so this ends.
-        if !owner.is_some_and(|owner| left_out.insert(owner)) {
-            match error {
-                FramePlanError::Plan(error) => eprintln!("[warn] frame plan failed: {error:?}"),
-                FramePlanError::Seal(error) => eprintln!("[warn] frame seal failed: {error:?}"),
-            }
-            return None;
-        }
-        phase!(observer, "record");
-        artifact = crate::view::paint::record_frame_artifact(
-            arena,
-            roots,
-            property_trees,
-            paint_generations,
-            recording_cache.as_deref_mut(),
-            &mut left_out,
-        );
-    }
-}
-
-#[cfg(test)]
-fn record_frame_for_test(
-    arena: &crate::view::node_arena::NodeArena,
-    roots: &[crate::view::node_arena::NodeKey],
-    property_trees: &crate::view::compositor::PropertyTrees,
-    paint_generations: &crate::view::compositor::PaintGenerationTracker,
-    ctx: &crate::view::base_component::UiBuildContext,
-) -> RecordedFrame {
-    record_frame(
-        arena,
-        roots,
-        property_trees,
-        paint_generations,
-        artifact_surface_raster_context(
-            ctx,
-            wgpu::Limits::default().max_texture_dimension_2d,
-            ARTIFACT_SURFACE_AGGREGATE_BUDGET_BYTES,
-        ),
-        None,
-        None,
-        #[cfg(feature = "frame-profiling")]
-        None,
-    )
-    .expect("the test frame plans")
-}
-
-/// Emits the recorded frame. Without `owner` the surface cache is unavailable
-/// and every surface is drawn without being kept.
-fn compile_recorded_frame(
-    viewport: &mut Viewport,
-    owner: Option<crate::view::viewport::RetainedSurfaceFrameStageOwner>,
-    graph: &mut FrameGraph,
-    frame: crate::view::paint::PreparedArtifactSurfaceFrame,
-    ctx: &crate::view::base_component::UiBuildContext,
-) -> crate::view::base_component::BuildState {
-    let artifact_ctx =
-        crate::view::base_component::UiBuildContext::from_parts(ctx.viewport(), ctx.state_clone());
-    crate::view::paint::emit_prepared_artifact_surface_frame_from_pool(
-        viewport,
-        owner,
-        frame,
-        graph,
-        artifact_ctx,
-    )
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ArtifactSurfaceIntermediateReadbackForTest {
-    pub(crate) color_key: crate::view::frame_graph::PersistentTextureKey,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    /// Destination-space physical coordinate occupied by intermediate texel
-    /// `(0, 0)`. This is the same sealed sampling fact consumed by the
-    /// composite pass, not a test-side reconstruction.
-    pub(crate) source_physical_origin: [f32; 2],
-}
-
-#[cfg(test)]
-pub(crate) struct AutoArtifactSurfaceEmissionForTest {
-    pub(crate) frame_owner: crate::view::viewport::RetainedSurfaceFrameStageOwner,
-    pub(crate) surface_count: usize,
-    pub(crate) aggregate_texture_bytes: u64,
-    pub(crate) actions: Vec<crate::view::paint::RetainedSurfaceCompileAction>,
-    pub(crate) intermediate_surfaces: Vec<ArtifactSurfaceIntermediateReadbackForTest>,
-}
-
-/// Native Stage C gate seam for both zero-resident and detached artifact
-/// surface frames. Recording and dispatch both use the production functions;
-/// each named gate owns the surface-count contract for its fixture, while only
-/// the compact observations are test-only.
-#[cfg(test)]
-pub(crate) fn emit_retained_auto_artifact_surface_for_test(
-    viewport: &mut Viewport,
-    arena: &crate::view::node_arena::NodeArena,
-    roots: &[crate::view::node_arena::NodeKey],
-    property_trees: &crate::view::compositor::PropertyTrees,
-    paint_generations: &crate::view::compositor::PaintGenerationTracker,
-    graph: &mut FrameGraph,
-    ctx: &crate::view::base_component::UiBuildContext,
-) -> Result<AutoArtifactSurfaceEmissionForTest, String> {
-    let RecordedFrame { frame, .. } =
-        record_frame_for_test(arena, roots, property_trees, paint_generations, ctx);
-    let surface_count = frame.raster_plan().nodes().len();
-    let aggregate_texture_bytes = frame
-        .raster_plan()
-        .nodes()
-        .iter()
-        .try_fold(0_u64, |total, node| {
-            let color = crate::view::raster_cost::texture_desc_payload_bytes(&node.target().color);
-            let depth = crate::view::raster_cost::texture_desc_payload_bytes(&node.target().depth);
-            total
-                .checked_add(color.bytes)
-                .and_then(|bytes| bytes.checked_add(depth.bytes))
-        })
-        .ok_or_else(|| "artifact surface descriptor byte total overflowed".to_owned())?;
-    let intermediate_surfaces = frame
-        .raster_plan()
-        .nodes()
-        .iter()
-        .filter_map(|node| {
-            let (color_key, width, height, source_physical_origin) =
-                node.intermediate_readback_observation_for_test()?;
-            Some(ArtifactSurfaceIntermediateReadbackForTest {
-                color_key,
-                width,
-                height,
-                source_physical_origin,
-            })
-        })
-        .collect();
-    let owner = viewport
-        .begin_retained_surface_frame_stage()
-        .ok_or_else(|| "artifact surface frame stage is already active".to_owned())?;
-    let _ = crate::view::paint::take_last_production_actions_for_test();
-    compile_recorded_frame(viewport, Some(owner), graph, frame, ctx);
-    let actions = crate::view::paint::take_last_production_actions_for_test();
-    if actions.len() != surface_count {
-        return Err(format!(
-            "artifact action count drifted: surfaces={surface_count}, actions={}",
-            actions.len()
-        ));
-    }
-    Ok(AutoArtifactSurfaceEmissionForTest {
-        frame_owner: owner,
-        surface_count,
-        aggregate_texture_bytes,
-        actions,
-        intermediate_surfaces,
-    })
-}
+/// About a frame of a 120 Hz display.
+const UNDRAWN_FRAME_INTERVAL: crate::time::Duration = crate::time::Duration::from_millis(8);
 
 fn finish_frame_dirty_lifecycle(
     arena: &mut crate::view::node_arena::NodeArena,
     root_keys: &[crate::view::node_arena::NodeKey],
-    compiled: bool,
-    executed: bool,
+    succeeded: bool,
 ) {
-    if !compiled || !executed {
+    if !succeeded {
         return;
     }
 
@@ -616,7 +337,7 @@ impl Viewport {
     /// did with it: green reuse, orange reraster, red transient. Labels stack
     /// when one node owns several surfaces.
     fn push_retained_auto_debug_overlay(&mut self) {
-        use crate::view::paint::RetainedSurfaceCompileAction as Action;
+        use crate::view::debug::DebugSurfaceAction as Action;
         if !self.debug_options.retained_auto_overlay {
             return;
         }
@@ -694,8 +415,6 @@ impl Viewport {
         &self,
         entry: &SurfaceDiagnostic,
     ) -> Option<crate::view::debug::DebugRetainedAutoSurfaceCaptureInput> {
-        use crate::view::debug::DebugSurfaceAction;
-        use crate::view::paint::RetainedSurfaceCompileAction as Action;
         let node = self.scene.node_arena.get(entry.owner)?;
         let bounds = self
             .scene
@@ -712,11 +431,7 @@ impl Viewport {
                 height: bounds.height,
             }),
             kind: entry.kind,
-            action: match entry.action {
-                Action::Reuse => DebugSurfaceAction::Reuse,
-                Action::Reraster => DebugSurfaceAction::Reraster,
-                Action::Transient => DebugSurfaceAction::Transient,
-            },
+            action: entry.action,
             size: (entry.desc.width(), entry.desc.height()),
             scale_factor: entry.scale_factor,
         })
@@ -724,9 +439,8 @@ impl Viewport {
 
     fn build_retained_auto_debug_capture(
         &self,
-        presented: bool,
-        paint_chunks: usize,
-        paint_ops: usize,
+        disposition: FrameDisposition,
+        recorded: super::scene_frame::RecordedPaint,
     ) -> crate::view::debug::DebugRetainedAutoCaptureInput {
         use crate::view::debug::{DebugFrameDisposition, DebugSurfaceAction, DebugSurfaceKind};
         let surfaces = self
@@ -740,8 +454,8 @@ impl Viewport {
                 surfaces.iter().filter(|surface| keep(surface)).count() as u64
             };
         let statistics = crate::view::debug::DebugRetainedAutoStatistics {
-            paint_chunks: paint_chunks as u64,
-            paint_ops: paint_ops as u64,
+            paint_chunks: recorded.chunks as u64,
+            paint_ops: recorded.ops as u64,
             surfaces: count(&|surface| surface.kind != DebugSurfaceKind::GpuSource),
             gpu_sources: count(&|surface| surface.kind == DebugSurfaceKind::GpuSource),
             reuses: count(&|surface| surface.action == DebugSurfaceAction::Reuse),
@@ -754,10 +468,10 @@ impl Viewport {
         crate::view::debug::DebugRetainedAutoCaptureInput {
             frame: crate::view::debug::DebugRetainedAutoFrameSnapshot {
                 frame_number: self.frame.frame_number,
-                disposition: if presented {
-                    DebugFrameDisposition::Presented
-                } else {
-                    DebugFrameDisposition::Aborted
+                disposition: match disposition {
+                    FrameDisposition::SubmitAndPresent => DebugFrameDisposition::Presented,
+                    FrameDisposition::Unchanged => DebugFrameDisposition::Unchanged,
+                    FrameDisposition::Abort => DebugFrameDisposition::Aborted,
                 },
                 statistics,
             },
@@ -1199,98 +913,35 @@ impl Viewport {
         graph.set_max_texture_dimension_2d(self.max_texture_dimension_2d());
         graph.set_resident_shadow_templates(self.resident_shadow_templates());
         graph.set_surface_desc(self.frame_surface_desc());
-        let mut ctx = crate::view::base_component::UiBuildContext::new(
-            self.gpu.surface_config.width,
-            self.gpu.surface_config.height,
-            self.offscreen_format(),
-            self.scale_factor,
-        );
-        let retained_surface_frame_owner = self.begin_retained_surface_frame_stage();
         let root_keys_for_build = self.scene.ui_root_keys.clone();
         self.scene
             .node_arena
             .sync_popup_stack(&mut self.scene.popup_stack);
         let paint_select_started = self.debug_options.trace_render_time.then(Instant::now);
-        let raster_context = artifact_surface_raster_context(
-            &ctx,
-            self.max_texture_dimension_2d(),
-            ARTIFACT_SURFACE_AGGREGATE_BUDGET_BYTES,
-        );
-        let recorded = record_frame(
-            &self.scene.node_arena,
-            &root_keys_for_build,
-            &self.compositor.property_trees,
-            &self.compositor.paint_generations,
-            raster_context,
-            Some(&mut self.compositor.recording_cache),
-            Some(&mut self.compositor.planning_cache),
-            #[cfg(feature = "frame-profiling")]
-            self.frame.phase_observer,
-        );
+        let recorded = self.plan_scene(&root_keys_for_build);
         phase!(self.frame.phase_observer, "graph");
         if let Some(started) = paint_select_started {
             timings.paint_select_ms = started.elapsed().as_secs_f64() * 1000.0;
         }
-        if let Some(recorded) = &recorded {
-            self.report_left_out_paint(&recorded.left_out);
-        }
-        let (recorded_chunks, recorded_ops) = recorded
-            .as_ref()
-            .map_or((0, 0), |recorded| (recorded.chunk_count, recorded.op_count));
         // The root target holds premultiplied color, like everything drawn
         // into it.
         let [r, g, b, a] = self.clear_color.to_rgba_f32();
         let a = a.clamp(0.0, 1.0);
         let clear_rgba = [r * a, g * a, b * a, a];
-        {
-            let output = ctx.allocate_target(&mut graph);
-            let output_handle = output.handle();
-            ctx.set_current_target(output.clone());
-            let clear_pass = crate::view::frame_graph::ClearPass::new(
-                crate::view::render_pass::clear_pass::ClearParams::new(clear_rgba),
-                crate::view::render_pass::clear_pass::ClearInput {
-                    pass_context: ctx.graphics_pass_context(),
-                    clear_depth_stencil: true,
-                },
-                crate::view::render_pass::clear_pass::ClearOutput {
-                    render_target: output.clone(),
-                    ..Default::default()
-                },
-            );
-            if let Some(handle) = output_handle {
-                ctx.set_color_target(Some(handle));
-            }
-            graph.add_graphics_pass(clear_pass);
-            ctx.set_current_target(output);
-        }
-        // A missing owner means another transaction owns the slot: draw
-        // without the surface cache. A frame whose plan failed is aborted
-        // below, and the next frame records again.
-        let frame_planned = recorded.is_some();
-        if let Some(recorded) = recorded {
-            let state = compile_recorded_frame(
-                self,
-                retained_surface_frame_owner,
-                &mut graph,
-                recorded.frame,
-                &ctx,
-            );
-            ctx.set_state(state);
-        }
+        let root_target = self.draw_planned_scene(&mut graph, clear_rgba);
         self.push_retained_auto_debug_overlay();
-        let dependency_handle = ctx.current_target().and_then(|target| target.handle());
-        if self.debug_overlay_enabled()
-            && let Some(target) = ctx.current_target()
-            && target.handle().is_some()
-        {
-            graph.add_graphics_pass(
-                crate::view::render_pass::debug_overlay_pass::DebugOverlayPass::new(
-                    target,
-                    ctx.graphics_pass_context().uses_depth_stencil,
-                ),
-            );
-        }
-        if let Some(dep_handle) = dependency_handle {
+        let has_overlay = self.debug_overlay_enabled();
+        if let Some(root_target) = root_target {
+            if has_overlay {
+                graph.add_graphics_pass(
+                    crate::view::render_pass::debug_overlay_pass::DebugOverlayPass::new(
+                        crate::view::render_pass::draw_rect_pass::RenderTargetOut::with_handle(
+                            root_target,
+                        ),
+                        false,
+                    ),
+                );
+            }
             let present_pass =
                 crate::view::render_pass::present_surface_pass::PresentSurfacePass::new(
                     crate::view::render_pass::present_surface_pass::PresentSurfaceParams {
@@ -1299,9 +950,8 @@ impl Viewport {
                     crate::view::render_pass::present_surface_pass::PresentSurfaceInput {
                         source:
                             crate::view::render_pass::draw_rect_pass::RenderTargetIn::with_handle(
-                                dep_handle,
+                                root_target,
                             ),
-                        ..Default::default()
                     },
                     crate::view::render_pass::present_surface_pass::PresentSurfaceOutput::default(),
                 );
@@ -1337,66 +987,23 @@ impl Viewport {
             "record_misses",
             self.compositor.recording_cache.misses,
         );
-        crate::view::paint::work_profile::count(
-            "graph_replays",
-            self.compositor.planning_cache.graph_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "coverage_replays",
-            self.compositor.planning_cache.coverage_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "placement_replays",
-            self.compositor.planning_cache.placement_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "raster_span_replays",
-            self.compositor.planning_cache.raster_span_hits(),
-        );
-        crate::view::paint::work_profile::count(
-            "geometry_replays",
-            self.compositor.planning_cache.geometry_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "chunk_content_replays",
-            self.compositor.planning_cache.content_hits,
-        );
-        crate::view::paint::work_profile::count(
-            "chunk_content_misses",
-            self.compositor.planning_cache.content_misses,
-        );
         timings.build_graph_ms = phase_clock.checkpoint_ms();
         crate::view::paint::work_profile::finish(frame_number as u64, timings.build_graph_ms);
 
         phase!(self.frame.phase_observer, "compile");
         // --- Compile ---
-        // Take the cache out (moves ownership) so we can pass self mutably to compile.
-        // On cache hit the graph is reused in-place; on miss it is dropped. Either way
-        // the returned compiled_graph is stored back for the next frame.
-        let prior_cache = self
-            .frame
-            .compile_cache
-            .take()
-            .map(|c| (c.topology_key, c.graph));
-        let mut compiled_topology_key = None;
-        let compiled = frame_planned
-            && match graph.compile_with_upload_cached(self, prior_cache) {
-                Ok((profile, topology_key)) => {
-                    if self.debug_options.trace_render_time {
-                        timings.compile_children = build_compile_trace_nodes(
-                            &profile,
-                            self.debug_options.trace_compile_detail,
-                        );
-                    }
-                    compiled_topology_key = Some(topology_key);
-                    true
+        let mut compiled = root_target.and_then(|_| match graph.compile_scheduled(self) {
+            Ok(scheduled) => {
+                if self.debug_options.trace_render_time {
+                    timings.compile_children = build_compile_trace_nodes(&scheduled.profile);
                 }
-                Err(err) => {
-                    eprintln!("[warn] frame graph compile failed: {:?}", err);
-                    // compile_cache already cleared by take() above
-                    false
-                }
-            };
+                Some(scheduled)
+            }
+            Err(error) => {
+                eprintln!("[warn] frame graph compile failed: {error:?}");
+                None
+            }
+        });
 
         // Include cache transfer, diagnostic construction and errors, even
         // when compilation fails without returning an internal profile.
@@ -1404,15 +1011,19 @@ impl Viewport {
 
         phase!(self.frame.phase_observer, "execute");
         // --- Execute ---
-        let mut executed = false;
-        if compiled {
-            match graph.execute_profiled(self, self.debug_options.trace_render_time) {
-                Ok(profile) => {
+        let mut disposition = match root_target {
+            Some(_) => FrameDisposition::Abort,
+            None => FrameDisposition::Unchanged,
+        };
+        if let Some(scheduled) = &mut compiled {
+            match graph.execute_scheduled(self, scheduled) {
+                Ok(()) => {
+                    let profile = std::mem::take(&mut scheduled.profile.execute);
                     timings.execute_profile_ms = Some(profile.total_ms);
                     timings.execute_pass_count = profile.pass_count;
                     timings.execute_ordered_passes = profile.ordered_passes;
                     timings.execute_detail_ordered_passes = profile.detail_ordered;
-                    executed = true;
+                    disposition = FrameDisposition::SubmitAndPresent;
                 }
                 Err(crate::view::frame_graph::FrameGraphError::SurfaceUnavailable) => {}
                 Err(error) => {
@@ -1420,6 +1031,7 @@ impl Viewport {
                 }
             }
         }
+        let succeeded = disposition != FrameDisposition::Abort;
         phase!(self.frame.phase_observer, "commit");
         // Failed execution still consumes this phase; a missing profile
         // must not turn the time spent into a zero-duration attempt.
@@ -1429,20 +1041,13 @@ impl Viewport {
             timings.surface_create_view_ms = frame.surface_create_view_ms;
         }
         let root_keys = self.scene.ui_root_keys.clone();
-        finish_frame_dirty_lifecycle(&mut self.scene.node_arena, &root_keys, compiled, executed);
-        if compiled && executed {
+        finish_frame_dirty_lifecycle(&mut self.scene.node_arena, &root_keys, succeeded);
+        if succeeded {
             self.scene.node_arena.commit_render_changes(render_changes);
         }
-        self.finish_retained_surface_transaction_for_frame(
-            retained_surface_frame_owner,
-            compiled && executed,
-        );
         if self.surface_diagnostics_requested() {
-            self.frame.last_retained_auto_debug = Some(self.build_retained_auto_debug_capture(
-                compiled && executed,
-                recorded_chunks,
-                recorded_ops,
-            ));
+            self.frame.last_retained_auto_debug =
+                Some(self.build_retained_auto_debug_capture(disposition, recorded));
         }
         if std::mem::take(&mut self.frame.retained_auto_report_pending) {
             let capture = self.capture_debug(crate::view::debug::DebugCaptureOptions {
@@ -1454,19 +1059,12 @@ impl Viewport {
             }
         }
 
-        // Never retain topology from a terminal frame. In particular, an
-        // execute failure has a compiled graph but it is not a successful
-        // cross-frame cache seed; the next frame must retry cleanly.
-        self.frame.compile_cache = None;
-        if should_store_compile_cache(compiled, executed)
-            && let Some(topology_key) = compiled_topology_key
+        #[cfg(any(test, feature = "renderer-test-support"))]
         {
-            if let Some(compiled_graph) = graph.take_compiled_graph() {
-                self.frame.compile_cache = Some(CachedCompiledGraph {
-                    topology_key,
-                    graph: compiled_graph,
-                });
-            }
+            self.frame.drawn_persistent_textures = compiled
+                .as_ref()
+                .map(|scheduled| graph.scheduled_persistent_textures(scheduled))
+                .unwrap_or_default();
         }
 
         timings.finish_render_ms = phase_clock.checkpoint_ms();
@@ -1477,7 +1075,15 @@ impl Viewport {
         // never submits a partially recorded encoder and never presents its
         // surface image.
         phase!(self.frame.phase_observer, "finish");
-        let end_frame_profile = self.complete_frame(frame_disposition(compiled, executed));
+        let end_frame_profile = self.complete_frame(disposition);
+        self.frame.drew_nothing = disposition == FrameDisposition::Unchanged;
+        // The submission needed what it owns.
+        drop(compiled);
+        self.frame.shown_background = match disposition {
+            FrameDisposition::SubmitAndPresent => (!has_overlay).then_some(clear_rgba),
+            FrameDisposition::Unchanged => self.frame.shown_background,
+            FrameDisposition::Abort => None,
+        };
         phase!(self.frame.phase_observer, "post_render");
         timings.end_frame_ms = phase_clock.checkpoint_ms();
         timings.end_frame = end_frame_profile;
@@ -1522,7 +1128,7 @@ impl Viewport {
 
         // --- Trace output ---
         if self.debug_options.trace_render_time {
-            println!("paint chunks={recorded_chunks} ops={recorded_ops}");
+            println!("paint chunks={} ops={}", recorded.chunks, recorded.ops);
             if !self.frame.gpu_paint_sources.is_empty() {
                 println!(
                     "gpu-paint frame={} sources={:?}",
@@ -1536,9 +1142,6 @@ impl Viewport {
         }
         crate::view::base_component::set_text_measure_profile_enabled(false);
         self.frame.frame_stats.record_frame(profile_start.elapsed());
-        // Only persist the graph when compile succeeded; a failed compile
-        // leaves the graph in an inconsistent state.
-        self.frame.last_frame_graph = if compiled { Some(graph) } else { None };
         // This frame's text layout is done; the reused segmenter state must
         // not keep the last laid-out text alive until the next frame.
         crate::platform::word_segmenter::release_cached_text();
@@ -1569,7 +1172,10 @@ impl Viewport {
     }
 
     /// Warns once about each node a frame leaves out, until it paints again.
-    fn report_left_out_paint(&mut self, left_out: &FxHashSet<crate::view::node_arena::NodeKey>) {
+    pub(super) fn report_left_out_paint(
+        &mut self,
+        left_out: &FxHashSet<crate::view::node_arena::NodeKey>,
+    ) {
         for key in left_out {
             if !self.frame.left_out_paint.contains(key) {
                 eprintln!(
@@ -1601,8 +1207,20 @@ impl Viewport {
             AnimationFrameRequest::None => {}
             AnimationFrameRequest::At(at) if at > now => self.schedule_animation_wake(at),
             AnimationFrameRequest::NextFrame | AnimationFrameRequest::At(_) => {
-                self.request_redraw();
+                self.request_next_frame(now);
             }
+        }
+    }
+
+    /// Asks for the frame after this one. Drawing waits for the display, so
+    /// after a frame that drew nothing the next one has to wait here. Else
+    /// an animation nobody sees would run as fast as it can.
+    fn request_next_frame(&mut self, now: Instant) {
+        if self.frame.drew_nothing {
+            self.redraw_requested = false;
+            self.schedule_animation_wake(now + UNDRAWN_FRAME_INTERVAL);
+        } else {
+            self.request_redraw();
         }
     }
 
@@ -1964,21 +1582,21 @@ impl Viewport {
         let hover_resynced = std::mem::take(&mut self.frame.pointer_hover_resync_pending)
             && self.resync_pointer_hover();
         let hover_changed = self.frame.frame_presented && self.sync_pointer_hover_visual(false);
-        // After an aborted frame the retry is scheduled below instead.
-        if self.abort_retry_delay().is_none()
-            && (self.frame.render_required
-                || hover_resynced
-                || hover_changed
-                || (animation_changed && !self.frame.frame_presented)
-                || transition_changed_before_render
-                || transition_changed_after_layout)
-        {
-            self.request_redraw();
-        }
+        let wants_next_frame = self.frame.render_required
+            || hover_resynced
+            || hover_changed
+            || (animation_changed && !self.frame.frame_presented)
+            || transition_changed_before_render
+            || transition_changed_after_layout
+            || self.redraw_requested;
         // Scroll can change without a layout pass, including on a host
         // without an attached surface. Observe the final coordinates here.
         self.sync_ime_geometry();
         self.update_animation_frame_schedule(semantic_now);
+        // After an aborted frame the retry is scheduled already.
+        if wants_next_frame && self.abort_retry_delay().is_none() {
+            self.request_next_frame(semantic_now);
+        }
         if std::mem::take(&mut self.frame.frame_presented) {
             self.notify_cursor_handler();
         }
@@ -2215,6 +1833,7 @@ impl Viewport {
                 }
                 crate::ui::ViewportAction::RequestRedraw => {
                     self.frame.render_required = true;
+                    self.frame.draw_required = true;
                     self.request_redraw();
                 }
             }
@@ -2287,10 +1906,6 @@ impl Viewport {
     /// The surface this frame presents to, with the depth/stencil attachment
     /// the frame records with when it covers the whole surface.
     pub(crate) fn frame_surface_desc(&self) -> Option<crate::view::frame_graph::SurfaceDesc> {
-        #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
-        if self.frame.surface_forwarding_disabled {
-            return None;
-        }
         let width = self.gpu.surface_config.width;
         let height = self.gpu.surface_config.height;
         let frame_depth_view = self
@@ -2316,13 +1931,6 @@ impl Viewport {
             sample_count: 1,
             depth_stencil_format,
         })
-    }
-
-    /// Turn the compiler's rendering into the surface in place of the root
-    /// target on or off, to compare both plans.
-    #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
-    pub fn set_surface_forwarding_enabled(&mut self, enabled: bool) {
-        self.frame.surface_forwarding_disabled = !enabled;
     }
 
     #[cfg(any(test, feature = "renderer-test-support"))]
@@ -2455,8 +2063,23 @@ impl Viewport {
     fn complete_frame(&mut self, disposition: FrameDisposition) -> EndFrameProfile {
         match disposition {
             FrameDisposition::SubmitAndPresent => self.submit_and_present_frame(),
+            FrameDisposition::Unchanged => self.skip_frame(),
             FrameDisposition::Abort => self.abort_frame(),
         }
+    }
+
+    /// Ends a frame that would show what the surface shows already.
+    fn skip_frame(&mut self) -> EndFrameProfile {
+        if let Some(frame) = self.frame.frame_state.take() {
+            frame.discard_unsubmitted();
+        }
+        self.frame.offscreen_render_target_pool.finish_frame();
+        self.finish_scene_targets(true);
+        self.frame.frame_presented = true;
+        self.frame.render_required = false;
+        self.frame.consecutive_aborts = 0;
+        self.frame.missing_work_retries = 0;
+        EndFrameProfile::default()
     }
 
     fn abort_frame(&mut self) -> EndFrameProfile {
@@ -2582,6 +2205,7 @@ impl Viewport {
         }
         self.frame.frame_presented = true;
         self.frame.render_required = false;
+        self.frame.draw_required = false;
         self.frame.consecutive_aborts = 0;
         self.check_submitted_frame();
         profile

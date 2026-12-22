@@ -168,7 +168,7 @@ fn retained_subtree_recording_matches_fresh_after_local_edits() {
 }
 
 #[test]
-fn recorded_commands_share_immutable_storage_and_detach_before_corruption() {
+fn recorded_commands_share_storage_until_one_of_them_changes() {
     let (arena, root, _, _, properties, generations) = prepared_shadow_owner_tree(0xfeed_9813, 0.5);
     let mut cache = RecordingCache::default();
     let mut record = || {
@@ -197,22 +197,6 @@ fn recorded_commands_share_immutable_storage_and_detach_before_corruption() {
     let first_before = format!("{first:?}");
     second.ops.clear();
     assert_eq!(format!("{first:?}"), first_before);
-    let context = ArtifactSurfaceRasterContext::new(
-        1.,
-        wgpu::TextureFormat::Rgba8Unorm,
-        [0., 0.],
-        None,
-        [4096, 4096],
-        8192,
-        128 * 1024 * 1024,
-    )
-    .unwrap();
-    let mut planning = PlanningCache::default();
-    assert!(
-        prepare_artifact_surface_raster_plan_cached(first.clone(), context, &mut planning).is_ok()
-    );
-    assert!(prepare_artifact_surface_raster_plan_cached(second, context, &mut planning).is_err());
-    assert!(prepare_artifact_surface_raster_plan_cached(first, context, &mut planning).is_ok());
 }
 
 #[test]

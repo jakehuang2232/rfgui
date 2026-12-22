@@ -1,5 +1,5 @@
 //! Complete immutable recording blocks. Storage sharing does not grant paint
-//! validity; the compiler independently validates and retains these allocations.
+//! validity.
 use super::*;
 use super::super::{PaintChunk, PaintOp};
 

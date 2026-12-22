@@ -7,7 +7,15 @@ struct Fault {
     steps: usize,
     fired: bool,
 }
+/// Where a single command run or pass can fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Prepare,
+    Record,
+}
+
 thread_local! {
+    static PANIC: Cell<Option<(Stage, Fault)>> = const { Cell::new(None) };
     static ARMED: Cell<Option<Fault>> = const { Cell::new(None) };
 }
 
@@ -61,4 +69,41 @@ pub(super) fn after_step() -> Result<(), FrameGraphError> {
             Ok(())
         }
     })
+}
+
+pub(crate) struct PanicGuard;
+
+/// Makes the `at`th run or pass of the stage panic, counted from 1.
+pub(crate) fn arm_panic(stage: Stage, at: usize) -> PanicGuard {
+    let fault = Fault {
+        after: at,
+        steps: 0,
+        fired: false,
+    };
+    PANIC.set(Some((stage, fault)));
+    PanicGuard
+}
+
+impl PanicGuard {
+    pub(crate) fn fired(&self) -> bool {
+        PANIC.get().is_some_and(|(_, fault)| fault.fired)
+    }
+}
+
+impl Drop for PanicGuard {
+    fn drop(&mut self) {
+        PANIC.set(None);
+    }
+}
+
+pub(crate) fn enter(stage: Stage) {
+    if let Some((armed, mut fault)) = PANIC.get()
+        && armed == stage
+    {
+        fault.steps += 1;
+        let fail = fault.steps == fault.after;
+        fault.fired |= fail;
+        PANIC.set(Some((armed, fault)));
+        assert!(!fail, "injected panic");
+    }
 }

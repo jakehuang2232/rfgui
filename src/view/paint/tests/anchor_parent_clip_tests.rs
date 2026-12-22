@@ -1,102 +1,42 @@
 use super::*;
 
+const INCOMING: [u32; 4] = [32, 26, 24, 18];
+
 #[test]
-fn anchor_parent_leaf_self_clip_replaces_then_restores_ancestor_scissor_strictly() {
-    for (format, scale_factor) in [
-        (wgpu::TextureFormat::Bgra8Unorm, 1.0),
-        (wgpu::TextureFormat::Rgba8Unorm, 2.0),
-    ] {
-        for (opacity, border) in [(1.0, false), (1.0, true), (0.55, false), (0.55, true)] {
-            let config = PaintParityConfig {
-                format,
-                scale_factor,
-                initial_scissor: Some([4, 6, 24, 18]),
-                ..PaintParityConfig::default()
-            };
-            let snapshots = eligible_whole_frame_rects(
-                || anchor_parent_self_clip_roots(opacity, border),
-                config,
-            );
-            let clipped_op_count = if border { 2 } else { 1 };
-            assert_eq!(snapshots.len(), clipped_op_count + 1);
-            for snapshot in &snapshots[..clipped_op_count] {
-                assert_eq!(snapshot.effective_scissor_rect, Some([0, 0, 320, 240]));
-            }
-            assert_eq!(
-                snapshots[clipped_op_count].effective_scissor_rect,
-                Some([4, 6, 24, 18]),
-                "the following root must observe the restored ancestor scissor"
-            );
-            assert_eq!(snapshots[0].opaque, opacity == 1.0);
-        }
+fn anchor_parent_leaf_self_clip_replaces_the_scissor_around_it_alone() {
+    for border in [false, true] {
+        let (arena, roots) = anchor_parent_self_clip_roots(1.0, border);
+        let (properties, generations) = sync_identity(&arena, &roots);
+        let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
+        let draws = root_draws(&artifact, Some(INCOMING));
+        let scissors: Vec<_> = draws.iter().map(|(_, state)| state.scissor).collect();
+        let mut expected = vec![Some([0, 0, 320, 240]); if border { 2 } else { 1 }];
+        // The root after it.
+        expected.push(Some(INCOMING));
+        assert_eq!(scissors, expected);
     }
 }
 
 #[test]
-fn exact_single_owner_self_clip_keeps_outer_shadow_outside_owner_clip() {
-    let (arena, roots) = anchor_parent_self_clip_shadow_root();
+fn a_faded_anchor_parent_leaf_is_composited_past_the_scissor_around_it() {
+    let (arena, roots) = anchor_parent_self_clip_roots(0.55, true);
     let (properties, generations) = sync_identity(&arena, &roots);
     let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
-    assert_eq!(artifact.chunks.len(), 1);
-    assert!(matches!(
-        artifact.ops.first(),
-        Some(PaintOp::PreparedShadow(_))
-    ));
-    assert!(matches!(
-        artifact.chunks[0].payload_identity,
-        PaintPayloadIdentity::PreparedShadows(_, _)
-    ));
-
-    let incoming = [4, 6, 24, 18];
-    let mut graph = compiled_whole_frame_graph_with_config(
-        &artifact,
-        PaintParityConfig {
-            initial_scissor: Some(incoming),
-            ..PaintParityConfig::default()
-        },
-    );
-    let snapshot = graph.test_compile_snapshot().unwrap();
-    let shadow_composite = snapshot
-        .pass_payloads()
-        .iter()
-        .find_map(|payload| match payload {
-            FramePassTestPayload::TextureComposite(composite)
-                if composite.sampled_source.is_none() =>
-            {
-                Some(composite)
-            }
-            _ => None,
-        })
-        .expect("outer shadow must composite before decoration");
-    assert_eq!(
-        shadow_composite.pass_context.logical_scissor_rect(),
-        Some(incoming)
-    );
-    let rects = snapshot
-        .pass_payloads()
-        .iter()
-        .filter_map(|payload| match payload {
-            FramePassTestPayload::DrawRect(rect) => Some(rect),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(rects.len(), 2);
-    assert!(
-        rects
-            .iter()
-            .all(|rect| rect.effective_scissor_rect == Some([0, 0, 320, 240]))
-    );
-
-    let mut fragmented = artifact.clone();
-    fragmented.owner_nodes[0].parent = Some(roots[0]);
-    assert_compiler_rejects_before_emit(&fragmented, "fragmented self-clip shadow owner");
+    let mut planned = scene_tests::frames::PlannedScene::default();
+    let (_, targets) = planned.update(&artifact, &root_view(Some(INCOMING)));
+    let [Entry::Composite(faded), Entry::Draw(after)] = &targets.root[..] else {
+        panic!("the faded leaf, the root after it: {:?}", targets.root);
+    };
+    assert_eq!(faded.opacity, 0.55);
+    assert_eq!(faded.scissor, Some([0, 0, 320, 240]));
+    assert_eq!(after.state.scissor, Some(INCOMING));
 }
 
 #[test]
 fn nested_anchor_parent_paints_after_its_normal_sibling_in_either_arena_order() {
     for anchor_first in [true, false] {
         let (arena, roots, anchor) = nested_anchor_parent_mixed_siblings(anchor_first);
-        let (properties, _) = sync_identity(&arena, &roots);
+        let (properties, generations) = sync_identity(&arena, &roots);
         assert_eq!(
             properties
                 .paint_state_for(anchor)
@@ -107,50 +47,29 @@ fn nested_anchor_parent_paints_after_its_normal_sibling_in_either_arena_order() 
             }),
             "anchor_first={anchor_first}"
         );
-        let snapshots = eligible_whole_frame_rects(
-            || {
-                let (arena, roots, _) = nested_anchor_parent_mixed_siblings(anchor_first);
-                (arena, roots)
-            },
-            PaintParityConfig {
-                initial_scissor: Some([4, 6, 24, 18]),
-                ..PaintParityConfig::default()
-            },
-        );
-        let visible = snapshots
+        let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
+        let draws = root_draws(&artifact, Some(INCOMING));
+        let visible = draws
             .iter()
-            .filter(|snapshot| f32::from_bits(snapshot.fill_color_bits[3]) > 0.0)
+            .filter_map(|(op, state)| match op {
+                PaintOp::DrawRect(rect) if rect.params.fill_color[3] > 0.0 => {
+                    Some((rect.params.fill_color, state.scissor))
+                }
+                _ => None,
+            })
             .collect::<Vec<_>>();
-        assert_eq!(visible.len(), 2);
+        let [(normal, _), (anchored, scissor)] = visible[..] else {
+            panic!("both siblings are visible: {visible:?}");
+        };
         assert!(
-            f32::from_bits(visible[0].fill_color_bits[2])
-                > f32::from_bits(visible[0].fill_color_bits[0]),
+            normal[2] > normal[0],
             "the normal blue sibling paints first, anchor_first={anchor_first}"
         );
         assert!(
-            f32::from_bits(visible[1].fill_color_bits[0])
-                > f32::from_bits(visible[1].fill_color_bits[2]),
+            anchored[0] > anchored[2],
             "the AnchorParent child paints in the overflow phase, anchor_first={anchor_first}"
         );
-        assert_eq!(visible[0].opaque_depth_order, Some(0));
-        assert_eq!(visible[1].opaque_depth_order, Some(1));
-        assert_eq!(visible[1].effective_scissor_rect, Some([0, 0, 320, 240]));
-
-        let (production_arena, production_roots, _) =
-            nested_anchor_parent_mixed_siblings(anchor_first);
-        let (production_properties, production_generations) =
-            sync_identity(&production_arena, &production_roots);
-        take_full_artifact_record_count();
-        take_artifact_compile_count();
-        let artifact = record_surface_dag_frame_artifact(
-            &production_arena,
-            &production_roots,
-            &production_properties,
-            &production_generations,
-        );
-        assert_eq!(take_full_artifact_record_count(), 3);
-        let _ = compiled_whole_frame_graph(&artifact);
-        assert_eq!(take_artifact_compile_count(), 1);
+        assert_eq!(scissor, Some([0, 0, 320, 240]));
     }
 }
 
@@ -181,8 +100,7 @@ fn nested_and_multiple_deferred_viewport_roots_record_once_in_late_dfs_order() {
         "ordinary popup descendants inherit the deferred root Replace clip"
     );
 
-    let outcome = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
-    let artifact = outcome;
+    let artifact = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
     assert_eq!(
         artifact
             .chunks
@@ -192,7 +110,6 @@ fn nested_and_multiple_deferred_viewport_roots_record_once_in_late_dfs_order() {
         vec![root, normal, first, nested_child, second],
         "main phase precedes deferred roots; each deferred subtree remains DFS-ordered"
     );
-    let _ = compiled_whole_frame_graph(&artifact);
 }
 
 #[test]
@@ -271,8 +188,7 @@ fn deferred_image_and_svg_descendants_use_the_same_late_phase_trait_contract() {
 
     let roots = [root];
     let (properties, generations) = sync_identity(&arena, &roots);
-    let outcome = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
-    let artifact = outcome;
+    let artifact = record_surface_dag_frame_artifact(&arena, &roots, &properties, &generations);
     assert_eq!(
         artifact
             .chunks
@@ -283,7 +199,6 @@ fn deferred_image_and_svg_descendants_use_the_same_late_phase_trait_contract() {
     );
     assert!(matches!(artifact.ops[1], PaintOp::PreparedImage(_)));
     assert!(matches!(artifact.ops[2], PaintOp::PreparedSvg(_)));
-    let _ = compiled_whole_frame_graph(&artifact);
 }
 
 #[test]

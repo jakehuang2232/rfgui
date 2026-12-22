@@ -56,7 +56,7 @@ fn owning_inline_root_atomic_move_and_paint_refresh_preserve_authority_and_order
     moved.parent_x += 13.0;
     moved.parent_y += 7.0;
     arena.with_element_taken(root, |root, arena| root.place(moved, arena));
-    let (after_move, move_order) = record(&arena, &roots);
+    let (_, move_order) = record(&arena, &roots);
     assert_eq!(move_order, initial_order);
 
     let mut node = arena.get_mut(atomic).unwrap();
@@ -83,10 +83,6 @@ fn owning_inline_root_atomic_move_and_paint_refresh_preserve_authority_and_order
             .count(),
         1,
         "atomic paint remains its own standard chunk"
-    );
-    assert_eq!(
-        compiled_whole_frame_graph(&after_move).pass_descriptors(),
-        compiled_whole_frame_graph(&after_paint).pass_descriptors()
     );
 }
 

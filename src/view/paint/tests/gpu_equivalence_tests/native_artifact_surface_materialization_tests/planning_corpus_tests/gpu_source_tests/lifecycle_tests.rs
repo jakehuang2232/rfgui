@@ -90,12 +90,12 @@ fn native_gpu_source_residency_and_shared_consumers() -> Result<(), String> {
                 .prepared_gpu_paint_source()
                 .unwrap()
                 .clone();
-            assert!(v.release_persistent_render_target_pair(source.key()));
+            assert!(v.release_persistent_render_target(source.key()));
             assert!(!v.has_compatible_persistent_render_target(
                 source.key(),
                 &source.descriptor(v.max_texture_dimension_2d())
             ));
-            assert!(!v.release_persistent_render_target_pair(source.key()));
+            assert!(!v.release_persistent_render_target(source.key()));
         }
         if frame == 7 {
             v.edit_scene_arena_for_test(|a| {
@@ -120,7 +120,7 @@ fn native_gpu_source_residency_and_shared_consumers() -> Result<(), String> {
             dpr,
             [if frame >= 3 { 16 } else { 8 }, 12],
             if frame == 8 { [0; 4] } else { color },
-            "first source consumer",
+            &format!("first source consumer, frame {frame}"),
         );
         probe(
             &pixels,
@@ -160,9 +160,9 @@ fn native_gpu_source_residency_and_shared_consumers() -> Result<(), String> {
         assert_eq!(
             observed.actions,
             vec![if matches!(frame, 0 | 4 | 5) {
-                RetainedSurfaceCompileAction::Reraster
+                DebugSurfaceAction::Reraster
             } else {
-                RetainedSurfaceCompileAction::Reuse
+                DebugSurfaceAction::Reuse
             }],
             "independent native raster {frame}"
         );

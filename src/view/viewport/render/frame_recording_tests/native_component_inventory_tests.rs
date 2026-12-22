@@ -1,16 +1,10 @@
-//! Diagnostic baseline for native hosts. Use actual layout + property sync +
-//! the production frame recording (record, plan, seal). No GPU execution,
-//! pixel correctness or reuse is claimed here. BeforePreparation rows
-//! deliberately record between a source mutation and frame preparation.
-use super::*;
-use crate::view::test_support::get_element_mut;
+//! Every state of the built-in hosts, laid out and prepared as a frame does it,
+//! records and draws completely.
 
-#[derive(Clone, Copy, Debug)]
-enum Status {
-    Supported,
-    BeforePreparation,
-    InvalidSnapshot,
-}
+use super::planned_frame::{FrameRecorder, PlannedFrame};
+use super::*;
+use crate::view::paint::PaintOp;
+use crate::view::test_support::get_element_mut;
 
 struct Scene {
     arena: NodeArena,
@@ -74,52 +68,31 @@ impl Scene {
             .sync(&self.arena, &[self.root], &self.properties);
     }
 
-    fn observe(&self, state: &str, status: Status) -> [usize; 7] {
-        let ctx = UiBuildContext::new(320, 240, wgpu::TextureFormat::Bgra8Unorm, self.dpr);
-        let RecordedFrame { frame, .. } = record_frame_for_test(
-            &self.arena,
-            &[self.root],
-            &self.properties,
-            &self.generations,
-            &ctx,
-        );
-        let node = self.arena.get(self.root).unwrap();
-        let host = node.element.element_type_name();
-        let mut commands = [0; 7];
-        let plan = frame.raster_plan();
-        for step in plan
-            .roots()
-            .iter()
-            .flat_map(|root| root.steps())
-            .chain(plan.nodes().iter().flat_map(|node| node.steps()))
-        {
-            if let crate::view::paint::PreparedArtifactSurfaceRasterStep::ArtifactSpan(span) = step
-            {
-                for op in span.chunks().iter().flat_map(|chunk| chunk.ops()) {
-                    use crate::view::paint::PaintOp;
-                    commands[match op {
-                        PaintOp::DrawRect(_) => 0,
-                        PaintOp::PreparedInlineIfcDecoration(_) => 1,
-                        PaintOp::PreparedShadow(_) => 2,
-                        PaintOp::PreparedScrollbarOverlay(_) => 3,
-                        PaintOp::PreparedText(_) => 4,
-                        PaintOp::PreparedImage(_) => 5,
-                        PaintOp::PreparedSvg(_) => 6,
-                        PaintOp::PreparedGpu(_) => {
-                            panic!("native inventory must not include custom GPU hosts")
-                        }
-                    }] += 1;
-                }
-            }
-        }
-        println!(
-            "NATIVE_INVENTORY\t{host}\t{state}\t{}\t{status:?}\towner={:?}\tstable_id={}\tcommands={commands:?}",
-            self.dpr,
-            self.root,
-            node.element.stable_id(),
-        );
-        commands
+    fn frame(&self) -> PlannedFrame {
+        let roots = [self.root];
+        let (properties, generations) = (&self.properties, &self.generations);
+        FrameRecorder::default().frame(&self.arena, &roots, properties, generations, self.dpr)
     }
+
+    /// The host's content does not match its state. Everything else is drawn.
+    fn assert_no_content(&self, state: &str, is_content: fn(&PaintOp) -> bool) {
+        let frame = self.frame();
+        frame.assert_complete(state);
+        assert_eq!(count(&frame, is_content), 0, "{state}");
+    }
+
+    fn record(&self, state: &str) -> PlannedFrame {
+        let label = format!("{state} at {}", self.dpr);
+        let (roots, properties) = ([self.root], &self.properties);
+        assert_manifests_match(&label, &self.arena, &roots, properties, &self.generations);
+        let frame = self.frame();
+        frame.assert_complete(&label);
+        frame
+    }
+}
+
+fn count(frame: &PlannedFrame, is_kind: fn(&PaintOp) -> bool) -> usize {
+    frame.artifact.ops.iter().filter(|op| is_kind(op)).count()
 }
 
 fn box_style(width: f32, height: f32) -> Style {
@@ -171,9 +144,12 @@ fn native_inventory_element_inline_clip_and_deferred_states() {
             }
             get_element_mut::<Element>(&scene.arena, scene.root).apply_style(style);
             scene.layout();
-            let commands = scene.observe(state, Status::Supported);
+            let frame = scene.record(state);
             if state == "inline-text" {
-                assert!(commands[4] > 0, "inline scene must record glyphs");
+                assert!(
+                    count(&frame, |op| matches!(op, PaintOp::PreparedText(_))) > 0,
+                    "inline scene must record glyphs"
+                );
             }
             if state == "deferred-child" {
                 let child = scene.arena.children_of(scene.root)[0];
@@ -205,11 +181,11 @@ fn native_inventory_element_inline_clip_and_deferred_states() {
 #[test]
 fn native_inventory_element_scroll_states() {
     for dpr in [1.0, 2.0] {
-        for (name, child_height, scroll, status) in [
-            ("plain", None, false, Status::Supported),
-            ("scroll-empty", None, true, Status::Supported),
-            ("scroll-fitting", Some(20.0), true, Status::Supported),
-            ("scroll-overflowing", Some(120.0), true, Status::Supported),
+        for (name, child_height, scroll) in [
+            ("plain", None, false),
+            ("scroll-empty", None, true),
+            ("scroll-fitting", Some(20.0), true),
+            ("scroll-overflowing", Some(120.0), true),
         ] {
             let mut root = element(0xa110, 48.0, 40.0);
             let mut style = box_style(48.0, 40.0);
@@ -233,7 +209,7 @@ fn native_inventory_element_scroll_states() {
                 scene.properties.scrolls.len(),
                 usize::from(child_height == Some(120.0))
             );
-            scene.observe(name, status);
+            scene.record(name);
         }
     }
 }
@@ -247,17 +223,19 @@ fn native_inventory_text_preparation_states() {
             text.set_font_size(16.0);
             let mut scene = Scene::new(Box::new(text), dpr);
             scene.layout();
-            scene.observe(name, Status::Supported);
+            scene.record(name);
             if name == "visible" {
                 // Deliberate missing payload, not a normal post-layout state.
                 get_element_mut::<Text>(&scene.arena, scene.root)
                     .clear_prepared_standalone_text_for_test();
                 scene.sync();
-                scene.observe("missing-prepared-text-injected", Status::InvalidSnapshot);
+                scene.assert_no_content("text without prepared glyphs", |op| {
+                    matches!(op, PaintOp::PreparedText(_))
+                });
                 get_element_mut::<Text>(&scene.arena, scene.root)
                     .set_text("Native text edited after injected loss");
                 scene.layout();
-                scene.observe("prepared-after-text-edit", Status::Supported);
+                scene.record("prepared-after-text-edit");
             }
         }
     }
@@ -271,14 +249,14 @@ fn native_inventory_text_area_interaction_states() {
         area.font_size = 16.0;
         let mut scene = Scene::new(Box::new(area), dpr);
         scene.layout();
-        scene.observe("plain", Status::Supported);
+        scene.record("plain");
         {
             let mut area = get_element_mut::<TextArea>(&scene.arena, scene.root);
             area.is_focused = true;
             area.select_range(1, 5);
         }
         scene.layout();
-        scene.observe("selection", Status::Supported);
+        scene.record("selection");
         {
             let mut area = get_element_mut::<TextArea>(&scene.arena, scene.root);
             area.set_text("updated text area".into());
@@ -293,12 +271,10 @@ fn native_inventory_text_area_interaction_states() {
             get_element_mut::<TextArea>(&scene.arena, scene.root).ime_preedit,
             "注音"
         );
-        scene.observe("focused-ime", Status::Supported);
-        // Invalid IME owner state: preserve this rejection rather than classify
-        // it as unsupported selection or IME rendering.
+        scene.record("focused-ime");
         get_element_mut::<TextArea>(&scene.arena, scene.root).is_focused = false;
         scene.sync();
-        scene.observe("unfocused-ime-injected", Status::InvalidSnapshot);
+        scene.record("preedit without focus");
     }
 }
 
@@ -324,9 +300,9 @@ fn native_inventory_image_resource_states() {
             }
             let mut scene = Scene::new(Box::new(image), dpr);
             scene.layout();
-            let commands = scene.observe(state, Status::Supported);
+            let frame = scene.record(state);
             assert_eq!(
-                commands[5],
+                count(&frame, |op| matches!(op, PaintOp::PreparedImage(_))),
                 usize::from(state == "ready"),
                 "Image payload must agree with named resource state"
             );
@@ -337,9 +313,11 @@ fn native_inventory_image_resource_states() {
                     pixels: Arc::from([91_u8, 81, dpr as u8, 255]),
                 });
                 scene.sync();
-                scene.observe("source-changed-before-freeze", Status::BeforePreparation);
+                scene.assert_no_content("source changed after layout", |op| {
+                    matches!(op, PaintOp::PreparedImage(_))
+                });
                 scene.layout();
-                scene.observe("replacement-frozen", Status::Supported);
+                scene.record("replacement-frozen");
             }
         }
     }
@@ -369,7 +347,7 @@ fn native_inventory_svg_resource_states() {
             let mut scene = Scene::new(Box::new(svg), dpr);
             scene.layout();
             if state == "ready" {
-                scene.observe("raster-acquired-after-freeze", Status::Supported);
+                scene.record("raster-acquired-after-freeze");
                 // Deterministic resource completion using the existing raster
                 // fixture; subsequent recording still passes production layout.
                 get_element_mut::<Svg>(&scene.arena, scene.root)
@@ -377,9 +355,9 @@ fn native_inventory_svg_resource_states() {
                     .unwrap();
                 scene.layout();
             }
-            let commands = scene.observe(state, Status::Supported);
+            let frame = scene.record(state);
             assert_eq!(
-                commands[6],
+                count(&frame, |op| matches!(op, PaintOp::PreparedSvg(_))),
                 usize::from(state == "ready"),
                 "SVG payload must agree with named resource state"
             );
@@ -387,7 +365,9 @@ fn native_inventory_svg_resource_states() {
                 get_element_mut::<Svg>(&scene.arena, scene.root)
                     .set_source(SvgSource::Content(format!("{source}<!-- replacement -->")));
                 scene.sync();
-                scene.observe("source-changed-before-freeze", Status::BeforePreparation);
+                scene.assert_no_content("source changed after layout", |op| {
+                    matches!(op, PaintOp::PreparedSvg(_))
+                });
             }
         }
     }

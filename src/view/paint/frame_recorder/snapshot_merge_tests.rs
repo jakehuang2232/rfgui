@@ -9,8 +9,7 @@ use crate::view::base_component::{
     ScrollbarInteractionWitness, ScrollbarOverlayWitness, ScrollbarPaintStateWitness, Size,
 };
 use crate::view::compositor::property_tree::{
-    LayoutPositionNodeId, ScrollNode, ScrollNodeId, SpatialProjectionGraph, TransformNodeId,
-    VisualOffsetNodeId,
+    LayoutPositionNodeId, ScrollNode, ScrollNodeId, TransformNodeId, VisualOffsetNodeId,
 };
 use crate::view::paint::{
     PaintChunkId, PaintChunkRole, PaintContentRevision, PaintNodePhase, PaintPayloadIdentity,
@@ -109,7 +108,6 @@ fn artifact_snapshots_complete_spatial_ancestor_graphs_without_arena_queries() {
             generation: 1,
         },
     );
-    trees.refresh_derived_spatial_projections_for_test();
 
     let mut artifact = PaintArtifact {
         chunks: vec![PaintChunk {
@@ -326,19 +324,5 @@ fn artifact_snapshot_closure_includes_named_anchor_visual_chain() {
             VisualOffsetNodeId(anchor),
         ],
         "chunk visual ancestry precedes the auxiliary anchor visual closure",
-    );
-    let graph = SpatialProjectionGraph::try_new(
-        &artifact.transform_nodes,
-        &artifact.layout_position_nodes,
-        &artifact.visual_offset_nodes,
-        &artifact.scroll_nodes,
-    )
-    .expect("artifact-owned named-anchor graph");
-    let derived = graph
-        .derive_owner_viewport_transform(TransformNodeId(child))
-        .expect("arena-independent named-anchor projection");
-    assert_eq!(
-        derived.owner_viewport_position.to_array().map(f32::to_bits),
-        [127.0_f32.to_bits(), 39.0_f32.to_bits()],
     );
 }

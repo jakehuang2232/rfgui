@@ -1,13 +1,12 @@
-// C-1.2c acceptance gates: four nine-frame cases.
+// Four nine-frame cases.
 // These gates cover nonempty Loading/Error subtrees, not native Ready payloads,
 // root-owned scrollbars, IFC-owned inline paint, or deferred Viewport children.
 // The ancestor has a real style-derived translation, opacity below one, and
 // nonempty children: these gates exercise the existing transform layer's
 // group-opacity behavior. The separate overlap gate below covers opacity-only
 // grouping; older transform-only fixtures are not evidence for this change.
-// Historical 7b3702b also rejected Artifact SelfClip. Its original fixture
-// incorrectly assumed AnchorParent without an anchor clips to the parent;
-// the intermediary below now establishes the intended grandparent bounds.
+// AnchorParent without an anchor does not clip to the parent; the intermediary
+// below establishes the intended grandparent bounds.
 // Acceptance contract:
 // - Preserve the paint-order obligation exercised by
 //   paint/tests/anchor_parent_clip_tests.rs: normal blue siblings paint before
@@ -262,7 +261,7 @@ fn run_ancestor_slots(svg: bool, dpr: u32) -> Result<(), String> {
                 observed
                     .actions
                     .iter()
-                    .all(|action| *action == RetainedSurfaceCompileAction::Reuse),
+                    .all(|action| *action == DebugSurfaceAction::Reuse),
                 "unchanged frame must reuse every raster"
             );
         }
@@ -317,7 +316,7 @@ fn native_single_viewport_group_opacity_overlap_and_sibling_scope() -> Result<()
         }
         viewport.install_single_viewport_scene_for_test(arena, root);
         // Toggle isolation off and back on as well as changing its alpha.
-        // Expected alpha follows group compositing, never Legacy output.
+        // Expected alpha follows group compositing.
         for (opacity, alpha) in [(0.5, 128), (0.25, 64), (1.0, 255), (0.5, 128)] {
             get_element_mut::<Element>(viewport.node_arena(), group)
                 .apply_style(group_style(opacity));

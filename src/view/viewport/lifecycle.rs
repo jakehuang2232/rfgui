@@ -396,6 +396,7 @@ impl Viewport {
         // A new device/format is installed by create_surface, which releases
         // the scoped caches before prewarming the actual offscreen key.
         self.create_frame_attachments();
+        self.frame.shown_background = None;
         self.needs_reconfigure = false;
     }
 

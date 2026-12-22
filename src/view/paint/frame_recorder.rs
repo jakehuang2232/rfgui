@@ -16,7 +16,7 @@ use crate::view::node_arena::{NodeArena, NodeKey};
 use super::{CoverageRecordingMode, PaintArtifact, PaintCoverageItem, PaintRecordingContext};
 
 /// Records the frame: what every node draws, with every property snapshot
-/// the compiler needs. Each node in `left_out` is skipped with its subtree,
+/// drawing it needs. Each node in `left_out` is skipped with its subtree,
 /// and so is each node found unable to paint, which is added to `left_out`;
 /// the rest of the frame always records. `cache` reuses what earlier frames
 /// and passes recorded.
@@ -225,7 +225,7 @@ pub(super) fn populate_referenced_property_snapshots(
             ]
         }))
         .collect::<Vec<_>>();
-    // The compiler places an owner-local clip at its owner's layout frame, so
+    // Drawing places an owner-local clip at its owner's layout frame, so
     // that owner's spatial chains belong to the closure even when no state
     // references them. Clips found while walking are appended the same way.
     let clip_frame = |clip: &ClipNodeSnapshot| {
@@ -400,15 +400,6 @@ pub(super) fn populate_referenced_property_snapshots(
     } else {
         Err(incomplete)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn populate_referenced_property_snapshots_for_test(
-    artifact: &mut PaintArtifact,
-    property_trees: &PropertyTrees,
-) {
-    let result = populate_referenced_property_snapshots(artifact, property_trees);
-    assert!(result.is_ok(), "incomplete property chains: {result:?}");
 }
 
 fn materialize_frame_artifact_with_cache(

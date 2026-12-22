@@ -4,8 +4,6 @@
 //! identity and classify resolved property changes while the existing render
 //! and dirty paths remain authoritative.
 
-#![allow(dead_code)]
-
 use glam::{Mat4, Vec2};
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::Key;
@@ -63,8 +61,8 @@ pub(crate) struct LayoutPositionNode {
     pub(crate) owner: NodeKey,
     pub(crate) reference: SpatialPositionReference,
     /// Scroll edge subtracted from this placement by the referenced parent's
-    /// child layout context. If present, the V2 snapshot graph must contain
-    /// the exact scroll node rather than inferring it from owner coincidence.
+    /// child layout context. It names the exact scroll node
+    /// rather than leaving it to be inferred from the owner.
     pub(crate) reference_scroll: Option<ScrollNodeId>,
     pub(crate) translation_at_scroll_zero: Vec2,
     pub(crate) child_reference_offset_at_scroll_zero: Vec2,
@@ -105,9 +103,7 @@ pub(crate) struct PropertyTreeState {
 }
 
 impl PropertyTreeState {
-    /// Explicit compatibility projection for the pre-V2 exact grammar. New
-    /// recording/artifact equality remains six-dimensional; only the legacy
-    /// boundary recognizer may erase spatial dimensions during migration.
+    /// The state without the dimensions that only place content.
     pub(crate) const fn legacy_boundary_dimensions(self) -> Self {
         Self {
             layout_position: None,
@@ -118,62 +114,6 @@ impl PropertyTreeState {
 
     pub(crate) fn legacy_boundary_eq(self, other: Self) -> bool {
         self.legacy_boundary_dimensions() == other.legacy_boundary_dimensions()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PropertyDimensionTransition<Id> {
-    pub(crate) from: Option<Id>,
-    pub(crate) to: Option<Id>,
-}
-
-impl<Id: Copy + Eq> PropertyDimensionTransition<Id> {
-    pub(crate) fn is_changed(self) -> bool {
-        self.from != self.to
-    }
-}
-
-/// Pairwise six-dimensional property-state delta. This classifies identity
-/// changes only; B1b resolves descend/ascend/cross semantics from the owning
-/// arena-independent snapshot graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PropertyStateTransition {
-    pub(crate) transform: PropertyDimensionTransition<TransformNodeId>,
-    pub(crate) clip: PropertyDimensionTransition<ClipNodeId>,
-    pub(crate) effect: PropertyDimensionTransition<EffectNodeId>,
-    pub(crate) scroll: PropertyDimensionTransition<ScrollNodeId>,
-    pub(crate) layout_position: PropertyDimensionTransition<LayoutPositionNodeId>,
-    pub(crate) visual_offset: PropertyDimensionTransition<VisualOffsetNodeId>,
-}
-
-impl PropertyStateTransition {
-    pub(crate) fn between(from: PropertyTreeState, to: PropertyTreeState) -> Self {
-        Self {
-            transform: PropertyDimensionTransition {
-                from: from.transform,
-                to: to.transform,
-            },
-            clip: PropertyDimensionTransition {
-                from: from.clip,
-                to: to.clip,
-            },
-            effect: PropertyDimensionTransition {
-                from: from.effect,
-                to: to.effect,
-            },
-            scroll: PropertyDimensionTransition {
-                from: from.scroll,
-                to: to.scroll,
-            },
-            layout_position: PropertyDimensionTransition {
-                from: from.layout_position,
-                to: to.layout_position,
-            },
-            visual_offset: PropertyDimensionTransition {
-                from: from.visual_offset,
-                to: to.visual_offset,
-            },
-        }
     }
 }
 
@@ -201,15 +141,11 @@ pub(crate) struct TransformNode {
     /// Revision of the node's place in the tree: a new node or a new parent.
     /// A new matrix or origin keeps it, as recorded paint never reads them.
     pub(crate) generation: u64,
-    /// B2-derived composition geometry. This cache is rebuilt from the four
-    /// spatial source families after every sync and is never an independent
-    /// authority. `None` keeps incomplete or oracle-divergent paths closed.
-    pub(crate) derived_projection: Option<DerivedSpatialProjection>,
 }
 
 /// Arena-independent, owning copy of one transform-tree node: only the
 /// position-independent authored source. The owner's viewport transform is
-/// derived from the spatial snapshot graph by the compiler, so moving an
+/// derived when drawing, so moving an
 /// ancestor never changes this snapshot.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TransformNodeSnapshot {
@@ -248,10 +184,9 @@ impl TransformNodeSnapshot {
             && self.generation == other.generation
     }
 
-    /// Scalar validity shared by fresh graph construction and replay of an
-    /// already validated parent graph. Parent membership is a separate proof.
-    pub(crate) fn validate_projection_value(&self) -> Result<(), SpatialProjectionError> {
-        if self.id.0 != self.owner
+    /// Whether the node can be drawn with, apart from its parent.
+    pub(crate) fn has_valid_values(&self) -> bool {
+        !(self.id.0 != self.owner
             || self.owner.is_null()
             || self.local_generation == 0
             || self.generation == 0
@@ -260,11 +195,7 @@ impl TransformNodeSnapshot {
                 .to_cols_array()
                 .into_iter()
                 .chain(self.local_origin.to_array())
-                .any(|value| !value.is_finite())
-        {
-            return Err(SpatialProjectionError::InvalidSnapshot(self.owner));
-        }
-        Ok(())
+                .any(|value| !value.is_finite()))
     }
 }
 
@@ -344,519 +275,28 @@ impl PartialEq for VisualOffsetNodeSnapshot {
 
 impl Eq for VisualOffsetNodeSnapshot {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpatialProjectionError {
-    DuplicateTransform(TransformNodeId),
-    DuplicateLayoutPosition(LayoutPositionNodeId),
-    DuplicateVisualOffset(VisualOffsetNodeId),
-    DuplicateScroll(ScrollNodeId),
-    MissingTransform(TransformNodeId),
-    MissingLayoutPosition(LayoutPositionNodeId),
-    MissingVisualOffset(VisualOffsetNodeId),
-    MissingScroll(ScrollNodeId),
-    InvalidSnapshot(NodeKey),
-    CyclicTransform(TransformNodeId),
-    CyclicLayoutPosition(LayoutPositionNodeId),
-    CyclicVisualOffset(VisualOffsetNodeId),
-    CyclicScroll(ScrollNodeId),
-    InvalidLayoutReference(LayoutPositionNodeId),
-    /// An owner-local clip has no finite viewport scissor at its owner.
-    InvalidClip(ClipNodeId),
-}
-
-impl SpatialProjectionError {
-    /// The node whose spatial data the error is about.
-    pub(crate) fn owner(self) -> NodeKey {
-        match self {
-            Self::DuplicateTransform(id)
-            | Self::MissingTransform(id)
-            | Self::CyclicTransform(id) => id.0,
-            Self::DuplicateLayoutPosition(id)
-            | Self::MissingLayoutPosition(id)
-            | Self::CyclicLayoutPosition(id)
-            | Self::InvalidLayoutReference(id) => id.0,
-            Self::DuplicateVisualOffset(id)
-            | Self::MissingVisualOffset(id)
-            | Self::CyclicVisualOffset(id) => id.0,
-            Self::DuplicateScroll(id) | Self::MissingScroll(id) | Self::CyclicScroll(id) => id.0,
-            Self::InvalidSnapshot(owner) => owner,
-            Self::InvalidClip(id) => id.owner,
-        }
-    }
-}
-
-/// Owner projection derived exclusively from the spatial snapshot graph.
-/// `owner_viewport_transform` intentionally contains only the owner's authored
-/// transform; ancestor transforms remain separate property-tree edges.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DerivedSpatialProjection {
-    pub(crate) owner_viewport_position: Vec2,
-    pub(crate) owner_viewport_transform: Mat4,
-    local_matrix: Mat4,
-    local_origin: glam::Vec3,
-}
-
-impl DerivedSpatialProjection {
-    /// The owner's authored transform about its origin in the viewport moved
-    /// by `delta`. Moving the position before composing keeps the matrix
-    /// bit-identical for content that moves along with that space.
-    pub(crate) fn transform_moved_by(&self, delta: Vec2) -> Mat4 {
-        let position = self.owner_viewport_position + delta;
-        let origin = glam::Vec3::new(
-            position.x + self.local_origin.x,
-            position.y + self.local_origin.y,
-            self.local_origin.z,
-        );
-        crate::view::base_component::compose_transform_about_origin(self.local_matrix, origin)
-    }
-}
-
-/// Validated, arena-independent view of the four spatial property families.
-/// B1b uses this to reproduce the current owner-only viewport transform before
-/// B2 migrates individual consumers. Named-anchor placement stays fail-closed
-/// until its already-projected anchor origin is decomposed at placement time.
-pub(crate) struct SpatialProjectionGraph<'a> {
-    transforms: FxHashMap<TransformNodeId, &'a TransformNodeSnapshot>,
-    positions: FxHashMap<LayoutPositionNodeId, &'a LayoutPositionNodeSnapshot>,
-    visuals: FxHashMap<VisualOffsetNodeId, &'a VisualOffsetNodeSnapshot>,
-    scrolls: FxHashMap<ScrollNodeId, &'a ScrollNodeSnapshot>,
-    // Successful prefixes belong to these immutable snapshots only. Preserve
-    // root-to-leaf floating-point addition order when extending a prefix.
-    resolved_positions: std::cell::RefCell<
-        ProjectionPrefixCache<'a, LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
-    >,
-    resolved_visuals:
-        std::cell::RefCell<ProjectionPrefixCache<'a, VisualOffsetNodeId, VisualOffsetNodeSnapshot>>,
-}
-
 // Scratch sets/vectors are reused across roots of the same immutable graph.
 // This retains the exact cycle checks and arithmetic order without allocating
 // one transient hash set for every owner on every resolution.
-struct ProjectionPrefixCache<'a, Id, Snapshot> {
-    resolved: FxHashMap<Id, Vec2>,
-    chain: Vec<&'a Snapshot>,
-    seen: FxHashSet<Id>,
-}
-impl<Id, Snapshot> Default for ProjectionPrefixCache<'_, Id, Snapshot> {
-    fn default() -> Self {
-        Self {
-            resolved: FxHashMap::default(),
-            chain: Vec::new(),
-            seen: FxHashSet::default(),
-        }
-    }
-}
-
-impl<'a> SpatialProjectionGraph<'a> {
-    pub(crate) fn try_new(
-        transforms: &'a [TransformNodeSnapshot],
-        positions: &'a [LayoutPositionNodeSnapshot],
-        visuals: &'a [VisualOffsetNodeSnapshot],
-        scrolls: &'a [ScrollNodeSnapshot],
-    ) -> Result<Self, SpatialProjectionError> {
-        let mut graph = Self {
-            transforms: FxHashMap::with_capacity_and_hasher(transforms.len(), Default::default()),
-            positions: FxHashMap::with_capacity_and_hasher(positions.len(), Default::default()),
-            visuals: FxHashMap::with_capacity_and_hasher(visuals.len(), Default::default()),
-            scrolls: FxHashMap::with_capacity_and_hasher(scrolls.len(), Default::default()),
-            resolved_positions: Default::default(),
-            resolved_visuals: Default::default(),
-        };
-
-        for snapshot in transforms {
-            if graph.transforms.insert(snapshot.id, snapshot).is_some() {
-                return Err(SpatialProjectionError::DuplicateTransform(snapshot.id));
-            }
-            snapshot.validate_projection_value()?;
-        }
-        for snapshot in positions {
-            if graph.positions.insert(snapshot.id, snapshot).is_some() {
-                return Err(SpatialProjectionError::DuplicateLayoutPosition(snapshot.id));
-            }
-            snapshot.validate_projection_value()?;
-        }
-        for snapshot in visuals {
-            if graph.visuals.insert(snapshot.id, snapshot).is_some() {
-                return Err(SpatialProjectionError::DuplicateVisualOffset(snapshot.id));
-            }
-            snapshot.validate_projection_value()?;
-        }
-        for snapshot in scrolls {
-            if graph.scrolls.insert(snapshot.id, snapshot).is_some() {
-                return Err(SpatialProjectionError::DuplicateScroll(snapshot.id));
-            }
-            snapshot.validate_projection_value()?;
-        }
-
-        for snapshot in transforms {
-            if let Some(parent) = snapshot.parent
-                && !graph.transforms.contains_key(&parent)
-            {
-                return Err(SpatialProjectionError::MissingTransform(parent));
-            }
-        }
-        for snapshot in positions {
-            let parent = match snapshot.reference {
-                SpatialPositionReference::Viewport
-                | SpatialPositionReference::LayoutParent(None) => None,
-                SpatialPositionReference::LayoutParent(Some(parent))
-                | SpatialPositionReference::Anchor(parent) => Some(LayoutPositionNodeId(parent)),
-            };
-            if let Some(parent) = parent
-                && !graph.positions.contains_key(&parent)
-            {
-                return Err(SpatialProjectionError::MissingLayoutPosition(parent));
-            }
-            if let Some(scroll) = snapshot.reference_scroll
-                && !graph.scrolls.contains_key(&scroll)
-            {
-                return Err(SpatialProjectionError::MissingScroll(scroll));
-            }
-        }
-        for snapshot in visuals {
-            if let Some(parent) = snapshot.parent
-                && !graph.visuals.contains_key(&parent)
-            {
-                return Err(SpatialProjectionError::MissingVisualOffset(parent));
-            }
-        }
-        for snapshot in scrolls {
-            if let Some(parent) = snapshot.parent
-                && !graph.scrolls.contains_key(&parent)
-            {
-                return Err(SpatialProjectionError::MissingScroll(parent));
-            }
-        }
-        validate_parent_forest(
-            &graph.transforms,
-            transforms.iter().map(|snapshot| snapshot.id),
-            |snapshot| snapshot.parent,
-        )
-        .map_err(SpatialProjectionError::CyclicTransform)?;
-        validate_parent_forest(
-            &graph.positions,
-            positions.iter().map(|snapshot| snapshot.id),
-            |snapshot| match snapshot.reference {
-                SpatialPositionReference::Viewport
-                | SpatialPositionReference::LayoutParent(None) => None,
-                SpatialPositionReference::LayoutParent(Some(parent))
-                | SpatialPositionReference::Anchor(parent) => Some(LayoutPositionNodeId(parent)),
-            },
-        )
-        .map_err(SpatialProjectionError::CyclicLayoutPosition)?;
-        validate_parent_forest(
-            &graph.visuals,
-            visuals.iter().map(|snapshot| snapshot.id),
-            |snapshot| snapshot.parent,
-        )
-        .map_err(SpatialProjectionError::CyclicVisualOffset)?;
-        validate_parent_forest(
-            &graph.scrolls,
-            scrolls.iter().map(|snapshot| snapshot.id),
-            |snapshot| snapshot.parent,
-        )
-        .map_err(SpatialProjectionError::CyclicScroll)?;
-
-        Ok(graph)
-    }
-
-    pub(crate) fn derive_owner_viewport_transform(
-        &self,
-        id: TransformNodeId,
-    ) -> Result<DerivedSpatialProjection, SpatialProjectionError> {
-        let transform = self
-            .transforms
-            .get(&id)
-            .copied()
-            .ok_or(SpatialProjectionError::MissingTransform(id))?;
-        let mut derived = DerivedSpatialProjection {
-            owner_viewport_position: self.layout_flow_position(transform.owner)?
-                + self.cumulative_visual_offset(transform.owner)?,
-            owner_viewport_transform: Mat4::IDENTITY,
-            local_matrix: transform.local_matrix,
-            local_origin: transform.local_origin,
-        };
-        derived.owner_viewport_transform = derived.transform_moved_by(Vec2::ZERO);
-        if derived
-            .owner_viewport_transform
-            .to_cols_array()
-            .into_iter()
-            .any(|value| !value.is_finite())
-        {
-            return Err(SpatialProjectionError::InvalidSnapshot(transform.owner));
-        }
-        Ok(derived)
-    }
-
-    /// Reconstruct an ordinary paint owner's viewport placement without a
-    /// live arena. A missing layout-position or visual-offset family denotes
-    /// that family's neutral value for ordinary owners; transform projection
-    /// deliberately retains its stricter requirement for both snapshots.
-    pub(crate) fn derive_optional_owner_viewport_position(
-        &self,
-        owner: NodeKey,
-    ) -> Result<Vec2, SpatialProjectionError> {
-        let layout = if self.positions.contains_key(&LayoutPositionNodeId(owner)) {
-            self.layout_flow_position(owner)?
-        } else {
-            Vec2::ZERO
-        };
-        let visual = if self.visuals.contains_key(&VisualOffsetNodeId(owner)) {
-            self.cumulative_visual_offset(owner)?
-        } else {
-            Vec2::ZERO
-        };
-        Ok(layout + visual)
-    }
-
-    /// Viewport origin of an owner's own layout frame. Unlike
-    /// `derive_optional_owner_viewport_position`, the owner must carry both of
-    /// its spatial nodes: owner-local geometry is never placed at a neutral
-    /// origin.
-    pub(crate) fn derive_owner_frame_origin(
-        &self,
-        owner: NodeKey,
-    ) -> Result<Vec2, SpatialProjectionError> {
-        Ok(self.layout_flow_position(owner)? + self.cumulative_visual_offset(owner)?)
-    }
-
-    /// The owner's layout frame origin, or `None` when the owner has no
-    /// layout frame of its own.
-    pub(crate) fn derive_optional_owner_frame_origin(
-        &self,
-        owner: NodeKey,
-    ) -> Result<Option<Vec2>, SpatialProjectionError> {
-        if !self.positions.contains_key(&LayoutPositionNodeId(owner)) {
-            return Ok(None);
-        }
-        self.derive_owner_frame_origin(owner).map(Some)
-    }
-
-    fn layout_flow_position(&self, owner: NodeKey) -> Result<Vec2, SpatialProjectionError> {
-        let mut cache = self.resolved_positions.borrow_mut();
-        let ProjectionPrefixCache {
-            resolved,
-            chain,
-            seen,
-        } = &mut *cache;
-        chain.clear();
-        seen.clear();
-        let mut cursor = LayoutPositionNodeId(owner);
-        let mut position = loop {
-            if let Some(position) = resolved.get(&cursor) {
-                break *position;
-            }
-            if !seen.insert(cursor) {
-                return Err(SpatialProjectionError::CyclicLayoutPosition(cursor));
-            }
-            let snapshot = self
-                .positions
-                .get(&cursor)
-                .copied()
-                .ok_or(SpatialProjectionError::MissingLayoutPosition(cursor))?;
-            chain.push(snapshot);
-            cursor = match snapshot.reference {
-                SpatialPositionReference::Viewport
-                | SpatialPositionReference::LayoutParent(None) => break Vec2::ZERO,
-                SpatialPositionReference::LayoutParent(Some(parent)) => {
-                    LayoutPositionNodeId(parent)
-                }
-                SpatialPositionReference::Anchor(anchor) => LayoutPositionNodeId(anchor),
-            };
-        };
-        for snapshot in chain.drain(..).rev() {
-            match snapshot.reference {
-                SpatialPositionReference::Viewport
-                | SpatialPositionReference::LayoutParent(None) => {
-                    if snapshot.reference_scroll.is_some() {
-                        return Err(SpatialProjectionError::InvalidLayoutReference(snapshot.id));
-                    }
-                    position = snapshot.translation_at_scroll_zero;
-                }
-                SpatialPositionReference::LayoutParent(Some(parent)) => {
-                    let reference = self
-                        .positions
-                        .get(&LayoutPositionNodeId(parent))
-                        .ok_or(SpatialProjectionError::InvalidLayoutReference(snapshot.id))?;
-                    position += reference.child_reference_offset_at_scroll_zero;
-                    if let Some(scroll_id) = snapshot.reference_scroll {
-                        if scroll_id.0 != parent {
-                            return Err(SpatialProjectionError::InvalidLayoutReference(
-                                snapshot.id,
-                            ));
-                        }
-                        let scroll = self
-                            .scrolls
-                            .get(&scroll_id)
-                            .copied()
-                            .ok_or(SpatialProjectionError::MissingScroll(scroll_id))?;
-                        position -= scroll.offset;
-                    }
-                    position += snapshot.translation_at_scroll_zero;
-                }
-                SpatialPositionReference::Anchor(anchor) => {
-                    if snapshot.reference_scroll.is_some() {
-                        return Err(SpatialProjectionError::InvalidLayoutReference(snapshot.id));
-                    }
-                    // Keep the authored anchor edge and its visual origin;
-                    // cached layout prefixes never substitute flattened host geometry.
-                    position += self.cumulative_visual_offset(anchor)?;
-                    position += snapshot.translation_at_scroll_zero;
-                }
-            }
-            resolved.insert(snapshot.id, position);
-        }
-        Ok(position)
-    }
-
-    fn cumulative_visual_offset(&self, owner: NodeKey) -> Result<Vec2, SpatialProjectionError> {
-        let mut cache = self.resolved_visuals.borrow_mut();
-        let ProjectionPrefixCache {
-            resolved,
-            chain,
-            seen,
-        } = &mut *cache;
-        chain.clear();
-        seen.clear();
-        let mut cursor = VisualOffsetNodeId(owner);
-        let mut offset = loop {
-            if let Some(offset) = resolved.get(&cursor) {
-                break *offset;
-            }
-            if !seen.insert(cursor) {
-                return Err(SpatialProjectionError::CyclicVisualOffset(cursor));
-            }
-            let snapshot = self
-                .visuals
-                .get(&cursor)
-                .copied()
-                .ok_or(SpatialProjectionError::MissingVisualOffset(cursor))?;
-            chain.push(snapshot);
-            let Some(parent) = snapshot.parent else {
-                break Vec2::ZERO;
-            };
-            cursor = parent;
-        };
-        for snapshot in chain.drain(..).rev() {
-            offset += snapshot.offset;
-            resolved.insert(snapshot.id, offset);
-        }
-        Ok(offset)
-    }
-}
-
-fn validate_parent_forest<K, V, F>(
-    nodes: &FxHashMap<K, &V>,
-    starts: impl IntoIterator<Item = K>,
-    parent: F,
-) -> Result<(), K>
-where
-    K: Copy + Eq + std::hash::Hash,
-    F: Fn(&V) -> Option<K>,
-{
-    let mut complete = FxHashSet::with_capacity_and_hasher(nodes.len(), Default::default());
-    let mut path = FxHashSet::default();
-    for start in starts {
-        if complete.contains(&start) {
-            continue;
-        }
-        path.clear();
-        let mut cursor = Some(start);
-        while let Some(id) = cursor {
-            if complete.contains(&id) {
-                break;
-            }
-            if !path.insert(id) {
-                return Err(id);
-            }
-            cursor = nodes.get(&id).and_then(|snapshot| parent(snapshot));
-        }
-        complete.extend(path.drain());
-    }
-    Ok(())
-}
-
-/// The snapshots whose own value is valid and whose parent chain is
-/// complete, valid and acyclic. A bad node drops only itself and the nodes
-/// below it; `errors` records why each chain broke.
-fn retain_projectable<K, S>(
-    snapshots: Vec<S>,
-    id: impl Fn(&S) -> K,
-    parent: impl Fn(&S) -> Option<K>,
-    invalid: impl Fn(&S) -> Option<SpatialProjectionError>,
-    missing: impl Fn(K) -> SpatialProjectionError,
-    cyclic: impl Fn(K) -> SpatialProjectionError,
-    errors: &mut Vec<SpatialTreeValidationError>,
-) -> Vec<S>
-where
-    K: Copy + Eq + std::hash::Hash,
-{
-    let index = snapshots
-        .iter()
-        .enumerate()
-        .map(|(at, snapshot)| (id(snapshot), at))
-        .collect::<FxHashMap<_, _>>();
-    let mut projectable = FxHashMap::<K, bool>::default();
-    let mut path = Vec::new();
-    let mut on_path = FxHashSet::default();
-    for snapshot in &snapshots {
-        // Climb to the first node whose answer is known, then settle the
-        // nodes passed on the way back down.
-        let mut cursor = id(snapshot);
-        let mut ok = loop {
-            if let Some(&known) = projectable.get(&cursor) {
-                break known;
-            }
-            if !on_path.insert(cursor) {
-                errors.push(SpatialTreeValidationError::Projection(cyclic(cursor)));
-                break false;
-            }
-            let Some(&at) = index.get(&cursor) else {
-                errors.push(SpatialTreeValidationError::Projection(missing(cursor)));
-                break false;
-            };
-            path.push(at);
-            match parent(&snapshots[at]) {
-                Some(next) => cursor = next,
-                None => break true,
-            }
-        };
-        while let Some(at) = path.pop() {
-            if ok && let Some(error) = invalid(&snapshots[at]) {
-                errors.push(SpatialTreeValidationError::Projection(error));
-                ok = false;
-            }
-            projectable.insert(id(&snapshots[at]), ok);
-        }
-        on_path.clear();
-    }
-    snapshots
-        .into_iter()
-        .filter(|snapshot| projectable.get(&id(snapshot)) == Some(&true))
-        .collect()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PropertyTreeValidationError {
     NonFiniteTransform(NodeKey),
-    /// The host is a legitimate scroll container, but the narrow M10E0 slice
-    /// cannot yet prove an exact rectangular contents clip.
+    /// The host is a legitimate scroll container, but it does not report
+    /// an exact rectangular contents clip.
     ScrollContractUnavailable(NodeKey),
     /// A host returned a snapshot, but its fields do not form one complete,
     /// internally consistent scroll observation.
     InvalidScrollGeometrySnapshot(NodeKey),
 }
 
-/// V2-only spatial decomposition failures. These are intentionally separate
-/// from `validation_errors`: B1a is observational and must not change the
-/// authority decision of the existing retained path before cutover.
+/// Spatial decomposition failures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpatialTreeValidationError {
     MissingLocalTransform(NodeKey),
     NonFiniteLocalTransform(NodeKey),
     InvalidSpatialPlacement(NodeKey),
     MissingSpatialReference(NodeKey),
-    Projection(SpatialProjectionError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -869,11 +309,11 @@ pub(crate) enum ClipBehavior {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ClipGeometry {
     /// Rect relative to its owner's layout origin. It is invariant under any
-    /// translation of the owner; the compiler places it at the owner's derived
+    /// translation of the owner; drawing places it at the owner's
     /// viewport position and snaps it to the logical pixel grid.
     OwnerLocal(Rect),
     /// Logical scissor in viewport space: a viewport-fixed clip, or an
-    /// owner-local clip once the compiler has placed it.
+    /// owner-local clip that has been placed.
     Viewport([u32; 4]),
 }
 
@@ -990,7 +430,7 @@ pub(crate) struct ScrollNode {
 /// One scrollbar axis: its track and thumb rects, if the axis is painted.
 type ScrollbarTrackThumb = Option<(Rect, Rect)>;
 
-/// Arena-independent, owning snapshot of one exact M10E0 scroll node.
+/// Arena-independent, owning snapshot of one scroll node.
 /// Configured axes remain interaction/scrollbar metadata only; consumers must
 /// always preserve the complete two-dimensional baked offset. All rects are
 /// in the owner's layout frame, so translating the owner leaves the snapshot
@@ -1036,74 +476,6 @@ impl ScrollNodeSnapshot {
                 self.layout_content_bounds_at_zero,
                 other.layout_content_bounds_at_zero,
             )
-    }
-
-    /// Exact synchronized geometry gate for a scroll boundary nested below
-    /// an independently-owned ancestor clip chain. The contents clip remains
-    /// the scroll node's own authority; its parent is deliberately preserved
-    /// for the final composite instead of being required to be absent.
-    pub(crate) fn is_canonical_with_ancestor_contents_clip(self, clip: ClipNodeSnapshot) -> bool {
-        let geometry = ScrollGeometrySnapshot {
-            configured_axis: self.configured_axis,
-            offset: [self.offset.x, self.offset.y],
-            scrollport_rect: self.viewport,
-            content_size: [self.content_size.width, self.content_size.height],
-            layout_content_bounds_at_zero: self.layout_content_bounds_at_zero,
-            scrollbar_overlay: self.scrollbar_overlay,
-        };
-        self.id.0 == self.owner
-            && self.parent.is_none()
-            && self.generation != 0
-            && clip.id.owner == self.owner
-            && clip.id.role == ClipNodeRole::ContentsClip
-            && clip.owner == self.owner
-            && clip.behavior == ClipBehavior::Intersect
-            && clip.generation != 0
-            && clip.geometry == ClipGeometry::OwnerLocal(self.viewport)
-            && scroll_geometry_snapshot_is_valid(geometry)
-    }
-
-    /// Geometry half of the compiler gate for one exact 2D baked-scroll host.
-    /// `configured_axis` controls input and scrollbar overlay geometry only;
-    /// both synchronized offset components and content extents remain raster
-    /// authority for Vertical, Horizontal, and Both hosts.
-    pub(crate) fn has_canonical_geometry_with_contents_clip(self, clip: ClipNodeSnapshot) -> bool {
-        self.has_canonical_geometry_with_contents_clip_and_parents(clip, None, None)
-    }
-
-    /// Exact parent-chain gate for the bounded `S0 -> S1` foundation slice.
-    /// The parent must itself satisfy the unchanged parentless B0 geometry
-    /// contract; this method only admits the direct child scroll/clip pair.
-    pub(crate) fn has_canonical_nested_geometry_with_contents_clip(
-        self,
-        clip: ClipNodeSnapshot,
-        parent_scroll: ScrollNodeSnapshot,
-        parent_clip: ClipNodeSnapshot,
-    ) -> bool {
-        self.owner != parent_scroll.owner
-            && parent_scroll.has_canonical_geometry_with_contents_clip(parent_clip)
-            && self.has_canonical_geometry_with_contents_clip_and_parents(
-                clip,
-                Some(parent_scroll.id),
-                Some(parent_clip.id),
-            )
-    }
-
-    /// Boundary-local parent edge gate for an arbitrary-depth scroll forest.
-    /// The complete ancestor chain is sealed by the forest planner, so this
-    /// validates exactly one edge instead of requiring the immediate parent
-    /// to be a parentless B0 root.
-    pub(crate) fn has_canonical_geometry_with_contents_clip_parent_ids(
-        self,
-        clip: ClipNodeSnapshot,
-        expected_scroll_parent: Option<ScrollNodeId>,
-        expected_clip_parent: Option<ClipNodeId>,
-    ) -> bool {
-        self.has_canonical_geometry_with_contents_clip_and_parents(
-            clip,
-            expected_scroll_parent,
-            expected_clip_parent,
-        )
     }
 
     /// Canonical vertical and horizontal track/thumb pairs for this node's
@@ -1161,122 +533,13 @@ impl ScrollNodeSnapshot {
             ..self.scrollbar_overlay
         }
     }
-
-    fn has_canonical_geometry_with_contents_clip_and_parents(
-        self,
-        clip: ClipNodeSnapshot,
-        expected_scroll_parent: Option<ScrollNodeId>,
-        expected_clip_parent: Option<ClipNodeId>,
-    ) -> bool {
-        let overlay = self.scrollbar_overlay;
-        let (expected_vertical, expected_horizontal) =
-            self.canonical_scrollbar_geometry(self.viewport);
-        let overlay_is_exact = scrollbar_geometry_pair_bits_equal(
-            expected_vertical,
-            overlay.vertical_track,
-            overlay.vertical_thumb,
-        ) && scrollbar_geometry_pair_bits_equal(
-            expected_horizontal,
-            overlay.horizontal_track,
-            overlay.horizontal_thumb,
-        );
-
-        self.has_canonical_base_geometry_with_contents_clip(
-            clip,
-            expected_scroll_parent,
-            expected_clip_parent,
-        ) && overlay_is_exact
-    }
-
-    /// M10E1A hidden-overlay compiler gate.
-    /// Geometry validation reuses the same M10E0 snapshot validator used by
-    /// property-tree synchronization; callers cannot substitute planner-only
-    /// assumptions for compiler authority.
-    pub(crate) fn is_canonical_with_contents_clip(self, clip: ClipNodeSnapshot) -> bool {
-        self.has_canonical_geometry_with_contents_clip(clip)
-            && matches!(
-                self.scrollbar_overlay.paint_state,
-                ScrollbarPaintStateWitness::HiddenNow | ScrollbarPaintStateWitness::NotPaintable
-            )
-    }
-
-    pub(crate) fn is_canonical_painted_with_contents_clip(self, clip: ClipNodeSnapshot) -> bool {
-        self.has_canonical_geometry_with_contents_clip(clip)
-            && matches!(
-                self.scrollbar_overlay.paint_state,
-                ScrollbarPaintStateWitness::OpaqueNow | ScrollbarPaintStateWitness::TranslucentNow
-            )
-    }
-
-    fn has_canonical_base_geometry_with_contents_clip(
-        self,
-        clip: ClipNodeSnapshot,
-        expected_scroll_parent: Option<ScrollNodeId>,
-        expected_clip_parent: Option<ClipNodeId>,
-    ) -> bool {
-        let geometry = ScrollGeometrySnapshot {
-            configured_axis: self.configured_axis,
-            offset: [self.offset.x, self.offset.y],
-            scrollport_rect: self.viewport,
-            content_size: [self.content_size.width, self.content_size.height],
-            layout_content_bounds_at_zero: self.layout_content_bounds_at_zero,
-            scrollbar_overlay: self.scrollbar_overlay,
-        };
-        let geometry_is_non_negative = [
-            self.offset.x,
-            self.offset.y,
-            self.viewport.x,
-            self.viewport.y,
-            self.viewport.width,
-            self.viewport.height,
-            self.content_size.width,
-            self.content_size.height,
-            self.layout_content_bounds_at_zero.x,
-            self.layout_content_bounds_at_zero.y,
-            self.layout_content_bounds_at_zero.width,
-            self.layout_content_bounds_at_zero.height,
-        ]
-        .into_iter()
-        .all(|value| value.is_finite() && value >= 0.0);
-        geometry_is_non_negative
-            && self.id.0 == self.owner
-            && self.parent == expected_scroll_parent
-            && self.generation != 0
-            && clip.id.owner == self.owner
-            && clip.id.role == ClipNodeRole::ContentsClip
-            && clip.owner == self.owner
-            && clip.parent == expected_clip_parent
-            && clip.behavior == ClipBehavior::Intersect
-            && clip.generation != 0
-            && clip.geometry == ClipGeometry::OwnerLocal(self.viewport)
-            && scroll_geometry_snapshot_is_valid(geometry)
-    }
-
-    /// Compatibility spelling for retained-scroll consumers that have not
-    /// yet migrated their API names. Semantics are the complete 2D contract.
-    pub(crate) fn has_canonical_vertical_geometry_with_contents_clip(
-        self,
-        clip: ClipNodeSnapshot,
-    ) -> bool {
-        self.has_canonical_geometry_with_contents_clip(clip)
-    }
-
-    /// Compatibility spelling for nested consumers. The configured axes of
-    /// each node are independent interaction/overlay metadata.
-    pub(crate) fn has_canonical_nested_vertical_geometry_with_contents_clip(
-        self,
-        clip: ClipNodeSnapshot,
-        parent_scroll: ScrollNodeSnapshot,
-        parent_clip: ClipNodeSnapshot,
-    ) -> bool {
-        self.has_canonical_nested_geometry_with_contents_clip(clip, parent_scroll, parent_clip)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PropertyChangeFlags(u8);
 
 impl PropertyChangeFlags {
+    #[cfg(test)]
     pub(crate) const NONE: Self = Self(0);
     pub(crate) const TRANSFORM: Self = Self(1 << 0);
     pub(crate) const CLIP: Self = Self(1 << 1);
@@ -1286,12 +549,9 @@ impl PropertyChangeFlags {
     pub(crate) const POSITION: Self = Self(1 << 5);
     pub(crate) const VISUAL_OFFSET: Self = Self(1 << 6);
 
+    #[cfg(test)]
     pub(crate) const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
-    }
-
-    pub(crate) const fn is_empty(self) -> bool {
-        self.0 == 0
     }
 
     const fn union(self, other: Self) -> Self {
@@ -1348,7 +608,7 @@ pub(crate) struct PropertyTrees {
 
 mod incremental;
 pub(crate) mod observed_map;
-pub(crate) use observed_map::{PropertyStoreStamp, GenerationStoreStamp};
+pub(crate) use observed_map::{GenerationStoreStamp, PropertyStoreStamp};
 
 impl PropertyTrees {
     pub(crate) fn set_viewport_size(&mut self, size: [f32; 2]) {
@@ -1394,8 +654,6 @@ impl PropertyTrees {
         id: TransformNodeId,
     ) -> Option<TransformNodeSnapshot> {
         let node = self.transforms.get(&id)?;
-        // An underivable projection keeps the node closed to planners.
-        node.derived_projection?;
         Some(TransformNodeSnapshot {
             id,
             owner: node.owner,
@@ -1437,6 +695,7 @@ impl PropertyTrees {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn transform_snapshot_chain_for(
         &self,
         leaf: Option<TransformNodeId>,
@@ -1455,6 +714,7 @@ impl PropertyTrees {
         Some(snapshots)
     }
 
+    #[cfg(test)]
     pub(crate) fn layout_position_snapshot_chain_for(
         &self,
         leaf: Option<LayoutPositionNodeId>,
@@ -1478,32 +738,23 @@ impl PropertyTrees {
         Some(snapshots)
     }
 
+    #[cfg(test)]
     pub(crate) fn visual_offset_snapshot_chain_for(
         &self,
         leaf: Option<VisualOffsetNodeId>,
     ) -> Option<Vec<VisualOffsetNodeSnapshot>> {
-        self.visual_offset_id_chain_for(leaf)?
-            .into_iter()
-            .map(|id| self.visual_offset_snapshot_for(id))
-            .collect()
-    }
-
-    fn visual_offset_id_chain_for(
-        &self,
-        leaf: Option<VisualOffsetNodeId>,
-    ) -> Option<Vec<VisualOffsetNodeId>> {
-        let mut ids = Vec::new();
+        let mut snapshots = Vec::new();
         let mut seen = FxHashSet::default();
         let mut cursor = leaf;
         while let Some(id) = cursor {
             if !seen.insert(id) {
                 return None;
             }
-            let node = self.visual_offsets.get(&id)?;
-            cursor = node.parent;
-            ids.push(id);
+            let snapshot = self.visual_offset_snapshot_for(id)?;
+            cursor = snapshot.parent;
+            snapshots.push(snapshot);
         }
-        Some(ids)
+        Some(snapshots)
     }
 
     pub(super) fn scroll_generation_for_owner(&self, owner: NodeKey) -> Option<u64> {
@@ -1526,6 +777,7 @@ impl PropertyTrees {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn scroll_snapshot_chain_for(
         &self,
         leaf: Option<ScrollNodeId>,
@@ -1632,225 +884,6 @@ impl PropertyTrees {
         Some(snapshots)
     }
 
-    /// Rebuilds the composition cache from the four canonical spatial source
-    /// families. No component-owned viewport projection participates in this
-    /// derivation.
-    fn refresh_derived_spatial_projections(&mut self) {
-        for node in self.transforms.values_mut() {
-            node.derived_projection = None;
-        }
-
-        let transforms = self
-            .transforms
-            .iter()
-            .map(|(&id, node)| TransformNodeSnapshot {
-                id,
-                owner: node.owner,
-                parent: node.parent,
-                local_matrix: node.local_matrix,
-                local_origin: node.local_origin,
-                local_generation: node.local_generation,
-                generation: node.generation,
-            })
-            .collect::<Vec<_>>();
-        let mut required_positions = FxHashSet::default();
-        let mut required_visuals = FxHashSet::default();
-        let mut required_scrolls = FxHashSet::default();
-        for transform in &transforms {
-            let mut position_chain = Vec::new();
-            let mut position_seen = FxHashSet::default();
-            let mut position_cursor = Some(LayoutPositionNodeId(transform.owner));
-            let mut position_chain_is_complete = true;
-            while let Some(id) = position_cursor {
-                if !position_seen.insert(id) {
-                    position_chain_is_complete = false;
-                    break;
-                }
-                let Some(node) = self.layout_positions.get(&id) else {
-                    position_chain_is_complete = false;
-                    break;
-                };
-                position_chain.push(id);
-                if let Some(scroll) = node.reference_scroll {
-                    let mut scroll_chain = Vec::new();
-                    let mut scroll_seen = FxHashSet::default();
-                    let mut scroll_cursor = Some(scroll);
-                    while let Some(scroll_id) = scroll_cursor {
-                        if !scroll_seen.insert(scroll_id) {
-                            position_chain_is_complete = false;
-                            break;
-                        }
-                        let Some(scroll_node) = self.scrolls.get(&scroll_id) else {
-                            position_chain_is_complete = false;
-                            break;
-                        };
-                        scroll_chain.push(scroll_id);
-                        scroll_cursor = scroll_node.parent;
-                    }
-                    if !position_chain_is_complete {
-                        break;
-                    }
-                    required_scrolls.extend(scroll_chain);
-                }
-                if let SpatialPositionReference::Anchor(anchor) = node.reference {
-                    let Some(anchor_visual_chain) =
-                        self.visual_offset_id_chain_for(Some(VisualOffsetNodeId(anchor)))
-                    else {
-                        position_chain_is_complete = false;
-                        break;
-                    };
-                    required_visuals.extend(anchor_visual_chain);
-                }
-                position_cursor = match node.reference {
-                    SpatialPositionReference::Viewport
-                    | SpatialPositionReference::LayoutParent(None) => None,
-                    SpatialPositionReference::LayoutParent(Some(parent))
-                    | SpatialPositionReference::Anchor(parent) => {
-                        Some(LayoutPositionNodeId(parent))
-                    }
-                };
-            }
-            if position_chain_is_complete {
-                required_positions.extend(position_chain);
-            }
-
-            if let Some(visual_chain) =
-                self.visual_offset_id_chain_for(Some(VisualOffsetNodeId(transform.owner)))
-            {
-                required_visuals.extend(visual_chain);
-            }
-        }
-
-        // Read the discovered dependency closure directly. Unrelated spatial
-        // nodes cannot contribute to these derived transform projections.
-        let positions = required_positions
-            .iter()
-            .filter_map(|&id| self.layout_positions.get(&id).map(|node| (id, node)))
-            .map(|(id, node)| LayoutPositionNodeSnapshot {
-                id,
-                owner: node.owner,
-                reference: node.reference,
-                reference_scroll: node.reference_scroll,
-                translation_at_scroll_zero: node.translation_at_scroll_zero,
-                child_reference_offset_at_scroll_zero: node.child_reference_offset_at_scroll_zero,
-                generation: node.generation,
-            })
-            .collect::<Vec<_>>();
-        let visuals = required_visuals
-            .iter()
-            .filter_map(|&id| self.visual_offsets.get(&id).map(|node| (id, node)))
-            .map(|(id, node)| VisualOffsetNodeSnapshot {
-                id,
-                owner: node.owner,
-                parent: node.parent,
-                offset: node.offset,
-                generation: node.generation,
-            })
-            .collect::<Vec<_>>();
-        let scrolls = required_scrolls
-            .iter()
-            .filter_map(|&id| self.scrolls.get(&id).map(|node| (id, node)))
-            .map(|(id, node)| ScrollNodeSnapshot {
-                id,
-                owner: node.owner,
-                parent: node.parent,
-                offset: node.offset,
-                configured_axis: node.configured_axis,
-                viewport: node.viewport,
-                content_size: node.content_size,
-                layout_content_bounds_at_zero: node.layout_content_bounds_at_zero,
-                scrollbar_overlay: node.scrollbar_overlay,
-                generation: node.generation,
-            })
-            .collect::<Vec<_>>();
-
-        // A node that cannot be projected closes only itself and the nodes
-        // that depend on it; the graph is built from the rest.
-        let errors = &mut self.spatial_validation_errors;
-        let scrolls = retain_projectable(
-            scrolls,
-            |snapshot| snapshot.id,
-            |snapshot| snapshot.parent,
-            |snapshot| snapshot.validate_projection_value().err(),
-            SpatialProjectionError::MissingScroll,
-            SpatialProjectionError::CyclicScroll,
-            errors,
-        );
-        let projectable_scrolls = scrolls
-            .iter()
-            .map(|snapshot| snapshot.id)
-            .collect::<FxHashSet<_>>();
-        let positions = retain_projectable(
-            positions,
-            |snapshot| snapshot.id,
-            |snapshot| match snapshot.reference {
-                SpatialPositionReference::Viewport
-                | SpatialPositionReference::LayoutParent(None) => None,
-                SpatialPositionReference::LayoutParent(Some(parent))
-                | SpatialPositionReference::Anchor(parent) => Some(LayoutPositionNodeId(parent)),
-            },
-            |snapshot| {
-                snapshot.validate_projection_value().err().or_else(|| {
-                    snapshot
-                        .reference_scroll
-                        .filter(|scroll| !projectable_scrolls.contains(scroll))
-                        .map(SpatialProjectionError::MissingScroll)
-                })
-            },
-            SpatialProjectionError::MissingLayoutPosition,
-            SpatialProjectionError::CyclicLayoutPosition,
-            errors,
-        );
-        let visuals = retain_projectable(
-            visuals,
-            |snapshot| snapshot.id,
-            |snapshot| snapshot.parent,
-            |snapshot| snapshot.validate_projection_value().err(),
-            SpatialProjectionError::MissingVisualOffset,
-            SpatialProjectionError::CyclicVisualOffset,
-            errors,
-        );
-        let transforms = retain_projectable(
-            transforms,
-            |snapshot| snapshot.id,
-            |snapshot| snapshot.parent,
-            |snapshot| snapshot.validate_projection_value().err(),
-            SpatialProjectionError::MissingTransform,
-            SpatialProjectionError::CyclicTransform,
-            errors,
-        );
-
-        let graph =
-            match SpatialProjectionGraph::try_new(&transforms, &positions, &visuals, &scrolls) {
-                Ok(graph) => graph,
-                Err(error) => {
-                    self.spatial_validation_errors
-                        .push(SpatialTreeValidationError::Projection(error));
-                    return;
-                }
-            };
-
-        for snapshot in &transforms {
-            let derived = match graph.derive_owner_viewport_transform(snapshot.id) {
-                Ok(derived) => derived,
-                Err(error) => {
-                    self.spatial_validation_errors
-                        .push(SpatialTreeValidationError::Projection(error));
-                    continue;
-                }
-            };
-            if let Some(node) = self.transforms.get_mut(&snapshot.id) {
-                node.derived_projection = Some(derived);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn refresh_derived_spatial_projections_for_test(&mut self) {
-        self.spatial_validation_errors.clear();
-        self.refresh_derived_spatial_projections();
-    }
-
     pub(crate) fn sync(&mut self, arena: &NodeArena, roots: &[NodeKey]) {
         self.native_subtrees.begin(arena, roots);
         self.observed_nodes = 0;
@@ -1877,7 +910,6 @@ impl PropertyTrees {
                 self.sync_subtree(arena, root, PropertyTreeState::default(), true, None, true);
             }
             self.changed_children = None;
-            self.refresh_derived_spatial_projections();
             return;
         }
         self.inactive_scroll_owners.clear();
@@ -1894,7 +926,6 @@ impl PropertyTrees {
             );
         }
         let same_coverage = self.prune_unseen(arena, &seen);
-        self.refresh_derived_spatial_projections();
         if !same_coverage {
             self.native_subtrees.finish(&seen, true);
         }
@@ -2377,7 +1408,6 @@ impl PropertyTrees {
                 local_origin: glam::Vec3::from_array(local_origin),
                 local_generation,
                 generation,
-                derived_projection: None,
             },
         );
         if parent_changed || local_changed {
@@ -2852,6 +1882,7 @@ impl PropertyTrees {
     /// Final observed changes survive layout's consumption of LAYOUT/PLACE.
     /// These are work-selection hints, not evidence that an absent flag proves
     /// a complete native command payload or a resident GPU allocation valid.
+    #[cfg(test)]
     pub(crate) fn changes_for(&self, key: NodeKey) -> PropertyChangeFlags {
         self.changes
             .get(&key)
@@ -2923,21 +1954,6 @@ fn optional_rect_bits_equal(left: Option<Rect>, right: Option<Rect>) -> bool {
     match (left, right) {
         (Some(left), Some(right)) => rect_bits_equal(left, right),
         (None, None) => true,
-        _ => false,
-    }
-}
-
-fn scrollbar_geometry_pair_bits_equal(
-    expected: Option<(Rect, Rect)>,
-    actual_track: Option<Rect>,
-    actual_thumb: Option<Rect>,
-) -> bool {
-    match (expected, actual_track, actual_thumb) {
-        (Some((expected_track, expected_thumb)), Some(actual_track), Some(actual_thumb)) => {
-            rect_bits_equal(expected_track, actual_track)
-                && rect_bits_equal(expected_thumb, actual_thumb)
-        }
-        (None, None, None) => true,
         _ => false,
     }
 }
@@ -3089,12 +2105,9 @@ mod tests;
 #[cfg(test)]
 mod spatial_projection_tests;
 
-#[cfg(test)]
-mod spatial_prefix_tests;
-
 impl LayoutPositionNodeSnapshot {
-    pub(crate) fn validate_projection_value(&self) -> Result<(), SpatialProjectionError> {
-        if self.id.0 != self.owner
+    pub(crate) fn has_valid_values(&self) -> bool {
+        !(self.id.0 != self.owner
             || self.owner.is_null()
             || self.generation == 0
             || self
@@ -3102,44 +2115,32 @@ impl LayoutPositionNodeSnapshot {
                 .to_array()
                 .into_iter()
                 .chain(self.child_reference_offset_at_scroll_zero.to_array())
-                .any(|value| !value.is_finite())
-        {
-            return Err(SpatialProjectionError::InvalidSnapshot(self.owner));
-        }
-        Ok(())
+                .any(|value| !value.is_finite()))
     }
 }
 
 impl VisualOffsetNodeSnapshot {
-    pub(crate) fn validate_projection_value(&self) -> Result<(), SpatialProjectionError> {
-        if self.id.0 != self.owner
+    pub(crate) fn has_valid_values(&self) -> bool {
+        !(self.id.0 != self.owner
             || self.owner.is_null()
             || self.generation == 0
             || self
                 .offset
                 .to_array()
                 .into_iter()
-                .any(|value| !value.is_finite())
-        {
-            return Err(SpatialProjectionError::InvalidSnapshot(self.owner));
-        }
-        Ok(())
+                .any(|value| !value.is_finite()))
     }
 }
 
 impl ScrollNodeSnapshot {
-    pub(crate) fn validate_projection_value(&self) -> Result<(), SpatialProjectionError> {
-        if self.id.0 != self.owner
+    pub(crate) fn has_valid_values(&self) -> bool {
+        !(self.id.0 != self.owner
             || self.owner.is_null()
             || self.generation == 0
             || self
                 .offset
                 .to_array()
                 .into_iter()
-                .any(|value| !value.is_finite())
-        {
-            return Err(SpatialProjectionError::InvalidSnapshot(self.owner));
-        }
-        Ok(())
+                .any(|value| !value.is_finite()))
     }
 }

@@ -45,9 +45,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use cache::ScheduleCache;
-use error::{AttachmentMismatch, ScheduleError};
-use input::ScheduleInput;
+use error::AttachmentMismatch;
 use plan::FinalPlan;
 use rewrite::{ForwardingRefusal, SurfaceForwarding};
 use structure::Structure;
@@ -72,6 +70,7 @@ pub(crate) struct Schedule {
 }
 
 /// Schedules without anything to reuse.
-pub(crate) fn schedule(input: &ScheduleInput) -> Result<Schedule, ScheduleError> {
-    ScheduleCache::default().schedule(input)
+#[cfg(test)]
+pub(crate) fn schedule(input: &input::ScheduleInput) -> Result<Schedule, error::ScheduleError> {
+    cache::ScheduleCache::default().schedule(input)
 }
