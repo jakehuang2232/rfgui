@@ -1,0 +1,161 @@
+use super::*;
+use crate::view::frame_graph::schedule::attachment_ops::RenderPassOps;
+
+const STORE: AttachmentStoreOp = AttachmentStoreOp::Store;
+const DISCARD: AttachmentStoreOp = AttachmentStoreOp::Discard;
+
+/// The operations of the render pass that runs `pass`.
+fn ops_of(schedule: &Schedule, pass: usize) -> &RenderPassOps {
+    schedule
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            ExecuteStep::Render(group) if group.passes.contains(&pass) => Some(&group.ops),
+            _ => None,
+        })
+        .expect("the pass runs in a render pass")
+}
+
+/// How a render pass stores its color, depth and stencil.
+fn stores(ops: &RenderPassOps) -> [AttachmentStoreOp; 3] {
+    let depth_stencil = ops.depth_stencil.expect("depth/stencil is attached");
+    [
+        ops.colors[0].store_op,
+        depth_stencil.depth.expect("depth is attached").store_op,
+        depth_stencil.stencil.expect("stencil is attached").store_op,
+    ]
+}
+
+#[test]
+fn contents_are_stored_only_for_later_readers() {
+    let schedule_with = |color_is_read: bool| {
+        let mut scene = Scene::new();
+        let color = scene.transient(color_desc());
+        let depth = scene.transient(depth_stencil_desc());
+        let alone = |work: Work| ListEntry::Command(work.with_permits(Permits::ORDER_BY_RESOURCES));
+        scene.target(
+            ROOT,
+            color,
+            Some(depth),
+            vec![
+                alone(draw(1, WRITE, READ)),
+                alone(draw(2, READ, WRITE)),
+                alone(draw(3, READ, READ).requested()),
+            ],
+        );
+        let mut sequence = vec![SequenceItem::Target(ROOT)];
+        if color_is_read {
+            let reader = compute(4).reads(color, ResourceUsage::SampledRead);
+            sequence.push(SequenceItem::Pass(reader.requested()));
+        }
+        scene.sequence(sequence);
+        (scene.schedule(), depth)
+    };
+
+    let (schedule, depth) = schedule_with(true);
+    // Changing the stencil is a write, so the next pass depends on it.
+    assert_eq!(versions(&schedule.passes[1], depth), (Some(1), Some(2)));
+    assert_eq!(versions(&schedule.passes[2], depth), (Some(2), None));
+    assert_eq!(stores(ops_of(&schedule, 0)), [STORE, STORE, STORE]);
+    assert_eq!(stores(ops_of(&schedule, 1)), [STORE, STORE, STORE]);
+    assert_eq!(stores(ops_of(&schedule, 2)), [STORE, DISCARD, DISCARD]);
+
+    let (schedule, _) = schedule_with(false);
+    assert_eq!(stores(ops_of(&schedule, 1)), [STORE, STORE, STORE]);
+    assert_eq!(stores(ops_of(&schedule, 2)), [DISCARD, DISCARD, DISCARD]);
+}
+
+#[test]
+fn a_target_is_cleared_at_its_first_use() {
+    let mut scene = Scene::new();
+    // What an earlier frame left in it must not show through.
+    let color = scene.persistent(color_desc());
+    let depth = scene.transient(depth_stencil_desc());
+    scene.target(
+        ROOT,
+        color,
+        Some(depth),
+        vec![
+            ListEntry::Command(draw(1, None, None)),
+            ListEntry::Command(draw(2, READ, READ).requested()),
+        ],
+    );
+    scene.sequence(vec![SequenceItem::Target(ROOT)]);
+    let schedule = scene.schedule();
+
+    let first = ops_of(&schedule, 0);
+    assert_eq!(first.colors[0].load_op, AttachmentLoadOp::Clear([0.0; 4]));
+    let second = ops_of(&schedule, 1);
+    assert_eq!(second.colors[0].load_op, AttachmentLoadOp::Load);
+    let attached = second.depth_stencil.unwrap();
+    assert_eq!(
+        attached.depth.unwrap().load_op,
+        AttachmentLoadOp::Clear(1.0)
+    );
+    assert_eq!(
+        attached.stencil.unwrap().load_op,
+        AttachmentLoadOp::Clear(0)
+    );
+}
+
+#[test]
+fn multisampled_contents_resolve_when_sampled_and_at_the_end() {
+    let mut scene = Scene::new();
+    let color = scene.transient(color_desc().with_sample_count(4));
+    let sampled = ResourceUsage::SampledRead;
+    let alone = Permits::ORDER_BY_RESOURCES;
+    scene.target(
+        ROOT,
+        color,
+        None,
+        vec![
+            ListEntry::Command(draw(1, None, None)),
+            ListEntry::Command(compute(2).reads(color, sampled).requested()),
+            ListEntry::Command(draw(3, None, None).with_permits(alone)),
+            ListEntry::Command(draw(4, None, None).with_permits(alone)),
+        ],
+    );
+    scene.sequence(vec![
+        SequenceItem::Target(ROOT),
+        SequenceItem::Pass(compute(5).reads(color, sampled).requested()),
+    ]);
+    let schedule = scene.schedule();
+
+    let ends = [0, 2, 3].map(|pass| {
+        let color = ops_of(&schedule, pass).colors[0];
+        (color.store_op, color.resolve)
+    });
+    assert_eq!(ends, [(STORE, true), (STORE, false), (STORE, true)]);
+}
+
+#[test]
+fn merged_passes_begin_like_the_first_and_end_like_the_last() {
+    let mut scene = Scene::new();
+    let color = scene.transient(color_desc());
+    let depth = scene.transient(depth_stencil_desc());
+    let pass = |id, ops, load_op| {
+        let store_op = STORE;
+        let mut work = color_pass(id, color, ops)
+            .writes(depth, WriteAccess::Depth { load_op, store_op })
+            .requested();
+        // Has to run, but what it draws stays inside the graph.
+        work.desc.side_effects = SideEffects::OPAQUE_TO_GRAPH;
+        SequenceItem::Pass(work)
+    };
+    let clear_depth = AttachmentLoadOp::Clear(0.5);
+    scene.sequence(vec![
+        pass(0, clear(), clear_depth),
+        pass(1, load(), AttachmentLoadOp::Load),
+        pass(2, load(), AttachmentLoadOp::Load),
+        pass(3, clear(), clear_depth),
+    ]);
+    let schedule = scene.schedule();
+
+    // The last pass clears, so it cannot continue the render pass before it.
+    assert_eq!(steps(&schedule), vec![vec![0, 1, 2], vec![3]]);
+    let merged = ops_of(&schedule, 0);
+    assert_eq!(merged.colors[0].load_op, clear().load_op);
+    let merged_depth = merged.depth_stencil.unwrap().depth.unwrap();
+    assert_eq!(merged_depth.load_op, clear_depth);
+    assert_eq!(merged_depth.store_op, DISCARD);
+}

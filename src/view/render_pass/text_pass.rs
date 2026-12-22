@@ -4,9 +4,8 @@ use crate::view::frame_graph::{
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
-    GraphicsPassContext as RenderPassContext, render_target_format, render_target_origin,
-    render_target_raster_scale, render_target_sample_count,
-    resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
+    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_format,
+    render_target_sample_count, resolve_graphics_pass_scissor_to_target_physical,
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use parley::FontData as ParleyFontData;
@@ -196,7 +195,7 @@ pub(crate) struct TextPreparedPassTestSnapshot {
     pub(crate) output_target: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
 }
 
-struct TextPreparedState {
+pub(crate) struct TextPreparedState {
     renderer_key: TextRendererKey,
     /// Dynamic offset of this pass's draw uniform in the frame's text
     /// globals.
@@ -619,11 +618,13 @@ impl GraphicsPass for TextPreparedInputPass {
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
         self.prepared_empty = false;
+        let pass_context = self.input.pass_context;
+        let output = self.output.render_target.handle();
         self.prepared = prepare_text_prepared_input_pass(
             &self.params,
             self.origin_translation,
-            &self.input,
-            &self.output,
+            pass_context,
+            |ctx| text_draw_target(output, pass_context.uses_depth_stencil, ctx),
             ctx,
             &mut self.prepared_empty,
         );
@@ -636,26 +637,9 @@ impl GraphicsPass for TextPreparedInputPass {
             }
             return;
         };
-        // Dynamic scissor state survives merged passes. An unclipped text
-        // batch must restore the full target after a clipped draw.
-        let scissor = prepared.scissor_rect;
-        ctx.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
-        // Merged graphics passes retain dynamic stencil state. Text outside
-        // a clip must restore the base reference after an earlier clip pass.
-        ctx.set_stencil_reference(u32::from(prepared.stencil_clip_id.unwrap_or(0)));
-
-        draw_prepared_text(
-            ctx,
-            prepared,
-            TextPipelineKind::Mask,
-            prepared.mask_draw.as_deref(),
-        );
-        draw_prepared_text(
-            ctx,
-            prepared,
-            TextPipelineKind::Color,
-            prepared.color_draw.as_deref(),
-        );
+        if !prepared.draw(ctx) {
+            ctx.mark_execution_failed();
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -663,11 +647,56 @@ impl GraphicsPass for TextPreparedInputPass {
     }
 }
 
-fn prepare_text_prepared_input_pass(
+impl TextPreparedState {
+    /// Records the text's draws. Returns false when one of them is missing
+    /// what it draws with.
+    pub(crate) fn draw(&self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) -> bool {
+        // Dynamic scissor state survives merged passes. An unclipped text
+        // batch must restore the full target after a clipped draw.
+        let scissor = self.scissor_rect;
+        ctx.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+        // Merged graphics passes retain dynamic stencil state. Text outside
+        // a clip must restore the base reference after an earlier clip pass.
+        ctx.set_stencil_reference(u32::from(self.stencil_clip_id.unwrap_or(0)));
+
+        let mask = draw_prepared_text(ctx, self, TextPipelineKind::Mask, self.mask_draw.as_deref());
+        let color = draw_prepared_text(
+            ctx,
+            self,
+            TextPipelineKind::Color,
+            self.color_draw.as_deref(),
+        );
+        mask && color
+    }
+}
+
+/// A text pass's output. Unlike the other passes, text draws in the format
+/// its output declares, and without samples into the surface.
+fn text_draw_target(
+    output: Option<crate::view::frame_graph::texture_resource::TextureHandle>,
+    depth_stencil: bool,
+    ctx: &mut PrepareContext<'_, '_>,
+) -> DrawTarget {
+    DrawTarget {
+        format: output
+            .and_then(|handle| render_target_format(ctx, handle))
+            .unwrap_or_else(|| ctx.viewport.surface_format()),
+        sample_count: output
+            .and_then(|handle| render_target_sample_count(ctx, handle))
+            .unwrap_or(1)
+            .max(1),
+        ..DrawTarget::of_output(output, depth_stencil, ctx)
+    }
+}
+
+/// Resolves a text for the frame. `None` leaves nothing to draw, which is a
+/// failure unless `prepared_empty` is set. `target` runs once the text is
+/// known to need it.
+pub(crate) fn prepare_text_prepared_input_pass(
     params: &std::sync::Arc<TextPassPreparedParams>,
     origin_translation: TextOriginTranslation,
-    input: &TextInput,
-    output: &TextOutput,
+    pass_context: RenderPassContext,
+    target: impl FnOnce(&mut PrepareContext<'_, '_>) -> DrawTarget,
     ctx: &mut PrepareContext<'_, '_>,
     prepared_empty: &mut bool,
 ) -> Option<TextPreparedState> {
@@ -680,36 +709,24 @@ fn prepare_text_prepared_input_pass(
         resources.input_glyph_hash(params)
     })?;
 
-    let target_handle = output.render_target.handle();
-    let target_scale = render_target_raster_scale(ctx, target_handle);
-    let (device, queue, surface_format, surface_size, scale_factor) = {
+    let (device, queue) = {
         let viewport = ctx.viewport();
-        (
-            viewport.device()?.clone(),
-            viewport.queue()?.clone(),
-            viewport.surface_format(),
-            viewport.surface_size(),
-            target_scale
-                .unwrap_or_else(|| viewport.scale_factor())
-                .max(0.0001),
-        )
+        (viewport.device()?.clone(), viewport.queue()?.clone())
     };
 
-    let target_format = target_handle
-        .and_then(|handle| render_target_format(ctx, handle))
-        .unwrap_or(surface_format);
-    let sample_count = target_handle
-        .and_then(|handle| render_target_sample_count(ctx, handle))
-        .unwrap_or(1)
-        .max(1);
-    let target = resolve_texture_ref(target_handle, ctx, surface_size, None);
-    let target_origin = target_handle
-        .and_then(|handle| render_target_origin(ctx, handle))
-        .unwrap_or((0, 0));
+    let DrawTarget {
+        meta: target,
+        scale,
+        format: target_format,
+        sample_count,
+        depth_stencil,
+    } = target(ctx);
+    let scale_factor = scale.max(0.0001);
+    let target_origin = target.global_origin;
     let (pass_scissor, explicit_logical_scissor) = if params.scissor_rect.is_some() {
         (None, params.scissor_rect)
     } else {
-        (input.pass_context.scissor_rect, None)
+        (pass_context.scissor_rect, None)
     };
     let scissor_rect = resolve_graphics_pass_scissor_to_target_physical(
         scale_factor,
@@ -719,14 +736,12 @@ fn prepare_text_prepared_input_pass(
         target.physical_size,
     )
     .unwrap_or([0, 0, target.physical_size.0, target.physical_size.1]);
-    let stencil_clip_id = params
-        .stencil_clip_id
-        .or(input.pass_context.stencil_clip_id);
+    let stencil_clip_id = params.stencil_clip_id.or(pass_context.stencil_clip_id);
 
     let renderer_key = TextRendererKey {
         format: target_format,
         sample_count,
-        stencil_enabled: input.pass_context.uses_depth_stencil,
+        stencil_enabled: depth_stencil,
     };
 
     let fragments = params
@@ -1455,23 +1470,21 @@ fn draw_prepared_text(
     prepared: &TextPreparedState,
     kind: TextPipelineKind,
     draw: Option<&PreparedTextDraw>,
-) {
+) -> bool {
     let Some(draw) = draw else {
-        return;
+        return true;
     };
     if draw.instance_count == 0 {
-        return;
+        return true;
     }
     with_text_resources(ctx.viewport().render_resource_scope_id(), |resources| {
         let Some(pipeline) = resources.pipelines.get(&(prepared.renderer_key, kind)) else {
-            ctx.mark_execution_failed();
-            return;
+            return false;
         };
         let atlas_bind_group = match &draw.atlas {
             PreparedAtlasBinding::Persistent(kind) => {
                 let Some(atlas) = resources.persistent_atlases.get(kind) else {
-                    ctx.mark_execution_failed();
-                    return;
+                    return false;
                 };
                 &atlas.bind_group
             }
@@ -1484,15 +1497,15 @@ fn draw_prepared_text(
             .as_ref()
             .and_then(|layout| ctx.viewport().text_globals_bind_group(layout))
         else {
-            ctx.mark_execution_failed();
-            return;
+            return false;
         };
         ctx.set_pipeline(pipeline);
         ctx.set_bind_group(0, &globals, &[prepared.draw_offset]);
         ctx.set_bind_group(1, atlas_bind_group, &[]);
         ctx.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
         ctx.draw(0..6, 0..draw.instance_count);
-    });
+        true
+    })
 }
 
 impl TextResources {

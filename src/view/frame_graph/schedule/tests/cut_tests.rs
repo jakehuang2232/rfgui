@@ -1,0 +1,237 @@
+use super::*;
+use crate::view::frame_graph::schedule::declare::{DeclaredRead, declare};
+
+/// The root draws a background, the child blurs what is there so far, and the
+/// root composites the result.
+fn backdrop_scene() -> (Scene, ResourceId) {
+    let mut scene = Scene::new();
+    let root = scene.transient(color_desc());
+    let blur = scene.transient(color_desc());
+    scene.target(
+        ROOT,
+        root,
+        None,
+        vec![
+            ListEntry::Command(draw(1, None, None)),
+            ListEntry::Composite {
+                child: CHILD,
+                work: draw(2, None, None),
+            },
+        ],
+    );
+    scene.target(
+        CHILD,
+        blur,
+        None,
+        vec![ListEntry::Command(
+            draw(3, None, None).reads(root, ResourceUsage::SampledRead),
+        )],
+    );
+    scene.sequence(vec![
+        SequenceItem::Target(ROOT),
+        SequenceItem::Pass(present(4, root)),
+    ]);
+    (scene, root)
+}
+
+#[test]
+fn reading_a_target_while_it_is_drawn_splits_it() {
+    let (scene, root) = backdrop_scene();
+    let schedule = scene.schedule();
+
+    let units: Vec<_> = schedule.passes.iter().map(|pass| pass.unit).collect();
+    assert_eq!(
+        units,
+        [
+            Unit::Target(ROOT),
+            Unit::Target(CHILD),
+            Unit::Target(ROOT),
+            Unit::Work(WorkId(4)),
+        ]
+    );
+    assert_eq!(versions(&schedule.passes[0], root), (None, Some(1)));
+    assert_eq!(versions(&schedule.passes[1], root), (Some(1), None));
+    assert_eq!(versions(&schedule.passes[2], root), (Some(1), Some(2)));
+    assert_eq!(versions(&schedule.passes[3], root), (Some(2), None));
+    assert_eq!(steps(&schedule), [[0], [1], [2], [3]]);
+}
+
+#[test]
+fn the_read_graph_places_each_read_among_the_writes() {
+    let (scene, root) = backdrop_scene();
+    let index = InputIndex::new(&scene.input).unwrap();
+    let declaration = declare(&index).unwrap();
+
+    let reads: Vec<_> = declaration
+        .reads
+        .reads
+        .iter()
+        .filter(|read| read.resource == root)
+        .copied()
+        .collect();
+    let read = |reader, item, writes_before| DeclaredRead {
+        reader,
+        item,
+        resource: root,
+        writes_before,
+    };
+    assert_eq!(
+        reads,
+        [
+            read(Unit::Target(CHILD), 1, 1),
+            read(Unit::Work(WorkId(4)), 3, 2),
+        ]
+    );
+    assert!(declaration.reads.reads_intermediate(&reads[0]));
+    assert!(!declaration.reads.reads_intermediate(&reads[1]));
+    assert_eq!(declaration.reads.writer_of(&reads[0]), Some(0));
+    assert_eq!(declaration.reads.writer_of(&reads[1]), Some(2));
+}
+
+#[test]
+fn work_between_two_commands_splits_their_pass_only_on_a_conflict() {
+    let split_by = |between: fn(Work, ResourceId, ResourceId, ResourceId) -> Work| {
+        let mut scene = Scene::new();
+        let root = scene.transient(color_desc());
+        let shared = scene.buffer();
+        let unrelated = scene.buffer();
+        let command = |id| draw(id, None, None).reads(shared, ResourceUsage::UniformRead);
+        let between = between(compute(2).requested(), root, shared, unrelated);
+        scene.target(
+            ROOT,
+            root,
+            None,
+            vec![
+                ListEntry::Command(command(1)),
+                ListEntry::Command(between),
+                ListEntry::Command(command(3)),
+            ],
+        );
+        scene.sequence(vec![
+            SequenceItem::Target(ROOT),
+            SequenceItem::Pass(present(4, root)),
+        ]);
+        split(&scene.schedule(), ROOT)
+    };
+
+    let reads_target = split_by(|work, root, _, _| work.reads(root, ResourceUsage::SampledRead));
+    assert_eq!(reads_target, [[0], [2]]);
+    let overwrites_input = split_by(|work, _, shared, _| {
+        let access = WriteAccess::Storage {
+            keeps_contents: false,
+        };
+        work.writes(shared, access)
+    });
+    assert_eq!(overwrites_input, [[0], [2]]);
+    let touches_neither =
+        split_by(|work, _, _, unrelated| work.reads(unrelated, ResourceUsage::StorageRead));
+    assert_eq!(touches_neither, [[0, 2]]);
+}
+
+#[test]
+fn a_render_pass_never_reads_what_it_wrote_to_storage() {
+    let mut scene = Scene::new();
+    let storage = scene.buffer();
+    let access = WriteAccess::Storage {
+        keeps_contents: true,
+    };
+    scene.target(
+        ROOT,
+        ResourceId::SurfaceColor,
+        None,
+        vec![
+            ListEntry::Command(draw(1, None, None).writes(storage, access)),
+            ListEntry::Command(draw(2, None, None).reads(storage, ResourceUsage::VertexRead)),
+        ],
+    );
+    scene.sequence(vec![SequenceItem::Target(ROOT)]);
+
+    // The passes are adjacent and have the same attachments, and still must
+    // not be merged back.
+    assert_eq!(steps(&scene.schedule()), [[0], [1]]);
+}
+
+#[test]
+fn attachments_split_passes_and_batch_keys_do_not() {
+    let mut scene = Scene::new();
+    let root = scene.transient(color_desc());
+    let depth = scene.transient(depth_stencil_desc());
+    let mut entries = vec![ListEntry::Clear(TargetClear {
+        color: Some([0.0; 4]),
+        depth: Some(1.0),
+        stencil: Some(0),
+    })];
+    for (id, batch) in [(1, 7), (2, 8)] {
+        let mut work = draw(id, READ, WRITE);
+        work.desc.batch = Some(BatchKey(batch));
+        entries.push(ListEntry::Command(work));
+    }
+    entries.push(ListEntry::Command(draw(3, READ, None)));
+    scene.target(ROOT, root, Some(depth), entries);
+    scene.sequence(vec![
+        SequenceItem::Target(ROOT),
+        SequenceItem::Pass(present(4, root)),
+    ]);
+
+    let expected: [&[usize]; 2] = [&[0, 1, 2], &[3]];
+    assert_eq!(split(&scene.schedule(), ROOT), expected);
+}
+
+#[test]
+fn a_barrier_splits_targets_it_does_not_touch_until_it_is_culled() {
+    let schedule_with = |barrier: Work| {
+        let mut scene = Scene::new();
+        scene.target(
+            ROOT,
+            ResourceId::SurfaceColor,
+            None,
+            vec![
+                ListEntry::Command(draw(1, None, None)),
+                ListEntry::Command(barrier.with_permits(Permits::empty())),
+                ListEntry::Command(draw(3, None, None)),
+            ],
+        );
+        scene.sequence(vec![SequenceItem::Target(ROOT)]);
+        scene.schedule()
+    };
+
+    let needed = schedule_with(compute(2).requested());
+    assert_eq!(needed.constraints.barriers, [1]);
+    assert_eq!(steps(&needed), [[0], [1], [2]]);
+
+    let unneeded = schedule_with(compute(2));
+    assert_eq!(unneeded.culled, [1]);
+    assert!(unneeded.constraints.barriers.is_empty());
+    assert_eq!(steps(&unneeded), [[0, 2]]);
+}
+
+#[test]
+fn work_without_permits_runs_alone_in_declaration_order() {
+    let mut scene = Scene::new();
+    let uniform = scene.buffer();
+    let custom = |id, x| {
+        let mut work = draw(id, None, None)
+            .with_permits(Permits::empty())
+            .reads(uniform, ResourceUsage::UniformRead);
+        work.desc.bounds = Some(crate::ui::Rect::new(x, 0.0, 10.0, 10.0));
+        work
+    };
+    scene.target(
+        ROOT,
+        ResourceId::SurfaceColor,
+        None,
+        vec![
+            ListEntry::Command(custom(1, 0.0)),
+            ListEntry::Command(custom(2, 50.0)),
+        ],
+    );
+    let external = color_pass(3, ResourceId::SurfaceColor, load()).with_permits(Permits::empty());
+    scene.sequence(vec![
+        SequenceItem::Target(ROOT),
+        SequenceItem::Pass(external),
+    ]);
+    let schedule = scene.schedule();
+
+    assert_eq!(schedule.constraints.barriers, [0, 1, 2]);
+    assert_eq!(steps(&schedule), [[0], [1], [2]]);
+}

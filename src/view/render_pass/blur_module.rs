@@ -1,6 +1,6 @@
 use crate::view::frame_graph::slot::OutSlot;
 use crate::view::frame_graph::{
-    BufferDesc, BufferReadUsage, BufferResource, FrameGraph, FrameResourceContext,
+    BufferDesc, BufferReadUsage, BufferResource, FrameGraph, FrameResourceContext, PassPlacement,
 };
 use crate::view::frame_graph::{
     GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, PrepareContext,
@@ -113,6 +113,7 @@ impl BlurStagePass {
 impl GraphicsPass for BlurStagePass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        builder.order_by_declared_resources();
         if let Some(source) = self.input.layer.handle().map(OutSlot::with_handle) {
             builder.read_texture(&mut self.input.layer, &source);
         }
@@ -247,6 +248,35 @@ pub fn build_blur_module(
     input: BlurModuleInput,
     output: BlurModuleOutput,
 ) -> bool {
+    add_blur_passes(graph, params, input, output, PassPlacement::InOrder)
+}
+
+/// [`build_blur_module`] with its passes placed as told.
+pub(crate) fn add_blur_passes(
+    graph: &mut FrameGraph,
+    params: BlurModuleParams,
+    input: BlurModuleInput,
+    output: BlurModuleOutput,
+    placement: PassPlacement,
+) -> bool {
+    // Every stage clears its own target, and a generator is the only pass
+    // that may write one.
+    let clear = |graph: &mut FrameGraph, render_target: RenderTargetOut| {
+        if placement == PassPlacement::Generator {
+            return;
+        }
+        graph.add_graphics_pass(ClearPass::new(
+            ClearParams::new([0.0, 0.0, 0.0, 0.0]),
+            ClearInput {
+                pass_context: input.pass_context,
+                clear_depth_stencil: false,
+            },
+            ClearOutput {
+                render_target,
+                ..Default::default()
+            },
+        ));
+    };
     let Some(source_handle) = input.layer.handle() else {
         return false;
     };
@@ -258,17 +288,20 @@ pub fn build_blur_module(
     let source_h = source_desc.height().max(1);
     let blur_radius = params.blur_radius.max(0.0);
     if blur_radius <= 0.001 {
-        graph.add_graphics_pass(BlurStagePass::new(
-            BlurStageParams {
-                blur_radius: 0.0,
-                direction: [1.0, 0.0],
-                sigma: 0.001,
-            },
-            BlurStageInput { layer: input.layer },
-            BlurStageOutput {
-                render_target: output.render_target,
-            },
-        ));
+        graph.add_placed_pass(
+            BlurStagePass::new(
+                BlurStageParams {
+                    blur_radius: 0.0,
+                    direction: [1.0, 0.0],
+                    sigma: 0.001,
+                },
+                BlurStageInput { layer: input.layer },
+                BlurStageOutput {
+                    render_target: output.render_target,
+                },
+            ),
+            placement,
+        );
         return true;
     }
 
@@ -297,28 +330,21 @@ pub fn build_blur_module(
             .with_sample_count(1)
             .with_label("Blur Intermediate / Downsample"),
         );
-        graph.add_graphics_pass(ClearPass::new(
-            ClearParams::new([0.0, 0.0, 0.0, 0.0]),
-            ClearInput {
-                pass_context: input.pass_context,
-                clear_depth_stencil: false,
-            },
-            ClearOutput {
-                render_target: downsampled,
-                ..Default::default()
-            },
-        ));
-        graph.add_graphics_pass(BlurStagePass::new(
-            BlurStageParams {
-                blur_radius: 0.0,
-                direction: [1.0, 0.0],
-                sigma: 0.001,
-            },
-            BlurStageInput { layer: blur_source },
-            BlurStageOutput {
-                render_target: downsampled,
-            },
-        ));
+        clear(graph, downsampled);
+        graph.add_placed_pass(
+            BlurStagePass::new(
+                BlurStageParams {
+                    blur_radius: 0.0,
+                    direction: [1.0, 0.0],
+                    sigma: 0.001,
+                },
+                BlurStageInput { layer: blur_source },
+                BlurStageOutput {
+                    render_target: downsampled,
+                },
+            ),
+            placement,
+        );
         blur_source = downsampled
             .handle()
             .map(LayerIn::with_handle)
@@ -338,44 +364,40 @@ pub fn build_blur_module(
         .with_sample_count(1)
         .with_label("Blur Intermediate / Horizontal"),
     );
-    graph.add_graphics_pass(ClearPass::new(
-        ClearParams::new([0.0, 0.0, 0.0, 0.0]),
-        ClearInput {
-            pass_context: input.pass_context,
-            clear_depth_stencil: false,
-        },
-        ClearOutput {
-            render_target: blur_h_target,
-            ..Default::default()
-        },
-    ));
-    graph.add_graphics_pass(BlurStagePass::new(
-        BlurStageParams {
-            blur_radius: effective_radius,
-            direction: [1.0, 0.0],
-            sigma,
-        },
-        BlurStageInput { layer: blur_source },
-        BlurStageOutput {
-            render_target: blur_h_target,
-        },
-    ));
-    graph.add_graphics_pass(BlurStagePass::new(
-        BlurStageParams {
-            blur_radius: effective_radius,
-            direction: [0.0, 1.0],
-            sigma,
-        },
-        BlurStageInput {
-            layer: blur_h_target
-                .handle()
-                .map(LayerIn::with_handle)
-                .unwrap_or_default(),
-        },
-        BlurStageOutput {
-            render_target: output.render_target,
-        },
-    ));
+    clear(graph, blur_h_target);
+    graph.add_placed_pass(
+        BlurStagePass::new(
+            BlurStageParams {
+                blur_radius: effective_radius,
+                direction: [1.0, 0.0],
+                sigma,
+            },
+            BlurStageInput { layer: blur_source },
+            BlurStageOutput {
+                render_target: blur_h_target,
+            },
+        ),
+        placement,
+    );
+    graph.add_placed_pass(
+        BlurStagePass::new(
+            BlurStageParams {
+                blur_radius: effective_radius,
+                direction: [0.0, 1.0],
+                sigma,
+            },
+            BlurStageInput {
+                layer: blur_h_target
+                    .handle()
+                    .map(LayerIn::with_handle)
+                    .unwrap_or_default(),
+            },
+            BlurStageOutput {
+                render_target: output.render_target,
+            },
+        ),
+        placement,
+    );
     true
 }
 

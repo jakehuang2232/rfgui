@@ -68,8 +68,20 @@ impl RectPipeline {
 
     /// The pipeline, waiting for its build the first time.
     pub(crate) fn get(&self) -> &wgpu::RenderPipeline {
+        match self.wait() {
+            Ok(pipeline) => pipeline,
+            Err(message) => panic!("build rect pipeline: {message}"),
+        }
+    }
+
+    /// Like [`Self::get`], but `None` when the build failed.
+    pub(crate) fn try_get(&self) -> Option<&wgpu::RenderPipeline> {
+        self.wait().as_ref().ok()
+    }
+
+    fn wait(&self) -> &Result<wgpu::RenderPipeline, String> {
         let slot = &*self.0;
-        let result = match slot.pipeline.get() {
+        match slot.pipeline.get() {
             Some(result) => result,
             None => {
                 let mut guard = slot.lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -82,10 +94,6 @@ impl RectPipeline {
                 drop(guard);
                 slot.pipeline.get().expect("fulfilled above")
             }
-        };
-        match result {
-            Ok(pipeline) => pipeline,
-            Err(message) => panic!("build rect pipeline: {message}"),
         }
     }
 }

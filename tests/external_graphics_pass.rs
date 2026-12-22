@@ -293,6 +293,24 @@ fn pipeline(
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn external_pass_samples_a_padded_transient_texture_through_a_uniform() -> Result<(), String> {
+    check_tinted_fill(Viewport::execute_frame_graph_offscreen_for_test)
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn external_passes_draw_the_same_on_the_new_scheduler() -> Result<(), String> {
+    check_tinted_fill(Viewport::execute_scheduled_graph_offscreen_for_test)
+}
+
+type ExecuteOffscreen = fn(
+    &mut Viewport,
+    &mut FrameGraph,
+    wgpu::Device,
+    wgpu::Queue,
+    [u32; 2],
+) -> Result<wgpu::Texture, String>;
+
+fn check_tinted_fill(execute: ExecuteOffscreen) -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
     let [width, height] = CONTENT;
     let mut graph = FrameGraph::new();
@@ -315,7 +333,8 @@ fn external_pass_samples_a_padded_transient_texture_through_a_uniform() -> Resul
         .map_err(|error| format!("{error:?}"))?;
 
     let mut viewport = Viewport::new();
-    let texture = viewport.execute_frame_graph_offscreen_for_test(
+    let texture = execute(
+        &mut viewport,
         &mut graph,
         gpu.device.clone(),
         gpu.queue.clone(),

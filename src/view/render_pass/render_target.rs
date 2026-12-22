@@ -1,7 +1,9 @@
 use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
 use crate::view::frame_graph::{
-    AllocationId, ExternalTextureBinding, FrameResourceContext, PersistentTextureKey,
+    AllocationId, ExternalTextureBinding, FrameResourceContext, PersistentTextureKey, SurfaceDesc,
 };
+use crate::view::viewport::Viewport;
+use crate::view::viewport::allocation_errors::CreationErrors;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -38,6 +40,12 @@ impl GraphicsPassContext {
     }
 }
 
+/// How every pooled texture may be used, whatever its description asks for.
+pub(crate) const RENDER_TARGET_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
+    .union(wgpu::TextureUsages::TEXTURE_BINDING)
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::COPY_DST);
+
 struct RenderTargetEntry {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -46,6 +54,15 @@ struct RenderTargetEntry {
     compatibility: RenderTargetCompatibility,
     // Persistent touches extend residency without acquiring an attachment.
     last_acquired_epoch: u64,
+    /// Unlike the entry's id, never used for another texture.
+    generation: u64,
+}
+
+/// A texture the pool had to create, with the errors its creation raised.
+pub(crate) struct CreatedRenderTarget {
+    pub(crate) entry_id: u32,
+    pub(crate) generation: u64,
+    pub(crate) errors: CreationErrors,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -176,6 +193,75 @@ impl ResolvedTextureRef {
     }
 }
 
+/// The target a pass draws into, as preparing its draws needs it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DrawTarget {
+    pub(crate) meta: ResolvedTextureRef,
+    /// Physical pixels per logical pixel.
+    pub(crate) scale: f32,
+    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) sample_count: u32,
+    /// Whether depth and stencil are attached, which pipelines must match.
+    pub(crate) depth_stencil: bool,
+}
+
+impl DrawTarget {
+    /// Resolves the output of a pass that draws in the viewport's format;
+    /// without a handle that is the surface.
+    pub(crate) fn of_output(
+        handle: Option<TextureHandle>,
+        depth_stencil: bool,
+        ctx: &mut impl FrameResourceContext,
+    ) -> Self {
+        let surface_size = ctx.viewport().surface_size();
+        let meta = resolve_texture_ref(handle, ctx, surface_size, None);
+        Self {
+            meta,
+            scale: render_target_raster_scale(ctx, handle)
+                .unwrap_or_else(|| ctx.viewport().scale_factor()),
+            format: ctx.viewport().offscreen_format(),
+            sample_count: handle
+                .and_then(|handle| render_target_sample_count(ctx, handle))
+                .unwrap_or_else(|| ctx.viewport().msaa_sample_count()),
+            depth_stencil,
+        }
+    }
+
+    /// The surface the frame presents to.
+    pub(crate) fn of_surface(
+        surface: &SurfaceDesc,
+        depth_stencil: bool,
+        viewport: &Viewport,
+    ) -> Self {
+        let size = (surface.width, surface.height);
+        Self {
+            meta: ResolvedTextureRef {
+                global_origin: (0, 0),
+                logical_origin: (0, 0),
+                logical_size: size,
+                physical_size: size,
+            },
+            scale: viewport.scale_factor(),
+            format: surface.format,
+            sample_count: surface.sample_count,
+            depth_stencil,
+        }
+    }
+
+    /// A texture, as it was declared and allocated.
+    pub(crate) fn of_texture(
+        handle: TextureHandle,
+        depth_stencil: bool,
+        ctx: &mut impl FrameResourceContext,
+    ) -> Option<Self> {
+        Some(Self {
+            format: render_target_format(ctx, handle)?,
+            sample_count: render_target_sample_count(ctx, handle)?,
+            ..Self::of_output(Some(handle), depth_stencil, ctx)
+        })
+    }
+}
+
 pub(crate) struct RenderTargetBundle {
     pub texture_ref: TextureRef,
     pub view: wgpu::TextureView,
@@ -193,6 +279,7 @@ pub(crate) struct OffscreenRenderTargetPool {
     resident_pixels: u64,
     frame_epoch: u64,
     next_entry_id: u32,
+    next_generation: u64,
     #[cfg(any(test, feature = "renderer-test-support"))]
     created_textures: u64,
 }
@@ -231,6 +318,7 @@ impl OffscreenRenderTargetPool {
             resident_pixels: 0,
             frame_epoch: 0,
             next_entry_id: 0,
+            next_generation: 0,
             #[cfg(any(test, feature = "renderer-test-support"))]
             created_textures: 0,
         }
@@ -248,6 +336,13 @@ impl OffscreenRenderTargetPool {
         self.frame_epoch = self.frame_epoch.saturating_add(1);
         // Only allocations from the previous frame become available here.
         // Older idle entries are already indexed by physical compatibility.
+        self.unbind_transients();
+        self.evict_stale();
+    }
+
+    /// Forgets which transient allocation has which texture. The textures
+    /// stay for whoever asks next, so nothing recorded may still need them.
+    pub(crate) fn unbind_transients(&mut self) {
         for (_, id) in self.frame_bindings.drain() {
             let key = &self.entries[&id].compatibility;
             if let Some(bucket) = self.available.get_mut(key) {
@@ -256,7 +351,6 @@ impl OffscreenRenderTargetPool {
                 self.available.insert(key.clone(), vec![id]);
             }
         }
-        self.evict_stale();
     }
 
     /// Apply cache pressure only after this frame's working set is known.
@@ -381,21 +475,47 @@ impl OffscreenRenderTargetPool {
         desc: TextureDesc,
         msaa_sample_count: u32,
     ) -> Option<RenderTargetBundle> {
+        self.acquire_with(allocation_id, desc, msaa_sample_count, |pool, desc, key| {
+            pool.insert_entry(device, desc, key)
+        })
+    }
+
+    /// Does what `acquire` does, but catches the errors of creating a
+    /// texture. `None` when an existing one is reused.
+    pub(crate) fn acquire_checked(
+        &mut self,
+        device: &wgpu::Device,
+        allocation_id: AllocationId,
+        desc: TextureDesc,
+        msaa_sample_count: u32,
+    ) -> Option<CreatedRenderTarget> {
+        let mut created = None;
+        self.acquire_with(allocation_id, desc, msaa_sample_count, |pool, desc, key| {
+            let target = pool.insert_checked(device, desc, key);
+            created.insert(target).entry_id
+        });
+        created
+    }
+
+    fn acquire_with(
+        &mut self,
+        allocation_id: AllocationId,
+        desc: TextureDesc,
+        msaa_sample_count: u32,
+        insert: impl FnOnce(&mut Self, &TextureDesc, RenderTargetCompatibility) -> u32,
+    ) -> Option<RenderTargetBundle> {
         if let Some(entry_id) = self.frame_bindings.get(&allocation_id.0).copied() {
             return self.bundle_for_entry(entry_id, &desc);
         }
 
         let mut key = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
-        if !desc.requires_exact_extent() {
-            key.width = round_up_to_power_of_two(key.width);
-            key.height = round_up_to_power_of_two(key.height);
-        }
+        (key.width, key.height) = transient_extent(&desc);
         let entry_id = match self.available.get_mut(&key).and_then(Vec::pop) {
             Some(id) => {
                 self.entries.get_mut(&id)?.last_acquired_epoch = self.frame_epoch;
                 id
             }
-            None => self.insert_entry(device, &desc, key),
+            None => insert(self, &desc, key),
         };
         self.frame_bindings.insert(allocation_id.0, entry_id);
         self.bundle_for_entry(entry_id, &desc)
@@ -407,6 +527,35 @@ impl OffscreenRenderTargetPool {
         stable_key: PersistentTextureKey,
         desc: TextureDesc,
         msaa_sample_count: u32,
+    ) -> Option<RenderTargetBundle> {
+        self.acquire_persistent_with(stable_key, desc, msaa_sample_count, |pool, desc, key| {
+            pool.insert_entry(device, desc, key)
+        })
+    }
+
+    /// Does what `acquire_persistent` does, but catches the errors of creating
+    /// a texture. `None` when the existing one is kept.
+    pub(crate) fn acquire_persistent_checked(
+        &mut self,
+        device: &wgpu::Device,
+        stable_key: PersistentTextureKey,
+        desc: TextureDesc,
+        msaa_sample_count: u32,
+    ) -> Option<CreatedRenderTarget> {
+        let mut created = None;
+        self.acquire_persistent_with(stable_key, desc, msaa_sample_count, |pool, desc, key| {
+            let target = pool.insert_checked(device, desc, key);
+            created.insert(target).entry_id
+        });
+        created
+    }
+
+    fn acquire_persistent_with(
+        &mut self,
+        stable_key: PersistentTextureKey,
+        desc: TextureDesc,
+        msaa_sample_count: u32,
+        insert: impl FnOnce(&mut Self, &TextureDesc, RenderTargetCompatibility) -> u32,
     ) -> Option<RenderTargetBundle> {
         if let Some(binding) = self.persistent_bindings.get_mut(&stable_key) {
             let id = binding.entry_id;
@@ -420,7 +569,7 @@ impl OffscreenRenderTargetPool {
             self.release_persistent(stable_key);
         }
         let expected = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
-        let entry_id = self.insert_entry(device, &desc, expected);
+        let entry_id = insert(self, &desc, expected);
         self.persistent_bindings.insert(
             stable_key,
             PersistentRenderTargetBinding {
@@ -464,6 +613,38 @@ impl OffscreenRenderTargetPool {
         self.created_textures
     }
 
+    fn insert_checked(
+        &mut self,
+        device: &wgpu::Device,
+        desc: &TextureDesc,
+        compatibility: RenderTargetCompatibility,
+    ) -> CreatedRenderTarget {
+        let generation = self.next_generation;
+        let (entry_id, errors) =
+            CreationErrors::catch(device, || self.insert_entry(device, desc, compatibility));
+        CreatedRenderTarget {
+            entry_id,
+            generation,
+            errors,
+        }
+    }
+
+    /// The generation of the texture an entry holds now.
+    pub(crate) fn generation(&self, entry_id: u32) -> Option<u64> {
+        Some(self.entries.get(&entry_id)?.generation)
+    }
+
+    /// Drops an entry whose texture was never created.
+    pub(crate) fn discard(&mut self, entry_id: u32) {
+        self.frame_bindings.retain(|_, id| *id != entry_id);
+        self.persistent_bindings
+            .retain(|_, binding| binding.entry_id != entry_id);
+        for ids in self.available.values_mut() {
+            ids.retain(|id| *id != entry_id);
+        }
+        self.remove_entry(entry_id);
+    }
+
     fn insert_entry(
         &mut self,
         device: &wgpu::Device,
@@ -486,10 +667,7 @@ impl OffscreenRenderTargetPool {
             sample_count: 1,
             dimension,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
+            usage: RENDER_TARGET_USAGES,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -520,6 +698,8 @@ impl OffscreenRenderTargetPool {
         }
         let id = self.next_entry_id;
         self.next_entry_id = id.wrapping_add(1);
+        let generation = self.next_generation;
+        self.next_generation += 1;
         self.note_texture_creation(msaa_sample_count);
         self.resident_pixels += compatibility.pixels();
         self.entries.insert(
@@ -531,6 +711,7 @@ impl OffscreenRenderTargetPool {
                 msaa_view,
                 compatibility,
                 last_acquired_epoch: self.frame_epoch,
+                generation,
             },
         );
         id
@@ -598,6 +779,20 @@ impl OffscreenRenderTargetPool {
 
 fn round_up_to_power_of_two(value: u32) -> u32 {
     value.max(1).next_power_of_two()
+}
+
+/// The size a transient texture is allocated with. Rounded up, so that
+/// textures of similar sizes can share one.
+pub(crate) fn transient_extent(desc: &TextureDesc) -> (u32, u32) {
+    let (width, height) = (desc.width().max(1), desc.height().max(1));
+    if desc.requires_exact_extent() {
+        (width, height)
+    } else {
+        (
+            round_up_to_power_of_two(width),
+            round_up_to_power_of_two(height),
+        )
+    }
 }
 
 fn texture_desc_for_handle(

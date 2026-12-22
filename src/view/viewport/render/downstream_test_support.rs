@@ -97,6 +97,45 @@ impl Viewport {
         queue: wgpu::Queue,
         size: [u32; 2],
     ) -> Result<wgpu::Texture, String> {
+        self.draw_offscreen_for_test(device, queue, size, |viewport| {
+            graph
+                .compile_with_upload(viewport)
+                .map_err(|error| format!("graph compile failed: {error:?}"))?;
+            graph
+                .execute_profiled(viewport, false)
+                .map_err(|error| format!("graph execute failed: {error:?}"))?;
+            Ok(())
+        })
+    }
+
+    /// As `execute_frame_graph_offscreen_for_test`, but with the scheduler
+    /// that frames do not use yet.
+    #[doc(hidden)]
+    pub fn execute_scheduled_graph_offscreen_for_test(
+        &mut self,
+        graph: &mut crate::view::frame_graph::FrameGraph,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        size: [u32; 2],
+    ) -> Result<wgpu::Texture, String> {
+        self.draw_offscreen_for_test(device, queue, size, |viewport| {
+            graph.set_surface_desc(viewport.frame_surface_desc());
+            let scheduled = graph
+                .compile_scheduled(viewport)
+                .map_err(|error| format!("graph compile failed: {error:?}"))?;
+            graph
+                .execute_scheduled(viewport, &scheduled)
+                .map_err(|error| format!("graph execute failed: {error:?}"))
+        })
+    }
+
+    fn draw_offscreen_for_test(
+        &mut self,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        size: [u32; 2],
+        draw: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<wgpu::Texture, String> {
         if size.contains(&0) {
             return Err("invalid test viewport".into());
         }
@@ -113,16 +152,8 @@ impl Viewport {
             .as_ref()
             .and_then(|frame| frame.offscreen_texture.clone())
             .ok_or("missing offscreen target")?;
-        let result = graph
-            .compile_with_upload(self)
-            .map_err(|error| format!("graph compile failed: {error:?}"))
-            .and_then(|_| {
-                graph
-                    .execute_profiled(self, false)
-                    .map_err(|error| format!("graph execute failed: {error:?}"))
-            });
-        match result {
-            Ok(_) => {
+        match draw(self) {
+            Ok(()) => {
                 let _ = self.submit_and_present_frame();
                 Ok(texture)
             }

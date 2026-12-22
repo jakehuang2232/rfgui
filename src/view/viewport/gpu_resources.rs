@@ -4,6 +4,7 @@
 //! caches, and frame buffer pools. Draw-rect instance storage lives in
 //! `rect_instances`.
 
+use super::allocation_errors::CreationErrors;
 use super::*;
 
 /// One emission-scoped binding between sealed residents and actions derived
@@ -500,6 +501,36 @@ impl Viewport {
         true
     }
 
+    /// Uploads an image if needed and returns a view of it that stays as it
+    /// is for the rest of the frame. Another image with the same id then gets
+    /// a texture of its own instead of replacing what is already in use.
+    pub(crate) fn settle_sampled_texture(
+        &mut self,
+        upload: &crate::view::sampled_texture::SampledTextureUpload,
+    ) -> Option<wgpu::TextureView> {
+        let validated = upload.validate_rgba8()?;
+        let frame_number = self.frame.frame_number;
+        let replaces_one_in_use = self
+            .frame
+            .sampled_texture_cache
+            .get(&upload.id)
+            .is_some_and(|entry| {
+                entry.last_used_frame == frame_number
+                    && (entry.width != validated.width
+                        || entry.height != validated.height
+                        || entry.format != upload.format
+                        || entry.alpha_mode != upload.alpha_mode
+                        || entry.generation != upload.generation)
+            });
+        if replaces_one_in_use {
+            // Not destroyed: the views handed out keep it alive.
+            self.frame.sampled_texture_cache.remove(&upload.id);
+        }
+        self.ensure_sampled_texture(upload)
+            .then(|| self.sampled_texture_view(upload.id))
+            .flatten()
+    }
+
     pub(crate) fn sampled_texture_view(
         &self,
         id: crate::view::sampled_texture::SampledTextureId,
@@ -612,16 +643,48 @@ impl Viewport {
         buffers
     }
 
+    /// The size a frame buffer declared with `size` bytes is created with.
+    pub(crate) fn frame_buffer_capacity(size: u64) -> u64 {
+        size.max(1).next_power_of_two()
+    }
+
     pub(crate) fn acquire_frame_buffer(
         &mut self,
         slot: BufferPoolSlot,
         desc: BufferDesc,
     ) -> Option<wgpu::Buffer> {
+        self.acquire_frame_buffer_with(slot, desc, |device, desc| device.create_buffer(desc))
+    }
+
+    /// Does what `acquire_frame_buffer` does, but catches the errors of
+    /// creating a buffer. Returns the new buffer's generation with them, or
+    /// `None` when an existing one is reused.
+    pub(super) fn acquire_frame_buffer_checked(
+        &mut self,
+        slot: BufferPoolSlot,
+        desc: BufferDesc,
+    ) -> Option<(u64, CreationErrors)> {
+        let mut errors = None;
+        self.acquire_frame_buffer_with(slot, desc, |device, desc| {
+            let (buffer, raised) = CreationErrors::catch(device, || device.create_buffer(desc));
+            errors = Some(raised);
+            buffer
+        })?;
+        let entry = self.frame.frame_buffer_pool.get(&(slot, desc.usage))?;
+        Some((entry.generation, errors?))
+    }
+
+    fn acquire_frame_buffer_with(
+        &mut self,
+        slot: BufferPoolSlot,
+        desc: BufferDesc,
+        create: impl FnOnce(&wgpu::Device, &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer,
+    ) -> Option<wgpu::Buffer> {
         let device = self.gpu.device.as_ref()?;
         // Reuse capacity across size changes within a usage, but avoid
         // pinning a large spike. Uploads remain bounded by the declared size.
         let key = (slot, desc.usage);
-        let capacity = desc.size.max(1).next_power_of_two();
+        let capacity = Self::frame_buffer_capacity(desc.size);
         let frame_number = self.frame.frame_number;
         if let Some(entry) = self.frame.frame_buffer_pool.get_mut(&key)
             && entry.size >= desc.size.max(1)
@@ -634,18 +697,24 @@ impl Viewport {
             }
             return Some(entry.buffer.clone());
         }
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: desc.label,
-            size: capacity,
-            usage: desc.usage | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let buffer = create(
+            device,
+            &wgpu::BufferDescriptor {
+                label: desc.label,
+                size: capacity,
+                usage: desc.usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+        let generation = self.frame.next_buffer_generation;
+        self.frame.next_buffer_generation += 1;
         if let Some(old) = self.frame.frame_buffer_pool.insert(
             key,
             FrameBufferEntry {
                 buffer: buffer.clone(),
                 size: capacity,
                 last_used_frame: frame_number,
+                generation,
                 #[cfg(test)]
                 label: desc.label,
             },

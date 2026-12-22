@@ -1006,6 +1006,7 @@ impl Viewport {
         // Registered hosts may hold deferred arena edits. Observe them before
         // proving the tree clean, and do not sync them again during layout.
         phase!(self.frame.phase_observer, "admission");
+        self.receive_gpu_errors();
         let (_reader, resource_dirty) = self.resource_redraw.begin_frame();
         self.scene.node_arena.sync_registered_elements();
         self.sync_interaction();
@@ -2271,7 +2272,7 @@ impl Viewport {
 
     /// The surface this frame presents to, with the depth/stencil attachment
     /// the frame records with when it covers the whole surface.
-    fn frame_surface_desc(&self) -> Option<crate::view::frame_graph::SurfaceDesc> {
+    pub(crate) fn frame_surface_desc(&self) -> Option<crate::view::frame_graph::SurfaceDesc> {
         #[cfg(any(test, feature = "renderer-test-support", feature = "frame-profiling"))]
         if self.frame.surface_forwarding_disabled {
             return None;
@@ -2558,6 +2559,7 @@ impl Viewport {
         self.frame.frame_presented = true;
         self.frame.render_required = false;
         self.frame.consecutive_aborts = 0;
+        self.check_submitted_frame();
         profile
     }
 

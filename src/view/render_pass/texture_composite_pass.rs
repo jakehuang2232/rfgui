@@ -7,8 +7,8 @@ use crate::view::frame_graph::{
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
-    GraphicsPassContext as RenderPassContext, ResolvedTextureRef, render_target_raster_scale,
-    render_target_sample_count, render_target_view,
+    DrawTarget, GraphicsPassContext as RenderPassContext, ResolvedTextureRef,
+    render_target_raster_scale, render_target_view,
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
     resolve_texture_ref_with_view,
 };
@@ -24,8 +24,8 @@ use wgpu::util::DeviceExt;
 ///
 /// [`FrameGraph::add_texture_composite_pass`]: crate::view::frame_graph::FrameGraph::add_texture_composite_pass
 pub struct TextureCompositePass {
-    params: TextureCompositeParams,
-    input: TextureCompositeInput,
+    pub(crate) params: TextureCompositeParams,
+    pub(crate) input: TextureCompositeInput,
     output: TextureCompositeOutput,
 }
 
@@ -45,7 +45,7 @@ pub struct TextureCompositeRunPass {
     uses_depth_stencil: bool,
     output: RenderTargetOut,
     /// The target as `prepare` resolved it this frame.
-    target: Option<PreparedCompositeTarget>,
+    target: Option<DrawTarget>,
     /// One entry per composite, resolved by `prepare`; `None` when it could
     /// not be prepared.
     prepared: Vec<Option<PreparedComposite>>,
@@ -413,16 +413,8 @@ impl TextureCompositeResources {
     }
 }
 
-/// The run's target as every composite's prepare needs it.
-struct PreparedCompositeTarget {
-    meta: ResolvedTextureRef,
-    scale: f32,
-    format: wgpu::TextureFormat,
-    sample_count: u32,
-}
-
 /// Outcome of preparing one composite for the current frame.
-enum PreparedComposite {
+pub(crate) enum PreparedComposite {
     /// The target has no pixels: nothing is drawn.
     Empty,
     Draw(PreparedCompositeDraw),
@@ -430,10 +422,10 @@ enum PreparedComposite {
 
 /// What recording one composite needs: its views as `prepare` acquired
 /// them, its dynamic state and its place in the frame's streams.
-struct PreparedCompositeDraw {
+pub(crate) struct PreparedCompositeDraw {
     /// `None` when the source is sampled, or was not acquired at preparation.
-    source_view: Option<wgpu::TextureView>,
-    mask_view: Option<wgpu::TextureView>,
+    pub(crate) source_view: Option<wgpu::TextureView>,
+    pub(crate) mask_view: Option<wgpu::TextureView>,
     pixel_preserving: bool,
     pipeline: CompositePipeline,
     /// Target-physical scissor `[x, y, width, height]`.
@@ -621,178 +613,26 @@ impl GraphicsPass for TextureCompositeRunPass {
     /// order, staging its geometry and uniform in the frame's streams.
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
         self.prepared.clear();
-        let handle = self.output.handle();
-        let surface_size = ctx.viewport.surface_size();
-        let target = PreparedCompositeTarget {
-            meta: resolve_texture_ref(handle, ctx, surface_size, None),
-            scale: render_target_raster_scale(ctx, handle)
-                .unwrap_or_else(|| ctx.viewport.scale_factor()),
-            format: ctx.viewport.offscreen_format(),
-            sample_count: handle
-                .and_then(|handle| render_target_sample_count(ctx, handle))
-                .unwrap_or_else(|| ctx.viewport.msaa_sample_count()),
-        };
+        let target = DrawTarget::of_output(self.output.handle(), self.uses_depth_stencil, ctx);
         self.prepared.reserve(self.composites.len());
         for composite in &self.composites {
-            let prepared = composite.prepare(ctx, &target, surface_size);
+            let prepared = composite.prepare(ctx, &target);
             self.prepared.push(prepared);
         }
         self.target = Some(target);
     }
 
-    /// Records each prepared composite: a bind group and one draw, with the
-    /// pipeline, scissor and stencil reference set only when they change. A
-    /// composite that was never prepared, or whose textures cannot be bound,
-    /// fails the frame and ends the run, as it ended the group when it was a
-    /// pass of its own.
+    /// A composite that was never prepared, or whose textures cannot be
+    /// bound, fails the frame and ends the run, as it ended the group when it
+    /// was a pass of its own.
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
         let Some(target) = self.target.as_ref() else {
             ctx.mark_execution_failed();
             return;
         };
-        if self.prepared.len() != self.composites.len() {
+        if !draw_prepared_composites(ctx, target, &self.composites, &self.prepared) {
             ctx.mark_execution_failed();
-            return;
         }
-        if self
-            .prepared
-            .iter()
-            .all(|prepared| matches!(prepared, Some(PreparedComposite::Empty)))
-        {
-            return;
-        }
-        let Some(device) = ctx.viewport().device().cloned() else {
-            ctx.mark_execution_failed();
-            return;
-        };
-        let Some((vertex_buffer, uniform_buffer)) = ctx.viewport().texture_composite_buffers()
-        else {
-            ctx.mark_execution_failed();
-            return;
-        };
-        let resource_scope_id = ctx.viewport().render_resource_scope_id();
-        let format = target.format;
-        let sample_count = target.sample_count;
-        with_texture_composite_resources_cache(|cache| {
-            let cache_key =
-                texture_composite_resources_key(resource_scope_id, format, sample_count);
-            let resources = cache.get_or_insert_with(cache_key, || {
-                create_resources(&device, resource_scope_id, format, sample_count)
-            });
-            if !texture_composite_resources_match(
-                resources,
-                resource_scope_id,
-                format,
-                sample_count,
-            ) {
-                *resources = create_resources(&device, resource_scope_id, format, sample_count);
-            }
-            ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
-            ctx.set_index_buffer(resources.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-            let mut pipeline: Option<CompositePipeline> = None;
-            let mut scissor: Option<[u32; 4]> = None;
-            let mut stencil_reference: Option<u32> = None;
-            for (composite, prepared) in self.composites.iter().zip(&self.prepared) {
-                let prepared = match prepared {
-                    Some(PreparedComposite::Draw(prepared)) => prepared,
-                    Some(PreparedComposite::Empty) => continue,
-                    None => {
-                        ctx.mark_execution_failed();
-                        return;
-                    }
-                };
-                let owned_source;
-                let source_view = match (
-                    prepared.source_view.as_ref(),
-                    composite.input.source.handle(),
-                ) {
-                    (Some(view), _) => view,
-                    (None, Some(handle)) => {
-                        let Some(view) = render_target_view(ctx.frame_resources(), handle) else {
-                            ctx.mark_execution_failed();
-                            return;
-                        };
-                        owned_source = view;
-                        &owned_source
-                    }
-                    (None, None) => {
-                        let Some(sampled_source) = composite.input.sampled_source.as_ref() else {
-                            ctx.mark_execution_failed();
-                            return;
-                        };
-                        if !ctx.viewport().ensure_sampled_texture(sampled_source) {
-                            ctx.mark_execution_failed();
-                            return;
-                        }
-                        let Some(view) = ctx.viewport().sampled_texture_view(sampled_source.id)
-                        else {
-                            ctx.mark_execution_failed();
-                            return;
-                        };
-                        owned_source = view;
-                        &owned_source
-                    }
-                };
-                let owned_mask;
-                let mask_view = match (composite.params.use_mask, composite.input.mask.handle()) {
-                    (true, None) => {
-                        ctx.mark_execution_failed();
-                        return;
-                    }
-                    (use_mask, Some(handle)) => match prepared.mask_view.as_ref() {
-                        Some(view) => Some(view),
-                        None => match render_target_view(ctx.frame_resources(), handle) {
-                            Some(view) => {
-                                owned_mask = view;
-                                Some(&owned_mask)
-                            }
-                            None if use_mask => {
-                                ctx.mark_execution_failed();
-                                return;
-                            }
-                            None => None,
-                        },
-                    },
-                    (false, None) => None,
-                };
-                let nearest = match composite
-                    .input
-                    .sampled_source
-                    .as_ref()
-                    .map(|source| source.sampling)
-                {
-                    Some(ImageSampling::Nearest) => true,
-                    None => prepared.pixel_preserving,
-                    _ => false,
-                };
-                if pipeline != Some(prepared.pipeline) {
-                    ctx.set_pipeline(CompositePipeline::select(resources, prepared.pipeline));
-                    pipeline = Some(prepared.pipeline);
-                }
-                if scissor != Some(prepared.scissor) {
-                    let [x, y, width, height] = prepared.scissor;
-                    ctx.set_scissor_rect(x, y, width, height);
-                    scissor = Some(prepared.scissor);
-                }
-                if stencil_reference != Some(prepared.stencil_reference) {
-                    ctx.set_stencil_reference(prepared.stencil_reference);
-                    stencil_reference = Some(prepared.stencil_reference);
-                }
-                let bind_group = resources.bind_group(
-                    &device,
-                    source_view,
-                    mask_view.unwrap_or(source_view),
-                    &uniform_buffer,
-                    nearest,
-                );
-                ctx.set_bind_group(0, bind_group, &[prepared.draw.uniform_offset]);
-                ctx.draw_indexed(
-                    0..QUAD_INDICES.len() as u32,
-                    prepared.draw.base_vertex,
-                    0..1,
-                );
-            }
-        });
     }
 
     fn name(&self) -> &'static str {
@@ -800,15 +640,146 @@ impl GraphicsPass for TextureCompositeRunPass {
     }
 }
 
+/// Records each prepared composite: a bind group and one draw, with the
+/// pipeline, scissor and stencil reference set only when they change. Stops
+/// and returns false at one that was not prepared or whose textures cannot
+/// be bound.
+pub(crate) fn draw_prepared_composites(
+    ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
+    target: &DrawTarget,
+    composites: &[TextureCompositePass],
+    prepared: &[Option<PreparedComposite>],
+) -> bool {
+    if prepared.len() != composites.len() {
+        return false;
+    }
+    if prepared
+        .iter()
+        .all(|prepared| matches!(prepared, Some(PreparedComposite::Empty)))
+    {
+        return true;
+    }
+    let Some(device) = ctx.viewport().device().cloned() else {
+        return false;
+    };
+    let Some((vertex_buffer, uniform_buffer)) = ctx.viewport().texture_composite_buffers() else {
+        return false;
+    };
+    let resource_scope_id = ctx.viewport().render_resource_scope_id();
+    let format = target.format;
+    let sample_count = target.sample_count;
+    with_texture_composite_resources_cache(|cache| {
+        let cache_key = texture_composite_resources_key(resource_scope_id, format, sample_count);
+        let resources = cache.get_or_insert_with(cache_key, || {
+            create_resources(&device, resource_scope_id, format, sample_count)
+        });
+        if !texture_composite_resources_match(resources, resource_scope_id, format, sample_count) {
+            *resources = create_resources(&device, resource_scope_id, format, sample_count);
+        }
+        ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
+        ctx.set_index_buffer(resources.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+        let mut pipeline: Option<CompositePipeline> = None;
+        let mut scissor: Option<[u32; 4]> = None;
+        let mut stencil_reference: Option<u32> = None;
+        for (composite, prepared) in composites.iter().zip(prepared) {
+            let prepared = match prepared {
+                Some(PreparedComposite::Draw(prepared)) => prepared,
+                Some(PreparedComposite::Empty) => continue,
+                None => return false,
+            };
+            let owned_source;
+            let source_view = match (
+                prepared.source_view.as_ref(),
+                composite.input.source.handle(),
+            ) {
+                (Some(view), _) => view,
+                (None, Some(handle)) => {
+                    let Some(view) = render_target_view(ctx.frame_resources(), handle) else {
+                        return false;
+                    };
+                    owned_source = view;
+                    &owned_source
+                }
+                (None, None) => {
+                    let Some(sampled_source) = composite.input.sampled_source.as_ref() else {
+                        return false;
+                    };
+                    if !ctx.viewport().ensure_sampled_texture(sampled_source) {
+                        return false;
+                    }
+                    let Some(view) = ctx.viewport().sampled_texture_view(sampled_source.id) else {
+                        return false;
+                    };
+                    owned_source = view;
+                    &owned_source
+                }
+            };
+            let owned_mask;
+            let mask_view = match (composite.params.use_mask, composite.input.mask.handle()) {
+                (true, None) => return false,
+                (use_mask, Some(handle)) => match prepared.mask_view.as_ref() {
+                    Some(view) => Some(view),
+                    None => match render_target_view(ctx.frame_resources(), handle) {
+                        Some(view) => {
+                            owned_mask = view;
+                            Some(&owned_mask)
+                        }
+                        None if use_mask => return false,
+                        None => None,
+                    },
+                },
+                (false, None) => None,
+            };
+            let nearest = match composite
+                .input
+                .sampled_source
+                .as_ref()
+                .map(|source| source.sampling)
+            {
+                Some(ImageSampling::Nearest) => true,
+                None => prepared.pixel_preserving,
+                _ => false,
+            };
+            if pipeline != Some(prepared.pipeline) {
+                ctx.set_pipeline(CompositePipeline::select(resources, prepared.pipeline));
+                pipeline = Some(prepared.pipeline);
+            }
+            if scissor != Some(prepared.scissor) {
+                let [x, y, width, height] = prepared.scissor;
+                ctx.set_scissor_rect(x, y, width, height);
+                scissor = Some(prepared.scissor);
+            }
+            if stencil_reference != Some(prepared.stencil_reference) {
+                ctx.set_stencil_reference(prepared.stencil_reference);
+                stencil_reference = Some(prepared.stencil_reference);
+            }
+            let bind_group = resources.bind_group(
+                &device,
+                source_view,
+                mask_view.unwrap_or(source_view),
+                &uniform_buffer,
+                nearest,
+            );
+            ctx.set_bind_group(0, bind_group, &[prepared.draw.uniform_offset]);
+            ctx.draw_indexed(
+                0..QUAD_INDICES.len() as u32,
+                prepared.draw.base_vertex,
+                0..1,
+            );
+        }
+        true
+    })
+}
+
 impl TextureCompositePass {
     /// Resolves this composite against the run's target and stages its quad
     /// and uniform in the frame's streams. `None` when they cannot be staged.
-    fn prepare(
+    pub(crate) fn prepare(
         &self,
         ctx: &mut PrepareContext<'_, '_>,
-        target: &PreparedCompositeTarget,
-        surface_size: (u32, u32),
+        target: &DrawTarget,
     ) -> Option<PreparedComposite> {
+        let surface_size = ctx.viewport.surface_size();
         let (target_w, target_h) = target.meta.physical_size;
         if target_w == 0 || target_h == 0 {
             return Some(PreparedComposite::Empty);
@@ -864,7 +835,7 @@ impl TextureCompositePass {
         )
         .unwrap_or([0, 0, target_w, target_h]);
         let pipeline = match (
-            self.input.pass_context.uses_depth_stencil,
+            target.depth_stencil,
             self.input.pass_context.stencil_clip_id.is_some(),
         ) {
             (true, true) => CompositePipeline::StencilTest,

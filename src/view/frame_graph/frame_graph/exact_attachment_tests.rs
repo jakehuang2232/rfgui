@@ -1,6 +1,10 @@
 use super::*;
 
-fn allocations(exact: bool, second_size: [u32; 2]) -> (AllocationId, AllocationId) {
+fn allocations(
+    exact: bool,
+    sharing: TextureSharing,
+    second_size: [u32; 2],
+) -> (AllocationId, AllocationId) {
     let mut graph = FrameGraph::new();
     for size in [[48, 120], second_size] {
         let desc = TextureDesc::new(
@@ -31,25 +35,41 @@ fn allocations(exact: bool, second_size: [u32; 2]) -> (AllocationId, AllocationI
             external_binding: None,
         })
         .collect::<Vec<_>>();
-    let (_, ids, _) = build_allocation_plan(&resources, &[], &[], &TextureBindings::default(), &graph);
+    let (_, ids, _) = build_allocation_plan(
+        &resources,
+        &[],
+        &[],
+        &TextureBindings::default(),
+        sharing,
+        &graph,
+    );
     (ids[&TextureHandle(0)], ids[&TextureHandle(1)])
 }
 
 #[test]
 fn exact_attachments_share_only_identical_extents() {
-    let (first, smaller) = allocations(true, [20, 16]);
+    let (first, smaller) = allocations(true, TextureSharing::Fitting, [20, 16]);
     assert_ne!(
         first, smaller,
         "depth must not inherit a larger attachment extent"
     );
-    let (first, same) = allocations(true, [48, 120]);
+    let (first, same) = allocations(true, TextureSharing::Fitting, [48, 120]);
     assert_eq!(
         first, same,
         "disjoint exact attachments can still share storage"
     );
-    let (first, smaller) = allocations(false, [20, 16]);
+    let (first, smaller) = allocations(false, TextureSharing::Fitting, [20, 16]);
     assert_eq!(
         first, smaller,
         "ordinary scratch allocation keeps larger-fit reuse"
     );
+}
+
+#[test]
+fn textures_sharing_by_extent_keep_the_extent_they_would_have_alone() {
+    // Both are allocated as 64 by 128.
+    let (first, same) = allocations(false, TextureSharing::SameExtent, [33, 65]);
+    assert_eq!(first, same);
+    let (first, smaller) = allocations(false, TextureSharing::SameExtent, [20, 16]);
+    assert_ne!(first, smaller);
 }

@@ -1,11 +1,13 @@
 use super::*;
 use crate::view::base_component::UiBuildContext;
+use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::slot::{InSlot, OutSlot};
 use crate::view::frame_graph::{
     BufferDesc, BufferReadUsage, BufferResource, FrameGraph, FrameResourceContext,
     GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, PrepareContext,
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
+use crate::view::render_pass::render_target::GraphicsPassContext;
 use crate::view::render_pass::texture_composite_pass::{
     TextureCompositeInput, TextureCompositeOutput, TextureCompositeParams, TextureCompositePass,
 };
@@ -18,33 +20,10 @@ impl GpuPaintSource {
         ctx: &mut UiBuildContext,
         params: TextureCompositeParams,
     ) {
-        let id = self.id.get();
-        let output = if let Some(handle) = graph.gpu_paint_sources.get(&id) {
-            OutSlot::with_handle(*handle)
-        } else {
-            // Every consumer of an id shows the source the plan chose for it.
-            // Without a plan, the first source emitted for the id stands.
-            let source = graph.planned_gpu_paint_source(id).unwrap_or(self).clone();
-            let descriptor = source.descriptor(graph.max_texture_dimension_2d());
-            let transient = graph.gpu_paint_source_is_transient(id);
-            let output = if transient {
-                graph.declare_texture(descriptor.with_exact_extent())
-            } else {
-                graph.declare_persistent_texture_internal(descriptor, source.key())
-            };
-            graph.gpu_paint_sources.insert(id, output.handle().unwrap());
-            graph.add_graphics_pass(SourcePass {
-                source,
-                output,
-                transient,
-                uniform: Default::default(),
-                vertices: Default::default(),
-                uploaded: false,
-                reuse: false,
-                resources: None,
-            });
-            output
-        };
+        let (output, producer) = self.declare_output(graph);
+        if let Some(producer) = producer {
+            graph.add_graphics_pass(producer);
+        }
         let target = ctx.current_target().unwrap_or_else(|| {
             let target = ctx.allocate_target(graph);
             ctx.set_current_target(target);
@@ -61,6 +40,65 @@ impl GpuPaintSource {
                 render_target: target,
             },
         ));
+    }
+
+    /// Draws the source into `target`'s command list. Its texture is
+    /// generated before the list needs it, unless an earlier frame's is still
+    /// good.
+    #[allow(dead_code, reason = "frames still draw with passes only")]
+    pub(crate) fn draw(
+        &self,
+        graph: &mut FrameGraph,
+        target: TargetId,
+        params: TextureCompositeParams,
+        pass_context: GraphicsPassContext,
+    ) {
+        let (output, producer) = self.declare_output(graph);
+        if let Some(producer) = producer
+            && !graph.reuses_gpu_paint_source(self.id.get())
+        {
+            graph.add_generator(producer);
+        }
+        let source = output.handle().map(InSlot::with_handle).unwrap_or_default();
+        graph.draw_texture(
+            target,
+            TextureCompositePass::new(
+                params,
+                TextureCompositeInput::from_render_target(source, Default::default(), pass_context),
+                TextureCompositeOutput::default(),
+            ),
+        );
+    }
+
+    /// The texture every consumer of this id shows, and the pass producing it
+    /// for the first of them.
+    fn declare_output(&self, graph: &mut FrameGraph) -> (RenderTargetOut, Option<SourcePass>) {
+        let id = self.id.get();
+        if let Some(handle) = graph.gpu_paint_sources.get(&id) {
+            return (OutSlot::with_handle(*handle), None);
+        }
+        // Every consumer of an id shows the source the plan chose for it.
+        // Without a plan, the first source emitted for the id stands.
+        let source = graph.planned_gpu_paint_source(id).unwrap_or(self).clone();
+        let descriptor = source.descriptor(graph.max_texture_dimension_2d());
+        let transient = graph.gpu_paint_source_is_transient(id);
+        let output = if transient {
+            graph.declare_texture(descriptor.with_exact_extent())
+        } else {
+            graph.declare_persistent_texture_internal(descriptor, source.key())
+        };
+        graph.gpu_paint_sources.insert(id, output.handle().unwrap());
+        let producer = SourcePass {
+            source,
+            output,
+            transient,
+            uniform: Default::default(),
+            vertices: Default::default(),
+            uploaded: false,
+            reuse: false,
+            resources: None,
+        };
+        (output, Some(producer))
     }
 }
 struct SourcePass {
@@ -87,6 +125,7 @@ mod tests;
 impl GraphicsPass for SourcePass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::RequiresOwnPass);
+        builder.order_by_declared_resources();
         builder.write_color(&self.output, GraphicsColorAttachmentOps::load());
         self.uniform = builder.create_buffer(BufferDesc {
             size: self.source.uniforms.len() as u64,

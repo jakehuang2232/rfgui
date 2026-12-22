@@ -84,6 +84,8 @@ impl RectDrawBatch {
             0..6,
             run.first_instance..run.first_instance + run.instance_count,
         );
+        let state_changes = 3 + usize::from(run.stencil_reference.is_some());
+        crate::ui::work_profile::count_render_commands(state_changes, 1);
         crate::ui::work_profile::count(|p| {
             p.rect_draw_calls += 1;
             p.rect_instances += run.instance_count as usize;

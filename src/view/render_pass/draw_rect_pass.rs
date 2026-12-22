@@ -7,9 +7,8 @@ use crate::view::frame_graph::{
 };
 use crate::view::render_pass::rect_pipeline::RectPipeline;
 use crate::view::render_pass::render_target::{
-    GraphicsPassContext as RenderPassContext, render_target_origin, render_target_raster_scale,
-    render_target_sample_count, resolve_graphics_pass_scissor_to_target_physical,
-    resolve_texture_ref,
+    DrawTarget, GraphicsPassContext as RenderPassContext,
+    resolve_graphics_pass_scissor_to_target_physical,
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use rustc_hash::FxHashSet;
@@ -143,20 +142,29 @@ pub struct RectRunPass {
 
 /// One rectangle of a run: everything that may differ between rectangles
 /// drawn into the same target.
-struct RunRect {
-    params: RectPassParams,
-    scissor_rect: Option<[u32; 4]>,
-    pass_context: RenderPassContext,
+pub(crate) struct RunRect {
+    pub(crate) params: RectPassParams,
+    pub(crate) scissor_rect: Option<[u32; 4]>,
+    pub(crate) pass_context: RenderPassContext,
     /// Setup turns `Disabled` into the stencil test of the clip the
     /// rectangle was emitted in.
-    stencil_mode: RectStencilMode,
-    color_write_enabled: bool,
-    render_mode: RectRenderMode,
-    opaque_depth_order: Option<u32>,
+    pub(crate) stencil_mode: RectStencilMode,
+    pub(crate) color_write_enabled: bool,
+    pub(crate) render_mode: RectRenderMode,
+    pub(crate) opaque_depth_order: Option<u32>,
+}
+
+/// The shader and fixed-function state one rectangle draws with.
+struct RectPipelineState {
+    variant: RectShaderVariant,
+    stencil_class: RectStencilClass,
+    stencil_reference: Option<u8>,
+    shape: RectShaderShape,
+    layout_key: u64,
 }
 
 /// Outcome of preparing one rectangle for the current frame.
-enum PreparedRect {
+pub(crate) enum PreparedRect {
     /// Degenerate geometry: nothing is drawn.
     Empty,
     Draw(PreparedRectDraw),
@@ -176,22 +184,11 @@ pub(crate) struct PreparedRectPipeline {
 /// and this rectangle's index into the frame's instance array.
 pub(crate) struct PreparedRectDraw {
     /// Index into the run's prepared pipelines.
-    pipeline: usize,
+    pub(crate) pipeline: usize,
     pub(crate) stencil_reference: Option<u32>,
     /// Target-physical scissor `[x, y, width, height]`.
     pub(crate) scissor: [u32; 4],
     pub(crate) instance: u32,
-}
-
-/// The run's target as every rectangle's prepare needs it.
-struct PreparedRectTarget {
-    physical_size: (u32, u32),
-    origin: (u32, u32),
-    logical_origin: (u32, u32),
-    scale: f32,
-    format: wgpu::TextureFormat,
-    sample_count: u32,
-    geometry_overlay: bool,
 }
 
 #[cfg(test)]
@@ -361,7 +358,7 @@ impl RectPassTestSnapshot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RectStencilMode {
+pub(crate) enum RectStencilMode {
     Disabled,
     Test { clip_id: u8 },
     Increment { clip_id: u8 },
@@ -522,7 +519,7 @@ impl DrawRectPass {
         self.params.depth = (1.0 - t).clamp(0.0, 1.0);
     }
 
-    fn into_run_rect(self) -> RunRect {
+    pub(crate) fn into_run_rect(self) -> RunRect {
         RunRect {
             params: self.params,
             scissor_rect: self.scissor_rect,
@@ -572,7 +569,7 @@ impl RectRunPass {
 }
 
 impl RunRect {
-    fn inherit_stencil_clip_if_needed(&mut self) {
+    pub(crate) fn inherit_stencil_clip_if_needed(&mut self) {
         if matches!(self.stencil_mode, RectStencilMode::Disabled)
             && let Some(clip_id) = self.pass_context.stencil_clip_id
         {
@@ -625,24 +622,61 @@ impl RunRect {
         }
     }
 
+    fn pipeline_state(&self) -> RectPipelineState {
+        let variant = self.variant();
+        let (stencil_class, stencil_reference) = stencil_class_and_reference(self.stencil_mode);
+        let shape = RectShaderShape::detect(
+            self.render_mode,
+            self.params.fill_color,
+            self.params.border_widths,
+            self.params.border_color,
+            self.params.border_side_colors,
+            self.params.use_border_side_colors,
+            self.params.border_radii,
+            self.params.gradient.is_some(),
+            self.params.border_gradient.is_some(),
+        );
+        RectPipelineState {
+            variant,
+            stencil_class,
+            stencil_reference,
+            shape,
+            layout_key: rect_resource_cache_key(
+                variant,
+                stencil_class,
+                self.color_write_enabled,
+                self.render_mode,
+                shape,
+            ),
+        }
+    }
+
+    /// What names this rectangle's pipeline, and its stencil reference. Two
+    /// rectangles in one target share a draw only when both agree.
+    pub(crate) fn batch_state(&self) -> (u64, Option<u8>) {
+        let state = self.pipeline_state();
+        (state.layout_key, state.stencil_reference)
+    }
+
     /// Resolves this rectangle for the frame: appends its instance (and any
     /// gradient stops) to the viewport's per-frame arrays and finds the
     /// pipeline, scissor and stencil reference used when recording. `None`
     /// when no pipeline can exist; recording reports the failure.
-    fn prepare(
+    pub(crate) fn prepare(
         &self,
         ctx: &mut PrepareContext<'_, '_>,
-        target: &PreparedRectTarget,
+        target: &DrawTarget,
+        geometry_overlay: bool,
         device: Option<&wgpu::Device>,
         pipelines: &mut Vec<PreparedRectPipeline>,
     ) -> Option<PreparedRect> {
-        let (target_w, target_h) = target.physical_size;
+        let (target_w, target_h) = target.meta.physical_size;
+        let origin = target.meta.global_origin;
+        let logical_origin = target.meta.logical_origin;
         let scale = target.scale;
         let scaled_position = [
-            self.params.position[0] * scale - target.origin.0 as f32
-                + target.logical_origin.0 as f32,
-            self.params.position[1] * scale - target.origin.1 as f32
-                + target.logical_origin.1 as f32,
+            self.params.position[0] * scale - origin.0 as f32 + logical_origin.0 as f32,
+            self.params.position[1] * scale - origin.1 as f32 + logical_origin.1 as f32,
         ];
         let scaled_size = [self.params.size[0] * scale, self.params.size[1] * scale];
         // Degenerate rects draw nothing and stage no instance.
@@ -700,13 +734,13 @@ impl RunRect {
             gradient_upload.as_ref(),
             border_gradient_upload.as_ref(),
         );
-        if target.geometry_overlay {
+        if geometry_overlay {
             let (overlay_w, overlay_h) = ctx.viewport.surface_size();
             let (debug_vertices, debug_indices) = build_rect_debug_overlay_geometry(
                 instance,
                 [
-                    target.origin.0 as f32 - target.logical_origin.0 as f32,
-                    target.origin.1 as f32 - target.logical_origin.1 as f32,
+                    origin.0 as f32 - logical_origin.0 as f32,
+                    origin.1 as f32 - logical_origin.1 as f32,
                 ],
                 overlay_w as f32,
                 overlay_h as f32,
@@ -730,26 +764,13 @@ impl RunRect {
             }
         }
 
-        let variant = self.variant();
-        let (stencil_class, stencil_reference) = stencil_class_and_reference(self.stencil_mode);
-        let shape = RectShaderShape::detect(
-            self.render_mode,
-            self.params.fill_color,
-            self.params.border_widths,
-            self.params.border_color,
-            self.params.border_side_colors,
-            self.params.use_border_side_colors,
-            self.params.border_radii,
-            self.params.gradient.is_some(),
-            self.params.border_gradient.is_some(),
-        );
-        let layout_key = rect_resource_cache_key(
+        let RectPipelineState {
             variant,
             stencil_class,
-            self.color_write_enabled,
-            self.render_mode,
+            stencil_reference,
             shape,
-        );
+            layout_key,
+        } = self.pipeline_state();
         // Format and sample count belong to the target, so within a run the
         // key alone names the pipeline.
         let pipeline = match pipelines
@@ -780,7 +801,7 @@ impl RunRect {
             scale,
             self.pass_context.scissor_rect,
             self.scissor_rect,
-            target.origin,
+            origin,
             (target_w, target_h),
         )
         .unwrap_or([0, 0, target_w, target_h]);
@@ -799,7 +820,7 @@ impl RunRect {
     fn draw_rect_resources(
         &self,
         ctx: &mut PrepareContext<'_, '_>,
-        target: &PreparedRectTarget,
+        target: &DrawTarget,
         device: &wgpu::Device,
         variant: RectShaderVariant,
         stencil_class: RectStencilClass,
@@ -942,27 +963,18 @@ impl GraphicsPass for RectRunPass {
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
         self.pipelines.clear();
         self.prepared.clear();
-        let handle = self.output.handle();
-        let surface_size = ctx.viewport.surface_size();
-        let target_meta = resolve_texture_ref(handle, ctx, surface_size, None);
-        let target = PreparedRectTarget {
-            physical_size: target_meta.physical_size,
-            origin: handle
-                .and_then(|target| render_target_origin(ctx, target))
-                .unwrap_or((0, 0)),
-            logical_origin: target_meta.logical_origin,
-            scale: render_target_raster_scale(ctx, handle)
-                .unwrap_or_else(|| ctx.viewport.scale_factor()),
-            format: ctx.viewport.offscreen_format(),
-            sample_count: handle
-                .and_then(|handle| render_target_sample_count(ctx, handle))
-                .unwrap_or_else(|| ctx.viewport.msaa_sample_count()),
-            geometry_overlay: ctx.viewport.debug_options().geometry_overlay,
-        };
+        let target = DrawTarget::of_output(self.output.handle(), self.uses_depth_stencil, ctx);
+        let geometry_overlay = ctx.viewport.debug_options().geometry_overlay;
         let device = ctx.viewport.device().cloned();
         self.prepared.reserve(self.rects.len());
         for rect in &self.rects {
-            let prepared = rect.prepare(ctx, &target, device.as_ref(), &mut self.pipelines);
+            let prepared = rect.prepare(
+                ctx,
+                &target,
+                geometry_overlay,
+                device.as_ref(),
+                &mut self.pipelines,
+            );
             self.prepared.push(prepared);
         }
     }

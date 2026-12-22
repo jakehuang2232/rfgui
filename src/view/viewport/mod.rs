@@ -1,6 +1,7 @@
 #![allow(missing_docs)]
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub(crate) mod allocation_errors;
 #[cfg(test)]
 mod artifact_style_pipeline_test_support;
 #[cfg(test)]
@@ -39,6 +40,7 @@ mod modal_tests;
 #[cfg(test)]
 mod focus_visual_tests;
 mod frame;
+mod gpu_errors;
 mod gpu_resources;
 #[cfg(test)]
 mod incremental_tests;
@@ -370,6 +372,7 @@ struct FrameRuntime {
     sampled_texture_upload_count: u64,
     /// Each usage has an independent sequence of reusable slots.
     frame_buffer_pool: FxHashMap<(BufferPoolSlot, wgpu::BufferUsages), FrameBufferEntry>,
+    next_buffer_generation: u64,
     rect_instances: rect_instances::RectInstanceFrame,
     composite_layer_geometry: composite_layer_geometry::CompositeLayerGeometryFrame,
     text_globals: text_globals::TextGlobalsFrame,
@@ -381,8 +384,9 @@ struct FrameRuntime {
     pointer_hover_resync_pending: bool,
     /// A viewport change or failed frame still needs a successful submission.
     render_required: bool,
-    /// Frames aborted since the last submission. Retries back off while it
-    /// is non-zero, so an unavailable surface does not spin the host.
+    /// Frames aborted, or submitted with a GPU error, since the last good
+    /// submission. Retries back off while it is non-zero, so an unavailable
+    /// surface does not spin the host.
     consecutive_aborts: u32,
     #[cfg(any(test, feature = "renderer-test-support"))]
     completion_counts: FrameCompletionCounts,
@@ -435,6 +439,7 @@ impl FrameRuntime {
             skipped_render_passes: FxHashSet::default(),
             retained_auto_report_pending: false,
             frame_buffer_pool: FxHashMap::default(),
+            next_buffer_generation: 0,
             rect_instances: rect_instances::RectInstanceFrame::default(),
             composite_layer_geometry:
                 composite_layer_geometry::CompositeLayerGeometryFrame::default(),
@@ -562,6 +567,7 @@ struct GpuContext {
     /// giving the GPU linear→sRGB encoding on store.
     surface_target_format: wgpu::TextureFormat,
     device: Option<wgpu::Device>,
+    errors: gpu_errors::GpuErrors,
     instance: Option<Instance>,
     window: Option<Window>,
     surface_format_preference: SurfaceFormatPreference,
@@ -721,6 +727,8 @@ pub(super) struct FrameBufferEntry {
     pub(super) buffer: wgpu::Buffer,
     pub(super) size: u64,
     pub(super) last_used_frame: u64,
+    /// Unlike the pool key, never used for another buffer.
+    pub(super) generation: u64,
     /// Lets tests find one user's buffer now that sizes no longer tell.
     #[cfg(test)]
     pub(super) label: Option<&'static str>,
@@ -797,6 +805,7 @@ impl Viewport {
                 surface_alpha: SurfaceAlpha::Straight,
                 surface_target_format: wgpu::TextureFormat::Bgra8Unorm,
                 device: None,
+                errors: Default::default(),
                 instance: None,
                 window: None,
                 surface_format_preference: SurfaceFormatPreference::default(),

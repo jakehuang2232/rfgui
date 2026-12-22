@@ -1,10 +1,12 @@
+use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::texture_resource::TextureHandle;
 use crate::view::frame_graph::{
-    FrameGraph, GraphicsColorAttachmentOps, GraphicsPassBuilder, PersistentTextureKey, TextureDesc,
+    FrameGraph, GraphicsColorAttachmentOps, GraphicsPassBuilder, PassPlacement,
+    PersistentTextureKey, TextureDesc,
 };
 use crate::view::render_pass::GraphicsPass;
 use crate::view::render_pass::blur_module::{
-    BlurModuleInput, BlurModuleOutput, BlurModuleParams, blur_downsample_factor, build_blur_module,
+    BlurModuleInput, BlurModuleOutput, BlurModuleParams, add_blur_passes, blur_downsample_factor,
 };
 use crate::view::render_pass::composite_layer_pass::LayerIn;
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
@@ -176,7 +178,7 @@ impl ShadowTemplateKey {
 #[derive(Default)]
 pub(crate) struct ShadowTemplateFrame {
     pub(crate) resident: FxHashSet<ShadowTemplateKey>,
-    declared: FxHashMap<ShadowTemplateKey, TextureHandle>,
+    pub(crate) declared: FxHashMap<ShadowTemplateKey, TextureHandle>,
 }
 
 /// One axis of a shadow layer and its nine-patch template, in physical
@@ -282,7 +284,12 @@ impl TemplatePlan {
 
     /// Declares this template in `graph`, producing it unless the viewport
     /// reported it resident.
-    fn ensure(&self, graph: &mut FrameGraph, pass_context: GraphicsPassContext) -> TextureHandle {
+    fn ensure(
+        &self,
+        graph: &mut FrameGraph,
+        pass_context: GraphicsPassContext,
+        placement: PassPlacement,
+    ) -> TextureHandle {
         if let Some(handle) = graph.shadow_templates.declared.get(&self.key) {
             return *handle;
         }
@@ -311,7 +318,7 @@ impl TemplatePlan {
             template: Some(self.key),
         };
         if self.blur == 0.0 {
-            graph.add_graphics_pass(fill(output));
+            graph.add_placed_pass(fill(output), placement);
             return handle;
         }
         let coverage = graph.declare_texture(
@@ -325,8 +332,8 @@ impl TemplatePlan {
             .with_label("Shadow Template / Coverage"),
         );
         let coverage_handle = coverage.handle().expect("declared shadow coverage");
-        graph.add_graphics_pass(fill(coverage));
-        let built = build_blur_module(
+        graph.add_placed_pass(fill(coverage), placement);
+        let built = add_blur_passes(
             graph,
             BlurModuleParams {
                 blur_radius: self.blur,
@@ -339,6 +346,7 @@ impl TemplatePlan {
             BlurModuleOutput {
                 render_target: output,
             },
+            placement,
         );
         debug_assert!(built, "a declared coverage layer always blurs");
         handle
@@ -439,6 +447,7 @@ struct ShadowResources {
 
 impl GraphicsPass for ShadowFillPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
+        builder.order_by_declared_resources();
         if let Some(target) = builder.texture_target(&self.render_target) {
             let _ = target;
             // This pass owns a newly declared shadow/mask scratch target.
@@ -504,18 +513,44 @@ impl GraphicsPass for ShadowFillPass {
 /// Firefox WebRender and WebKit's tiled shadows, the blur runs once per
 /// template, not per frame: moving or resizing a shadow only redraws it.
 pub fn build_shadow_module(graph: &mut FrameGraph, spec: ShadowModuleSpec) -> bool {
+    let Some(composite) = shadow_composite(graph, &spec, PassPlacement::InOrder) else {
+        return false;
+    };
+    graph.add_texture_composite_pass(composite);
+    true
+}
+
+/// Draws a shadow into `target`'s command list, whatever `spec.output` says.
+/// The template it stretches is generated before the list needs it.
+#[allow(dead_code, reason = "frames still draw with passes only")]
+pub(crate) fn draw_shadow(
+    graph: &mut FrameGraph,
+    target: TargetId,
+    spec: &ShadowModuleSpec,
+) -> bool {
+    let Some(composite) = shadow_composite(graph, spec, PassPlacement::Generator) else {
+        return false;
+    };
+    graph.draw_texture(target, composite);
+    true
+}
+
+/// The composite that draws a shadow, after ensuring the templates it reads.
+/// `None` when there is nothing to draw.
+fn shadow_composite(
+    graph: &mut FrameGraph,
+    spec: &ShadowModuleSpec,
+    placement: PassPlacement,
+) -> Option<TextureCompositePass> {
     let scale = spec.scale_factor.max(0.0001);
     if !spec.shape.is_valid() {
-        return false;
+        return None;
     }
     let shadow_shape = spec
         .shape
         .translated(spec.params.offset_x, spec.params.offset_y)
         .scaled(scale);
-    let Some(shadow) = TemplatePlan::new(shadow_shape, spec.params.blur_radius.max(0.0) * scale)
-    else {
-        return false;
-    };
+    let shadow = TemplatePlan::new(shadow_shape, spec.params.blur_radius.max(0.0) * scale)?;
     // The caster's box from the layer's top-left, in physical pixels.
     let knockout = spec.params.caster.map(|caster| {
         let shape = spec.shape;
@@ -530,20 +565,17 @@ pub fn build_shadow_module(graph: &mut FrameGraph, spec: ShadowModuleSpec) -> bo
         }
     });
     let mask = if spec.params.clip_to_geometry {
-        let Some(mask) = TemplatePlan::new(spec.shape.scaled(scale), 0.0) else {
-            return false;
-        };
-        Some(mask)
+        Some(TemplatePlan::new(spec.shape.scaled(scale), 0.0)?)
     } else {
         None
     };
 
-    let source = shadow.ensure(graph, spec.pass_context);
-    let mask_source = mask.map(|mask| mask.ensure(graph, spec.pass_context));
+    let source = shadow.ensure(graph, spec.pass_context, placement);
+    let mask_source = mask.map(|mask| mask.ensure(graph, spec.pass_context, placement));
     let alpha = (spec.params.color[3] * spec.params.opacity).clamp(0.0, 1.0);
     let [r, g, b, _] = spec.params.color;
     let offset = |mask: i64, source: i64| i32::try_from(mask - source).unwrap_or(0);
-    graph.add_texture_composite_pass(TextureCompositePass::new(
+    Some(TextureCompositePass::new(
         TextureCompositeParams {
             bounds: [
                 shadow.x.origin as f32 / scale,
@@ -580,8 +612,7 @@ pub fn build_shadow_module(graph: &mut FrameGraph, spec: ShadowModuleSpec) -> bo
         TextureCompositeOutput {
             render_target: spec.output,
         },
-    ));
-    true
+    ))
 }
 
 fn append_arc(

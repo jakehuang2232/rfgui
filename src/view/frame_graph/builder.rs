@@ -63,8 +63,16 @@ impl UsageTrackedResource for BufferResource {
     }
 }
 
+/// What a pass says about running it, apart from the resources it uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PassDeclarations {
+    pub(crate) ordered_by_resources: bool,
+    pub(crate) always_runs: bool,
+}
+
 pub(crate) struct PassBuilderState<'a> {
     pub(crate) descriptor: &'a mut PassDescriptor,
+    pub(crate) declarations: &'a mut PassDeclarations,
     pub(crate) textures: &'a mut Vec<TextureDesc>,
     pub(crate) texture_attachment_pairs: &'a FxHashMap<TextureHandle, AttachmentTarget>,
     pub(crate) buffers: &'a mut Vec<BufferDesc>,
@@ -370,6 +378,20 @@ macro_rules! impl_shared_builder_api {
 
             pub fn descriptor_mut(&mut self) -> &mut PassDescriptor {
                 self.state.descriptor_mut()
+            }
+
+            /// Declare that other passes may move across this one wherever
+            /// the resources both declare allow it. Frames still treat every
+            /// pass this way, declared or not.
+            pub fn order_by_declared_resources(&mut self) {
+                self.state.declarations.ordered_by_resources = true;
+            }
+
+            /// Declare that this pass does something its resources do not
+            /// show, so it has to run even if nothing reads what it writes.
+            /// Frames do not act on this yet.
+            pub fn always_run(&mut self) {
+                self.state.declarations.always_runs = true;
             }
 
             pub fn create_texture<Tag>(

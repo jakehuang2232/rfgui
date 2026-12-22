@@ -714,6 +714,27 @@ fn render_on_viewport_with_size(
     viewport: &mut Viewport,
     scale_factor: f32,
     format: wgpu::TextureFormat,
+    size: [u32; 2],
+) -> Result<Vec<u8>, String> {
+    let draw = |viewport: &mut Viewport| -> Result<(), String> {
+        graph
+            .compile_with_upload(viewport)
+            .map_err(|error| format!("pixel graph compile failed: {error:?}"))?;
+        graph
+            .execute_profiled(viewport, false)
+            .map_err(|error| format!("pixel graph execute failed: {error:?}"))?;
+        Ok(())
+    };
+    read_back_frame(draw, gpu, viewport, scale_factor, format, size)
+}
+
+/// Draws one frame with `draw` and returns its pixels.
+fn read_back_frame(
+    draw: impl FnOnce(&mut Viewport) -> Result<(), String>,
+    gpu: &NativeGpu,
+    viewport: &mut Viewport,
+    scale_factor: f32,
+    format: wgpu::TextureFormat,
     [width, height]: [u32; 2],
 ) -> Result<Vec<u8>, String> {
     let padded_bytes_per_row = padded_bytes_per_row(width);
@@ -732,12 +753,7 @@ fn render_on_viewport_with_size(
         format,
     )?;
     viewport.set_scale_factor(scale_factor);
-    graph
-        .compile_with_upload(viewport)
-        .map_err(|error| format!("pixel graph compile failed: {error:?}"))?;
-    graph
-        .execute_profiled(viewport, false)
-        .map_err(|error| format!("pixel graph execute failed: {error:?}"))?;
+    draw(viewport)?;
     viewport.encode_offscreen_test_readback(&readback, padded_bytes_per_row, width, height)?;
     viewport.end_offscreen_test_frame()?;
 
@@ -1217,6 +1233,7 @@ fn validate_direct_scroll_transform_gradient_coverage(
 }
 
 mod buffer_binding_tests;
+mod command_list_tests;
 mod native_pixel_oracle_tests;
 mod oracle_tests;
 mod rect_instancing_tests;

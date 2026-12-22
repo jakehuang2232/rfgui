@@ -44,6 +44,7 @@ impl DebugOverlayPass {
 impl GraphicsPass for DebugOverlayPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
+        builder.order_by_declared_resources();
         // Straight-alpha source-over keeps alpha at 1.0 on an opaque target.
         builder.set_color_alpha_effect(ColorAlphaEffect::PreservesOpaque);
         if builder.texture_target(&self.target).is_none() {

@@ -50,6 +50,11 @@ pub struct UiWorkProfile {
     pub graphics_passes_recorded: usize,
     /// wgpu render passes begun; merged logical passes share one.
     pub render_passes_begun: usize,
+    /// Pipelines, bind groups, scissors and stencil references set in render
+    /// passes. Counted only in test builds, like `draw_calls`.
+    pub render_state_changes: usize,
+    /// Draw calls recorded in render passes, including instanced rect draws.
+    pub draw_calls: usize,
     /// Component scheduling hooks observed while aggregating animation requests.
     pub animation_request_observations: usize,
     /// Queue evaluation and state publication, including invalidation.
@@ -161,6 +166,18 @@ pub fn profile_ui_work<R>(f: impl FnOnce() -> R) -> (R, UiWorkProfile) {
     let _capture = capture(true);
     let result = f();
     (result, snapshot())
+}
+/// Counts state changes and draws recorded in a render pass. They are too
+/// frequent to check for an observer in other builds.
+#[inline]
+pub(crate) fn count_render_commands(state_changes: usize, draws: usize) {
+    #[cfg(any(test, feature = "renderer-test-support"))]
+    count(|p| {
+        p.render_state_changes += state_changes;
+        p.draw_calls += draws;
+    });
+    #[cfg(not(any(test, feature = "renderer-test-support")))]
+    let _ = (state_changes, draws);
 }
 #[inline]
 pub(crate) fn count(f: impl FnOnce(&mut UiWorkProfile)) {
@@ -284,6 +301,10 @@ impl UiWorkProfile {
             render_passes_begun: self
                 .render_passes_begun
                 .saturating_sub(before.render_passes_begun),
+            render_state_changes: self
+                .render_state_changes
+                .saturating_sub(before.render_state_changes),
+            draw_calls: self.draw_calls.saturating_sub(before.draw_calls),
             present_bind_group_creations: self
                 .present_bind_group_creations
                 .saturating_sub(before.present_bind_group_creations),

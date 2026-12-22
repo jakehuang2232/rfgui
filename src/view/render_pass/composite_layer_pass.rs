@@ -7,8 +7,7 @@ use crate::view::frame_graph::{
 };
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
-    GraphicsPassContext as RenderPassContext, render_target_origin, render_target_raster_scale,
-    render_target_sample_count, render_target_view,
+    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_origin, render_target_view,
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
@@ -24,12 +23,18 @@ pub struct CompositeLayerPass {
     params: CompositeLayerParams,
     #[cfg(test)]
     explicit_scissor_rect: Option<[u32; 4]>,
-    /// Where this composite's geometry sits in the frame's shared buffers.
-    prepared_draw: Option<CompositeLayerDraw>,
-    prepared_vertices: Vec<CompositeVertex>,
-    prepared_indices: Vec<u32>,
+    prepared: PreparedCompositeLayer,
     input: CompositeLayerInput,
     output: CompositeLayerOutput,
+}
+
+/// A layer's geometry for the frame. No geometry draws nothing.
+#[derive(Default)]
+pub(crate) struct PreparedCompositeLayer {
+    /// Where the geometry sits in the frame's shared buffers.
+    draw: Option<CompositeLayerDraw>,
+    vertices: Vec<CompositeVertex>,
+    indices: Vec<u32>,
 }
 
 pub struct CompositeLayerParams {
@@ -139,9 +144,7 @@ impl CompositeLayerPass {
             params,
             #[cfg(test)]
             explicit_scissor_rect,
-            prepared_draw: None,
-            prepared_vertices: Vec::new(),
-            prepared_indices: Vec::new(),
+            prepared: PreparedCompositeLayer::default(),
             input,
             output,
         }
@@ -233,60 +236,17 @@ impl GraphicsPass for CompositeLayerPass {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
-        let Some(layer_handle) = self.input.layer.handle() else {
+        if self.input.layer.handle().is_none() {
             return;
-        };
-        let surface_size = ctx.viewport.surface_size();
-        let target_meta =
-            resolve_texture_ref(self.output.render_target.handle(), ctx, surface_size, None);
-        let layer_meta = resolve_texture_ref(Some(layer_handle), ctx, surface_size, None);
-        let (target_w, target_h) = target_meta.physical_size;
-        let (layer_w, layer_h) = layer_meta.physical_size;
-        let target_origin = self
-            .output
-            .render_target
-            .handle()
-            .and_then(|handle| render_target_origin(ctx, handle))
-            .unwrap_or((0, 0));
-        let layer_origin = self.input.source_physical_origin.unwrap_or_else(|| {
-            let (x, y) = render_target_origin(ctx, layer_handle).unwrap_or((0, 0));
-            [x as f32, y as f32]
-        });
-        let scale = render_target_raster_scale(ctx, self.output.render_target.handle())
-            .unwrap_or_else(|| ctx.viewport.scale_factor());
-        let scaled_rect_pos = [
-            self.params.rect_pos[0] * scale - target_origin.0 as f32
-                + target_meta.logical_origin.0 as f32,
-            self.params.rect_pos[1] * scale - target_origin.1 as f32
-                + target_meta.logical_origin.1 as f32,
-        ];
-        let scaled_rect_size = [
-            self.params.rect_size[0] * scale,
-            self.params.rect_size[1] * scale,
-        ];
-        let scaled_corner_radii = self.params.corner_radii.map(|radius| radius * scale);
-        let (vertices, indices) = tessellate_composite_layer(
-            scaled_rect_pos,
-            scaled_rect_size,
-            scaled_corner_radii,
-            self.params.opacity,
-            target_w as f32,
-            target_h as f32,
-            layer_w as f32,
-            layer_h as f32,
-            [
-                target_origin.0 as f32 - layer_origin[0] + layer_meta.logical_origin.0 as f32,
-                target_origin.1 as f32 - layer_origin[1] + layer_meta.logical_origin.1 as f32,
-            ],
+        }
+        let target = DrawTarget::of_output(
+            self.output.render_target.handle(),
+            self.input.pass_context.uses_depth_stencil,
+            ctx,
         );
-        self.prepared_draw = (!vertices.is_empty() && !indices.is_empty())
-            .then(|| {
-                ctx.viewport
-                    .push_composite_layer_geometry(&vertices, &indices)
-            })
-            .flatten();
-        self.prepared_vertices = vertices;
-        self.prepared_indices = indices;
+        if let Some(prepared) = prepare_composite_layer(&self.params, &self.input, &target, ctx) {
+            self.prepared = prepared;
+        }
     }
 
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
@@ -298,136 +258,186 @@ impl GraphicsPass for CompositeLayerPass {
             ctx.mark_execution_failed();
             return;
         };
-        let surface_size = ctx.viewport().surface_size();
-        let target_meta = resolve_texture_ref(
+        let target = DrawTarget::of_output(
             self.output.render_target.handle(),
+            self.input.pass_context.uses_depth_stencil,
             ctx.frame_resources(),
-            surface_size,
-            None,
         );
-        let (target_w, target_h) = target_meta.physical_size;
-        let target_origin = self
-            .output
-            .render_target
-            .handle()
-            .and_then(|handle| render_target_origin(ctx.frame_resources(), handle))
-            .unwrap_or((0, 0));
-        let device = match ctx.viewport().device() {
-            Some(device) => device.clone(),
-            None => {
-                ctx.mark_execution_failed();
-                return;
-            }
-        };
-        let format = ctx.viewport().offscreen_format();
-        let sample_count = self
-            .output
-            .render_target
-            .handle()
-            .and_then(|handle| render_target_sample_count(ctx.frame_resources(), handle))
-            .unwrap_or_else(|| ctx.viewport().msaa_sample_count());
-        with_composite_layer_resources_cache(|cache| {
-            let scope = ctx.viewport().render_resource_scope_id();
-            let resources =
-                cache.get_or_insert_scoped_with(scope, COMPOSITE_LAYER_RESOURCES, || {
-                    create_resources(&device, scope, format, sample_count)
-                });
-            if resources.pipeline_format != format
-                || resources.pipeline_sample_count != sample_count
-            {
-                *resources = create_resources(&device, scope, format, sample_count);
-            }
-
-            if self.prepared_vertices.is_empty() || self.prepared_indices.is_empty() {
-                return;
-            }
-            let Some((draw, (vertex_buffer, index_buffer))) = self
-                .prepared_draw
-                .clone()
-                .zip(ctx.viewport().composite_layer_geometry_buffers())
-            else {
-                ctx.mark_execution_failed();
-                return;
-            };
-
-            let bind_group = resources.bind_group(&device, &layer_view);
-            let scale = render_target_raster_scale(
-                ctx.frame_resources(),
-                self.output.render_target.handle(),
-            )
-            .unwrap_or_else(|| ctx.viewport().scale_factor());
-            let scissor_rect_physical = resolve_graphics_pass_scissor_to_target_physical(
-                scale,
-                self.input.pass_context.scissor_rect,
-                self.params.scissor_rect,
-                target_origin,
-                (target_w, target_h),
-            );
-
-            let debug_geometry_overlay = ctx.viewport().debug_options().geometry_overlay;
-            let pipeline = if self.input.pass_context.stencil_clip_id.is_some() {
-                &resources.pipeline_stencil_test
-            } else {
-                &resources.pipeline_no_stencil
-            };
-            if let Some([x, y, width, height]) = scissor_rect_physical {
-                ctx.set_scissor_rect(x, y, width, height);
-            } else {
-                ctx.set_scissor_rect(0, 0, target_w, target_h);
-            }
-            if let Some(clip_id) = self.input.pass_context.stencil_clip_id {
-                ctx.set_stencil_reference(clip_id as u32);
-            } else {
-                ctx.set_stencil_reference(0);
-            }
-            ctx.set_pipeline(pipeline);
-            ctx.set_bind_group(0, &bind_group, &[]);
-            ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
-            ctx.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            ctx.draw_indexed(draw.indices, draw.base_vertex, 0..1);
-
-            if debug_geometry_overlay {
-                // Drawn into this pass's target, so clip space spans the
-                // target's physical size.
-                let (debug_vertices, debug_indices) = build_debug_overlay_geometry(
-                    &self.prepared_vertices,
-                    &self.prepared_indices,
-                    [target_origin.0 as f32, target_origin.1 as f32],
-                    target_w as f32,
-                    target_h as f32,
-                    [0.2, 1.0, 0.95, 0.95],
-                    [0.2, 1.0, 0.35, 0.95],
-                );
-                if !debug_vertices.is_empty() && !debug_indices.is_empty() {
-                    let debug_vertex_buffer = super::create_transient_buffer(
-                        &device,
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("Composite Debug Vertex Buffer"),
-                            contents: bytemuck::cast_slice(&debug_vertices),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        },
-                    );
-                    let debug_index_buffer = super::create_transient_buffer(
-                        &device,
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("Composite Debug Index Buffer"),
-                            contents: bytemuck::cast_slice(&debug_indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        },
-                    );
-                    let debug_pipeline = if self.input.pass_context.stencil_clip_id.is_some() {
-                        &resources.debug_pipeline_stencil_test
-                    } else {
-                        &resources.debug_pipeline_no_stencil
-                    };
-                    ctx.set_pipeline(debug_pipeline);
-                    ctx.set_vertex_buffer(0, debug_vertex_buffer.slice(..));
-                    ctx.set_index_buffer(debug_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    ctx.draw_indexed(0..debug_indices.len() as u32, 0, 0..1);
-                }
-            }
-        });
+        if !draw_composite_layer(
+            &self.params,
+            self.input.pass_context,
+            &self.prepared,
+            &layer_view,
+            &target,
+            ctx,
+        ) {
+            ctx.mark_execution_failed();
+        }
     }
+}
+
+/// Tessellates a layer and stages its geometry in the frame's shared
+/// buffers. `None` when the input names no layer.
+pub(crate) fn prepare_composite_layer(
+    params: &CompositeLayerParams,
+    input: &CompositeLayerInput,
+    target: &DrawTarget,
+    ctx: &mut PrepareContext<'_, '_>,
+) -> Option<PreparedCompositeLayer> {
+    let layer_handle = input.layer.handle()?;
+    let surface_size = ctx.viewport.surface_size();
+    let target_meta = target.meta;
+    let layer_meta = resolve_texture_ref(Some(layer_handle), ctx, surface_size, None);
+    let (target_w, target_h) = target_meta.physical_size;
+    let (layer_w, layer_h) = layer_meta.physical_size;
+    let target_origin = target_meta.global_origin;
+    let layer_origin = input.source_physical_origin.unwrap_or_else(|| {
+        let (x, y) = render_target_origin(ctx, layer_handle).unwrap_or((0, 0));
+        [x as f32, y as f32]
+    });
+    let scale = target.scale;
+    let scaled_rect_pos = [
+        params.rect_pos[0] * scale - target_origin.0 as f32 + target_meta.logical_origin.0 as f32,
+        params.rect_pos[1] * scale - target_origin.1 as f32 + target_meta.logical_origin.1 as f32,
+    ];
+    let scaled_rect_size = [params.rect_size[0] * scale, params.rect_size[1] * scale];
+    let scaled_corner_radii = params.corner_radii.map(|radius| radius * scale);
+    let (vertices, indices) = tessellate_composite_layer(
+        scaled_rect_pos,
+        scaled_rect_size,
+        scaled_corner_radii,
+        params.opacity,
+        target_w as f32,
+        target_h as f32,
+        layer_w as f32,
+        layer_h as f32,
+        [
+            target_origin.0 as f32 - layer_origin[0] + layer_meta.logical_origin.0 as f32,
+            target_origin.1 as f32 - layer_origin[1] + layer_meta.logical_origin.1 as f32,
+        ],
+    );
+    let draw = (!vertices.is_empty() && !indices.is_empty())
+        .then(|| {
+            ctx.viewport
+                .push_composite_layer_geometry(&vertices, &indices)
+        })
+        .flatten();
+    Some(PreparedCompositeLayer {
+        draw,
+        vertices,
+        indices,
+    })
+}
+
+/// Records a prepared layer. Returns false when something it draws with is
+/// missing.
+pub(crate) fn draw_composite_layer(
+    params: &CompositeLayerParams,
+    pass_context: RenderPassContext,
+    prepared: &PreparedCompositeLayer,
+    layer_view: &wgpu::TextureView,
+    target: &DrawTarget,
+    ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
+) -> bool {
+    let (target_w, target_h) = target.meta.physical_size;
+    let target_origin = target.meta.global_origin;
+    let Some(device) = ctx.viewport().device().cloned() else {
+        return false;
+    };
+    let (format, sample_count) = (target.format, target.sample_count);
+    with_composite_layer_resources_cache(|cache| {
+        let scope = ctx.viewport().render_resource_scope_id();
+        let resources = cache.get_or_insert_scoped_with(scope, COMPOSITE_LAYER_RESOURCES, || {
+            create_resources(&device, scope, format, sample_count)
+        });
+        if resources.pipeline_format != format || resources.pipeline_sample_count != sample_count {
+            *resources = create_resources(&device, scope, format, sample_count);
+        }
+
+        if prepared.vertices.is_empty() || prepared.indices.is_empty() {
+            return true;
+        }
+        let Some((draw, (vertex_buffer, index_buffer))) = prepared
+            .draw
+            .clone()
+            .zip(ctx.viewport().composite_layer_geometry_buffers())
+        else {
+            return false;
+        };
+
+        let bind_group = resources.bind_group(&device, layer_view);
+        let scissor_rect_physical = resolve_graphics_pass_scissor_to_target_physical(
+            target.scale,
+            pass_context.scissor_rect,
+            params.scissor_rect,
+            target_origin,
+            (target_w, target_h),
+        );
+
+        let debug_geometry_overlay = ctx.viewport().debug_options().geometry_overlay;
+        let pipeline = if pass_context.stencil_clip_id.is_some() {
+            &resources.pipeline_stencil_test
+        } else {
+            &resources.pipeline_no_stencil
+        };
+        if let Some([x, y, width, height]) = scissor_rect_physical {
+            ctx.set_scissor_rect(x, y, width, height);
+        } else {
+            ctx.set_scissor_rect(0, 0, target_w, target_h);
+        }
+        if let Some(clip_id) = pass_context.stencil_clip_id {
+            ctx.set_stencil_reference(clip_id as u32);
+        } else {
+            ctx.set_stencil_reference(0);
+        }
+        ctx.set_pipeline(pipeline);
+        ctx.set_bind_group(0, &bind_group, &[]);
+        ctx.set_vertex_buffer(0, vertex_buffer.slice(..));
+        ctx.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        ctx.draw_indexed(draw.indices, draw.base_vertex, 0..1);
+
+        if debug_geometry_overlay {
+            // Drawn into this pass's target, so clip space spans the
+            // target's physical size.
+            let (debug_vertices, debug_indices) = build_debug_overlay_geometry(
+                &prepared.vertices,
+                &prepared.indices,
+                [target_origin.0 as f32, target_origin.1 as f32],
+                target_w as f32,
+                target_h as f32,
+                [0.2, 1.0, 0.95, 0.95],
+                [0.2, 1.0, 0.35, 0.95],
+            );
+            if !debug_vertices.is_empty() && !debug_indices.is_empty() {
+                let debug_vertex_buffer = super::create_transient_buffer(
+                    &device,
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some("Composite Debug Vertex Buffer"),
+                        contents: bytemuck::cast_slice(&debug_vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    },
+                );
+                let debug_index_buffer = super::create_transient_buffer(
+                    &device,
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some("Composite Debug Index Buffer"),
+                        contents: bytemuck::cast_slice(&debug_indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    },
+                );
+                let debug_pipeline = if pass_context.stencil_clip_id.is_some() {
+                    &resources.debug_pipeline_stencil_test
+                } else {
+                    &resources.debug_pipeline_no_stencil
+                };
+                ctx.set_pipeline(debug_pipeline);
+                ctx.set_vertex_buffer(0, debug_vertex_buffer.slice(..));
+                ctx.set_index_buffer(debug_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                ctx.draw_indexed(0..debug_indices.len() as u32, 0, 0..1);
+            }
+        }
+        true
+    })
 }
 
 fn create_resources(

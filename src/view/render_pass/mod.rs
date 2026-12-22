@@ -1,3 +1,4 @@
+use crate::ui::work_profile::count_render_commands;
 use crate::view::frame_graph::{
     ComputePassBuilder, ComputeRecordContext, GraphicsPassBuilder, GraphicsRecordContext,
     PrepareContext, TransferPassBuilder, TransferRecordContext,
@@ -80,7 +81,28 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
         draw: &draw_rect_pass::PreparedRectDraw,
     ) -> bool {
         // Waits here, on first use, for a pipeline still building.
-        let pipeline = prepared.pipeline.get();
+        self.queue_rect_instance(prepared.pipeline.get(), prepared, draw)
+    }
+
+    /// Like [`Self::draw_rect_instance`], but also returns false when the
+    /// pipeline could not be built.
+    pub(crate) fn try_draw_rect_instance(
+        &mut self,
+        prepared: &draw_rect_pass::PreparedRectPipeline,
+        draw: &draw_rect_pass::PreparedRectDraw,
+    ) -> bool {
+        prepared
+            .pipeline
+            .try_get()
+            .is_some_and(|pipeline| self.queue_rect_instance(pipeline, prepared, draw))
+    }
+
+    fn queue_rect_instance(
+        &mut self,
+        pipeline: &wgpu::RenderPipeline,
+        prepared: &draw_rect_pass::PreparedRectPipeline,
+        draw: &draw_rect_pass::PreparedRectDraw,
+    ) -> bool {
         if self.rect_batch.try_extend(
             pipeline,
             draw.scissor,
@@ -124,6 +146,7 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
     pub fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
         self.flush_rect_batch();
         self.render_pass.set_pipeline(pipeline);
+        count_render_commands(1, 0);
     }
 
     pub fn set_bind_group(
@@ -134,6 +157,7 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
     ) {
         self.flush_rect_batch();
         self.render_pass.set_bind_group(index, bind_group, offsets);
+        count_render_commands(1, 0);
     }
 
     pub fn set_vertex_buffer(&mut self, slot: u32, buffer_slice: wgpu::BufferSlice<'_>) {
@@ -155,16 +179,19 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
         self.flush_rect_batch();
         self.render_pass.set_scissor_rect(x, y, width, height);
+        count_render_commands(1, 0);
     }
 
     pub fn set_stencil_reference(&mut self, reference: u32) {
         self.flush_rect_batch();
         self.render_pass.set_stencil_reference(reference);
+        count_render_commands(1, 0);
     }
 
     pub fn draw(&mut self, vertices: std::ops::Range<u32>, instances: std::ops::Range<u32>) {
         self.flush_rect_batch();
         self.render_pass.draw(vertices, instances);
+        count_render_commands(0, 1);
     }
 
     pub fn draw_indexed(
@@ -176,6 +203,7 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
         self.flush_rect_batch();
         self.render_pass
             .draw_indexed(indices, base_vertex, instances);
+        count_render_commands(0, 1);
     }
 }
 

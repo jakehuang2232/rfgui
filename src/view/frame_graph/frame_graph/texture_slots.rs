@@ -1,7 +1,17 @@
 use super::TextureDesc;
+use crate::view::render_pass::render_target::transient_extent;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
+
+/// Which textures may take turns in one allocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextureSharing {
+    /// Any that fit. Attachments of one pass can end up with different sizes.
+    Fitting,
+    /// Those that would be allocated with the same size.
+    SameExtent,
+}
 
 #[derive(PartialEq, Eq, Hash)]
 struct Compatibility<'a> {
@@ -39,18 +49,23 @@ impl<'a> TextureSlots<'a> {
     pub(super) fn assign(
         &mut self,
         desc: &'a TextureDesc,
+        sharing: TextureSharing,
         first_use: usize,
         last_use: usize,
         next_index: usize,
     ) -> usize {
-        let (width, height) = (desc.width(), desc.height());
+        let (width, height) = match sharing {
+            TextureSharing::Fitting => (desc.width(), desc.height()),
+            TextureSharing::SameExtent => transient_extent(desc),
+        };
+        let exact = desc.requires_exact_extent() || sharing == TextureSharing::SameExtent;
         let key = Compatibility {
             format: desc.format(),
             dimension: desc.dimension(),
             usage: desc.usage(),
             sample_count: desc.sample_count(),
             label: desc.label(),
-            exact_extent: desc.requires_exact_extent().then_some((width, height)),
+            exact_extent: exact.then_some((width, height)),
         };
         let bucket = self.buckets.entry(key).or_default();
         // Two uses in the same pass overlap, even if one is the final use.

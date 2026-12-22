@@ -1,0 +1,192 @@
+//! What each pass does with its attachments when it begins and ends.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::attachments::{AspectAttachment, PassAttachments};
+use super::cut::LogicalPass;
+use super::input::{InputIndex, ResourceId};
+use crate::view::frame_graph::frame_graph::{AttachmentLoadOp, AttachmentStoreOp};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ColorOps {
+    pub resource: ResourceId,
+    pub load_op: AttachmentLoadOp<[f64; 4]>,
+    pub store_op: AttachmentStoreOp,
+    /// Resolve the multisampled contents when the pass ends.
+    pub resolve: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AspectOps<V> {
+    pub load_op: AttachmentLoadOp<V>,
+    pub store_op: AttachmentStoreOp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DepthStencilOps {
+    pub resource: ResourceId,
+    pub depth: Option<AspectOps<f32>>,
+    pub stencil: Option<AspectOps<u32>>,
+}
+
+/// A render pass's attachments with their final operations.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RenderPassOps {
+    pub colors: Vec<ColorOps>,
+    pub depth_stencil: Option<DepthStencilOps>,
+    pub sample_count: u32,
+}
+
+impl RenderPassOps {
+    /// Makes a render pass that begins as `self` does end as `last` does.
+    /// Both have the same attachments.
+    pub(super) fn end_with(&mut self, last: &Self) {
+        fn end_like<V>(first: &mut Option<AspectOps<V>>, last: &Option<AspectOps<V>>) {
+            if let (Some(first), Some(last)) = (first, last) {
+                first.store_op = last.store_op;
+            }
+        }
+        for (first, last) in self.colors.iter_mut().zip(&last.colors) {
+            first.store_op = last.store_op;
+            first.resolve = last.resolve;
+        }
+        if let (Some(first), Some(last)) = (&mut self.depth_stencil, &last.depth_stencil) {
+            end_like(&mut first.depth, &last.depth);
+            end_like(&mut first.stencil, &last.stencil);
+        }
+    }
+}
+
+/// What passes later in the order need from a resource.
+#[derive(Clone, Copy, Default)]
+struct LaterUse {
+    /// Some later pass writes the resource.
+    written: bool,
+    /// Some later pass reads the resource, whichever version.
+    read: bool,
+    /// A later pass reads the depth or stencil left by the current one.
+    depth: bool,
+    stencil: bool,
+}
+
+/// The operations of every graphics pass in `order`, by pass index.
+///
+/// A color attachment is discarded only when nothing reads the resource
+/// again at all. Depth and stencil are discarded as soon as what the pass
+/// leaves is not read, because they are cleared often and never presented.
+pub(super) fn attachment_ops(
+    index: &InputIndex<'_>,
+    passes: &[LogicalPass],
+    order: &[usize],
+) -> Vec<Option<RenderPassOps>> {
+    let mut sampled = FxHashSet::default();
+    let mut exported = FxHashSet::default();
+    for &position in order {
+        let pass = &passes[position];
+        for resource_use in &pass.uses {
+            if !resource_use.attachment
+                && let Some(version) = resource_use.read_version
+            {
+                sampled.insert((resource_use.resource, version));
+            }
+            if pass.exports(resource_use) {
+                exported.insert(resource_use.resource);
+            }
+        }
+    }
+
+    let mut ops = vec![None; passes.len()];
+    let mut later_uses = FxHashMap::<ResourceId, LaterUse>::default();
+    for &position in order.iter().rev() {
+        let pass = &passes[position];
+        if let Some(attachments) = &pass.attachments {
+            let store = |resource: ResourceId, needed_later: bool, declared: AttachmentStoreOp| {
+                let outlives_frame = exported.contains(&resource)
+                    || (index.carries_over(resource) && declared == AttachmentStoreOp::Store);
+                if needed_later || outlives_frame {
+                    AttachmentStoreOp::Store
+                } else {
+                    AttachmentStoreOp::Discard
+                }
+            };
+            let later =
+                |resource: ResourceId| later_uses.get(&resource).copied().unwrap_or_default();
+            let colors = attachments
+                .colors
+                .iter()
+                .map(|color| {
+                    let resource = color.resource;
+                    let later = later(resource);
+                    let is_sampled = pass
+                        .resource_use(resource)
+                        .and_then(|resource_use| resource_use.write_version)
+                        .is_some_and(|version| sampled.contains(&(resource, version)));
+                    ColorOps {
+                        resource,
+                        load_op: color.load_op,
+                        store_op: store(resource, later.read, color.declared.store_op),
+                        // The last version always resolves: what leaves the
+                        // frame is the resolved texture.
+                        resolve: attachments.sample_count > 1 && (is_sampled || !later.written),
+                    }
+                })
+                .collect();
+            let depth_stencil = attachments.depth_stencil.map(|attachment| {
+                let resource = attachment.resource;
+                let later = later(resource);
+                DepthStencilOps {
+                    resource,
+                    depth: attachment.depth.map(|depth| AspectOps {
+                        load_op: depth.load_op,
+                        store_op: store(resource, later.depth, depth.declared_store_op),
+                    }),
+                    stencil: attachment.stencil.map(|stencil| AspectOps {
+                        load_op: stencil.load_op,
+                        store_op: store(resource, later.stencil, stencil.declared_store_op),
+                    }),
+                }
+            });
+            ops[position] = Some(RenderPassOps {
+                colors,
+                depth_stencil,
+                sample_count: attachments.sample_count,
+            });
+        }
+        for resource_use in &pass.uses {
+            let later = later_uses.entry(resource_use.resource).or_default();
+            later.written |= resource_use.writes;
+            later.read |= resource_use.reads;
+            if resource_use.attachment {
+                need_aspects_before(pass.attachments.as_ref(), resource_use.resource, later);
+            } else {
+                later.depth = resource_use.reads;
+                later.stencil = resource_use.reads;
+            }
+        }
+    }
+    ops
+}
+
+/// Moves `later` from after the pass to before it. An aspect the pass does
+/// not attach passes through.
+fn need_aspects_before(
+    attachments: Option<&PassAttachments>,
+    resource: ResourceId,
+    later: &mut LaterUse,
+) {
+    fn loads<V>(attachment: &AspectAttachment<V>) -> bool {
+        matches!(attachment.load_op, AttachmentLoadOp::Load)
+    }
+    let Some(attachment) = attachments
+        .and_then(|attachments| attachments.depth_stencil)
+        .filter(|attachment| attachment.resource == resource)
+    else {
+        return;
+    };
+    if let Some(depth) = &attachment.depth {
+        later.depth = loads(depth);
+    }
+    if let Some(stencil) = &attachment.stencil {
+        later.stencil = loads(stencil);
+    }
+}

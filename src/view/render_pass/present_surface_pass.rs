@@ -68,6 +68,7 @@ pub(crate) struct PresentSurfacePassTestSnapshot {
 impl GraphicsPass for PresentSurfacePass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::RequiresOwnPass);
+        builder.order_by_declared_resources();
         if let Some(handle) = self.input.source.handle() {
             let source: OutSlot<TextureResource, RenderTargetTag> = OutSlot::with_handle(handle);
             builder.read_texture(&mut self.input.source, &source);

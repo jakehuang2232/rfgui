@@ -1,0 +1,294 @@
+use std::ops::Range;
+
+use rustc_hash::FxHashMap;
+
+use super::composite_layer::CompositeLayers;
+use super::rect::Rects;
+use super::text::Texts;
+use super::texture_composite::{TextureComposites, samples};
+use super::*;
+use crate::view::frame_graph::schedule::input::TargetId;
+use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RunRect};
+use crate::view::render_pass::texture_composite_pass::TextureCompositePass;
+
+/// A target and the commands drawn into it, in drawing order.
+///
+/// Every command draws into the list's target. Targets and clears set on the
+/// parameters themselves have no effect.
+pub(crate) struct CommandList {
+    pub(crate) color: TextureHandle,
+    /// What the target holds before the first command, premultiplied.
+    pub(crate) clear: [f64; 4],
+    /// Attached for every command, once settled, if any of them needs it.
+    pub(crate) depth_stencil: Option<TextureHandle>,
+    commands: Vec<Command>,
+    rects: Vec<RunRect>,
+    texts: Vec<DrawText>,
+    composites: Vec<TextureCompositePass>,
+    layers: Vec<DrawCompositeLayer>,
+    next_opaque_depth_order: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Command {
+    kind: Kind,
+    /// Into the parameters of its kind.
+    index: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Rect,
+    Text,
+    TextureComposite,
+    CompositeLayer,
+}
+
+/// Consecutive commands of one kind that were prepared together.
+pub(crate) struct PreparedRun {
+    /// Into the parameters of the kind.
+    range: Range<usize>,
+    prepared: PreparedCommands,
+}
+
+enum PreparedCommands {
+    Rects(<Rects as RenderCommandKind>::Prepared),
+    Texts(<Texts as RenderCommandKind>::Prepared),
+    TextureComposites(<TextureComposites as RenderCommandKind>::Prepared),
+    CompositeLayers(<CompositeLayers as RenderCommandKind>::Prepared),
+}
+
+/// Evaluates `$body` with `$Kind` bound to the kind's implementation and
+/// `$params` to the list's parameters of that kind.
+macro_rules! with_kind {
+    ($list:expr, $kind:expr, |$Kind:ident, $params:ident| $body:expr) => {
+        match $kind {
+            Kind::Rect => {
+                type $Kind = Rects;
+                let $params = &$list.rects;
+                $body
+            }
+            Kind::Text => {
+                type $Kind = Texts;
+                let $params = &$list.texts;
+                $body
+            }
+            Kind::TextureComposite => {
+                type $Kind = TextureComposites;
+                let $params = &$list.composites;
+                $body
+            }
+            Kind::CompositeLayer => {
+                type $Kind = CompositeLayers;
+                let $params = &$list.layers;
+                $body
+            }
+        }
+    };
+}
+
+impl CommandList {
+    pub(crate) fn new(color: TextureHandle, clear: [f64; 4]) -> Self {
+        Self {
+            color,
+            clear,
+            depth_stencil: None,
+            commands: Vec::new(),
+            rects: Vec::new(),
+            texts: Vec::new(),
+            composites: Vec::new(),
+            layers: Vec::new(),
+            next_opaque_depth_order: 0,
+        }
+    }
+
+    pub(crate) fn draw_rect(&mut self, mut rect: DrawRectPass) {
+        if rect.is_opaque_candidate() {
+            rect.set_opaque_depth_order(self.next_opaque_depth_order);
+            self.next_opaque_depth_order = self.next_opaque_depth_order.saturating_add(1);
+        }
+        let mut rect = rect.into_run_rect();
+        rect.inherit_stencil_clip_if_needed();
+        self.rects.push(rect);
+        self.push(Kind::Rect, self.rects.len() - 1);
+    }
+
+    pub(crate) fn draw_text(&mut self, text: DrawText) {
+        self.texts.push(text);
+        self.push(Kind::Text, self.texts.len() - 1);
+    }
+
+    pub(crate) fn draw_texture(&mut self, composite: TextureCompositePass) {
+        self.composites.push(composite);
+        self.push(Kind::TextureComposite, self.composites.len() - 1);
+    }
+
+    pub(crate) fn draw_layer(&mut self, layer: DrawCompositeLayer) {
+        self.layers.push(layer);
+        self.push(Kind::CompositeLayer, self.layers.len() - 1);
+    }
+
+    fn push(&mut self, kind: Kind, index: usize) {
+        self.commands.push(Command { kind, index });
+    }
+
+    /// Commands still in the list. Positions shift when one is removed.
+    pub(crate) fn len(&self) -> usize {
+        self.commands.len()
+    }
+
+    pub(crate) fn name(&self, position: usize) -> &'static str {
+        with_kind!(self, self.commands[position].kind, |K, _params| K::NAME)
+    }
+
+    pub(crate) fn describe(&self, position: usize) -> RenderCommandDesc {
+        let Command { kind, index } = self.commands[position];
+        let depth_stencil = self.depth_stencil.is_some();
+        with_kind!(self, kind, |K, params| K::describe(
+            &params[index],
+            depth_stencil
+        ))
+    }
+
+    /// The textures of the graph a command samples.
+    pub(crate) fn sampled(&self, position: usize) -> impl Iterator<Item = TextureHandle> + use<> {
+        let Command { kind, index } = self.commands[position];
+        let sampled = match kind {
+            Kind::Rect | Kind::Text => [None, None],
+            Kind::TextureComposite => samples(&self.composites[index]),
+            Kind::CompositeLayer => [self.layers[index].input.layer.handle(), None],
+        };
+        sampled.into_iter().flatten()
+    }
+
+    /// The list whose target a command draws.
+    pub(crate) fn child(
+        &self,
+        position: usize,
+        targets: &FxHashMap<TextureHandle, TargetId>,
+    ) -> Option<TargetId> {
+        self.sampled(position)
+            .find_map(|texture| targets.get(&texture).copied())
+    }
+
+    pub(crate) fn needs_depth_stencil(&self) -> bool {
+        self.commands.iter().any(|&Command { kind, index }| {
+            with_kind!(self, kind, |K, params| K::needs_depth_stencil(
+                &params[index]
+            ))
+        })
+    }
+
+    /// Removes the commands for which `reason` returns why, and reports them.
+    pub(crate) fn leave_out(
+        &mut self,
+        viewport: &mut Viewport,
+        mut reason: impl FnMut(&Self, usize) -> Option<&'static str>,
+    ) -> bool {
+        let reasons: Vec<_> = (0..self.len())
+            .map(|position| Some((self.name(position), reason(self, position)?)))
+            .collect();
+        for (name, reason) in reasons.iter().flatten() {
+            report_left_out(viewport, name, reason);
+        }
+        let before = self.len();
+        let mut reasons = reasons.into_iter();
+        self.commands.retain(|_| reasons.next().flatten().is_none());
+        self.len() != before
+    }
+
+    /// Why a command cannot be drawn, whatever else the graph contains.
+    pub(crate) fn defect(
+        &self,
+        position: usize,
+        textures: &[TextureDesc],
+        targets: &FxHashMap<TextureHandle, TargetId>,
+    ) -> Option<&'static str> {
+        let Command { kind, index } = self.commands[position];
+        if self.sampled(position).any(|texture| texture == self.color) {
+            return Some("it samples the target it draws into");
+        }
+        let mut drawn = self
+            .sampled(position)
+            .filter_map(|texture| targets.get(&texture));
+        if let Some(first) = drawn.next()
+            && drawn.any(|other| other != first)
+        {
+            return Some("it samples the targets of two other lists");
+        }
+        with_kind!(self, kind, |K, params| K::defect(&params[index], textures))
+    }
+
+    /// Prepares the commands at `positions`, which are in drawing order.
+    pub(crate) fn prepare(
+        &self,
+        positions: impl IntoIterator<Item = usize>,
+        target: &DrawTarget,
+        ctx: &mut PrepareContext<'_, '_>,
+    ) -> Vec<PreparedRun> {
+        let mut runs: Vec<(Kind, Range<usize>)> = Vec::new();
+        for position in positions {
+            let Command { kind, index } = self.commands[position];
+            match runs.last_mut() {
+                Some((open, range)) if *open == kind && range.end == index => range.end += 1,
+                _ => runs.push((kind, index..index + 1)),
+            }
+        }
+        runs.into_iter()
+            .map(|(kind, range)| {
+                let prepared = match kind {
+                    Kind::Rect => PreparedCommands::Rects(Rects::prepare(
+                        &self.rects[range.clone()],
+                        target,
+                        ctx,
+                    )),
+                    Kind::Text => PreparedCommands::Texts(Texts::prepare(
+                        &self.texts[range.clone()],
+                        target,
+                        ctx,
+                    )),
+                    Kind::TextureComposite => PreparedCommands::TextureComposites(
+                        TextureComposites::prepare(&self.composites[range.clone()], target, ctx),
+                    ),
+                    Kind::CompositeLayer => PreparedCommands::CompositeLayers(
+                        CompositeLayers::prepare(&self.layers[range.clone()], target, ctx),
+                    ),
+                };
+                PreparedRun { range, prepared }
+            })
+            .collect()
+    }
+
+    /// Records runs this list prepared.
+    pub(crate) fn execute(
+        &self,
+        runs: &[PreparedRun],
+        target: &DrawTarget,
+        ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
+    ) {
+        for PreparedRun { range, prepared } in runs {
+            let range = range.clone();
+            let (name, complete) = match prepared {
+                PreparedCommands::Rects(prepared) => (
+                    Rects::NAME,
+                    Rects::execute(&self.rects[range], prepared, target, ctx),
+                ),
+                PreparedCommands::Texts(prepared) => (
+                    Texts::NAME,
+                    Texts::execute(&self.texts[range], prepared, target, ctx),
+                ),
+                PreparedCommands::TextureComposites(prepared) => (
+                    TextureComposites::NAME,
+                    TextureComposites::execute(&self.composites[range], prepared, target, ctx),
+                ),
+                PreparedCommands::CompositeLayers(prepared) => (
+                    CompositeLayers::NAME,
+                    CompositeLayers::execute(&self.layers[range], prepared, target, ctx),
+                ),
+            };
+            if !complete {
+                report_left_out(ctx.viewport(), name, "something it draws with is missing");
+            }
+        }
+    }
+}

@@ -165,14 +165,14 @@ fn native_rect_runs_break_at_stencil_reference_changes() -> Result<(), String> {
 
 // Release thread-local text GPU objects before wgpu's own thread-local
 // teardown, including when a pixel assertion panics.
-struct TextGpuCleanup;
+pub(super) struct TextGpuCleanup;
 impl Drop for TextGpuCleanup {
     fn drop(&mut self) {
         crate::view::render_pass::text_pass::clear_text_resources_cache();
     }
 }
 
-fn blue_text_params() -> TextPassPreparedParams {
+pub(super) fn blue_text_params() -> TextPassPreparedParams {
     let ifc = InlineFormattingContext::build_with_options(
         InlineIfcInput::new(vec![InlineIfcItem::TextSpan {
             source: InlineIfcSourceId(1),

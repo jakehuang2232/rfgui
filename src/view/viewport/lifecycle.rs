@@ -309,6 +309,7 @@ impl Viewport {
                 self.gpu.surface_config.height = height;
             }
 
+            self.gpu.errors.watch(&device);
             surface.configure(&device, &self.gpu.surface_config);
 
             self.gpu.instance = Some(instance);

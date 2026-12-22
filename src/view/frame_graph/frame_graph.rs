@@ -1,7 +1,10 @@
 mod depth_stencil_store;
 mod rewrite;
+#[allow(dead_code, reason = "frames still compile and execute the graph above")]
+pub(crate) mod scheduled;
 mod texture_slots;
 use depth_stencil_store::DepthStencilStores;
+use texture_slots::TextureSharing;
 pub use rewrite::ExternalTextureBinding;
 use rewrite::TextureBindings;
 
@@ -16,7 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::buffer_resource::{BufferDesc, BufferHandle};
-use super::builder::PassBuilderState;
+use super::builder::{PassBuilderState, PassDeclarations};
+use super::render_command::CommandList;
 use super::texture_resource::{TextureDesc, TextureHandle};
 use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RectRunPass};
 use crate::view::render_pass::render_target::{
@@ -719,6 +723,7 @@ impl PassDescriptor {
 struct PassNode {
     pass: Box<dyn PassNodeDyn>,
     descriptor: PassDescriptor,
+    declarations: PassDeclarations,
     usages: Vec<PassResourceUsage>,
 }
 
@@ -1166,6 +1171,15 @@ pub struct FrameGraph {
     /// The last pass while it is a texture composite run that later
     /// composites may still join.
     open_texture_composite_run: Option<usize>,
+    command_lists: scheduled::lists::CommandLists,
+}
+
+/// What one logical pass records into a render pass.
+#[derive(Clone, Copy)]
+enum RecordedPass<'a> {
+    /// The index of a pass added to the graph.
+    Graph(usize),
+    List(&'a CommandList, &'a scheduled::PreparedListPass),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1318,6 +1332,7 @@ impl FrameGraph {
             execute_steps: Vec::new(),
             open_rect_run: None,
             open_texture_composite_run: None,
+            command_lists: Default::default(),
         }
     }
 
@@ -1370,6 +1385,7 @@ impl FrameGraph {
         let node = PassNode {
             pass: Box::new(GraphicsPassWrapper { pass }),
             descriptor: PassDescriptor::graphics(name),
+            declarations: PassDeclarations::default(),
             usages: Vec::new(),
         };
         let handle = PassHandle(self.passes.len());
@@ -1442,6 +1458,7 @@ impl FrameGraph {
         let node = PassNode {
             pass: Box::new(ComputePassWrapper { pass }),
             descriptor: PassDescriptor::compute(name),
+            declarations: PassDeclarations::default(),
             usages: Vec::new(),
         };
         let handle = PassHandle(self.passes.len());
@@ -1456,6 +1473,7 @@ impl FrameGraph {
         let node = PassNode {
             pass: Box::new(TransferPassWrapper { pass }),
             descriptor: PassDescriptor::transfer(name),
+            declarations: PassDeclarations::default(),
             usages: Vec::new(),
         };
         let handle = PassHandle(self.passes.len());
@@ -1613,13 +1631,15 @@ impl FrameGraph {
         super::slot::OutSlot::with_handle(handle)
     }
 
-    fn compile_profiled_internal(&mut self) -> Result<CompileProfile, FrameGraphError> {
-        let compile_started_at = Instant::now();
+    /// Runs every pass's setup, which declares its resources and usages.
+    /// Returns the milliseconds that took.
+    fn set_up_passes(&mut self) -> Result<f64, FrameGraphError> {
         self.order.clear();
         self.compiled_graph = None;
         self.compiled = false;
 
         for node in &mut self.passes {
+            node.declarations = PassDeclarations::default();
             node.usages.clear();
         }
 
@@ -1633,6 +1653,7 @@ impl FrameGraph {
         for node in &mut self.passes {
             let mut builder = PassBuilderState {
                 descriptor: &mut node.descriptor,
+                declarations: &mut node.declarations,
                 textures: &mut textures,
                 texture_attachment_pairs: &self.texture_attachment_pairs,
                 buffers: &mut buffers,
@@ -1655,6 +1676,12 @@ impl FrameGraph {
             return Err(err);
         }
         self.validate_unique_persistent_texture_keys()?;
+        Ok(setup_passes_ms)
+    }
+
+    fn compile_profiled_internal(&mut self) -> Result<CompileProfile, FrameGraphError> {
+        let compile_started_at = Instant::now();
+        let setup_passes_ms = self.set_up_passes()?;
 
         let annotate_started_at = Instant::now();
         self.annotate_resource_versions();
@@ -1832,46 +1859,7 @@ impl FrameGraph {
         cache: Option<(TopologyCacheKey, CompiledGraph)>,
     ) -> Result<(CompileProfile, TopologyCacheKey), FrameGraphError> {
         let compile_started_at = Instant::now();
-        self.order.clear();
-        self.compiled_graph = None;
-        self.compiled = false;
-
-        for node in &mut self.passes {
-            node.usages.clear();
-        }
-
-        let mut textures = std::mem::take(&mut self.textures);
-        let mut buffers = std::mem::take(&mut self.buffers);
-        let mut texture_metadata = std::mem::take(&mut self.texture_metadata);
-        let mut buffer_metadata = std::mem::take(&mut self.buffer_metadata);
-        let mut build_errors: Vec<FrameGraphError> = Vec::new();
-
-        let setup_started_at = Instant::now();
-        for node in &mut self.passes {
-            let mut builder = PassBuilderState {
-                descriptor: &mut node.descriptor,
-                textures: &mut textures,
-                texture_attachment_pairs: &self.texture_attachment_pairs,
-                buffers: &mut buffers,
-                texture_metadata: &mut texture_metadata,
-                buffer_metadata: &mut buffer_metadata,
-                usages: &mut node.usages,
-                build_errors: &mut build_errors,
-            };
-            node.pass.setup(&mut builder);
-        }
-        let setup_passes_ms = setup_started_at.elapsed().as_secs_f64() * 1000.0;
-
-        self.textures = textures;
-        self.buffers = buffers;
-        self.texture_metadata = texture_metadata;
-        self.buffer_metadata = buffer_metadata;
-        self.build_errors = build_errors;
-
-        if let Some(err) = self.build_errors.pop() {
-            return Err(err);
-        }
-        self.validate_unique_persistent_texture_keys()?;
+        let setup_passes_ms = self.set_up_passes()?;
 
         // Persistent resources remain semantically live while they are
         // declared, even when pass culling removes every current-frame use.
@@ -1937,10 +1925,7 @@ impl FrameGraph {
         let prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
         #[cfg(feature = "frame-profiling")]
         ctx.viewport.profile_frame_phase("upload");
-        let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
-        let layer_uploads_flushed = ctx.viewport.flush_composite_layer_geometry_uploads();
-        let text_uploads_flushed = ctx.viewport.flush_text_globals_uploads();
-        let composite_uploads_flushed = ctx.viewport.flush_texture_composite_uploads();
+        let uploads = flush_frame_uploads(ctx.viewport);
         #[cfg(feature = "frame-profiling")]
         ctx.viewport.profile_frame_phase("compile");
         let prepare_upload_ms = prepare_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -1948,15 +1933,7 @@ impl FrameGraph {
         self.buffers = buffers;
         self.compiled_graph = Some(compiled_graph);
 
-        if !(rect_uploads_flushed
-            && layer_uploads_flushed
-            && text_uploads_flushed
-            && composite_uploads_flushed)
-        {
-            return Err(FrameGraphError::Execution(
-                "per-frame storage upload requires an active frame".into(),
-            ));
-        }
+        uploads?;
 
         let profile = CompileProfile {
             total_ms: compile_started_at.elapsed().as_secs_f64() * 1000.0,
@@ -2022,25 +1999,14 @@ impl FrameGraph {
         let prepare_started_at = Instant::now();
         let mut ctx = PrepareContext::new(viewport, &textures, &buffers, &compiled_graph);
         profile.prepare_by_pass_name = self.run_prepare_passes(&mut ctx);
-        let rect_uploads_flushed = ctx.viewport.flush_rect_instance_uploads();
-        let layer_uploads_flushed = ctx.viewport.flush_composite_layer_geometry_uploads();
-        let text_uploads_flushed = ctx.viewport.flush_text_globals_uploads();
-        let composite_uploads_flushed = ctx.viewport.flush_texture_composite_uploads();
+        let uploads = flush_frame_uploads(ctx.viewport);
         profile.prepare_upload_ms = prepare_started_at.elapsed().as_secs_f64() * 1000.0;
         profile.prepare_pass_count = self.order.len();
         profile.total_ms += profile.prepare_upload_ms;
         self.textures = textures;
         self.buffers = buffers;
         self.compiled_graph = Some(compiled_graph);
-        if !(rect_uploads_flushed
-            && layer_uploads_flushed
-            && text_uploads_flushed
-            && composite_uploads_flushed)
-        {
-            return Err(FrameGraphError::Execution(
-                "per-frame storage upload requires an active frame".into(),
-            ));
-        }
+        uploads?;
         Ok(profile)
     }
 
@@ -3144,8 +3110,38 @@ impl FrameGraph {
             ResourceHandle::Texture(handle) => (0, handle.0),
             ResourceHandle::Buffer(handle) => (1, handle.0),
         });
-        let (allocation_plan, texture_allocation_ids, buffer_bindings) =
-            build_allocation_plan(&ordered, ordered_passes, descriptors, texture_bindings, self);
+        self.allocate_compiled_resources(
+            ordered,
+            ordered_passes,
+            descriptors,
+            texture_bindings,
+            TextureSharing::Fitting,
+        )
+    }
+
+    /// Plans allocations for `ordered`, which is in handle order, and records
+    /// in each resource where it ended up.
+    fn allocate_compiled_resources(
+        &self,
+        mut ordered: Vec<CompiledResource>,
+        ordered_passes: &[usize],
+        descriptors: &[PassDescriptor],
+        texture_bindings: &TextureBindings,
+        sharing: TextureSharing,
+    ) -> (
+        Vec<CompiledResource>,
+        AllocationPlan,
+        FxHashMap<TextureHandle, AllocationId>,
+        BufferAllocations,
+    ) {
+        let (allocation_plan, texture_allocation_ids, buffer_bindings) = build_allocation_plan(
+            &ordered,
+            ordered_passes,
+            descriptors,
+            texture_bindings,
+            sharing,
+            self,
+        );
 
         for resource in &mut ordered {
             match resource.handle {
@@ -3460,17 +3456,7 @@ impl FrameGraph {
             }
         }
         if execution_error.is_some() {
-            ctx.viewport.finish_gpu_paint_frame(false);
-            ctx.viewport.finish_shadow_template_frame(false);
-            let failed_retained_color_keys = compiled_graph
-                .texture_stable_keys
-                .values()
-                .copied()
-                .filter(|key| is_failed_execution_retained_color_key(*key))
-                .collect::<Vec<_>>();
-            for key in failed_retained_color_keys {
-                ctx.viewport.release_persistent_render_target_pair(key);
-            }
+            abandon_execution(ctx.viewport, &compiled_graph);
         }
         self.execute_steps = execute_steps;
         let detail_ordered = ctx.take_detail_timings();
@@ -3486,6 +3472,35 @@ impl FrameGraph {
             ordered_passes: timings.finish(),
             detail_ordered,
         })
+    }
+}
+
+/// Copies what the passes prepared for the frame's shared buffers.
+fn flush_frame_uploads(viewport: &mut Viewport) -> Result<(), FrameGraphError> {
+    let rects = viewport.flush_rect_instance_uploads();
+    let layers = viewport.flush_composite_layer_geometry_uploads();
+    let text = viewport.flush_text_globals_uploads();
+    let composites = viewport.flush_texture_composite_uploads();
+    if rects && layers && text && composites {
+        Ok(())
+    } else {
+        Err(FrameGraphError::Execution(
+            "per-frame storage upload requires an active frame".into(),
+        ))
+    }
+}
+
+/// Gives up what an execution that stopped partway was to leave behind.
+fn abandon_execution(viewport: &mut Viewport, compiled_graph: &CompiledGraph) {
+    viewport.finish_gpu_paint_frame(false);
+    viewport.finish_shadow_template_frame(false);
+    let failed_retained_color_keys = compiled_graph
+        .texture_stable_keys
+        .values()
+        .copied()
+        .filter(|key| is_failed_execution_retained_color_key(*key));
+    for key in failed_retained_color_keys {
+        viewport.release_persistent_render_target_pair(key);
     }
 }
 
@@ -3701,6 +3716,29 @@ impl FrameGraph {
         timings: &mut PassTimingCollector,
     ) -> Result<(), FrameGraphError> {
         acquire_surface_for_pass(ctx, &group.compatibility)?;
+        self.record_graphics_group(
+            |graph| pass_names_for_error(&group.pass_indices, &graph.passes),
+            ctx,
+            |graph, ctx, encoder| {
+                graph.execute_graphics_passes(
+                    &group.pass_indices,
+                    &group.compatibility,
+                    ctx,
+                    encoder,
+                    timings,
+                );
+            },
+        )
+    }
+
+    /// Runs `record` with the frame's encoder, turning a panic or a missing
+    /// resource in one of the passes into an error with their `names`.
+    fn record_graphics_group(
+        &mut self,
+        names: impl Fn(&Self) -> String,
+        ctx: &mut RecordContext<'_, '_>,
+        record: impl FnOnce(&mut Self, &mut RecordContext<'_, '_>, &mut wgpu::CommandEncoder),
+    ) -> Result<(), FrameGraphError> {
         let encoder_ptr = {
             let Some(parts) = ctx.viewport.frame_parts() else {
                 return Err(FrameGraphError::Execution(
@@ -3711,21 +3749,11 @@ impl FrameGraph {
         };
         catch_unwind(AssertUnwindSafe(|| {
             let encoder = unsafe { &mut *encoder_ptr };
-            self.execute_graphics_passes(
-                &group.pass_indices,
-                &group.compatibility,
-                ctx,
-                encoder,
-                timings,
-            );
+            record(self, ctx, encoder);
         }))
-        .map_err(|payload| {
-            let pass_names = pass_names_for_error(&group.pass_indices, &self.passes);
-            execution_panic_error("graphics group", &pass_names, payload)
-        })?;
+        .map_err(|payload| execution_panic_error("graphics group", &names(self), payload))?;
         if ctx.execution_failed {
-            let pass_names = pass_names_for_error(&group.pass_indices, &self.passes);
-            execution_witness_result(true, "graphics group", &pass_names)
+            execution_witness_result(true, "graphics group", &names(self))
         } else {
             Ok(())
         }
@@ -3842,10 +3870,30 @@ impl FrameGraph {
             ctx.execution_failed = true;
             return;
         }
+        self.record_render_pass(
+            pass_indices.iter().map(|&index| RecordedPass::Graph(index)),
+            &color_attachments,
+            depth_attachment,
+            ctx,
+            encoder,
+            timings,
+        );
+    }
+
+    /// Records the passes into one render pass with these attachments.
+    fn record_render_pass<'p>(
+        &mut self,
+        passes: impl Iterator<Item = RecordedPass<'p>>,
+        color_attachments: &[Option<wgpu::RenderPassColorAttachment<'_>>],
+        depth_stencil_attachment: Option<wgpu::RenderPassDepthStencilAttachment<'_>>,
+        ctx: &mut RecordContext<'_, '_>,
+        encoder: &mut wgpu::CommandEncoder,
+        timings: &mut PassTimingCollector,
+    ) {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("FrameGraph GraphicsGroup"),
-            color_attachments: &color_attachments,
-            depth_stencil_attachment: depth_attachment,
+            color_attachments,
+            depth_stencil_attachment,
             ..Default::default()
         });
         crate::ui::work_profile::count(|p| p.render_passes_begun += 1);
@@ -3856,8 +3904,11 @@ impl FrameGraph {
         let mut buffer_bindings =
             crate::view::render_pass::buffer_bindings::GraphicsBufferBindings::default();
         let mut rect_batch = crate::view::render_pass::rect_batch::RectDrawBatch::default();
-        for &index in pass_indices {
-            let pass_name = self.passes[index].pass.name();
+        for pass in passes {
+            let pass_name = match pass {
+                RecordedPass::Graph(index) => self.passes[index].pass.name(),
+                RecordedPass::List(..) => scheduled::LIST_PASS_NAME,
+            };
             let pass_started_at = timings.start();
             let mut graphics_ctx = GraphicsRecordContext::new(ctx);
             let mut pass_ctx = GraphicsCtx::new(
@@ -3866,7 +3917,14 @@ impl FrameGraph {
                 &mut buffer_bindings,
                 &mut rect_batch,
             );
-            self.passes[index].pass.execute_graphics(&mut pass_ctx);
+            match pass {
+                RecordedPass::Graph(index) => {
+                    self.passes[index].pass.execute_graphics(&mut pass_ctx);
+                }
+                RecordedPass::List(list, prepared) => {
+                    list.execute(&prepared.runs, &prepared.target, &mut pass_ctx);
+                }
+            }
             crate::ui::work_profile::count(|p| p.graphics_passes_recorded += 1);
             timings.record(pass_name, pass_started_at);
             if !graphics_group_can_continue(graphics_ctx.execution_failed()) {
@@ -3890,9 +3948,13 @@ impl FrameGraph {
         reason: String,
     ) {
         let pass_names = pass_names_for_error(pass_indices, &self.passes);
-        ctx.viewport
-            .report_skipped_render_pass(format!("frame graph skipped [{pass_names}]: {reason}"));
+        report_skipped_passes(ctx, &pass_names, &reason);
     }
+}
+
+fn report_skipped_passes(ctx: &mut RecordContext<'_, '_>, pass_names: &str, reason: &str) {
+    ctx.viewport
+        .report_skipped_render_pass(format!("frame graph skipped [{pass_names}]: {reason}"));
 }
 
 fn pass_names_for_error(pass_indices: &[usize], passes: &[PassNode]) -> String {
@@ -4933,6 +4995,7 @@ fn build_allocation_plan(
     ordered_passes: &[usize],
     descriptors: &[PassDescriptor],
     texture_bindings: &TextureBindings,
+    sharing: TextureSharing,
     graph: &FrameGraph,
 ) -> (
     AllocationPlan,
@@ -4988,6 +5051,7 @@ fn build_allocation_plan(
     for candidate in texture_candidates {
         let index = texture_slots.assign(
             candidate.desc,
+            sharing,
             candidate.first_use_pass_index,
             candidate.last_use_pass_index,
             texture_allocations.len(),
