@@ -18,12 +18,13 @@ pub(crate) mod transform;
 use glam::Vec2;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::groups::{GroupRefs, SegmentFrame, SnapNodeId};
+use super::bounds::{Bounds, moved};
+use super::groups::{GroupId, GroupRefs, SegmentFrame, SnapNodeId};
 use super::snap_chain::SnapChain;
 use crate::view::base_component::paint_offset_after_owner_snap;
 use crate::view::compositor::property_tree::{
-    ClipNodeId, EffectNodeId, LayoutPositionNodeId, ScrollNodeId, TransformNodeId,
-    VisualOffsetNodeId,
+    ClipBehavior, ClipNodeId, ClipNodeRole, EffectNodeId, LayoutPositionNodeId, ScrollNodeId,
+    TransformNodeId, VisualOffsetNodeId,
 };
 use crate::view::node_arena::NodeKey;
 use chain::ChainMemo;
@@ -42,7 +43,9 @@ pub(crate) struct Resolver<'a, P> {
     /// By the bits of the offset the chain starts from.
     snap_offsets: FxHashMap<[u32; 2], ChainMemo<SnapNodeId, [f32; 2]>>,
     placed_clips: FxHashMap<ClipNodeId, Resolved<PlacedClip>>,
-    folded_clips: ChainMemo<ClipNodeId, FoldedClip>,
+    /// By the clip each chain stops below.
+    folded_clips: FxHashMap<Option<ClipNodeId>, ChainMemo<ClipNodeId, FoldedClip>>,
+    root_replaces: ChainMemo<ClipNodeId, Option<ClipNodeId>>,
     transforms: FxHashMap<TransformNodeId, Resolved<ResolvedTransform>>,
 }
 
@@ -57,6 +60,15 @@ pub(crate) struct SegmentPlacement {
     pub snap: Option<[f32; 2]>,
 }
 
+impl SegmentPlacement {
+    /// `bounds` in the viewport. `None` when that is not finite.
+    pub(crate) fn apply(self, bounds: Bounds) -> Option<Bounds> {
+        let mut steps = [self.origin, self.snap].into_iter().flatten();
+        // Moved by nothing as well, so that it is checked either way.
+        moved(steps.try_fold(bounds, moved)?, [0.0; 2])
+    }
+}
+
 impl<'a, P: PropertySource> Resolver<'a, P> {
     /// `scale_factor` is the device's, whatever a segment is drawn into.
     pub(crate) fn new(properties: &'a P, snap_chain: &'a SnapChain, scale_factor: f32) -> Self {
@@ -68,7 +80,8 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
             scroll_displacements: FxHashMap::default(),
             snap_offsets: FxHashMap::default(),
             placed_clips: FxHashMap::default(),
-            folded_clips: ChainMemo::default(),
+            folded_clips: FxHashMap::default(),
+            root_replaces: ChainMemo::default(),
             transforms: FxHashMap::default(),
         }
     }
@@ -210,17 +223,69 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
 
     /// What the whole clip chain of a segment leaves visible.
     pub(crate) fn folded_clip(&mut self, leaf: Option<ClipNodeId>) -> Resolved<FoldedClip> {
-        let Some(leaf) = leaf else {
+        self.folded_clip_below(leaf, None)
+    }
+
+    /// The same for the part of the chain strictly below `boundary`, or for
+    /// all of it when it does not pass through `boundary`.
+    pub(crate) fn folded_clip_below(
+        &mut self,
+        leaf: Option<ClipNodeId>,
+        boundary: Option<ClipNodeId>,
+    ) -> Resolved<FoldedClip> {
+        let Some(leaf) = leaf.filter(|_| leaf != boundary) else {
             return Ok(FoldedClip::UNCLIPPED);
         };
         let (properties, positions) = (self.properties, &mut self.positions);
         let placed = &mut self.placed_clips;
-        self.folded_clips.resolve(
+        self.folded_clips.entry(boundary).or_default().resolve(
             leaf,
             FoldedClip::UNCLIPPED,
-            |id| clip::above(properties, id).map(|parent| ((), parent)),
+            |id| {
+                let above = clip::above(properties, id)?;
+                Ok(((), above.filter(|_| above != boundary)))
+            },
             |above, id, ()| Ok(above.clipped_by(clip::place(placed, positions, id)?)),
         )
+    }
+
+    /// The clip a chain hangs from, when it replaces everything above it:
+    /// that of an element painted late, fixed to the viewport. Nothing any of
+    /// its ancestors is clipped by applies to it. A clip that replaces but
+    /// has a parent belongs where it is.
+    pub(crate) fn root_replace(
+        &mut self,
+        leaf: Option<ClipNodeId>,
+    ) -> Resolved<Option<ClipNodeId>> {
+        let (Some(leaf), properties) = (leaf, self.properties) else {
+            return Ok(None);
+        };
+        self.root_replaces.resolve(
+            leaf,
+            None,
+            |id| {
+                let node = properties::clip(properties, id)?;
+                Ok((node, node.parent))
+            },
+            |root, id, node| {
+                let replaces = node.behavior == ClipBehavior::Replace;
+                Ok(match node.parent {
+                    Some(_) => root,
+                    None => replaces.then_some(id),
+                })
+            },
+        )
+    }
+
+    /// The clip the owner of `group` itself paints under.
+    pub(crate) fn paint_clip(&self, group: GroupId) -> Resolved<Option<ClipNodeId>> {
+        let clip = self.properties.paint_clip(group.owner());
+        clip.ok_or(ResolveError::Missing(group))
+    }
+
+    pub(crate) fn clips_contents(&self, owner: NodeKey) -> bool {
+        let role = ClipNodeRole::ContentsClip;
+        self.properties.clip(ClipNodeId { owner, role }).is_some()
     }
 
     /// The transform's own matrix. Those above it are not multiplied in.
@@ -231,6 +296,14 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
         let resolved = transform::resolve(self.properties, &mut self.positions, id);
         self.transforms.insert(id, resolved);
         resolved
+    }
+
+    pub(crate) fn transform_above(&self, id: TransformNodeId) -> Resolved<Option<TransformNodeId>> {
+        Ok(properties::transform(self.properties, id)?.parent)
+    }
+
+    pub(crate) fn effect_above(&self, id: EffectNodeId) -> Resolved<Option<EffectNodeId>> {
+        Ok(properties::effect(self.properties, id)?.parent)
     }
 
     /// The effect's own opacity. Those above it are not multiplied in.

@@ -1,0 +1,185 @@
+//! The groups around a segment.
+
+use std::cmp::Reverse;
+use std::rc::Rc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::{ExcludeReason, LayerGroup, SectionEffect};
+use crate::view::compositor::property_tree::{ClipNodeId, EffectNodeId, TransformNodeId};
+use crate::view::frame_graph::scene::groups::{GroupRefs, SnapNodeId};
+use crate::view::frame_graph::scene::resolve::Resolver;
+use crate::view::frame_graph::scene::resolve::error::{ResolveError, Resolved};
+use crate::view::frame_graph::scene::resolve::properties::PropertySource;
+use crate::view::frame_graph::scene::snap_chain::SnapChain;
+use crate::view::node_arena::NodeKey;
+
+/// A group with everything a section of it needs, already checked.
+#[derive(Clone, Copy)]
+pub(super) struct Layer {
+    pub group: LayerGroup,
+    pub effect: SectionEffect,
+    /// The clip the group's owner paints under.
+    pub clip: Option<ClipNodeId>,
+    pub host_delta: [f32; 2],
+    /// How many owners the group's is above the segment's.
+    height: usize,
+}
+
+type Line = Rc<[NodeKey]>;
+type Place = (
+    Option<SnapNodeId>,
+    Option<TransformNodeId>,
+    Option<EffectNodeId>,
+);
+
+pub(super) struct Paths<'a> {
+    snap_chain: &'a SnapChain,
+    host_offset: [f32; 2],
+    lines: FxHashMap<SnapNodeId, Resolved<Line>>,
+    paths: FxHashMap<Place, Result<Rc<[Layer]>, ExcludeReason>>,
+}
+
+impl<'a> Paths<'a> {
+    pub(super) fn new(snap_chain: &'a SnapChain, host_offset: [f32; 2]) -> Self {
+        Self {
+            snap_chain,
+            host_offset,
+            lines: FxHashMap::default(),
+            paths: FxHashMap::default(),
+        }
+    }
+
+    /// The groups that apply to a segment, outermost first. An outer owner's
+    /// come first; one owner's transform is outside its effect.
+    pub(super) fn path<P: PropertySource>(
+        &mut self,
+        resolver: &mut Resolver<'_, P>,
+        groups: &GroupRefs,
+    ) -> Result<Rc<[Layer]>, ExcludeReason> {
+        if groups.transform.is_none() && groups.effect.is_none() {
+            return Ok(Rc::new([]));
+        }
+        let place = (groups.snap, groups.transform, groups.effect);
+        if let Some(path) = self.paths.get(&place) {
+            return path.clone();
+        }
+        let path = self.trace(resolver, groups);
+        self.paths.insert(place, path.clone());
+        path
+    }
+
+    /// Whether `inner` is strictly inside `outer`, on the way up from `snap`.
+    pub(super) fn is_inside(
+        &mut self,
+        snap: Option<SnapNodeId>,
+        inner: NodeKey,
+        outer: NodeKey,
+    ) -> bool {
+        let Ok(line) = self.line(snap) else {
+            return false;
+        };
+        let at = |owner| line.iter().position(|&other| other == owner);
+        matches!((at(inner), at(outer)), (Some(inner), Some(outer)) if inner < outer)
+    }
+
+    fn trace<P: PropertySource>(
+        &mut self,
+        resolver: &mut Resolver<'_, P>,
+        groups: &GroupRefs,
+    ) -> Result<Rc<[Layer]>, ExcludeReason> {
+        let line = self.line(groups.snap)?;
+        let mut layers = Vec::new();
+
+        let mut cursor = groups.transform;
+        let mut below = None;
+        while let Some(id) = cursor {
+            let transform = resolver.transform(id)?;
+            let effect = SectionEffect::Transform {
+                matrix: transform.matrix,
+                class: transform.class,
+            };
+            let group = LayerGroup::Transform(id);
+            let height = climb(&line, group, &mut below)?;
+            layers.push(self.layer(resolver, group, effect, height)?);
+            cursor = resolver.transform_above(id)?;
+        }
+
+        let mut cursor = groups.effect;
+        let mut below = None;
+        while let Some(id) = cursor {
+            let opacity = resolver.opacity(id)?;
+            let group = LayerGroup::Effect(id);
+            let height = climb(&line, group, &mut below)?;
+            if opacity != 1.0 {
+                let effect = SectionEffect::Opacity(opacity);
+                layers.push(self.layer(resolver, group, effect, height)?);
+            }
+            cursor = resolver.effect_above(id)?;
+        }
+
+        let is_effect = |layer: &Layer| matches!(layer.group, LayerGroup::Effect(_));
+        layers.sort_by_key(|layer| (Reverse(layer.height), is_effect(layer)));
+        Ok(layers.into())
+    }
+
+    fn layer<P: PropertySource>(
+        &self,
+        resolver: &mut Resolver<'_, P>,
+        group: LayerGroup,
+        effect: SectionEffect,
+        height: usize,
+    ) -> Resolved<Layer> {
+        let clip = resolver.paint_clip(group.into())?;
+        resolver.folded_clip(clip)?;
+        let snap = Some(SnapNodeId(group.owner()));
+        Ok(Layer {
+            group,
+            effect,
+            clip,
+            host_delta: resolver.host_delta(snap, self.host_offset)?,
+            height,
+        })
+    }
+
+    /// An owner and everything around it, innermost first.
+    fn line(&mut self, snap: Option<SnapNodeId>) -> Resolved<Line> {
+        let Some(leaf) = snap else {
+            return Ok(Rc::new([]));
+        };
+        if let Some(line) = self.lines.get(&leaf) {
+            return line.clone();
+        }
+        let line = self.climb_from(leaf);
+        self.lines.insert(leaf, line.clone());
+        line
+    }
+
+    fn climb_from(&self, leaf: SnapNodeId) -> Resolved<Line> {
+        let mut line = Vec::new();
+        let mut seen = FxHashSet::default();
+        let mut cursor = Some(leaf);
+        while let Some(id) = cursor {
+            if !seen.insert(id) {
+                return Err(ResolveError::Cyclic(id.into()));
+            }
+            let node = self.snap_chain.get(id);
+            cursor = node.ok_or(ResolveError::Missing(id.into()))?.parent;
+            line.push(id.0);
+        }
+        Ok(line.into())
+    }
+}
+
+/// Where the group's owner is on `line`. It has to be above the last one,
+/// which also ends every circle.
+fn climb(
+    line: &[NodeKey],
+    group: LayerGroup,
+    below: &mut Option<usize>,
+) -> Result<usize, ExcludeReason> {
+    let height = line.iter().position(|&owner| owner == group.owner());
+    let height = height.filter(|height| below.is_none_or(|below| below < *height));
+    *below = height;
+    height.ok_or(ExcludeReason::Misplaced(group.into()))
+}

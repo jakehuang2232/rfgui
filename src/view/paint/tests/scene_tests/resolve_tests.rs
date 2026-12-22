@@ -25,11 +25,11 @@ use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
 use crate::view::paint::tests::retained_acceptance_fixtures::Scene as Recorded;
 use crate::view::paint::tests::translation_invariance_tests::hosted;
 
-const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 3.0];
-const HOST_OFFSETS: [[f32; 2]; 3] = [[0.0, 0.0], [12.0, -5.0], [0.3, 7.45]];
-const INCOMING: [u32; 4] = [4, 6, 60, 40];
+pub(super) const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 3.0];
+pub(super) const HOST_OFFSETS: [[f32; 2]; 3] = [[0.0, 0.0], [12.0, -5.0], [0.3, 7.45]];
+pub(super) const INCOMING: [u32; 4] = [4, 6, 60, 40];
 
-fn adapted(artifact: &PaintArtifact) -> SceneAdapter {
+pub(super) fn adapted(artifact: &PaintArtifact) -> SceneAdapter {
     let mut adapter = SceneAdapter::default();
     assert_eq!(adapter.update(artifact).problems, []);
     adapter
@@ -109,7 +109,7 @@ fn assert_matches_compiler(
 
 /// Recordings with nested scrolls, anchors, transforms, self clips and
 /// contents clips, at whole and fractional positions.
-fn recordings() -> Vec<(String, PropertyTrees, PaintArtifact)> {
+pub(super) fn recordings() -> Vec<(String, PropertyTrees, PaintArtifact)> {
     let mut recordings = Vec::new();
     for scene in Recorded::ALL {
         for at in [[20.0, 10.0], [22.5, 10.25]] {

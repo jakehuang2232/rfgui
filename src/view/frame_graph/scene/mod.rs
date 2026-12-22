@@ -10,11 +10,15 @@
 //! removed item, or that would break the tree, is refused and leaves the
 //! scene as it was.
 
+pub(crate) mod bounds;
 pub(crate) mod delta;
 pub(crate) mod groups;
+pub(crate) mod isolate;
 pub(crate) mod order;
 pub(crate) mod resolve;
 pub(crate) mod snap_chain;
+pub(crate) mod targets;
+pub(crate) mod view;
 
 use slotmap::SlotMap;
 
@@ -61,6 +65,17 @@ pub(crate) struct CommandTraits {
     pub permits: Permits,
     pub absorbs: EffectSet,
     pub retargetable: bool,
+    pub mask: Option<MaskEdge>,
+}
+
+/// The command draws the shape of a mask: a stencil write, no color. The two
+/// ends of a mask have the same shape and the same owner in the snap chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MaskEdge {
+    /// What follows only shows inside the shape.
+    Push,
+    /// Undoes the push.
+    Pop,
 }
 
 struct CommandNode<C> {

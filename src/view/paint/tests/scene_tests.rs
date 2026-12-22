@@ -7,7 +7,9 @@ use crate::view::frame_graph::scene::{OrderItem, Scene, SegmentId};
 use crate::view::paint::scene_adapter::{AdapterProblem, SceneAdapter};
 
 mod adapter_tests;
+mod planner;
 mod resolve_tests;
+mod targets_tests;
 
 /// SplitMix64.
 struct Random(u64);

@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use super::error::{ResolveError, Resolved};
 use super::positions::Positions;
 use super::properties::{self, PropertySource};
+use crate::view::base_component::{Rect, exact_logical_scissor_for_rect};
 use crate::view::compositor::property_tree::{ClipBehavior, ClipNodeId};
 
 /// One clip without the ones above it. The rectangle is x, y, width, height.
@@ -33,7 +34,7 @@ impl ClipArea {
         }
     }
 
-    fn intersect(self, scissor: [u32; 4]) -> Self {
+    pub(crate) fn intersect(self, scissor: [u32; 4]) -> Self {
         let [x, y, width, height] = match self {
             Self::Unclipped => return Self::new(scissor),
             Self::Empty => return Self::Empty,
@@ -73,6 +74,23 @@ impl FoldedClip {
         match incoming {
             Some(scissor) if !self.severs_incoming => self.area.intersect(scissor),
             _ => self.area,
+        }
+    }
+
+    /// Everything here moved by `delta`, back on whole pixels.
+    pub(crate) fn moved(self, delta: [f32; 2]) -> Self {
+        let ClipArea::Scissor([x, y, width, height]) = self.area else {
+            return self;
+        };
+        let scissor = exact_logical_scissor_for_rect(Rect {
+            x: x as f32 + delta[0],
+            y: y as f32 + delta[1],
+            width: width as f32,
+            height: height as f32,
+        });
+        Self {
+            area: scissor.map_or(ClipArea::Empty, ClipArea::Scissor),
+            ..self
         }
     }
 

@@ -14,20 +14,20 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::compiler::{exact_self_clip_shadow_prefix_len, neutralize_artifact_surface_opacity};
 use super::{
     ArtifactSurfaceLocalizationError, PaintArtifact, PaintChunk, PaintChunkFrame, PaintChunkId,
-    PaintContentRevision, PaintOp, PaintPayloadIdentity, RETAINED_CHILD_MASK_SLOT,
+    PaintContentRevision, PaintOp, PaintPayloadIdentity,
 };
 use crate::view::compositor::property_tree::ClipNodeId;
 use crate::view::frame_graph::scene::delta::{SceneDelta, SceneError};
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
 use crate::view::frame_graph::scene::snap_chain::{SnapChain, SnapNode};
-use crate::view::frame_graph::scene::{
-    Command, CommandId, CommandTraits, OrderItem, Scene, SegmentId,
-};
-use crate::view::frame_graph::schedule::command::{ContentVersion, EffectSet, Permits};
+use crate::view::frame_graph::scene::{Command, CommandId, OrderItem, Scene, SegmentId};
+use crate::view::frame_graph::schedule::command::ContentVersion;
 use crate::view::node_arena::NodeKey;
+use traits::command_traits;
 
 #[cfg(test)]
 pub(crate) mod artifact_properties;
+pub(crate) mod traits;
 
 #[derive(Default)]
 pub(crate) struct SceneAdapter {
@@ -365,55 +365,4 @@ fn snap_chain(artifact: &PaintArtifact, problems: &mut Vec<AdapterProblem>) -> S
         }
     }
     chain
-}
-
-fn command_traits(chunk: &PaintChunk, op: &PaintOp) -> CommandTraits {
-    let is_mask = chunk.id.slot == RETAINED_CHILD_MASK_SLOT;
-    let mut permits = Permits::CULL | Permits::MERGE | Permits::ORDER_BY_RESOURCES;
-    if is_mask {
-        // One command raises the stencil and a later one lowers it again.
-        // Skipping only one of them would clip everything after it.
-        permits -= Permits::CULL;
-    }
-    let bounds = chunk.bounds;
-    CommandTraits {
-        bounds: Some(crate::ui::Rect::new(
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            bounds.height,
-        )),
-        permits,
-        absorbs: absorbed_effects(op, is_mask),
-        retargetable: true,
-    }
-}
-
-/// The group effects one command can apply by itself.
-fn absorbed_effects(op: &PaintOp, is_mask: bool) -> EffectSet {
-    let moved_and_clipped = EffectSet::TRANSLATE | EffectSet::RECT_CLIP;
-    let textured =
-        moved_and_clipped | EffectSet::AFFINE | EffectSet::PROJECTIVE | EffectSet::OPACITY;
-    // A clip inside the command does not move with it.
-    let unless_clipped = |clipped: bool, effects| {
-        if clipped { EffectSet::empty() } else { effects }
-    };
-    match op {
-        // A mask writes no color for an opacity to change.
-        PaintOp::DrawRect(_) if is_mask => moved_and_clipped,
-        PaintOp::DrawRect(_) | PaintOp::PreparedShadow(_) => moved_and_clipped | EffectSet::OPACITY,
-        // The border is drawn over the edge of the fill.
-        PaintOp::PreparedInlineIfcDecoration(op) if op.border.is_some() => moved_and_clipped,
-        PaintOp::PreparedInlineIfcDecoration(_) => moved_and_clipped | EffectSet::OPACITY,
-        // The thumb lies on the track, and each lies on its own shadow.
-        PaintOp::PreparedScrollbarOverlay(_) => moved_and_clipped,
-        // Glyphs can overlap.
-        PaintOp::PreparedText(op) => unless_clipped(
-            op.params.scissor_rect.is_some() || op.params.stencil_clip_id.is_some(),
-            moved_and_clipped,
-        ),
-        PaintOp::PreparedImage(op) => unless_clipped(op.params.scissor_rect.is_some(), textured),
-        PaintOp::PreparedSvg(op) => unless_clipped(op.params.scissor_rect.is_some(), textured),
-        PaintOp::PreparedGpu(op) => unless_clipped(op.params.scissor_rect.is_some(), textured),
-    }
 }

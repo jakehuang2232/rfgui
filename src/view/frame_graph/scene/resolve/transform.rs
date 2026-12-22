@@ -18,21 +18,18 @@ pub(crate) struct ResolvedTransform {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransformClass {
-    /// Equal to the identity bit for bit, except for the translation.
+    /// Moves the plane within itself and does nothing else.
     Translation,
     Affine,
     Projective,
 }
 
 impl TransformClass {
-    /// Compares exactly: a matrix that is almost a translation is not one.
+    /// Compares without a tolerance: a matrix that is almost a translation is
+    /// not one. The sign of a zero does not count.
     pub(crate) fn of(matrix: Mat4) -> Self {
-        let mut rest = matrix;
-        rest.w_axis.x = 0.0;
-        rest.w_axis.y = 0.0;
-        rest.w_axis.z = 0.0;
-        let bits = |matrix: Mat4| matrix.to_cols_array().map(f32::to_bits);
-        if bits(rest) == bits(Mat4::IDENTITY) {
+        let offset = Vec3::new(matrix.w_axis.x, matrix.w_axis.y, 0.0);
+        if matrix == Mat4::from_translation(offset) {
             Self::Translation
         } else if matrix.row(3) == glam::Vec4::W {
             Self::Affine

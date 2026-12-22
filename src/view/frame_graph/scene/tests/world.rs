@@ -1,0 +1,428 @@
+//! Hand-made scenes for the stages after resolving. Elements hand their
+//! state down as recorded components do.
+
+use glam::{Mat4, Vec2, Vec3};
+use rustc_hash::FxHashMap;
+use slotmap::SlotMap;
+
+use crate::ui::Rect;
+use crate::view::base_component::{
+    Rect as LayoutRect, ScrollAxisSnapshot, ScrollbarInteractionWitness, ScrollbarOverlayWitness,
+    ScrollbarPaintStateWitness, Size,
+};
+use crate::view::compositor::property_tree::{
+    ClipBehavior, ClipGeometry, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, EffectNodeId,
+    EffectNodeSnapshot, LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId,
+    ScrollNodeSnapshot, SpatialPositionReference, TransformNodeId, TransformNodeSnapshot,
+    VisualOffsetNodeId, VisualOffsetNodeSnapshot,
+};
+use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame, SnapNodeId};
+use crate::view::frame_graph::scene::isolate::{Isolation, isolate};
+use crate::view::frame_graph::scene::resolve::Resolver;
+use crate::view::frame_graph::scene::resolve::properties::PropertySource;
+use crate::view::frame_graph::scene::snap_chain::{SnapChain, SnapNode};
+use crate::view::frame_graph::scene::targets::{Composite, Draw, Entry, Targets, plan};
+use crate::view::frame_graph::scene::view::View;
+use crate::view::frame_graph::scene::{
+    Command, CommandId, CommandTraits, MaskEdge, OrderItem, Scene, SegmentId,
+};
+use crate::view::frame_graph::schedule::command::{ContentVersion, EffectSet, Permits};
+use crate::view::node_arena::NodeKey;
+
+pub(in crate::view::frame_graph::scene) const VIEW: View = View {
+    scale: 1.0,
+    host_offset: [0.0; 2],
+    incoming_scissor: None,
+    target_size: [800, 600],
+    max_texture_dimension: 8192,
+};
+
+/// A name, for telling commands apart. Masks have none.
+type Name = &'static str;
+
+#[derive(Default)]
+pub(in crate::view::frame_graph::scene) struct World {
+    pub scene: Scene<Name>,
+    pub nodes: Nodes,
+    keys: SlotMap<NodeKey, ()>,
+    chain: SnapChain,
+    elements: FxHashMap<NodeKey, Element>,
+}
+
+/// The property nodes. Take one away to break what refers to it.
+#[derive(Default)]
+pub(in crate::view::frame_graph::scene) struct Nodes {
+    pub transforms: FxHashMap<TransformNodeId, TransformNodeSnapshot>,
+    pub clips: FxHashMap<ClipNodeId, ClipNodeSnapshot>,
+    pub effects: FxHashMap<EffectNodeId, EffectNodeSnapshot>,
+    scrolls: FxHashMap<ScrollNodeId, ScrollNodeSnapshot>,
+    positions: FxHashMap<LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
+    paint_clips: FxHashMap<NodeKey, Option<ClipNodeId>>,
+}
+
+#[derive(Clone, Copy)]
+struct Element {
+    paint: GroupRefs,
+    contents: GroupRefs,
+}
+
+/// What an element does to itself and its contents.
+#[derive(Clone, Copy, Default)]
+pub(in crate::view::frame_graph::scene) struct Style {
+    pub transform: Option<Mat4>,
+    pub opacity: Option<f32>,
+    /// Clips the element itself, instead of every clip around it.
+    pub clip_to_viewport: Option<[u32; 4]>,
+    pub clip_contents: Option<[u32; 4]>,
+    pub scroll: Option<[f32; 2]>,
+    /// Coordinates are relative to this point of another element's frame.
+    pub anchor: Option<(NodeKey, [f32; 2])>,
+}
+
+pub(in crate::view::frame_graph::scene) fn moved_by(x: f32, y: f32) -> Style {
+    Style {
+        transform: Some(Mat4::from_translation(Vec3::new(x, y, 0.0))),
+        ..Style::default()
+    }
+}
+
+pub(in crate::view::frame_graph::scene) fn faded(opacity: f32) -> Style {
+    Style {
+        opacity: Some(opacity),
+        ..Style::default()
+    }
+}
+
+impl World {
+    pub fn element(&mut self, parent: Option<NodeKey>, style: Style) -> NodeKey {
+        let owner = self.keys.insert(());
+        self.chain.insert(
+            SnapNodeId(owner),
+            SnapNode {
+                parent: parent.map(SnapNodeId),
+                frame: None,
+                points: [None; 2],
+            },
+        );
+        let inherited =
+            parent.map_or_else(GroupRefs::default, |parent| self.elements[&parent].contents);
+        let mut paint = GroupRefs {
+            snap: Some(SnapNodeId(owner)),
+            ..inherited
+        };
+        self.nodes.add_position(owner, style.anchor);
+        if style.anchor.is_some() {
+            paint.frame = SegmentFrame::Layout;
+            paint.layout_position = Some(LayoutPositionNodeId(owner));
+        }
+        if let Some(matrix) = style.transform {
+            paint.transform = Some(self.nodes.add_transform(owner, inherited, matrix));
+        }
+        if let Some(opacity) = style.opacity {
+            paint.effect = Some(self.nodes.add_effect(owner, inherited, opacity));
+        }
+        if let Some(scissor) = style.clip_to_viewport {
+            let role = ClipNodeRole::SelfClip;
+            paint.clip = Some(self.nodes.add_clip(owner, role, None, scissor));
+        }
+        let mut contents = paint;
+        if let Some(scissor) = style.clip_contents {
+            let role = ClipNodeRole::ContentsClip;
+            contents.clip = Some(self.nodes.add_clip(owner, role, paint.clip, scissor));
+        }
+        if let Some(offset) = style.scroll {
+            contents.scroll = Some(self.nodes.add_scroll(owner, inherited, offset));
+        }
+        self.nodes.paint_clips.insert(owner, paint.clip);
+        self.elements.insert(owner, Element { paint, contents });
+        owner
+    }
+
+    /// Paints a rectangle that may be culled and takes everything on itself.
+    pub fn paint(&mut self, owner: NodeKey, name: Name, bounds: [f32; 4]) -> CommandId {
+        let segment = self.segment(owner);
+        self.add(segment, name, bounds, None)
+    }
+
+    pub fn mask(&mut self, owner: NodeKey, edge: MaskEdge, bounds: [f32; 4]) -> CommandId {
+        let segment = self.segment(owner);
+        self.add(segment, "", bounds, Some(edge))
+    }
+
+    /// Adds an empty segment to the end of the frame.
+    pub fn segment(&mut self, owner: NodeKey) -> SegmentId {
+        let last = self.last_of(self.scene.root());
+        let groups = self.elements[&owner].paint;
+        let root = self.scene.root();
+        self.scene.insert_segment(root, last, groups).unwrap()
+    }
+
+    pub fn add(
+        &mut self,
+        segment: SegmentId,
+        name: Name,
+        [x, y, width, height]: [f32; 4],
+        mask: Option<MaskEdge>,
+    ) -> CommandId {
+        let permits = Permits::MERGE | Permits::ORDER_BY_RESOURCES;
+        let command = Command {
+            traits: CommandTraits {
+                bounds: Some(Rect::new(x, y, width, height)),
+                permits: if mask.is_some() {
+                    permits
+                } else {
+                    permits | Permits::CULL
+                },
+                absorbs: if mask.is_some() {
+                    EffectSet::TRANSLATE | EffectSet::RECT_CLIP
+                } else {
+                    EffectSet::all()
+                },
+                retargetable: true,
+                mask,
+            },
+            content: ContentVersion::default(),
+            params: name,
+        };
+        let last = self.last_of(segment);
+        self.scene.insert_command(segment, last, command).unwrap()
+    }
+
+    fn last_of(&self, segment: SegmentId) -> Option<OrderItem> {
+        let mut items: Vec<_> = self.scene.paint_order().collect();
+        items.retain(|&item| self.scene.parent(item) == Some(segment));
+        items.pop()
+    }
+
+    pub fn change(&mut self, command: CommandId, change: impl FnOnce(&mut CommandTraits)) {
+        let mut changed = self.scene.command(command).unwrap().clone();
+        change(&mut changed.traits);
+        self.scene.update_content(command, changed).unwrap();
+    }
+
+    pub fn isolation(&mut self, view: &View) -> Isolation {
+        self.run(view).0
+    }
+
+    pub fn targets(&mut self, view: &View) -> Targets {
+        self.run(view).1
+    }
+
+    /// Any command called "solid" fades exactly.
+    pub fn run(&mut self, view: &View) -> (Isolation, Targets) {
+        self.scene.set_snap_chain(self.chain.clone());
+        let mut resolver = Resolver::new(&self.nodes, self.scene.snap_chain(), view.scale);
+        let isolation = isolate(&self.scene, &mut resolver, view, |lone| {
+            lone.command.params == "solid"
+        });
+        let targets = plan(&self.scene, &mut resolver, view, &isolation);
+        (isolation, targets)
+    }
+
+    /// The commands in the order they are drawn. `[ ]` is a target, `( )` a
+    /// mask, and `< >` a layer for masks that did not fit.
+    pub fn outline(&self, targets: &Targets) -> String {
+        self.outline_of(targets, &targets.root)
+    }
+
+    fn outline_of(&self, targets: &Targets, entries: &[Entry]) -> String {
+        let entries = entries.iter().map(|entry| match entry {
+            Entry::Draw(draw) => self.scene.command(draw.command).unwrap().params.into(),
+            Entry::PushMask(_) => "(".into(),
+            Entry::PopMask(_) => ")".into(),
+            Entry::Composite(composite) => {
+                let mut all = targets.targets.iter();
+                let target = all.find(|target| target.key == composite.target);
+                let inside = self.outline_of(targets, &target.unwrap().entries);
+                format!("[{inside}]")
+            }
+            Entry::Layer(layer) => format!("<{}>", self.outline_of(targets, &layer.entries)),
+        });
+        entries.collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// How `command` is drawn, wherever that is.
+pub(in crate::view::frame_graph::scene) fn drawn(targets: &Targets, command: CommandId) -> Draw {
+    let lists = targets.targets.iter().map(|target| &target.entries);
+    let mut draws = lists.chain([&targets.root]).flatten();
+    let draw = draws.find_map(|entry| match entry {
+        Entry::Draw(draw) if draw.command == command => Some(*draw),
+        _ => None,
+    });
+    draw.unwrap()
+}
+
+pub(in crate::view::frame_graph::scene) fn composites(entries: &[Entry]) -> Vec<Composite> {
+    let composites = entries.iter().filter_map(|entry| match entry {
+        Entry::Composite(composite) => Some(*composite),
+        _ => None,
+    });
+    composites.collect()
+}
+
+impl Nodes {
+    fn add_position(&mut self, owner: NodeKey, anchor: Option<(NodeKey, [f32; 2])>) {
+        let (reference, at) = match anchor {
+            Some((anchor, at)) => (SpatialPositionReference::Anchor(anchor), at),
+            None => (SpatialPositionReference::Viewport, [0.0; 2]),
+        };
+        self.positions.insert(
+            LayoutPositionNodeId(owner),
+            LayoutPositionNodeSnapshot {
+                id: LayoutPositionNodeId(owner),
+                owner,
+                reference,
+                reference_scroll: None,
+                translation_at_scroll_zero: at.into(),
+                child_reference_offset_at_scroll_zero: [0.0; 2].into(),
+                generation: 1,
+            },
+        );
+    }
+
+    fn add_transform(
+        &mut self,
+        owner: NodeKey,
+        inherited: GroupRefs,
+        local_matrix: Mat4,
+    ) -> TransformNodeId {
+        let id = TransformNodeId(owner);
+        self.transforms.insert(
+            id,
+            TransformNodeSnapshot {
+                id,
+                owner,
+                parent: inherited.transform,
+                local_matrix,
+                local_origin: Vec3::ZERO,
+                local_generation: 1,
+                generation: 1,
+            },
+        );
+        id
+    }
+
+    fn add_effect(&mut self, owner: NodeKey, inherited: GroupRefs, opacity: f32) -> EffectNodeId {
+        let id = EffectNodeId(owner);
+        self.effects.insert(
+            id,
+            EffectNodeSnapshot {
+                id,
+                owner,
+                parent: inherited.effect,
+                opacity,
+                generation: 1,
+            },
+        );
+        id
+    }
+
+    fn add_clip(
+        &mut self,
+        owner: NodeKey,
+        role: ClipNodeRole,
+        parent: Option<ClipNodeId>,
+        scissor: [u32; 4],
+    ) -> ClipNodeId {
+        let id = ClipNodeId { owner, role };
+        self.clips.insert(
+            id,
+            ClipNodeSnapshot {
+                id,
+                owner,
+                parent,
+                geometry: ClipGeometry::Viewport(scissor),
+                behavior: match role {
+                    ClipNodeRole::SelfClip => ClipBehavior::Replace,
+                    ClipNodeRole::ContentsClip => ClipBehavior::Intersect,
+                },
+                generation: 1,
+            },
+        );
+        id
+    }
+
+    fn add_scroll(
+        &mut self,
+        owner: NodeKey,
+        inherited: GroupRefs,
+        offset: [f32; 2],
+    ) -> ScrollNodeId {
+        let id = ScrollNodeId(owner);
+        let empty = LayoutRect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        self.scrolls.insert(
+            id,
+            ScrollNodeSnapshot {
+                id,
+                owner,
+                parent: inherited.scroll,
+                offset: Vec2::from(offset),
+                configured_axis: ScrollAxisSnapshot::Both,
+                viewport: empty,
+                content_size: Size {
+                    width: 0.0,
+                    height: 0.0,
+                },
+                layout_content_bounds_at_zero: empty,
+                scrollbar_overlay: ScrollbarOverlayWitness {
+                    vertical_track: None,
+                    vertical_thumb: None,
+                    horizontal_track: None,
+                    horizontal_thumb: None,
+                    interaction: ScrollbarInteractionWitness {
+                        hovered: false,
+                        dragging_axis: None,
+                        has_interaction_timestamp: false,
+                    },
+                    paint_state: ScrollbarPaintStateWitness::NotPaintable,
+                    sampled_alpha: 0.0,
+                    shadow_blur_radius: 0.0,
+                },
+                generation: 1,
+            },
+        );
+        id
+    }
+}
+
+impl PropertySource for Nodes {
+    fn transform(&self, id: TransformNodeId) -> Option<TransformNodeSnapshot> {
+        self.transforms.get(&id).copied()
+    }
+
+    fn clip(&self, id: ClipNodeId) -> Option<ClipNodeSnapshot> {
+        self.clips.get(&id).copied()
+    }
+
+    fn effect(&self, id: EffectNodeId) -> Option<EffectNodeSnapshot> {
+        self.effects.get(&id).copied()
+    }
+
+    fn scroll(&self, id: ScrollNodeId) -> Option<ScrollNodeSnapshot> {
+        self.scrolls.get(&id).copied()
+    }
+
+    fn layout_position(&self, id: LayoutPositionNodeId) -> Option<LayoutPositionNodeSnapshot> {
+        self.positions.get(&id).copied()
+    }
+
+    fn visual_offset(&self, id: VisualOffsetNodeId) -> Option<VisualOffsetNodeSnapshot> {
+        Some(VisualOffsetNodeSnapshot {
+            id,
+            owner: id.0,
+            parent: None,
+            offset: Vec2::ZERO,
+            generation: 1,
+        })
+    }
+
+    fn paint_clip(&self, owner: NodeKey) -> Option<Option<ClipNodeId>> {
+        self.paint_clips.get(&owner).copied()
+    }
+}

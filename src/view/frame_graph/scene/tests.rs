@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) mod world;
+
 fn command(params: u32) -> Command<u32> {
     Command {
         traits: CommandTraits {
@@ -7,6 +9,7 @@ fn command(params: u32) -> Command<u32> {
             permits: Permits::empty(),
             absorbs: EffectSet::empty(),
             retargetable: true,
+            mask: None,
         },
         content: ContentVersion::default(),
         params,

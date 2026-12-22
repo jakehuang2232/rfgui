@@ -1,5 +1,6 @@
 //! Where owners meet the pixel grid. This chain follows the component tree,
-//! not the paint order.
+//! not the paint order. Every owner has a node, with or without snap points,
+//! so the chain also says which owner is inside which.
 
 use rustc_hash::FxHashMap;
 

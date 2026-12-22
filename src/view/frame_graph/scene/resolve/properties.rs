@@ -8,6 +8,7 @@ use crate::view::compositor::property_tree::{
     LayoutPositionNodeSnapshot, ScrollNodeId, ScrollNodeSnapshot, TransformNodeId,
     TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
+use crate::view::node_arena::NodeKey;
 
 /// Where a [`super::Resolver`] finds the property nodes of its frame.
 pub(crate) trait PropertySource {
@@ -17,6 +18,10 @@ pub(crate) trait PropertySource {
     fn scroll(&self, id: ScrollNodeId) -> Option<ScrollNodeSnapshot>;
     fn layout_position(&self, id: LayoutPositionNodeId) -> Option<LayoutPositionNodeSnapshot>;
     fn visual_offset(&self, id: VisualOffsetNodeId) -> Option<VisualOffsetNodeSnapshot>;
+    /// The clip the owner itself paints under, which is `None` for an unknown
+    /// owner. What an owner contains can escape that clip, so it cannot be
+    /// read off the clips of its contents.
+    fn paint_clip(&self, owner: NodeKey) -> Option<Option<ClipNodeId>>;
 }
 
 impl PropertySource for PropertyTrees {
@@ -42,6 +47,10 @@ impl PropertySource for PropertyTrees {
 
     fn visual_offset(&self, id: VisualOffsetNodeId) -> Option<VisualOffsetNodeSnapshot> {
         self.visual_offset_snapshot_for(id)
+    }
+
+    fn paint_clip(&self, owner: NodeKey) -> Option<Option<ClipNodeId>> {
+        self.paint_state_for(owner).map(|state| state.clip)
     }
 }
 

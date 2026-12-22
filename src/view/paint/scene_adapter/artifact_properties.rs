@@ -9,6 +9,7 @@ use crate::view::compositor::property_tree::{
     TransformNodeSnapshot, VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::frame_graph::scene::resolve::properties::PropertySource;
+use crate::view::node_arena::NodeKey;
 use crate::view::paint::PaintArtifact;
 
 pub(crate) struct ArtifactProperties {
@@ -18,6 +19,7 @@ pub(crate) struct ArtifactProperties {
     scrolls: FxHashMap<ScrollNodeId, ScrollNodeSnapshot>,
     layout_positions: FxHashMap<LayoutPositionNodeId, LayoutPositionNodeSnapshot>,
     visual_offsets: FxHashMap<VisualOffsetNodeId, VisualOffsetNodeSnapshot>,
+    paint_clips: FxHashMap<NodeKey, Option<ClipNodeId>>,
 }
 
 impl ArtifactProperties {
@@ -29,6 +31,11 @@ impl ArtifactProperties {
             scrolls: by_id(&artifact.scroll_nodes, |node| node.id),
             layout_positions: by_id(&artifact.layout_position_nodes, |node| node.id),
             visual_offsets: by_id(&artifact.visual_offset_nodes, |node| node.id),
+            paint_clips: artifact
+                .owner_property_states
+                .iter()
+                .map(|state| (state.owner, state.paint.clip))
+                .collect(),
         }
     }
 }
@@ -60,5 +67,9 @@ impl PropertySource for ArtifactProperties {
 
     fn visual_offset(&self, id: VisualOffsetNodeId) -> Option<VisualOffsetNodeSnapshot> {
         self.visual_offsets.get(&id).copied()
+    }
+
+    fn paint_clip(&self, owner: NodeKey) -> Option<Option<ClipNodeId>> {
+        self.paint_clips.get(&owner).copied()
     }
 }
