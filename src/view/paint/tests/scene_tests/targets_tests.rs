@@ -4,14 +4,9 @@ use super::planner::{Plans, assert_same_targets, view};
 use super::resolve_tests::{HOST_OFFSETS, INCOMING, SCALES, recordings};
 use super::*;
 use crate::style::{Angle, BorderRadius, Rotate, Scale, TransformOrigin};
-use crate::view::compositor::property_tree::{ClipGeometry, TransformNodeId};
+use crate::view::compositor::property_tree::ClipGeometry;
 use crate::view::frame_graph::scene::isolate::{Decision, LayerGroup};
-use crate::view::frame_graph::scene::resolve::Resolver;
-use crate::view::frame_graph::scene::targets::Entry;
-use crate::view::paint::compiler::{
-    ArtifactSurfaceCompositeGeometryStamp, RetainedSurfaceRasterRole,
-};
-use crate::view::paint::scene_adapter::artifact_properties::ArtifactProperties;
+use crate::view::paint::compiler::RetainedSurfaceRasterRole;
 use crate::view::paint::tests::retained_acceptance_fixtures::{element, style};
 use crate::view::viewport::Viewport;
 
@@ -250,10 +245,9 @@ fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]
     });
 }
 
-/// Whether late content is in a group it does not escape from: nothing clips
-/// the group, or the content is late inside of late content. The planner draws
-/// all of such a group where it first appears. Now what is painted late stays
-/// late.
+/// Whether late content is in a group it does not escape from, as nothing
+/// clips the group. The planner draws all of such a group where it first
+/// appears. Now what is painted late stays late.
 fn paints_late_in_a_group(artifact: &PaintArtifact) -> bool {
     let clip = |id| artifact.clip_nodes.iter().find(|clip| clip.id == id);
     let above = |owner| {
@@ -274,7 +268,7 @@ fn paints_late_in_a_group(artifact: &PaintArtifact) -> bool {
             let state = state(owner);
             let transforms = state.transform.is_some_and(|id| id.0 == owner);
             let fades = state.effect.is_some_and(|id| id.0 == owner);
-            (transforms || fades) && (state.clip.is_none() || replace.parent.is_some())
+            (transforms || fades) && state.clip.is_none()
         })
     })
 }
@@ -282,7 +276,8 @@ fn paints_late_in_a_group(artifact: &PaintArtifact) -> bool {
 #[test]
 fn random_trees_get_the_planners_targets() {
     let mut compared = 0;
-    for seed in 0..40 {
+    // In 124, all that some nested groups hold escapes them.
+    for seed in (0..40).chain([124]) {
         let artifact = random_tree(&mut Random(seed));
         if !paints_late_in_a_group(&artifact) {
             compare(&format!("seed {seed}"), &artifact);
@@ -391,11 +386,17 @@ fn late_content_of_a_clipped_group_composites_as_the_planner_does() {
 }
 
 /// An element that only moves another one, and does not even have an empty
-/// chunk. The planner folds it, but leaves its translation to the matrix of a
-/// transform inside, which does not contain it.
+/// chunk. The planner folds it into what is inside.
 #[test]
-fn the_planner_loses_a_translation_around_another_transform() {
-    let plans = |inner: fn(&mut Style)| {
+fn a_folded_translation_moves_what_is_inside() {
+    let turned = |style: &mut Style| {
+        style.set_transform(Transform::new([Rotate::z(Angle::deg(30.0))]));
+    };
+    let faded = |style: &mut Style| {
+        style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
+        style.set_border_radius(BorderRadius::uniform(Length::px(5.0)));
+    };
+    for inner in [turned as fn(&mut Style), faded] {
         let mut tree = Tree::new();
         let mut shell = style([100.0, 80.0], Some([20.0, 10.0]), None);
         let shift = Translate::xy(Length::px(40.0), Length::px(24.0));
@@ -409,46 +410,10 @@ fn the_planner_loses_a_translation_around_another_transform() {
         let chunks = artifact.chunks.iter().filter(|chunk| chunk.owner != shell);
         artifact.chunks = chunks.cloned().collect();
         renumber(&mut artifact);
-        let adapter = resolve_tests::adapted(&artifact);
-        let properties = ArtifactProperties::new(&artifact);
-        let mut resolver = Resolver::new(&properties, adapter.scene().snap_chain(), 1.0);
-        let moved = resolver
-            .transform(TransformNodeId(shell))
-            .unwrap()
-            .matrix
-            .w_axis;
         let plans = Plans::new("shell", &artifact, view(1.0, [0.0; 2], None));
-        let [node] = plans.old.nodes() else {
-            panic!("the planner folds the shell");
-        };
-        let (ArtifactSurfaceCompositeGeometryStamp::Transform {
-            destination_bounds_bits: old,
-            ..
-        }
-        | ArtifactSurfaceCompositeGeometryStamp::Effect {
-            destination_bounds_bits: old,
-            ..
-        }
-        | ArtifactSurfaceCompositeGeometryStamp::ScrollContent {
-            destination_bounds_bits: old,
-            ..
-        }) = node.geometry();
-        let new = plans.new.root.iter().find_map(|entry| match entry {
-            Entry::Composite(composite) => Some(composite.destination),
-            _ => None,
-        });
-        ([moved.x, moved.y], old.map(f32::from_bits), new.unwrap())
-    };
-    let (_, old, new) = plans(|style| {
-        style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
-        style.set_border_radius(BorderRadius::uniform(Length::px(5.0)));
-    });
-    assert_eq!(new, old);
-    let (moved, [x, y, width, height], new) = plans(|style| {
-        style.set_transform(Transform::new([Rotate::z(Angle::deg(30.0))]));
-    });
-    assert!(moved[0] != 0.0 && moved[1] != 0.0);
-    assert_eq!(new, [x + moved[0], y + moved[1], width, height]);
+        assert_eq!(plans.old.nodes().len(), 1, "the planner folds the shell");
+        compare("shell", &artifact);
+    }
 }
 
 /// Makes the commands consecutive again after chunks were taken out.

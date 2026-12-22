@@ -1819,6 +1819,7 @@ fn add_escape_surfaces(
             continue;
         }
         let owner_path = artifact_owner_path(&inputs.owners, chunk.owner)?;
+        let excluded_scrolls = inputs.scroll_scopes.excluded_at(chunk_index, None);
         let walk = walk_artifact_surface_path(
             chunk.properties,
             &owner_path,
@@ -1826,7 +1827,7 @@ fn add_escape_surfaces(
             &inputs.snapshots,
             &artifact_clips,
             ArtifactSurfaceWalkMode::ChunkCoverage,
-            &inputs.scroll_scopes.excluded_at(chunk_index, None),
+            &excluded_scrolls,
             &owner_clips,
             Some((&scopes, chunk_index)),
         )?;
@@ -1842,13 +1843,24 @@ fn add_escape_surfaces(
                 .get(&kind)
                 .map(|id| nodes[id.index()])
                 .ok_or(SurfaceDagError::MissingArtifactTransition { kind })?;
-            let receiver = match original.receiver {
-                SurfaceDagTargetId::Surface(parent) => copies
-                    .get(&(nodes[parent.index()].kind, escape))
-                    .copied()
-                    .map_or(original.receiver, SurfaceDagTargetId::Surface),
-                root @ SurfaceDagTargetId::SceneRoot(_) => root,
-            };
+            let mut receiver = original.receiver;
+            while let SurfaceDagTargetId::Surface(parent) = receiver {
+                let parent = nodes[parent.index()];
+                if let Some(copy) = copies.get(&(parent.kind, escape)) {
+                    receiver = SurfaceDagTargetId::Surface(*copy);
+                    break;
+                }
+                // The original may composite into a scroll's raster. Content
+                // painted after that scroll's children are done is not in it.
+                match parent.kind {
+                    SurfaceDagNodeKind::ScrollContent { scroll, .. }
+                        if excluded_scrolls.contains(&scroll) =>
+                    {
+                        receiver = parent.receiver;
+                    }
+                    _ => break,
+                }
+            }
             let index = nodes.len();
             let id = SurfaceDagNodeId(
                 u32::try_from(index)

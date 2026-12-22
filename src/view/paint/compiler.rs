@@ -3295,6 +3295,30 @@ fn surface_composite_geometry(
     }
 }
 
+/// The translation of the transform folded into a surface, if one is. A
+/// surface folds one boundary at most.
+fn folded_transform_translation(
+    folded_boundaries: &[SurfaceDagNodeId],
+    surface_dag: &SurfaceDag,
+) -> [f32; 2] {
+    folded_boundaries
+        .first()
+        .and_then(|boundary| surface_dag.nodes().get(boundary.index()))
+        .filter(|node| matches!(node.kind(), SurfaceDagNodeKind::Transform(_)))
+        .and_then(|node| node.transfer())
+        .map_or([0.0; 2], |transfer| {
+            transfer.composite_translation_bits.map(f32::from_bits)
+        })
+}
+
+/// `matrix` followed by a move.
+fn moved_matrix(matrix: glam::Mat4, [x, y]: [f32; 2]) -> glam::Mat4 {
+    if [x, y] == [0.0; 2] {
+        return matrix;
+    }
+    glam::Mat4::from_translation(glam::Vec3::new(x, y, 0.0)) * matrix
+}
+
 fn fold_materialized_composite_boundaries(
     mut geometry: ArtifactSurfaceCompositeGeometryStamp,
     folded_boundaries: &[SurfaceDagNodeId],
@@ -3315,28 +3339,36 @@ fn fold_materialized_composite_boundaries(
         .ok_or(ArtifactSurfaceRasterPlanError::InvalidSurfaceBounds(
             boundary,
         ))?;
-    // Transform geometry already resolves its accumulated viewport matrix
-    // against the final receiver. Other geometry carries only local placement.
-    if !matches!(
-        geometry,
-        ArtifactSurfaceCompositeGeometryStamp::Transform { .. }
-    ) {
-        let delta = transfer.composite_translation_bits.map(f32::from_bits);
-        let destination = match &mut geometry {
-            ArtifactSurfaceCompositeGeometryStamp::Effect {
-                destination_bounds_bits,
-                ..
-            }
-            | ArtifactSurfaceCompositeGeometryStamp::ScrollContent {
-                destination_bounds_bits,
-                ..
-            } => destination_bounds_bits,
-            ArtifactSurfaceCompositeGeometryStamp::Transform { .. } => unreachable!(),
-        };
-        *destination = translated_bounds_bits(*destination, delta).ok_or(
-            ArtifactSurfaceRasterPlanError::InvalidSurfaceBounds(boundary),
-        )?;
-    }
+    let (destination, delta) = match &mut geometry {
+        ArtifactSurfaceCompositeGeometryStamp::Effect {
+            destination_bounds_bits,
+            ..
+        }
+        | ArtifactSurfaceCompositeGeometryStamp::ScrollContent {
+            destination_bounds_bits,
+            ..
+        } => (
+            destination_bounds_bits,
+            transfer.composite_translation_bits.map(f32::from_bits),
+        ),
+        // A transform's matrix already maps layout positions the content of a
+        // folded scroll scrolled to, but holds no other transform.
+        ArtifactSurfaceCompositeGeometryStamp::Transform {
+            destination_bounds_bits,
+            receiver_transform_bits,
+            ..
+        } => {
+            let delta = folded_transform_translation(folded_boundaries, surface_dag);
+            let matrix = glam::Mat4::from_cols_array(&receiver_transform_bits.map(f32::from_bits));
+            *receiver_transform_bits = moved_matrix(matrix, delta)
+                .to_cols_array()
+                .map(f32::to_bits);
+            (destination_bounds_bits, delta)
+        }
+    };
+    *destination = translated_bounds_bits(*destination, delta).ok_or(
+        ArtifactSurfaceRasterPlanError::InvalidSurfaceBounds(boundary),
+    )?;
     // The composite clip already runs through the folded boundary's clips:
     // it starts at this surface's own boundary and the receiver keeps what
     // lies inside its raster.
@@ -3920,14 +3952,21 @@ fn prepare_artifact_surface_raster_plan_from_program(
             // The child's matrix moves into this raster's space with
             // `base_delta`, as its destination does.
             let receiver_transform = match child_node.kind() {
-                SurfaceDagNodeKind::Transform(transform) => Some(
+                SurfaceDagNodeKind::Transform(transform) => {
+                    let folded = program
+                        .execution_order
+                        .folded_boundaries(child_execution)
+                        .map_or([0.0; 2], |folded| {
+                            folded_transform_translation(folded, &program.surface_dag)
+                        });
                     program
                         .spatial
                         .owner_transform_moved_by(transform, base_delta)
+                        .map(|matrix| Some(moved_matrix(matrix, folded)))
                         .ok_or(ArtifactSurfaceRasterPlanError::MissingSurfaceSnapshot(
                             child.source,
-                        ))?,
-                ),
+                        ))?
+                }
                 SurfaceDagNodeKind::Effect(_) | SurfaceDagNodeKind::ScrollContent { .. } => None,
             };
             child
@@ -3997,11 +4036,18 @@ fn prepare_artifact_surface_raster_plan_from_program(
                 )?
             }
             SurfaceDagExecutionTargetId::Surface(_) => {
-                if node.geometry.finalized().is_none() {
-                    return Err(ArtifactSurfaceRasterPlanError::InvalidRasterOrigin(
-                        node.source,
-                    ));
+                if node.geometry.finalized().is_some() {
+                    continue;
                 }
+                // Nothing composites a surface that holds nothing, as when all
+                // of its content escaped to a copy. It keeps its geometry.
+                node.steps
+                    .is_empty()
+                    .then(|| node.geometry.finalize_scene_root())
+                    .flatten()
+                    .ok_or(ArtifactSurfaceRasterPlanError::InvalidRasterOrigin(
+                        node.source,
+                    ))?;
             }
         }
     }

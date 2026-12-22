@@ -2078,8 +2078,13 @@ impl PropertyTrees {
                 owner: key,
                 role: ClipNodeRole::SelfClip,
             };
+            // What is deferred to the root viewport escapes every clip around
+            // it. Only without a parent does its clip say so.
+            let parent = inherited
+                .clip
+                .filter(|_| !node.element.is_deferred_to_root_viewport_render());
             let previous = self.clips.get(&id).copied();
-            let parent_changed = previous.is_some_and(|node| node.parent != inherited.clip);
+            let parent_changed = previous.is_some_and(|node| node.parent != parent);
             let changed = previous.is_none_or(|node| {
                 parent_changed
                     || node.geometry != geometry
@@ -2097,7 +2102,7 @@ impl PropertyTrees {
                     id,
                     ClipNode {
                         owner: key,
-                        parent: inherited.clip,
+                        parent,
                         geometry,
                         behavior: ClipBehavior::Replace,
                         generation,
