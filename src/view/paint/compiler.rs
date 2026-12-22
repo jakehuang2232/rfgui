@@ -1510,7 +1510,7 @@ fn append_bounds(accumulated: &mut Option<[u32; 4]>, next: [u32; 4]) -> Option<(
 /// applies it only to paint and composite edges landing in the scene root;
 /// detached raster content remains host-independent.
 #[derive(Clone, Debug)]
-struct ArtifactSurfaceHostPlacementProjection {
+pub(super) struct ArtifactSurfaceHostPlacementProjection {
     owners: std::sync::Arc<[super::OwnerSnapPoints]>,
     // Shared only by clones of this exact immutable owner snap program.
     // Host offset is the remaining input; successful resolution is cached once.
@@ -1526,7 +1526,7 @@ struct HostPlacementResolutionMemo {
 }
 
 #[derive(Clone, Debug)]
-struct ResolvedArtifactSurfaceHostPlacement {
+pub(super) struct ResolvedArtifactSurfaceHostPlacement {
     /// Per owner, the host offset's change to the owner's snapped paint
     /// offset; zero for a zero host.
     host_delta_bits: std::sync::Arc<FxHashMap<NodeKey, [u32; 2]>>,
@@ -1535,14 +1535,14 @@ struct ResolvedArtifactSurfaceHostPlacement {
 }
 
 impl ArtifactSurfaceHostPlacementProjection {
-    fn new(spatial: &super::ArtifactSpatialProjection) -> Self {
+    pub(super) fn new(spatial: &super::ArtifactSpatialProjection) -> Self {
         Self {
             owners: spatial.owner_snap_points().clone(),
             resolved: Default::default(),
         }
     }
 
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         host_paint_offset: [f32; 2],
         scale_factor: f32,
@@ -1608,7 +1608,7 @@ impl ArtifactSurfaceHostPlacementProjection {
 }
 
 impl ResolvedArtifactSurfaceHostPlacement {
-    fn owner_paint_offset(&self, owner: NodeKey) -> Option<[f32; 2]> {
+    pub(super) fn owner_paint_offset(&self, owner: NodeKey) -> Option<[f32; 2]> {
         self.host_delta_bits
             .get(&owner)
             .copied()
@@ -4680,7 +4680,7 @@ fn emit_artifact_surface_paint_op(
 /// `Replace` self clip begins at decoration/media.  Keeping this proof strict
 /// prevents a fragmented or incomplete clip store from silently changing
 /// paint order.
-fn exact_self_clip_shadow_prefix_len(
+pub(super) fn exact_self_clip_shadow_prefix_len(
     artifact: &PaintArtifact,
     chunk: &super::PaintChunk,
 ) -> Option<usize> {
@@ -4980,7 +4980,7 @@ pub(crate) fn localize_artifact_surface_op_in_place(
     }
 }
 
-fn neutralize_artifact_surface_opacity(
+pub(super) fn neutralize_artifact_surface_opacity(
     op: PaintOp,
 ) -> Result<PaintOp, ArtifactSurfaceLocalizationError> {
     // The recorder bakes an owner-local effect into every opacity carrier.

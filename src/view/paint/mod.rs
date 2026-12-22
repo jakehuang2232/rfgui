@@ -12,6 +12,8 @@ mod frame_recorder;
 mod property_transition;
 mod recorder;
 mod recording_context;
+#[allow(dead_code, reason = "frames are still planned from the recording")]
+pub(crate) mod scene_adapter;
 mod shared_sequence;
 mod spatial_projection;
 pub(crate) use spatial_projection::{

@@ -4,6 +4,8 @@ mod frame_graph;
 #[allow(dead_code, reason = "frames still draw with passes only")]
 pub(crate) mod render_command;
 mod render_node;
+#[allow(dead_code, reason = "frames are still planned from the recording")]
+pub(crate) mod scene;
 #[allow(dead_code, reason = "the frame graph still schedules passes itself")]
 pub(crate) mod schedule;
 pub mod slot;

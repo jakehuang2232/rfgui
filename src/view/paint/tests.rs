@@ -2602,6 +2602,7 @@ mod owning_inline_root_tests;
 mod plain_text_area_preedit_tests;
 mod plain_text_area_tests;
 mod prepared_image_tests;
+mod scene_tests;
 
 mod stage_a_artifact_contract_tests;
 mod stage_a_producer_independence_tests;

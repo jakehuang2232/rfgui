@@ -12,14 +12,14 @@ use crate::view::test_support::get_element_mut;
 
 const HOST: [f32; 2] = [420.0, 360.0];
 
-struct Moved {
+pub(super) struct Moved {
     arena: NodeArena,
     host: NodeKey,
     roots: Vec<NodeKey>,
     viewport: crate::view::viewport::Viewport,
 }
 
-fn hosted(scene: Scene) -> Moved {
+pub(super) fn hosted(scene: Scene) -> Moved {
     let fixture = unlaid_out_fixture(scene);
     let mut arena = fixture.arena;
     let host = commit_element(
@@ -39,7 +39,7 @@ fn hosted(scene: Scene) -> Moved {
 }
 
 impl Moved {
-    fn place(&mut self, at: [f32; 2]) -> (PropertyTrees, PaintArtifact) {
+    pub(super) fn place(&mut self, at: [f32; 2]) -> (PropertyTrees, PaintArtifact) {
         for &root in &self.roots {
             let size = {
                 let node = self.arena.get(root).unwrap();
