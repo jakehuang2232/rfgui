@@ -857,6 +857,41 @@ impl Element {
         }
     }
 
+    /// Whether `value` is what the element draws `field` with now.
+    pub(crate) fn draws_style_value(&self, field: StyleField, value: &StyleValue) -> bool {
+        let is_color =
+            |drawn: &dyn ColorLike, color: &Color| drawn.to_rgba_u8() == color.to_rgba_u8();
+        match (field, value) {
+            (StyleField::Opacity, StyleValue::Scalar(value)) => self.opacity == *value,
+            (StyleField::BorderRadius, StyleValue::Scalar(value)) => self.border_radius == *value,
+            (StyleField::BackgroundColor, StyleValue::Color(color)) => {
+                is_color(self.background_color.as_ref(), color)
+            }
+            (StyleField::Color, StyleValue::Color(color)) => self.foreground_color == *color,
+            (StyleField::BorderTopColor, StyleValue::Color(color)) => {
+                is_color(self.border_colors.top.as_ref(), color)
+            }
+            (StyleField::BorderRightColor, StyleValue::Color(color)) => {
+                is_color(self.border_colors.right.as_ref(), color)
+            }
+            (StyleField::BorderBottomColor, StyleValue::Color(color)) => {
+                is_color(self.border_colors.bottom.as_ref(), color)
+            }
+            (StyleField::BorderLeftColor, StyleValue::Color(color)) => {
+                is_color(self.border_colors.left.as_ref(), color)
+            }
+            (StyleField::BoxShadow, StyleValue::BoxShadow(shadows)) => self.box_shadows == *shadows,
+            (StyleField::Transform, StyleValue::Transform(transform)) => {
+                self.transform == *transform
+            }
+            (StyleField::TransformOrigin, StyleValue::TransformOrigin(origin)) => {
+                self.transform_origin == *origin
+            }
+            (field, StyleValue::Length(length)) => self.box_lengths.get(field) == Some(*length),
+            _ => false,
+        }
+    }
+
     /// Writes one sampled padding, border width or gap. Layout resolves it,
     /// so the element lays out again.
     pub(crate) fn set_box_length_sample_with_invalidation(

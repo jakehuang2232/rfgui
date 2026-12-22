@@ -532,6 +532,13 @@ impl Viewport {
             &style_samples,
             &animation_style_samples,
         );
+        let samples = style_samples.iter().chain(&animation_style_samples);
+        self.transitions.radius_samples.clear();
+        self.transitions.radius_samples.extend(
+            samples
+                .filter(|sample| sample.field == StyleField::BorderRadius)
+                .cloned(),
+        );
         for sample in style_samples {
             for &root_key in root_keys.iter().rev() {
                 if crate::view::viewport::transitions_tick::set_style_field_by_id(
@@ -634,6 +641,20 @@ impl Viewport {
                 || visual_result.keep_running
                 || layout_result.keep_running,
             relayout_required,
+        }
+    }
+
+    /// Draws this frame's sampled corner radii again, after a layout that
+    /// resolved those of the style.
+    pub(super) fn restore_sampled_radii(&mut self) {
+        for sample in &self.transitions.radius_samples {
+            let arena = &mut self.scene.node_arena;
+            let (target, field) = (sample.target, sample.field);
+            for &root_key in self.scene.ui_root_keys.iter().rev() {
+                if set_style_field_by_id(arena, root_key, target, field, sample.value.clone()) {
+                    break;
+                }
+            }
         }
     }
 
@@ -1357,6 +1378,11 @@ fn set_arena_dirty_style_field_by_id(
             let Some(element) = element.as_any_mut().downcast_mut::<Element>() else {
                 return false;
             };
+            if element.draws_style_value(field, value) {
+                // A track that waits out its delay writes the same value
+                // every frame.
+                return true;
+            }
             match (field, value) {
                 (StyleField::Opacity, StyleValue::Scalar(value)) => {
                     element.set_opacity_with_invalidation(*value, cx);

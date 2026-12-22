@@ -153,8 +153,10 @@ impl Viewport {
     /// frame. Resource-backed hosts were already frozen by the first pass, so
     /// repeating the arena sync here could mix two async resource generations
     /// (and even two child-slot topologies) in one frame.
-    fn run_relayout_pass(&mut self) -> LayoutPassResult {
-        self.run_layout_pass_with_registered_sync(false)
+    pub(super) fn run_relayout_pass(&mut self) -> LayoutPassResult {
+        let result = self.run_layout_pass_with_registered_sync(false);
+        self.restore_sampled_radii();
+        result
     }
 
     fn run_layout_pass_with_registered_sync(

@@ -103,15 +103,13 @@ impl Text {
     ) -> bool {
         match (field, value) {
             (StyleField::Color, StyleValue::Color(color)) => {
-                self.color = Box::new(*color);
-                self.mark_drawn_color_dirty();
+                if self.color.to_rgba_u8() != color.to_rgba_u8() {
+                    self.color = Box::new(*color);
+                    self.mark_drawn_color_dirty();
+                }
             }
             (StyleField::Opacity, StyleValue::Scalar(opacity)) => {
-                self.opacity = *opacity;
-                self.dirty_flags = self
-                    .dirty_flags
-                    .union(DirtyFlags::PAINT)
-                    .union(DirtyFlags::COMPOSITE);
+                self.set_opacity(*opacity);
             }
             (StyleField::Transform, StyleValue::Transform(transform)) => {
                 self.set_transform(transform.clone());

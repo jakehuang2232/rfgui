@@ -12,6 +12,7 @@ mod dirty;
 mod interaction;
 mod layout_transition_frame_tests;
 mod placement;
+mod transition_delay_tests;
 
 mod update_pipeline_tests;
 

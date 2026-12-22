@@ -506,6 +506,9 @@ struct TransitionRuntime {
     /// Whose opacity the last frame sampled in the middle of a transition or
     /// an animation.
     fading_targets: FxHashSet<TrackTarget>,
+    /// This frame's sampled corner radii, which a later layout of the same
+    /// frame resolves anew.
+    radius_samples: Vec<crate::transition::StyleSample>,
     scroll_transition: ScrollTransition,
     last_transition_tick: Option<Instant>,
     transition_epoch: Option<Instant>,
@@ -535,6 +538,7 @@ impl TransitionRuntime {
             style_transition_plugin: StyleTransitionPlugin::new(),
             animation_plugin: AnimationPlugin::new(),
             fading_targets: FxHashSet::default(),
+            radius_samples: Vec::new(),
             scroll_transition: ScrollTransition::new(250).ease_out(),
             last_transition_tick: None,
             transition_epoch: None,

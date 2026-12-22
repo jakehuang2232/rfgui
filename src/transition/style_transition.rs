@@ -441,14 +441,21 @@ impl Transition<TrackTarget> for StyleTransitionPlugin {
             let elapsed_seconds = elapsed_seconds_from_frame(frame, &mut state.started_at_seconds);
             let delay = (state.transition.delay_ms as f32) * 0.001;
             let duration = (state.transition.duration_ms as f32) * 0.001;
-            let Some(progress) = normalized_timeline_progress(elapsed_seconds, delay, duration)
-            else {
-                continue;
-            };
-            let eased = state.transition.timing.sample(progress);
             let Some(field) = StyleField::from_channel_id(key.channel) else {
                 continue;
             };
+            let Some(progress) = normalized_timeline_progress(elapsed_seconds, delay, duration)
+            else {
+                // The style already holds the end value; what is drawn waits
+                // at the start.
+                self.frame_samples.push(StyleSample {
+                    target: key.target,
+                    field,
+                    value: state.from.clone(),
+                });
+                continue;
+            };
+            let eased = state.transition.timing.sample(progress);
             let value = field.interpolate_value(state.from.clone(), state.to.clone(), eased);
             self.frame_samples.push(StyleSample {
                 target: key.target,
