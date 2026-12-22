@@ -36,7 +36,11 @@ pub(super) struct Plans {
     origins: FxHashMap<CommandId, (PaintChunkId, usize)>,
 }
 
-pub(super) fn view(scale: f32, host_offset: [f32; 2], incoming: Option<[u32; 4]>) -> View {
+pub(in crate::view::paint::tests) fn view(
+    scale: f32,
+    host_offset: [f32; 2],
+    incoming: Option<[u32; 4]>,
+) -> View {
     View {
         scale,
         host_offset,

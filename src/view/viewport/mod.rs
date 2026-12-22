@@ -5,7 +5,9 @@ pub(crate) mod allocation_errors;
 #[cfg(test)]
 mod artifact_style_pipeline_test_support;
 #[cfg(test)]
-pub(crate) use artifact_style_pipeline_test_support::layout_artifact_style_scene_for_test;
+pub(crate) use artifact_style_pipeline_test_support::{
+    layout_artifact_style_scene_for_test, record_rendered_frame_for_test,
+};
 #[cfg(test)]
 mod asset_loader_tests;
 #[cfg(test)]

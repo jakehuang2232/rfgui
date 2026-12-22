@@ -1237,6 +1237,7 @@ mod command_list_tests;
 mod native_pixel_oracle_tests;
 mod oracle_tests;
 mod rect_instancing_tests;
+mod scene_pixel_tests;
 mod skipped_render_pass_tests;
 mod text_buffer_tests;
 

@@ -3,7 +3,10 @@
 //! The initial protocol supports one triangle-list draw, one vertex stream and
 //! one uniform block. External textures, queues, callbacks and storage writes
 //! are deliberately outside this protocol: they need explicit dependencies.
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Process-unique source namespace, independent of any consumer's node ID.
 /// Copy this identity when multiple paint owners sample the same producer.
@@ -341,6 +344,47 @@ impl GpuPaintSource {
             wgpu::TextureDimension::D2,
         )
         .with_label("GPU Paint Source")
+    }
+}
+
+/// The sources a frame draws, one for each id. Commands that share an id may
+/// disagree on its source; budget, texture and cache entry all use this one.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GpuPaintPlan {
+    pub(crate) sources: FxHashMap<u64, GpuPaintSource>,
+    /// Drawn every frame, into a texture that is not kept.
+    pub(crate) transient: FxHashSet<u64>,
+}
+
+impl GpuPaintPlan {
+    /// `claim_budget` is asked once per id, in the order the ids first
+    /// appear, whether the cache has room for that many bytes.
+    pub(crate) fn new<'a>(
+        used: impl IntoIterator<Item = &'a GpuPaintSource>,
+        max_texture_dimension: u32,
+        mut claim_budget: impl FnMut(u64) -> bool,
+    ) -> Self {
+        let mut plan = Self::default();
+        let mut order = Vec::new();
+        for source in used {
+            match plan.sources.entry(source.id.get()) {
+                Entry::Vacant(entry) => {
+                    order.push(source.id.get());
+                    entry.insert(source.clone());
+                }
+                Entry::Occupied(mut entry) => {
+                    if source.supersedes(entry.get()) {
+                        entry.insert(source.clone());
+                    }
+                }
+            }
+        }
+        for id in order {
+            if !claim_budget(plan.sources[&id].allocated_bytes(max_texture_dimension)) {
+                plan.transient.insert(id);
+            }
+        }
+        plan
     }
 }
 

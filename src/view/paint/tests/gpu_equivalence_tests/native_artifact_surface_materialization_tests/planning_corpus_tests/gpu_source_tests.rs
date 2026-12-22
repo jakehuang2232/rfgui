@@ -11,6 +11,7 @@ mod inline_atomic_tests;
 mod lifecycle_tests;
 mod mixed_changes_tests;
 mod oversized_tests;
+mod scene_tests;
 mod vertex_growth_tests;
 
 const SHADER: &str = r#"

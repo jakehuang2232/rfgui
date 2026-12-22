@@ -25,7 +25,7 @@ fn compare(label: &str, artifact: &PaintArtifact) {
 /// Gives every chunk that draws nothing one invisible rectangle. The planner
 /// makes room for such a chunk and keeps a target for its owner, while for
 /// the scene there is nothing there.
-fn with_something_everywhere(artifact: &mut PaintArtifact) {
+pub(in crate::view::paint::tests) fn with_something_everywhere(artifact: &mut PaintArtifact) {
     let mut ops = Vec::new();
     for chunk in artifact.chunks.iter_mut() {
         let start = ops.len();
@@ -147,7 +147,7 @@ fn late(at: [f32; 2]) -> ParsedValue {
 
 /// Elements at fractional places with transforms, opacities, rounded corners
 /// that mask what is inside, shadows, and content painted late.
-fn random_tree(random: &mut Random) -> PaintArtifact {
+pub(in crate::view::paint::tests) fn random_tree(random: &mut Random) -> PaintArtifact {
     let mut tree = Tree::new();
     let mut parents = vec![tree.root];
     for _ in 0..9 {
@@ -248,7 +248,7 @@ fn clip_contents(artifact: &mut PaintArtifact, owner: NodeKey, scissor: [u32; 4]
 /// Whether late content is in a group it does not escape from, as nothing
 /// clips the group. The planner draws all of such a group where it first
 /// appears. Now what is painted late stays late.
-fn paints_late_in_a_group(artifact: &PaintArtifact) -> bool {
+pub(in crate::view::paint::tests) fn paints_late_in_a_group(artifact: &PaintArtifact) -> bool {
     let clip = |id| artifact.clip_nodes.iter().find(|clip| clip.id == id);
     let above = |owner| {
         let mut owners = artifact.owner_nodes.iter();

@@ -1,6 +1,6 @@
 use super::*;
 use crate::view::gpu_paint::{
-    GpuPaintObservation, GpuPaintSource, GpuPaintWork, render::SourceResources,
+    GpuPaintObservation, GpuPaintPlan, GpuPaintSource, GpuPaintWork, render::SourceResources,
 };
 use std::sync::Arc;
 
@@ -87,6 +87,15 @@ impl Viewport {
         } else {
             Action::Reraster
         }
+    }
+
+    /// The sources whose kept output is what `plan` would draw again.
+    #[allow(dead_code, reason = "frames still draw with passes only")]
+    pub(crate) fn reusable_gpu_paint_sources(&self, plan: &GpuPaintPlan) -> FxHashSet<u64> {
+        let kept = plan.sources.iter().filter(|(id, source)| {
+            !plan.transient.contains(id) && self.gpu_paint_source_reusable(source)
+        });
+        kept.map(|(&id, _)| id).collect()
     }
 
     /// Whether `source`'s kept output can be reused, and its pipeline. A

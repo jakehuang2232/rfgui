@@ -1,0 +1,227 @@
+//! Puts the planned targets into a graph, one command list for each.
+
+use rustc_hash::FxHashMap;
+
+use super::{Composite, Draw, DrawState, Entry, Layer, Targets};
+use crate::view::frame_graph::FrameGraph;
+use crate::view::frame_graph::render_command::DrawCompositeLayer;
+use crate::view::frame_graph::scene::isolate::SectionKey;
+use crate::view::frame_graph::scene::view::View;
+use crate::view::frame_graph::scene::{MaskEdge, Scene};
+use crate::view::frame_graph::schedule::input::TargetId;
+use crate::view::frame_graph::slot::InSlot;
+use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
+use crate::view::render_pass::composite_layer_pass::{
+    CompositeLayerInput, CompositeLayerParams, LayerIn,
+};
+use crate::view::render_pass::render_target::{GraphicsPassContext, GraphicsPassScissor};
+use crate::view::render_pass::text_pass::TextOriginTranslation;
+use crate::view::render_pass::texture_composite_pass::{
+    TextureCompositeInput, TextureCompositeOutput, TextureCompositeParams, TextureCompositePass,
+};
+
+const TRANSPARENT: [f64; 4] = [0.0; 4];
+
+/// What a scene's commands draw from.
+pub(crate) trait SceneCommand {
+    fn draw(&self, graph: &mut FrameGraph, brush: &Brush);
+
+    /// Draws one end of a mask where the stencil equals the brush's: raises
+    /// it by one, or lowers it by one, and writes no color.
+    fn draw_mask(&self, graph: &mut FrameGraph, brush: &Brush, edge: MaskEdge);
+}
+
+/// Where and how a command is drawn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Brush {
+    pub target: TargetId,
+    /// Physical pixels per logical pixel of the target.
+    pub scale: f32,
+    pub state: DrawState,
+}
+
+impl Brush {
+    /// From the command's coordinates into the target.
+    pub(crate) fn translation(&self) -> TextOriginTranslation {
+        let DrawState {
+            placement, delta, ..
+        } = self.state;
+        TextOriginTranslation::new([placement.origin, placement.snap, Some(delta)])
+    }
+
+    pub(crate) fn pass_context(&self) -> GraphicsPassContext {
+        pass_context(self.state.scissor, self.state.stencil)
+    }
+}
+
+/// Fills a list for every target, and `root` with what the root target shows.
+/// Targets have the format of the root, `format`.
+pub(crate) fn draw<C: SceneCommand>(
+    graph: &mut FrameGraph,
+    scene: &Scene<C>,
+    targets: &Targets,
+    view: &View,
+    root: TargetId,
+    format: wgpu::TextureFormat,
+) {
+    let mut drawer = Drawer {
+        graph,
+        scene,
+        format,
+        textures: FxHashMap::default(),
+    };
+    // A target is composited by a later one, or by the root.
+    for target in &targets.targets {
+        let raster = &target.raster;
+        let surface = Surface {
+            size: raster.size,
+            scale: raster.scale,
+        };
+        if let Some((list, texture)) = drawer.add(surface, "Scene Target") {
+            drawer.textures.insert(target.key, texture);
+            drawer.entries(&target.entries, list, surface);
+        }
+    }
+    let surface = Surface {
+        size: view.target_size,
+        scale: view.scale,
+    };
+    drawer.entries(&targets.root, root, surface);
+}
+
+struct Drawer<'a, C> {
+    graph: &'a mut FrameGraph,
+    scene: &'a Scene<C>,
+    format: wgpu::TextureFormat,
+    /// Of the targets that have their list.
+    textures: FxHashMap<SectionKey, TextureHandle>,
+}
+
+#[derive(Clone, Copy)]
+struct Surface {
+    size: [u32; 2],
+    scale: f32,
+}
+
+impl<C: SceneCommand> Drawer<'_, C> {
+    fn add(&mut self, surface: Surface, label: &str) -> Option<(TargetId, TextureHandle)> {
+        let [width, height] = surface.size;
+        let desc = TextureDesc::new(width, height, self.format, wgpu::TextureDimension::D2)
+            .with_raster_scale(surface.scale)
+            .with_label(label)
+            .with_exact_extent();
+        let texture = self.graph.declare_texture::<()>(desc).handle()?;
+        Some((self.graph.add_target(texture, TRANSPARENT), texture))
+    }
+
+    fn entries(&mut self, entries: &[Entry], target: TargetId, surface: Surface) {
+        for entry in entries {
+            match entry {
+                Entry::Draw(draw) => self.command(draw, target, surface, None),
+                Entry::PushMask(draw) => {
+                    self.command(draw, target, surface, Some(MaskEdge::Push));
+                }
+                Entry::PopMask(draw) => self.command(draw, target, surface, Some(MaskEdge::Pop)),
+                Entry::Composite(composite) => self.composite(composite, target),
+                Entry::Layer(layer) => self.layer(layer, target, surface),
+            }
+        }
+    }
+
+    fn command(&mut self, draw: &Draw, target: TargetId, surface: Surface, mask: Option<MaskEdge>) {
+        let Some(command) = self.scene.command(draw.command) else {
+            return;
+        };
+        let brush = Brush {
+            target,
+            scale: surface.scale,
+            state: draw.state,
+        };
+        match mask {
+            None => command.params.draw(self.graph, &brush),
+            Some(edge) => command.params.draw_mask(self.graph, &brush, edge),
+        }
+    }
+
+    fn composite(&mut self, composite: &Composite, target: TargetId) {
+        let Some(&source) = self.textures.get(&composite.target) else {
+            return;
+        };
+        let pass_context = pass_context(composite.scissor, composite.stencil);
+        let Some(quad) = composite.quad else {
+            let [x, y, width, height] = composite.destination;
+            let layer = layer(
+                source,
+                [[x, y], [width, height]],
+                composite.origin,
+                composite.opacity,
+                pass_context,
+            );
+            self.graph.draw_layer(target, layer);
+            return;
+        };
+        let params = TextureCompositeParams {
+            bounds: composite.destination,
+            quad_positions: Some(quad),
+            uv_bounds: Some(composite.source),
+            source_is_premultiplied: true,
+            opacity: composite.opacity,
+            ..Default::default()
+        };
+        let input = TextureCompositeInput::from_render_target(
+            InSlot::with_handle(source),
+            Default::default(),
+            pass_context,
+        );
+        self.graph.draw_texture(
+            target,
+            TextureCompositePass::new(params, input, TextureCompositeOutput::default()),
+        );
+    }
+
+    fn layer(&mut self, inner: &Layer, target: TargetId, surface: Surface) {
+        let Some((list, texture)) = self.add(surface, "Scene Mask Layer") else {
+            return;
+        };
+        self.entries(&inner.entries, list, surface);
+        let size = surface.size.map(|size| size as f32 / surface.scale);
+        let pass_context = pass_context(inner.scissor, inner.stencil);
+        let layer = layer(texture, [[0.0; 2], size], [0.0; 2], 1.0, pass_context);
+        self.graph.draw_layer(target, layer);
+    }
+}
+
+/// A texture whose first pixel lands on `origin`, texel for pixel.
+fn layer(
+    texture: TextureHandle,
+    [rect_pos, rect_size]: [[f32; 2]; 2],
+    origin: [f32; 2],
+    opacity: f32,
+    pass_context: GraphicsPassContext,
+) -> DrawCompositeLayer {
+    DrawCompositeLayer {
+        params: CompositeLayerParams {
+            rect_pos,
+            rect_size,
+            corner_radii: [0.0; 4],
+            opacity,
+            scissor_rect: None,
+            clear_target: false,
+        },
+        input: CompositeLayerInput {
+            layer: LayerIn::with_handle(texture),
+            pass_context,
+            source_physical_origin: Some(origin),
+        },
+    }
+}
+
+fn pass_context(scissor: Option<[u32; 4]>, stencil: u8) -> GraphicsPassContext {
+    GraphicsPassContext {
+        scissor_rect: scissor.map(GraphicsPassScissor::TargetPhysical),
+        // Without a mask around it nothing has to be tested.
+        stencil_clip_id: (stencil > 0).then_some(stencil),
+        // Whether the target has depth and stencil is up to its list.
+        uses_depth_stencil: true,
+    }
+}

@@ -8,6 +8,7 @@ use crate::view::compositor::property_tree::{
 };
 use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::scene::targets::raster::first_pixel;
+use crate::view::gpu_paint::GpuPaintPlan;
 use crate::view::node_arena::NodeKey;
 use crate::view::render_pass::TextureCompositePass;
 use crate::view::render_pass::draw_rect_pass::{DrawRectInput, DrawRectOutput, DrawRectPass};
@@ -3612,11 +3613,6 @@ fn prepare_artifact_surface_raster_plan_from_program(
     // kept across frames; the rest are drawn every frame into frame-local
     // targets. Sources claim it first, then surfaces, children before parents.
     // Shader/pipeline driver allocations and sampled assets are not counted.
-    // Nodes that share a source id may disagree on its source; one source
-    // per id wins (see `GpuPaintSource::supersedes`), and budget, the frame
-    // graph's texture and the viewport cache entry all use it.
-    let mut gpu_sources = FxHashMap::<u64, crate::view::gpu_paint::GpuPaintSource>::default();
-    let mut transient_gpu_sources = FxHashSet::default();
     let mut total_texture_bytes = 0_u64;
     let mut claim_budget = |bytes: u64| {
         let total = total_texture_bytes
@@ -3627,28 +3623,14 @@ fn prepare_artifact_surface_raster_plan_from_program(
         }
         total.is_some()
     };
-    let mut gpu_source_order = Vec::new();
-    for op in &program.artifact.ops {
-        if let PaintOp::PreparedGpu(op) = op {
-            let source = &op.source;
-            match gpu_sources.entry(source.id.get()) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    gpu_source_order.push(source.id.get());
-                    entry.insert(source.clone());
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if source.supersedes(entry.get()) {
-                        entry.insert(source.clone());
-                    }
-                }
-            }
-        }
-    }
-    for id in gpu_source_order {
-        if !claim_budget(gpu_sources[&id].allocated_bytes(context.max_texture_dimension_2d)) {
-            transient_gpu_sources.insert(id);
-        }
-    }
+    let sources = program.artifact.ops.iter().filter_map(|op| match op {
+        PaintOp::PreparedGpu(op) => Some(&op.source),
+        _ => None,
+    });
+    let GpuPaintPlan {
+        sources: gpu_sources,
+        transient: transient_gpu_sources,
+    } = GpuPaintPlan::new(sources, context.max_texture_dimension_2d, &mut claim_budget);
 
     for execution in program.execution_order.nodes().iter().rev().copied() {
         let source = execution.source();

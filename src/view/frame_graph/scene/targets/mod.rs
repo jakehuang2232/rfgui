@@ -6,6 +6,7 @@
 //! list. What cannot be drawn is left out and reported; the rest does not
 //! depend on it.
 
+pub(crate) mod draw;
 mod lists;
 mod masks;
 mod projection;

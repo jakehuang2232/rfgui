@@ -27,6 +27,7 @@ use traits::command_traits;
 
 #[cfg(test)]
 pub(crate) mod artifact_properties;
+pub(crate) mod draw;
 pub(crate) mod traits;
 
 #[derive(Default)]
