@@ -4,7 +4,7 @@ use super::*;
 fn text_pass_adapter_preserves_snapshot_glyph_payload() {
     let ifc = fixture(180.0);
     let snapshot = ifc.text_layout_snapshot();
-    let adapter = snapshot.text_pass_paint_input();
+    let adapter = ifc.text_pass_paint_input();
     let line = snapshot
         .lines
         .iter()
@@ -112,7 +112,7 @@ fn text_pass_adapter_batches_by_color_and_font_identity() {
 fn text_pass_adapter_keeps_atomic_inline_boxes_out_of_glyphs() {
     let ifc = fixture(180.0);
     let snapshot = ifc.text_layout_snapshot();
-    let adapter = snapshot.text_pass_paint_input();
+    let adapter = ifc.text_pass_paint_input();
 
     assert_eq!(snapshot.inline_boxes.len(), 1);
     assert_eq!(snapshot.inline_boxes[0].source, BOX_NODE);
@@ -122,21 +122,4 @@ fn text_pass_adapter_keeps_atomic_inline_boxes_out_of_glyphs() {
             .iter()
             .all(|glyph| adapter.source_of(glyph) != BOX_NODE)
     );
-}
-
-#[test]
-fn text_pass_adapter_is_available_only_through_explicit_snapshot_conversion() {
-    let ifc = fixture(180.0);
-    let snapshot = ifc.text_layout_snapshot();
-
-    assert!(
-        !snapshot.lines.is_empty(),
-        "snapshot construction should not require the text pass adapter"
-    );
-
-    let from_snapshot = snapshot.text_pass_paint_input();
-    let from_context = ifc.text_pass_paint_input();
-    assert_eq!(from_snapshot, from_context);
-    assert!(!from_context.glyphs.is_empty());
-    assert!(!from_context.batches.is_empty());
 }

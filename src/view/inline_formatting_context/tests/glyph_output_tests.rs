@@ -139,7 +139,7 @@ fn glyph_snapshot_and_text_pass_payloads_carry_font_render_handle() {
         snapshot_glyph.normalized_coords_hash
     );
 
-    let adapter = snapshot.text_pass_paint_input();
+    let adapter = ifc.text_pass_paint_input();
     let adapter_glyph = adapter
         .glyphs
         .iter()

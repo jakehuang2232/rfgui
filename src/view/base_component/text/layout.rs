@@ -2,7 +2,8 @@
 
 use crate::style::TextWrap;
 use crate::view::base_component::{
-    DirtyFlags, FlexProps, LayoutConstraints, LayoutPlacement, Layoutable, Position, Size,
+    DirtyFlags, FlexProps, LayoutConstraints, LayoutPlacement, Layoutable, Position, Rect, Size,
+    current_child_cull_rect,
 };
 use crate::view::node_arena::NodeArena;
 
@@ -140,6 +141,8 @@ impl Layoutable for Text {
                 .union(DirtyFlags::BOX_MODEL)
                 .union(DirtyFlags::HIT_TEST),
         ) && self.last_layout_placement == Some(placement)
+            // Scrolling around it changes only what culls it.
+            && self.layout_state.should_render == self.may_show(placement)
         {
             return;
         }
@@ -158,29 +161,35 @@ impl Layoutable for Text {
             y: placement.parent_y + self.position.y + placement.visual_offset_y,
         };
 
-        let parent_left = placement.parent_x + placement.visual_offset_x;
-        let parent_top = placement.parent_y + placement.visual_offset_y;
-        let parent_right = parent_left + available_width;
-        let parent_bottom = parent_top + available_height;
-        let self_left = self.layout_state.layout_position.x;
-        let self_top = self.layout_state.layout_position.y;
-        let self_right = self.layout_state.layout_position.x + self.layout_state.layout_size.width;
-        let self_bottom =
-            self.layout_state.layout_position.y + self.layout_state.layout_size.height;
         self.update_resolved_transform();
-        // A transform may move it back to where it shows.
-        self.layout_state.should_render = self.layout_state.layout_size.width > 0.0
-            && self.layout_state.layout_size.height > 0.0
-            && (self.resolved_transform.is_some()
-                || self_right > parent_left
-                    && self_left < parent_right
-                    && self_bottom > parent_top
-                    && self_top < parent_bottom);
+        self.layout_state.should_render = self.may_show(placement);
         self.last_layout_placement = Some(placement);
         self.dirty_flags = self.dirty_flags.without(
             DirtyFlags::PLACE
                 .union(DirtyFlags::BOX_MODEL)
                 .union(DirtyFlags::HIT_TEST),
         );
+    }
+}
+
+impl Text {
+    /// Whether some of this text, where it was last placed, may show in what
+    /// the parent placing it at `placement` culls its children by.
+    fn may_show(&self, placement: LayoutPlacement) -> bool {
+        let size = self.layout_state.layout_size;
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return false;
+        }
+        // A transform may move it back to where it shows.
+        if self.resolved_transform.is_some() {
+            return true;
+        }
+        let cull = current_child_cull_rect().unwrap_or(Rect {
+            x: placement.parent_x + placement.visual_offset_x,
+            y: placement.parent_y + placement.visual_offset_y,
+            width: placement.available_width.max(0.0),
+            height: placement.available_height.max(0.0),
+        });
+        self.standalone_paint_bounds().intersects(cull)
     }
 }

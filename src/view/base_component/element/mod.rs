@@ -60,7 +60,7 @@ include!("impl_core.rs");
 include!("impl_scroll.rs");
 include!("impl_render.rs");
 mod moved_cull;
-pub(crate) use moved_cull::transformed_bounds;
+pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
 mod place_change;
 pub(crate) use place_change::take_place_change;
@@ -437,7 +437,7 @@ impl Rect {
         px >= self.x && py >= self.y && px <= self.x + self.width && py <= self.y + self.height
     }
 
-    fn intersects(self, other: Rect) -> bool {
+    pub(super) fn intersects(self, other: Rect) -> bool {
         self.width > 0.0
             && self.height > 0.0
             && self.x + self.width > other.x

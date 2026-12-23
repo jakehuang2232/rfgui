@@ -468,3 +468,24 @@ fn cache_api_stores_ifc_context_without_render_dependencies() {
     assert!(!entry.context().text_paint_runs().is_empty());
     assert!(!entry.context().decoration_paint_fragments().is_empty());
 }
+
+/// Every text on a page keeps its context, so what only hit tests and carets
+/// read must not be built to measure and to paint.
+#[test]
+fn measuring_and_painting_keep_no_glyphs_but_the_painted_ones() {
+    let options = InlineIfcLayoutOptions::new(Some(60.0), true);
+    let input = plain_text_input("wraps over several lines");
+    let context = InlineFormattingContext::build_with_options(input, options);
+    let size = context.measure_content_size();
+    let painted = context.text_pass_paint_input_ref();
+    assert!(context.glyph_items_cache.get().is_none());
+    assert!(context.snapshot_cache.get().is_none());
+
+    assert!(painted.lines.len() > 1);
+    let source = painted.batches[0].source;
+    assert_eq!(*painted, *context.text_pass_paint_input_for_source(source));
+    let snapshot = context.text_layout_snapshot_ref();
+    let glyphs = snapshot.lines.iter().flat_map(|line| &line.glyphs);
+    let right = glyphs.map(|glyph| glyph.x + glyph.advance);
+    assert_eq!(size.0, right.fold(1.0, f32::max));
+}

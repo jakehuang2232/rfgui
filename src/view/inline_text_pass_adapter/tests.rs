@@ -221,7 +221,7 @@ fn ifc_snapshot_bridge_smoke_rasterizes_first_glyph_without_inline_boxes() {
     ]);
     let ifc = InlineFormattingContext::build(input);
     let snapshot = ifc.text_layout_snapshot();
-    let paint_input = snapshot.text_pass_paint_input();
+    let paint_input = ifc.text_pass_paint_input();
     let bridge = InlineTextPassBridgeInput::from_ifc_paint_input(&paint_input, 0.75, 9);
 
     assert_eq!(snapshot.inline_boxes.len(), 1);
@@ -406,7 +406,7 @@ fn bridge_package_does_not_include_atomic_inline_box_glyphs() {
     ]);
     let ifc = InlineFormattingContext::build(input);
     let snapshot = ifc.text_layout_snapshot();
-    let paint_input = snapshot.text_pass_paint_input();
+    let paint_input = ifc.text_pass_paint_input();
     let package = build_inline_text_pass_bridge_package_for_test(&paint_input, 1.0, 6);
 
     assert_eq!(snapshot.inline_boxes.len(), 1);
@@ -544,7 +544,7 @@ fn bridge_package_prepare_comparable_excludes_atomic_inline_box_glyphs() {
     ]);
     let ifc = InlineFormattingContext::build(input);
     let snapshot = ifc.text_layout_snapshot();
-    let paint_input = snapshot.text_pass_paint_input();
+    let paint_input = ifc.text_pass_paint_input();
     let package = build_inline_text_pass_bridge_package_for_test(&paint_input, 1.0, 2);
     let comparable = inline_text_pass_prepare_comparable_package_for_test(&package, 1.0);
 

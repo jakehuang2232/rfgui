@@ -222,6 +222,12 @@ pub(super) fn current_moved_cull() -> Option<Rect> {
     })
 }
 
+/// What culls a child without a transform that is being placed, in its layout
+/// space; `None` outside of any element.
+pub(crate) fn current_child_cull_rect() -> Option<Rect> {
+    PLACEMENT_RUNTIME.with(|runtime| Some(runtime.borrow().child_clip_stack.last()?.rect))
+}
+
 impl From<LayoutFrame> for Rect {
     fn from(frame: LayoutFrame) -> Self {
         Self {

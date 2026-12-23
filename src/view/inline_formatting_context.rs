@@ -837,6 +837,22 @@ pub(crate) struct InlineIfcGlyphItem {
     pub(crate) style: InlineIfcStyle,
 }
 
+/// A glyph of the shaped layout while it is visited.
+struct VisitedGlyph<'a> {
+    line_index: usize,
+    run_index: usize,
+    source: InlineIfcSourceId,
+    cluster_range: Range<usize>,
+    glyph_id: u32,
+    x: f32,
+    y: f32,
+    advance: f32,
+    font_size: f32,
+    font: &'a FontData,
+    normalized_coords_hash: u64,
+    style: &'a InlineIfcStyle,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InlineIfcGlyphGroup {
     pub(crate) line_index: usize,
@@ -1445,31 +1461,17 @@ pub(crate) struct InlineIfcTextLayoutSnapshot {
 }
 
 impl InlineIfcTextLayoutSnapshot {
-    pub(crate) fn text_pass_paint_input(&self) -> InlineIfcTextPassPaintInput {
-        self.text_pass_paint_input_for(None)
-    }
-
-    /// The paint payload of `source`, or of the whole layout. A source keeps
-    /// only the lines holding its glyphs and no decorations.
-    fn text_pass_paint_input_for(
-        &self,
-        source: Option<InlineIfcSourceId>,
-    ) -> InlineIfcTextPassPaintInput {
-        let keep = |glyph: &InlineIfcTextGlyph| source.is_none_or(|source| glyph.source == source);
-        let kept =
-            |line: &InlineIfcTextLine| line.glyphs.iter().filter(|glyph| keep(glyph)).count();
-        let mut lines = Vec::with_capacity(
-            self.lines
-                .iter()
-                .filter(|line| source.is_none() || kept(line) > 0)
-                .count(),
-        );
+    /// The paint payload of `source`: only the lines holding its glyphs, and
+    /// no decorations.
+    fn text_pass_paint_input_for(&self, source: InlineIfcSourceId) -> InlineIfcTextPassPaintInput {
+        let kept = |line: &InlineIfcTextLine| {
+            let glyphs = line.glyphs.iter();
+            glyphs.filter(|glyph| glyph.source == source).count()
+        };
+        let mut lines = Vec::with_capacity(self.lines.iter().filter(|line| kept(line) > 0).count());
         let mut glyphs = Vec::with_capacity(self.lines.iter().map(kept).sum());
-        let mut batches = Vec::<InlineIfcTextPassBatchInput>::new();
-        for line in &self.lines {
-            if source.is_some() && kept(line) == 0 {
-                continue;
-            }
+        let mut batches = Vec::new();
+        for line in self.lines.iter().filter(|line| kept(line) > 0) {
             let line_position = lines.len() as u32;
             lines.push(InlineIfcTextPassLineInput {
                 line_index: line.line_index,
@@ -1480,23 +1482,8 @@ impl InlineIfcTextLayoutSnapshot {
                 baseline: line.baseline,
                 range: line.range.clone(),
             });
-            for glyph in line.glyphs.iter().filter(|glyph| keep(glyph)) {
-                let shares = |batch: &InlineIfcTextPassBatchInput| {
-                    batch.source == glyph.source && batch.batch_key == glyph.batch_key
-                };
-                // A run of glyphs shares its batch; look back before
-                // scanning the few batches a payload holds.
-                let batch = match batches.last() {
-                    Some(last) if shares(last) => batches.len() - 1,
-                    _ => batches.iter().position(shares).unwrap_or_else(|| {
-                        batches.push(InlineIfcTextPassBatchInput {
-                            source: glyph.source,
-                            batch_key: glyph.batch_key,
-                            font_data: glyph.font_data.clone(),
-                        });
-                        batches.len() - 1
-                    }),
-                };
+            for glyph in line.glyphs.iter().filter(|glyph| glyph.source == source) {
+                let font_data = glyph.font_data.as_ref();
                 glyphs.push(InlineIfcTextPassGlyphInput {
                     glyph_id: glyph.glyph_id,
                     // Parley positioned glyphs are absolute in layout space
@@ -1508,7 +1495,7 @@ impl InlineIfcTextLayoutSnapshot {
                     cluster_start: glyph.cluster_range.start as u32,
                     cluster_end: glyph.cluster_range.end as u32,
                     line: line_position,
-                    batch: batch as u32,
+                    batch: batch_of_glyph(&mut batches, source, glyph.batch_key, font_data),
                 });
             }
         }
@@ -1517,13 +1504,49 @@ impl InlineIfcTextLayoutSnapshot {
             lines,
             glyphs,
             batches: into_exact_vec(batches),
-            decorations: if source.is_none() {
-                self.decorations.clone()
-            } else {
-                Vec::new()
-            },
+            decorations: Vec::new(),
         }
     }
+}
+
+fn line_input(line_index: usize, line: &parley::Line<'_, ()>) -> InlineIfcTextPassLineInput {
+    let metrics = line.metrics();
+    InlineIfcTextPassLineInput {
+        line_index,
+        x: metrics.offset + metrics.inline_min_coord,
+        y: metrics.block_min_coord,
+        width: (metrics.inline_max_coord - metrics.inline_min_coord).max(0.0),
+        height: metrics.line_height,
+        baseline: (metrics.baseline - metrics.block_min_coord).max(0.0),
+        range: line.text_range(),
+    }
+}
+
+/// The index of the batch a glyph belongs to, which is added if it is the
+/// first of it.
+fn batch_of_glyph(
+    batches: &mut Vec<InlineIfcTextPassBatchInput>,
+    source: InlineIfcSourceId,
+    batch_key: InlineIfcTextPaintBatchKey,
+    font_data: Option<&FontData>,
+) -> u32 {
+    let shares = |batch: &InlineIfcTextPassBatchInput| {
+        batch.source == source && batch.batch_key == batch_key
+    };
+    // A run of glyphs shares its batch; look back before scanning the few
+    // batches a payload holds.
+    let batch = match batches.last() {
+        Some(last) if shares(last) => batches.len() - 1,
+        _ => batches.iter().position(shares).unwrap_or_else(|| {
+            batches.push(InlineIfcTextPassBatchInput {
+                source,
+                batch_key,
+                font_data: font_data.cloned(),
+            });
+            batches.len() - 1
+        }),
+    };
+    batch as u32
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2141,6 +2164,29 @@ impl InlineFormattingContext {
 
     fn compute_glyph_items(&self) -> Vec<InlineIfcGlyphItem> {
         let mut output = Vec::new();
+        self.visit_glyphs(|glyph| {
+            output.push(InlineIfcGlyphItem {
+                line_index: glyph.line_index,
+                run_index: glyph.run_index,
+                source: glyph.source,
+                cluster_range: glyph.cluster_range,
+                glyph_id: glyph.glyph_id,
+                x: glyph.x,
+                y: glyph.y,
+                advance: glyph.advance,
+                font_size: glyph.font_size,
+                font_data: Some(glyph.font.clone()),
+                font_data_id: glyph.font.data.id(),
+                font_index: glyph.font.index,
+                normalized_coords_hash: glyph.normalized_coords_hash,
+                style: glyph.style.clone(),
+            });
+        });
+        into_exact_vec(output)
+    }
+
+    /// Visits every glyph in line order without keeping any of them.
+    fn visit_glyphs(&self, mut visit: impl FnMut(VisitedGlyph<'_>)) {
         let line_ranges = self
             .layout
             .lines()
@@ -2163,7 +2209,7 @@ impl InlineFormattingContext {
                 let line_metrics = line.metrics();
                 let item_top = line_metrics.baseline - run_metrics.ascent;
                 let item_height = (run_metrics.ascent + run_metrics.descent).max(0.0);
-                let font = run.font().clone();
+                let font = run.font();
                 let normalized_coords = run.normalized_coords();
                 let normalized_coords_hash = if normalized_coords.is_empty() {
                     0
@@ -2202,7 +2248,7 @@ impl InlineFormattingContext {
                         item_top,
                         item_height,
                     );
-                    output.push(InlineIfcGlyphItem {
+                    visit(VisitedGlyph {
                         line_index,
                         run_index,
                         source,
@@ -2212,16 +2258,13 @@ impl InlineFormattingContext {
                         y: glyph.y + vertical_offset,
                         advance: glyph.advance,
                         font_size: run.font_size(),
-                        font_data: Some(font.clone()),
-                        font_data_id: font.data.id(),
-                        font_index: font.index,
+                        font,
                         normalized_coords_hash,
-                        style: style.clone(),
+                        style,
                     });
                 }
             }
         }
-        into_exact_vec(output)
     }
 
     pub(crate) fn glyph_groups(&self) -> Vec<InlineIfcGlyphGroup> {
@@ -2282,8 +2325,6 @@ impl InlineFormattingContext {
         let mut lines = Vec::new();
 
         for (line_index, line) in self.layout.lines().enumerate() {
-            let metrics = line.metrics();
-            let range = line.text_range();
             let first_glyph = glyph_items.partition_point(|glyph| glyph.line_index < line_index);
             let end_glyph = glyph_items.partition_point(|glyph| glyph.line_index <= line_index);
             let glyphs = glyph_items[first_glyph..end_glyph]
@@ -2304,14 +2345,15 @@ impl InlineFormattingContext {
                 })
                 .collect();
 
+            let line = line_input(line_index, &line);
             lines.push(InlineIfcTextLine {
                 line_index,
-                x: metrics.offset + metrics.inline_min_coord,
-                y: metrics.block_min_coord,
-                width: (metrics.inline_max_coord - metrics.inline_min_coord).max(0.0),
-                height: metrics.line_height,
-                baseline: (metrics.baseline - metrics.block_min_coord).max(0.0),
-                range,
+                x: line.x,
+                y: line.y,
+                width: line.width,
+                height: line.height,
+                baseline: line.baseline,
+                range: line.range,
                 glyphs,
             });
         }
@@ -2336,7 +2378,7 @@ impl InlineFormattingContext {
     ) -> Arc<InlineIfcTextPassPaintInput> {
         Arc::new(
             self.text_layout_snapshot_ref()
-                .text_pass_paint_input_for(Some(source)),
+                .text_pass_paint_input_for(source),
         )
     }
 
@@ -2344,7 +2386,42 @@ impl InlineFormattingContext {
     /// frame after the first borrows instead of rebuilding.
     pub(crate) fn text_pass_paint_input_ref(&self) -> &InlineIfcTextPassPaintInput {
         self.paint_input_cache
-            .get_or_init(|| self.text_layout_snapshot_ref().text_pass_paint_input())
+            .get_or_init(|| self.compute_text_pass_paint_input())
+    }
+
+    /// Reads the shaped layout: the snapshot, which only hit tests and carets
+    /// need, would stay for as long as this context does.
+    fn compute_text_pass_paint_input(&self) -> InlineIfcTextPassPaintInput {
+        let lines = self.layout.lines().enumerate();
+        let lines = lines.map(|(index, line)| line_input(index, &line));
+        let mut glyphs = Vec::new();
+        let mut batches = Vec::new();
+        self.visit_glyphs(|glyph| {
+            let batch_key = InlineIfcTextPaintBatchKey {
+                brush: glyph.style.brush,
+                font_data_id: glyph.font.data.id(),
+                font_index: glyph.font.index,
+                normalized_coords_hash: glyph.normalized_coords_hash,
+                font_size_bits: glyph.font_size.to_bits(),
+                font_weight: glyph.style.font_weight,
+            };
+            glyphs.push(InlineIfcTextPassGlyphInput {
+                glyph_id: glyph.glyph_id,
+                x: glyph.x,
+                y: glyph.y,
+                advance: glyph.advance,
+                cluster_start: glyph.cluster_range.start as u32,
+                cluster_end: glyph.cluster_range.end as u32,
+                line: glyph.line_index as u32,
+                batch: batch_of_glyph(&mut batches, glyph.source, batch_key, Some(glyph.font)),
+            });
+        });
+        InlineIfcTextPassPaintInput {
+            lines: into_exact_vec(lines.collect()),
+            glyphs: into_exact_vec(glyphs),
+            batches: into_exact_vec(batches),
+            decorations: self.decoration_paint_fragments(),
+        }
     }
 
     /// Materialize the retained text-pass payload during layout/frame
@@ -2365,20 +2442,17 @@ impl InlineFormattingContext {
     /// max glyph right edge across lines by max line bottom, floored at
     /// 1.0 per axis; (1.0, 1.0) when nothing shaped.
     pub(crate) fn measure_content_size(&self) -> (f32, f32) {
-        let snapshot = self.text_layout_snapshot_ref();
-        let mut max_width = 0.0f32;
         let mut max_bottom = 0.0f32;
         let mut line_count = 0usize;
-        for line in &snapshot.lines {
+        for line in self.layout.lines() {
+            let metrics = line.metrics();
             line_count += 1;
-            let glyph_right = line
-                .glyphs
-                .iter()
-                .map(|glyph| glyph.x + glyph.advance.max(0.0))
-                .fold(0.0f32, f32::max);
-            max_width = max_width.max(glyph_right);
-            max_bottom = max_bottom.max(line.y + line.height);
+            max_bottom = max_bottom.max(metrics.block_min_coord + metrics.line_height);
         }
+        let mut max_width = 0.0f32;
+        self.visit_glyphs(|glyph| {
+            max_width = max_width.max(glyph.x + glyph.advance.max(0.0));
+        });
         if line_count == 0 {
             return (1.0, 1.0);
         }
