@@ -125,7 +125,9 @@ pub struct Node {
     /// Only exact native dirty-clear implementations may skip clean hooks.
     pub(crate) native_dirty_clear_subtree: Cell<bool>,
     pending_render_changes: Cell<DirtyFlags>,
-    render_change_versions: Cell<[u64; 8]>,
+    /// Those recorded since the latest [`NodeArena::capture_render_changes`]
+    /// that held this node; acknowledging that capture leaves them pending.
+    render_changes_since_capture: Cell<DirtyFlags>,
     pub(crate) parent: Option<NodeKey>,
     pub(crate) children: Vec<NodeKey>,
     /// Arena-owned local dirty bits for the node itself.
@@ -194,7 +196,7 @@ impl Node {
             hover_observation: Cell::new(None),
             native_dirty_clear_subtree: Cell::new(false),
             pending_render_changes: Cell::new(DirtyFlags::ALL),
-            render_change_versions: Cell::new([0; 8]),
+            render_changes_since_capture: Cell::new(DirtyFlags::NONE),
             parent,
             active_in_parent: parent.is_none(),
             children: Vec::new(),
@@ -435,6 +437,7 @@ pub struct NodeArena {
     move_clock: Cell<u64>,
     move_history: RefCell<mutation_history::MutationHistory>,
     render_change_observation: RefCell<Option<render_changes::RenderChangeObservation>>,
+    render_capture_serial: Cell<u64>,
     mutation_identity: Arc<()>,
     /// Top-level nodes (one per RSX root). Kept here rather than on
     /// individual elements so the arena itself is enough to traverse.
@@ -1198,7 +1201,7 @@ impl NodeArena {
         };
         self.note_change(key, Some(change));
         if change != NodeChange::Move {
-            node.record_render_causes(flags, self.mutation_clock.get());
+            node.record_render_causes(flags);
         }
         node.arena_local_dirty
             .set(node.arena_local_dirty.get().union(flags));

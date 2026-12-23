@@ -54,6 +54,24 @@ fn repeated_bit_after_capture_survives_even_when_local_dirty_is_cleared() {
 }
 
 #[test]
+fn a_capture_older_than_the_latest_acknowledges_nothing() {
+    let (arena, key) = scene();
+    arena.mark_dirty(key, DirtyFlags::RESOURCE);
+    let older = arena.capture_render_changes();
+    arena.mark_dirty(key, DirtyFlags::RESOURCE);
+    arena.clear_arena_dirty(key, DirtyFlags::ALL);
+    let latest = arena.capture_render_changes();
+    arena.commit_render_changes(older);
+    assert!(
+        arena
+            .pending_render_changes(key)
+            .contains(DirtyFlags::RESOURCE)
+    );
+    arena.commit_render_changes(latest);
+    assert!(arena.pending_render_changes(key).is_empty());
+}
+
+#[test]
 fn mutable_access_survives_manual_dirty_clear_but_native_bookkeeping_does_not_invalidate() {
     let (arena, key) = scene();
     let first = arena.mutation_revision(key).unwrap();
@@ -222,6 +240,6 @@ fn capture_falls_back_after_history_eviction_and_observes_insertions() {
         capture
             .owners
             .iter()
-            .any(|&(owner, flags, _)| owner == key && flags == DirtyFlags::ALL)
+            .any(|&(owner, flags)| owner == key && flags == DirtyFlags::ALL)
     );
 }

@@ -6,7 +6,10 @@ use crate::view::base_component::{DirtyPassMask, Element, Text};
 /// it repeats the same dirty bit. This journal does not establish GPU validity.
 pub(crate) struct RenderChangeCapture {
     identity: Arc<()>,
-    owners: Vec<(NodeKey, DirtyFlags, [u64; 8])>,
+    /// Which capture of the arena this is. Only the latest can acknowledge:
+    /// nodes keep what changed since that one.
+    serial: u64,
+    owners: Vec<(NodeKey, DirtyFlags)>,
 }
 
 /// Reuses the arena's bounded mutation history. Candidates retain failed or
@@ -18,28 +21,12 @@ pub(super) struct RenderChangeObservation {
     candidates: Vec<NodeKey>,
 }
 
-const CAUSES: [DirtyFlags; 8] = [
-    DirtyFlags::LAYOUT,
-    DirtyFlags::PLACE,
-    DirtyFlags::BOX_MODEL,
-    DirtyFlags::HIT_TEST,
-    DirtyFlags::PAINT,
-    DirtyFlags::COMPOSITE,
-    DirtyFlags::RECORDING_TOPOLOGY,
-    DirtyFlags::RESOURCE,
-];
-
 impl Node {
-    pub(super) fn record_render_causes(&self, flags: DirtyFlags, revision: u64) {
-        let mut versions = self.render_change_versions.get();
-        for (index, cause) in CAUSES.iter().enumerate() {
-            if flags.intersects(*cause) {
-                versions[index] = revision
-            }
-        }
-        self.render_change_versions.set(versions);
+    pub(super) fn record_render_causes(&self, flags: DirtyFlags) {
         self.pending_render_changes
             .set(self.pending_render_changes.get().union(flags));
+        self.render_changes_since_capture
+            .set(self.render_changes_since_capture.get().union(flags));
     }
 }
 
@@ -67,7 +54,7 @@ impl NodeArena {
             self.propagate_subtree_mutation(key, revision, reaches_properties);
             // Unclassified mutable access requests input observation, not a
             // raster invalidation. Exact metadata can still establish equality.
-            node.record_render_causes(DirtyFlags::PAINT, revision);
+            node.record_render_causes(DirtyFlags::PAINT);
         }
     }
 
@@ -163,7 +150,7 @@ impl NodeArena {
         if let Some(node) = self.slots.get(key) {
             // Wiring APIs historically leave layout/redraw scheduling to the
             // reconciler. Record the cause without changing that public contract.
-            node.record_render_causes(DirtyFlags::RECORDING_TOPOLOGY, self.mutation_clock.get());
+            node.record_render_causes(DirtyFlags::RECORDING_TOPOLOGY);
         }
     }
 
@@ -250,7 +237,7 @@ impl NodeArena {
             self.mutation_history
                 .borrow_mut()
                 .record(revision, key, true);
-            node.record_render_causes(added, revision);
+            node.record_render_causes(added);
         }
     }
 
@@ -275,6 +262,8 @@ impl NodeArena {
         // Start before invoking getters: mutations during observation must
         // remain visible to the next capture, including other owners.
         let revision = self.mutation_clock();
+        let serial = self.render_capture_serial.get().wrapping_add(1);
+        self.render_capture_serial.set(serial);
         let mut owners = Vec::new();
         let mut seen = FxHashSet::default();
         candidates.retain(|&key| {
@@ -288,7 +277,8 @@ impl NodeArena {
             self.observe_render_causes(key, self.pending_render_changes(key));
             let flags = node.pending_render_changes.get();
             if !flags.is_empty() {
-                owners.push((key, flags, node.render_change_versions.get()));
+                owners.push((key, flags));
+                node.render_changes_since_capture.set(DirtyFlags::NONE);
             }
             !flags.is_empty() || !node.element.borrow().dirty_observation_is_tracked()
         });
@@ -298,29 +288,26 @@ impl NodeArena {
         });
         RenderChangeCapture {
             identity: self.mutation_identity(),
+            serial,
             owners,
         }
     }
 
     pub(crate) fn commit_render_changes(&self, capture: RenderChangeCapture) {
-        if !Arc::ptr_eq(&capture.identity, &self.mutation_identity) {
+        if !Arc::ptr_eq(&capture.identity, &self.mutation_identity)
+            || capture.serial != self.render_capture_serial.get()
+            // Revisions no longer tell changes apart, so none is settled.
+            || self.mutation_clock.get() == u64::MAX
+        {
             return;
         }
-        for (key, captured_flags, captured_versions) in capture.owners {
+        for (key, captured) in capture.owners {
             let Some(node) = self.slots.get(key) else {
                 continue;
             };
-            let current_versions = node.render_change_versions.get();
-            let mut pending = node.pending_render_changes.get();
-            for (index, cause) in CAUSES.iter().enumerate() {
-                if captured_flags.intersects(*cause)
-                    && captured_versions[index] != u64::MAX
-                    && current_versions[index] == captured_versions[index]
-                {
-                    pending = pending.without(*cause);
-                }
-            }
-            node.pending_render_changes.set(pending);
+            let settled = captured.without(node.render_changes_since_capture.get());
+            node.pending_render_changes
+                .set(node.pending_render_changes.get().without(settled));
         }
     }
 
