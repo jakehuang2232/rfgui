@@ -312,8 +312,8 @@ impl Element {
         self.device_scale = device_scale;
         let (max_x, max_y) = self.scroll_limits();
         let _ = self.scroll_to(Position {
-            x: self.requested_scroll_offset.x.clamp(0.0, max_x),
-            y: self.requested_scroll_offset.y.clamp(0.0, max_y),
+            x: self.scroll.requested_offset.x.clamp(0.0, max_x),
+            y: self.scroll.requested_offset.y.clamp(0.0, max_y),
         });
     }
 
@@ -605,42 +605,35 @@ impl Element {
                 TransitionProperty::All | TransitionProperty::Height
             )
         });
-        if !has_x_transition {
-            self.layout_transition_visual_offset_x = 0.0;
-            self.layout_transition_target_x = None;
-        }
-        if !has_y_transition {
-            self.layout_transition_visual_offset_y = 0.0;
-            self.layout_transition_target_y = None;
-        }
-        if !has_width_transition {
-            self.layout_transition_override_width = None;
-            self.layout_transition_target_width = None;
-        } else if self
-            .layout_transition_override_width
-            .zip(self.layout_transition_target_width)
-            .is_some_and(|(current, target)| approx_eq(current, target))
-        {
-            self.layout_transition_override_width = None;
-            self.layout_transition_target_width = None;
-        }
-        if !has_height_transition {
-            self.layout_transition_override_height = None;
-            self.layout_transition_target_height = None;
-        } else if self
-            .layout_transition_override_height
-            .zip(self.layout_transition_target_height)
-            .is_some_and(|(current, target)| approx_eq(current, target))
-        {
-            self.layout_transition_override_height = None;
-            self.layout_transition_target_height = None;
+        if let Some(values) = self.layout_transition.get_mut() {
+            if !has_x_transition {
+                values.visual_offset_x = 0.0;
+                values.target_x = None;
+            }
+            if !has_y_transition {
+                values.visual_offset_y = 0.0;
+                values.target_y = None;
+            }
+            let arrived = |current: Option<f32>, target: Option<f32>| {
+                current
+                    .zip(target)
+                    .is_some_and(|(current, target)| approx_eq(current, target))
+            };
+            if !has_width_transition || arrived(values.override_width, values.target_width) {
+                values.override_width = None;
+                values.target_width = None;
+            }
+            if !has_height_transition || arrived(values.override_height, values.target_height) {
+                values.override_height = None;
+                values.target_height = None;
+            }
         }
         let current_visual_rel_x = (self.layout_state.layout_flow_position.x
             - self.last_parent_layout_x)
-            + self.layout_transition_visual_offset_x;
+            + self.layout_transition.visual_offset_x;
         let current_visual_rel_y = (self.layout_state.layout_flow_position.y
             - self.last_parent_layout_y)
-            + self.layout_transition_visual_offset_y;
+            + self.layout_transition.visual_offset_y;
         let prev_target_rel_x =
             self.layout_state.layout_flow_position.x - self.last_parent_layout_x;
         let prev_target_rel_y =
@@ -652,18 +645,20 @@ impl Element {
         // If visual target changes while track is active, always rebase from current rendered
         // position and restart. This keeps the visual track start anchored to "where it is now".
         if self
-            .layout_transition_target_x
+            .layout_transition
+            .target_x
             .is_some_and(|active| !approx_eq(active, target_rel_x))
         {
-            self.layout_transition_visual_offset_x = current_offset_x;
-            self.layout_transition_target_x = None;
+            set_rare!(self.layout_transition, visual_offset_x, current_offset_x);
+            set_rare!(self.layout_transition, target_x, None);
         }
         if self
-            .layout_transition_target_y
+            .layout_transition
+            .target_y
             .is_some_and(|active| !approx_eq(active, target_rel_y))
         {
-            self.layout_transition_visual_offset_y = current_offset_y;
-            self.layout_transition_target_y = None;
+            set_rare!(self.layout_transition, visual_offset_y, current_offset_y);
+            set_rare!(self.layout_transition, target_y, None);
         }
         if self.has_layout_snapshot {
             self.collect_layout_transition_requests(
@@ -684,11 +679,13 @@ impl Element {
         let frame_rel_x = target_rel_x;
         let frame_rel_y = target_rel_y;
         let frame_width = self
-            .layout_transition_override_width
+            .layout_transition
+            .override_width
             .unwrap_or(target_width)
             .max(0.0);
         let frame_height = self
-            .layout_transition_override_height
+            .layout_transition
+            .override_height
             .unwrap_or(target_height)
             .max(0.0);
         let flow_position = Position {
@@ -709,10 +706,10 @@ impl Element {
         let frame = LayoutFrame {
             x: self.layout_state.layout_flow_position.x
                 + parent_visual_offset_x
-                + self.layout_transition_visual_offset_x,
+                + self.layout_transition.visual_offset_x,
             y: self.layout_state.layout_flow_position.y
                 + parent_visual_offset_y
-                + self.layout_transition_visual_offset_y,
+                + self.layout_transition.visual_offset_y,
             width: frame_width,
             height: frame_height,
         };
@@ -728,8 +725,8 @@ impl Element {
             ],
             [flow_position.x, flow_position.y],
             [
-                self.layout_transition_visual_offset_x,
-                self.layout_transition_visual_offset_y,
+                self.layout_transition.visual_offset_x,
+                self.layout_transition.visual_offset_y,
             ],
         ));
         self.layout_state.layout_size = Size {
@@ -791,12 +788,14 @@ impl Element {
         let target_width = round_layout_value(target_width);
         let target_height = round_layout_value(target_height);
         let current_width = round_layout_value(
-            self.layout_transition_override_width
+            self.layout_transition
+                .override_width
                 .unwrap_or(prev_width)
                 .max(0.0),
         );
         let current_height = round_layout_value(
-            self.layout_transition_override_height
+            self.layout_transition
+                .override_height
                 .unwrap_or(prev_height)
                 .max(0.0),
         );
@@ -805,12 +804,12 @@ impl Element {
         let height_is_close_enough =
             (current_height - target_height).abs() < Self::LAYOUT_TRANSITION_FINISH_EPSILON;
         if width_is_close_enough {
-            self.layout_transition_override_width = None;
-            self.layout_transition_target_width = None;
+            set_rare!(self.layout_transition, override_width, None);
+            set_rare!(self.layout_transition, target_width, None);
         }
         if height_is_close_enough {
-            self.layout_transition_override_height = None;
-            self.layout_transition_target_height = None;
+            set_rare!(self.layout_transition, override_height, None);
+            set_rare!(self.layout_transition, target_height, None);
         }
         for transition in self.computed_style.transition.as_slice() {
             let runtime_layout = RuntimeLayoutTransition {
@@ -826,7 +825,8 @@ impl Element {
             match transition.property {
                 TransitionProperty::All => {
                     let should_start_width = self
-                        .layout_transition_target_width
+                        .layout_transition
+                        .target_width
                         .is_none_or(|active| !approx_eq(active, target_width));
                     if should_start_width && !width_is_close_enough {
                         queue_transition_requests(&mut self.transition_requests)
@@ -838,11 +838,12 @@ impl Element {
                                 to: target_width,
                                 transition: runtime_layout,
                             });
-                        self.layout_transition_override_width = Some(current_width);
-                        self.layout_transition_target_width = Some(target_width);
+                        set_rare!(self.layout_transition, override_width, Some(current_width));
+                        set_rare!(self.layout_transition, target_width, Some(target_width));
                     }
                     let should_start_height = self
-                        .layout_transition_target_height
+                        .layout_transition
+                        .target_height
                         .is_none_or(|active| !approx_eq(active, target_height));
                     if should_start_height && !height_is_close_enough {
                         queue_transition_requests(&mut self.transition_requests)
@@ -854,12 +855,16 @@ impl Element {
                                 to: target_height,
                                 transition: runtime_layout,
                             });
-                        self.layout_transition_override_height = Some(current_height);
-                        self.layout_transition_target_height = Some(target_height);
+                        set_rare!(
+                            self.layout_transition,
+                            override_height,
+                            Some(current_height)
+                        );
+                        set_rare!(self.layout_transition, target_height, Some(target_height));
                     }
                 }
                 TransitionProperty::Position => {
-                    let should_start_x = self.layout_transition_target_x.is_none();
+                    let should_start_x = self.layout_transition.target_x.is_none();
                     if should_start_x
                         && !approx_eq(prev_offset_x, 0.0)
                         && !approx_eq(prev_target_rel_x, target_rel_x)
@@ -873,10 +878,10 @@ impl Element {
                                 to: 0.0,
                                 transition: runtime_visual,
                             });
-                        self.layout_transition_visual_offset_x = prev_offset_x;
-                        self.layout_transition_target_x = Some(target_rel_x);
+                        set_rare!(self.layout_transition, visual_offset_x, prev_offset_x);
+                        set_rare!(self.layout_transition, target_x, Some(target_rel_x));
                     }
-                    let should_start_y = self.layout_transition_target_y.is_none();
+                    let should_start_y = self.layout_transition.target_y.is_none();
                     if should_start_y
                         && !approx_eq(prev_offset_y, 0.0)
                         && !approx_eq(prev_target_rel_y, target_rel_y)
@@ -890,13 +895,14 @@ impl Element {
                                 to: 0.0,
                                 transition: runtime_visual,
                             });
-                        self.layout_transition_visual_offset_y = prev_offset_y;
-                        self.layout_transition_target_y = Some(target_rel_y);
+                        set_rare!(self.layout_transition, visual_offset_y, prev_offset_y);
+                        set_rare!(self.layout_transition, target_y, Some(target_rel_y));
                     }
                 }
                 TransitionProperty::Width => {
                     let should_start_width = self
-                        .layout_transition_target_width
+                        .layout_transition
+                        .target_width
                         .is_none_or(|active| !approx_eq(active, target_width));
                     if should_start_width && !width_is_close_enough {
                         queue_transition_requests(&mut self.transition_requests)
@@ -908,13 +914,14 @@ impl Element {
                                 to: target_width,
                                 transition: runtime_layout,
                             });
-                        self.layout_transition_override_width = Some(current_width);
-                        self.layout_transition_target_width = Some(target_width);
+                        set_rare!(self.layout_transition, override_width, Some(current_width));
+                        set_rare!(self.layout_transition, target_width, Some(target_width));
                     }
                 }
                 TransitionProperty::Height => {
                     let should_start_height = self
-                        .layout_transition_target_height
+                        .layout_transition
+                        .target_height
                         .is_none_or(|active| !approx_eq(active, target_height));
                     if should_start_height && !height_is_close_enough {
                         queue_transition_requests(&mut self.transition_requests)
@@ -926,12 +933,16 @@ impl Element {
                                 to: target_height,
                                 transition: runtime_layout,
                             });
-                        self.layout_transition_override_height = Some(current_height);
-                        self.layout_transition_target_height = Some(target_height);
+                        set_rare!(
+                            self.layout_transition,
+                            override_height,
+                            Some(current_height)
+                        );
+                        set_rare!(self.layout_transition, target_height, Some(target_height));
                     }
                 }
                 TransitionProperty::X | TransitionProperty::PositionX => {
-                    let should_start_x = self.layout_transition_target_x.is_none();
+                    let should_start_x = self.layout_transition.target_x.is_none();
                     if should_start_x
                         && !approx_eq(prev_offset_x, 0.0)
                         && !approx_eq(prev_target_rel_x, target_rel_x)
@@ -945,12 +956,12 @@ impl Element {
                                 to: 0.0,
                                 transition: runtime_visual,
                             });
-                        self.layout_transition_visual_offset_x = prev_offset_x;
-                        self.layout_transition_target_x = Some(target_rel_x);
+                        set_rare!(self.layout_transition, visual_offset_x, prev_offset_x);
+                        set_rare!(self.layout_transition, target_x, Some(target_rel_x));
                     }
                 }
                 TransitionProperty::Y | TransitionProperty::PositionY => {
-                    let should_start_y = self.layout_transition_target_y.is_none();
+                    let should_start_y = self.layout_transition.target_y.is_none();
                     if should_start_y
                         && !approx_eq(prev_offset_y, 0.0)
                         && !approx_eq(prev_target_rel_y, target_rel_y)
@@ -964,8 +975,8 @@ impl Element {
                                 to: 0.0,
                                 transition: runtime_visual,
                             });
-                        self.layout_transition_visual_offset_y = prev_offset_y;
-                        self.layout_transition_target_y = Some(target_rel_y);
+                        set_rare!(self.layout_transition, visual_offset_y, prev_offset_y);
+                        set_rare!(self.layout_transition, target_y, Some(target_rel_y));
                     }
                 }
                 _ => {}
@@ -1086,7 +1097,7 @@ impl Element {
             runtime
                 .borrow_mut()
                 .scroll_chain_stack
-                .push([x + self.scroll_offset.x, y + self.scroll_offset.y]);
+                .push([x + self.scroll.offset.x, y + self.scroll.offset.y]);
         });
     }
 
@@ -1226,7 +1237,7 @@ impl Element {
         let (x, width) = axis(
             self.layout_state.layout_inner_position.x,
             self.layout_state.layout_inner_size.width,
-            self.scroll_offset.x,
+            self.scroll.offset.x,
             matches!(
                 self.scroll_direction,
                 ScrollDirection::Horizontal | ScrollDirection::Both
@@ -1235,7 +1246,7 @@ impl Element {
         let (y, height) = axis(
             self.layout_state.layout_inner_position.y,
             self.layout_state.layout_inner_size.height,
-            self.scroll_offset.y,
+            self.scroll.offset.y,
             matches!(
                 self.scroll_direction,
                 ScrollDirection::Vertical | ScrollDirection::Both
@@ -1385,8 +1396,8 @@ impl Element {
     /// at their scroll-zero positions under its scroll offset.
     pub(crate) fn to_children_space(&self, rect: Rect) -> Rect {
         Rect {
-            x: rect.x + self.scroll_offset.x,
-            y: rect.y + self.scroll_offset.y,
+            x: rect.x + self.scroll.offset.x,
+            y: rect.y + self.scroll.offset.y,
             ..rect
         }
     }
@@ -1394,7 +1405,7 @@ impl Element {
     /// The scroll offset between this element's layout space and its
     /// children's.
     pub(crate) fn children_space_offset(&self) -> (f32, f32) {
-        (self.scroll_offset.x, self.scroll_offset.y)
+        (self.scroll.offset.x, self.scroll.offset.y)
     }
 
     /// The clip a root inherits: the box its placement offered it.
@@ -1409,12 +1420,12 @@ impl Element {
 
     /// Makes this element known as an anchor once it is placed.
     fn update_anchor_snapshot(&mut self) {
-        if self.anchor_name.is_none() {
+        if self.features.anchor_name.is_none() {
             return;
         }
         let snapshot = self.register_anchor_snapshot();
-        if snapshot != self.placed_anchor.as_deref().copied() {
-            self.placed_anchor = snapshot.map(Box::new);
+        if snapshot != self.features.placed_anchor.as_deref().copied() {
+            set_rare!(self.features, placed_anchor, snapshot.map(Box::new));
             PLACEMENT_RUNTIME.with(|runtime| runtime.borrow_mut().has_moved_anchor = true);
         }
     }
@@ -1456,7 +1467,7 @@ impl Element {
     }
 
     fn register_anchor_snapshot(&self) -> Option<AnchorSnapshot> {
-        let anchor_name = self.anchor_name.as_ref()?;
+        let anchor_name = self.features.anchor_name.as_ref()?;
         let parent_clip_rect = self.anchor_parent_clip_rect.unwrap_or(Rect {
             x: self.last_parent_layout_x,
             y: self.last_parent_layout_y,
@@ -1655,18 +1666,22 @@ impl Element {
         }
         self.has_absolute_descendant_for_hit_test = escapes;
         self.lets_out_descendant = lets_out;
-        self.hit_test_children = candidates.map(Vec::into_boxed_slice);
+        set_rare!(
+            self.features,
+            hit_test_children,
+            candidates.map(Vec::into_boxed_slice)
+        );
     }
 
     pub(crate) fn active_layout_transition_runtime_state(&self) -> bool {
-        !approx_eq(self.layout_transition_visual_offset_x, 0.0)
-            || !approx_eq(self.layout_transition_visual_offset_y, 0.0)
-            || self.layout_transition_override_width.is_some()
-            || self.layout_transition_override_height.is_some()
-            || self.layout_transition_target_x.is_some()
-            || self.layout_transition_target_y.is_some()
-            || self.layout_transition_target_width.is_some()
-            || self.layout_transition_target_height.is_some()
+        !approx_eq(self.layout_transition.visual_offset_x, 0.0)
+            || !approx_eq(self.layout_transition.visual_offset_y, 0.0)
+            || self.layout_transition.override_width.is_some()
+            || self.layout_transition.override_height.is_some()
+            || self.layout_transition.target_x.is_some()
+            || self.layout_transition.target_y.is_some()
+            || self.layout_transition.target_width.is_some()
+            || self.layout_transition.target_height.is_some()
     }
 
     pub(crate) fn exact_sampled_layout_transition_snapshot_for_paint_signature(
@@ -1685,20 +1700,20 @@ impl Element {
         }
         let snapshot = self.box_model_snapshot();
         let visual_offsets = [
-            self.layout_transition_visual_offset_x,
-            self.layout_transition_visual_offset_y,
+            self.layout_transition.visual_offset_x,
+            self.layout_transition.visual_offset_y,
         ];
         let override_size = [
-            self.layout_transition_override_width,
-            self.layout_transition_override_height,
+            self.layout_transition.override_width,
+            self.layout_transition.override_height,
         ];
         let target_position = [
-            self.layout_transition_target_x,
-            self.layout_transition_target_y,
+            self.layout_transition.target_x,
+            self.layout_transition.target_y,
         ];
         let target_size = [
-            self.layout_transition_target_width,
-            self.layout_transition_target_height,
+            self.layout_transition.target_width,
+            self.layout_transition.target_height,
         ];
         if snapshot.node_id != self.stable_id()
             || [snapshot.x, snapshot.y, snapshot.width, snapshot.height]
@@ -1756,7 +1771,7 @@ impl Element {
     ) -> crate::view::node_arena::PlacementEligibilityMetadata {
         crate::view::node_arena::PlacementEligibilityMetadata {
             contains_non_base_element: false,
-            contains_anchor_name: self.anchor_name.is_some(),
+            contains_anchor_name: self.features.anchor_name.is_some(),
             contains_anchor_ref: self.computed_style.position.anchor_ref().is_some(),
             contains_absolute_descendant: self.is_absolute_positioned_for_hit_test()
                 || self.has_absolute_descendant_for_hit_test,
@@ -1773,7 +1788,7 @@ impl Element {
         &self,
         placement: LayoutPlacement,
     ) -> Option<PlacementSkipFailureReason> {
-        if self.anchor_name.is_some() {
+        if self.features.anchor_name.is_some() {
             return Some(PlacementSkipFailureReason::AnchorName);
         }
         if self.computed_style.position.anchor_ref().is_some() {
@@ -1894,23 +1909,23 @@ impl Element {
     ) {
         // The solver has measured these rows at their real width. Account
         // for rows outside the mounted interval before placing or hit testing.
-        if let Some(window) = &self.scroll_window
+        if let Some(window) = &self.scroll.window
             && let Some((y, extent)) = window.measure_rows(
                 child_inner_width,
                 child_inner_height,
-                self.requested_scroll_offset.y,
+                self.scroll.requested_offset.y,
                 self.children.iter().map(|&key| {
                     arena.get(key).map_or(0., |node| node.element.measured_size().1)
                 }),
             )
         {
-            self.requested_scroll_offset.y = y;
+            self.scroll.make_mut().requested_offset.y = y;
             if let Some(extent) = extent {
                 self.layout_state.content_size.height = extent;
                 self.clamp_scroll_offset(arena.device_scale());
             }
         }
-        let placed_offset = self.scroll_offset;
+        let placed_offset = self.scroll.offset;
         self.place_children_at_current_scroll_offset(
             viewport_width,
             viewport_height,
@@ -1925,7 +1940,7 @@ impl Element {
         profile_layout_place_time(LayoutPlaceTiming::ClampScroll, || {
             self.clamp_scroll_offset(arena.device_scale());
         });
-        if placed_offset.x != self.scroll_offset.x || placed_offset.y != self.scroll_offset.y {
+        if placed_offset.x != self.scroll.offset.x || placed_offset.y != self.scroll.offset.y {
             // Content extent is known only after placement. If resize/content
             // removal clamps the offset, the children keep their positions,
             // but the interest they were culled against moved: place them
@@ -1977,7 +1992,7 @@ impl Element {
             self.computed_style.layout,
             Layout::Flex { .. } | Layout::Flow { .. }
         );
-        if self.custom_layout.is_some() {
+        if self.features.custom_layout.is_some() {
             profile_layout_place_time(LayoutPlaceTiming::PlaceLayoutCustom, || {
                 self.place_custom_children(
                     child_inner_width,
@@ -2054,7 +2069,7 @@ impl Element {
         }
         profile_layout_place_time(LayoutPlaceTiming::UpdateContentSize, || {
             self.update_content_size_from_children(arena, &absolute_mask);
-            if let Some(extent) = self.scroll_window.as_ref().and_then(|w| w.extent()) {
+            if let Some(extent) = self.scroll.window.as_ref().and_then(|w| w.extent()) {
                 self.layout_state.content_size.height = extent;
             }
         });
@@ -2158,7 +2173,7 @@ impl Element {
                 cross_limit,
                 origin_x,
                 origin_y,
-                main_offset: self.scroll_window.as_ref().map_or(0., |w| w.leading()),
+                main_offset: self.scroll.window.as_ref().map_or(0., |w| w.leading()),
                 visual_offset_x,
                 visual_offset_y,
                 child_available_width,
@@ -2209,7 +2224,7 @@ impl Element {
         absolute_mask: &[bool],
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
-        let Some(layout) = self.custom_layout.clone() else {
+        let Some(layout) = self.features.custom_layout.clone() else {
             return;
         };
         let origin_x = self.layout_state.layout_flow_inner_position.x;
@@ -2231,7 +2246,7 @@ impl Element {
             child_percent_base_width,
             child_percent_base_height,
         );
-        let mut cache = self.custom_layout_cache.take();
+        let mut cache = self.features.make_mut().custom_layout_cache.take();
         crate::view::layout::policy::place_children(
             &layout,
             &mut cache,
@@ -2252,7 +2267,7 @@ impl Element {
                 percent_base_height: child_percent_base_height,
             },
         );
-        self.custom_layout_cache = cache;
+        self.features.make_mut().custom_layout_cache = cache;
 
         crate::view::layout::place::place_absolute_children(
             crate::view::layout::place::PlaceAbsoluteChildrenInputs {
@@ -2319,7 +2334,7 @@ fn clean_placement_skip_node_failure(
         return Some(PlacementSkipFailureReason::NonBaseElement);
     };
     if let Some(child) = node.element.as_any().downcast_ref::<Element>() {
-        if child.anchor_name.is_some() {
+        if child.features.anchor_name.is_some() {
             return Some(PlacementSkipFailureReason::AnchorName);
         }
         if child.computed_style.position.anchor_ref().is_some() {

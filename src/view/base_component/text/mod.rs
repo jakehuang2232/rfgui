@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use crate::rare::Rare;
 use crate::style::{
-    BackfaceVisibility, ColorLike, Cursor, TextWrap, Transform, TransformKind, TransformOrigin,
+    BackfaceVisibility, ColorLike, Cursor, TextWrap, TransformKind, TransformStyle,
 };
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAlignment, InlineIfcTextPassPaintInput,
@@ -114,14 +115,11 @@ pub struct Text {
     pub(super) align: InlineIfcAlignment,
     pub(super) opacity: f32,
     opacity_is_animating: bool,
-    /// The style's own transitions; see `transition.rs`.
-    pub(super) transitions: crate::style::Transitions,
-    pub(super) style_transition_requests: Vec<crate::transition::StyleTrackRequest>,
+    transition: Rare<transition::TextTransition>,
     /// The animated color of an ancestor, drawn while it animates.
     pub(super) inherited_color_override: Option<crate::style::Color>,
-    pub(super) transform: Transform,
-    pub(super) transform_origin: TransformOrigin,
-    pub(super) resolved_transform: Option<Mat4>,
+    transform: Rare<TransformStyle>,
+    pub(super) resolved_transform: Option<Box<Mat4>>,
     pub(super) backface_visibility: BackfaceVisibility,
     /// Hidden backface and the resolved transform shows the back.
     pub(super) backface_culled: bool,
@@ -139,7 +137,7 @@ pub struct Text {
     /// hit-test/caret APIs consume this same context.
     pub(super) shaped_context: Option<Arc<InlineFormattingContext>>,
     inline_ifc_owned: Option<Box<TextInlineIfcOwnedState>>,
-    paint_memo: std::cell::RefCell<Option<paint_cache::TextPaintMemo>>,
+    paint_memo: std::cell::RefCell<Option<Box<paint_cache::TextPaintMemo>>>,
     pub(super) node_id: u64,
     pub(super) parent_id: Option<u64>,
     pub(super) dirty_flags: super::DirtyFlags,
@@ -225,11 +223,9 @@ impl Text {
             align: InlineIfcAlignment::Left,
             opacity: 1.0,
             opacity_is_animating: false,
-            transitions: crate::style::Transitions::default(),
-            style_transition_requests: Vec::new(),
+            transition: Rare::default(),
             inherited_color_override: None,
-            transform: Transform::default(),
-            transform_origin: TransformOrigin::center(),
+            transform: Rare::default(),
             resolved_transform: None,
             backface_visibility: BackfaceVisibility::Visible,
             backface_culled: false,
@@ -253,9 +249,13 @@ impl Text {
     }
 
     fn update_resolved_transform(&mut self) {
-        self.resolved_transform = self.compute_transform_matrix();
+        self.resolved_transform = self.compute_transform_matrix().map(Box::new);
         let culled = self.backface_visibility == BackfaceVisibility::Hidden
-            && self.resolved_transform.is_some_and(super::is_back_facing);
+            && self
+                .resolved_transform
+                .as_deref()
+                .copied()
+                .is_some_and(super::is_back_facing);
         if culled != self.backface_culled {
             self.backface_culled = culled;
             self.dirty_flags = self.dirty_flags.union(super::DirtyFlags::PAINT);
@@ -266,7 +266,7 @@ impl Text {
     pub(crate) fn transformed_bounds(&self) -> Option<super::Rect> {
         let position = self.layout_state.layout_position;
         let size = self.layout_state.layout_size;
-        self.resolved_transform.map(|matrix| {
+        self.resolved_transform.as_deref().map(|&matrix| {
             super::element::transformed_bounds(
                 matrix,
                 super::Rect {
@@ -282,29 +282,33 @@ impl Text {
     /// Where the text draws the point `(x, y)` of its parent's children,
     /// before its transform; `None` if it draws nothing there.
     pub(crate) fn point_before_transform(&self, x: f32, y: f32) -> Option<(f32, f32)> {
-        self.resolved_transform.map_or(Some((x, y)), |matrix| {
-            super::element::point_before_transform(matrix, x, y)
-        })
+        self.resolved_transform
+            .as_deref()
+            .map_or(Some((x, y)), |&matrix| {
+                super::element::point_before_transform(matrix, x, y)
+            })
     }
 
     fn compute_local_transform_payload(&self) -> Option<(Mat4, Vec3)> {
-        if self.transform.as_slice().is_empty() {
+        if self.transform.list.as_slice().is_empty() {
             return None;
         }
         let size = self.layout_state.layout_size;
         let origin = Vec3::new(
-            self.transform_origin
+            self.transform
+                .origin
                 .x()
                 .resolve_with_base(Some(size.width.max(0.0)), 0.0, 0.0)
                 .unwrap_or(0.0),
-            self.transform_origin
+            self.transform
+                .origin
                 .y()
                 .resolve_with_base(Some(size.height.max(0.0)), 0.0, 0.0)
                 .unwrap_or(0.0),
-            self.transform_origin.z(),
+            self.transform.origin.z(),
         );
         let mut transform = Mat4::IDENTITY;
-        for entry in self.transform.as_slice() {
+        for entry in self.transform.list.as_slice() {
             let next = match entry.kind() {
                 TransformKind::Translate { x, y, z } => Mat4::from_translation(Vec3::new(
                     x.resolve_with_base(Some(size.width.max(0.0)), 0.0, 0.0)
@@ -930,7 +934,7 @@ impl ElementTrait for Text {
         self.font_weight.hash(&mut hasher);
         self.align.hash(&mut hasher);
         self.resolved_transform.is_some().hash(&mut hasher);
-        if let Some(matrix) = self.resolved_transform {
+        if let Some(matrix) = self.resolved_transform.as_deref() {
             for value in matrix.to_cols_array() {
                 value.to_bits().hash(&mut hasher);
             }

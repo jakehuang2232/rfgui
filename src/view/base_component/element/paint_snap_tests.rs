@@ -46,7 +46,7 @@ fn fragmented_inline_outer_shadow_prepares_one_op_per_fragment_in_order() {
     );
     style.set_box_shadow(vec![crate::style::BoxShadow::new().offset_x(1.0)]);
     element.apply_style(style);
-    element.inline_paint_fragments = vec![
+    element.inline_span.make_mut().paint_fragments = vec![
         Rect {
             x: 0.0,
             y: 0.0,

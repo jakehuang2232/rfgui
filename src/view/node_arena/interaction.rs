@@ -1,6 +1,7 @@
 //! Interaction is an arena property. Event handlers can read it even while
 //! the host itself is mutably borrowed to dispatch the event.
 use super::{NodeArena, NodeKey};
+use crate::rare::initial_value;
 use crate::ui::{FocusRing, NodeState, PropValue};
 
 /// Local interaction properties before ancestor restrictions are applied.
@@ -35,6 +36,30 @@ pub struct InteractionProperties {
     /// Optional ring for focus anywhere in this subtree.
     pub focus_within_ring: Option<FocusRing>,
 }
+
+initial_value!(
+    InteractionProperties,
+    InteractionProperties {
+        shortcuts: None,
+        semantics: None,
+        on_gesture: None,
+        on_pointer_cancel: None,
+        on_contact: None,
+        on_adjust: None,
+        modal: false,
+        keyboard_activation: None,
+        roving: None,
+        active_descendant: false,
+        scope_owner: None,
+        focusable: None,
+        tab_index: None,
+        disabled: false,
+        inert: false,
+        auto_focus: false,
+        focus_ring: None,
+        focus_within_ring: None,
+    }
+);
 
 pub(crate) fn is_interaction_prop(name: &str) -> bool {
     matches!(
@@ -213,7 +238,7 @@ impl NodeArena {
             .slots
             .get_mut(key)
             .ok_or("missing interaction target")?;
-        let mut props = node.interaction.clone();
+        let mut props = InteractionProperties::clone(&node.interaction);
         for (name, value) in changed.iter().filter(|(name, _)| is_interaction_prop(name)) {
             props.apply(name, Some(value))?;
         }
@@ -257,7 +282,7 @@ impl NodeArena {
         // without the reconciler replacing its arena slot. Retire queued
         // accessibility actions even if the original role returns later.
         let role = node.semantic_role();
-        node.interaction = props;
+        node.interaction = props.into();
         if role != node.semantic_role() {
             node.semantic_generation += 1;
         }

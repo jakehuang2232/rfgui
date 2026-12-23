@@ -2,13 +2,15 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ComputedStyleConsumer, ElementCore, Position, Size, Text, TextInlineIfcStyleMetadata};
+use crate::rare::{Rare, initial_value, set_rare};
 use crate::style::ColorLike;
 use crate::style::{
     Align, AnchorName, BackfaceVisibility, BoxShadow, ClipMode, Collision, CollisionBoundary,
     Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, JustifyContent, Layout,
     Length, PositionMode, ScrollDirection, SharedStyle, SizeValue, Style, StyleComputeContext,
-    TextWrap, Transform, TransformKind, TransformOrigin, TransitionProperty, TransitionTiming,
-    VerticalAlign, compute_style_with_context, interpolate_transform_with_reference_box,
+    TextWrap, Transform, TransformKind, TransformOrigin, TransformStyle, TransitionProperty,
+    TransitionTiming, VerticalAlign, compute_style_with_context,
+    interpolate_transform_with_reference_box,
 };
 use crate::transition::{
     AnimationRequest, CHANNEL_LAYOUT_HEIGHT, CHANNEL_LAYOUT_WIDTH, CHANNEL_STYLE_BACKGROUND_COLOR,
@@ -1075,13 +1077,13 @@ fn record_layout_gate_child_candidates(
     dirty_children > 0
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ScrollbarAxis {
     Horizontal,
     Vertical,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ScrollbarDragState {
     axis: ScrollbarAxis,
     grab_offset: f32,
@@ -3598,8 +3600,6 @@ impl ElementInlineIfcMetadataCollectorOutput {
     }
 }
 
-/// Every element keeps one; the install and pending plan are boxed so an
-/// element that is not an inline root pays only for pointers.
 #[derive(Default)]
 struct ElementInlineIfcLayoutCallSiteState {
     cache: InlineIfcElementRootCandidateCache,
@@ -3795,7 +3795,7 @@ fn install_inline_ifc_span_op(
                     [0.0, 0.0],
                 )
             });
-            element.inline_paint_fragments = absolute;
+            set_rare!(element.inline_span, paint_fragments, absolute);
         }
     });
 }
@@ -3810,7 +3810,7 @@ fn inline_span_needs_spatial_frame(arena: &NodeArena, span: NodeKey) -> bool {
         let element = node.element.as_any().downcast_ref::<Element>()?;
         let mask = element.compute_children_absolute_mask(arena);
         Some((
-            !element.transform.as_slice().is_empty(),
+            !element.transform.list.as_slice().is_empty(),
             element
                 .children
                 .iter()
@@ -4003,7 +4003,7 @@ fn clear_inline_ifc_node_install(arena: &mut NodeArena, node_key: NodeKey) {
     arena.with_element_taken(node_key, |child, _arena| {
         if let Some(element) = child.as_any_mut().downcast_mut::<Element>() {
             element.install_inline_ifc_rollout_packages_from_candidate(None);
-            element.inline_paint_fragments = Vec::new();
+            set_rare!(element.inline_span, paint_fragments, Vec::new());
             element.inline_ifc_owned_by_root = false;
         } else if let Some(text) = child.as_any_mut().downcast_mut::<Text>() {
             text.clear_inline_ifc_owned_geometry();
@@ -4865,11 +4865,109 @@ impl ElementInlineIfcRolloutPackages {
     }
 }
 
-pub struct Element {
-    core: ElementCore,
+/// Where an element scrolled to and how its scrollbars show.
+struct ScrollState {
+    window: Option<crate::ui::VerticalScrollWindow>,
+    /// The offset scrolling asked for. It stays exact, so that deltas
+    /// smaller than a device pixel still add up.
+    requested_offset: Position,
+    /// `requested_offset` on the device pixel grid, inside the content: the
+    /// offset layout, paint and hit testing use.
+    offset: Position,
+    scrollbar_drag: Option<ScrollbarDragState>,
+    last_interaction: Option<Instant>,
+    interaction_pending: bool,
+    scrollbar_alpha: f32,
+    scrollbar_shadow_blur: f32,
+}
+
+initial_value!(
+    ScrollState,
+    ScrollState {
+        window: None,
+        requested_offset: Position { x: 0.0, y: 0.0 },
+        offset: Position { x: 0.0, y: 0.0 },
+        scrollbar_drag: None,
+        last_interaction: None,
+        interaction_pending: false,
+        scrollbar_alpha: 0.0,
+        scrollbar_shadow_blur: 3.0,
+    }
+);
+
+/// What only some elements are given: shadows, an anchor name, a custom
+/// layout, or more children than a hit test should try.
+struct ElementFeatures {
     anchor_name: Option<AnchorName>,
     /// This element as an anchor of that name, as of the last place.
     placed_anchor: Option<Box<AnchorSnapshot>>,
+    box_shadows: Vec<BoxShadow>,
+    /// Lays out the in-flow children in place of `computed_style.layout`.
+    custom_layout: Option<crate::view::layout::CustomLayout>,
+    /// The policy cache written by the latest custom-layout measure.
+    custom_layout_cache: Option<Box<dyn std::any::Any>>,
+    /// Read by the parent's custom layout policy.
+    layout_data: Option<crate::view::layout::LayoutData>,
+    /// Of a long child list, the children a hit can land in, in child order,
+    /// as of the last place; `None` means all of them.
+    hit_test_children: Option<Box<[crate::view::node_arena::NodeKey]>>,
+}
+
+initial_value!(
+    ElementFeatures,
+    ElementFeatures {
+        anchor_name: None,
+        placed_anchor: None,
+        box_shadows: Vec::new(),
+        custom_layout: None,
+        custom_layout_cache: None,
+        layout_data: None,
+        hit_test_children: None,
+    }
+);
+
+/// What layout transitions of this element have it at, and move it to.
+struct LayoutTransitionValues {
+    visual_offset_x: f32,
+    visual_offset_y: f32,
+    override_width: Option<f32>,
+    override_height: Option<f32>,
+    target_x: Option<f32>,
+    target_y: Option<f32>,
+    target_width: Option<f32>,
+    target_height: Option<f32>,
+}
+
+initial_value!(
+    LayoutTransitionValues,
+    LayoutTransitionValues {
+        visual_offset_x: 0.0,
+        visual_offset_y: 0.0,
+        override_width: None,
+        override_height: None,
+        target_x: None,
+        target_y: None,
+        target_width: None,
+        target_height: None,
+    }
+);
+
+/// What the owning inline root installed in a fragmented inline element.
+struct InlineSpanState {
+    paint_fragments: Vec<Rect>,
+    packages: Option<Box<ElementInlineIfcRolloutPackages>>,
+}
+
+initial_value!(
+    InlineSpanState,
+    InlineSpanState {
+        paint_fragments: Vec::new(),
+        packages: None,
+    }
+);
+
+pub struct Element {
+    core: ElementCore,
     debug_type: DebugType,
     pub(crate) layout_state: crate::view::layout::LayoutState,
     intrinsic_size_is_percent_base: bool,
@@ -4881,25 +4979,23 @@ pub struct Element {
     box_lengths: BoxLengths,
     padding: EdgeInsets,
     background_color: Box<dyn ColorLike>,
-    // State that few elements hold at once is boxed throughout this struct
-    // (paint memos, resolved transforms, flex results, a started animator,
-    // inline packages): an element without it keeps only a pointer.
+    // State that few elements hold at once is boxed throughout this struct,
+    // on its own or in a `Rare` group: an element without it keeps only a
+    // pointer.
     paint_recording_inputs: RefCell<Option<Box<paint_recording_inputs::NativeSelfPaintInputs>>>,
     child_mask_recording_inputs: RefCell<Option<Box<crate::view::paint::RetainedChildMaskPlan>>>,
     /// `child_clip_classification` for one coverage walk and arena clock.
-    child_clip_memo: RefCell<Option<((u64, u64), ChildClipClassification)>>,
+    child_clip_memo: RefCell<Option<Box<((u64, u64), ChildClipClassification)>>>,
     border_colors: EdgeColors,
     border_widths: EdgeInsets,
     border_radii: CornerRadii,
     border_radius: f32,
-    box_shadows: Vec<BoxShadow>,
-    transform: Transform,
-    transform_origin: TransformOrigin,
+    transform: Rare<TransformStyle>,
     resolved_transform: Option<Box<Mat4>>,
     /// Test fixtures that inject a resolved matrix bypass authored style and
     /// placement. This explicit test source gives the property trees their matrix.
     #[cfg(test)]
-    resolved_local_transform_for_test: Option<Mat4>,
+    resolved_local_transform_for_test: Option<Box<Mat4>>,
     /// `backface-visibility: hidden` and the resolved transform shows the
     /// element's back: it and its subtree neither paint nor hit-test.
     backface_culled: bool,
@@ -4907,46 +5003,22 @@ pub struct Element {
     opacity: f32,
     opacity_is_animating: bool,
     scroll_direction: ScrollDirection,
-    scroll_window: Option<crate::ui::VerticalScrollWindow>,
-    /// Lays out the in-flow children in place of `computed_style.layout`.
-    custom_layout: Option<crate::view::layout::CustomLayout>,
-    /// The policy cache written by the latest custom-layout measure.
-    custom_layout_cache: Option<Box<dyn std::any::Any>>,
-    /// Read by the parent's custom layout policy.
-    layout_data: Option<crate::view::layout::LayoutData>,
-    /// The offset scrolling asked for. It stays exact, so that deltas
-    /// smaller than a device pixel still add up.
-    requested_scroll_offset: Position,
-    /// `requested_scroll_offset` on the device pixel grid, inside the
-    /// content: the offset layout, paint and hit testing use.
-    scroll_offset: Position,
+    scroll: Rare<ScrollState>,
+    features: Rare<ElementFeatures>,
     /// Physical pixels per logical pixel as of the last place.
     device_scale: f32,
-    inline_paint_fragments: Vec<Rect>,
+    inline_span: Rare<InlineSpanState>,
     /// True while an ancestor inline IFC root owns this fragmentable
     /// inline element's geometry: its measure/place become shells and its
     /// fragments/packages are installed by the owning root.
     inline_ifc_owned_by_root: bool,
-    /// Packages from the owning inline root, for fragmented inline elements.
-    inline_ifc_rollout_packages: Option<Box<ElementInlineIfcRolloutPackages>>,
-    inline_ifc_layout_call_site: ElementInlineIfcLayoutCallSiteState,
-    scrollbar_drag: Option<ScrollbarDragState>,
-    last_scrollbar_interaction: Option<Instant>,
-    scrollbar_interaction_pending: bool,
-    sampled_scrollbar_alpha: f32,
-    scrollbar_shadow_blur_radius: f32,
+    /// Inline roots only.
+    inline_ifc_layout_call_site: Option<Box<ElementInlineIfcLayoutCallSiteState>>,
     transition_requests: Option<Box<ElementTransitionRequests>>,
     last_started_animator: Option<Box<crate::style::Animator>>,
     has_style_snapshot: bool,
     has_layout_snapshot: bool,
-    layout_transition_visual_offset_x: f32,
-    layout_transition_visual_offset_y: f32,
-    layout_transition_override_width: Option<f32>,
-    layout_transition_override_height: Option<f32>,
-    layout_transition_target_x: Option<f32>,
-    layout_transition_target_y: Option<f32>,
-    layout_transition_target_width: Option<f32>,
-    layout_transition_target_height: Option<f32>,
+    layout_transition: Rare<LayoutTransitionValues>,
     /// Canonical placement decomposition captured before scroll and visual
     /// translations are flattened into `layout_position`.
     spatial_placement_snapshot: Option<SpatialPlacementSnapshot>,
@@ -4983,9 +5055,6 @@ pub struct Element {
     /// What culled those at the last place: the interest this element
     /// inherited for them, and the one it handed on.
     moved_cull: Option<Box<[Option<Rect>; 2]>>,
-    /// Of a long child list, the children a hit can land in, in child order,
-    /// as of the last place; `None` means all of them.
-    hit_test_children: Option<Box<[crate::view::node_arena::NodeKey]>>,
     absolute_clip_rect: Option<Rect>,
     anchor_parent_clip_rect: Option<Rect>,
     last_child_clip: Option<ChildClip>,
@@ -5007,7 +5076,7 @@ impl Element {
     #[cfg(test)]
     pub(crate) fn set_resolved_transform_for_test(&mut self, transform: Option<Mat4>) {
         self.resolved_transform = transform.map(Box::new);
-        self.resolved_local_transform_for_test = transform;
+        self.resolved_local_transform_for_test = transform.map(Box::new);
     }
 
     /// Parent id (legacy u64). Migration to `NodeKey`-based arena parent is
@@ -5080,6 +5149,37 @@ impl Element {
         ))
     }
 
+    fn inline_ifc_site_mut(&mut self) -> &mut ElementInlineIfcLayoutCallSiteState {
+        self.inline_ifc_layout_call_site
+            .get_or_insert_with(Default::default)
+    }
+
+    fn inline_ifc_context(&self, key: &InlineIfcCacheKey) -> Option<&InlineFormattingContext> {
+        self.inline_ifc_layout_call_site
+            .as_ref()?
+            .cache
+            .context_for(key)
+    }
+
+    fn inline_ifc_install(&self) -> Option<&ElementInlineIfcRootInstall> {
+        self.inline_ifc_layout_call_site
+            .as_ref()?
+            .current
+            .as_deref()
+    }
+
+    fn take_inline_ifc_install(&mut self) -> Option<Box<ElementInlineIfcRootInstall>> {
+        self.inline_ifc_layout_call_site.as_mut()?.current.take()
+    }
+
+    fn take_inline_ifc_pending(&mut self) -> Option<Box<ElementInlineIfcPendingPlan>> {
+        self.inline_ifc_layout_call_site.as_mut()?.pending.take()
+    }
+
+    fn drop_inline_ifc_pending(&mut self) {
+        self.take_inline_ifc_pending();
+    }
+
     /// Placement-skip buster for inline IFC roots: a root whose layout
     /// inputs changed must re-run place so the shaped candidate, installed
     /// packages, and descendant geometry stay fresh.
@@ -5091,7 +5191,7 @@ impl Element {
         if !self.is_owning_inline_ifc_root_role() {
             return false;
         }
-        if self.inline_ifc_layout_call_site.current.is_none() {
+        if self.inline_ifc_install().is_none() {
             return true;
         }
         if self.last_layout_placement != Some(placement) {
@@ -5166,10 +5266,10 @@ impl Element {
         // 3. Otherwise (first install, or structural/paint change without a
         //    measure): shape from scratch.
         let (cache_key, children_snapshot, top_offset, content_size, plan_inner_width, plan) =
-            if let Some(pending) = self.inline_ifc_layout_call_site.pending.take() {
+            if let Some(pending) = self.take_inline_ifc_pending() {
                 // Measure may run several times before place; only the plan
                 // place installs is final.
-                self.inline_ifc_layout_call_site
+                self.inline_ifc_site_mut()
                     .cache
                     .release_derived_caches(&pending.cache_key);
                 (
@@ -5180,7 +5280,7 @@ impl Element {
                     pending.inner_width,
                     pending.plan,
                 )
-            } else if let Some(install) = self.inline_ifc_layout_call_site.current.take() {
+            } else if let Some(install) = self.take_inline_ifc_install() {
                 let viewport_unchanged = install.viewport_width == placement.viewport_width
                     && install.viewport_height == placement.viewport_height;
                 let applied_width_unchanged =
@@ -5263,9 +5363,7 @@ impl Element {
             };
 
         let previously_installed: Vec<NodeKey> = self
-            .inline_ifc_layout_call_site
-            .current
-            .take()
+            .take_inline_ifc_install()
             .map(|install| install.installed_nodes)
             .unwrap_or_default();
 
@@ -5279,7 +5377,7 @@ impl Element {
             clear_inline_ifc_node_install(arena, stale_key);
         }
 
-        self.inline_ifc_layout_call_site.current = Some(Box::new(ElementInlineIfcRootInstall {
+        self.inline_ifc_site_mut().current = Some(Box::new(ElementInlineIfcRootInstall {
             cache_key,
             children_snapshot,
             content_top_offset: top_offset,
@@ -5335,7 +5433,7 @@ impl Element {
             );
             install.applied_origins = origins;
         }
-        self.inline_ifc_layout_call_site.current = Some(install);
+        self.inline_ifc_site_mut().current = Some(install);
     }
 
     /// Whether a pure move can reuse this root's install, by the reuse
@@ -5344,11 +5442,12 @@ impl Element {
     /// can still require a rebuild.
     fn inline_ifc_install_movable(&self, arena: &NodeArena) -> bool {
         self.last_layout_placement.is_some()
-            && self.inline_ifc_layout_call_site.pending.is_none()
             && self
                 .inline_ifc_layout_call_site
-                .current
                 .as_ref()
+                .is_none_or(|site| site.pending.is_none())
+            && self
+                .inline_ifc_install()
                 .is_some_and(|install| install.children_snapshot == self.children)
             && !self.dirty_flags.intersects(DirtyPassMask::PAINT)
             && self
@@ -5362,10 +5461,9 @@ impl Element {
     /// boxes, exactly as `place` does for a moved root.
     /// `inline_ifc_install_movable` has accepted the install.
     fn reinstall_inline_ifc_at_moved_origin(&mut self, arena: &mut NodeArena) {
-        let (Some(install), Some(placement)) = (
-            self.inline_ifc_layout_call_site.current.take(),
-            self.last_layout_placement,
-        ) else {
+        let (Some(install), Some(placement)) =
+            (self.take_inline_ifc_install(), self.last_layout_placement)
+        else {
             unreachable!("a movable inline root keeps its install and placement");
         };
         with_layout_place_profile(|profile| {
@@ -5418,7 +5516,7 @@ impl Element {
             }
         }
         let candidate = profile_layout_place_time(LayoutPlaceTiming::InlineIfcCandidate, || {
-            self.inline_ifc_layout_call_site
+            self.inline_ifc_site_mut()
                 .cache
                 .update(&collected.root_source)
         });
@@ -5427,9 +5525,7 @@ impl Element {
             p.ifc_candidate_rebuilt += usize::from(candidate.rebuilt);
         });
         let geometry = inline_ifc_root_geometry(
-            self.inline_ifc_layout_call_site
-                .cache
-                .context_for(&candidate.cache_key),
+            self.inline_ifc_context(&candidate.cache_key),
             arena,
             &collected.sources_by_node,
             &collected.node_order,
@@ -5439,7 +5535,7 @@ impl Element {
         let top_offset = geometry.content_top_offset;
         let content_size = geometry.content_size;
         let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
-        self.inline_ifc_layout_call_site
+        self.inline_ifc_site_mut()
             .cache
             .release_derived_caches(&candidate.cache_key);
         Some((
@@ -5708,7 +5804,7 @@ impl Element {
     /// Tear down a previous install when this element stops being an
     /// inline IFC root (layout switch, children removed, collector miss).
     fn clear_inline_ifc_root_installs(&mut self, arena: &mut NodeArena) {
-        let Some(install) = self.inline_ifc_layout_call_site.current.take() else {
+        let Some(install) = self.take_inline_ifc_install() else {
             return;
         };
         for node_key in install.installed_nodes {
@@ -5729,7 +5825,7 @@ impl Element {
     ) -> Option<(f32, f32)> {
         let _profile = layout_profile_scope(LayoutPlaceTiming::InlineIfcMeasure);
         if !self.is_owning_inline_ifc_root_role() {
-            self.inline_ifc_layout_call_site.pending = None;
+            self.drop_inline_ifc_pending();
             return None;
         }
         let paint_dirty = self.dirty_flags.intersects(DirtyPassMask::PAINT)
@@ -5742,7 +5838,7 @@ impl Element {
         // is unchanged, so skip collect + cache hashing entirely. This is
         // what makes re-measuring an inline root during an ancestor move
         // (where the subtree is layout-clean) effectively free.
-        if let Some(install) = self.inline_ifc_layout_call_site.current.as_ref() {
+        if let Some(install) = self.inline_ifc_install() {
             let width_unchanged = (install.build_inner_width - inner_width).abs() <= f32::EPSILON;
             let viewport_unchanged = install.viewport_width == viewport_width
                 && install.viewport_height == viewport_height;
@@ -5757,13 +5853,14 @@ impl Element {
                 && viewport_unchanged
                 && layout_clean
             {
-                self.inline_ifc_layout_call_site.pending = None;
+                let content_size = install.content_size;
+                self.drop_inline_ifc_pending();
                 with_layout_place_profile(|p| p.ifc_measure_cheap += 1);
-                return Some(install.content_size);
+                return Some(content_size);
             }
         }
         let Some(root_key) = arena.find_by_stable_id(self.stable_id()) else {
-            self.inline_ifc_layout_call_site.pending = None;
+            self.drop_inline_ifc_pending();
             return None;
         };
         let Some(collected) = ElementInlineIfcMetadataCollector::collect_for_taken_root(
@@ -5776,11 +5873,11 @@ impl Element {
             ),
             self,
         ) else {
-            self.inline_ifc_layout_call_site.pending = None;
+            self.drop_inline_ifc_pending();
             return None;
         };
         let candidate = profile_layout_place_time(LayoutPlaceTiming::InlineIfcCandidate, || {
-            self.inline_ifc_layout_call_site
+            self.inline_ifc_site_mut()
                 .cache
                 .update(&collected.root_source)
         });
@@ -5792,31 +5889,27 @@ impl Element {
         // the geometry/plan are unchanged — return the cached content size
         // and leave `pending` clear so place reuses the existing plan. This
         // is the common case while only positions change around the root.
-        if let Some(install) = self.inline_ifc_layout_call_site.current.as_ref() {
+        if let Some(install) = self.inline_ifc_install() {
             if install.cache_key == candidate.cache_key
                 && install.children_snapshot == self.children
                 && !paint_dirty
             {
-                self.inline_ifc_layout_call_site.pending = None;
+                let content_size = install.content_size;
+                self.drop_inline_ifc_pending();
                 with_layout_place_profile(|p| p.ifc_measure_shortcircuit += 1);
-                return Some(install.content_size);
+                return Some(content_size);
             }
         }
         with_layout_place_profile(|p| p.ifc_measure_full += 1);
         let Some(geometry) = inline_ifc_root_geometry(
-            self.inline_ifc_layout_call_site
-                .cache
-                .context_for(&candidate.cache_key),
+            self.inline_ifc_context(&candidate.cache_key),
             arena,
             &collected.sources_by_node,
             &collected.node_order,
             root_key,
-            inline_ifc_plan_of_same_shape(
-                self.inline_ifc_layout_call_site.current.as_deref(),
-                &candidate.cache_key,
-            ),
+            inline_ifc_plan_of_same_shape(self.inline_ifc_install(), &candidate.cache_key),
         ) else {
-            self.inline_ifc_layout_call_site.pending = None;
+            self.drop_inline_ifc_pending();
             return None;
         };
         // Stash the origin-independent plan so the upcoming place phase
@@ -5824,7 +5917,7 @@ impl Element {
         let content_size = geometry.content_size;
         let top_offset = geometry.content_top_offset;
         let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
-        self.inline_ifc_layout_call_site.pending = Some(Box::new(ElementInlineIfcPendingPlan {
+        self.inline_ifc_site_mut().pending = Some(Box::new(ElementInlineIfcPendingPlan {
             cache_key: candidate.cache_key,
             children_snapshot: self.children.clone(),
             content_top_offset: top_offset,
@@ -5838,27 +5931,20 @@ impl Element {
     /// Test diagnostic for the retained shaping-width authority.
     #[cfg(test)]
     pub(crate) fn inline_ifc_root_build_width_for_test(&self) -> Option<f32> {
-        self.inline_ifc_layout_call_site
-            .current
-            .as_ref()
+        self.inline_ifc_install()
             .map(|install| install.build_inner_width)
     }
 
     #[cfg(test)]
     pub(crate) fn inline_ifc_root_applied_width_for_test(&self) -> Option<f32> {
-        self.inline_ifc_layout_call_site
-            .current
-            .as_ref()
+        self.inline_ifc_install()
             .map(|install| install.applied_inner_width)
     }
 
     #[cfg(test)]
     pub(crate) fn inline_ifc_context_holds_derived_caches(&self) -> Option<bool> {
-        let install = self.inline_ifc_layout_call_site.current.as_ref()?;
-        let context = self
-            .inline_ifc_layout_call_site
-            .cache
-            .context_for(&install.cache_key)?;
+        let install = self.inline_ifc_install()?;
+        let context = self.inline_ifc_context(&install.cache_key)?;
         Some(context.holds_derived_caches_for_test())
     }
 
@@ -5868,11 +5954,8 @@ impl Element {
     pub(crate) fn inline_ifc_root_render_input(
         &self,
     ) -> Option<(InlineIfcTextPassPaintInput, f32)> {
-        let install = self.inline_ifc_layout_call_site.current.as_ref()?;
-        let context = self
-            .inline_ifc_layout_call_site
-            .cache
-            .context_for(&install.cache_key)?;
+        let install = self.inline_ifc_install()?;
+        let context = self.inline_ifc_context(&install.cache_key)?;
         Some((context.text_pass_paint_input(), install.content_top_offset))
     }
 
@@ -5883,11 +5966,8 @@ impl Element {
         &self,
         opacity: f32,
     ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
-        let install = self.inline_ifc_layout_call_site.current.as_ref()?;
-        let context = self
-            .inline_ifc_layout_call_site
-            .cache
-            .context_for(&install.cache_key)?;
+        let install = self.inline_ifc_install()?;
+        let context = self.inline_ifc_context(&install.cache_key)?;
         let top_offset = install.content_top_offset;
         let mut staging_input = inline_ifc_paint_input_to_text_pass_staging_input(
             context.text_pass_paint_input_ref(),
@@ -5953,7 +6033,7 @@ impl Element {
 
     fn is_fragmentable_inline_element(&self) -> bool {
         self.computed_style.layout == Layout::Inline
-            && self.custom_layout.is_none()
+            && self.features.custom_layout.is_none()
             && self.computed_style.width == SizeValue::Auto
             && self.computed_style.height == SizeValue::Auto
     }
@@ -5964,7 +6044,7 @@ impl Element {
     /// ancestor IFC remain on the M7B span path.
     fn is_owning_inline_ifc_root_role(&self) -> bool {
         self.computed_style.layout == Layout::Inline
-            && self.custom_layout.is_none()
+            && self.features.custom_layout.is_none()
             && !self.inline_ifc_owned_by_root
             && !self.children.is_empty()
     }
@@ -6012,7 +6092,7 @@ impl Element {
     }
 
     pub(crate) fn inline_fragment_rects(&self) -> &[Rect] {
-        self.inline_paint_fragments.as_slice()
+        self.inline_span.paint_fragments.as_slice()
     }
 
     fn capture_style_snapshot(&self) -> ElementStyleSnapshot {
@@ -6032,9 +6112,9 @@ impl Element {
             border_right_color: Color::rgba(br_r, br_g, br_b, br_a),
             border_bottom_color: Color::rgba(bb_r, bb_g, bb_b, bb_a),
             border_left_color: Color::rgba(bl_r, bl_g, bl_b, bl_a),
-            box_shadows: self.box_shadows.clone(),
-            transform: self.transform.clone(),
-            transform_origin: self.transform_origin,
+            box_shadows: self.features.box_shadows.clone(),
+            transform: self.transform.list.clone(),
+            transform_origin: self.transform.origin,
             box_lengths: self.box_lengths,
         }
     }
@@ -6085,8 +6165,8 @@ impl ElementStyleSnapshot {
             StyleField::BorderBottomColor => StyleValue::Color(current.border_colors.bottom),
             StyleField::BorderLeftColor => StyleValue::Color(current.border_colors.left),
             StyleField::BoxShadow => StyleValue::BoxShadow(current.box_shadow.clone()),
-            StyleField::Transform => StyleValue::Transform(current.transform.clone()),
-            StyleField::TransformOrigin => StyleValue::TransformOrigin(current.transform_origin),
+            StyleField::Transform => StyleValue::Transform(current.transform.list.clone()),
+            StyleField::TransformOrigin => StyleValue::TransformOrigin(current.transform.origin),
             StyleField::PaddingTop
             | StyleField::PaddingRight
             | StyleField::PaddingBottom
@@ -6157,7 +6237,8 @@ impl ElementStyleSnapshot {
 
 impl ElementTrait for Element {
     fn suppress_active_reveal(&self) -> bool {
-        self.scroll_window
+        self.scroll
+            .window
             .as_ref()
             .is_some_and(|window| !window.allows_active_reveal())
     }
@@ -6313,14 +6394,14 @@ impl ElementTrait for Element {
         };
 
         let geometry = self.scrollbar_geometry(scrollport_rect.x, scrollport_rect.y);
-        let dragging_axis = self.scrollbar_drag.map(|drag| match drag.axis {
+        let dragging_axis = self.scroll.scrollbar_drag.map(|drag| match drag.axis {
             ScrollbarAxis::Horizontal => ScrollAxisSnapshot::Horizontal,
             ScrollbarAxis::Vertical => ScrollAxisSnapshot::Vertical,
         });
         let interaction = ScrollbarInteractionWitness {
             hovered: self.is_hovered,
             dragging_axis,
-            has_interaction_timestamp: self.last_scrollbar_interaction.is_some(),
+            has_interaction_timestamp: self.scroll.last_interaction.is_some(),
         };
         let has_geometry = geometry.vertical_track.is_some() || geometry.horizontal_track.is_some();
         let sampled_alpha = self.scrollbar_visibility_alpha();
@@ -6336,7 +6417,7 @@ impl ElementTrait for Element {
 
         ScrollGeometryObservation::Exact(ScrollGeometrySnapshot {
             configured_axis: axis,
-            offset: [self.scroll_offset.x, self.scroll_offset.y],
+            offset: [self.scroll.offset.x, self.scroll.offset.y],
             scrollport_rect,
             content_size,
             layout_content_bounds_at_zero,
@@ -6348,7 +6429,7 @@ impl ElementTrait for Element {
                 interaction,
                 paint_state,
                 sampled_alpha,
-                shadow_blur_radius: self.scrollbar_shadow_blur_radius,
+                shadow_blur_radius: self.scroll.scrollbar_shadow_blur,
             },
         })
     }
@@ -6491,7 +6572,7 @@ impl ElementTrait for Element {
     }
 
     fn layout_data(&self) -> Option<&crate::view::layout::LayoutData> {
-        self.layout_data.as_ref()
+        self.features.layout_data.as_ref()
     }
 
     fn content_widths(
@@ -6576,7 +6657,7 @@ impl ElementTrait for Element {
         RetainedPaintProperties {
             opacity: self.opacity,
             has_rounded_clip: self.border_radius > 0.0,
-            has_box_shadow: !self.box_shadows.is_empty(),
+            has_box_shadow: !self.features.box_shadows.is_empty(),
             has_border: border_width_sum > 0.0,
             is_scroll_container: self.scroll_direction != ScrollDirection::None,
         }
@@ -6623,24 +6704,26 @@ impl ElementTrait for Element {
             ScrollDirection::Both => 3_u8,
         }
         .hash(&mut hasher);
-        hash_f32(&mut hasher, self.scroll_offset.x);
-        hash_f32(&mut hasher, self.scroll_offset.y);
+        hash_f32(&mut hasher, self.scroll.offset.x);
+        hash_f32(&mut hasher, self.scroll.offset.y);
         hash_f32(&mut hasher, self.layout_state.content_size.width.max(0.0));
         hash_f32(&mut hasher, self.layout_state.content_size.height.max(0.0));
-        self.inline_paint_fragments.len().hash(&mut hasher);
+        self.inline_span.paint_fragments.len().hash(&mut hasher);
         let origin = self.layout_state.layout_position;
-        for fragment in &self.inline_paint_fragments {
+        for fragment in &self.inline_span.paint_fragments {
             hash_f32(&mut hasher, fragment.x - origin.x);
             hash_f32(&mut hasher, fragment.y - origin.y);
             hash_f32(&mut hasher, fragment.width.max(0.0));
             hash_f32(&mut hasher, fragment.height.max(0.0));
         }
-        hash_f32(&mut hasher, self.layout_transition_visual_offset_x);
-        hash_f32(&mut hasher, self.layout_transition_visual_offset_y);
-        self.layout_transition_override_width
+        hash_f32(&mut hasher, self.layout_transition.visual_offset_x);
+        hash_f32(&mut hasher, self.layout_transition.visual_offset_y);
+        self.layout_transition
+            .override_width
             .map(f32::to_bits)
             .hash(&mut hasher);
-        self.layout_transition_override_height
+        self.layout_transition
+            .override_height
             .map(f32::to_bits)
             .hash(&mut hasher);
         // A transform makes the owner a property boundary; its matrix is
@@ -6697,7 +6780,7 @@ impl ElementTrait for Element {
         hash_f32(&mut hasher, self.border_radii.top_right);
         hash_f32(&mut hasher, self.border_radii.bottom_right);
         hash_f32(&mut hasher, self.border_radii.bottom_left);
-        for shadow in &self.box_shadows {
+        for shadow in &self.features.box_shadows {
             for channel in shadow.color.to_rgba_f32() {
                 hash_f32(&mut hasher, channel);
             }
@@ -6738,9 +6821,9 @@ impl ElementTrait for Element {
 
     fn compositor_local_transform_snapshot(&self) -> Option<LocalTransformSnapshot> {
         #[cfg(test)]
-        if let Some(matrix) = self.resolved_local_transform_for_test {
+        if let Some(matrix) = self.resolved_local_transform_for_test.as_deref() {
             return Some(LocalTransformSnapshot::from_parts(
-                matrix,
+                *matrix,
                 Vec3::new(
                     -self.layout_state.layout_position.x,
                     -self.layout_state.layout_position.y,
@@ -6801,7 +6884,7 @@ impl ElementTrait for Element {
     fn sync_children_mirror(&mut self, children: &[crate::view::node_arena::NodeKey]) {
         self.children.clear();
         self.children.extend_from_slice(children);
-        self.hit_test_children = None;
+        set_rare!(self.features, hit_test_children, None);
     }
 
     fn parent_id(&self) -> Option<u64> {
@@ -6838,8 +6921,9 @@ impl ElementTrait for Element {
                     as_owned_string(value, key)?,
                 ))),
                 "scroll_window" => {
-                    self.scroll_window =
-                        Some(crate::ui::VerticalScrollWindow::from_prop_value(value.clone())?);
+                    self.scroll.make_mut().window = Some(
+                        crate::ui::VerticalScrollWindow::from_prop_value(value.clone())?,
+                    );
                 }
                 "custom_layout" => self.set_custom_layout(Some(
                     crate::view::layout::CustomLayout::from_prop_value(value.clone())?,
@@ -6924,7 +7008,7 @@ impl ElementTrait for Element {
                 let Ok(window) = crate::ui::VerticalScrollWindow::from_prop_value(value) else {
                     return PropApplyOutcome::DecodeFailed(name);
                 };
-                self.scroll_window = Some(window);
+                self.scroll.make_mut().window = Some(window);
                 self.mark_place_dirty();
                 PropApplyOutcome::Applied
             }
@@ -7005,7 +7089,9 @@ impl ElementTrait for Element {
                 PropApplyOutcome::Applied
             }
             "scroll_window" => {
-                self.scroll_window = None;
+                if let Some(scroll) = self.scroll.get_mut() {
+                    scroll.window = None;
+                }
                 self.mark_place_dirty();
                 PropApplyOutcome::Applied
             }
@@ -7051,7 +7137,7 @@ impl Element {
     #[cfg(test)]
     #[allow(dead_code)]
     pub(crate) fn debug_transform(&self) -> &Transform {
-        &self.transform
+        &self.transform.list
     }
 }
 

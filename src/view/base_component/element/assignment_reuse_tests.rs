@@ -66,11 +66,11 @@ fn transition_or_new_layout_damage_rejects_reassignment_proof() {
     for late in [false, true] {
         let mut e = placed([None, Some(24.)]);
         if !late {
-            e.layout_transition_override_height = Some(12.);
+            e.layout_transition.make_mut().override_height = Some(12.);
         }
         e.clear_reusable_measure_assignment();
         if late {
-            e.layout_transition_override_height = Some(12.);
+            e.layout_transition.make_mut().override_height = Some(12.);
         }
         e.restore_reusable_axis_assignment(false, 24., 100., false);
         assert_eq!(e.layout_assigned_height, None);

@@ -742,7 +742,7 @@ pub fn commit_descriptor_tree(
         interaction,
     } = desc;
     let mut node = Node::with_parent(element, parent);
-    node.interaction = interaction;
+    node.interaction = interaction.into();
     let key = arena.insert(node);
     if node_ref.is_some() {
         arena.bind_node_ref(key, node_ref);

@@ -262,7 +262,7 @@ fn stable_id_collisions_do_not_transfer_focus_across_remounts() {
     use crate::view::node_arena::Node;
     let node = || {
         let mut node = Node::new(Box::new(Element::new_with_id(42, 0., 0., 20., 20.)));
-        node.interaction.focusable = Some(true);
+        node.interaction.make_mut().focusable = Some(true);
         node
     };
     for collision_before in [false, true] {

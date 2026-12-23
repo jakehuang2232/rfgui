@@ -11,8 +11,8 @@ fn axis_layout_measure_uses_target_size_not_transition_override_for_distribution
     parent_style.insert(PropertyId::Width, ParsedValue::Length(Length::px(200.0)));
     parent_style.insert(PropertyId::Height, ParsedValue::Length(Length::px(100.0)));
     parent.apply_style(parent_style);
-    parent.layout_transition_override_width = Some(320.0);
-    parent.layout_transition_override_height = Some(180.0);
+    parent.layout_transition.make_mut().override_width = Some(320.0);
+    parent.layout_transition.make_mut().override_height = Some(180.0);
 
     let mut first = Element::new(0.0, 0.0, 20.0, 20.0);
     let mut first_style = Style::new();
@@ -71,8 +71,8 @@ fn flow_measure_uses_target_size_not_transition_override_for_percent_children() 
     parent_style.insert(PropertyId::Width, ParsedValue::Length(Length::px(200.0)));
     parent_style.insert(PropertyId::Height, ParsedValue::Length(Length::px(100.0)));
     parent.apply_style(parent_style);
-    parent.layout_transition_override_width = Some(320.0);
-    parent.layout_transition_override_height = Some(180.0);
+    parent.layout_transition.make_mut().override_width = Some(320.0);
+    parent.layout_transition.make_mut().override_height = Some(180.0);
 
     let mut child = Element::new(0.0, 0.0, 20.0, 20.0);
     let mut child_style = Style::new();

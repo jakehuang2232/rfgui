@@ -400,7 +400,7 @@ impl Element {
         inner_radii: CornerRadii,
         arena: &crate::view::node_arena::NodeArena,
     ) -> bool {
-        if self.is_fragmentable_inline_element() && self.inline_paint_fragments.len() > 1 {
+        if self.is_fragmentable_inline_element() && self.inline_span.paint_fragments.len() > 1 {
             return false;
         }
         if self.children.is_empty() {
@@ -475,18 +475,20 @@ impl Element {
 
     fn current_layout_transition_size(&self) -> (f32, f32) {
         (
-            self.layout_transition_override_width
+            self.layout_transition
+                .override_width
                 .unwrap_or(self.core.size.width)
                 .max(0.0),
-            self.layout_transition_override_height
+            self.layout_transition
+                .override_height
                 .unwrap_or(self.core.size.height)
                 .max(0.0),
         )
     }
 
     fn has_active_layout_transition(&self) -> bool {
-        self.layout_transition_override_width.is_some()
-            || self.layout_transition_override_height.is_some()
+        self.layout_transition.override_width.is_some()
+            || self.layout_transition.override_height.is_some()
     }
 
     fn current_layout_frame_size(&self) -> (f32, f32) {
@@ -541,8 +543,8 @@ impl Element {
     fn resolve_layout_transition_state(&self, target: Size) -> LayoutTransitionState {
         let previous_width = self.layout_state.layout_size.width.max(0.0);
         let previous_height = self.layout_state.layout_size.height.max(0.0);
-        let width_active = self.layout_transition_override_width.is_some();
-        let height_active = self.layout_transition_override_height.is_some();
+        let width_active = self.layout_transition.override_width.is_some();
+        let height_active = self.layout_transition.override_height.is_some();
         let width_will_start = self.has_layout_snapshot && !approx_eq(previous_width, target.width);
         let height_will_start =
             self.has_layout_snapshot && !approx_eq(previous_height, target.height);
@@ -554,11 +556,13 @@ impl Element {
         LayoutTransitionState {
             frame: Size {
                 width: self
-                    .layout_transition_override_width
+                    .layout_transition
+                    .override_width
                     .unwrap_or(target.width)
                     .max(0.0),
                 height: self
-                    .layout_transition_override_height
+                    .layout_transition
+                    .override_height
                     .or_else(|| {
                         (self.has_height_layout_transition() && height_will_start)
                             .then_some(previous_height)
@@ -645,8 +649,6 @@ impl Element {
             } else {
                 ElementCore::new_with_id(id, x, y, width, height)
             },
-            anchor_name: None,
-            placed_anchor: None,
             debug_type: DebugType::empty(),
             layout_state: crate::view::layout::LayoutState::new(x, y, width, height),
             intrinsic_size_is_percent_base: true,
@@ -678,9 +680,7 @@ impl Element {
             },
             border_radii: CornerRadii::zero(),
             border_radius: 0.0,
-            box_shadows: Vec::new(),
-            transform: Transform::default(),
-            transform_origin: TransformOrigin::center(),
+            transform: Rare::default(),
             resolved_transform: None,
             #[cfg(test)]
             resolved_local_transform_for_test: None,
@@ -689,34 +689,17 @@ impl Element {
             opacity: 1.0,
             opacity_is_animating: false,
             scroll_direction: ScrollDirection::None,
-            scroll_window: None,
-            custom_layout: None,
-            custom_layout_cache: None,
-            layout_data: None,
-            requested_scroll_offset: Position { x: 0.0, y: 0.0 },
-            scroll_offset: Position { x: 0.0, y: 0.0 },
+            scroll: Rare::default(),
+            features: Rare::default(),
             device_scale: 1.0,
-            inline_paint_fragments: Vec::new(),
+            inline_span: Rare::default(),
             inline_ifc_owned_by_root: false,
-            inline_ifc_rollout_packages: None,
-            inline_ifc_layout_call_site: ElementInlineIfcLayoutCallSiteState::default(),
-            scrollbar_drag: None,
-            last_scrollbar_interaction: None,
-            scrollbar_interaction_pending: false,
-            sampled_scrollbar_alpha: 0.0,
-            scrollbar_shadow_blur_radius: 3.0,
+            inline_ifc_layout_call_site: None,
             transition_requests: None,
             last_started_animator: None,
             has_style_snapshot: false,
             has_layout_snapshot: false,
-            layout_transition_visual_offset_x: 0.0,
-            layout_transition_visual_offset_y: 0.0,
-            layout_transition_override_width: None,
-            layout_transition_override_height: None,
-            layout_transition_target_x: None,
-            layout_transition_target_y: None,
-            layout_transition_target_width: None,
-            layout_transition_target_height: None,
+            layout_transition: Rare::default(),
             spatial_placement_snapshot: None,
             last_parent_layout_x: x,
             last_parent_layout_y: y,
@@ -738,7 +721,6 @@ impl Element {
             has_moved_descendant: false,
             shows_moved_descendant: false,
             moved_cull: None,
-            hit_test_children: None,
             absolute_clip_rect: None,
             anchor_parent_clip_rect: None,
             last_child_clip: None,
@@ -772,17 +754,17 @@ impl Element {
             |channel| !active_channels.is_some_and(|channels| channels.contains(&channel));
         [
             inactive(CHANNEL_VISUAL_X)
-                && (!approx_eq(self.layout_transition_visual_offset_x, 0.0)
-                    || self.layout_transition_target_x.is_some()),
+                && (!approx_eq(self.layout_transition.visual_offset_x, 0.0)
+                    || self.layout_transition.target_x.is_some()),
             inactive(CHANNEL_VISUAL_Y)
-                && (!approx_eq(self.layout_transition_visual_offset_y, 0.0)
-                    || self.layout_transition_target_y.is_some()),
+                && (!approx_eq(self.layout_transition.visual_offset_y, 0.0)
+                    || self.layout_transition.target_y.is_some()),
             inactive(CHANNEL_LAYOUT_WIDTH)
-                && (self.layout_transition_override_width.is_some()
-                    || self.layout_transition_target_width.is_some()),
+                && (self.layout_transition.override_width.is_some()
+                    || self.layout_transition.target_width.is_some()),
             inactive(CHANNEL_LAYOUT_HEIGHT)
-                && (self.layout_transition_override_height.is_some()
-                    || self.layout_transition_target_height.is_some()),
+                && (self.layout_transition.override_height.is_some()
+                    || self.layout_transition.target_height.is_some()),
         ]
     }
 
@@ -803,20 +785,20 @@ impl Element {
         let [stale_x, stale_y, stale_width, stale_height] =
             self.stale_transition_runtime_state(active_channels);
         if stale_x {
-            self.layout_transition_visual_offset_x = 0.0;
-            self.layout_transition_target_x = None;
+            set_rare!(self.layout_transition, visual_offset_x, 0.0);
+            set_rare!(self.layout_transition, target_x, None);
         }
         if stale_y {
-            self.layout_transition_visual_offset_y = 0.0;
-            self.layout_transition_target_y = None;
+            set_rare!(self.layout_transition, visual_offset_y, 0.0);
+            set_rare!(self.layout_transition, target_y, None);
         }
         if stale_width {
-            self.layout_transition_override_width = None;
-            self.layout_transition_target_width = None;
+            set_rare!(self.layout_transition, override_width, None);
+            set_rare!(self.layout_transition, target_width, None);
         }
         if stale_height {
-            self.layout_transition_override_height = None;
-            self.layout_transition_target_height = None;
+            set_rare!(self.layout_transition, override_height, None);
+            set_rare!(self.layout_transition, target_height, None);
         }
         let needs_layout = stale_width || stale_height;
         let needs_place = stale_x || stale_y;
@@ -845,8 +827,8 @@ impl Element {
             StyleField::BorderBottomColor => StyleValue::Color(computed.border_colors.bottom),
             StyleField::BorderLeftColor => StyleValue::Color(computed.border_colors.left),
             StyleField::BoxShadow => StyleValue::BoxShadow(computed.box_shadow.clone()),
-            StyleField::Transform => StyleValue::Transform(computed.transform.clone()),
-            StyleField::TransformOrigin => StyleValue::TransformOrigin(computed.transform_origin),
+            StyleField::Transform => StyleValue::Transform(computed.transform.list.clone()),
+            StyleField::TransformOrigin => StyleValue::TransformOrigin(computed.transform.origin),
             StyleField::PaddingTop
             | StyleField::PaddingRight
             | StyleField::PaddingBottom
@@ -888,12 +870,14 @@ impl Element {
             (StyleField::BorderLeftColor, StyleValue::Color(color)) => {
                 is_color(self.border_colors.left.as_ref(), color)
             }
-            (StyleField::BoxShadow, StyleValue::BoxShadow(shadows)) => self.box_shadows == *shadows,
+            (StyleField::BoxShadow, StyleValue::BoxShadow(shadows)) => {
+                self.features.box_shadows == *shadows
+            }
             (StyleField::Transform, StyleValue::Transform(transform)) => {
-                self.transform == *transform
+                self.transform.list == *transform
             }
             (StyleField::TransformOrigin, StyleValue::TransformOrigin(origin)) => {
-                self.transform_origin == *origin
+                self.transform.origin == *origin
             }
             (field, StyleValue::Length(length)) => self.box_lengths.get(field) == Some(*length),
             _ => false,
@@ -924,8 +908,8 @@ impl Element {
     }
 
     pub fn set_anchor_name(&mut self, name: Option<AnchorName>) {
-        self.anchor_name = name;
-        self.placed_anchor = None;
+        set_rare!(self.features, anchor_name, name);
+        set_rare!(self.features, placed_anchor, None);
         self.mark_place_dirty();
     }
 
@@ -953,7 +937,7 @@ impl Element {
     }
 
     pub fn set_scrollbar_shadow_blur_radius(&mut self, radius: f32) {
-        self.scrollbar_shadow_blur_radius = radius.max(0.0);
+        set_rare!(self.scroll, scrollbar_shadow_blur, radius.max(0.0));
     }
 
     pub fn set_width(&mut self, width: f32) {
@@ -970,21 +954,23 @@ impl Element {
     /// style; `None` returns them to the style. An equal value keeps the
     /// current layout.
     pub fn set_custom_layout(&mut self, layout: Option<crate::view::layout::CustomLayout>) {
-        if self.custom_layout == layout {
+        if self.features.custom_layout == layout {
             return;
         }
-        self.custom_layout = layout;
-        self.custom_layout_cache = None;
+        set_rare!(self.features, custom_layout, layout);
+        if let Some(features) = self.features.get_mut() {
+            features.custom_layout_cache = None;
+        }
         self.mark_layout_dirty();
     }
 
     /// Data for the parent's custom layout policy. Changing it measures the
     /// parent again; an equal value does not.
     pub fn set_layout_data(&mut self, data: Option<crate::view::layout::LayoutData>) {
-        if self.layout_data == data {
+        if self.features.layout_data == data {
             return;
         }
-        self.layout_data = data;
+        set_rare!(self.features, layout_data, data);
         self.mark_layout_dirty();
     }
 
@@ -1083,7 +1069,7 @@ impl Element {
     }
 
     pub fn set_box_shadows(&mut self, box_shadows: Vec<BoxShadow>) {
-        self.box_shadows = box_shadows;
+        set_rare!(self.features, box_shadows, box_shadows);
         self.mark_paint_dirty();
     }
 
@@ -1092,12 +1078,12 @@ impl Element {
         box_shadows: Vec<BoxShadow>,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.box_shadows = box_shadows;
+        set_rare!(self.features, box_shadows, box_shadows);
         self.mark_paint_dirty_with(cx);
     }
 
     pub fn set_transform_value(&mut self, transform: Transform) {
-        self.transform = transform;
+        self.transform.make_mut().list = transform;
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1107,13 +1093,13 @@ impl Element {
         transform: Transform,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform = transform;
+        self.transform.make_mut().list = transform;
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
 
     pub fn set_transform_progress_value(&mut self, from: Transform, to: Transform, progress: f32) {
-        self.transform = interpolate_transform_with_reference_box(
+        self.transform.make_mut().list = interpolate_transform_with_reference_box(
             &from,
             &to,
             progress,
@@ -1133,7 +1119,7 @@ impl Element {
         progress: f32,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform = interpolate_transform_with_reference_box(
+        self.transform.make_mut().list = interpolate_transform_with_reference_box(
             &from,
             &to,
             progress,
@@ -1147,7 +1133,7 @@ impl Element {
     }
 
     pub fn set_transform_origin_value(&mut self, transform_origin: TransformOrigin) {
-        self.transform_origin = transform_origin;
+        self.transform.make_mut().origin = transform_origin;
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1157,7 +1143,7 @@ impl Element {
         transform_origin: TransformOrigin,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform_origin = transform_origin;
+        self.transform.make_mut().origin = transform_origin;
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
@@ -1168,15 +1154,16 @@ impl Element {
         to: TransformOrigin,
         progress: f32,
     ) {
-        self.transform_origin = crate::style::interpolate_transform_origin_with_reference_box(
-            from,
-            to,
-            progress,
-            glam::Vec2::new(
-                self.layout_state.layout_size.width.max(0.0),
-                self.layout_state.layout_size.height.max(0.0),
-            ),
-        );
+        self.transform.make_mut().origin =
+            crate::style::interpolate_transform_origin_with_reference_box(
+                from,
+                to,
+                progress,
+                glam::Vec2::new(
+                    self.layout_state.layout_size.width.max(0.0),
+                    self.layout_state.layout_size.height.max(0.0),
+                ),
+            );
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1188,39 +1175,40 @@ impl Element {
         progress: f32,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform_origin = crate::style::interpolate_transform_origin_with_reference_box(
-            from,
-            to,
-            progress,
-            glam::Vec2::new(
-                self.layout_state.layout_size.width.max(0.0),
-                self.layout_state.layout_size.height.max(0.0),
-            ),
-        );
+        self.transform.make_mut().origin =
+            crate::style::interpolate_transform_origin_with_reference_box(
+                from,
+                to,
+                progress,
+                glam::Vec2::new(
+                    self.layout_state.layout_size.width.max(0.0),
+                    self.layout_state.layout_size.height.max(0.0),
+                ),
+            );
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
 
     pub fn set_layout_transition_x(&mut self, value: f32) {
-        self.layout_transition_visual_offset_x = value;
+        set_rare!(self.layout_transition, visual_offset_x, value);
         self.mark_place_dirty();
     }
 
     pub fn set_layout_transition_y(&mut self, value: f32) {
-        self.layout_transition_visual_offset_y = value;
+        set_rare!(self.layout_transition, visual_offset_y, value);
         self.mark_place_dirty();
     }
 
     pub fn set_layout_transition_width(&mut self, value: f32) {
         let value = round_layout_value(value.max(0.0));
-        self.layout_transition_override_width = Some(value);
+        set_rare!(self.layout_transition, override_width, Some(value));
         self.layout_state.layout_size.width = value;
         self.mark_layout_dirty();
     }
 
     pub fn set_layout_transition_height(&mut self, value: f32) {
         let value = round_layout_value(value.max(0.0));
-        self.layout_transition_override_height = Some(value);
+        set_rare!(self.layout_transition, override_height, Some(value));
         self.layout_state.layout_size.height = value;
         self.mark_layout_dirty();
     }
@@ -1228,13 +1216,13 @@ impl Element {
     /// Lets layout resolve the element's own width again. A layout
     /// transition still tracking its target re-applies its sample.
     pub(crate) fn clear_layout_transition_width(&mut self) {
-        self.layout_transition_override_width = None;
+        set_rare!(self.layout_transition, override_width, None);
         self.mark_layout_dirty();
     }
 
     /// Height counterpart of [`Self::clear_layout_transition_width`].
     pub(crate) fn clear_layout_transition_height(&mut self) {
-        self.layout_transition_override_height = None;
+        set_rare!(self.layout_transition, override_height, None);
         self.mark_layout_dirty();
     }
 
@@ -1478,14 +1466,14 @@ impl Element {
                     }
                 }
                 ParsedValue::Transform(transform) => {
-                    if self.computed_style.transform != *transform {
-                        self.computed_style.transform = transform.clone();
+                    if self.computed_style.transform.list != *transform {
+                        self.computed_style.transform.make_mut().list = transform.clone();
                         changed = true;
                     }
                 }
                 ParsedValue::TransformOrigin(origin) => {
-                    if self.computed_style.transform_origin != *origin {
-                        self.computed_style.transform_origin = *origin;
+                    if self.computed_style.transform.origin != *origin {
+                        self.computed_style.transform.make_mut().origin = *origin;
                         changed = true;
                     }
                 }
@@ -1509,7 +1497,6 @@ impl Element {
 
         self.text_cascade_style = Some(Rc::clone(authored));
         self.transform = self.computed_style.transform.clone();
-        self.transform_origin = self.computed_style.transform_origin;
         // The matrix also follows the layout size, as it does on a recompute.
         self.update_resolved_transform();
         if previous_mode != self.computed_style.position.mode() {
@@ -1679,10 +1666,10 @@ impl Element {
             .collect::<Vec<_>>();
 
         if preserve_transform {
-            self.transform = previous.transform.clone();
+            self.transform.make_mut().list = previous.transform.clone();
         }
         if preserve_transform_origin {
-            self.transform_origin = previous.transform_origin;
+            self.transform.make_mut().origin = previous.transform_origin;
         }
         if preserve_transform || preserve_transform_origin {
             self.update_resolved_transform();

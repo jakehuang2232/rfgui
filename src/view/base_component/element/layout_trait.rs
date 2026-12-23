@@ -268,7 +268,7 @@ impl Layoutable for Element {
             self.computed_style.layout,
             Layout::Flex { .. } | Layout::Flow { .. }
         );
-        if self.custom_layout.is_some() {
+        if self.features.custom_layout.is_some() {
             self.measure_custom_children(proposal, arena);
         } else if is_axis_layout {
             self.measure_flex_children(proposal, arena);
@@ -674,9 +674,9 @@ impl Layoutable for Element {
             }
         });
         let transition_active = if is_row {
-            self.layout_transition_override_height.is_some()
+            self.layout_transition.override_height.is_some()
         } else {
-            self.layout_transition_override_width.is_some()
+            self.layout_transition.override_width.is_some()
         };
         let transition_will_start = has_cross_transition
             && target_cross.is_some_and(|target| !approx_eq(target.max(0.0), rendered_cross));

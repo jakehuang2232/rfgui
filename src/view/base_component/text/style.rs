@@ -1,5 +1,6 @@
 //! Text typography setters + style/inherited cascade.
 
+use crate::rare::set_rare;
 use crate::style::{
     ColorLike, ComputedStyle, Cursor, Style, StyleComputeContext, TextAlign, TextWrap,
     compute_style_with_context,
@@ -267,29 +268,29 @@ impl Text {
     }
 
     pub fn set_transform(&mut self, transform: crate::style::Transform) {
-        if self.transform == transform {
+        if self.transform.list == transform {
             return;
         }
-        self.transform = transform;
+        self.transform.make_mut().list = transform;
         self.update_resolved_transform();
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
     }
 
     pub fn set_transform_origin(&mut self, transform_origin: crate::style::TransformOrigin) {
-        if self.transform_origin == transform_origin {
+        if self.transform.origin == transform_origin {
             return;
         }
-        self.transform_origin = transform_origin;
+        self.transform.make_mut().origin = transform_origin;
         self.update_resolved_transform();
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
     }
 
     pub fn transform(&self) -> &crate::style::Transform {
-        &self.transform
+        &self.transform.list
     }
 
     pub fn transform_origin(&self) -> crate::style::TransformOrigin {
-        self.transform_origin
+        self.transform.origin
     }
 
     pub fn set_backface_visibility(
@@ -368,11 +369,12 @@ impl Text {
         // As for an Element, the first build does not transition.
         let previous =
             (mode == TextStyleApplyMode::Incremental).then(|| self.transition_snapshot());
-        self.transitions = bridge
+        let transitions = bridge
             .as_ref()
             .filter(|bridge| bridge.has_transition)
             .map(|bridge| bridge.computed.transition.clone())
             .unwrap_or_default();
+        set_rare!(self.transition, declared, transitions);
 
         // The style is the only source of these fields: whatever it does
         // not set comes from the ancestors, or else the default.

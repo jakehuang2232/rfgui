@@ -17,13 +17,13 @@ fn host(direction: ScrollDirection) -> Element {
 fn paint_interest_is_stable_in_content_space_until_grid_boundary() {
     let mut element = host(ScrollDirection::Both);
     let first = element.child_paint_cull_rect();
-    element.scroll_offset = Position { x: 12., y: 12. };
+    element.scroll.make_mut().offset = Position { x: 12., y: 12. };
     let second = element.child_paint_cull_rect();
     assert_eq!(
         [first.x, first.y, first.width, first.height],
         [second.x, second.y, second.width, second.height]
     );
-    element.scroll_offset = Position { x: 96., y: 96. };
+    element.scroll.make_mut().offset = Position { x: 96., y: 96. };
     let crossed = element.child_paint_cull_rect();
     assert_ne!(
         [first.x, first.y, first.width, first.height],
@@ -42,7 +42,7 @@ fn paint_interest_preserves_existing_overscan_and_non_scrolling_axes() {
         let mut element = host(direction);
         let margin = Element::SHOULD_RENDER_OVERSCAN_PX;
         for offset in [-321.25, -12., 0., 12., 24., 100.5, 4096.] {
-            element.scroll_offset = Position {
+            element.scroll.make_mut().offset = Position {
                 x: offset,
                 y: offset,
             };

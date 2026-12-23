@@ -2,6 +2,7 @@
 
 //! Computed style data used by layout, rendering, and interaction passes.
 
+use crate::rare::{Rare, initial_value};
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 use crate::style::parsed_style::{
@@ -178,18 +179,32 @@ impl SharedStyle {
 #[derive(Debug, Clone)]
 pub(crate) struct ElementStyle {
     pub(crate) position: Arc<Position>,
-    pub(crate) transform: Transform,
-    pub(crate) transform_origin: TransformOrigin,
+    pub(crate) transform: Rare<TransformStyle>,
     pub(crate) opacity: f32,
     shared: Rc<SharedStyle>,
 }
+
+/// How an element is transformed. Few are, so its owners keep it in a
+/// [`Rare`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TransformStyle {
+    pub(crate) list: Transform,
+    pub(crate) origin: TransformOrigin,
+}
+
+initial_value!(
+    TransformStyle,
+    TransformStyle {
+        list: Transform::from_vec(Vec::new()),
+        origin: TransformOrigin::center(),
+    }
+);
 
 impl Default for ElementStyle {
     fn default() -> Self {
         Self {
             position: STATIC_POSITION.with(Arc::clone),
-            transform: Transform::default(),
-            transform_origin: TransformOrigin::center(),
+            transform: Rare::default(),
             opacity: 1.0,
             shared: INITIAL_STYLE.with(Rc::clone),
         }
@@ -225,10 +240,13 @@ impl ElementStyle {
         } else {
             rest.share()
         };
+        let transform = TransformStyle {
+            list: transform,
+            origin: transform_origin,
+        };
         Self {
             position,
-            transform,
-            transform_origin,
+            transform: transform.into(),
             opacity,
             shared,
         }
@@ -241,7 +259,6 @@ impl ElementStyle {
     pub(crate) fn placement_eq(&self, other: &Self) -> bool {
         self.position == other.position
             && self.transform == other.transform
-            && self.transform_origin == other.transform_origin
             && self.opacity == other.opacity
     }
 

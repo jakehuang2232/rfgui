@@ -33,6 +33,7 @@ mod viewport_space;
 
 pub(crate) use node_ref_binding::{NODE_REF_PROP, node_ref_from_prop};
 
+use crate::rare::Rare;
 use crate::view::base_component::{DirtyFlags, ElementTrait, PlacementSkipFailureReason};
 
 /// Placeholder element swapped into a slot while its real element is
@@ -160,7 +161,7 @@ pub struct Node {
     cached_subtree_defers: Cell<bool>,
     /// The `node_ref` prop of this node's host element, if any.
     node_ref: Option<crate::ui::NodeRef>,
-    pub(crate) interaction: InteractionProperties,
+    pub(crate) interaction: Rare<InteractionProperties>,
     pub(crate) semantic_generation: u64,
     default_role: Option<crate::ui::AriaRole>,
     default_focusable: bool,
@@ -181,7 +182,7 @@ impl Node {
             default_role: element.default_role(),
             default_focusable: element.focusable_by_default(),
             text_input_host: element.is_text_input_host(),
-            interaction: InteractionProperties::default(),
+            interaction: Rare::default(),
             element: RefCell::new(element),
             mutation_revision: Cell::new(0),
             subtree_mutation_revision: Cell::new(0),

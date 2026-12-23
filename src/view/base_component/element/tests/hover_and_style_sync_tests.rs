@@ -103,15 +103,15 @@ fn apply_style_syncs_box_shadow_into_element_state() {
     el.apply_style(style);
 
     assert_eq!(el.computed_style.box_shadow.len(), 2);
-    assert_eq!(el.box_shadows.len(), 2);
-    assert_eq!(el.box_shadows[0].offset_x, 3.0);
-    assert_eq!(el.box_shadows[0].offset_y, 5.0);
-    assert_eq!(el.box_shadows[0].blur, 8.0);
-    assert_eq!(el.box_shadows[0].spread, 2.0);
-    assert!(!el.box_shadows[0].inset);
-    assert_eq!(el.box_shadows[1].offset_x, -1.0);
-    assert_eq!(el.box_shadows[1].offset_y, -1.0);
-    assert!(!el.box_shadows[1].inset);
+    assert_eq!(el.features.box_shadows.len(), 2);
+    assert_eq!(el.features.box_shadows[0].offset_x, 3.0);
+    assert_eq!(el.features.box_shadows[0].offset_y, 5.0);
+    assert_eq!(el.features.box_shadows[0].blur, 8.0);
+    assert_eq!(el.features.box_shadows[0].spread, 2.0);
+    assert!(!el.features.box_shadows[0].inset);
+    assert_eq!(el.features.box_shadows[1].offset_x, -1.0);
+    assert_eq!(el.features.box_shadows[1].offset_y, -1.0);
+    assert!(!el.features.box_shadows[1].inset);
 }
 
 #[test]

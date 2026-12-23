@@ -9,8 +9,8 @@ fn transition_override_keeps_inner_render_area_available() {
     el.layout_state.layout_inner_position = LayoutPosition { x: 0.0, y: 0.0 };
     el.layout_state.layout_inner_size.width = 0.0;
     el.layout_state.layout_inner_size.height = 0.0;
-    el.layout_transition_override_width = Some(40.0);
-    el.layout_transition_override_height = Some(30.0);
+    el.layout_transition.make_mut().override_width = Some(40.0);
+    el.layout_transition.make_mut().override_height = Some(30.0);
 
     assert!(el.has_inner_render_area());
     let transition_inner = el.transition_inner_rect();
@@ -27,8 +27,8 @@ fn box_model_snapshot_uses_active_layout_frame_size() {
     el.layout_state.layout_position = LayoutPosition { x: 5.0, y: 7.0 };
     el.layout_state.layout_size.width = 100.0;
     el.layout_state.layout_size.height = 80.0;
-    el.layout_transition_override_width = Some(48.0);
-    el.layout_transition_override_height = Some(0.0);
+    el.layout_transition.make_mut().override_width = Some(48.0);
+    el.layout_transition.make_mut().override_height = Some(0.0);
 
     let snapshot = el.box_model_snapshot();
     assert_eq!(snapshot.x, 5.0);
@@ -60,8 +60,8 @@ fn zero_height_layout_transition_still_clips_children() {
     parent.layout_state.layout_position = LayoutPosition { x: 0.0, y: 0.0 };
     parent.layout_state.layout_size.width = 100.0;
     parent.layout_state.layout_size.height = 80.0;
-    parent.layout_transition_override_width = Some(100.0);
-    parent.layout_transition_override_height = Some(0.0);
+    parent.layout_transition.make_mut().override_width = Some(100.0);
+    parent.layout_transition.make_mut().override_height = Some(0.0);
     let parent_key = commit_element(&mut arena, Box::new(parent));
     let _ = commit_child(
         &mut arena,
@@ -102,8 +102,8 @@ fn child_hit_test_clip_uses_parent_transition_inner_size() {
     parent.set_padding_right(15.0);
     parent.set_padding_top(7.0);
     parent.set_padding_bottom(13.0);
-    parent.layout_transition_override_width = Some(320.0);
-    parent.layout_transition_override_height = Some(180.0);
+    parent.layout_transition.make_mut().override_width = Some(320.0);
+    parent.layout_transition.make_mut().override_height = Some(180.0);
     let parent_key = commit_element(&mut arena, Box::new(parent));
     let _ = commit_child(
         &mut arena,
@@ -169,8 +169,8 @@ fn absolute_parent_clip_uses_parent_transition_inner_size() {
     parent.set_padding_right(15.0);
     parent.set_padding_top(7.0);
     parent.set_padding_bottom(13.0);
-    parent.layout_transition_override_width = Some(320.0);
-    parent.layout_transition_override_height = Some(180.0);
+    parent.layout_transition.make_mut().override_width = Some(320.0);
+    parent.layout_transition.make_mut().override_height = Some(180.0);
     let parent_key = commit_element(&mut arena, Box::new(parent));
 
     let mut child = Element::new(0.0, 0.0, 80.0, 40.0);
@@ -240,8 +240,8 @@ fn anchor_parent_clip_uses_transitioning_parent_inner_size() {
     parent.set_padding_right(15.0);
     parent.set_padding_top(7.0);
     parent.set_padding_bottom(13.0);
-    parent.layout_transition_override_width = Some(320.0);
-    parent.layout_transition_override_height = Some(180.0);
+    parent.layout_transition.make_mut().override_width = Some(320.0);
+    parent.layout_transition.make_mut().override_height = Some(180.0);
     let parent_key = commit_element(&mut arena, Box::new(parent));
 
     let mut anchor = Element::new(30.0, 20.0, 40.0, 20.0);
@@ -394,8 +394,8 @@ fn assert_anchored_absolute_child_uses_anchor_visual_position_during_transition(
             ))),
         );
         anchor.apply_style(next_anchor_style);
-        anchor.layout_transition_visual_offset_x = -40.0;
-        anchor.layout_transition_target_x = Some(340.0);
+        anchor.layout_transition.make_mut().visual_offset_x = -40.0;
+        anchor.layout_transition.make_mut().target_x = Some(340.0);
     });
 
     arena.with_element_taken(parent_key, |el, _a| {
@@ -417,7 +417,7 @@ fn assert_anchored_absolute_child_uses_anchor_visual_position_during_transition(
         anchor.layout_state.layout_position.x.to_bits(),
         (anchor.layout_state.layout_flow_position.x
             + placement.visual_offset_x
-            + anchor.layout_transition_visual_offset_x)
+            + anchor.layout_transition.visual_offset_x)
             .to_bits(),
         "anchor layout position composes layout flow, inherited visual, then local visual",
     );

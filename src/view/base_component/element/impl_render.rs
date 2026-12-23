@@ -65,14 +65,18 @@ impl IntoIterator for SelfDecorationPaintOps {
 impl Element {
     #[cfg(test)]
     pub(crate) fn set_scrollbar_shadow_blur_radius_for_test(&mut self, radius: f32) {
-        self.scrollbar_shadow_blur_radius = radius;
+        set_rare!(self.scroll, scrollbar_shadow_blur, radius);
     }
 
     #[cfg(test)]
     pub(crate) fn set_sampled_scrollbar_alpha_for_test(&mut self, alpha: f32) {
-        self.scrollbar_interaction_pending = false;
-        self.last_scrollbar_interaction = Some(crate::time::Instant::now());
-        self.sampled_scrollbar_alpha = alpha;
+        set_rare!(self.scroll, interaction_pending, false);
+        set_rare!(
+            self.scroll,
+            last_interaction,
+            Some(crate::time::Instant::now())
+        );
+        set_rare!(self.scroll, scrollbar_alpha, alpha);
     }
 
     #[cfg(test)]
@@ -81,7 +85,9 @@ impl Element {
     ) -> Option<
         &mut crate::view::inline_formatting_context::InlineIfcElementDecorationDrawRectPackage,
     > {
-        self.inline_ifc_rollout_packages
+        self.inline_span
+            .make_mut()
+            .packages
             .as_deref_mut()?
             .decoration_draw_rect
             .as_mut()
@@ -106,10 +112,10 @@ impl Element {
         let memo_key =
             crate::view::paint::coverage_walk::active().map(|walk| (walk, arena.mutation_clock()));
         if let Some(key) = memo_key
-            && let Some((cached_key, cached)) = self.child_clip_memo.borrow().as_ref()
-            && *cached_key == key
+            && let Some(memo) = self.child_clip_memo.borrow().as_ref()
+            && memo.0 == key
         {
-            return cached.clone();
+            return memo.1.clone();
         }
         let outside_inner_clip: std::sync::Arc<[bool]> = (0..self.children.len())
             .map(|idx| self.child_renders_outside_inner_clip(idx, arena))
@@ -125,7 +131,7 @@ impl Element {
             outside_inner_clip,
         };
         if let Some(key) = memo_key {
-            *self.child_clip_memo.borrow_mut() = Some((key, classification.clone()));
+            *self.child_clip_memo.borrow_mut() = Some(Box::new((key, classification.clone())));
         }
         classification
     }
@@ -137,7 +143,7 @@ impl Element {
     ) -> Option<crate::view::paint::RetainedChildMaskPlan> {
         if (self.scroll_direction != ScrollDirection::None
             && !recording_context.authorizes_generic_scroll_host_root(self.stable_id()))
-            || (self.is_fragmentable_inline_element() && self.inline_paint_fragments.len() > 1)
+            || (self.is_fragmentable_inline_element() && self.inline_span.paint_fragments.len() > 1)
             || !self.requires_child_mask_surface(arena)
         {
             return None;
@@ -281,7 +287,7 @@ impl Element {
         proposal: LayoutProposal,
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
-        let Some(layout) = self.custom_layout.clone() else {
+        let Some(layout) = self.features.custom_layout.clone() else {
             return;
         };
         let insets = resolve_layout_insets(
@@ -339,7 +345,7 @@ impl Element {
 
         let in_flow = self.in_flow_children(&absolute_mask);
         let (width_is_definite, height_is_definite) = self.custom_layout_definite_axes();
-        let mut cache = self.custom_layout_cache.take();
+        let mut cache = self.features.make_mut().custom_layout_cache.take();
         let content = crate::view::layout::policy::measure_children(
             &layout,
             &mut cache,
@@ -355,7 +361,7 @@ impl Element {
                 child_percent_base_height,
             ),
         );
-        self.custom_layout_cache = cache;
+        self.features.make_mut().custom_layout_cache = cache;
 
         if self.computed_style.width == SizeValue::Auto {
             self.core.set_width(content.width + insets.horizontal());
@@ -545,23 +551,24 @@ impl Element {
     pub(super) fn prepared_outer_shadow_ops(
         &self,
     ) -> Option<Vec<crate::view::paint::PreparedShadowOp>> {
-        if !self.core.should_paint || self.box_shadows.is_empty() {
+        if !self.core.should_paint || self.features.box_shadows.is_empty() {
             return Some(Vec::new());
         }
         if let Some(prepared) = self.replay_prepared_outer_shadow_ops() {
             return Some(prepared);
         }
-        let fragment_rects =
-            if self.is_fragmentable_inline_element() && !self.inline_paint_fragments.is_empty() {
-                self.inline_paint_fragments.clone()
-            } else {
-                vec![Rect {
-                    x: self.layout_state.layout_position.x,
-                    y: self.layout_state.layout_position.y,
-                    width: self.layout_state.layout_size.width,
-                    height: self.layout_state.layout_size.height,
-                }]
-            };
+        let fragment_rects = if self.is_fragmentable_inline_element()
+            && !self.inline_span.paint_fragments.is_empty()
+        {
+            self.inline_span.paint_fragments.clone()
+        } else {
+            vec![Rect {
+                x: self.layout_state.layout_position.x,
+                y: self.layout_state.layout_position.y,
+                width: self.layout_state.layout_size.width,
+                height: self.layout_state.layout_size.height,
+            }]
+        };
         if fragment_rects.iter().any(|fragment| {
             [fragment.x, fragment.y, fragment.width, fragment.height]
                 .iter()
@@ -571,11 +578,12 @@ impl Element {
         }) {
             return None;
         }
-        let mut prepared = Vec::with_capacity(fragment_rects.len() * self.box_shadows.len());
+        let mut prepared =
+            Vec::with_capacity(fragment_rects.len() * self.features.box_shadows.len());
         for fragment in fragment_rects {
             let outer_radii =
                 normalize_corner_radii(self.border_radii, fragment.width, fragment.height);
-            for shadow in &self.box_shadows {
+            for shadow in &self.features.box_shadows {
                 if !shadow.offset_x.is_finite()
                     || !shadow.offset_y.is_finite()
                     || !shadow.blur.is_finite()
@@ -628,9 +636,18 @@ impl Element {
         &mut self,
         packages: Option<&InlineIfcDistributedElementPackages>,
     ) {
-        self.inline_ifc_rollout_packages = packages.map(|packages| {
-            Box::new(ElementInlineIfcRolloutPackages::from_inline_ifc_distributed(packages))
-        });
+        match packages {
+            Some(packages) => {
+                self.inline_span.make_mut().packages = Some(Box::new(
+                    ElementInlineIfcRolloutPackages::from_inline_ifc_distributed(packages),
+                ));
+            }
+            None => {
+                if let Some(span) = self.inline_span.get_mut() {
+                    span.packages = None;
+                }
+            }
+        }
     }
 
     fn inline_ifc_fragment_draw_rect_pass_metadata(
@@ -717,7 +734,8 @@ impl Element {
     ) -> Option<PreparedElementInlineIfcDecorationPayload> {
         if !self.inline_ifc_owned_by_root
             || self
-                .inline_ifc_rollout_packages
+                .inline_span
+                .packages
                 .as_ref()
                 .is_some_and(|packages| packages.atomic_placement.is_some())
         {
@@ -737,7 +755,8 @@ impl Element {
         }
         let shadows = self.prepared_outer_shadow_ops()?;
         let package = self
-            .inline_ifc_rollout_packages
+            .inline_span
+            .packages
             .as_deref()?
             .decoration_draw_rect
             .as_ref()?;
@@ -799,9 +818,12 @@ impl Element {
     fn sync_props_from_computed_style(&mut self) {
         self.background_color = Box::new(self.computed_style.background_color);
         self.foreground_color = self.computed_style.color;
-        self.box_shadows = self.computed_style.box_shadow.clone();
+        set_rare!(
+            self.features,
+            box_shadows,
+            self.computed_style.box_shadow.clone()
+        );
         self.transform = self.computed_style.transform.clone();
-        self.transform_origin = self.computed_style.transform_origin;
         self.border_colors.left = Box::new(self.computed_style.border_colors.left);
         self.border_colors.right = Box::new(self.computed_style.border_colors.right);
         self.border_colors.top = Box::new(self.computed_style.border_colors.top);
@@ -903,29 +925,29 @@ impl Element {
 
 
     fn compute_local_transform_payload(&self) -> Option<(Mat4, Vec3)> {
-        if self.transform.as_slice().is_empty() {
+        if self.transform.list.as_slice().is_empty() {
             return None;
         }
         let size = self.layout_state.layout_size;
         let origin = Vec3::new(
             resolve_signed_px_with_base(
-                self.transform_origin.x(),
+                self.transform.origin.x(),
                 Some(size.width.max(0.0)),
                 0.0,
                 0.0,
             )
             .unwrap_or(0.0),
             resolve_signed_px_with_base(
-                self.transform_origin.y(),
+                self.transform.origin.y(),
                 Some(size.height.max(0.0)),
                 0.0,
                 0.0,
             )
             .unwrap_or(0.0),
-            self.transform_origin.z(),
+            self.transform.origin.z(),
         );
         let mut transform = Mat4::IDENTITY;
-        for entry in self.transform.as_slice() {
+        for entry in self.transform.list.as_slice() {
             let next = match entry.kind() {
                 TransformKind::Translate { x, y, z } => Mat4::from_translation(Vec3::new(
                     resolve_signed_px_with_base(x, Some(size.width.max(0.0)), 0.0, 0.0)

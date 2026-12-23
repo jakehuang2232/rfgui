@@ -36,9 +36,9 @@ fn shadow_params(shadow: &BoxShadow) -> ([u32; 8], bool) {
 }
 fn shadow_rects(element: &Element) -> impl Iterator<Item = [u32; 4]> + '_ {
     let fragmented =
-        element.is_fragmentable_inline_element() && !element.inline_paint_fragments.is_empty();
+        element.is_fragmentable_inline_element() && !element.inline_span.paint_fragments.is_empty();
     let rects = if fragmented {
-        element.inline_paint_fragments.as_slice()
+        element.inline_span.paint_fragments.as_slice()
     } else {
         &[]
     };
@@ -125,14 +125,14 @@ impl NativeSelfPaintInputs {
     fn matches_shadow_inputs(&self, element: &Element) -> bool {
         self.shadow_enabled
             && element.core.should_paint
-            && !element.box_shadows.is_empty()
+            && !element.features.box_shadows.is_empty()
             && self.shadow_radii == element.border_radii.to_array().map(f32::to_bits)
             && self.shadow_rects.iter().copied().eq(shadow_rects(element))
             && self
                 .shadow_params
                 .iter()
                 .copied()
-                .eq(element.box_shadows.iter().map(shadow_params))
+                .eq(element.features.box_shadows.iter().map(shadow_params))
     }
 }
 impl Element {
@@ -149,7 +149,7 @@ impl Element {
         geometry: SelfPaintRecordingGeometry,
     ) -> Option<PreparedSelfPaintRecord> {
         let decoration = self.self_decoration_paint_ops([0.0, 0.0]);
-        let enabled = self.core.should_paint && !self.box_shadows.is_empty();
+        let enabled = self.core.should_paint && !self.features.box_shadows.is_empty();
         let radii = self.border_radii.to_array().map(f32::to_bits);
         let memo = self.paint_recording_inputs.borrow();
         if let Some(old) = memo.as_ref().filter(|old| {
@@ -163,7 +163,7 @@ impl Element {
                             .shadow_params
                             .iter()
                             .copied()
-                            .eq(self.box_shadows.iter().map(shadow_params))))
+                            .eq(self.features.box_shadows.iter().map(shadow_params))))
         }) {
             #[cfg(test)]
             tests::native_paint_input_tests::note_replay();
@@ -189,7 +189,11 @@ impl Element {
             },
             shadow_radii: radii,
             shadow_params: if enabled {
-                self.box_shadows.iter().map(shadow_params).collect()
+                self.features
+                    .box_shadows
+                    .iter()
+                    .map(shadow_params)
+                    .collect()
             } else {
                 Vec::new()
             },

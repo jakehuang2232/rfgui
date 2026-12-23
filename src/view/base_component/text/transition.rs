@@ -2,7 +2,8 @@
 //! whose `color` animates. Text runs the same style tracks as an Element for
 //! the fields it draws: color, opacity, transform and transform origin.
 
-use crate::style::{Color, ColorLike, Transform, TransformOrigin};
+use crate::rare::initial_value;
+use crate::style::{Color, ColorLike, Transform, TransformOrigin, Transitions};
 use crate::transition::{ChannelId, StyleField, StyleTrackRequest, StyleTransition, StyleValue};
 use crate::view::base_component::{
     DirtyFlags, map_transition_timing, mark_transition_requests_pending, push_transition_channels,
@@ -37,13 +38,28 @@ impl TextTransitionSnapshot {
     }
 }
 
+/// What a Text with transitions keeps.
+pub(super) struct TextTransition {
+    /// The transitions its own style declares.
+    pub(super) declared: Transitions,
+    pub(super) requests: Vec<StyleTrackRequest>,
+}
+
+initial_value!(
+    TextTransition,
+    TextTransition {
+        declared: Transitions::new(),
+        requests: Vec::new(),
+    }
+);
+
 impl Text {
     pub(super) fn transition_snapshot(&self) -> TextTransitionSnapshot {
         TextTransitionSnapshot {
             color: self.drawn_color(),
             opacity: self.opacity,
-            transform: self.transform.clone(),
-            transform_origin: self.transform_origin,
+            transform: self.transform.list.clone(),
+            transform_origin: self.transform.origin,
         }
     }
 
@@ -57,11 +73,18 @@ impl Text {
             if from == to {
                 continue;
             }
-            let Some(transition) = self.transitions.as_slice().iter().rev().find(|transition| {
-                let mut channels = Vec::new();
-                push_transition_channels(transition.property, &mut channels);
-                channels.contains(&field.channel_id())
-            }) else {
+            let Some(transition) =
+                self.transition
+                    .declared
+                    .as_slice()
+                    .iter()
+                    .rev()
+                    .find(|transition| {
+                        let mut channels = Vec::new();
+                        push_transition_channels(transition.property, &mut channels);
+                        channels.contains(&field.channel_id())
+                    })
+            else {
                 continue;
             };
             let transition = StyleTransition {
@@ -70,7 +93,7 @@ impl Text {
                 timing: map_transition_timing(transition.timing),
             };
             mark_transition_requests_pending();
-            self.style_transition_requests.push(StyleTrackRequest {
+            self.transition.make_mut().requests.push(StyleTrackRequest {
                 target: self.node_id,
                 field,
                 from,
@@ -81,12 +104,15 @@ impl Text {
     }
 
     pub(crate) fn take_queued_style_transition_requests(&mut self) -> Vec<StyleTrackRequest> {
-        std::mem::take(&mut self.style_transition_requests)
+        self.transition
+            .get_mut()
+            .map(|transition| std::mem::take(&mut transition.requests))
+            .unwrap_or_default()
     }
 
     pub(crate) fn active_transition_channels(&self) -> Vec<ChannelId> {
         let mut channels = Vec::new();
-        for transition in self.transitions.as_slice() {
+        for transition in self.transition.declared.as_slice() {
             push_transition_channels(transition.property, &mut channels);
         }
         channels.retain(|channel| FIELDS.iter().any(|field| field.channel_id() == *channel));

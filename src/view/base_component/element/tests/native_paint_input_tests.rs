@@ -13,15 +13,18 @@ fn native_shadow_capsule_tracks_raw_geometry_and_every_shadow_parameter() {
     );
     let mut node = arena.get_mut(owner).unwrap();
     let element = node.element.as_any_mut().downcast_mut::<Element>().unwrap();
-    element.box_shadows = vec![BoxShadow::default()];
+    element.features.make_mut().box_shadows = vec![BoxShadow::default()];
     let _ = element.prepared_self_paint_record().unwrap();
     let edits: &[fn(&mut Element)] = &[
-        |e| e.box_shadows[0].offset_x = 2.,
-        |e| e.box_shadows[0].offset_y = 3.,
-        |e| e.box_shadows[0].blur = 4.,
-        |e| e.box_shadows[0].spread = 1.,
-        |e| e.box_shadows[0].inset = true,
-        |e| e.box_shadows[0].color = crate::style::StyleColor::Srgb(Color::rgb(0, 0, 255)),
+        |e| e.features.make_mut().box_shadows[0].offset_x = 2.,
+        |e| e.features.make_mut().box_shadows[0].offset_y = 3.,
+        |e| e.features.make_mut().box_shadows[0].blur = 4.,
+        |e| e.features.make_mut().box_shadows[0].spread = 1.,
+        |e| e.features.make_mut().box_shadows[0].inset = true,
+        |e| {
+            e.features.make_mut().box_shadows[0].color =
+                crate::style::StyleColor::Srgb(Color::rgb(0, 0, 255))
+        },
         |e| e.layout_state.layout_size.width = 24.,
         |e| e.layout_state.layout_position.x = -2.,
     ];

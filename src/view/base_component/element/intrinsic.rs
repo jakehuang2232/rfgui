@@ -24,8 +24,8 @@ impl Element {
             proposal.viewport_width,
             proposal.viewport_height,
         );
-        let content = if let Some(layout) = &self.custom_layout {
-            layout.content_widths(&self.custom_layout_cache)?
+        let content = if let Some(layout) = &self.features.custom_layout {
+            layout.content_widths(&self.features.custom_layout_cache)?
         } else if self.is_owning_inline_ifc_root_role() {
             self.inline_root_content_widths(arena)?
         } else if matches!(
@@ -56,7 +56,7 @@ impl Element {
     /// minimum is the largest atomic minimum and can miss a longer word.
     fn inline_root_content_widths(&self, arena: &NodeArena) -> Option<ContentWidths> {
         const EPSILON: f32 = 0.01;
-        let site = &self.inline_ifc_layout_call_site;
+        let site = self.inline_ifc_layout_call_site.as_ref()?;
         // A measure that reshaped leaves its plan pending until place.
         let (cache_key, plan) = match (site.pending.as_ref(), site.current.as_ref()) {
             (Some(pending), _) => (&pending.cache_key, &pending.plan),
@@ -198,9 +198,9 @@ impl Element {
             return None;
         }
         let proposal = self.last_layout_proposal?;
-        let baseline = if let Some(layout) = &self.custom_layout {
+        let baseline = if let Some(layout) = &self.features.custom_layout {
             let (width, height) = self.measured_size();
-            layout.first_baseline(&self.custom_layout_cache)?
+            layout.first_baseline(&self.features.custom_layout_cache)?
                 + self.local_inner_rect_for_frame_size(width, height).y
         } else if self.is_owning_inline_ifc_root_role() {
             let (width, height) = self.measured_size();
@@ -224,7 +224,7 @@ impl Element {
     /// its own, and the baseline is that of the first box that reports one,
     /// where the line put it.
     fn inline_root_first_baseline(&self, arena: &NodeArena) -> Option<f32> {
-        let site = &self.inline_ifc_layout_call_site;
+        let site = self.inline_ifc_layout_call_site.as_ref()?;
         // A measure that reshaped leaves its plan pending until place.
         let (cache_key, plan, top_offset) = match (site.pending.as_ref(), site.current.as_ref()) {
             (Some(pending), _) => (
@@ -286,7 +286,7 @@ impl Element {
         let justify = self.computed_style.layout_axis_justify_content();
         let stretches =
             self.computed_style.layout_axis_cross_size() == crate::style::CrossSize::Stretch;
-        let main_offset = self.scroll_window.as_ref().map_or(0.0, |w| w.leading());
+        let main_offset = self.scroll.window.as_ref().map_or(0.0, |w| w.leading());
 
         let cross_cursor = cross_start_offset(cross_limit, info.total_cross, align);
         for (line_index, line) in info.lines.iter().enumerate() {

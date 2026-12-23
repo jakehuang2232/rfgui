@@ -102,6 +102,7 @@ pub mod app;
 /// Platform abstraction traits (surface target, clipboard, cursor sink, ...).
 /// OS and browser adapters live in the host crate.
 pub mod platform;
+mod rare;
 /// Typed style system: colors, gradients, layout primitives, transforms,
 /// transitions/animations, and the parsed/computed style trees.
 pub mod style;

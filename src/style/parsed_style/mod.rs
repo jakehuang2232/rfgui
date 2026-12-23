@@ -484,8 +484,8 @@ impl Transition {
 pub struct Transitions(Vec<Transition>);
 
 impl Transitions {
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self(Vec::new())
     }
 
     pub fn single(transition: Transition) -> Self {
@@ -1374,7 +1374,7 @@ impl Transform {
         Self(entries.to_vec())
     }
 
-    pub(crate) fn from_vec(entries: Vec<TransformEntry>) -> Self {
+    pub(crate) const fn from_vec(entries: Vec<TransformEntry>) -> Self {
         Self(entries)
     }
 

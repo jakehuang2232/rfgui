@@ -43,7 +43,7 @@ impl Element {
             // An inline formatting context installs these; their packages
             // are not in the signature.
             && !self.inline_ifc_owned_by_root
-            && self.inline_ifc_rollout_packages.is_none()
+            && self.inline_span.packages.is_none()
             // Only an edge against the layout parent is a plain move.
             && self.spatial_placement_snapshot.is_some_and(|snapshot| {
                 matches!(

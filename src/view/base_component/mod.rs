@@ -641,4 +641,6 @@ macro_rules! forward_event_target {
 pub(crate) use forward_event_target;
 
 #[cfg(test)]
+mod size_tests;
+#[cfg(test)]
 mod tests;

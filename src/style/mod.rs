@@ -8,6 +8,7 @@ pub(crate) mod style_props;
 
 pub use background::*;
 pub use color::*;
+pub(crate) use computed_style::TransformStyle;
 pub use computed_style::*;
 pub use gradient::*;
 pub use interpolate::*;

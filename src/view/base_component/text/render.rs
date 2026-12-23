@@ -97,10 +97,10 @@ impl Text {
             bounds: source.bounds,
             op: Some(op),
         });
-        *self.paint_memo.borrow_mut() = Some(TextPaintMemo {
+        *self.paint_memo.borrow_mut() = Some(Box::new(TextPaintMemo {
             key,
             payload: payload.clone(),
-        });
+        }));
         Some(payload)
     }
 

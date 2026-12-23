@@ -1,6 +1,6 @@
 use super::next_ui_node_id;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Position {
     pub x: f32,
     pub y: f32,

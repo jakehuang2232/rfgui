@@ -188,8 +188,8 @@ fn transition_start_frame_keeps_previous_visual_geometry() {
     let snapshot = el_ref.box_model_snapshot();
     assert!((snapshot.x - 150.0).abs() < 0.01);
     assert!((snapshot.width - 100.0).abs() < 0.01);
-    assert!((el_ref.layout_transition_visual_offset_x + 70.0).abs() < 0.01);
-    assert_eq!(el_ref.layout_transition_override_width, Some(100.0));
+    assert!((el_ref.layout_transition.visual_offset_x + 70.0).abs() < 0.01);
+    assert_eq!(el_ref.layout_transition.override_width, Some(100.0));
     drop(el_ref);
     let mut el_mut = crate::view::test_support::get_element_mut::<Element>(&arena, key);
     let layout_reqs = el_mut.take_layout_transition_requests();
@@ -455,8 +455,8 @@ fn seed_layout_snapshot_keeps_flow_and_visual_positions_separate() {
     old.last_parent_layout_y = 0.0;
     old.layout_state.layout_flow_position = LayoutPosition { x: 170.0, y: 0.0 };
     old.layout_state.layout_position = LayoutPosition { x: 150.0, y: 0.0 };
-    old.layout_transition_visual_offset_x = -20.0;
-    old.layout_transition_target_x = Some(70.0);
+    old.layout_transition.make_mut().visual_offset_x = -20.0;
+    old.layout_transition.make_mut().target_x = Some(70.0);
 
     let mut arena_old = new_test_arena();
     let old_key = commit_element(&mut arena_old, Box::new(old));
@@ -468,8 +468,8 @@ fn seed_layout_snapshot_keeps_flow_and_visual_positions_separate() {
 
     let mut rebuilt = Element::new_with_id(42, 50.0, 0.0, 100.0, 40.0);
     rebuilt.has_layout_snapshot = true;
-    rebuilt.layout_transition_visual_offset_x = -20.0;
-    rebuilt.layout_transition_target_x = Some(70.0);
+    rebuilt.layout_transition.make_mut().visual_offset_x = -20.0;
+    rebuilt.layout_transition.make_mut().target_x = Some(70.0);
     let mut arena = new_test_arena();
     let rebuilt_key = commit_element(&mut arena, Box::new(rebuilt));
     crate::view::viewport::transitions_tick::seed_layout_transition_snapshots(

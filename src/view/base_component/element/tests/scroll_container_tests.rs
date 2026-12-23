@@ -139,7 +139,7 @@ fn scrollbar_fade_uses_one_frame_sample_and_stops_after_hidden() {
             .is_empty()
     );
 
-    element.scrollbar_drag = Some(ScrollbarDragState {
+    element.scroll.make_mut().scrollbar_drag = Some(ScrollbarDragState {
         axis: ScrollbarAxis::Vertical,
         grab_offset: 0.0,
         reanchor_on_first_move: false,
@@ -265,11 +265,14 @@ fn scrollbar_hover_resolves_against_same_frame_final_layout_geometry() {
     );
     // Enter happened before overflow existed, so it did not start a hold epoch.
     // Final layout still makes the hovered scrollbar opaque; leave starts hold.
-    assert!(element.last_scrollbar_interaction.is_none());
+    assert!(element.scroll.last_interaction.is_none());
     element.set_hovered(false);
     element.tick_post_layout_animation_frame(semantic_now);
-    assert_eq!(element.last_scrollbar_interaction, Some(semantic_now));
-    assert_eq!(element.animation_frame_request(semantic_now), AnimationFrameRequest::At(semantic_now + SCROLLBAR_HOLD));
+    assert_eq!(element.scroll.last_interaction, Some(semantic_now));
+    assert_eq!(
+        element.animation_frame_request(semantic_now),
+        AnimationFrameRequest::At(semantic_now + SCROLLBAR_HOLD)
+    );
 }
 
 #[test]
@@ -473,8 +476,8 @@ fn flow_cross_size_stretch_aligns_using_current_then_final_cross_size() {
         {
             let mut stretched_mut =
                 crate::view::test_support::get_element_mut::<Element>(&arena, stretched_key);
-            stretched_mut.layout_transition_override_height = None;
-            stretched_mut.layout_transition_target_height = None;
+            stretched_mut.layout_transition.make_mut().override_height = None;
+            stretched_mut.layout_transition.make_mut().target_height = None;
         }
 
         arena.with_element_taken(parent_key, |el, a| el.place(placement, a));
@@ -513,21 +516,21 @@ fn hover_without_scrollbars_does_not_start_a_visibility_lifecycle() {
         };
         for hovered in [true, false, true, false] {
             element.set_hovered(hovered);
-            assert!(!element.scrollbar_interaction_pending);
+            assert!(!element.scroll.interaction_pending);
             assert!(element.post_layout_animation_is_noop());
             assert!(element.tick_post_layout_animation_frame(now).is_empty());
             assert_eq!(
                 element.animation_frame_request(now),
                 AnimationFrameRequest::None
             );
-            assert!(element.last_scrollbar_interaction.is_none());
+            assert!(element.scroll.last_interaction.is_none());
         }
         // A pending interaction may predate layout removing overflow.
         element.note_scrollbar_interaction();
         assert!(!element.tick_scrollbar_visibility(now));
-        assert!(element.last_scrollbar_interaction.is_none());
-        element.sampled_scrollbar_alpha = 1.;
+        assert!(element.scroll.last_interaction.is_none());
+        element.scroll.make_mut().scrollbar_alpha = 1.;
         assert!(element.tick_scrollbar_visibility(now));
-        assert_eq!(element.sampled_scrollbar_alpha, 0.);
+        assert_eq!(element.scroll.scrollbar_alpha, 0.);
     }
 }

@@ -338,7 +338,7 @@ impl EventTarget for Element {
     }
 
     fn cancel_pointer_interaction(&mut self) -> bool {
-        let canceled = self.scrollbar_drag.take().is_some();
+        let canceled = self.end_scrollbar_drag();
         if canceled {
             self.note_scrollbar_interaction();
         }
@@ -410,8 +410,8 @@ impl EventTarget for Element {
         let (next_x, next_y) = self
             .scroll_destination(self.get_scroll_offset(), (dx, dy))
             .unwrap();
-        let changed = !approx_eq(next_x, self.requested_scroll_offset.x)
-            || !approx_eq(next_y, self.requested_scroll_offset.y);
+        let changed = !approx_eq(next_x, self.scroll.requested_offset.x)
+            || !approx_eq(next_y, self.scroll.requested_offset.y);
         if changed {
             self.note_scrollbar_interaction();
         }
@@ -432,8 +432,8 @@ impl EventTarget for Element {
 
     fn get_scroll_offset(&self) -> (f32, f32) {
         (
-            self.requested_scroll_offset.x,
-            self.requested_scroll_offset.y,
+            self.scroll.requested_offset.x,
+            self.scroll.requested_offset.y,
         )
     }
 
@@ -455,13 +455,13 @@ impl EventTarget for Element {
         now: Instant,
     ) -> crate::view::base_component::AnimationFrameRequest {
         use crate::view::base_component::AnimationFrameRequest;
-        if self.scrollbar_interaction_pending {
+        if self.scroll.interaction_pending {
             return AnimationFrameRequest::NextFrame;
         }
-        if self.is_hovered || self.scrollbar_drag.is_some() {
+        if self.is_hovered || self.scroll.scrollbar_drag.is_some() {
             return AnimationFrameRequest::None;
         }
-        match self.last_scrollbar_interaction {
+        match self.scroll.last_interaction {
             Some(last) if now < last + SCROLLBAR_HOLD => {
                 AnimationFrameRequest::At(last + SCROLLBAR_HOLD)
             }
