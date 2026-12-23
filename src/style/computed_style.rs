@@ -10,6 +10,10 @@ use crate::style::parsed_style::{
     TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::style::style_props::apply_inherited_properties;
+use std::cell::RefCell;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// A resolved size value used by computed style.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,13 +40,25 @@ pub struct CornerRadii<T> {
     pub bottom_left: T,
 }
 
+/// Every computed value of a node: the ones that often change on their own,
+/// and the rest, reached through `Deref`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
+    pub position: Arc<Position>,
+    pub transform: Transform,
+    pub transform_origin: TransformOrigin,
+    pub opacity: f32,
+    pub rest: SharedStyle,
+}
+
+/// The computed values that most elements have in common with others, which
+/// [`ElementStyle`] therefore shares.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedStyle {
     pub layout: Layout,
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: SizeValue,
-    pub position: Position,
     pub width: SizeValue,
     pub height: SizeValue,
     pub min_width: SizeValue,
@@ -79,23 +95,182 @@ pub struct ComputedStyle {
     pub border_color: Color,
     pub border_widths: EdgeInsets<Length>,
     pub border_colors: EdgeInsets<Color>,
-    pub opacity: f32,
     pub box_shadow: Vec<BoxShadow>,
-    pub transform: Transform,
-    pub transform_origin: TransformOrigin,
     pub backface_visibility: BackfaceVisibility,
     pub transition: Transitions,
     pub animator: Option<Animator>,
 }
 
+impl Deref for ComputedStyle {
+    type Target = SharedStyle;
+
+    fn deref(&self) -> &SharedStyle {
+        &self.rest
+    }
+}
+
+impl DerefMut for ComputedStyle {
+    fn deref_mut(&mut self) -> &mut SharedStyle {
+        &mut self.rest
+    }
+}
+
+/// How many recently used [`SharedStyle`]s a new one is compared with.
+const RECENT_STYLES: usize = 32;
+
+thread_local! {
+    static STATIC_POSITION: Arc<Position> = Arc::new(Position::static_());
+    static INITIAL_STYLE: Rc<SharedStyle> = Rc::new(SharedStyle::default());
+    /// The most recently used comes first.
+    static RECENT: RefCell<Vec<(u64, Rc<SharedStyle>)>> = const { RefCell::new(Vec::new()) };
+}
+
+impl SharedStyle {
+    /// The recently used style equal to `self`, or `self` as a new one.
+    fn share(self) -> Rc<Self> {
+        let fingerprint = self.fingerprint();
+        RECENT.with_borrow_mut(|recent| {
+            if let Some(index) = recent
+                .iter()
+                .position(|(other, style)| *other == fingerprint && **style == self)
+            {
+                recent[..=index].rotate_right(1);
+                return Rc::clone(&recent[0].1);
+            }
+            let style = Rc::new(self);
+            recent.truncate(RECENT_STYLES - 1);
+            recent.insert(0, (fingerprint, Rc::clone(&style)));
+            style
+        })
+    }
+
+    /// A number that equal styles have in common and different ones rarely
+    /// do, from the values that tell styles apart most often.
+    fn fingerprint(&self) -> u64 {
+        // `+ 0.0` turns -0.0, which equals 0.0, into it.
+        let size = |value: SizeValue| match value {
+            SizeValue::Length(Length::Px(px)) => (px + 0.0).to_bits(),
+            _ => 1,
+        };
+        let length = |value: Length| size(SizeValue::Length(value));
+        let color = |value: Color| u32::from_le_bytes(value.to_rgba_u8());
+        [
+            color(self.background_color),
+            color(self.color),
+            color(self.border_color),
+            size(self.width),
+            size(self.height),
+            length(self.padding.left),
+            length(self.padding.top),
+            length(self.gap),
+            (self.flex_grow + 0.0).to_bits(),
+            (self.border_radius + 0.0).to_bits(),
+        ]
+        .into_iter()
+        .fold(0, |hash: u64, bits| {
+            (hash.rotate_left(5) ^ u64::from(bits)).wrapping_mul(0x517c_c1b7_2722_0a95)
+        })
+    }
+}
+
+/// The [`ComputedStyle`] an element keeps. Elements with equal values share
+/// all but the ones that placement changes on its own.
+#[derive(Debug, Clone)]
+pub(crate) struct ElementStyle {
+    pub(crate) position: Arc<Position>,
+    pub(crate) transform: Transform,
+    pub(crate) transform_origin: TransformOrigin,
+    pub(crate) opacity: f32,
+    shared: Rc<SharedStyle>,
+}
+
+impl Default for ElementStyle {
+    fn default() -> Self {
+        Self {
+            position: STATIC_POSITION.with(Arc::clone),
+            transform: Transform::default(),
+            transform_origin: TransformOrigin::center(),
+            opacity: 1.0,
+            shared: INITIAL_STYLE.with(Rc::clone),
+        }
+    }
+}
+
+impl Deref for ElementStyle {
+    type Target = SharedStyle;
+
+    fn deref(&self) -> &SharedStyle {
+        &self.shared
+    }
+}
+
+impl PartialEq for ElementStyle {
+    fn eq(&self, other: &Self) -> bool {
+        self.placement_eq(other) && (self.shares_with(other) || self.shared == other.shared)
+    }
+}
+
+impl ElementStyle {
+    /// `computed` for an element that had `previous`.
+    pub(crate) fn new(computed: ComputedStyle, previous: &Self) -> Self {
+        let ComputedStyle {
+            position,
+            transform,
+            transform_origin,
+            opacity,
+            rest,
+        } = computed;
+        let shared = if *previous.shared == rest {
+            Rc::clone(&previous.shared)
+        } else {
+            rest.share()
+        };
+        Self {
+            position,
+            transform,
+            transform_origin,
+            opacity,
+            shared,
+        }
+    }
+
+    pub(crate) fn shares_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub(crate) fn placement_eq(&self, other: &Self) -> bool {
+        self.position == other.position
+            && self.transform == other.transform
+            && self.transform_origin == other.transform_origin
+            && self.opacity == other.opacity
+    }
+
+    /// Returns `true` when all layout-affecting (measure-pass) values match.
+    pub(crate) fn layout_eq(&self, other: &Self) -> bool {
+        self.position.mode() == other.position.mode()
+            && (self.shares_with(other) || self.shared.layout_eq(&other.shared))
+    }
+}
+
 impl Default for ComputedStyle {
+    fn default() -> Self {
+        Self {
+            position: STATIC_POSITION.with(Arc::clone),
+            transform: Transform::default(),
+            transform_origin: TransformOrigin::center(),
+            opacity: 1.0,
+            rest: SharedStyle::default(),
+        }
+    }
+}
+
+impl Default for SharedStyle {
     fn default() -> Self {
         Self {
             layout: Layout::Inline,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: SizeValue::Auto,
-            position: Position::static_(),
             width: SizeValue::Auto,
             height: SizeValue::Auto,
             min_width: SizeValue::Length(Length::Px(0.0)),
@@ -150,10 +325,7 @@ impl Default for ComputedStyle {
                 bottom: Color::rgb(0, 0, 0),
                 left: Color::rgb(0, 0, 0),
             },
-            opacity: 1.0,
             box_shadow: Vec::new(),
-            transform: Transform::default(),
-            transform_origin: TransformOrigin::center(),
             backface_visibility: BackfaceVisibility::Visible,
             transition: Transitions::default(),
             animator: None,
@@ -161,7 +333,7 @@ impl Default for ComputedStyle {
     }
 }
 
-impl ComputedStyle {
+impl SharedStyle {
     /// Returns `true` when all layout-affecting (measure-pass) fields match.
     ///
     /// Position insets (left/top/right/bottom), colors, opacity, transform,
@@ -172,7 +344,6 @@ impl ComputedStyle {
             && self.flex_grow == other.flex_grow
             && self.flex_shrink == other.flex_shrink
             && self.flex_basis == other.flex_basis
-            && self.position.mode() == other.position.mode()
             && self.width == other.width
             && self.height == other.height
             && self.min_width == other.min_width
@@ -315,7 +486,7 @@ pub fn compute_style_with_context(parsed: &Style, ctx: StyleComputeContext<'_>) 
             }
             PropertyId::Position => {
                 if let ParsedValue::Position(value) = &declaration.value {
-                    computed.position = (**value).clone();
+                    computed.position = Arc::clone(value);
                 }
             }
             PropertyId::Width => {

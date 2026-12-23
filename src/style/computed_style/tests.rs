@@ -1,10 +1,10 @@
-use super::{StyleComputeContext, compute_style, compute_style_with_context};
+use super::{ElementStyle, StyleComputeContext, compute_style, compute_style_with_context};
 use crate::style::{
     Align, CrossAxis, CrossSize, FlowDirection, FlowWrap, JustifyContent, Layout, Length,
 };
 use crate::style::{
-    BoxShadow, Color, FontSize, Opacity, ParsedValue, PropertyId, SelectionStyle, SizeValue, Style,
-    TextWrap,
+    BoxShadow, Color, FontSize, Opacity, ParsedValue, Position, PropertyId, SelectionStyle,
+    SizeValue, Style, TextWrap,
 };
 
 #[test]
@@ -432,4 +432,33 @@ fn inline_layout_uses_row_wrap_defaults() {
     assert_eq!(computed.layout_flow_wrap(), FlowWrap::Wrap);
     assert_eq!(computed.layout_axis_align(), Align::Start);
     assert_eq!(computed.layout_axis_cross_size(), CrossSize::Fit);
+}
+
+#[test]
+fn elements_share_equal_values_and_keep_their_own_placement() {
+    let element = |width: f32, left: f32, opacity: f32| {
+        let mut style = Style::new();
+        style.insert(PropertyId::Width, ParsedValue::Length(Length::px(width)));
+        style.insert(
+            PropertyId::Position,
+            ParsedValue::position(Position::absolute().left(Length::px(left))),
+        );
+        style.insert(
+            PropertyId::Opacity,
+            ParsedValue::Opacity(Opacity::new(opacity)),
+        );
+        ElementStyle::new(compute_style(&style, None), &ElementStyle::default())
+    };
+
+    let first = element(10.0, 1.0, 0.5);
+    let moved = element(10.0, 2.0, 0.25);
+    assert!(first.shares_with(&moved));
+    assert_eq!(moved.position.left_inset(), Some(Length::px(2.0)));
+    assert_eq!(moved.opacity, 0.25);
+    assert_ne!(first, moved);
+
+    let wider = element(20.0, 1.0, 0.5);
+    assert!(!first.shares_with(&wider));
+    assert_eq!(wider.width, SizeValue::Length(Length::px(20.0)));
+    assert_eq!(first.width, SizeValue::Length(Length::px(10.0)));
 }

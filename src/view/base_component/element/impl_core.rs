@@ -3,23 +3,24 @@ use crate::view::node_arena::InvalidationContext;
 /// Whether `new`, which is not equal to `old`, differs from it only in
 /// colors, gradients and shadows that leave the box as visible as it was.
 /// Placement reads none of them beyond that visibility.
-fn paints_differently_only(mut old: ComputedStyle, new: &ComputedStyle) -> bool {
-    let visibility = |style: &ComputedStyle| {
+fn paints_differently_only(old: &ElementStyle, new: &ElementStyle) -> bool {
+    let visibility = |style: &SharedStyle| {
         (
             style.background_color.to_rgba_f32()[3] > 0.0 || style.background_image.is_some(),
             style.box_shadow.is_empty(),
         )
     };
-    if visibility(&old) != visibility(new) {
+    if !old.placement_eq(new) || visibility(old) != visibility(new) {
         return false;
     }
+    let mut old = SharedStyle::clone(old);
     old.background_color = new.background_color;
     old.background_image.clone_from(&new.background_image);
     old.border_image.clone_from(&new.border_image);
     old.border_color = new.border_color;
     old.border_colors = new.border_colors;
     old.box_shadow.clone_from(&new.box_shadow);
-    old == *new
+    old == **new
 }
 
 impl Element {
@@ -651,8 +652,8 @@ impl Element {
             intrinsic_size_is_percent_base: true,
             parsed_style: style,
             text_cascade_style: None,
-            computed_style: ComputedStyle::default(),
-            box_lengths: BoxLengths::of(&ComputedStyle::default()),
+            computed_style: ElementStyle::default(),
+            box_lengths: BoxLengths::of(&ElementStyle::default()),
             padding: EdgeInsets {
                 left: 0.0,
                 right: 0.0,
@@ -1470,9 +1471,9 @@ impl Element {
         for (property, value) in placement {
             match value {
                 ParsedValue::Position(position) => {
-                    if self.computed_style.position != **position {
+                    if self.computed_style.position != *position {
                         moves_only &= self.computed_style.position.eq_ignoring_insets(position);
-                        self.computed_style.position = (**position).clone();
+                        self.computed_style.position = Arc::clone(position);
                         changed = true;
                     }
                 }
@@ -1616,8 +1617,7 @@ impl Element {
         let previous_snapshot = self
             .has_style_snapshot
             .then(|| self.capture_style_snapshot());
-        // `apply_computed_style` writes the next one before anything reads it.
-        let old_computed = std::mem::take(&mut self.computed_style);
+        let old_computed = self.computed_style.clone();
         let next_computed = compute_style_with_context(
             &self.parsed_style,
             StyleComputeContext {
@@ -1638,7 +1638,7 @@ impl Element {
             self.mark_layout_dirty();
         } else if old_computed == self.computed_style {
             // Nothing to redo.
-        } else if paints_differently_only(old_computed, &self.computed_style) {
+        } else if paints_differently_only(&old_computed, &self.computed_style) {
             self.mark_paint_dirty();
         } else {
             self.mark_place_dirty();
@@ -1737,7 +1737,7 @@ impl ComputedStyleConsumer for Element {
         previous_snapshot: Option<&ElementStyleSnapshot>,
     ) {
         let previous_opacity = self.opacity;
-        self.computed_style = computed;
+        self.computed_style = ElementStyle::new(computed, &self.computed_style);
         if let Some(previous_snapshot) = previous_snapshot {
             self.collect_style_transition_requests(previous_snapshot);
         }

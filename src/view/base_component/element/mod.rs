@@ -5,10 +5,10 @@ use super::{ComputedStyleConsumer, ElementCore, Position, Size, Text, TextInline
 use crate::style::ColorLike;
 use crate::style::{
     Align, AnchorName, BackfaceVisibility, BoxShadow, ClipMode, Collision, CollisionBoundary,
-    Color, ComputedStyle, Cursor, FlowDirection, FlowWrap, JustifyContent, Layout, Length,
-    PositionMode, ScrollDirection, SizeValue, Style, StyleComputeContext, TextWrap, Transform,
-    TransformKind, TransformOrigin, TransitionProperty, TransitionTiming, VerticalAlign,
-    compute_style_with_context, interpolate_transform_with_reference_box,
+    Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, JustifyContent, Layout,
+    Length, PositionMode, ScrollDirection, SharedStyle, SizeValue, Style, StyleComputeContext,
+    TextWrap, Transform, TransformKind, TransformOrigin, TransitionProperty, TransitionTiming,
+    VerticalAlign, compute_style_with_context, interpolate_transform_with_reference_box,
 };
 use crate::transition::{
     AnimationRequest, CHANNEL_LAYOUT_HEIGHT, CHANNEL_LAYOUT_WIDTH, CHANNEL_STYLE_BACKGROUND_COLOR,
@@ -96,7 +96,7 @@ struct BoxLengths {
 }
 
 impl BoxLengths {
-    fn of(computed: &ComputedStyle) -> Self {
+    fn of(computed: &SharedStyle) -> Self {
         Self {
             padding: computed.padding,
             border_widths: computed.border_widths,
@@ -4877,7 +4877,7 @@ pub struct Element {
     /// What the element's own `style` declares, shared with the RSX node.
     /// `None` is `parsed_style`.
     text_cascade_style: Option<Rc<Style>>,
-    computed_style: ComputedStyle,
+    computed_style: ElementStyle,
     box_lengths: BoxLengths,
     padding: EdgeInsets,
     background_color: Box<dyn ColorLike>,
@@ -6063,7 +6063,7 @@ impl Element {
 }
 
 impl ElementStyleSnapshot {
-    fn current_value_for(&self, current: &ComputedStyle, field: StyleField) -> StyleValue {
+    fn current_value_for(&self, current: &ElementStyle, field: StyleField) -> StyleValue {
         match field {
             StyleField::Opacity => StyleValue::Scalar(current.opacity.clamp(0.0, 1.0)),
             StyleField::BorderRadius => {
@@ -6130,7 +6130,7 @@ impl ElementStyleSnapshot {
         }
     }
 
-    fn diff(&self, current: &ComputedStyle) -> Vec<StyleField> {
+    fn diff(&self, current: &ElementStyle) -> Vec<StyleField> {
         let mut out = Vec::new();
         for field in StyleField::ALL {
             let previous = self.value_for(field);

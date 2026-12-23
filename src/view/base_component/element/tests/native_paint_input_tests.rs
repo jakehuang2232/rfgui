@@ -84,7 +84,8 @@ fn child_mask_capsule_rechecks_geometry_order_partition_and_capability() {
     {
         let mut node = arena.get_mut(first).unwrap();
         let element = node.element.as_any_mut().downcast_mut::<Element>().unwrap();
-        element.computed_style.position = Position::absolute().clip(ClipMode::AnchorParent);
+        element.computed_style.position =
+            std::sync::Arc::new(Position::absolute().clip(ClipMode::AnchorParent));
     }
     let partitioned = plan(&arena, &context);
     assert_eq!(partitioned.in_scope_children(), &[second]);

@@ -7,6 +7,7 @@ use crate::style::color::{Color, ColorLike, IntoColor, OklchColor, StyleColor};
 use crate::style::gradient::Gradient;
 
 use std::ops::Add;
+use std::sync::Arc;
 
 // Catalog of CSS-style property keys. Several variants are matched in the
 // cascade but not yet produced by the schema → parsed conversion path; kept
@@ -2524,9 +2525,10 @@ pub(crate) enum ParsedValue {
     Flex(Flex),
     ScrollDirection(ScrollDirection),
     Cursor(Cursor),
-    // Rare values far larger than the rest are boxed, so a declaration
-    // stays small: elements keep several copies of their style.
-    Position(Box<Position>),
+    // Rare values far larger than the rest are behind a pointer, so a
+    // declaration stays small: elements keep several copies of their style.
+    // The computed position is this one, not a copy.
+    Position(Arc<Position>),
     Auto,
     Length(Length),
     FontSize(FontSize),
@@ -2549,7 +2551,7 @@ pub(crate) enum ParsedValue {
 
 impl ParsedValue {
     pub(crate) fn position(position: Position) -> Self {
-        Self::Position(Box::new(position))
+        Self::Position(Arc::new(position))
     }
 
     #[cfg(test)]
