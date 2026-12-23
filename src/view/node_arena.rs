@@ -1399,53 +1399,94 @@ impl NodeArena {
             return;
         }
 
-        fn collect_dirty_postorder(
-            arena: &NodeArena,
-            key: NodeKey,
-            flags: DirtyFlags,
-            out: &mut Vec<NodeKey>,
-        ) {
-            if !arena.subtree_dirty_intersects(key, flags) {
-                return;
-            }
-            let child_count = arena
-                .slots
-                .get(key)
-                .map(|node| node.children.len())
-                .unwrap_or(0);
-            for index in 0..child_count {
-                if let Some(child) = arena.child_key_at(key, index) {
-                    collect_dirty_postorder(arena, child, flags, out);
-                }
-            }
-            if arena.slots.contains_key(key) {
-                out.push(key);
-            }
-        }
-
-        let mut dirty_subtree = Vec::new();
-        collect_dirty_postorder(self, key, flags, &mut dirty_subtree);
-        for node_key in &dirty_subtree {
-            self.subtract_arena_dirty(*node_key, flags);
-        }
-        for node_key in &dirty_subtree {
-            let Some(node) = self.slots.get(*node_key) else {
-                continue;
-            };
-            let element = node.element.borrow();
-            let mut aggregate = element
-                .local_dirty_flags()
-                .union(node.arena_local_dirty.get());
-            drop(element);
-            for index in 0..node.children.len() {
-                if let Some(child) = self.child_key_at(*node_key, index) {
-                    aggregate = aggregate.union(self.cached_subtree_dirty(child));
-                }
-            }
-            node.cached_subtree_dirty.set(aggregate);
+        if let Some(node) = self.slots.get(key) {
+            self.clear_arena_dirty_branch(key, node, flags);
         }
         if let Some(parent) = self.parent_of(key) {
             self.repair_cached_subtree_dirty_ancestors(parent);
+        }
+    }
+
+    /// [`Self::clear_cached_arena_dirty_subtree`] below its entry checks.
+    fn clear_arena_dirty_branch(&self, key: NodeKey, node: &Node, flags: DirtyFlags) {
+        if !node.cached_subtree_dirty.get().intersects(flags) {
+            return;
+        }
+        let mut aggregate = DirtyFlags::NONE;
+        for &child in &node.children {
+            if let Some(child_node) = self.slots.get(child) {
+                self.clear_arena_dirty_branch(child, child_node, flags);
+                aggregate = aggregate.union(child_node.cached_subtree_dirty.get());
+            }
+        }
+        let old = node.arena_local_dirty.get();
+        let new = old.without(flags);
+        if new != old {
+            node.arena_local_dirty.set(new);
+            self.invalidate_dirty_observation(key);
+        }
+        let local = node.element.borrow().local_dirty_flags();
+        node.cached_subtree_dirty
+            .set(aggregate.union(new).union(local));
+    }
+
+    /// Clears `flags` in the whole subtree, the hosts' own as well as the
+    /// arena's, if its dirty observation holds and only native hosts are in
+    /// it. Returns whether that was so. Such hosts do nothing but drop the
+    /// bits, so one walk along the dirty branches is enough. What it leaves
+    /// clean keeps its observation: nothing else in that depends on the bits.
+    pub(crate) fn clear_native_dirty_subtree(&self, key: NodeKey, flags: DirtyFlags) -> bool {
+        let Some(node) = self.slots.get(key) else {
+            return false;
+        };
+        if !node.native_dirty_clear_subtree.get() || !self.dirty_observation_holds(key, node) {
+            return false;
+        }
+        if node.cached_subtree_dirty.get().intersects(flags) {
+            self.clear_native_dirty_branch(node, flags);
+            if let Some(parent) = node.parent {
+                self.invalidate_dirty_observation(parent);
+                self.repair_cached_subtree_dirty_ancestors(parent);
+            }
+        }
+        true
+    }
+
+    fn clear_native_dirty_branch(&self, node: &Node, flags: DirtyFlags) {
+        use crate::view::base_component::Element;
+        crate::ui::work_profile::count(|p| p.dirty_clear_visits += 1);
+        let host_flags = {
+            let mut host = node.element.borrow_mut();
+            match host.as_any_mut().downcast_mut::<Element>() {
+                Some(element) => {
+                    element.clear_local_dirty_flags(flags);
+                    element.local_dirty_flags()
+                }
+                None => {
+                    host.clear_local_dirty_flags(flags);
+                    host.local_dirty_flags()
+                }
+            }
+        };
+        let arena_flags = node.arena_local_dirty.get().without(flags);
+        node.arena_local_dirty.set(arena_flags);
+        let mut aggregate = host_flags.union(arena_flags);
+        // A bit that stays is observed again: it can be the cause of another
+        // render once this one is acknowledged.
+        let mut holds = aggregate.is_empty();
+        for child in &node.children {
+            let Some(child) = self.slots.get(*child) else {
+                continue;
+            };
+            if child.cached_subtree_dirty.get().intersects(flags) {
+                self.clear_native_dirty_branch(child, flags);
+            }
+            aggregate = aggregate.union(child.cached_subtree_dirty.get());
+            holds &= child.dirty_observation_revision.get().is_some();
+        }
+        node.cached_subtree_dirty.set(aggregate);
+        if !holds {
+            node.dirty_observation_revision.set(None);
         }
     }
 

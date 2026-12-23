@@ -76,8 +76,8 @@ fn incremental_commit_applies_padding_change_via_setter() {
     let key = viewport.scene.ui_root_keys[0];
 
     let patch = crate::ui::Patch::UpdateElementProps {
-        path: vec![],
-        changed: vec![("padding", crate::ui::PropValue::F64(8.0))],
+        path: smallvec::smallvec![],
+        changed: smallvec::smallvec![("padding", crate::ui::PropValue::F64(8.0))],
         removed: vec![],
     };
     let work = patch_to_fiber_work(
@@ -124,8 +124,8 @@ fn incremental_commit_applies_image_fit_and_source_swap() {
 
     // Build a fit-change patch and apply.
     let fit_patch = crate::ui::Patch::UpdateElementProps {
-        path: vec![],
-        changed: vec![("fit", ImageFit::Cover.into_prop_value())],
+        path: smallvec::smallvec![],
+        changed: smallvec::smallvec![("fit", ImageFit::Cover.into_prop_value())],
         removed: vec![],
     };
     let work = patch_to_fiber_work(fit_patch, arena.stable_id_index(), &arena, key, None)
@@ -139,8 +139,8 @@ fn incremental_commit_applies_image_fit_and_source_swap() {
     // and the arena slot is still present.
     let new_source = rgba(20, 20, 255);
     let source_patch = crate::ui::Patch::UpdateElementProps {
-        path: vec![],
-        changed: vec![("source", new_source.into_prop_value())],
+        path: smallvec::smallvec![],
+        changed: smallvec::smallvec![("source", new_source.into_prop_value())],
         removed: vec![],
     };
     let work = patch_to_fiber_work(source_patch, arena.stable_id_index(), &arena, key, None)
@@ -175,8 +175,8 @@ fn incremental_commit_applies_svg_loading_slot_swap() {
     // single descriptor).
     let slot_rsx = RsxNode::tagged("Element", RsxTagDescriptor::for_tag::<HostElement>());
     let patch = crate::ui::Patch::UpdateElementProps {
-        path: vec![],
-        changed: vec![("loading", slot_rsx.into_prop_value())],
+        path: smallvec::smallvec![],
+        changed: smallvec::smallvec![("loading", slot_rsx.into_prop_value())],
         removed: vec![],
     };
     let work = patch_to_fiber_work(patch, arena.stable_id_index(), &arena, key, None)

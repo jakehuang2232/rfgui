@@ -25,6 +25,7 @@ pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
         permits,
         absorbs: absorbed_effects(op),
         retargetable: true,
+        draws_gpu_source: matches!(op, PaintOp::PreparedGpu(_)),
     }
 }
 

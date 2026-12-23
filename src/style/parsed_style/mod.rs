@@ -2883,9 +2883,16 @@ impl Style {
                 .iter()
                 .filter(move |declaration| !properties.contains(&declaration.property))
         }
-        self.hover == other.hover
-            && self.selection == other.selection
-            && kept(self, properties).eq(kept(other, properties))
+        if self.hover != other.hover || self.selection != other.selection {
+            return false;
+        }
+        // Styles of one origin mostly set the same properties in one order.
+        let (ours, theirs) = (&self.declarations, &other.declarations);
+        let pairs = || ours.iter().zip(theirs.iter());
+        if ours.len() == theirs.len() && pairs().all(|(a, b)| a.property == b.property) {
+            return pairs().all(|(a, b)| properties.contains(&a.property) || a.value == b.value);
+        }
+        kept(self, properties).eq(kept(other, properties))
     }
 
     pub fn hover(&self) -> Option<&Style> {

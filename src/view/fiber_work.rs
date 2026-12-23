@@ -419,7 +419,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
             let key = resolve_path(arena, root, arena_path)?;
             Some(FiberWork::Update {
                 key,
-                changed,
+                changed: changed.into_vec(),
                 removed,
             })
         }
@@ -914,7 +914,8 @@ fn fallback_replace_node_patch(
 ) -> Option<Patch> {
     let new_root = per_root_new_rsx?;
     let path: Vec<usize> = match patch {
-        Patch::UpdateElementProps { path, .. } | Patch::SetText { path, .. } => path.clone(),
+        Patch::UpdateElementProps { path, .. } => path.to_vec(),
+        Patch::SetText { path, .. } => path.clone(),
         Patch::InsertChild { parent_path, .. }
         | Patch::RemoveChild { parent_path, .. }
         | Patch::MoveChild { parent_path, .. } => parent_path.clone(),

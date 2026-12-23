@@ -66,6 +66,8 @@ pub(super) struct Paths<'a, P> {
     escaped: FxHashMap<ClipNodeId, Resolved<Escaped>>,
     masks: FxHashMap<MaskPlace, Masks>,
     nothing: Escaped,
+    /// Of what no group applies to.
+    no_path: Rc<[Layer]>,
 }
 
 /// What is masked, by its innermost parent, the owner of the section it is
@@ -83,6 +85,7 @@ impl<'a, P: PropertySource> Paths<'a, P> {
             escaped: FxHashMap::default(),
             masks: FxHashMap::default(),
             nothing: Rc::new([]),
+            no_path: Rc::new([]),
         }
     }
 
@@ -99,7 +102,7 @@ impl<'a, P: PropertySource> Paths<'a, P> {
         groups: &GroupRefs,
     ) -> Result<Rc<[Layer]>, ExcludeReason> {
         if groups.transform.is_none() && groups.effect.is_none() {
-            return Ok(Rc::new([]));
+            return Ok(Rc::clone(&self.no_path));
         }
         let place = (groups.snap, groups.transform, groups.effect);
         if let Some(path) = self.paths.get(&place) {

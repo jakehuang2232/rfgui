@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::SecondaryMap;
+use slotmap::secondary::Entry;
 
 use super::path::{Escaped, Layer, Paths};
 use super::{
@@ -23,12 +24,14 @@ use crate::view::frame_graph::scene::{CommandId, OrderItem, Scene, SegmentId};
 pub(super) struct Segments {
     /// The commands in paint order, with the segment each stretch belongs to.
     runs: Vec<(SegmentId, Rc<[CommandId]>)>,
-    /// Of the segments with commands. What a frame reaches leaves.
+    /// Of the segments with commands.
     checked: SecondaryMap<SegmentId, Checked>,
     passes: u64,
 }
 
 struct Checked {
+    /// A frame reached it since.
+    is_stale: bool,
     intake: Result<Intake, ExcludeReason>,
     /// A command that lands nowhere.
     lost: Option<ExcludeReason>,
@@ -52,6 +55,27 @@ struct Intake {
 }
 
 impl Intake {
+    fn run(&self, segment: SegmentId, commands: Rc<[CommandId]>) -> Run {
+        Run {
+            segment,
+            commands,
+            placement: self.placement,
+            host_delta: self.host_delta,
+            clip: self.clip,
+            masks: Rc::clone(&self.masks),
+        }
+    }
+
+    /// Makes `run` what [`Self::run`] would, but for its commands.
+    fn place(&self, run: &mut Run) {
+        run.placement = self.placement;
+        run.host_delta = self.host_delta;
+        run.clip = self.clip;
+        if !Rc::ptr_eq(&run.masks, &self.masks) {
+            run.masks = Rc::clone(&self.masks);
+        }
+    }
+
     /// Whether the clip the owner of `layer` paints under does not apply:
     /// one further in replaces it. That one belongs where it is, unlike a
     /// clip that is fixed to the viewport.
@@ -65,6 +89,11 @@ impl Intake {
 }
 
 impl Checked {
+    /// Whether it is in the frame, and in no section.
+    fn is_plain(&self) -> bool {
+        self.usable().is_ok_and(|intake| intake.path.is_empty())
+    }
+
     /// Every segment is checked before any is used, so that a broken one is
     /// left out as a whole.
     fn usable(&self) -> Result<&Intake, ExcludeReason> {
@@ -74,10 +103,24 @@ impl Checked {
 }
 
 impl Segments {
-    pub(super) fn forget(&mut self, reach: &Reach) {
-        match reach {
-            Reach::Everything => self.checked.clear(),
-            Reach::Segments(segments) => {
+    /// Lets go of what a frame reaches. While `is_kept` every segment is
+    /// still in the scene, and what the last frame knew says what differs.
+    pub(super) fn forget(&mut self, reach: &Reach, is_kept: bool) {
+        match (reach, is_kept) {
+            (Reach::Everything, true) => {
+                for checked in self.checked.values_mut() {
+                    checked.is_stale = true;
+                }
+            }
+            (Reach::Everything, false) => self.checked.clear(),
+            (Reach::Segments(segments), true) => {
+                for &segment in segments {
+                    if let Some(checked) = self.checked.get_mut(segment) {
+                        checked.is_stale = true;
+                    }
+                }
+            }
+            (Reach::Segments(segments), false) => {
                 for &segment in segments {
                     self.checked.remove(segment);
                 }
@@ -102,8 +145,13 @@ impl Segments {
             .collect()
     }
 
-    /// Derives what is missing, and looks again at the segments whose
+    /// Derives what is missing or stale, and looks again at the segments whose
     /// commands were `updated`, or at all when the order `is_new`.
+    ///
+    /// A segment in no section takes part in nothing but its own runs. While
+    /// all that changed are such segments, before and after, `runs` are
+    /// brought up to date and this returns which of them changed. Otherwise
+    /// they have to be cut again.
     pub(super) fn check<C, P: PropertySource>(
         &mut self,
         scene: &Scene<C>,
@@ -111,33 +159,49 @@ impl Segments {
         view: &View,
         updated: &FxHashSet<SegmentId>,
         is_new: bool,
-    ) {
+        runs: &mut [Run],
+    ) -> Option<Vec<bool>> {
         self.passes += 1;
         let pass = self.passes;
         let mut paths = Paths::new(scene, resolver.properties(), view.host_offset);
-        let missing = self.runs.len().saturating_sub(self.checked.len());
+        let known = self.checked.values().filter(|checked| !checked.is_stale);
+        let missing = self.runs.len().saturating_sub(known.count());
         resolver.reserve(missing);
         paths.reserve(missing);
+        let mut keeps_cut = !is_new;
+        let mut runs = runs.iter_mut();
+        let mut changed = Vec::with_capacity(self.runs.len());
         for (segment, commands) in &self.runs {
             let segment = *segment;
-            if !self.checked.contains_key(segment) {
-                let groups = scene.groups(segment).unwrap_or_default();
-                let checked = Checked {
-                    intake: intake(resolver, &mut paths, view, &groups),
-                    lost: None,
-                    pass,
-                    is_changed: true,
-                };
-                self.checked.insert(segment, checked);
-            }
-            let Some(checked) = self.checked.get_mut(segment) else {
+            let Some(entry) = self.checked.entry(segment) else {
                 continue;
+            };
+            let mut derive = || {
+                let groups = scene.groups(segment).unwrap_or_default();
+                intake(resolver, &mut paths, view, &groups)
+            };
+            let checked = match entry {
+                Entry::Vacant(entry) => {
+                    keeps_cut = false;
+                    entry.insert(Checked {
+                        is_stale: false,
+                        intake: derive(),
+                        lost: None,
+                        pass,
+                        is_changed: true,
+                    })
+                }
+                Entry::Occupied(entry) => entry.into_mut(),
             };
             if checked.pass != pass {
                 checked.pass = pass;
-                checked.is_changed = is_new || updated.contains(&segment);
+                checked.is_changed = is_new || checked.is_stale || updated.contains(&segment);
                 if checked.is_changed {
+                    keeps_cut &= checked.is_plain();
                     checked.lost = None;
+                }
+                if std::mem::take(&mut checked.is_stale) {
+                    checked.intake = derive();
                 }
             }
             if checked.is_changed
@@ -146,7 +210,25 @@ impl Segments {
             {
                 checked.lost = unplaceable(scene, intake.placement, commands);
             }
+            if !keeps_cut {
+                continue;
+            }
+            // One that is left out has no run.
+            let Ok(intake) = checked.usable() else {
+                keeps_cut = !checked.is_changed;
+                continue;
+            };
+            let run = runs.next().filter(|run| run.segment == segment);
+            let Some(run) = run.filter(|_| !checked.is_changed || intake.path.is_empty()) else {
+                keeps_cut = false;
+                continue;
+            };
+            if checked.is_changed {
+                intake.place(run);
+            }
+            changed.push(checked.is_changed);
         }
+        (keeps_cut && runs.next().is_none()).then_some(changed)
     }
 
     /// By run, whether its segment changed in the last pass.
@@ -318,14 +400,7 @@ impl Cut {
         self.open.truncate(intake.path.len());
 
         let index = self.isolation.runs.len();
-        self.isolation.runs.push(Run {
-            segment,
-            commands,
-            placement: intake.placement,
-            host_delta: intake.host_delta,
-            clip: intake.clip,
-            masks: Rc::clone(&intake.masks),
-        });
+        self.isolation.runs.push(intake.run(segment, commands));
         self.push(SectionItem::Run(index));
     }
 

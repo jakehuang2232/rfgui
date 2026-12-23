@@ -39,8 +39,10 @@ pub(crate) struct Resolver<'a, P> {
     scale_factor: f32,
     positions: Positions<'a, P>,
     scroll_displacements: FxHashMap<ScrollNodeId, Resolved<Vec2>>,
-    /// By the bits of the offset the chain starts from.
-    snap_offsets: FxHashMap<[u32; 2], ChainMemo<SnapNodeId, [f32; 2]>>,
+    /// Of the chains that start from no offset.
+    snap_offsets: ChainMemo<SnapNodeId, [f32; 2]>,
+    /// Of the others, by the bits of the offset they start from.
+    host_snap_offsets: FxHashMap<[u32; 2], ChainMemo<SnapNodeId, [f32; 2]>>,
     placed_clips: FxHashMap<ClipNodeId, Resolved<PlacedClip>>,
     /// By the clip each chain stops below.
     folded_clips: FxHashMap<Option<ClipNodeId>, ChainMemo<ClipNodeId, FoldedClip>>,
@@ -77,7 +79,8 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
             scale_factor,
             positions: Positions::new(properties),
             scroll_displacements: FxHashMap::default(),
-            snap_offsets: FxHashMap::default(),
+            snap_offsets: ChainMemo::default(),
+            host_snap_offsets: FxHashMap::default(),
             placed_clips: FxHashMap::default(),
             folded_clips: FxHashMap::default(),
             root_replaces: ChainMemo::default(),
@@ -89,8 +92,7 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
     /// Makes room for the values of about `count` more owners.
     pub(crate) fn reserve(&mut self, count: usize) {
         self.positions.reserve(count);
-        let unmoved = [0.0_f32.to_bits(); 2];
-        self.snap_offsets.entry(unmoved).or_default().reserve(count);
+        self.snap_offsets.reserve(count);
     }
 
     pub(crate) fn properties(&self) -> &'a P {
@@ -153,10 +155,10 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
         };
         let (properties, scale_factor) = (self.properties, self.scale_factor);
         let positions = &mut self.positions;
-        let memo = self
-            .snap_offsets
-            .entry(start.map(f32::to_bits))
-            .or_default();
+        let memo = match start.map(f32::to_bits) {
+            [0, 0] => &mut self.snap_offsets,
+            start => self.host_snap_offsets.entry(start).or_default(),
+        };
         memo.resolve(
             snap,
             start,

@@ -15,6 +15,8 @@ pub(super) struct Positions<'a, P> {
     pub(super) properties: &'a P,
     layout: ChainMemo<LayoutPositionNodeId, LayoutPosition>,
     visual: ChainMemo<VisualOffsetNodeId, Vec2>,
+    /// A segment and its snap mostly ask for the same one.
+    last_origin: Option<(NodeKey, Resolved<Vec2>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -30,6 +32,7 @@ impl<'a, P: PropertySource> Positions<'a, P> {
             properties,
             layout: ChainMemo::default(),
             visual: ChainMemo::default(),
+            last_origin: None,
         }
     }
 
@@ -96,6 +99,17 @@ impl<'a, P: PropertySource> Positions<'a, P> {
     }
 
     pub(super) fn frame_origin(&mut self, owner: NodeKey) -> Resolved<Vec2> {
+        if let Some((last, origin)) = self.last_origin
+            && last == owner
+        {
+            return origin;
+        }
+        let origin = self.add_up_origin(owner);
+        self.last_origin = Some((owner, origin));
+        origin
+    }
+
+    fn add_up_origin(&mut self, owner: NodeKey) -> Resolved<Vec2> {
         let id = LayoutPositionNodeId(owner);
         let origin = self.layout_position(id)? + self.visual_offset(VisualOffsetNodeId(owner))?;
         finite(origin, id)

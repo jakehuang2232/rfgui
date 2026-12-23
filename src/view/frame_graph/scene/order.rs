@@ -143,9 +143,7 @@ impl<C> Scene<C> {
             while let Some(item) = child {
                 child = self.links(item).and_then(|links| links.next);
                 match item {
-                    OrderItem::Command(id) => {
-                        self.commands.remove(id);
-                    }
+                    OrderItem::Command(id) => self.free_command(id),
                     OrderItem::Segment(id) => pending.push(id),
                 }
             }

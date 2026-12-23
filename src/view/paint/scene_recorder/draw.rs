@@ -2,11 +2,11 @@
 
 use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::render_command::DrawText;
+use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::{self, Brush, SceneCommand};
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
-use crate::view::frame_graph::scene::{OrderItem, Scene};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::gpu_paint::GpuPaintPlan;
 use crate::view::paint::PaintOp;
@@ -45,13 +45,12 @@ pub(crate) fn draw_scene(
         left = rest.unwrap_or(left);
         rest.is_some()
     };
-    let used = scene.paint_order().filter_map(|item| match item {
-        OrderItem::Command(id) => match &scene.command(id)?.params {
+    let used = scene
+        .gpu_source_commands()
+        .filter_map(|command| match &command.params {
             PaintOp::PreparedGpu(op) => Some(&op.source),
             _ => None,
-        },
-        OrderItem::Segment(_) => None,
-    });
+        });
     let plan = GpuPaintPlan::new(used, view.max_texture_dimension, &mut claim);
     let input = |op: &PaintOp| match op {
         PaintOp::PreparedGpu(op) => Some(plan.sources.get(&op.source.id.get()).cloned()),

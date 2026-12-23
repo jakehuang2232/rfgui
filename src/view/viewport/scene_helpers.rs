@@ -480,10 +480,7 @@ fn clear_subtree_dirty_flags_by_key(
         // refresh where we might skip: repeatedly refreshing untracked custom
         // subtrees at every depth would turn their fallback into O(N²).
         arena.refresh_subtree_dirty_cache(root_key);
-        if arena.get(root_key).is_some_and(|node| {
-            node.native_dirty_clear_subtree.get()
-                && !node.cached_subtree_dirty.get().intersects(flags)
-        }) {
+        if arena.clear_native_dirty_subtree(root_key, flags) {
             return true;
         }
     }
@@ -505,6 +502,9 @@ pub(crate) fn clear_subtree_dirty_flags_with_arena_dirty(
     flags: DirtyFlags,
 ) -> bool {
     arena.refresh_subtree_dirty_cache(root_key);
+    if arena.clear_native_dirty_subtree(root_key, flags) {
+        return true;
+    }
     if !clear_subtree_dirty_flags_by_key(arena, root_key, flags) {
         return false;
     }

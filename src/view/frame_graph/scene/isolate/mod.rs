@@ -259,7 +259,7 @@ impl Isolator {
             }
         }
         let segments = &mut self.segments;
-        segments.forget(changes.reach);
+        segments.forget(changes.reach, !has_new_order);
         if has_new_order {
             segments.reorder(scene);
         }
@@ -271,7 +271,11 @@ impl Isolator {
         if is_same {
             return ChangedRuns::Some(segments.runs_of(&updated));
         }
-        segments.check(scene, resolver, view, &updated, has_new_order);
+        let runs = &mut self.isolation.runs;
+        let kept = segments.check(scene, resolver, view, &updated, has_new_order, runs);
+        if let Some(changed) = kept {
+            return ChangedRuns::Some(changed);
+        }
         let old = std::mem::replace(
             &mut self.isolation,
             segments.cut(scene, resolver.properties(), view),

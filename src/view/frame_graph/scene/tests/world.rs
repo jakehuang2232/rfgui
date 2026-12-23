@@ -180,6 +180,7 @@ impl World {
                 permits: Permits::CULL | Permits::MERGE | Permits::ORDER_BY_RESOURCES,
                 absorbs: EffectSet::all(),
                 retargetable: true,
+                draws_gpu_source: false,
             },
             content: self.last_content,
             params: name,

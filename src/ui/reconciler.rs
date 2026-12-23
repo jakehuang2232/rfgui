@@ -8,6 +8,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Patch {
     ReplaceRoot(RsxNode),
@@ -30,10 +32,12 @@ pub enum Patch {
         path: Vec<usize>,
         node: RsxNode,
     },
+    /// The one patch a frame can hold thousands of. Without a removed prop it
+    /// mostly takes no allocation.
     UpdateElementProps {
-        path: Vec<usize>,
+        path: SmallVec<[usize; 4]>,
         /// Props whose value was added or changed (key existed with different value, or is new).
-        changed: Vec<(&'static str, PropValue)>,
+        changed: SmallVec<[(&'static str, PropValue); 1]>,
         /// Keys that existed in the old props but are absent in the new props.
         removed: Vec<&'static str>,
     },
@@ -379,7 +383,7 @@ fn reconcile_element(
     }
 
     // Diff props: find changed/added keys and removed keys.
-    let mut changed = Vec::new();
+    let mut changed = SmallVec::new();
     let mut removed = Vec::new();
 
     for &(old_key, ref old_val) in old.props.iter() {
@@ -397,7 +401,7 @@ fn reconcile_element(
 
     if !changed.is_empty() || !removed.is_empty() {
         patches.push(Patch::UpdateElementProps {
-            path: path.to_vec(),
+            path: SmallVec::from_slice(path),
             changed,
             removed,
         });

@@ -248,6 +248,29 @@ fn frame_dirty_consumption_prunes_clean_native_branches() {
     );
 }
 
+/// A bit the clear leaves can be the cause of another render, so the nodes
+/// down to it are observed again. A subtree left clean is not.
+#[test]
+fn native_clear_keeps_only_the_observation_of_a_clean_subtree() {
+    let (mut arena, root, _, _, leaf) = tree();
+    let clear = crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty;
+    clear(&mut arena, root, DirtyFlags::ALL);
+    arena.mark_dirty(leaf, DirtyFlags::PAINT);
+    clear(&mut arena, root, DirtyFlags::PAINT);
+    let (_, clean) = profile_ui_work(|| arena.refresh_subtree_dirty_cache(root));
+    assert_eq!(clean.dirty_observations, 0);
+
+    arena.mark_dirty(leaf, DirtyFlags::PAINT.union(DirtyFlags::LAYOUT));
+    clear(&mut arena, root, DirtyFlags::PAINT);
+    assert!(
+        arena
+            .cached_subtree_dirty(root)
+            .contains(DirtyFlags::LAYOUT)
+    );
+    let (_, dirty) = profile_ui_work(|| arena.refresh_subtree_dirty_cache(root));
+    assert_eq!(dirty.dirty_observations, 3);
+}
+
 #[test]
 fn untracked_clear_fallback_does_not_reobserve_every_subtree_at_every_depth() {
     let mut arena = NodeArena::new();

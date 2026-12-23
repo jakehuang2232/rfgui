@@ -9,6 +9,7 @@ fn command(params: u32) -> Command<u32> {
             permits: Permits::empty(),
             absorbs: EffectSet::empty(),
             retargetable: true,
+            draws_gpu_source: false,
         },
         content: ContentVersion::default(),
         params,
@@ -165,4 +166,33 @@ fn a_refused_change_does_not_stop_the_next_one() {
             after: None
         }]
     );
+}
+
+/// The count that lets a scene without them skip the walk follows every way
+/// a command comes, changes and goes.
+#[test]
+fn gpu_source_commands_are_known_however_they_come_and_go() {
+    let drawing = |params| {
+        let mut command = command(params);
+        command.traits.draws_gpu_source = true;
+        command
+    };
+    let found = |scene: &Scene<u32>| -> Vec<u32> {
+        let commands = scene.gpu_source_commands();
+        commands.map(|command| command.params).collect()
+    };
+    let mut scene = Scene::default();
+    let root = scene.root();
+    let first = scene.insert_command(root, None, drawing(1)).unwrap();
+    let groups = GroupRefs::default();
+    let after = Some(OrderItem::Command(first));
+    let segment = scene.insert_segment(root, after, groups).unwrap();
+    let second = scene.insert_command(segment, None, command(2)).unwrap();
+    assert_eq!(found(&scene), [1]);
+    scene.update_content(second, drawing(3)).unwrap();
+    assert_eq!(found(&scene), [1, 3]);
+    scene.update_content(first, command(4)).unwrap();
+    assert_eq!(found(&scene), [3]);
+    scene.remove_segment(segment).unwrap();
+    assert_eq!(scene.gpu_source_draws, 0);
 }

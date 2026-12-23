@@ -68,6 +68,8 @@ pub(crate) struct CommandTraits {
     pub permits: Permits,
     pub absorbs: EffectSet,
     pub retargetable: bool,
+    /// Whether it draws the output of a GPU source.
+    pub draws_gpu_source: bool,
 }
 
 struct CommandNode<C> {
@@ -81,6 +83,8 @@ pub(crate) struct Scene<C> {
     root: SegmentId,
     child_clips: ChildClips,
     deltas: Vec<SceneDelta>,
+    /// How many commands draw the output of a GPU source.
+    gpu_source_draws: usize,
 }
 
 impl<C> Default for Scene<C> {
@@ -93,6 +97,7 @@ impl<C> Default for Scene<C> {
             root,
             child_clips: ChildClips::default(),
             deltas: Vec::new(),
+            gpu_source_draws: 0,
         }
     }
 }
@@ -126,6 +131,18 @@ impl<C> Scene<C> {
         self.commands.len()
     }
 
+    /// Every command that draws the output of a GPU source, in paint order.
+    pub(crate) fn gpu_source_commands(&self) -> impl Iterator<Item = &Command<C>> {
+        // Most scenes have none, and need not be walked to know.
+        let order = (self.gpu_source_draws > 0).then(|| self.paint_order());
+        order.into_iter().flatten().filter_map(|item| match item {
+            OrderItem::Command(id) => self
+                .command(id)
+                .filter(|command| command.traits.draws_gpu_source),
+            OrderItem::Segment(_) => None,
+        })
+    }
+
     /// The root included.
     pub(crate) fn segment_count(&self) -> usize {
         self.segments.len()
@@ -145,6 +162,7 @@ impl<C> Scene<C> {
     ) -> Result<CommandId, SceneError> {
         self.check_place(segment, after)?;
         let links = Links::under(segment);
+        self.gpu_source_draws += usize::from(command.traits.draws_gpu_source);
         let id = self.commands.insert(CommandNode { links, command });
         self.link(OrderItem::Command(id), segment, after);
         self.deltas.push(SceneDelta::InsertCommand {
@@ -176,7 +194,7 @@ impl<C> Scene<C> {
     pub(crate) fn remove_command(&mut self, id: CommandId) -> Result<(), SceneError> {
         self.check_live(OrderItem::Command(id))?;
         self.unlink(OrderItem::Command(id));
-        self.commands.remove(id);
+        self.free_command(id);
         self.deltas.push(SceneDelta::RemoveCommand { command: id });
         Ok(())
     }
@@ -235,8 +253,16 @@ impl<C> Scene<C> {
             command: id,
             has_new_traits: node.command.traits != command.traits,
         });
+        self.gpu_source_draws += usize::from(command.traits.draws_gpu_source);
+        self.gpu_source_draws -= usize::from(node.command.traits.draws_gpu_source);
         node.command = command;
         Ok(())
+    }
+
+    fn free_command(&mut self, id: CommandId) {
+        let removed = self.commands.remove(id);
+        let draws = removed.is_some_and(|node| node.command.traits.draws_gpu_source);
+        self.gpu_source_draws -= usize::from(draws);
     }
 
     pub(crate) fn regroup(&mut self, id: SegmentId, new: GroupRefs) -> Result<(), SceneError> {
