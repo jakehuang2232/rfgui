@@ -1340,10 +1340,11 @@ pub(crate) fn preedit_glyph_identity_is_exact(
     for fragment in text.fragments.iter() {
         let [x, y] = fragment.origin_bits.map(f32::from_bits);
         let [width, height] = fragment.size_bits.map(f32::from_bits);
+        let [above, below] = fragment.overhang_bits.map(f32::from_bits);
         left = left.min(x);
-        top = top.min(y);
+        top = top.min(y - above);
         right = right.max(x + width);
-        bottom = bottom.max(y + height);
+        bottom = bottom.max(y + height + below);
     }
     [left, top, right - left, bottom - top].map(f32::to_bits) == bounds_bits
 }
@@ -1717,6 +1718,7 @@ impl Eq for PreparedTextIdentity {}
 struct PreparedTextFragmentIdentity {
     origin_bits: [u32; 2],
     size_bits: [u32; 2],
+    overhang_bits: [u32; 2],
     color_bits: [u32; 4],
     /// The least and greatest local glyph position on each axis, or `None`
     /// when no glyph is in this fragment. Derived from the glyphs, so it adds
@@ -1741,6 +1743,10 @@ impl PreparedTextFragmentIdentity {
                 .size
                 .iter()
                 .any(|value| !value.is_finite() || *value <= 0.0)
+            || fragment
+                .overhang
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
             || !fragment.color.iter().all(is_unit)
         {
             return None;
@@ -1748,6 +1754,7 @@ impl PreparedTextFragmentIdentity {
         Some(PreparedTextFragmentIdentity {
             origin_bits: fragment.origin.map(f32::to_bits),
             size_bits: fragment.size.map(f32::to_bits),
+            overhang_bits: fragment.overhang.map(f32::to_bits),
             color_bits: fragment.color.map(f32::to_bits),
             local_extent_bits: None,
         })

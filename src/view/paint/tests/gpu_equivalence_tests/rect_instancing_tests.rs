@@ -195,6 +195,7 @@ pub(super) fn text_params(
         fragments: vec![TextPassPreparedFragment {
             origin,
             size,
+            overhang: [0.0; 2],
             color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,

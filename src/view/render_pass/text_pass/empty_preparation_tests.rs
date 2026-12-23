@@ -37,6 +37,7 @@ fn empty_text_raster_requires_valid_frozen_font_and_fragment_sources() {
         fragments: vec![TextPassPreparedFragment {
             origin: [0.0, 0.0],
             size: [200.0, 40.0],
+            overhang: [0.0; 2],
             color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,

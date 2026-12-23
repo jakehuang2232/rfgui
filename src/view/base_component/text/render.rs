@@ -16,13 +16,23 @@ impl Text {
         self.layout_state.should_render && !self.backface_culled && !self.content.is_empty()
     }
 
+    /// Where its glyphs show if it is shaped by this Text itself.
     pub(super) fn standalone_paint_bounds(&self) -> super::super::Rect {
-        super::super::Rect {
+        let (bounds, overhang) = self.standalone_box();
+        with_overhang(bounds, overhang)
+    }
+
+    /// The box of this Text, and how far its glyphs reach above and below it.
+    fn standalone_box(&self) -> (super::super::Rect, [f32; 2]) {
+        let bounds = super::super::Rect {
             x: self.layout_state.layout_position.x,
             y: self.layout_state.layout_position.y,
             width: self.size.width.max(self.layout_state.layout_size.width),
             height: self.size.height.max(self.layout_state.layout_size.height),
-        }
+        };
+        let shaped = self.shaped_context.as_ref();
+        let overhang = shaped.map_or([0.0; 2], |shaped| shaped.overhang(0.0, bounds.height));
+        (bounds, overhang)
     }
 
     /// The immutable source recording reads: owned by an inline formatting
@@ -41,14 +51,17 @@ impl Text {
             };
             return Some(ShadowTextPaintSource {
                 bounds,
+                // Taken from the font already.
+                overhang: [0.0; 2],
                 input: self.is_paint_visible().then_some(input),
                 color,
             });
         }
-        let bounds = self.standalone_paint_bounds();
+        let (bounds, overhang) = self.standalone_box();
         if !self.is_paint_visible() {
             return Some(ShadowTextPaintSource {
                 bounds,
+                overhang,
                 input: None,
                 color,
             });
@@ -56,6 +69,7 @@ impl Text {
         let input = self.shaped_context.as_ref()?.text_pass_paint_input_ref();
         Some(ShadowTextPaintSource {
             bounds,
+            overhang,
             input: Some(input),
             color,
         })
@@ -69,7 +83,7 @@ impl Text {
         let source = self.shadow_text_paint_source()?;
         let Some(input) = source.input.filter(|input| !input.glyphs.is_empty()) else {
             return Some(Arc::new(PreparedShadowTextPayload {
-                bounds: source.bounds,
+                bounds: source.paint_bounds(),
                 op: None,
             }));
         };
@@ -94,7 +108,7 @@ impl Text {
         }?;
         drop(memo);
         let payload = Arc::new(PreparedShadowTextPayload {
-            bounds: source.bounds,
+            bounds: source.paint_bounds(),
             op: Some(op),
         });
         *self.paint_memo.borrow_mut() = Some(Box::new(TextPaintMemo {
@@ -126,11 +140,25 @@ pub(super) struct PreparedShadowTextPayload {
 
 pub(super) struct ShadowTextPaintSource<'a> {
     pub(super) bounds: super::super::Rect,
+    /// How far glyphs reach above and below `bounds`.
+    overhang: [f32; 2],
     input: Option<&'a crate::view::inline_formatting_context::InlineIfcTextPassPaintInput>,
     pub(super) color: [f32; 4],
 }
 
+fn with_overhang(bounds: super::super::Rect, [above, below]: [f32; 2]) -> super::super::Rect {
+    super::super::Rect {
+        y: bounds.y - above,
+        height: above + bounds.height + below,
+        ..bounds
+    }
+}
+
 impl ShadowTextPaintSource<'_> {
+    fn paint_bounds(&self) -> super::super::Rect {
+        with_overhang(self.bounds, self.overhang)
+    }
+
     fn fragment(&self, paint_offset: [f32; 2]) -> TextPassPreparedFragment {
         TextPassPreparedFragment {
             origin: [
@@ -138,6 +166,7 @@ impl ShadowTextPaintSource<'_> {
                 self.bounds.y + paint_offset[1],
             ],
             size: [self.bounds.width, self.bounds.height],
+            overhang: self.overhang,
             color: self.color,
         }
     }

@@ -29,10 +29,23 @@ pub(crate) struct TextPassPreparedParams {
 pub(crate) struct TextPassPreparedFragment {
     pub(crate) origin: [f32; 2],
     pub(crate) size: [f32; 2],
+    /// How far its glyphs may reach above and below it. They are cut off
+    /// there, and at its sides.
+    pub(crate) overhang: [f32; 2],
     /// Multiplies the color of each glyph in it. A text of one color says it
     /// here and leaves its glyphs [`UNTINTED`], so they are the same in every
     /// color.
     pub(crate) color: [f32; 4],
+}
+
+impl TextPassPreparedFragment {
+    /// The top left, from its origin, and the size of what its glyphs are cut
+    /// off at, which is at least one pixel in size.
+    pub(crate) fn glyph_area(&self) -> [[f32; 2]; 2] {
+        let [above, below] = self.overhang;
+        let [width, height] = self.size.map(|side| side.max(1.0));
+        [[0.0, -above], [width, above + height + below]]
+    }
 }
 
 /// The color that leaves what it multiplies as it is.
@@ -608,8 +621,6 @@ impl PreparedTexts {
         let stencil_clip_id = params.stencil_clip_id.or(pass_context.stencil_clip_id);
 
         let fragments = params.fragments.iter().map(|fragment| {
-            let width = fragment.size[0].max(1.0);
-            let height = fragment.size[1].max(1.0);
             let fragment_origin = origin_translation.apply(fragment.origin);
             let origin = [
                 fragment_origin[0] * scale_factor - target_origin.0 as f32
@@ -617,12 +628,17 @@ impl PreparedTexts {
                 fragment_origin[1] * scale_factor - target_origin.1 as f32
                     + target.logical_origin.1 as f32,
             ];
+            let [offset, size] = fragment.glyph_area();
+            let clip_min = [
+                origin[0] + offset[0] * scale_factor,
+                origin[1] + offset[1] * scale_factor,
+            ];
             FragmentUniform {
                 origin,
-                clip_min: origin,
+                clip_min,
                 clip_max: [
-                    origin[0] + width * scale_factor,
-                    origin[1] + height * scale_factor,
+                    clip_min[0] + size[0] * scale_factor,
+                    clip_min[1] + size[1] * scale_factor,
                 ],
                 _pad: [0.0, 0.0],
                 color: fragment.color,

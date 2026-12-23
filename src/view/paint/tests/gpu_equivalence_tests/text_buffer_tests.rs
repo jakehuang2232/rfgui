@@ -49,6 +49,7 @@ fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPrepare
             .map(|column| TextPassPreparedFragment {
                 origin: [(4 + shift + column * 48) as f32, (4 + row * 28) as f32],
                 size: [40.0, 24.0],
+                overhang: [0.0; 2],
                 color: crate::view::render_pass::text_pass::UNTINTED,
             })
             .collect(),

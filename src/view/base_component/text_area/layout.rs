@@ -56,10 +56,12 @@ impl Layoutable for TextArea {
         self.measure_unified_inline_ifc_atomic_children(constraints, arena);
         self.clear_generated_text_children_layout_dirty(arena);
 
-        let (mut content_size, flex_info) =
+        let (mut content_size, content_overhang, flex_info) =
             if let Some(package) = self.unified_inline_ifc_render_package(arena) {
+                let content_size = package.content_size();
                 (
-                    package.content_size(),
+                    content_size,
+                    package.overhang(content_size.height),
                     package.flex_info_for_children(&self.children),
                 )
             } else {
@@ -68,6 +70,7 @@ impl Layoutable for TextArea {
                         width: 0.0,
                         height: self.font_size.max(1.0) * self.line_height.max(0.8),
                     },
+                    [0.0; 2],
                     FlexLayoutInfo {
                         lines: Vec::new(),
                         line_main_sum: Vec::new(),
@@ -92,6 +95,7 @@ impl Layoutable for TextArea {
             }
         }
 
+        self.content_overhang = content_overhang;
         self.layout_state.content_size = content_size;
         self.viewport_size = Size {
             width: inner_width,

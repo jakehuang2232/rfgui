@@ -1893,6 +1893,29 @@ impl InlineFormattingContext {
         baseline.is_finite().then_some(baseline)
     }
 
+    /// How far the font reaches above and below a box of `height` that starts
+    /// at `top`. It does where a line is less high than the font, and glyphs
+    /// show there too: the line height only says how far lines are apart. A
+    /// box that cuts the last line off has nothing below it.
+    pub(crate) fn overhang(&self, top: f32, height: f32) -> [f32; 2] {
+        /// A box takes its height from the lines, give or take rounding.
+        const TOLERANCE: f32 = 0.01;
+        let last = self.layout.len().saturating_sub(1);
+        let (Some(first), Some(last)) = (self.layout.get(0), self.layout.get(last)) else {
+            return [0.0; 2];
+        };
+        let (first, last) = (first.metrics(), last.metrics());
+        let bottom = top + height;
+        let holds_last = last.block_min_coord + last.line_height <= bottom + TOLERANCE;
+        let above = top - (first.baseline - first.ascent);
+        let below = if holds_last {
+            last.baseline + last.descent - bottom
+        } else {
+            0.0
+        };
+        [above, below].map(|side| if side.is_finite() { side.max(0.0) } else { 0.0 })
+    }
+
     /// The bottom edge of the first line when it holds no glyphs, only
     /// atomic boxes; `None` when it has text or there is no line.
     pub(crate) fn first_line_bottom_without_text(&self) -> Option<f32> {

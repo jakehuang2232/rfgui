@@ -256,6 +256,11 @@ impl TextAreaUnifiedIfcRootPackage {
         rect
     }
 
+    /// How far glyphs reach above and below the first `height` of the content.
+    pub(crate) fn overhang(&self, height: f32) -> [f32; 2] {
+        self.ifc.overhang(self.content_top_offset(), height)
+    }
+
     pub(crate) fn visual_line_rects(&self) -> Vec<Rect> {
         let top_offset = self.content_top_offset();
         self.ifc

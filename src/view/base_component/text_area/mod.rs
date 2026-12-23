@@ -918,6 +918,8 @@ pub struct TextArea {
     /// parent assigned any.
     measured_layout_size: crate::view::base_component::Size,
     measured_viewport_size: crate::view::base_component::Size,
+    /// How far glyphs reach above and below the measured content.
+    content_overhang: [f32; 2],
     pub(crate) last_atomic_placement: Option<super::LayoutPlacement>,
     /// (origin_x, origin_y, source revision) of the last child placement
     /// apply; identical values skip the O(children) apply loop and a pure
@@ -1006,6 +1008,7 @@ impl Default for TextArea {
                 width: 0.0,
                 height: 0.0,
             },
+            content_overhang: [0.0; 2],
             measured_viewport_size: crate::view::base_component::Size {
                 width: 0.0,
                 height: 0.0,

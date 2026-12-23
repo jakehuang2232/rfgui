@@ -22,20 +22,23 @@ impl RenderCommandKind for Texts {
     type Prepared = PreparedTexts;
 
     fn defect(text: &DrawText, _textures: &[TextureDesc]) -> Option<&'static str> {
-        geometry_defect(
-            text.params.fragments.iter().flat_map(
-                |TextPassPreparedFragment { origin, size, .. }| origin.iter().chain(size),
-            ),
-        )
+        geometry_defect(text.params.fragments.iter().flat_map(|fragment| {
+            let TextPassPreparedFragment {
+                origin,
+                size,
+                overhang,
+                ..
+            } = fragment;
+            origin.iter().chain(size).chain(overhang)
+        }))
     }
 
     fn bounds(text: &DrawText) -> Option<Rect> {
-        // Glyphs are cut off at the fragment they belong to, which is at
-        // least one pixel in size.
         enclosing(text.params.fragments.iter().map(|fragment| {
             let [x, y] = text.origin_translation.apply(fragment.origin);
-            let [width, height] = fragment.size.map(|side| side.max(1.0));
-            [[x, y], [x + width, y + height]]
+            let [[dx, dy], [width, height]] = fragment.glyph_area();
+            let [left, top] = [x + dx, y + dy];
+            [[left, top], [left + width, top + height]]
         }))
     }
 
