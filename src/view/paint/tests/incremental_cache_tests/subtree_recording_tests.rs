@@ -400,7 +400,7 @@ fn moved_subtree_replays_without_walking_its_members() {
                         .as_any_mut()
                         .downcast_mut::<Element>()
                         .unwrap()
-                        .apply_placement_style(&style);
+                        .apply_placement_style(&std::rc::Rc::new(style));
                     (change, None)
                 })
                 .unwrap();
@@ -495,7 +495,7 @@ fn subtree_whose_members_only_turn_replays_whole() {
                             .as_any_mut()
                             .downcast_mut::<Element>()
                             .unwrap()
-                            .apply_placement_style(&style);
+                            .apply_placement_style(&std::rc::Rc::new(style));
                         (change, None)
                     })
                     .unwrap();

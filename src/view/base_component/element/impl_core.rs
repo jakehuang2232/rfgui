@@ -1416,12 +1416,13 @@ impl Element {
     pub fn apply_style(&mut self, style: Style) {
         let base = std::mem::take(&mut self.parsed_style);
         self.parsed_style = base + style;
-        self.text_cascade_style = Some(self.parsed_style.clone());
+        self.text_cascade_style = Some(Rc::new(self.parsed_style.clone()));
         self.recompute_style();
     }
 
     /// [`apply_style`](Self::apply_style) for the `transform`,
-    /// `transform-origin`, `position` and `opacity` that `style` declares.
+    /// `transform-origin`, `position` and `opacity` that `authored` declares,
+    /// which otherwise is what the element was authored with before.
     /// No other computed value reads these four, so they are written
     /// through without recomputing the rest of the style.
     ///
@@ -1434,7 +1435,7 @@ impl Element {
     /// changed, and that turned no back to or away from view: the next place
     /// decides what that moved.
     /// Anything else is a mutation.
-    pub(crate) fn apply_placement_style(&mut self, style: &Style) -> NodeChange {
+    pub(crate) fn apply_placement_style(&mut self, authored: &Rc<Style>) -> NodeChange {
         use crate::style::{ParsedValue, PropertyId};
 
         let placement = [
@@ -1444,7 +1445,7 @@ impl Element {
             PropertyId::Opacity,
         ]
         .into_iter()
-        .filter_map(|property| Some((property, style.get(property)?)));
+        .filter_map(|property| Some((property, authored.get(property)?)));
         let direct = self.has_style_snapshot
             && !(self.is_hovered && self.parsed_style.hover().is_some())
             && self.computed_style.transition.as_slice().is_empty()
@@ -1455,7 +1456,7 @@ impl Element {
             for (property, value) in placement {
                 patch.insert(property, value.clone());
             }
-            self.apply_style(patch);
+            self.apply_layered_style(patch, Rc::clone(authored));
             return NodeChange::Mutation;
         }
 
@@ -1502,14 +1503,10 @@ impl Element {
                 }
                 _ => {}
             }
-            // The cascade keeps what the element authored. An unset cascade
-            // reads `parsed_style`.
-            if let Some(cascade) = self.text_cascade_style.as_mut() {
-                cascade.insert_from(property, value);
-            }
             self.parsed_style.insert_from(property, value);
         }
 
+        self.text_cascade_style = Some(Rc::clone(authored));
         self.transform = self.computed_style.transform.clone();
         self.transform_origin = self.computed_style.transform_origin;
         // The matrix also follows the layout size, as it does on a recompute.
@@ -1535,7 +1532,7 @@ impl Element {
     /// [`apply_style`](Self::apply_style) for a style layered over inherited
     /// declarations: the text cascade gets only `authored`, so a later
     /// recascade does not replay stale inherited values.
-    pub(crate) fn apply_layered_style(&mut self, style: Style, authored: Style) {
+    pub(crate) fn apply_layered_style(&mut self, style: Style, authored: Rc<Style>) {
         let base = std::mem::take(&mut self.parsed_style);
         self.parsed_style = base + style;
         self.text_cascade_style = Some(authored);
@@ -1552,14 +1549,14 @@ impl Element {
     /// diff. Layout-transition baselines and hover state flags live on
     /// `Element` (not `parsed_style`) and are preserved.
     pub fn replace_style(&mut self, style: Style) {
-        self.text_cascade_style = Some(style.clone());
+        self.text_cascade_style = Some(Rc::new(style.clone()));
         self.parsed_style = style;
         self.recompute_style();
     }
 
     /// [`replace_style`](Self::replace_style) for a style layered over
     /// inherited declarations: the text cascade gets only `authored`.
-    pub(crate) fn replace_layered_style(&mut self, style: Style, authored: Style) {
+    pub(crate) fn replace_layered_style(&mut self, style: Style, authored: Rc<Style>) {
         self.text_cascade_style = Some(authored);
         self.parsed_style = style;
         self.recompute_style();
@@ -1577,7 +1574,7 @@ impl Element {
 
     pub(crate) fn text_cascade_style(&self) -> &Style {
         self.text_cascade_style
-            .as_ref()
+            .as_deref()
             .unwrap_or(&self.parsed_style)
     }
 

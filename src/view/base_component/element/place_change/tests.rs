@@ -118,7 +118,7 @@ impl Scene {
                     .as_any_mut()
                     .downcast_mut::<Element>()
                     .unwrap()
-                    .apply_placement_style(style);
+                    .apply_placement_style(&Rc::new(style.clone()));
                 (change, None)
             })
             .unwrap();
@@ -259,7 +259,7 @@ fn placement_style_with_new_insets_only_is_a_move() {
     let scene = Scene::new();
     let mut floater = get_element_mut::<Element>(&scene.arena, scene.floater);
     assert_eq!(
-        floater.apply_placement_style(&floater_style(12.0)),
+        floater.apply_placement_style(&Rc::new(floater_style(12.0))),
         NodeChange::Move
     );
     let mut viewport_clip = floater_style(12.0);
@@ -273,7 +273,7 @@ fn placement_style_with_new_insets_only_is_a_move() {
         ),
     );
     assert_eq!(
-        floater.apply_placement_style(&viewport_clip),
+        floater.apply_placement_style(&Rc::new(viewport_clip)),
         NodeChange::Mutation
     );
 }

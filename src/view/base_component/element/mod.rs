@@ -53,6 +53,7 @@ use glam::{Mat4, Vec3, Vec4};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 include!("event_target.rs");
 include!("layout_trait.rs");
@@ -4873,7 +4874,9 @@ pub struct Element {
     pub(crate) layout_state: crate::view::layout::LayoutState,
     intrinsic_size_is_percent_base: bool,
     parsed_style: Style,
-    text_cascade_style: Option<Style>,
+    /// What the element's own `style` declares, shared with the RSX node.
+    /// `None` is `parsed_style`.
+    text_cascade_style: Option<Rc<Style>>,
     computed_style: ComputedStyle,
     box_lengths: BoxLengths,
     padding: EdgeInsets,
@@ -6905,7 +6908,8 @@ impl ElementTrait for Element {
                         )
                     },
                 );
-                let effective_style = element_base_style_from_inherited(&inherited) + style.clone();
+                let effective_style =
+                    element_base_style_from_inherited(&inherited).merge_borrowed(&style);
                 self.replace_layered_style(effective_style, style);
                 PropApplyOutcome::Applied
             }
@@ -6992,7 +6996,7 @@ impl ElementTrait for Element {
                 );
                 self.replace_layered_style(
                     element_base_style_from_inherited(&inherited),
-                    Style::new(),
+                    Rc::default(),
                 );
                 PropApplyOutcome::Applied
             }

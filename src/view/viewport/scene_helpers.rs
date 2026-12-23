@@ -4,6 +4,7 @@ use super::dispatch::{event_bounds, local_point_for_node};
 use super::*;
 use crate::ui::{PointerEnterEvent, PointerLeaveEvent};
 use crate::view::base_component::{BoxModelSnapshot, DirtyFlags, ElementTrait};
+use std::rc::Rc;
 
 impl Viewport {
     pub(super) fn cancel_pointer_interactions(
@@ -180,7 +181,7 @@ impl Viewport {
         old_props: &[(&'static str, PropValue)],
         changed: &'a [(&'static str, PropValue)],
         removed: &[&'static str],
-    ) -> Option<&'a Style> {
+    ) -> Option<&'a Rc<Style>> {
         if !removed.is_empty() || changed.len() != 1 || changed[0].0 != "style" {
             return None;
         }
@@ -189,7 +190,7 @@ impl Viewport {
         // hosts; another schema is "not placement-only".
         let element_style = crate::view::tags::lowered_host_style::<ElementStylePropSchema>;
         let unstyled = Style::new();
-        let old_style = match old_props.iter().find(|(key, _)| *key == "style") {
+        let old_style: &Style = match old_props.iter().find(|(key, _)| *key == "style") {
             Some((_, value)) => element_style(value)?,
             None => &unstyled,
         };
@@ -212,7 +213,7 @@ impl Viewport {
     pub(super) fn apply_placement_style_by_node_key(
         arena: &crate::view::node_arena::NodeArena,
         target_key: crate::view::node_arena::NodeKey,
-        style: &Style,
+        style: &Rc<Style>,
     ) -> bool {
         use crate::view::node_arena::NodeChange;
         // The element reports whether it only moved or faded. Then the next

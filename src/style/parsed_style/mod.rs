@@ -2962,6 +2962,9 @@ impl Style {
         if self.is_empty() {
             return rhs.clone();
         }
+        let added = rhs.declarations.iter();
+        let added = added.filter(|new| self.position_of(new.property).is_none());
+        self.reserve(added.count());
         for declaration in &rhs.declarations {
             self.insert(declaration.property, declaration.value.clone());
         }

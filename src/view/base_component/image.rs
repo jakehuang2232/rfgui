@@ -14,6 +14,7 @@ use super::{
 };
 use crate::view::node_arena::{NodeArena, NodeKey};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use super::resource_slot::{self, ActiveSlot, SlotReplacementError};
 
@@ -838,7 +839,7 @@ impl ElementTrait for Image {
                 let Ok(style) = as_element_style(&value, name) else {
                     return PropApplyOutcome::DecodeFailed(name);
                 };
-                self.apply_style(style);
+                self.apply_style(Rc::unwrap_or_clone(style));
                 PropApplyOutcome::Applied
             }
             "loading" | "error" => {

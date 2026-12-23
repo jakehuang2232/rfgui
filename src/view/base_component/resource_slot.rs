@@ -21,7 +21,7 @@ pub(super) enum StaticSlotNode {
 #[derive(Clone, PartialEq)]
 pub(super) enum StaticSlotProp {
     Value(crate::ui::PropValue),
-    Style(crate::style::Style),
+    Style(std::rc::Rc<crate::style::Style>),
 }
 
 impl StaticSlotNode {

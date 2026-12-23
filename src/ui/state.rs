@@ -379,7 +379,8 @@ struct StateStore {
     /// component directly (a memo also indexes itself). Their ancestors are
     /// reached through these, at invalidation.
     target_consumers: FxHashMap<StateTargetId, FxHashSet<ComponentKey>>,
-    component_memos: FxHashMap<ComponentKey, FxHashSet<ComponentKey>>,
+    /// Few each: the component itself and the one that rendered it.
+    component_memos: FxHashMap<ComponentKey, Vec<ComponentKey>>,
     /// Memos invalidated since their last successful render.
     /// A memo hit for a key in this set is forbidden — we must re-render.
     dirty_memo_components: FxHashSet<ComponentKey>,
@@ -391,19 +392,21 @@ struct StateStore {
 /// The key and hook sets hold only what the render registered directly. The
 /// memos among `live_keys` hold their own part of the cached subtree, so a
 /// subtree is stored once, not again in every memo above it. Context
-/// dependencies and `volatile` cover the whole subtree.
+/// dependencies and `volatile` cover the whole subtree. They are lists as
+/// long as they need to be: most are empty or hold one, for which a set
+/// makes room for more.
 struct MemoEntry {
     context_dependencies: super::context::ContextDependencies,
     volatile: bool,
     props: Box<dyn Any>,
     node: crate::ui::RsxNode,
     props_eq: fn(&dyn Any, &dyn Any) -> bool,
-    live_keys: FxHashSet<ComponentKey>,
-    live_global_keys: FxHashSet<GlobalKey>,
-    live_timer_hooks: FxHashSet<TimerHookKey>,
-    live_mount_hooks: FxHashSet<MountHookKey>,
-    state_dependencies: FxHashSet<StateTargetId>,
-    live_viewport_pointer_hooks: FxHashSet<ViewportPointerHookKey>,
+    live_keys: Box<[ComponentKey]>,
+    live_global_keys: Box<[GlobalKey]>,
+    live_timer_hooks: Box<[TimerHookKey]>,
+    live_mount_hooks: Box<[MountHookKey]>,
+    state_dependencies: Box<[StateTargetId]>,
+    live_viewport_pointer_hooks: Box<[ViewportPointerHookKey]>,
 }
 
 /// A scope that captures which keys/hooks were registered during a render
@@ -1375,23 +1378,22 @@ pub(crate) fn render_memoized_component_by_type_id<P: PartialEq + 'static>(
 
     // Nothing propagates: the enclosing frame holds this memo's key, and the
     // entry below holds what it registered.
+    let entry = MemoEntry {
+        context_dependencies: frame.context_dependencies,
+        volatile: frame.volatile,
+        props: Box::new(props),
+        node: node.clone(),
+        props_eq: memo_props_eq::<P>,
+        live_keys: frame.live_keys.iter().cloned().collect(),
+        live_global_keys: frame.live_global_keys.into_iter().collect(),
+        live_timer_hooks: frame.live_timer_hooks.into_iter().collect(),
+        live_mount_hooks: frame.live_mount_hooks.into_iter().collect(),
+        state_dependencies: frame.state_dependencies.iter().copied().collect(),
+        live_viewport_pointer_hooks: frame.live_viewport_pointer_hooks.into_iter().collect(),
+    };
     let retired = STORE.with(|store| {
-        store.borrow_mut().replace_memo(
-            key,
-            MemoEntry {
-                context_dependencies: frame.context_dependencies,
-                volatile: frame.volatile,
-                props: Box::new(props),
-                node: node.clone(),
-                props_eq: memo_props_eq::<P>,
-                live_keys: frame.live_keys,
-                live_global_keys: frame.live_global_keys,
-                live_timer_hooks: frame.live_timer_hooks,
-                live_mount_hooks: frame.live_mount_hooks,
-                state_dependencies: frame.state_dependencies,
-                live_viewport_pointer_hooks: frame.live_viewport_pointer_hooks,
-            },
-        )
+        let mut store = store.borrow_mut();
+        store.replace_memo(key, entry, frame.live_keys, frame.state_dependencies)
     });
     drop(retired);
 

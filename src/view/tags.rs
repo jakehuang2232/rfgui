@@ -1470,7 +1470,8 @@ fn into_shared_prop_value<T: 'static>(value: T) -> crate::ui::PropValue {
 /// prop, and a schema has a slot for every style field.
 struct LoweredStyleProp {
     schema: std::any::TypeId,
-    lowered: Style,
+    /// Shared with the host, which keeps it as long.
+    lowered: Rc<Style>,
 }
 
 /// Host `style` props are rebuilt on every render; equal lowerings reconcile
@@ -1484,7 +1485,7 @@ fn lowered_style_prop_value<T: StylePropTrait + 'static>(value: &T) -> crate::ui
     crate::ui::PropValue::Shared(SharedPropValue::with_value_eq(
         Rc::new(LoweredStyleProp {
             schema: std::any::TypeId::of::<T>(),
-            lowered: value.to_style(),
+            lowered: Rc::new(value.to_style()),
         }),
         lowered_style_eq,
     ))
@@ -1501,7 +1502,10 @@ fn lowered_style_eq(a: &dyn std::any::Any, b: &dyn std::any::Any) -> bool {
 }
 
 /// The lowered style of a host `style` prop, built from `schema` if given.
-fn lowered_style(value: &crate::ui::PropValue, schema: Option<std::any::TypeId>) -> Option<&Style> {
+fn lowered_style(
+    value: &crate::ui::PropValue,
+    schema: Option<std::any::TypeId>,
+) -> Option<&Rc<Style>> {
     let crate::ui::PropValue::Shared(shared) = value else {
         return None;
     };
@@ -1515,7 +1519,7 @@ fn lowered_style(value: &crate::ui::PropValue, schema: Option<std::any::TypeId>)
 /// The lowered style of a host `style` prop built from schema `T`.
 pub(crate) fn lowered_host_style<T: StylePropTrait + 'static>(
     value: &crate::ui::PropValue,
-) -> Option<&Style> {
+) -> Option<&Rc<Style>> {
     lowered_style(value, Some(std::any::TypeId::of::<T>()))
 }
 
@@ -1523,7 +1527,7 @@ pub(crate) fn lowered_host_style<T: StylePropTrait + 'static>(
 impl FromPropValue for Style {
     fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
         lowered_style(&value, None)
-            .cloned()
+            .map(|style| (**style).clone())
             .ok_or_else(|| "expected host style value".to_string())
     }
 }

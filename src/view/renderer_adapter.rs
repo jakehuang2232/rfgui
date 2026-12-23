@@ -1,6 +1,8 @@
 #![allow(missing_docs)]
 
 //! Adapters that convert RSX trees into low-level retained host elements.
+use std::rc::Rc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::style::style_props::{StylePropTrait, property_is_inherited, validate_style};
@@ -228,21 +230,21 @@ fn build_container_element_shell(
     element.set_intrinsic_size_as_percent_base(false);
     let base_style = element_base_style_from_inherited(style_cascade);
 
-    let mut user_style = Style::new();
-    let mut has_user_style = false;
+    let mut user_style: Option<Rc<Style>> = None;
     for (key, value) in node.props.iter() {
         if *key == "style" {
             let style = as_element_style(value, key)?;
-            user_style = user_style + style;
-            has_user_style = true;
+            user_style = Some(match user_style {
+                Some(earlier) => Rc::new(Rc::unwrap_or_clone(earlier).merge_borrowed(&style)),
+                None => style,
+            });
         }
     }
-    let effective_style = if has_user_style {
-        base_style.merge_borrowed(&user_style)
-    } else {
-        base_style
+    let effective_style = match &user_style {
+        Some(style) => base_style.merge_borrowed(style),
+        None => base_style,
     };
-    element.apply_layered_style(effective_style, user_style);
+    element.apply_layered_style(effective_style, user_style.unwrap_or_default());
     // 軌 1 #14 Phase 1: cold-path prop dispatch lives on the host
     // (`Element::ingest_props`), the same code path the incremental
     // commit reaches via `apply_prop`. The shell here only owns
@@ -271,7 +273,7 @@ pub(crate) fn convert_text_element(
         stable_node_id_from_parts("Text", path, global_path.as_ref()),
         "",
     );
-    let mut style: Option<Style> = None;
+    let mut style: Option<Rc<Style>> = None;
 
     // The local style is decoded once and then applied by
     // `TextComputedStyleBridge`; `Text::ingest_props` rejects other props.
@@ -282,7 +284,7 @@ pub(crate) fn convert_text_element(
     }
     text.ingest_props(node)?;
 
-    text.apply_style_cold(style.as_ref(), style_cascade);
+    text.apply_style_cold(style.as_deref(), style_cascade);
 
     for child in &node.children {
         append_text_children(&mut text_content, child)?;
@@ -346,7 +348,7 @@ pub(crate) fn convert_text_area_element_desc(
 ) -> Result<ElementDescriptor, String> {
     let stable_id = stable_node_id_from_parts("TextArea", path, global_path.as_ref());
     let mut text_area = TextArea::with_stable_id(stable_id);
-    let mut style: Option<Style> = None;
+    let mut style: Option<Rc<Style>> = None;
 
     // The local style is decoded once and then applied by
     // `TextAreaComputedStyleBridge`. The rest of the schema flows through
@@ -369,7 +371,7 @@ pub(crate) fn convert_text_area_element_desc(
         text_area.content = text_area.content.chars().take(limit).collect();
     }
 
-    text_area.apply_style_cold(style.as_ref(), style_cascade);
+    text_area.apply_style_cold(style.as_deref(), style_cascade);
 
     let child_descriptors =
         text_area.build_children(node, path, global_path.as_ref(), style_cascade)?;
@@ -495,7 +497,7 @@ pub(crate) fn convert_image_element_desc(
     style_cascade: &StyleCascadeContext,
 ) -> Result<ElementDescriptor, String> {
     let mut source: Option<ImageSource> = None;
-    let mut style: Option<Style> = None;
+    let mut style: Option<Rc<Style>> = None;
     let mut loading_descs: Vec<ElementDescriptor> = Vec::new();
     let mut error_descs: Vec<ElementDescriptor> = Vec::new();
 
@@ -533,11 +535,7 @@ pub(crate) fn convert_image_element_desc(
     );
     image.set_slot_inputs_cold(node, path, global_path.clone(), style_cascade);
     image.ingest_props(node)?;
-    if let Some(style) = style {
-        image.apply_style(style);
-    } else {
-        image.apply_style(Style::new());
-    }
+    image.apply_style(style.map(Rc::unwrap_or_clone).unwrap_or_default());
 
     let mut side_slots: Vec<SideSlot> = Vec::new();
     if !loading_descs.is_empty() {
@@ -571,7 +569,7 @@ pub(crate) fn convert_svg_element_desc(
     style_cascade: &StyleCascadeContext,
 ) -> Result<ElementDescriptor, String> {
     let mut source: Option<SvgSource> = None;
-    let mut style: Option<Style> = None;
+    let mut style: Option<Rc<Style>> = None;
     let mut loading_descs: Vec<ElementDescriptor> = Vec::new();
     let mut error_descs: Vec<ElementDescriptor> = Vec::new();
 
@@ -609,11 +607,7 @@ pub(crate) fn convert_svg_element_desc(
     );
     svg.set_slot_inputs_cold(node, path, global_path.clone(), style_cascade);
     svg.ingest_props(node)?;
-    if let Some(style) = style {
-        svg.apply_style(style);
-    } else {
-        svg.apply_style(Style::new());
-    }
+    svg.apply_style(style.map(Rc::unwrap_or_clone).unwrap_or_default());
 
     let mut side_slots: Vec<SideSlot> = Vec::new();
     if !loading_descs.is_empty() {
@@ -645,22 +639,26 @@ pub(crate) fn convert_svg_element_desc(
 // `renderer_adapter::as_*` paths keep working.
 pub(crate) use crate::ui::{as_binding_string, as_bool, as_f32, as_owned_string, as_usize};
 
-pub(crate) fn as_element_style(value: &PropValue, key: &str) -> Result<Style, String> {
+pub(crate) fn as_element_style(value: &PropValue, key: &str) -> Result<Rc<Style>, String> {
     style_from_prop_value::<ElementStylePropSchema>(value, key, "ElementStylePropSchema")
 }
 
-pub(crate) fn as_text_style(value: &PropValue, key: &str) -> Result<Style, String> {
+pub(crate) fn as_text_style(value: &PropValue, key: &str) -> Result<Rc<Style>, String> {
     style_from_prop_value::<TextStylePropSchema>(value, key, "TextStylePropSchema")
 }
 
-fn style_from_prop_value<P>(value: &PropValue, key: &str, expected: &str) -> Result<Style, String>
+fn style_from_prop_value<P>(
+    value: &PropValue,
+    key: &str,
+    expected: &str,
+) -> Result<Rc<Style>, String>
 where
     P: StylePropTrait + 'static,
 {
     let style = crate::view::tags::lowered_host_style::<P>(value)
         .ok_or_else(|| format!("prop `{key}` expects {expected} value"))?;
     validate_style::<P::Accepted>(style).map_err(|err| format!("prop `{key}` contains {err}"))?;
-    Ok(style.clone())
+    Ok(Rc::clone(style))
 }
 
 // -----------------------------------------------------------------------------

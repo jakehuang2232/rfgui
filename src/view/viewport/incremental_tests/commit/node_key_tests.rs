@@ -302,7 +302,9 @@ fn placement_only_path_resolves_node_key_without_stable_id_index() {
     let mut style = crate::style::Style::new();
     style.set_transform(transform.clone());
     assert!(Viewport::apply_placement_style_by_node_key(
-        &arena, target_key, &style,
+        &arena,
+        target_key,
+        &std::rc::Rc::new(style),
     ));
 
     {
@@ -380,7 +382,7 @@ fn placement_only_insets_change_is_a_move() {
     assert!(Viewport::apply_placement_style_by_node_key(
         &arena,
         child,
-        &placed(Position::absolute().left(Length::px(24.0))),
+        &std::rc::Rc::new(placed(Position::absolute().left(Length::px(24.0)))),
     ));
     assert_eq!(revisions(&arena), before);
     assert!(arena.arena_local_dirty(child).contains(DirtyFlags::RUNTIME));
@@ -388,11 +390,11 @@ fn placement_only_insets_change_is_a_move() {
     assert!(Viewport::apply_placement_style_by_node_key(
         &arena,
         child,
-        &placed(
+        &std::rc::Rc::new(placed(
             Position::absolute()
                 .left(Length::px(24.0))
                 .clip(ClipMode::Viewport)
-        ),
+        )),
     ));
     let after = revisions(&arena);
     assert_ne!(after[0].1, before[0].1);

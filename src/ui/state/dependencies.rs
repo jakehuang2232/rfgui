@@ -38,48 +38,64 @@ impl StateStore {
             remove_consumer(&mut self.target_consumers, target, key);
         }
         for component in entry.live_keys.iter().chain(std::iter::once(key)) {
-            remove_consumer(&mut self.component_memos, component, key);
+            self.remove_component_memo(component, key);
         }
         Some(entry)
     }
 
+    /// `components` and `targets` are the entry's `live_keys` and
+    /// `state_dependencies`.
     pub(super) fn replace_memo(
         &mut self,
         key: ComponentKey,
         entry: MemoEntry,
+        mut components: FxHashSet<ComponentKey>,
+        mut targets: FxHashSet<StateTargetId>,
     ) -> Option<MemoEntry> {
         self.dirty_memo_components.remove(&key);
         let retired = self.memo_cache.remove(&key);
         // A re-render usually reads the same state and owns the same
         // descendants, so only the difference from the retired entry touches
         // the indexes.
-        let none = (FxHashSet::default(), FxHashSet::default());
-        let (old_targets, old_components) = retired.as_ref().map_or((&none.0, &none.1), |old| {
-            (&old.state_dependencies, &old.live_keys)
-        });
-        for target in old_targets.difference(&entry.state_dependencies) {
-            remove_consumer(&mut self.target_consumers, target, &key);
+        if let Some(retired) = &retired {
+            for target in &retired.state_dependencies {
+                if !targets.remove(target) {
+                    remove_consumer(&mut self.target_consumers, target, &key);
+                }
+            }
+            for component in &retired.live_keys {
+                if !components.remove(component) {
+                    self.remove_component_memo(component, &key);
+                }
+            }
+        } else {
+            // Resolved cached output includes the owners it rendered, even
+            // when they didn't read their own state; it must be re-entered
+            // for them.
+            components.insert(key.clone());
         }
-        for target in entry.state_dependencies.difference(old_targets) {
-            self.target_consumers
-                .entry(*target)
-                .or_default()
-                .insert(key.clone());
+        for target in targets {
+            let consumers = self.target_consumers.entry(target).or_default();
+            consumers.insert(key.clone());
         }
-        for component in old_components.difference(&entry.live_keys) {
-            remove_consumer(&mut self.component_memos, component, &key);
-        }
-        // Resolved cached output includes the owners it rendered, even when
-        // they didn't read their own state; it must be re-entered for them.
-        let added = entry.live_keys.difference(old_components);
-        for component in added.chain(retired.is_none().then_some(&key)) {
-            self.component_memos
-                .entry(component.clone())
-                .or_default()
-                .insert(key.clone());
+        for component in components {
+            let memos = self.component_memos.entry(component).or_default();
+            if !memos.contains(&key) {
+                memos.reserve_exact(1);
+                memos.push(key.clone());
+            }
         }
         self.memo_cache.insert(key, entry);
         retired
+    }
+
+    fn remove_component_memo(&mut self, component: &ComponentKey, memo: &ComponentKey) {
+        if let Some(memos) = self.component_memos.get_mut(component) {
+            memos.retain(|other| other != memo);
+            if memos.is_empty() {
+                self.component_memos.remove(component);
+            }
+        }
     }
 
     pub(super) fn collect_owner_memos(
@@ -116,9 +132,9 @@ impl StateStore {
     }
 }
 
-fn remove_consumer<K: Eq + Hash>(
-    index: &mut FxHashMap<K, FxHashSet<ComponentKey>>,
-    source: &K,
+fn remove_consumer(
+    index: &mut FxHashMap<StateTargetId, FxHashSet<ComponentKey>>,
+    source: &StateTargetId,
     consumer: &ComponentKey,
 ) {
     if let Some(consumers) = index.get_mut(source) {
