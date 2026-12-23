@@ -1,5 +1,11 @@
 use super::*;
 
+impl NodeMapKey for u32 {
+    fn slot(self) -> usize {
+        self as usize
+    }
+}
+
 #[test]
 fn history_covers_all_mutation_paths_and_independent_readers() {
     let mut map = ObservedMap::<u32, u32>::default();
@@ -35,7 +41,7 @@ fn history_covers_all_mutation_paths_and_independent_readers() {
     map.changed_since(&before_mut, |k| keys.push(k)).unwrap();
     assert_eq!(keys, [3]);
     let before_entry = map.stamp();
-    *map.entry(3).or_default() = 99;
+    *map.get_or_insert_with(3, u32::default) = 99;
     let mut keys = Vec::new();
     map.changed_since(&before_entry, |k| keys.push(k)).unwrap();
     assert_eq!(keys, [3]);
@@ -94,8 +100,7 @@ fn query_memo_rechecks_current_stores_and_generation_maps() {
     let generations = trees.generation_store_stamp();
     *trees
         .scroll_generations
-        .entry(ScrollNodeId(owner))
-        .or_default() += 1;
+        .get_or_insert_with(ScrollNodeId(owner), u64::default) += 1;
     assert_eq!(
         trees.generation_writes_since(&generations),
         Some([owner].into_iter().collect())

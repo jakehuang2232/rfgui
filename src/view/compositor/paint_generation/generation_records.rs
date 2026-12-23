@@ -2,12 +2,12 @@
 //! Bookkeeping writes do not invalidate it; unclassified writes still do.
 use super::{LocalPaintGenerations, NodeGenerationRecord, NodeKey};
 use crate::view::compositor::property_tree::observed_map::{ObservedMap, Stamp};
-use rustc_hash::FxHashMap;
+use crate::view::node_map::NodeMap;
 use std::ops::{Deref, DerefMut};
 
 #[derive(Default)]
 pub(super) struct GenerationRecords {
-    values: FxHashMap<NodeKey, NodeGenerationRecord>,
+    values: NodeMap<NodeKey, NodeGenerationRecord>,
     history: ObservedMap<NodeKey, ()>,
 }
 fn projection(record: &NodeGenerationRecord) -> Option<LocalPaintGenerations> {
@@ -87,7 +87,7 @@ impl Drop for RecordWrite<'_> {
     }
 }
 impl Deref for GenerationRecords {
-    type Target = FxHashMap<NodeKey, NodeGenerationRecord>;
+    type Target = NodeMap<NodeKey, NodeGenerationRecord>;
     fn deref(&self) -> &Self::Target {
         &self.values
     }
@@ -97,12 +97,5 @@ impl DerefMut for GenerationRecords {
         // A fresh identity rejects every older proof before bulk access escapes.
         self.history = ObservedMap::default();
         &mut self.values
-    }
-}
-impl<'a> IntoIterator for &'a GenerationRecords {
-    type Item = (&'a NodeKey, &'a NodeGenerationRecord);
-    type IntoIter = std::collections::hash_map::Iter<'a, NodeKey, NodeGenerationRecord>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.values.iter()
     }
 }

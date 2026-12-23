@@ -13,6 +13,7 @@ pub(crate) mod inline_formatting_context;
 pub(crate) mod inline_text_pass_adapter;
 pub mod layout;
 pub mod node_arena;
+pub(crate) mod node_map;
 pub(crate) mod paint;
 pub mod popup_stack;
 pub(crate) mod raster_cost;

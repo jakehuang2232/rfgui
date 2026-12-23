@@ -123,7 +123,7 @@ impl World {
         from_scratch.sync(&self.arena, &roots);
         let snaps = [&self.properties, &from_scratch].map(|trees| {
             let snaps = trees.snaps.iter().map(|(id, node)| (*id, *node));
-            snaps.collect::<FxHashMap<_, _>>()
+            snaps.collect::<rustc_hash::FxHashMap<_, _>>()
         });
         assert_eq!(snaps[0], snaps[1], "{label}");
 

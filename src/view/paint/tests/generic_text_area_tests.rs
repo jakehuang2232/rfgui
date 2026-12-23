@@ -3,7 +3,7 @@ use super::*;
 /// Records `roots`, each of whose property chains is complete.
 fn record_generic(arena: &NodeArena, roots: &[NodeKey]) -> RecordedFrame {
     let (properties, generations) = sync_identity(arena, roots);
-    for (&owner, states) in &properties.states {
+    for (&owner, states) in properties.states.iter() {
         for state in [states.paint, states.descendants] {
             assert!(
                 properties

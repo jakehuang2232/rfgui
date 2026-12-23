@@ -195,6 +195,16 @@ pub fn subtree_contains_node(
     false
 }
 
+/// Whether `key` is in `seen`, where it is now. A node without children ends
+/// the walk, however often it is met, and is left out.
+fn is_visited_again(
+    arena: &crate::view::node_arena::NodeArena,
+    key: crate::view::node_arena::NodeKey,
+    seen: &mut FxHashSet<crate::view::node_arena::NodeKey>,
+) -> bool {
+    arena.has_children(key) && !seen.insert(key)
+}
+
 pub(crate) fn animation_frame_request(
     arena: &crate::view::node_arena::NodeArena,
     roots: &[crate::view::node_arena::NodeKey],
@@ -206,7 +216,7 @@ pub(crate) fn animation_frame_request(
         seen: &mut FxHashSet<crate::view::node_arena::NodeKey>,
         now: crate::time::Instant,
     ) -> AnimationFrameRequest {
-        if !seen.insert(key) {
+        if is_visited_again(arena, key, seen) {
             return AnimationFrameRequest::None;
         }
         let Some(node) = arena.get(key) else {
@@ -292,7 +302,7 @@ pub(crate) fn tick_animation_frames(
         now: crate::time::Instant,
         seen: &mut FxHashSet<crate::view::node_arena::NodeKey>,
     ) -> bool {
-        if !seen.insert(key) {
+        if is_visited_again(arena, key, seen) {
             return false;
         }
         let Some((children, dirty)) = native_noop_tick_children(arena, key, false)
@@ -335,7 +345,7 @@ pub(crate) fn tick_post_layout_animation_frames(
         now: crate::time::Instant,
         seen: &mut FxHashSet<crate::view::node_arena::NodeKey>,
     ) -> bool {
-        if !seen.insert(key) {
+        if is_visited_again(arena, key, seen) {
             return false;
         }
         let Some((children, dirty)) = native_noop_tick_children(arena, key, true)

@@ -1,15 +1,14 @@
 //! What a whole subtree is like, asked again only when something in it
 //! changed.
 
-use rustc_hash::FxHashMap;
-
 use super::paints_late;
 use crate::view::base_component::{Element, SpatialPositionReferenceSnapshot, Text};
 use crate::view::node_arena::{NodeArena, NodeKey};
+use crate::view::node_map::NodeMap;
 
 #[derive(Default)]
 pub(super) struct Subtrees {
-    subtrees: FxHashMap<NodeKey, Subtree>,
+    subtrees: NodeMap<NodeKey, Subtree>,
     stable_ids: Option<u64>,
     frame: u64,
 }

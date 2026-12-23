@@ -7,7 +7,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct NativeSignatures {
     arena: Option<Arc<()>>,
-    entries: FxHashMap<NodeKey, (u64, u64)>,
+    entries: crate::view::node_map::NodeMap<NodeKey, (u64, u64)>,
 }
 impl NativeSignatures {
     pub(super) fn observe(

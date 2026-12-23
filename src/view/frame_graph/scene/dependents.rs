@@ -19,6 +19,7 @@ use crate::view::compositor::property_tree::{
     VisualOffsetNodeId, VisualOffsetNodeSnapshot,
 };
 use crate::view::node_arena::NodeKey;
+use crate::view::node_map::NodeMap;
 
 #[cfg(test)]
 mod tests;
@@ -45,7 +46,7 @@ impl Reach {
 
 #[derive(Default)]
 pub(super) struct Dependents {
-    owners: FxHashMap<NodeKey, Owner>,
+    owners: NodeMap<NodeKey, Owner>,
     /// The owners each segment names.
     segments: FxHashMap<SegmentId, Vec<NodeKey>>,
     /// Not after a frame in which everything counted as changed. Then the
@@ -248,7 +249,7 @@ impl Dependents {
     ) {
         let mut pending = vec![(key, needed_by)];
         while let Some((key, needed_by)) = pending.pop() {
-            let owner = self.owners.entry(key).or_insert_with(|| {
+            let owner = self.owners.get_or_insert_with(key, || {
                 let read = nodes.of(key);
                 let needs = read.needs(key);
                 pending.extend(needs.iter().map(|&need| (need, Some(key))));

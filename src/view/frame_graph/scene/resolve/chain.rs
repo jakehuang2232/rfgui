@@ -1,22 +1,19 @@
 //! Values that nodes derive from their parents'.
 
-use std::hash::Hash;
-
-use rustc_hash::FxHashMap;
-
 use super::error::{ResolveError, Resolved};
 use crate::view::frame_graph::scene::groups::GroupId;
+use crate::view::node_map::{NodeMap, NodeMapKey};
 
 /// What each node of one chain came to, or the error above it.
-pub(super) struct ChainMemo<K, V>(FxHashMap<K, Resolved<V>>);
+pub(super) struct ChainMemo<K, V>(NodeMap<K, Resolved<V>>);
 
 impl<K, V> Default for ChainMemo<K, V> {
     fn default() -> Self {
-        Self(FxHashMap::default())
+        Self(NodeMap::default())
     }
 }
 
-impl<K: Copy + Eq + Hash + Into<GroupId>, V: Copy> ChainMemo<K, V> {
+impl<K: NodeMapKey + Into<GroupId>, V: Copy> ChainMemo<K, V> {
     pub(super) fn reserve(&mut self, count: usize) {
         self.0.reserve(count);
     }

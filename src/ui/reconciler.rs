@@ -463,6 +463,22 @@ fn reconcile_children(
         return;
     }
 
+    // Most lists keep their children in place: then each one's match is the
+    // child at its index.
+    if old_children.len() == new_children.len()
+        && old_children
+            .iter()
+            .zip(new_children)
+            .all(|(old, new)| old.identity() == new.identity())
+    {
+        for (index, (old, new)) in old_children.iter().zip(new_children).enumerate() {
+            parent_path.push(index);
+            reconcile_node(old, new, parent_path, patches);
+            parent_path.pop();
+        }
+        return;
+    }
+
     // Acquire a reusable scratch buffer for this call level.
     // If this function recurses (via reconcile_node), each nested call gets its
     // own scratch from the pool, so there is no aliasing.

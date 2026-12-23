@@ -917,6 +917,12 @@ impl NodeArena {
             .unwrap_or_default()
     }
 
+    pub(crate) fn has_children(&self, key: NodeKey) -> bool {
+        self.slots
+            .get(key)
+            .is_some_and(|node| !node.children.is_empty())
+    }
+
     /// Allocation-free child access for hot whole-tree walks: one slot
     /// borrow per lookup instead of cloning the child Vec per node.
     pub fn child_key_at(&self, key: NodeKey, index: usize) -> Option<NodeKey> {

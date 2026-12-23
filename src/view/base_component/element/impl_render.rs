@@ -109,6 +109,12 @@ impl Element {
         &self,
         arena: &crate::view::node_arena::NodeArena,
     ) -> ChildClipClassification {
+        if self.children.is_empty() {
+            return ChildClipClassification {
+                clip_children: false,
+                outside_inner_clip: std::sync::Arc::default(),
+            };
+        }
         let memo_key =
             crate::view::paint::coverage_walk::active().map(|walk| (walk, arena.mutation_clock()));
         if let Some(key) = memo_key

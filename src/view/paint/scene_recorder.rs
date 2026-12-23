@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use super::{PaintChunkMetadata, PaintOp, PaintRecordingContext};
 use crate::view::compositor::property_tree::PropertyStoreStamp;
@@ -19,6 +19,7 @@ use crate::view::frame_graph::scene::delta::SceneDelta;
 use crate::view::frame_graph::scene::{CommandId, Scene, SegmentId};
 use crate::view::frame_graph::schedule::command::ContentVersion;
 use crate::view::node_arena::{NodeArena, NodeKey};
+use crate::view::node_map::NodeMap;
 use inputs::Inputs;
 use outer_shadows::OuterShadows;
 use subtree::Subtrees;
@@ -41,7 +42,7 @@ mod walk;
 #[derive(Default)]
 pub(crate) struct SceneRecorder {
     scene: Scene<PaintOp>,
-    nodes: FxHashMap<NodeKey, RecordedNode>,
+    nodes: NodeMap<NodeKey, RecordedNode>,
     /// The nodes right under the scene's root, in paint order.
     top: Vec<NodeKey>,
     roots: Vec<NodeKey>,

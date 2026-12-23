@@ -1,8 +1,8 @@
 //! Exact mutation history for stored property values, including direct edits.
 //! This certifies absence of writes, not validity of a value or GPU residency.
 use super::*;
+use crate::view::node_map::NodeMapKey;
 use std::collections::VecDeque;
-use std::hash::Hash;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ const HISTORY_LIMIT: usize = 4096;
 
 #[derive(Debug)]
 pub(crate) struct ObservedMap<K, V> {
-    values: FxHashMap<K, V>,
+    values: NodeMap<K, V>,
     identity: Arc<()>,
     clock: u64,
     floor: u64,
@@ -19,7 +19,7 @@ pub(crate) struct ObservedMap<K, V> {
 impl<K, V> Default for ObservedMap<K, V> {
     fn default() -> Self {
         Self {
-            values: FxHashMap::default(),
+            values: NodeMap::default(),
             identity: Arc::new(()),
             clock: 0,
             floor: 0,
@@ -42,7 +42,7 @@ pub(super) struct WriteQuery {
     after: PropertyStoreStamp,
     owners: Arc<FxHashSet<NodeKey>>,
 }
-impl<K: Copy + Eq + Hash, V> ObservedMap<K, V> {
+impl<K: NodeMapKey, V> ObservedMap<K, V> {
     pub(crate) fn stamp(&self) -> Stamp {
         Stamp {
             identity: self.identity.clone(),
@@ -76,9 +76,9 @@ impl<K: Copy + Eq + Hash, V> ObservedMap<K, V> {
         }
         Some(())
     }
-    pub(crate) fn entry(&mut self, key: K) -> std::collections::hash_map::Entry<'_, K, V> {
+    pub(crate) fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
         self.write(key);
-        self.values.entry(key)
+        self.values.get_or_insert_with(key, value)
     }
     pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.write(key);
@@ -110,21 +110,14 @@ impl<K: Copy + Eq + Hash, V> ObservedMap<K, V> {
     }
 }
 impl<K, V> Deref for ObservedMap<K, V> {
-    type Target = FxHashMap<K, V>;
+    type Target = NodeMap<K, V>;
     fn deref(&self) -> &Self::Target {
         &self.values
     }
 }
-impl<K: Eq + Hash, V: PartialEq> PartialEq for ObservedMap<K, V> {
+impl<K: NodeMapKey, V: PartialEq> PartialEq for ObservedMap<K, V> {
     fn eq(&self, other: &Self) -> bool {
         self.values == other.values
-    }
-}
-impl<'a, K, V> IntoIterator for &'a ObservedMap<K, V> {
-    type Item = (&'a K, &'a V);
-    type IntoIter = std::collections::hash_map::Iter<'a, K, V>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.values.iter()
     }
 }
 impl<K, V> DerefMut for ObservedMap<K, V> {

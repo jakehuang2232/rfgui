@@ -40,7 +40,7 @@ fn signature_memo_keeps_live_color_direct_mutation_and_arena_identity_contracts(
     let red = read(&mut cache, &arena, key);
     color.0.set([0., 0., 1., 1.]);
     assert_ne!(read(&mut cache, &arena, key), red);
-    assert!(cache.entries.is_empty());
+    assert_eq!(cache.entries.len(), 0);
     let mut other = NodeArena::new();
     let other_key = commit_element(&mut other, Box::new(Element::new(0., 0., 30., 16.)));
     assert_eq!(key, other_key);
@@ -48,5 +48,5 @@ fn signature_memo_keeps_live_color_direct_mutation_and_arena_identity_contracts(
     assert_eq!(cache.entries.len(), 1);
     other.remove(other_key);
     cache.prune(&other);
-    assert!(cache.entries.is_empty());
+    assert_eq!(cache.entries.len(), 0);
 }

@@ -15,6 +15,7 @@ use crate::view::base_component::{
     logical_scissor_for_clip_rect,
 };
 use crate::view::node_arena::{NodeArena, NodeKey};
+use crate::view::node_map::NodeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TransformNodeId(pub(crate) NodeKey);
@@ -628,14 +629,14 @@ pub(crate) struct PropertyTrees {
     // ScrollNode (which could instead mean an invalid/missing contract).
     inactive_scroll_owners: FxHashSet<NodeKey>,
     transform_generations: observed_map::ObservedMap<TransformNodeId, u64>,
-    local_transform_generations: FxHashMap<TransformNodeId, u64>,
-    layout_position_generations: FxHashMap<LayoutPositionNodeId, u64>,
-    visual_offset_generations: FxHashMap<VisualOffsetNodeId, u64>,
-    clip_generations: FxHashMap<ClipNodeId, u64>,
+    local_transform_generations: NodeMap<TransformNodeId, u64>,
+    layout_position_generations: NodeMap<LayoutPositionNodeId, u64>,
+    visual_offset_generations: NodeMap<VisualOffsetNodeId, u64>,
+    clip_generations: NodeMap<ClipNodeId, u64>,
     effect_generations: observed_map::ObservedMap<EffectNodeId, u64>,
     scroll_generations: observed_map::ObservedMap<ScrollNodeId, u64>,
     pub(crate) states: observed_map::ObservedMap<NodeKey, NodePropertyState>,
-    pub(crate) changes: FxHashMap<NodeKey, PropertyChangeFlags>,
+    pub(crate) changes: NodeMap<NodeKey, PropertyChangeFlags>,
     pub(crate) validation_errors: Vec<PropertyTreeValidationError>,
     pub(crate) spatial_validation_errors: Vec<SpatialTreeValidationError>,
     pub(crate) epoch: u64,
@@ -1815,50 +1816,52 @@ impl PropertyTrees {
     }
 
     fn mark_change(&mut self, key: NodeKey, flags: PropertyChangeFlags) {
-        self.changes
-            .entry(key)
-            .and_modify(|current| *current = current.union(flags))
-            .or_insert(flags);
+        let current = self.changes.get_or_insert_with(key, || flags);
+        *current = current.union(flags);
     }
 
     fn bump_effect_generation(&mut self, id: EffectNodeId) -> u64 {
-        let generation = self.effect_generations.entry(id).or_insert(0);
+        let generation = self.effect_generations.get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }
 
     fn bump_transform_generation(&mut self, id: TransformNodeId) -> u64 {
-        let generation = self.transform_generations.entry(id).or_insert(0);
+        let generation = self.transform_generations.get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }
 
     fn bump_local_transform_generation(&mut self, id: TransformNodeId) -> u64 {
-        let generation = self.local_transform_generations.entry(id).or_insert(0);
+        let generation = self
+            .local_transform_generations
+            .get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }
 
     fn bump_layout_position_generation(&mut self, id: LayoutPositionNodeId) -> u64 {
-        let generation = self.layout_position_generations.entry(id).or_insert(0);
+        let generation = self
+            .layout_position_generations
+            .get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }
 
     fn bump_visual_offset_generation(&mut self, id: VisualOffsetNodeId) -> u64 {
-        let generation = self.visual_offset_generations.entry(id).or_insert(0);
+        let generation = self.visual_offset_generations.get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }
 
     fn bump_clip_generation(&mut self, id: ClipNodeId) -> u64 {
-        let generation = self.clip_generations.entry(id).or_insert(0);
+        let generation = self.clip_generations.get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }
 
     fn bump_scroll_generation(&mut self, id: ScrollNodeId) -> u64 {
-        let generation = self.scroll_generations.entry(id).or_insert(0);
+        let generation = self.scroll_generations.get_or_insert_with(id, || 0);
         *generation = generation.saturating_add(1);
         *generation
     }

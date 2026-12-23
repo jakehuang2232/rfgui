@@ -249,6 +249,11 @@ impl NodeArena {
             crate::view::base_component::LayoutPlaceTiming::ChangeCapture,
         );
         let previous = self.render_change_observation.borrow_mut().take();
+        // Each source of candidates names a node once, but both may name it.
+        let mut seen = previous
+            .as_ref()
+            .is_some_and(|previous| !previous.candidates.is_empty())
+            .then(FxHashSet::default);
         let mut candidates = match previous {
             Some(mut previous) => match self.mutated_nodes_since(previous.revision) {
                 Some(changed) => {
@@ -265,9 +270,8 @@ impl NodeArena {
         let serial = self.render_capture_serial.get().wrapping_add(1);
         self.render_capture_serial.set(serial);
         let mut owners = Vec::new();
-        let mut seen = FxHashSet::default();
         candidates.retain(|&key| {
-            if !seen.insert(key) {
+            if seen.as_mut().is_some_and(|seen| !seen.insert(key)) {
                 return false;
             }
             let Some(node) = self.slots.get(key) else {

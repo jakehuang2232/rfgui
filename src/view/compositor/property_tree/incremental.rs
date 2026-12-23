@@ -13,8 +13,8 @@ pub(super) struct PruneProof {
 pub(super) struct NativeSubtrees {
     arena: Option<Arc<()>>,
     roots: Vec<NodeKey>,
-    entries: FxHashMap<NodeKey, Entry>,
-    walks: FxHashMap<NodeKey, ChildWalk>,
+    entries: NodeMap<NodeKey, Entry>,
+    walks: NodeMap<NodeKey, ChildWalk>,
 }
 /// One closed subtree. A stored owner's children were stored or replayed in
 /// the same sync. An entry goes only when its owner is visited again or goes

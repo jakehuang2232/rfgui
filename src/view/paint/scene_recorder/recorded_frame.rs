@@ -142,7 +142,7 @@ pub(crate) fn record_with_checked_metadata(
 impl SceneRecorder {
     /// Keeps no subtree in the next frame.
     pub(crate) fn walk_everything_again(&mut self) {
-        for node in self.nodes.values_mut() {
+        for (_, node) in self.nodes.iter_mut() {
             node.subtree.is_incomplete = true;
         }
     }
