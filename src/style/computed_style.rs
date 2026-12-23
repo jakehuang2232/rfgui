@@ -465,18 +465,68 @@ pub struct StyleComputeContext<'a> {
 }
 
 pub fn compute_style_with_context(parsed: &Style, ctx: StyleComputeContext<'_>) -> ComputedStyle {
-    let effective_style = ctx
-        .hovered
-        .then(|| parsed.hover().map(|hover| parsed.clone() + hover.clone()))
-        .flatten();
-    let parsed = effective_style.as_ref().unwrap_or(parsed);
-
     let mut computed = ComputedStyle::default();
 
     if let Some(parent) = ctx.parent {
         apply_inherited_properties(parent, &mut computed);
         computed.selection_background_color = parent.selection_background_color;
     }
+    compute_style_over(computed, parsed, ctx)
+}
+
+/// What an Element takes from its ancestors where its own style sets none:
+/// each field an ancestor sets.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct InheritedElementStyle {
+    pub(crate) line_height: Option<f32>,
+    pub(crate) vertical_align: Option<VerticalAlign>,
+    pub(crate) cursor: Option<Cursor>,
+    pub(crate) text_wrap: Option<TextWrap>,
+}
+
+/// The computed style of an Element declaring `parsed`.
+pub(crate) fn compute_element_style(
+    inherited: &InheritedElementStyle,
+    parsed: &Style,
+    hovered: bool,
+) -> ComputedStyle {
+    let mut computed = ComputedStyle::default();
+    if let Some(line_height) = inherited.line_height {
+        computed.line_height = line_height.max(0.0);
+    }
+    if let Some(vertical_align) = inherited.vertical_align {
+        computed.vertical_align = vertical_align;
+    }
+    if let Some(cursor) = inherited.cursor {
+        computed.cursor = cursor;
+    }
+    if let Some(text_wrap) = inherited.text_wrap {
+        computed.text_wrap = text_wrap;
+    }
+    compute_style_over(
+        computed,
+        parsed,
+        StyleComputeContext {
+            parent: None,
+            viewport_width: 0.0,
+            viewport_height: 0.0,
+            root_font_size: 16.0,
+            hovered,
+        },
+    )
+}
+
+/// Applies what `parsed` declares to `computed`.
+fn compute_style_over(
+    mut computed: ComputedStyle,
+    parsed: &Style,
+    ctx: StyleComputeContext<'_>,
+) -> ComputedStyle {
+    let effective_style = ctx
+        .hovered
+        .then(|| parsed.hover().map(|hover| parsed.clone() + hover.clone()))
+        .flatten();
+    let parsed = effective_style.as_ref().unwrap_or(parsed);
 
     if let Some(selection) = parsed.selection()
         && let Some(background) = selection.background_color()

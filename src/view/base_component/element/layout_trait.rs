@@ -700,11 +700,11 @@ impl Layoutable for Element {
             max_width: self.computed_style.max_width,
             max_height: self.computed_style.max_height,
             has_explicit_min_width: self
-                .parsed_style
+                .authored_style
                 .get(crate::style::PropertyId::MinWidth)
                 .is_some(),
             has_explicit_min_height: self
-                .parsed_style
+                .authored_style
                 .get(crate::style::PropertyId::MinHeight)
                 .is_some(),
             allows_cross_stretch_when_row: self.computed_style.height == SizeValue::Auto,

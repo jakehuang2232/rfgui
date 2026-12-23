@@ -495,19 +495,10 @@ fn incremental_commit_recascades_element_child_with_unchanged_style() {
         .as_any()
         .downcast_ref::<ElementHost>()
         .expect("Element host")
-        .parsed_style();
-    assert_eq!(
-        style.get(PropertyId::Cursor),
-        Some(&ParsedValue::Cursor(Cursor::Pointer))
-    );
-    assert_eq!(
-        style.get(PropertyId::TextWrap),
-        Some(&ParsedValue::TextWrap(TextWrap::NoWrap))
-    );
-    assert_eq!(
-        style.get(PropertyId::LineHeight),
-        Some(&ParsedValue::LineHeight(crate::style::LineHeight::new(1.8)))
-    );
+        .computed_style();
+    assert_eq!(style.cursor, Cursor::Pointer);
+    assert_eq!(style.text_wrap, TextWrap::NoWrap);
+    assert_eq!(style.line_height, 1.8);
 }
 
 /// Each Element on the way down adds its own values for its children only.
@@ -553,4 +544,42 @@ fn incremental_commit_recascades_through_an_element_with_values_of_its_own() {
         (30.0, own.to_rgba_f32())
     );
     assert_eq!(inherited(children[1]), (15.0, changed.to_rgba_f32()));
+}
+
+/// A hovered element passes on its hover style, so new values there reach
+/// its descendants too.
+#[test]
+fn incremental_commit_recascades_the_hover_style_of_a_hovered_element() {
+    use crate::style::{Color, ColorLike};
+    use crate::view::Text as HostText;
+    use crate::view::base_component::Text as TextHost;
+
+    let tree = |hover_color: Color| {
+        rsx! {
+            <HostElement style={{ hover: { color: hover_color } }}>
+                <HostText>"text"</HostText>
+            </HostElement>
+        }
+    };
+    let mut viewport = Viewport::new();
+    viewport.set_use_incremental_commit(true);
+    viewport
+        .render_rsx(&tree(Color::rgb(200, 0, 0)))
+        .expect("cold render");
+    let root_key = viewport.scene.ui_root_keys[0];
+    viewport
+        .scene
+        .node_arena
+        .with_element_taken(root_key, |element, _| element.set_hovered(true));
+    let changed = Color::rgb(0, 200, 0);
+    viewport
+        .render_rsx(&tree(changed))
+        .expect("hover style change must commit incrementally");
+    run_layout_for_test(&mut viewport, 960.0, 240.0);
+
+    let arena = &viewport.scene.node_arena;
+    let text_key = arena.children_of(root_key)[0];
+    let text = crate::view::test_support::get_element::<TextHost>(arena, text_key);
+    let op = text.recorded_op_for_test().expect("placed text");
+    assert_eq!(op.params.fragments[0].color, changed.to_rgba_f32());
 }

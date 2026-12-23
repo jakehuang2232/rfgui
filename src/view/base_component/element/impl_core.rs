@@ -652,8 +652,12 @@ impl Element {
             debug_type: DebugType::empty(),
             layout_state: crate::view::layout::LayoutState::new(x, y, width, height),
             intrinsic_size_is_percent_base: true,
-            parsed_style: style,
-            text_cascade_style: None,
+            authored_style: if style.declarations().is_empty() {
+                Style::shared_empty()
+            } else {
+                Rc::new(style)
+            },
+            inherited_style: InheritedElementStyle::default(),
             computed_style: ElementStyle::default(),
             box_lengths: BoxLengths::of(&ElementStyle::default()),
             padding: EdgeInsets {
@@ -1403,9 +1407,8 @@ impl Element {
     }
 
     pub fn apply_style(&mut self, style: Style) {
-        let base = std::mem::take(&mut self.parsed_style);
-        self.parsed_style = base + style;
-        self.text_cascade_style = Some(Rc::new(self.parsed_style.clone()));
+        let own = std::mem::replace(&mut self.authored_style, Style::shared_empty());
+        self.authored_style = Rc::new(Rc::unwrap_or_clone(own) + style);
         self.recompute_style();
     }
 
@@ -1434,18 +1437,14 @@ impl Element {
             PropertyId::Opacity,
         ]
         .into_iter()
-        .filter_map(|property| Some((property, authored.get(property)?)));
+        .filter_map(|property| authored.get(property));
         let direct = self.has_style_snapshot
-            && !(self.is_hovered && self.parsed_style.hover().is_some())
+            && !(self.is_hovered && self.authored_style.hover().is_some())
             && self.computed_style.transition.as_slice().is_empty()
             && self.computed_style.animator.is_none()
             && self.transition_requests.is_none();
         if !direct {
-            let mut patch = Style::new();
-            for (property, value) in placement {
-                patch.insert(property, value.clone());
-            }
-            self.apply_layered_style(patch, Rc::clone(authored));
+            self.set_layered_style(self.inherited_style, Rc::clone(authored));
             return NodeChange::Mutation;
         }
 
@@ -1456,7 +1455,7 @@ impl Element {
         // Whether every change so far only moved the node: new insets, a new
         // transform or transform origin, or another opacity below 1.
         let mut moves_only = true;
-        for (property, value) in placement {
+        for value in placement {
             match value {
                 ParsedValue::Position(position) => {
                     if self.computed_style.position != *position {
@@ -1492,10 +1491,9 @@ impl Element {
                 }
                 _ => {}
             }
-            self.parsed_style.insert_from(property, value);
         }
 
-        self.text_cascade_style = Some(Rc::clone(authored));
+        self.authored_style = Rc::clone(authored);
         self.transform = self.computed_style.transform.clone();
         // The matrix also follows the layout size, as it does on a recompute.
         self.update_resolved_transform();
@@ -1517,53 +1515,39 @@ impl Element {
         }
     }
 
-    /// [`apply_style`](Self::apply_style) for a style layered over inherited
-    /// declarations: the text cascade gets only `authored`, so a later
-    /// recascade does not replay stale inherited values.
-    pub(crate) fn apply_layered_style(&mut self, style: Style, authored: Rc<Style>) {
-        let base = std::mem::take(&mut self.parsed_style);
-        self.parsed_style = base + style;
-        self.text_cascade_style = Some(authored);
+    /// Swaps the authored style for `authored`, and what fills in where it
+    /// sets nothing for `inherited`.
+    pub(crate) fn set_layered_style(
+        &mut self,
+        inherited: InheritedElementStyle,
+        authored: Rc<Style>,
+    ) {
+        self.inherited_style = inherited;
+        self.authored_style = authored;
         self.recompute_style();
     }
 
-    /// Non-additive counterpart of [`apply_style`]: swaps `parsed_style`
-    /// outright with `style`. Declarations present before but absent in
-    /// `style` are dropped (including `hover` / `selection` sub-styles
+    /// Non-additive counterpart of [`Self::apply_style`]: swaps the authored
+    /// style outright with `style`. Declarations present before but absent
+    /// in `style` are dropped (including `hover` / `selection` sub-styles
     /// if the incoming `style` does not set them).
     ///
     /// `recompute_style` snapshots the previous `computed_style` *before*
     /// rebuilding, so transition collection keeps the correct old→new
     /// diff. Layout-transition baselines and hover state flags live on
-    /// `Element` (not `parsed_style`) and are preserved.
+    /// `Element` (not its style) and are preserved.
     pub fn replace_style(&mut self, style: Style) {
-        self.text_cascade_style = Some(Rc::new(style.clone()));
-        self.parsed_style = style;
-        self.recompute_style();
+        self.set_layered_style(InheritedElementStyle::default(), Rc::new(style));
     }
 
-    /// [`replace_style`](Self::replace_style) for a style layered over
-    /// inherited declarations: the text cascade gets only `authored`.
-    pub(crate) fn replace_layered_style(&mut self, style: Style, authored: Rc<Style>) {
-        self.text_cascade_style = Some(authored);
-        self.parsed_style = style;
-        self.recompute_style();
+    #[cfg(test)]
+    pub(crate) fn authored_style(&self) -> &Style {
+        &self.authored_style
     }
 
-    /// Crate-visible read of the authored declaration map.
-    ///
-    /// Originally added for the M4 #1 incremental-commit tests in
-    /// `view::viewport`; M6 cascade reconstruction reads it at
-    /// production time from `renderer_adapter::inherited_text_style_at_parent`
-    /// to replay each ancestor's text-cascading props.
-    pub(crate) fn parsed_style(&self) -> &Style {
-        &self.parsed_style
-    }
-
-    pub(crate) fn text_cascade_style(&self) -> &Style {
-        self.text_cascade_style
-            .as_deref()
-            .unwrap_or(&self.parsed_style)
+    #[cfg(test)]
+    pub(crate) fn computed_style(&self) -> &ElementStyle {
+        &self.computed_style
     }
 
     /// Merges the text fields this element passes to its descendants onto
@@ -1572,13 +1556,13 @@ impl Element {
         &self,
         cascade: &mut crate::view::renderer_adapter::StyleCascadeContext,
     ) {
-        cascade.merge_style(self.text_cascade_style(), self.is_hovered);
+        cascade.merge_style(&self.authored_style, self.is_hovered);
     }
 
     /// Whether this element sets `property` for its descendants, in its
     /// style or, while hovered, in its hover style.
     pub(crate) fn sets_text_cascade_property(&self, property: crate::style::PropertyId) -> bool {
-        let style = self.text_cascade_style();
+        let style = &self.authored_style;
         style.get(property).is_some()
             || (self.is_hovered
                 && style
@@ -1586,10 +1570,29 @@ impl Element {
                     .is_some_and(|hover| hover.get(property).is_some()))
     }
 
+    /// Whether `next` in place of the authored style changes what this
+    /// element sets of `properties` for its descendants.
+    pub(crate) fn changes_text_cascade(
+        &self,
+        next: &Style,
+        properties: &[crate::style::PropertyId],
+    ) -> bool {
+        let hover = |style: &Style, property| {
+            self.is_hovered
+                .then(|| style.hover()?.get(property).cloned())
+                .flatten()
+        };
+        let current = &self.authored_style;
+        properties.iter().any(|&property| {
+            current.get(property) != next.get(property)
+                || hover(current, property) != hover(next, property)
+        })
+    }
+
     /// Whether the hover style sets a field descendants inherit, so a hover
     /// change has to recascade them.
     pub(crate) fn hover_cascades_to_descendants(&self) -> bool {
-        self.text_cascade_style().hover().is_some_and(|hover| {
+        self.authored_style.hover().is_some_and(|hover| {
             hover.declarations().iter().any(|declaration| {
                 crate::style::style_props::property_is_inherited(declaration.property)
             })
@@ -1605,16 +1608,8 @@ impl Element {
             .has_style_snapshot
             .then(|| self.capture_style_snapshot());
         let old_computed = self.computed_style.clone();
-        let next_computed = compute_style_with_context(
-            &self.parsed_style,
-            StyleComputeContext {
-                parent: None,
-                viewport_width: 0.0,
-                viewport_height: 0.0,
-                root_font_size: 16.0,
-                hovered: self.is_hovered,
-            },
-        );
+        let next_computed =
+            compute_element_style(&self.inherited_style, &self.authored_style, self.is_hovered);
         ComputedStyleConsumer::apply_computed_style(
             self,
             next_computed,

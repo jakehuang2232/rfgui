@@ -634,7 +634,7 @@ fn inserted_child_descriptors(
 
     // 4) Reuse the cold-path converter. M6 cascade: rebuild the
     //    `StyleCascadeContext` at the arena parent by replaying its
-    //    ancestors' `parsed_style`, as `build_container_element_shell`
+    //    ancestors' authored style, as `build_container_element_shell`
     //    does on the cold path, so text children inherit font_size /
     //    color / etc. from their ancestors.
     let inherited = crate::view::renderer_adapter::style_cascade_at_parent(
@@ -1052,11 +1052,10 @@ fn arena_has_descendants(arena: &NodeArena, key: NodeKey) -> bool {
 }
 
 /// Peek at the Element at `key` (if any) and report whether its
-/// currently-authored `parsed_style` contains any text-cascading
-/// declaration. Used by the boundary gate when the whole `style` prop
+/// authored style contains any text-cascading declaration. Used by the boundary gate when the whole `style` prop
 /// is being removed: if the dropped style carried cascading props,
 /// descendants' resolved values would drift.
-fn element_parsed_style_has_text_cascading_decl(arena: &NodeArena, key: NodeKey) -> bool {
+fn element_style_has_text_cascading_decl(arena: &NodeArena, key: NodeKey) -> bool {
     use crate::view::base_component::Element;
     let Some(node) = arena.get(key) else {
         return false;
@@ -1064,15 +1063,14 @@ fn element_parsed_style_has_text_cascading_decl(arena: &NodeArena, key: NodeKey)
     let Some(el) = node.element.as_any().downcast_ref::<Element>() else {
         return false;
     };
-    let style = el.parsed_style();
     TEXT_CASCADING_PROPS
         .iter()
-        .any(|pid| style.get(*pid).is_some())
+        .any(|pid| el.sets_text_cascade_property(*pid))
 }
 
 /// Would applying `new_value` as the `style` prop of the Element at
 /// `key` change any text-cascading decl relative to its current
-/// `parsed_style`? Returns `false` when:
+/// authored style? Returns `false` when:
 /// - the element has no descendants (cascade has nowhere to flow)
 /// - the element isn't an `Element` host (Text/TextArea/Image handle
 ///   their own style fan-out via dedicated setters)
@@ -1100,10 +1098,7 @@ fn would_change_text_cascade(arena: &NodeArena, key: NodeKey, new_value: &PropVa
     let Ok(new_style) = as_element_style(new_value, "style") else {
         return false;
     };
-    let old_style = el.parsed_style();
-    TEXT_CASCADING_PROPS
-        .iter()
-        .any(|pid| old_style.get(*pid) != new_style.get(*pid))
+    el.changes_text_cascade(&new_style, &TEXT_CASCADING_PROPS)
 }
 
 /// 軌 A #7: walk Text/TextArea descendants of `root_key` and re-apply
@@ -1401,7 +1396,7 @@ fn apply_update_work(
         }
         if !cascade_dirty {
             for prop in &removed {
-                if *prop == "style" && element_parsed_style_has_text_cascading_decl(arena, key) {
+                if *prop == "style" && element_style_has_text_cascading_decl(arena, key) {
                     cascade_dirty = true;
                     break;
                 }

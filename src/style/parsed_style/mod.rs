@@ -7,6 +7,7 @@ use crate::style::color::{Color, ColorLike, IntoColor, OklchColor, StyleColor};
 use crate::style::gradient::Gradient;
 
 use std::ops::Add;
+use std::rc::Rc;
 use std::sync::Arc;
 
 // Catalog of CSS-style property keys. Several variants are matched in the
@@ -2836,6 +2837,14 @@ impl Style {
         Self::default()
     }
 
+    /// The one empty style everything that declares nothing points at.
+    pub(crate) fn shared_empty() -> Rc<Self> {
+        thread_local! {
+            static EMPTY: Rc<Style> = Rc::default();
+        }
+        EMPTY.with(Rc::clone)
+    }
+
     /// Makes room for exactly `count` more properties.
     pub(crate) fn reserve(&mut self, count: usize) {
         self.declarations.reserve_exact(count);
@@ -2867,21 +2876,6 @@ impl Style {
     pub(crate) fn remove(&mut self, property: PropertyId) -> Option<ParsedValue> {
         let idx = self.position_of(property)?;
         Some(self.declarations.swap_remove(idx).value)
-    }
-
-    /// [`insert`](Self::insert) from a borrowed value. A boxed position is
-    /// written into the box already there.
-    pub(crate) fn insert_from(&mut self, property: PropertyId, value: &ParsedValue) {
-        match self.position_of(property) {
-            Some(i) => match (&mut self.declarations[i].value, value) {
-                (ParsedValue::Position(to), ParsedValue::Position(from)) => to.clone_from(from),
-                (to, from) => *to = from.clone(),
-            },
-            None => self.declarations.push(Declaration {
-                property,
-                value: value.clone(),
-            }),
-        }
     }
 
     /// Whether the two styles are equal once `properties` are left out of

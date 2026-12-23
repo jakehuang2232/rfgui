@@ -6,10 +6,10 @@ use crate::rare::{Rare, initial_value, set_rare};
 use crate::style::ColorLike;
 use crate::style::{
     Align, AnchorName, BackfaceVisibility, BoxShadow, ClipMode, Collision, CollisionBoundary,
-    Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, JustifyContent, Layout,
-    Length, PositionMode, ScrollDirection, SharedStyle, SizeValue, Style, StyleComputeContext,
+    Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, InheritedElementStyle,
+    JustifyContent, Layout, Length, PositionMode, ScrollDirection, SharedStyle, SizeValue, Style,
     TextWrap, Transform, TransformKind, TransformOrigin, TransformStyle, TransitionProperty,
-    TransitionTiming, VerticalAlign, compute_style_with_context,
+    TransitionTiming, VerticalAlign, compute_element_style,
     interpolate_transform_with_reference_box,
 };
 use crate::transition::{
@@ -2767,7 +2767,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     /// this host's children. Default returns the parent cascade
     /// unchanged (leaves and non-Element containers don't introduce
     /// new cascade declarations). `Element` overrides to merge its
-    /// own `parsed_style()` on top of the parent cascade.
+    /// own authored style on top of the parent cascade.
     fn child_style_cascade(
         &self,
         parent: &crate::view::renderer_adapter::StyleCascadeContext,
@@ -4971,10 +4971,11 @@ pub struct Element {
     debug_type: DebugType,
     pub(crate) layout_state: crate::view::layout::LayoutState,
     intrinsic_size_is_percent_base: bool,
-    parsed_style: Style,
     /// What the element's own `style` declares, shared with the RSX node.
-    /// `None` is `parsed_style`.
-    text_cascade_style: Option<Rc<Style>>,
+    /// Descendants inherit from this alone.
+    authored_style: Rc<Style>,
+    /// Computed where `authored_style` sets none.
+    inherited_style: InheritedElementStyle,
     computed_style: ElementStyle,
     box_lengths: BoxLengths,
     padding: EdgeInsets,
@@ -5987,44 +5988,21 @@ impl Element {
         &mut self,
         inherited: &crate::view::renderer_adapter::StyleCascadeContext,
     ) -> bool {
-        use crate::style::{LineHeight, ParsedValue, PropertyId};
+        use crate::style::PropertyId;
 
-        let line_height = inherited.inherited_line_height();
-        let values = [
-            (
-                PropertyId::LineHeight,
-                line_height.map(|value| ParsedValue::LineHeight(LineHeight::new(value))),
-            ),
+        let next = inherited.inherited_element_style();
+        let old = std::mem::replace(&mut self.inherited_style, next);
+        let changed = [
+            (PropertyId::LineHeight, old.line_height != next.line_height),
             (
                 PropertyId::VerticalAlign,
-                inherited
-                    .inherited_vertical_align()
-                    .map(ParsedValue::VerticalAlign),
+                old.vertical_align != next.vertical_align,
             ),
-            (
-                PropertyId::Cursor,
-                inherited.inherited_cursor().map(ParsedValue::Cursor),
-            ),
-            (
-                PropertyId::TextWrap,
-                inherited.inherited_text_wrap().map(ParsedValue::TextWrap),
-            ),
-        ];
-        let mut changed = false;
-        for (property, value) in values {
-            if self.parsed_style.get(property) == value.as_ref()
-                || self.text_cascade_style().get(property).is_some()
-            {
-                continue;
-            }
-            match value {
-                Some(value) => self.parsed_style.insert(property, value),
-                None => {
-                    let _ = self.parsed_style.remove(property);
-                }
-            }
-            changed = true;
-        }
+            (PropertyId::Cursor, old.cursor != next.cursor),
+            (PropertyId::TextWrap, old.text_wrap != next.text_wrap),
+        ]
+        .into_iter()
+        .any(|(property, differs)| differs && self.authored_style.get(property).is_none());
         if changed {
             self.recompute_style();
         }
@@ -6965,8 +6943,7 @@ impl ElementTrait for Element {
         use crate::ui::FromPropValue;
         use crate::view::fiber_work::PropApplyOutcome;
         use crate::view::renderer_adapter::{
-            StyleCascadeContext, as_element_style, as_owned_string,
-            element_base_style_from_inherited, style_cascade_at_parent,
+            StyleCascadeContext, as_element_style, as_owned_string, style_cascade_at_parent,
         };
 
         match name {
@@ -6992,9 +6969,7 @@ impl ElementTrait for Element {
                         )
                     },
                 );
-                let effective_style =
-                    element_base_style_from_inherited(&inherited).merge_borrowed(&style);
-                self.replace_layered_style(effective_style, style);
+                self.set_layered_style(inherited.inherited_element_style(), style);
                 PropApplyOutcome::Applied
             }
             "anchor" => {
@@ -7055,9 +7030,7 @@ impl ElementTrait for Element {
         name: &'static str,
     ) -> crate::view::fiber_work::PropApplyOutcome {
         use crate::view::fiber_work::PropApplyOutcome;
-        use crate::view::renderer_adapter::{
-            StyleCascadeContext, element_base_style_from_inherited, style_cascade_at_parent,
-        };
+        use crate::view::renderer_adapter::{StyleCascadeContext, style_cascade_at_parent};
         match name {
             "style" => {
                 let inherited = arena.parent_of(self_key).map_or_else(
@@ -7078,10 +7051,7 @@ impl ElementTrait for Element {
                         )
                     },
                 );
-                self.replace_layered_style(
-                    element_base_style_from_inherited(&inherited),
-                    Rc::default(),
-                );
+                self.set_layered_style(inherited.inherited_element_style(), Style::shared_empty());
                 PropApplyOutcome::Applied
             }
             "anchor" => {

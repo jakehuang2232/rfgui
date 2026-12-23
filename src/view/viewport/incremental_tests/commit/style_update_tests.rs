@@ -45,7 +45,7 @@ fn incremental_commit_applies_style_update_preserves_node_key() {
 /// A `style` prop update whose new `Style` lacks a declaration the old
 /// one had must clear that declaration — proving the M4 #1
 /// `replace_style` wiring is not using the additive `apply_style`
-/// merge. Asserts directly against `Element::parsed_style()`.
+/// merge. Asserts directly against `Element::authored_style()`.
 #[test]
 fn incremental_commit_replace_style_drops_absent_declaration() {
     use crate::style::Color;
@@ -81,7 +81,9 @@ fn incremental_commit_replace_style_drops_absent_declaration() {
             .downcast_ref::<ElementHost>()
             .expect("Element host");
         assert!(
-            el.parsed_style().get(PropertyId::BackgroundColor).is_some(),
+            el.authored_style()
+                .get(PropertyId::BackgroundColor)
+                .is_some(),
             "background_color declaration must be present after cold render",
         );
     }
@@ -103,7 +105,9 @@ fn incremental_commit_replace_style_drops_absent_declaration() {
         .downcast_ref::<ElementHost>()
         .expect("Element host");
     assert!(
-        el.parsed_style().get(PropertyId::BackgroundColor).is_none(),
+        el.authored_style()
+            .get(PropertyId::BackgroundColor)
+            .is_none(),
         "replace_style must drop the declaration absent from the new Style",
     );
 }
@@ -114,7 +118,7 @@ fn incremental_commit_replace_style_drops_absent_declaration() {
 /// while preserving the inherited base needed by the Element's own
 /// computed style.
 #[test]
-fn incremental_commit_removes_style_prop_resets_parsed_style() {
+fn incremental_commit_removes_style_prop_resets_authored_style() {
     use crate::view::base_component::Element as ElementHost;
 
     let with_style = rsx! {
@@ -137,7 +141,7 @@ fn incremental_commit_removes_style_prop_resets_parsed_style() {
             .downcast_ref::<ElementHost>()
             .expect("Element host");
         assert!(
-            !el.parsed_style().declarations().is_empty(),
+            !el.authored_style().declarations().is_empty(),
             "initial style prop should author at least one declaration",
         );
     }
@@ -162,12 +166,12 @@ fn incremental_commit_removes_style_prop_resets_parsed_style() {
         .downcast_ref::<ElementHost>()
         .expect("Element host");
     assert!(
-        el.text_cascade_style().declarations().is_empty(),
+        el.authored_style().declarations().is_empty(),
         "removed-style prop must clear the authored text cascade style",
     );
     assert!(
         !matches!(
-            el.parsed_style().get(crate::style::PropertyId::Width),
+            el.authored_style().get(crate::style::PropertyId::Width),
             Some(crate::style::ParsedValue::Length(length))
                 if *length == Length::px(120.0)
         ),

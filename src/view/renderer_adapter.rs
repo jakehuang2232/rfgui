@@ -7,7 +7,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::style::style_props::{StylePropTrait, property_is_inherited, validate_style};
 use crate::style::{Color, Cursor, Length, ParsedValue, Position, PropertyId, TextWrap};
-use crate::style::{ComputedStyle, Style, StyleComputeContext, compute_style_with_context};
+use crate::style::{
+    ComputedStyle, InheritedElementStyle, Style, StyleComputeContext, compute_style_with_context,
+};
 use crate::ui::{FromPropValue, PropValue, RsxElementNode, RsxNode, RsxTextNode, use_context};
 use crate::view::base_component::text_area::TextAreaProjectionSegment;
 use crate::view::base_component::{
@@ -143,6 +145,16 @@ impl StyleCascadeContext {
             .then_some(self.parent.vertical_align)
     }
 
+    /// What an Element below takes where its style sets none.
+    pub(crate) fn inherited_element_style(&self) -> InheritedElementStyle {
+        InheritedElementStyle {
+            line_height: self.inherited_line_height(),
+            vertical_align: self.inherited_vertical_align(),
+            cursor: self.inherited_cursor(),
+            text_wrap: self.inherited_text_wrap(),
+        }
+    }
+
     pub(crate) fn inherited_selection_background_color(&self) -> Option<Color> {
         self.parent.selection_background_color
     }
@@ -185,31 +197,6 @@ fn convert_text_leaf(
     Box::new(text_node)
 }
 
-pub(crate) fn element_base_style_from_inherited(cascade: &StyleCascadeContext) -> Style {
-    let mut base_style = Style::new();
-    base_style.insert(PropertyId::Width, ParsedValue::Auto);
-    base_style.insert(PropertyId::Height, ParsedValue::Auto);
-    if let Some(cursor) = cascade.inherited_cursor() {
-        base_style.insert(PropertyId::Cursor, ParsedValue::Cursor(cursor));
-    }
-    if let Some(line_height) = cascade.inherited_line_height() {
-        base_style.insert(
-            PropertyId::LineHeight,
-            ParsedValue::LineHeight(crate::style::LineHeight::new(line_height)),
-        );
-    }
-    if let Some(vertical_align) = cascade.inherited_vertical_align() {
-        base_style.insert(
-            PropertyId::VerticalAlign,
-            ParsedValue::VerticalAlign(vertical_align),
-        );
-    }
-    if let Some(text_wrap) = cascade.inherited_text_wrap() {
-        base_style.insert(PropertyId::TextWrap, ParsedValue::TextWrap(text_wrap));
-    }
-    base_style
-}
-
 /// Build the container Element plus child-inherited text style without
 /// walking children. Used by the descriptor path
 /// ([`convert_container_element_desc`]).
@@ -228,7 +215,6 @@ fn build_container_element_shell(
         initial_size,
     );
     element.set_intrinsic_size_as_percent_base(false);
-    let base_style = element_base_style_from_inherited(style_cascade);
 
     let mut user_style: Option<Rc<Style>> = None;
     for (key, value) in node.props.iter() {
@@ -240,11 +226,10 @@ fn build_container_element_shell(
             });
         }
     }
-    let effective_style = match &user_style {
-        Some(style) => base_style.merge_borrowed(style),
-        None => base_style,
-    };
-    element.apply_layered_style(effective_style, user_style.unwrap_or_default());
+    element.set_layered_style(
+        style_cascade.inherited_element_style(),
+        user_style.unwrap_or_else(Style::shared_empty),
+    );
     // 軌 1 #14 Phase 1: cold-path prop dispatch lives on the host
     // (`Element::ingest_props`), the same code path the incremental
     // commit reaches via `apply_prop`. The shell here only owns
@@ -252,11 +237,7 @@ fn build_container_element_shell(
     // opacity / event handlers all flow through the host.
     element.ingest_props(node)?;
     // Phase 3: child cascade goes through the host. Element merges
-    // its user-authored text cascade style onto `parent`. The layered
-    // base style may include inherited text props needed for this
-    // Element's own computed style, but replaying that base during a
-    // later incremental recascade would resurrect stale inherited
-    // values.
+    // its authored style onto `parent`.
     let child_style_cascade = element.child_style_cascade(style_cascade);
 
     Ok((element, child_style_cascade))

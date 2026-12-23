@@ -156,8 +156,8 @@ impl Element {
     /// it.
     fn style_sets_padding(&self, property: crate::style::PropertyId) -> bool {
         let declares = |style: &Style| style.get(property).is_some();
-        declares(&self.parsed_style)
-            || self.parsed_style.hover().is_some_and(declares)
+        declares(&self.authored_style)
+            || self.authored_style.hover().is_some_and(declares)
             || self
                 .computed_style
                 .transition
