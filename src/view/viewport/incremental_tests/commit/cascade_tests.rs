@@ -509,3 +509,50 @@ fn incremental_commit_recascades_element_child_with_unchanged_style() {
         Some(&ParsedValue::LineHeight(crate::style::LineHeight::new(1.8)))
     );
 }
+
+/// Each Element on the way down adds its own values for its children only.
+#[test]
+fn incremental_commit_recascades_through_an_element_with_values_of_its_own() {
+    use crate::style::{Color, ColorLike, FontSize};
+    use crate::view::Text as HostText;
+    use crate::view::base_component::Text as TextHost;
+
+    let own = Color::rgb(10, 20, 30);
+    let tree = |font_size: f32, color: Color| {
+        rsx! {
+            <HostElement style={{ font_size: font_size, color: color }}>
+                <HostElement style={{ font_size: FontSize::em(2.0), color: own }}>
+                    <HostText>"inside"</HostText>
+                </HostElement>
+                <HostText>"after"</HostText>
+            </HostElement>
+        }
+    };
+    let mut viewport = Viewport::new();
+    viewport.set_use_incremental_commit(true);
+    viewport
+        .render_rsx(&tree(10.0, Color::rgb(200, 0, 0)))
+        .expect("cold render");
+    let root_key = viewport.scene.ui_root_keys[0];
+    let changed = Color::rgb(0, 200, 0);
+    viewport
+        .render_rsx(&tree(15.0, changed))
+        .expect("cascade change must commit incrementally");
+    run_layout_for_test(&mut viewport, 960.0, 240.0);
+
+    assert_eq!(viewport.scene.ui_root_keys, vec![root_key]);
+    let arena = &viewport.scene.node_arena;
+    let children = arena.children_of(root_key);
+    let inherited = |key| {
+        let text = crate::view::test_support::get_element::<TextHost>(arena, key);
+        let (_, input) = text
+            .inline_ifc_owned_paint_geometry_for_test()
+            .expect("text the element lays out");
+        (text.font_size(), input.batches[0].color())
+    };
+    assert_eq!(
+        inherited(arena.children_of(children[0])[0]),
+        (30.0, own.to_rgba_f32())
+    );
+    assert_eq!(inherited(children[1]), (15.0, changed.to_rgba_f32()));
+}

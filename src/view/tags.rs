@@ -1744,6 +1744,50 @@ struct ElementStyleFields<'a> {
     animator: &'a Option<Animator>,
 }
 
+impl ElementStyleFields<'_> {
+    /// How many properties the fields set in a style.
+    fn property_count(&self) -> usize {
+        let shared = &self.shared;
+        let single = [
+            shared.width.is_some(),
+            shared.height.is_some(),
+            shared.color.is_some(),
+            shared.font.is_some(),
+            shared.font_size.is_some(),
+            shared.font_weight.is_some(),
+            shared.text_wrap.is_some(),
+            shared.cursor.is_some(),
+            shared.opacity.is_some(),
+            shared.transition.is_some(),
+            self.position.is_some(),
+            self.min_width.is_some(),
+            self.max_width.is_some(),
+            self.min_height.is_some(),
+            self.max_height.is_some(),
+            self.layout.is_some(),
+            self.flex.is_some(),
+            self.gap.is_some(),
+            self.scroll_direction.is_some(),
+            self.background.is_some(),
+            self.background_color.is_some(),
+            self.background_image.is_some(),
+            self.border_image.is_some(),
+            self.line_height.is_some(),
+            self.vertical_align.is_some(),
+            self.box_shadow.is_some(),
+            self.transform.is_some(),
+            self.transform_origin.is_some(),
+            self.backface_visibility.is_some(),
+            self.animator.is_some(),
+        ];
+        // One for each edge or corner, and a border has widths and colors.
+        let edges = usize::from(self.padding.is_some())
+            + usize::from(self.border_radius.is_some())
+            + 2 * usize::from(self.border.is_some());
+        single.into_iter().filter(|is_set| *is_set).count() + 4 * edges
+    }
+}
+
 trait ElementStylePropFields: SharedStylePropFields {
     fn element_style_fields(&self) -> ElementStyleFields<'_>;
 }
@@ -1898,6 +1942,7 @@ where
 {
     let fields = schema.element_style_fields();
     let shared = &fields.shared;
+    style.reserve(fields.property_count());
 
     if let Some(position) = fields.position.clone() {
         style.insert(

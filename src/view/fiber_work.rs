@@ -1120,42 +1120,42 @@ pub(crate) fn recascade_text_subtree(
     ctx: ApplyContext<'_>,
     root_key: NodeKey,
 ) {
-    use crate::view::renderer_adapter::style_cascade_at_parent;
+    use crate::view::base_component::Element;
+    use crate::view::renderer_adapter::{StyleCascadeContext, style_cascade_at_parent};
 
-    fn walk(arena: &mut NodeArena, ctx: ApplyContext<'_>, key: NodeKey) {
-        // Compute inherited cascade at this node's arena parent — the
-        // helper walks the ancestor chain replaying each Element's
-        // `parsed_style` through `StyleCascadeContext::merge_style`.
-        let parent = arena.parent_of(key);
-        let inherited = match parent {
-            Some(p) => style_cascade_at_parent(
-                arena,
-                p,
-                ctx.viewport_style,
-                ctx.viewport_width,
-                ctx.viewport_height,
-            ),
-            None => crate::view::renderer_adapter::StyleCascadeContext::from_viewport_style(
-                ctx.viewport_style,
-                ctx.viewport_width,
-                ctx.viewport_height,
-            ),
-        };
+    fn walk(arena: &mut NodeArena, inherited: &StyleCascadeContext, key: NodeKey) {
         // Phase 3: cascade replay goes through `ElementTrait::apply_inherited`.
-        // Text / TextArea override; other hosts use the no-op default.
         arena.mutate_element_with_invalidation(key, |element, cx| {
-            element.apply_inherited(&inherited);
+            element.apply_inherited(inherited);
             cx.invalidate(element.local_dirty_flags());
         });
-        for child in arena.children_of(key) {
-            walk(arena, ctx, child);
+        let children = arena.children_of(key);
+        if children.is_empty() {
+            return;
+        }
+        // Only an Element adds to what its children inherit.
+        let own = arena.get(key).and_then(|node| {
+            let element = node.element.as_any().downcast_ref::<Element>()?;
+            let mut own = inherited.clone();
+            element.merge_text_cascade_into(&mut own);
+            Some(own)
+        });
+        for child in children {
+            walk(arena, own.as_ref().unwrap_or(inherited), child);
         }
     }
 
     // Don't re-cascade at `root_key` itself — the caller is the one
     // whose style just changed; start with its children.
+    let inherited = style_cascade_at_parent(
+        arena,
+        root_key,
+        ctx.viewport_style,
+        ctx.viewport_width,
+        ctx.viewport_height,
+    );
     for child in arena.children_of(root_key) {
-        walk(arena, ctx, child);
+        walk(arena, &inherited, child);
     }
 }
 

@@ -118,6 +118,10 @@ impl ColorLike for Box<dyn ColorLike> {
         (**self).to_rgba_f32()
     }
 
+    fn to_rgba_u8(&self) -> [u8; 4] {
+        (**self).to_rgba_u8()
+    }
+
     fn as_oklch(&self) -> Option<&OklchColor> {
         (**self).as_oklch()
     }
@@ -139,6 +143,12 @@ impl ColorLike for Color {
             self.a as f32 / 255.0,
         ]
     }
+
+    /// The channels as they are: the way through linear light and back gives
+    /// the same ones.
+    fn to_rgba_u8(&self) -> [u8; 4] {
+        Color::to_rgba_u8(*self)
+    }
 }
 
 impl ColorLike for StyleColor {
@@ -153,6 +163,13 @@ impl ColorLike for StyleColor {
         match self {
             Self::Srgb(color) => color.to_rgba_f32(),
             Self::Oklch(color) => color.to_rgba_f32(),
+        }
+    }
+
+    fn to_rgba_u8(&self) -> [u8; 4] {
+        match self {
+            Self::Srgb(color) => Color::to_rgba_u8(*color),
+            Self::Oklch(color) => color.to_rgba_u8(),
         }
     }
 

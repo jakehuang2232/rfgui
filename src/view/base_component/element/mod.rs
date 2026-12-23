@@ -5414,6 +5414,22 @@ impl Element {
             ),
             self,
         )?;
+        // Only the plan carries colors, so new ones leave the shaped context,
+        // and the paint key it was cached under, as they are.
+        if let Some(installed) = installed {
+            let cache_key = collected.root_source.cache_key();
+            if let Some(plan) =
+                repainted_inline_ifc_text_plan(installed, &cache_key, &collected, root_key)
+            {
+                return Some((
+                    cache_key,
+                    self.children.clone(),
+                    installed.content_top_offset,
+                    installed.content_size,
+                    plan,
+                ));
+            }
+        }
         let candidate = profile_layout_place_time(LayoutPlaceTiming::InlineIfcCandidate, || {
             self.inline_ifc_layout_call_site
                 .cache
@@ -5423,25 +5439,6 @@ impl Element {
             p.ifc_candidate_calls += 1;
             p.ifc_candidate_rebuilt += usize::from(candidate.rebuilt);
         });
-        if let Some(installed) = installed
-            && let Some(plan) = repainted_inline_ifc_text_plan(
-                installed,
-                &candidate.cache_key,
-                &collected,
-                root_key,
-            )
-        {
-            self.inline_ifc_layout_call_site
-                .cache
-                .release_derived_caches(&candidate.cache_key);
-            return Some((
-                candidate.cache_key,
-                self.children.clone(),
-                installed.content_top_offset,
-                installed.content_size,
-                plan,
-            ));
-        }
         let geometry = inline_ifc_root_geometry(
             self.inline_ifc_layout_call_site
                 .cache

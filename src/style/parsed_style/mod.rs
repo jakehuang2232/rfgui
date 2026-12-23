@@ -2834,6 +2834,11 @@ impl Style {
         Self::default()
     }
 
+    /// Makes room for exactly `count` more properties.
+    pub(crate) fn reserve(&mut self, count: usize) {
+        self.declarations.reserve_exact(count);
+    }
+
     fn position_of(&self, property: PropertyId) -> Option<usize> {
         self.declarations
             .iter()

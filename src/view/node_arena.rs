@@ -153,6 +153,9 @@ pub struct Node {
     /// Whether any node of this subtree may act on an animation hook,
     /// refreshed with `cached_subtree_dirty`.
     cached_subtree_animates: Cell<bool>,
+    /// Whether any node of this subtree renders at the root viewport,
+    /// refreshed with `cached_subtree_dirty`.
+    cached_subtree_defers: Cell<bool>,
     /// The `node_ref` prop of this node's host element, if any.
     node_ref: Option<crate::ui::NodeRef>,
     pub(crate) interaction: InteractionProperties,
@@ -195,6 +198,7 @@ impl Node {
             cached_subtree_dirty: Cell::new(crate::view::base_component::DirtyFlags::ALL),
             cached_placement_eligibility: Cell::new(PlacementEligibilityMetadata::unknown()),
             cached_subtree_animates: Cell::new(true),
+            cached_subtree_defers: Cell::new(true),
             node_ref: None,
         }
     }
@@ -803,6 +807,9 @@ impl NodeArena {
         let Some(node) = self.slots.get(key) else {
             return;
         };
+        if self.dirty_observation_holds(key, node) && !node.cached_subtree_defers.get() {
+            return;
+        }
         let child_count = node.children.len();
         let element = node.element.borrow();
         if element.is_deferred_to_root_viewport_render() {
@@ -1028,7 +1035,14 @@ impl NodeArena {
             return node.cached_subtree_dirty.get();
         }
         crate::ui::work_profile::count(|p| p.dirty_observations += 1);
-        let (mut aggregate, mut placement_eligibility, mut tracked, mut native_clear, mut animates) = {
+        let (
+            mut aggregate,
+            mut placement_eligibility,
+            mut tracked,
+            mut native_clear,
+            mut animates,
+            mut defers,
+        ) = {
             let element = node.element.borrow();
             (
                 element
@@ -1041,6 +1055,7 @@ impl NodeArena {
                     .is::<crate::view::base_component::Element>()
                     || element.as_any().is::<crate::view::base_component::Text>(),
                 !crate::view::base_component::animation_hooks_are_noop(element.as_ref()),
+                element.is_deferred_to_root_viewport_render(),
             )
         };
         // Preserve local render causes before layout consumes work flags.
@@ -1057,6 +1072,10 @@ impl NodeArena {
                 .slots
                 .get(child)
                 .is_none_or(|child_node| child_node.cached_subtree_animates.get());
+            defers |= self
+                .slots
+                .get(child)
+                .is_none_or(|child_node| child_node.cached_subtree_defers.get());
             // Parent links carry invalidation. Never certify a subtree whose
             // wiring cannot carry a later child's mutation back to this node.
             tracked &= self.slots.get(child).is_some_and(|child_node| {
@@ -1068,6 +1087,7 @@ impl NodeArena {
         node.native_dirty_clear_subtree.set(native_clear && tracked);
         node.cached_placement_eligibility.set(placement_eligibility);
         node.cached_subtree_animates.set(animates);
+        node.cached_subtree_defers.set(defers);
         node.dirty_observation_revision
             .set(if tracked { revision } else { None });
         aggregate
@@ -1077,11 +1097,15 @@ impl NodeArena {
     /// and found every animation hook in it a no-op.
     pub(crate) fn subtree_animation_idle(&self, key: NodeKey) -> bool {
         self.slots.get(key).is_some_and(|node| {
-            let revision = self.subtree_mutation_revision(key);
-            revision.is_some()
-                && node.dirty_observation_revision.get() == revision
-                && !node.cached_subtree_animates.get()
+            self.dirty_observation_holds(key, node) && !node.cached_subtree_animates.get()
         })
+    }
+
+    /// Whether nothing in `key`'s subtree changed since it was last observed
+    /// as a whole.
+    fn dirty_observation_holds(&self, key: NodeKey, node: &Node) -> bool {
+        let revision = self.subtree_mutation_revision(key);
+        revision.is_some() && node.dirty_observation_revision.get() == revision
     }
 
     /// Bookkeeping clears change dirty observations without changing paint

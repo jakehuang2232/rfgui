@@ -195,3 +195,45 @@ fn fresh_text_update_preserves_unchanged_sibling_ifc_plans() {
     assert_eq!(p.ifc_candidate_rebuilt, 1);
     assert_eq!(p.ifc_rebuild_paint_dirty, 0);
 }
+
+#[test]
+fn new_text_color_keeps_the_shaped_context_until_the_width_changes() {
+    use crate::view::base_component::{Text as TextHost, enable_layout_profile_scoped};
+    fn tree(color: Color, width: f32) -> RsxNode {
+        rsx! {
+            <Element style={{width:Length::px(width),color:color}}>
+                <Text>"a few words that wrap"</Text>
+            </Element>
+        }
+    }
+    fn painted(v: &Viewport) -> impl PartialEq + std::fmt::Debug + use<> {
+        let arena = &v.scene.node_arena;
+        let text = arena.children_of(v.scene.ui_root_keys[0])[0];
+        let text = crate::view::test_support::get_element::<TextHost>(arena, text);
+        let (bounds, input) = text
+            .inline_ifc_owned_paint_geometry_for_test()
+            .expect("text the element lays out");
+        (bounds, input.clone())
+    }
+    fn fresh(color: Color, width: f32) -> Viewport {
+        let mut v = Viewport::new();
+        warm(&mut v, &tree(color, width));
+        v
+    }
+    let (red, blue) = (Color::rgb(200, 30, 30), Color::rgb(30, 30, 200));
+    let mut v = fresh(red, 200.);
+    v.render_rsx(&tree(blue, 200.)).unwrap();
+    {
+        let _enabled = enable_layout_profile_scoped(true);
+        let p = v.run_layout_pass().place_profile;
+        assert_eq!(p.ifc_rebuild_paint_dirty, 1);
+        assert_eq!(p.ifc_candidate_calls, 0);
+    }
+    assert_eq!(painted(&v), painted(&fresh(blue, 200.)));
+    assert_ne!(painted(&v), painted(&fresh(red, 200.)));
+
+    // The context is still cached under the first color.
+    v.render_rsx(&tree(blue, 80.)).unwrap();
+    v.run_layout_pass();
+    assert_eq!(painted(&v), painted(&fresh(blue, 80.)));
+}
