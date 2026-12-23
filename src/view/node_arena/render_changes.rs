@@ -45,12 +45,26 @@ impl Node {
 
 impl NodeArena {
     pub(super) fn note_mutation(&self, key: NodeKey) {
+        self.note_mutation_reaching(key, true);
+    }
+
+    /// A mutation that no reader of properties has to look at
+    /// ([`NodeChange::Repaint`]).
+    ///
+    /// [`NodeChange::Repaint`]: super::NodeChange::Repaint
+    pub(super) fn note_repaint(&self, key: NodeKey) {
+        self.note_mutation_reaching(key, false);
+    }
+
+    fn note_mutation_reaching(&self, key: NodeKey, reaches_properties: bool) {
         if let Some(node) = self.slots.get(key) {
             let revision = self.mutation_clock.get().saturating_add(1);
             self.mutation_clock.set(revision);
-            self.mutation_history.borrow_mut().record(revision, key);
+            self.mutation_history
+                .borrow_mut()
+                .record(revision, key, reaches_properties);
             node.mutation_revision.set(revision);
-            self.propagate_subtree_mutation(key, revision);
+            self.propagate_subtree_mutation(key, revision, reaches_properties);
             // Unclassified mutable access requests input observation, not a
             // raster invalidation. Exact metadata can still establish equality.
             node.record_render_causes(DirtyFlags::PAINT, revision);
@@ -94,7 +108,7 @@ impl NodeArena {
         }
         let revision = self.move_clock.get().saturating_add(1);
         self.move_clock.set(revision);
-        self.move_history.borrow_mut().record(revision, key);
+        self.move_history.borrow_mut().record(revision, key, true);
         let mut cursor = Some(key);
         for _ in 0..self.slots.len() {
             let Some(node) = cursor.and_then(|key| self.slots.get(key)) else {
@@ -182,7 +196,18 @@ impl NodeArena {
             .map(|node| node.subtree_mutation_revision.get())
     }
 
-    fn propagate_subtree_mutation(&self, key: NodeKey, revision: u64) {
+    /// [`Self::subtree_mutation_revision`] for a reader of properties alone,
+    /// which a node drawn differently does not concern.
+    pub(crate) fn subtree_property_revision(&self, key: NodeKey) -> Option<u64> {
+        if self.mutation_clock.get() == u64::MAX {
+            return None;
+        }
+        self.slots
+            .get(key)
+            .map(|node| node.subtree_property_revision.get())
+    }
+
+    fn propagate_subtree_mutation(&self, key: NodeKey, revision: u64, reaches_properties: bool) {
         let mut cursor = Some(key);
         // Corrupt parent graphs still terminate. They cannot acquire a valid
         // subtree proof; normal trees require only the ancestor depth here.
@@ -194,6 +219,9 @@ impl NodeArena {
                 break;
             }
             node.subtree_mutation_revision.set(revision);
+            if reaches_properties {
+                node.subtree_property_revision.set(revision);
+            }
             cursor = node.parent;
         }
     }
@@ -219,7 +247,9 @@ impl NodeArena {
         if !added.is_empty() {
             let revision = self.mutation_clock.get().saturating_add(1);
             self.mutation_clock.set(revision);
-            self.mutation_history.borrow_mut().record(revision, key);
+            self.mutation_history
+                .borrow_mut()
+                .record(revision, key, true);
             node.record_render_causes(added, revision);
         }
     }

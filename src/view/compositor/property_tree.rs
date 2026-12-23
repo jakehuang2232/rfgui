@@ -915,7 +915,7 @@ impl PropertyTrees {
         let topology = incremental::Topology::observe(arena, roots);
         if self.walked_topology.as_ref() == Some(&topology) {
             self.changed_children = arena
-                .mutated_nodes_since(since)
+                .property_nodes_since(since)
                 .zip(arena.moved_nodes_since(moved_since))
                 .map(|(mut changed, moved)| {
                     changed.extend(moved);
@@ -973,7 +973,7 @@ impl PropertyTrees {
         let boundary = ancestors_tracked
             .then(|| incremental::BoundaryInputs::observe(self, arena, key, &node, is_frame_root))
             .flatten();
-        let subtree_revision = arena.subtree_mutation_revision(key);
+        let subtree_revision = arena.subtree_property_revision(key);
         // An own move below `key` changes a spatial edge without mutating.
         let subtree_moves = arena.subtree_move_revision(key);
         if let Some(boundary) = boundary {
@@ -1316,7 +1316,7 @@ impl PropertyTrees {
                     self.spatial_validation_errors.len(),
                 )
             && subtree_revision.is_some()
-            && subtree_revision == arena.subtree_mutation_revision(key)
+            && subtree_revision == arena.subtree_property_revision(key)
             && subtree_moves.is_some()
             && subtree_moves == arena.subtree_move_revision(key)
         {
@@ -1490,7 +1490,7 @@ impl PropertyTrees {
         effect: Option<(f32, Option<EffectNodeId>)>,
         (children, walk): MovedSubtreeWalk,
     ) -> bool {
-        let subtree_revision = arena.subtree_mutation_revision(key);
+        let subtree_revision = arena.subtree_property_revision(key);
         let subtree_moves = arena.subtree_move_revision(key);
         self.observed_nodes += 1;
         let errors_before = (
@@ -1525,7 +1525,7 @@ impl PropertyTrees {
                     self.spatial_validation_errors.len(),
                 )
             && self.native_subtrees.len(key) == Some(len)
-            && subtree_revision == arena.subtree_mutation_revision(key)
+            && subtree_revision == arena.subtree_property_revision(key)
             && let Some(moves) =
                 subtree_moves.filter(|_| subtree_moves == arena.subtree_move_revision(key))
         {

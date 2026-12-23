@@ -24,6 +24,7 @@ fn params() -> TextPassPreparedParams {
         fragments: vec![TextPassPreparedFragment {
             origin: [3.25, 5.5],
             size: [120.0, 40.0],
+            color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,
         stencil_clip_id: None,
@@ -49,6 +50,7 @@ fn text_identity_recheck_detects_valid_payload_changes_and_lengths() {
             glyphs(p).glyphs[0].paint.local_pos[0] += 1.0;
         }),
         ("fragment size", |p| p.fragments[0].size[0] += 1.0),
+        ("fragment color", |p| p.fragments[0].color[0] = 0.25),
         ("extra fragment", |p| p.fragments.push(p.fragments[0])),
         ("extra glyph", |p| {
             let glyph = glyphs(p).glyphs[0].clone();

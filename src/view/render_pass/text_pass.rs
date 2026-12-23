@@ -29,7 +29,14 @@ pub(crate) struct TextPassPreparedParams {
 pub(crate) struct TextPassPreparedFragment {
     pub(crate) origin: [f32; 2],
     pub(crate) size: [f32; 2],
+    /// Multiplies the color of each glyph in it. A text of one color says it
+    /// here and leaves its glyphs [`UNTINTED`], so they are the same in every
+    /// color.
+    pub(crate) color: [f32; 4],
 }
+
+/// The color that leaves what it multiplies as it is.
+pub(crate) const UNTINTED: [f32; 4] = [1.0; 4];
 
 /// Translations a pass applies to every fragment origin before drawing it,
 /// one after another, so a prepared payload is drawn where its chunk lands
@@ -335,6 +342,7 @@ pub(crate) struct FragmentUniform {
     clip_min: [f32; 2],
     clip_max: [f32; 2],
     _pad: [f32; 2],
+    color: [f32; 4],
 }
 
 #[repr(C)]
@@ -600,6 +608,7 @@ impl PreparedTexts {
                     origin[1] + height * scale_factor,
                 ],
                 _pad: [0.0, 0.0],
+                color: fragment.color,
             }
         });
         let Some(first_fragment) = viewport.push_text_fragments(fragments) else {

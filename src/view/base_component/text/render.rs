@@ -2,7 +2,7 @@
 //! context measure produced. Text draws no selection.
 
 use crate::style::ColorLike;
-use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input_with_color;
+use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::render_pass::text_pass::{TextPassPreparedFragment, TextPassPreparedParams};
 
 use super::Text;
@@ -28,10 +28,9 @@ impl Text {
     /// The immutable source recording reads: owned by an inline formatting
     /// context, or shaped by this Text itself. `None` without one.
     ///
-    /// Either way the glyphs take the drawn color: an IFC shapes them with
-    /// this Text's color as their brush, and an animating color changes the
-    /// drawn one without reshaping.
+    /// Either way the glyphs are shaped without their color.
     fn shadow_text_paint_source(&self) -> Option<ShadowTextPaintSource<'_>> {
+        let color = self.drawn_color().to_rgba_f32();
         if let Some(input) = self.inline_ifc_owned_paint_input() {
             let installed = self.inline_ifc_owned_paint_bounds()?;
             let bounds = super::super::Rect {
@@ -43,7 +42,7 @@ impl Text {
             return Some(ShadowTextPaintSource {
                 bounds,
                 input: self.is_paint_visible().then_some(input),
-                color_override: Some(self.drawn_color().to_rgba_f32()),
+                color,
             });
         }
         let bounds = self.standalone_paint_bounds();
@@ -51,14 +50,14 @@ impl Text {
             return Some(ShadowTextPaintSource {
                 bounds,
                 input: None,
-                color_override: None,
+                color,
             });
         }
         let input = self.shaped_context.as_ref()?.text_pass_paint_input_ref();
         Some(ShadowTextPaintSource {
             bounds,
             input: Some(input),
-            color_override: Some(self.drawn_color().to_rgba_f32()),
+            color,
         })
     }
 
@@ -75,29 +74,25 @@ impl Text {
             }));
         };
         let key = TextPaintKey::new(self, &source, paint_offset);
-        if let Some(memo) = self
-            .paint_memo
-            .borrow()
-            .as_ref()
-            .filter(|memo| memo.key.matches(&key))
-        {
+        let fragments = vec![source.fragment(paint_offset)];
+        let memo = self.paint_memo.borrow();
+        let same_glyphs = memo.as_ref().filter(|memo| memo.key.has_glyphs_of(&key));
+        if let Some(memo) = same_glyphs.filter(|memo| memo.key.matches(&key)) {
             return Some(memo.payload.clone());
         }
-        let fragment = source.fragment(paint_offset);
-        let params = TextPassPreparedParams {
-            staging_input: inline_ifc_paint_input_to_text_pass_staging_input_with_color(
-                input,
-                1.0,
-                0,
-                1.0,
-                source.color_override,
-            )
-            .into(),
-            fragments: vec![fragment],
-            scissor_rect: None,
-            stencil_clip_id: None,
-        };
-        let op = crate::view::paint::PreparedTextOp::new(params)?;
+        let op = match same_glyphs.and_then(|memo| memo.payload.op.as_ref()) {
+            Some(op) => op.with_fragments(fragments),
+            None => crate::view::paint::PreparedTextOp::new(TextPassPreparedParams {
+                staging_input: inline_ifc_paint_input_to_text_pass_staging_input(
+                    input, 1.0, 0, 1.0,
+                )
+                .into(),
+                fragments,
+                scissor_rect: None,
+                stencil_clip_id: None,
+            }),
+        }?;
+        drop(memo);
         let payload = Arc::new(PreparedShadowTextPayload {
             bounds: source.bounds,
             op: Some(op),
@@ -109,32 +104,10 @@ impl Text {
         Some(payload)
     }
 
-    /// Staging input for the prepared glyph pass, built from the shaped
-    /// context measure installed. Live color is injected here so color
-    /// changes repaint without reshaping.
+    /// What recording this Text draws.
     #[cfg(test)]
-    fn shaped_staging_input(
-        &self,
-        opacity: f32,
-    ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
-        let context = self.shaped_context.as_ref()?;
-        let paint_input = context.text_pass_paint_input_ref();
-        Some(
-            inline_ifc_paint_input_to_text_pass_staging_input_with_color(
-                &paint_input,
-                opacity,
-                0,
-                1.0,
-                Some(self.drawn_color().to_rgba_f32()),
-            ),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn shaped_staging_input_for_test(
-        &self,
-    ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
-        self.shaped_staging_input(self.opacity.clamp(0.0, 1.0))
+    pub(crate) fn recorded_op_for_test(&self) -> Option<crate::view::paint::PreparedTextOp> {
+        self.prepared_shadow_text_payload([0.0; 2])?.op.clone()
     }
 
     #[cfg(test)]
@@ -154,7 +127,7 @@ pub(super) struct PreparedShadowTextPayload {
 pub(super) struct ShadowTextPaintSource<'a> {
     pub(super) bounds: super::super::Rect,
     input: Option<&'a crate::view::inline_formatting_context::InlineIfcTextPassPaintInput>,
-    pub(super) color_override: Option<[f32; 4]>,
+    pub(super) color: [f32; 4],
 }
 
 impl ShadowTextPaintSource<'_> {
@@ -165,6 +138,7 @@ impl ShadowTextPaintSource<'_> {
                 self.bounds.y + paint_offset[1],
             ],
             size: [self.bounds.width, self.bounds.height],
+            color: self.color,
         }
     }
 }

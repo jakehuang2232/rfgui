@@ -2105,10 +2105,9 @@ fn first_text_color_bits(artifact: &RecordedFrame) -> [u32; 4] {
         .find_map(|op| match op {
             PaintOp::PreparedText(op) => op
                 .params
-                .staging_input
-                .glyphs
+                .fragments
                 .first()
-                .map(|glyph| glyph.paint.color.map(f32::to_bits)),
+                .map(|fragment| fragment.color.map(f32::to_bits)),
             PaintOp::DrawRect(_) => None,
             PaintOp::PreparedInlineIfcDecoration(_)
             | PaintOp::PreparedShadow(_)

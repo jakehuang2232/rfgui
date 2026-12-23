@@ -1120,14 +1120,23 @@ pub(crate) fn recascade_text_subtree(
     ctx: ApplyContext<'_>,
     root_key: NodeKey,
 ) {
-    use crate::view::base_component::Element;
+    use crate::view::base_component::{Element, ElementTrait, Text};
+    use crate::view::node_arena::NodeChange;
     use crate::view::renderer_adapter::{StyleCascadeContext, style_cascade_at_parent};
 
     fn walk(arena: &mut NodeArena, inherited: &StyleCascadeContext, key: NodeKey) {
         // Phase 3: cascade replay goes through `ElementTrait::apply_inherited`.
-        arena.mutate_element_with_invalidation(key, |element, cx| {
-            element.apply_inherited(inherited);
-            cx.invalidate(element.local_dirty_flags());
+        arena.mutate_element_classified(key, |element| {
+            if let Some(text) = element.as_any_mut().downcast_mut::<Text>() {
+                text.classify_change(|text| ElementTrait::apply_inherited(text, inherited))
+            } else if let Some(element) = element.as_any_mut().downcast_mut::<Element>() {
+                element
+                    .take_inherited(inherited)
+                    .then_some(NodeChange::Mutation)
+            } else {
+                element.apply_inherited(inherited);
+                Some(NodeChange::Mutation)
+            }
         });
         let children = arena.children_of(key);
         if children.is_empty() {

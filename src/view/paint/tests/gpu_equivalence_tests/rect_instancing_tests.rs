@@ -192,7 +192,11 @@ pub(super) fn text_params(
     assert!(!staging_input.glyphs.is_empty());
     TextPassPreparedParams {
         staging_input: staging_input.into(),
-        fragments: vec![TextPassPreparedFragment { origin, size }],
+        fragments: vec![TextPassPreparedFragment {
+            origin,
+            size,
+            color: crate::view::render_pass::text_pass::UNTINTED,
+        }],
         scissor_rect: None,
         stencil_clip_id: None,
     }

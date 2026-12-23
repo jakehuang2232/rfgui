@@ -147,25 +147,6 @@ pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input(
     fragment_index: u32,
     scale_factor: f32,
 ) -> TextPassPreparedStagingInput {
-    inline_ifc_paint_input_to_text_pass_staging_input_with_color(
-        input,
-        opacity,
-        fragment_index,
-        scale_factor,
-        None,
-    )
-}
-
-/// Like [`inline_ifc_paint_input_to_text_pass_staging_input`], overriding
-/// every glyph's paint color. Standalone Text keeps its brush out of the
-/// shaping cache key and injects the live color here instead.
-pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input_with_color(
-    input: &InlineIfcTextPassPaintInput,
-    opacity: f32,
-    fragment_index: u32,
-    scale_factor: f32,
-    color_override: Option<[f32; 4]>,
-) -> TextPassPreparedStagingInput {
     TextPassPreparedStagingInput {
         scale_factor,
         glyphs: input
@@ -173,15 +154,12 @@ pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input_with_color(
             .iter()
             .map(|glyph| {
                 let raster = inline_ifc_glyph_to_text_pass_raster_input(input, glyph);
-                let mut paint = inline_ifc_glyph_to_text_pass_paint_input(
+                let paint = inline_ifc_glyph_to_text_pass_paint_input(
                     input,
                     glyph,
                     opacity,
                     fragment_index,
                 );
-                if let Some(color) = color_override {
-                    paint.color = color;
-                }
                 TextPassPreparedStagingGlyphInput { raster, paint }
             })
             .collect(),

@@ -4105,56 +4105,26 @@ fn inline_ifc_plan_of_same_shape<'a>(
         .map(|install| install.plan.as_slice())
 }
 
-/// The plan of `installed` repainted for `candidate`, when the two share
-/// their shape and the plan installs only text, at the nodes `collected`
-/// lists. Everything such a plan holds follows from the shape except each
-/// payload's brush, which the paint key of `candidate` gives. A span or an
-/// atomic box reads the shaped context, so their plans are built in full.
-fn repainted_inline_ifc_text_plan(
+/// The plan of `installed`, when it was shaped with what `candidate` holds and
+/// installs only text, at the nodes `collected` lists. All of such a plan
+/// follows from the shape. A span or an atomic box reads more than that, so
+/// their plans are built in full.
+fn kept_inline_ifc_text_plan(
     installed: &ElementInlineIfcRootInstall,
     candidate: &InlineIfcCacheKey,
     collected: &ElementInlineIfcMetadataCollectorOutput,
     root_key: NodeKey,
 ) -> Option<Vec<InlineIfcNodeInstallOp>> {
     let same_shape_plan = inline_ifc_plan_of_same_shape(Some(installed), candidate)?;
-    let repaints = installed.cache_key.paint != candidate.paint;
     let mut nodes = collected
         .node_order
         .iter()
         .copied()
         .filter(|&node_key| node_key != root_key);
-    let mut brushes = candidate.paint.top_level_text_brushes();
-    let plan = same_shape_plan
-        .iter()
-        .map(|op| {
-            let InlineIfcNodeInstallOp::Text {
-                node_key,
-                lines,
-                paint_input,
-                paint_bounds,
-            } = op
-            else {
-                return None;
-            };
-            let (source, brush) = brushes.next()?;
-            if nodes.next() != Some(*node_key)
-                || collected.source_for_node(*node_key) != Some(source)
-            {
-                return None;
-            }
-            Some(InlineIfcNodeInstallOp::Text {
-                node_key: *node_key,
-                lines: lines.clone(),
-                paint_input: if repaints {
-                    Arc::new(paint_input.painted_with(source, brush)?)
-                } else {
-                    paint_input.clone()
-                },
-                paint_bounds: *paint_bounds,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (nodes.next().is_none() && brushes.next().is_none()).then_some(plan)
+    let same_nodes = same_shape_plan.iter().all(|op| {
+        matches!(op, InlineIfcNodeInstallOp::Text { node_key, .. } if nodes.next() == Some(*node_key))
+    });
+    (same_nodes && nodes.next().is_none()).then(|| same_shape_plan.to_vec())
 }
 
 /// The lines of the text node shaped as `source`, and the bounds of its
@@ -4836,7 +4806,7 @@ fn inline_ifc_style_from_text_metadata(
         font_size: metadata.font_size,
         line_height: metadata.line_height,
         font_weight: metadata.font_weight,
-        brush: metadata.brush,
+        brush: TextInlineIfcStyleMetadata::BRUSH,
         font_families: metadata.font_families.into(),
         vertical_align: metadata.vertical_align,
     }
@@ -5124,8 +5094,7 @@ impl Element {
         if self.last_layout_placement != Some(placement) {
             return true;
         }
-        let self_dirty_mask = DirtyPassMask::LAYOUT.union(DirtyPassMask::PAINT);
-        if self.dirty_flags.intersects(self_dirty_mask) {
+        if self.dirty_flags.intersects(DirtyPassMask::LAYOUT) {
             return true;
         }
         // The placement gate that runs just before this one already
@@ -5133,7 +5102,28 @@ impl Element {
         // recording another round of gate candidates.
         self.children
             .iter()
-            .any(|&child_key| arena.subtree_dirty_intersects(child_key, self_dirty_mask))
+            .any(|&child_key| arena.subtree_dirty_intersects(child_key, DirtyPassMask::LAYOUT))
+            || self.inline_ifc_paint_is_dirty(arena)
+    }
+
+    /// Whether anything the install holds of how its subtree is painted may
+    /// have changed. It holds the boxes of spans, and nothing of a Text, whose
+    /// glyphs take their color where they are drawn.
+    fn inline_ifc_paint_is_dirty(&self, arena: &NodeArena) -> bool {
+        fn is_dirty(arena: &NodeArena, key: NodeKey) -> bool {
+            arena.subtree_dirty_intersects(key, DirtyPassMask::PAINT)
+                && arena.get(key).is_none_or(|node| {
+                    !node.element.as_any().is::<Text>()
+                        && (node
+                            .element
+                            .local_dirty_flags()
+                            .union(arena.arena_local_dirty(key))
+                            .intersects(DirtyPassMask::PAINT)
+                            || node.children().iter().any(|&child| is_dirty(arena, child)))
+                })
+        }
+        self.dirty_flags.intersects(DirtyPassMask::PAINT)
+            || self.children.iter().any(|&child| is_dirty(arena, child))
     }
 
     /// The inline IFC root pipeline, run after `place_self`: shape (or
@@ -5163,11 +5153,7 @@ impl Element {
         // `inline_ifc_layout_call_site_dirty_gate`; do not turn that wake-up
         // into a pure-move reuse of paint packages captured before the style
         // change.  The subtree cache was refreshed immediately before place.
-        let paint_clean = !self.dirty_flags.intersects(DirtyPassMask::PAINT)
-            && self
-                .children
-                .iter()
-                .all(|&child_key| !arena.subtree_dirty_intersects(child_key, DirtyPassMask::PAINT));
+        let paint_clean = !self.inline_ifc_paint_is_dirty(arena);
 
         // 1. Measure stashed a fresh plan this frame (content/size changed):
         //    consume it.
@@ -5414,12 +5400,10 @@ impl Element {
             ),
             self,
         )?;
-        // Only the plan carries colors, so new ones leave the shaped context,
-        // and the paint key it was cached under, as they are.
         if let Some(installed) = installed {
             let cache_key = collected.root_source.cache_key();
             if let Some(plan) =
-                repainted_inline_ifc_text_plan(installed, &cache_key, &collected, root_key)
+                kept_inline_ifc_text_plan(installed, &cache_key, &collected, root_key)
             {
                 return Some((
                     cache_key,
@@ -5912,6 +5896,56 @@ impl Element {
             staged.paint.local_pos[1] -= top_offset;
         }
         Some(staging_input)
+    }
+
+    /// Takes over the values an Element keeps of what it inherits, where its
+    /// style sets none. Returns whether that changed any.
+    pub(crate) fn take_inherited(
+        &mut self,
+        inherited: &crate::view::renderer_adapter::StyleCascadeContext,
+    ) -> bool {
+        use crate::style::{LineHeight, ParsedValue, PropertyId};
+
+        let line_height = inherited.inherited_line_height();
+        let values = [
+            (
+                PropertyId::LineHeight,
+                line_height.map(|value| ParsedValue::LineHeight(LineHeight::new(value))),
+            ),
+            (
+                PropertyId::VerticalAlign,
+                inherited
+                    .inherited_vertical_align()
+                    .map(ParsedValue::VerticalAlign),
+            ),
+            (
+                PropertyId::Cursor,
+                inherited.inherited_cursor().map(ParsedValue::Cursor),
+            ),
+            (
+                PropertyId::TextWrap,
+                inherited.inherited_text_wrap().map(ParsedValue::TextWrap),
+            ),
+        ];
+        let mut changed = false;
+        for (property, value) in values {
+            if self.parsed_style.get(property) == value.as_ref()
+                || self.text_cascade_style().get(property).is_some()
+            {
+                continue;
+            }
+            match value {
+                Some(value) => self.parsed_style.insert(property, value),
+                None => {
+                    let _ = self.parsed_style.remove(property);
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.recompute_style();
+        }
+        changed
     }
 
     fn is_fragmentable_inline_element(&self) -> bool {
@@ -6776,72 +6810,7 @@ impl ElementTrait for Element {
     }
 
     fn apply_inherited(&mut self, inherited: &crate::view::renderer_adapter::StyleCascadeContext) {
-        use crate::style::{LineHeight, ParsedValue, PropertyId};
-
-        let authored = self.text_cascade_style();
-        let mut next = self.parsed_style.clone();
-        let mut changed = false;
-
-        if authored.get(PropertyId::LineHeight).is_none() {
-            let next_value = inherited
-                .inherited_line_height()
-                .map(|lh| ParsedValue::LineHeight(LineHeight::new(lh)));
-            if next.get(PropertyId::LineHeight) != next_value.as_ref() {
-                match next_value {
-                    Some(value) => next.insert(PropertyId::LineHeight, value),
-                    None => {
-                        let _ = next.remove(PropertyId::LineHeight);
-                    }
-                }
-                changed = true;
-            }
-        }
-
-        if authored.get(PropertyId::VerticalAlign).is_none() {
-            let next_value = inherited
-                .inherited_vertical_align()
-                .map(ParsedValue::VerticalAlign);
-            if next.get(PropertyId::VerticalAlign) != next_value.as_ref() {
-                match next_value {
-                    Some(value) => next.insert(PropertyId::VerticalAlign, value),
-                    None => {
-                        let _ = next.remove(PropertyId::VerticalAlign);
-                    }
-                }
-                changed = true;
-            }
-        }
-
-        if authored.get(PropertyId::Cursor).is_none() {
-            let next_value = inherited.inherited_cursor().map(ParsedValue::Cursor);
-            if next.get(PropertyId::Cursor) != next_value.as_ref() {
-                match next_value {
-                    Some(value) => next.insert(PropertyId::Cursor, value),
-                    None => {
-                        let _ = next.remove(PropertyId::Cursor);
-                    }
-                }
-                changed = true;
-            }
-        }
-
-        if authored.get(PropertyId::TextWrap).is_none() {
-            let next_value = inherited.inherited_text_wrap().map(ParsedValue::TextWrap);
-            if next.get(PropertyId::TextWrap) != next_value.as_ref() {
-                match next_value {
-                    Some(value) => next.insert(PropertyId::TextWrap, value),
-                    None => {
-                        let _ = next.remove(PropertyId::TextWrap);
-                    }
-                }
-                changed = true;
-            }
-        }
-
-        if changed {
-            self.parsed_style = next;
-            self.recompute_style();
-        }
+        self.take_inherited(inherited);
     }
 
     fn child_style_cascade(

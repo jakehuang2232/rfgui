@@ -1256,21 +1256,19 @@ fn pass_inherited_color(
     color: Option<crate::style::Color>,
 ) {
     for child in arena.children_of(key) {
-        let descend = arena
-            .mutate_element_with_invalidation(child, |element, cx| {
-                if let Some(text) = element.as_any_mut().downcast_mut::<Text>() {
-                    text.set_inherited_color_override(color);
-                    cx.invalidate(element.local_dirty_flags());
-                    return false;
-                }
-                element
-                    .as_any()
-                    .downcast_ref::<Element>()
-                    .is_some_and(|element| {
-                        !element.sets_text_cascade_property(crate::style::PropertyId::Color)
-                    })
-            })
-            .unwrap_or(false);
+        let mut descend = false;
+        arena.mutate_element_classified(child, |element| {
+            if let Some(text) = element.as_any_mut().downcast_mut::<Text>() {
+                return text.classify_change(|text| text.set_inherited_color_override(color));
+            }
+            descend = element
+                .as_any()
+                .downcast_ref::<Element>()
+                .is_some_and(|element| {
+                    !element.sets_text_cascade_property(crate::style::PropertyId::Color)
+                });
+            None
+        });
         if descend {
             pass_inherited_color(arena, child, color);
         }
@@ -1368,15 +1366,19 @@ fn set_arena_dirty_style_field_by_id(
         return false;
     }
 
+    if arena
+        .get(target_key)
+        .is_some_and(|node| node.element.as_any().is::<Text>())
+    {
+        let mut applied = false;
+        arena.mutate_element_classified(target_key, |element| {
+            let text = element.as_any_mut().downcast_mut::<Text>()?;
+            text.classify_change(|text| applied = text.set_style_transition_sample(field, value))
+        });
+        return applied;
+    }
     let applied = arena
         .mutate_element_with_invalidation(target_key, |element, cx| {
-            if let Some(text) = element.as_any_mut().downcast_mut::<Text>() {
-                if !text.set_style_transition_sample(field, value) {
-                    return false;
-                }
-                cx.invalidate(element.local_dirty_flags());
-                return true;
-            }
             let Some(element) = element.as_any_mut().downcast_mut::<Element>() else {
                 return false;
             };

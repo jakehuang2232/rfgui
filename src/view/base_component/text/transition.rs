@@ -9,6 +9,7 @@ use crate::view::base_component::{
 };
 
 use super::Text;
+use crate::view::node_arena::NodeChange;
 
 /// The drawn values a style change transitions from.
 pub(super) struct TextTransitionSnapshot {
@@ -152,6 +153,22 @@ impl Text {
         if self.inherited_color_override != color {
             self.inherited_color_override = color;
             self.mark_drawn_color_dirty();
+        }
+    }
+
+    /// Runs `change`, which marks dirty whatever it changes, and says what
+    /// that amounts to.
+    pub(crate) fn classify_change(&mut self, change: impl FnOnce(&mut Self)) -> Option<NodeChange> {
+        let before = std::mem::replace(&mut self.dirty_flags, DirtyFlags::NONE);
+        change(self);
+        let added = self.dirty_flags;
+        self.dirty_flags = before.union(added);
+        if added.is_empty() {
+            None
+        } else if DirtyFlags::PAINT.contains(added) {
+            Some(NodeChange::Repaint)
+        } else {
+            Some(NodeChange::Mutation)
         }
     }
 

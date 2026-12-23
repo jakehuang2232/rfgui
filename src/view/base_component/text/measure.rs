@@ -44,7 +44,7 @@ fn shape_text_context(
             font_size,
             line_height,
             font_weight,
-            brush: [0, 0, 0, 255],
+            brush: super::TextInlineIfcStyleMetadata::BRUSH,
             font_families: Arc::from(font_families),
             vertical_align: crate::style::VerticalAlign::Baseline,
         }),

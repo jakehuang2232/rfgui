@@ -162,9 +162,14 @@ pub(crate) struct TextInlineIfcStyleMetadata {
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) font_weight: u16,
-    pub(crate) brush: [u8; 4],
     pub(crate) font_families: Vec<String>,
     pub(crate) vertical_align: crate::style::VerticalAlign,
+}
+
+impl TextInlineIfcStyleMetadata {
+    /// What a Text is shaped with, whatever its color: that is given to its
+    /// glyphs where they are drawn.
+    pub(crate) const BRUSH: [u8; 4] = [255; 4];
 }
 
 pub(crate) use self::profile::{

@@ -59,20 +59,21 @@ fn text_records_one_prepared_text_op_from_shaped_context() {
         .shaped_context_for_test()
         .expect("measure should install a shaped context")
         .clone();
-    let staging = text
-        .shaped_staging_input_for_test()
+    let op = text
+        .recorded_op_for_test()
         .expect("placed Text should stage glyphs");
     assert_eq!(
-        staging.glyphs.len(),
+        op.params.staging_input.glyphs.len(),
         context.text_pass_paint_input().glyphs.len(),
         "render must stage exactly the glyphs of the measure-shaped context"
     );
+    assert_eq!(op.params.fragments[0].color, text.color.to_rgba_f32());
     assert!(
-        staging
+        op.params
+            .staging_input
             .glyphs
             .iter()
-            .all(|glyph| glyph.paint.color == text.color.to_rgba_f32()),
-        "live color must be injected at bridge time"
+            .all(|glyph| glyph.paint.color == crate::view::render_pass::text_pass::UNTINTED)
     );
 
     assert_eq!(recorded_text_op_count_for_read_only_ifc_test(text), 1);
@@ -97,10 +98,12 @@ fn text_align_shifts_glyphs_and_caret_consistently() {
         let mut text = Text::new(0.0, 0.0, 220.0, 40.0, "align me");
         text.set_text_align(align);
         place_text_for_read_only_ifc_test(&mut text, 220.0, 120.0);
-        let staging = text
-            .shaped_staging_input_for_test()
+        let op = text
+            .recorded_op_for_test()
             .expect("aligned Text should stage glyphs");
-        let min_glyph_x = staging
+        let min_glyph_x = op
+            .params
+            .staging_input
             .glyphs
             .iter()
             .map(|glyph| glyph.paint.local_pos[0])
@@ -126,38 +129,17 @@ fn text_align_shifts_glyphs_and_caret_consistently() {
 
 #[test]
 fn text_color_change_repaints_without_reshaping() {
-    let mut a = arena();
-    let mut text = Text::from_content("recolor me");
-    let constraints = LayoutConstraints {
-        max_width: 200.0,
-        max_height: 60.0,
-        viewport_width: 200.0,
-        viewport_height: 60.0,
-        percent_base_width: Some(200.0),
-        percent_base_height: Some(60.0),
-    };
-    text.measure(constraints, &mut a);
-    let before = text
-        .shaped_context_for_test()
-        .expect("shaped context installed")
-        .clone();
+    let mut text = Text::new(0.0, 0.0, 200.0, 60.0, "recolor me");
+    place_text_for_read_only_ifc_test(&mut text, 200.0, 60.0);
+    let before = text.recorded_op_for_test().expect("recorded text");
 
     text.set_color(Color::rgba(200, 30, 30, 255));
-    text.measure(constraints, &mut a);
-    let after = text
-        .shaped_context_for_test()
-        .expect("shaped context installed")
-        .clone();
+    place_text_for_read_only_ifc_test(&mut text, 200.0, 60.0);
+    let after = text.recorded_op_for_test().expect("recorded text");
     assert!(
-        std::sync::Arc::ptr_eq(&before, &after),
-        "color change must not reshape the text"
+        std::sync::Arc::ptr_eq(&before.params.staging_input, &after.params.staging_input),
+        "the glyphs are the same in every color"
     );
-    let staging = text.shaped_staging_input_for_test().expect("staged glyphs");
-    assert!(
-        staging
-            .glyphs
-            .iter()
-            .all(|glyph| glyph.paint.color == text.color.to_rgba_f32()),
-        "staged glyphs must carry the new color"
-    );
+    assert_ne!(before, after);
+    assert_eq!(after.params.fragments[0].color, text.color.to_rgba_f32());
 }

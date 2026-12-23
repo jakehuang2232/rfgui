@@ -30,7 +30,7 @@ pub(super) struct TextPaintKey {
     source: TextPaintSource,
     bounds: [u32; 4],
     offset: [u32; 2],
-    color: Option<[u32; 4]>,
+    color: [u32; 4],
 }
 
 impl TextPaintKey {
@@ -49,17 +49,22 @@ impl TextPaintKey {
             },
             bounds: [bounds.x, bounds.y, bounds.width, bounds.height].map(f32::to_bits),
             offset: offset.map(f32::to_bits),
-            color: source.color_override.map(|color| color.map(f32::to_bits)),
+            color: source.color.map(f32::to_bits),
+        }
+    }
+
+    /// Whether `other` differs at most in where and in what color the glyphs
+    /// are drawn.
+    pub(super) fn has_glyphs_of(&self, other: &Self) -> bool {
+        match (&self.source, &other.source) {
+            (TextPaintSource::Standalone(a), TextPaintSource::Standalone(b)) => Arc::ptr_eq(a, b),
+            (TextPaintSource::Owned(a), TextPaintSource::Owned(b)) => Arc::ptr_eq(a, b),
+            _ => false,
         }
     }
 
     pub(super) fn matches(&self, other: &Self) -> bool {
-        let same_source = match (&self.source, &other.source) {
-            (TextPaintSource::Standalone(a), TextPaintSource::Standalone(b)) => Arc::ptr_eq(a, b),
-            (TextPaintSource::Owned(a), TextPaintSource::Owned(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        same_source
+        self.has_glyphs_of(other)
             && self.bounds == other.bounds
             && self.offset == other.offset
             && self.color == other.color

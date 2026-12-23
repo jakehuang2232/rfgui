@@ -131,7 +131,6 @@ impl Text {
             font_size: self.font_size,
             line_height: self.line_height,
             font_weight: self.font_weight,
-            brush: self.drawn_color().to_rgba_u8(),
             font_families: self.font_families.clone(),
             vertical_align: self.vertical_align,
         }

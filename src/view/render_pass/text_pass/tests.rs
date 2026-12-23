@@ -207,6 +207,7 @@ fn cached_input_fixture() -> std::sync::Arc<TextPassPreparedParams> {
         fragments: vec![TextPassPreparedFragment {
             origin: [0.; 2],
             size: [40.; 2],
+            color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,
         stencil_clip_id: None,

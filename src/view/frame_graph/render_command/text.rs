@@ -23,10 +23,9 @@ impl RenderCommandKind for Texts {
 
     fn defect(text: &DrawText, _textures: &[TextureDesc]) -> Option<&'static str> {
         geometry_defect(
-            text.params
-                .fragments
-                .iter()
-                .flat_map(|TextPassPreparedFragment { origin, size }| origin.iter().chain(size)),
+            text.params.fragments.iter().flat_map(
+                |TextPassPreparedFragment { origin, size, .. }| origin.iter().chain(size),
+            ),
         )
     }
 

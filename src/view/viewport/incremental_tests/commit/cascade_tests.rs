@@ -545,10 +545,8 @@ fn incremental_commit_recascades_through_an_element_with_values_of_its_own() {
     let children = arena.children_of(root_key);
     let inherited = |key| {
         let text = crate::view::test_support::get_element::<TextHost>(arena, key);
-        let (_, input) = text
-            .inline_ifc_owned_paint_geometry_for_test()
-            .expect("text the element lays out");
-        (text.font_size(), input.batches[0].color())
+        let op = text.recorded_op_for_test().expect("placed text");
+        (text.font_size(), op.params.fragments[0].color)
     };
     assert_eq!(
         inherited(arena.children_of(children[0])[0]),

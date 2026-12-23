@@ -10,6 +10,7 @@ struct FragmentUniform {
     clip_min: vec2<f32>,
     clip_max: vec2<f32>,
     _pad: vec2<f32>,
+    color: vec4<f32>,
 }
 
 // Glyph positions often land on a pixel boundary, and the same position
@@ -74,7 +75,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, glyph: GlyphInstance) -> Vs
     var out: VsOut;
     out.position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
     out.uv = glyph.uv_min + (glyph.uv_max - glyph.uv_min) * corner;
-    out.color = glyph.color;
+    out.color = glyph.color * fragment.color;
     out.opacity = glyph.opacity;
     out.pixel = pixel;
     out.clip_min = fragment.clip_min;

@@ -105,6 +105,8 @@ pub struct Node {
     element: RefCell<Box<dyn ElementTrait>>,
     mutation_revision: Cell<u64>,
     subtree_mutation_revision: Cell<u64>,
+    /// `subtree_mutation_revision` leaving out [`NodeChange::Repaint`].
+    subtree_property_revision: Cell<u64>,
     /// Last rigid move of this node's placed geometry with an ancestor
     /// (`NodeArena::note_translation`). Not a mutation: relative observations
     /// survive it.
@@ -183,6 +185,7 @@ impl Node {
             element: RefCell::new(element),
             mutation_revision: Cell::new(0),
             subtree_mutation_revision: Cell::new(0),
+            subtree_property_revision: Cell::new(0),
             translation_revision: Cell::new(0),
             subtree_translation_revision: Cell::new(0),
             subtree_move_revision: Cell::new(0),
@@ -272,6 +275,10 @@ pub(crate) enum NodeChange {
     /// its subtree; nothing a recording of the node reads changed. Its
     /// descendants report their own changes.
     Move,
+    /// A mutation of nothing but what the node draws of its own, such as the
+    /// color of a text: its place, its children and the properties it has or
+    /// hands down stayed.
+    Repaint,
 }
 
 /// Cached subtree metadata for future placement replay eligibility checks.
@@ -1537,6 +1544,7 @@ impl NodeArena {
             Some(NodeChange::Mutation) => self.note_mutation(key),
             Some(NodeChange::Translation) => self.note_translation(key),
             Some(NodeChange::Move) => self.note_move(key),
+            Some(NodeChange::Repaint) => self.note_repaint(key),
             None => {}
         }
     }
@@ -1610,6 +1618,26 @@ impl NodeArena {
             self.repair_cached_subtree_dirty_ancestors(key);
         }
         result
+    }
+
+    /// [`Self::mutate_element_with_invalidation`] for a callback that says
+    /// afterwards how it changed the node. The arena takes over the dirty bits
+    /// the element is left with, unless nothing changed.
+    pub(crate) fn mutate_element_classified(
+        &mut self,
+        key: NodeKey,
+        f: impl FnOnce(&mut dyn ElementTrait) -> Option<NodeChange>,
+    ) {
+        let outcome = self.with_element_taken_classified(key, |element, _| {
+            let change = f(element.as_mut());
+            let flags = element.local_dirty_flags();
+            // Marking it dirty notes the change.
+            ((change, flags), change.filter(|_| flags.is_empty()))
+        });
+        if let Some((Some(change), flags)) = outcome {
+            self.mark_dirty_noting(key, flags, change);
+            self.repair_cached_subtree_dirty_ancestors(key);
+        }
     }
 
     /// Read-side variant of [`Self::mutate_element_with_invalidation`].

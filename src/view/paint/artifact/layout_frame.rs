@@ -126,18 +126,11 @@ impl PreparedTextIdentity {
             return None;
         }
         let fragments = translated_all(&self.fragments, |fragment| {
-            let origin_bits = point(fragment.origin_bits)?;
-            let [x, y] = origin_bits.map(f32::from_bits);
-            fragment
-                .local_extent_bits
-                .iter()
-                .flatten()
-                .map(|local| local.map(f32::from_bits))
-                .all(|[dx, dy]| (x + dx).is_finite() && (y + dy).is_finite())
-                .then_some(PreparedTextFragmentIdentity {
-                    origin_bits,
-                    ..*fragment
-                })
+            let fragment = PreparedTextFragmentIdentity {
+                origin_bits: point(fragment.origin_bits)?,
+                ..*fragment
+            };
+            fragment.holds_its_glyphs().then_some(fragment)
         })?;
         Some(Self {
             fragments,

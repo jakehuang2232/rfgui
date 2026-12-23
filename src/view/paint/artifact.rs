@@ -906,6 +906,20 @@ impl PreparedTextOp {
         Some(Self { params, identity })
     }
 
+    /// The same glyphs in `fragments`, which are where and in what color this
+    /// draws them. `None` unless they are as many as before and hold them.
+    pub(crate) fn with_fragments(&self, fragments: Vec<TextPassPreparedFragment>) -> Option<Self> {
+        Some(Self {
+            identity: self.identity.with_fragments(&fragments)?,
+            params: Arc::new(TextPassPreparedParams {
+                staging_input: self.params.staging_input.clone(),
+                fragments,
+                scissor_rect: self.params.scissor_rect,
+                stencil_clip_id: self.params.stencil_clip_id,
+            }),
+        })
+    }
+
     pub(crate) fn frozen_identity(&self) -> PreparedTextIdentity {
         self.identity.clone()
     }
@@ -1703,6 +1717,7 @@ impl Eq for PreparedTextIdentity {}
 struct PreparedTextFragmentIdentity {
     origin_bits: [u32; 2],
     size_bits: [u32; 2],
+    color_bits: [u32; 4],
     /// The least and greatest local glyph position on each axis, or `None`
     /// when no glyph is in this fragment. Derived from the glyphs, so it adds
     /// nothing to equality; it lets a translation be checked per fragment.
@@ -1710,21 +1725,37 @@ struct PreparedTextFragmentIdentity {
 }
 
 impl PreparedTextFragmentIdentity {
+    /// Whether every glyph in it is somewhere finite.
+    fn holds_its_glyphs(&self) -> bool {
+        let [x, y] = self.origin_bits.map(f32::from_bits);
+        self.local_extent_bits
+            .iter()
+            .flatten()
+            .map(|local| local.map(f32::from_bits))
+            .all(|[dx, dy]| (x + dx).is_finite() && (y + dy).is_finite())
+    }
+
     fn from_fragment(fragment: &TextPassPreparedFragment) -> Option<Self> {
         if fragment.origin.iter().any(|value| !value.is_finite())
             || fragment
                 .size
                 .iter()
                 .any(|value| !value.is_finite() || *value <= 0.0)
+            || !fragment.color.iter().all(is_unit)
         {
             return None;
         }
         Some(PreparedTextFragmentIdentity {
             origin_bits: fragment.origin.map(f32::to_bits),
             size_bits: fragment.size.map(f32::to_bits),
+            color_bits: fragment.color.map(f32::to_bits),
             local_extent_bits: None,
         })
     }
+}
+
+fn is_unit(value: &f32) -> bool {
+    (0.0..=1.0).contains(value)
 }
 
 /// Whether an identity may hold `glyph`, which is in one of `fragments`.
@@ -1733,7 +1764,6 @@ fn is_valid_text_glyph(
     fragments: &[TextPassPreparedFragment],
 ) -> bool {
     let TextPassPreparedStagingGlyphInput { raster, paint } = glyph;
-    let is_unit = |value: &f32| value.is_finite() && (0.0..=1.0).contains(value);
     raster.font_data.as_ref().is_some_and(|font_data| {
         font_data.data.id() == raster.font_data_id && font_data.index == raster.font_index
     }) && raster.glyph_id <= u16::MAX as u32
@@ -1751,6 +1781,25 @@ fn is_valid_text_glyph(
 }
 
 impl PreparedTextIdentity {
+    fn with_fragments(&self, fragments: &[TextPassPreparedFragment]) -> Option<Self> {
+        if fragments.len() != self.fragments.len() {
+            return None;
+        }
+        let fragments = std::iter::zip(fragments, self.fragments.iter())
+            .map(|(fragment, old)| {
+                let fragment = PreparedTextFragmentIdentity {
+                    local_extent_bits: old.local_extent_bits,
+                    ..PreparedTextFragmentIdentity::from_fragment(fragment)?
+                };
+                fragment.holds_its_glyphs().then_some(fragment)
+            })
+            .collect::<Option<Arc<[_]>>>()?;
+        Some(Self {
+            fragments,
+            ..self.clone()
+        })
+    }
+
     fn valid_header(
         scale_factor: f32,
         glyph_count: usize,

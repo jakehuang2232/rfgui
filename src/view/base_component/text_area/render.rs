@@ -15,7 +15,9 @@ use crate::ui::Rect;
 use crate::view::base_component::DirtyFlags;
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::render_pass::draw_rect_pass::{RectPassParams, RectRenderMode};
-use crate::view::render_pass::text_pass::{TextPassPreparedFragment, TextPassPreparedParams};
+use crate::view::render_pass::text_pass::{
+    TextPassPreparedFragment, TextPassPreparedParams, UNTINTED,
+};
 
 use super::TextArea;
 use super::inline_ifc::TextAreaUnifiedIfcSourceKind;
@@ -381,7 +383,11 @@ impl TextArea {
             ]);
         payload.glyph_op = crate::view::paint::PreparedTextOp::new(TextPassPreparedParams {
             staging_input: staging_input.into(),
-            fragments: vec![TextPassPreparedFragment { origin, size }],
+            fragments: vec![TextPassPreparedFragment {
+                origin,
+                size,
+                color: UNTINTED,
+            }],
             scissor_rect: None,
             stencil_clip_id: None,
         });
