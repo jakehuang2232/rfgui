@@ -121,7 +121,7 @@ impl FrameGraph {
                     ResourceHandle::Texture(handle) => self
                         .textures
                         .get(handle.0 as usize)
-                        .map(|desc| AllocationDesc::Texture(SlotDesc::new(desc))),
+                        .map(|desc| AllocationDesc::Texture(SlotDesc::new(desc, span.is_scratch))),
                     ResourceHandle::Buffer(BufferHandle(id)) => self
                         .buffers
                         .get(id as usize)
@@ -175,6 +175,7 @@ fn plan_allocations(input: &AllocationInput<'_>) -> CompiledGraph {
             texture_allocations.push(TextureAllocation {
                 allocation_id,
                 textures: Vec::new(),
+                is_scratch: desc.is_scratch,
             });
         }
         texture_allocations[index].textures.push(handle);

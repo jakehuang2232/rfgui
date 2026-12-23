@@ -173,7 +173,7 @@ impl PersistentAtlas {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: kind.format(),
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -247,7 +247,7 @@ impl PersistentAtlas {
 
         // Convert this glyph alone through the shared copy helper and
         // upload just its region.
-        let mut pixels = vec![0_u8; w as usize * h as usize * 4];
+        let mut pixels = vec![0_u8; (w * h * kind.texel_bytes()) as usize];
         copy_glyph_to_atlas(kind, image, &mut pixels, w, 0, 0);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -263,7 +263,7 @@ impl PersistentAtlas {
             &pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w * 4),
+                bytes_per_row: Some(w * kind.texel_bytes()),
                 rows_per_image: Some(h),
             },
             wgpu::Extent3d {
@@ -299,8 +299,25 @@ struct TextRendererKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum AtlasKind {
+    /// Coverage alone, which every channel of a glyph would repeat.
     Mask,
     Color,
+}
+
+impl AtlasKind {
+    fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Mask => wgpu::TextureFormat::R8Unorm,
+            Self::Color => wgpu::TextureFormat::Rgba8Unorm,
+        }
+    }
+
+    fn texel_bytes(self) -> u32 {
+        match self {
+            Self::Mask => 1,
+            Self::Color => 4,
+        }
+    }
 }
 
 /// Each fills a 256-byte slot, the largest dynamic offset alignment a device
@@ -1101,7 +1118,7 @@ fn build_transient_atlas(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: atlas_kind.format(),
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -1115,7 +1132,7 @@ fn build_transient_atlas(
         atlas.pixels.as_slice(),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(atlas.width.saturating_mul(4)),
+            bytes_per_row: Some(atlas.width.saturating_mul(atlas_kind.texel_bytes())),
             rows_per_image: Some(atlas.height),
         },
         wgpu::Extent3d {
@@ -1198,7 +1215,8 @@ fn pack_atlas(atlas_kind: AtlasKind, glyphs: &[&PendingGlyphInstance]) -> Packed
     }
     let atlas_height = (y + row_height + PADDING).max(1);
     let atlas_width = atlas_width.max(1);
-    let mut pixels = vec![0_u8; atlas_width as usize * atlas_height as usize * 4];
+    let texel_bytes = atlas_kind.texel_bytes() as usize;
+    let mut pixels = vec![0_u8; atlas_width as usize * atlas_height as usize * texel_bytes];
 
     for (image, &(dst_x, dst_y, _, _)) in unique_images.iter().zip(placements.iter()) {
         copy_glyph_to_atlas(atlas_kind, image, &mut pixels, atlas_width, dst_x, dst_y);
@@ -1244,36 +1262,32 @@ fn copy_glyph_to_atlas(
 ) {
     let width = image.placement.width;
     let height = image.placement.height;
+    let texel_bytes = atlas_kind.texel_bytes() as usize;
     for row in 0..height {
         for col in 0..width {
-            let dst = (((dst_y + row) * atlas_width + dst_x + col) * 4) as usize;
+            let dst = ((dst_y + row) * atlas_width + dst_x + col) as usize * texel_bytes;
+            let Some(texel) = pixels.get_mut(dst..dst + texel_bytes) else {
+                continue;
+            };
+            let index = (row * width + col) as usize;
             match (atlas_kind, image.content) {
                 (AtlasKind::Color, SwashRasterContent::Color) => {
-                    let src = ((row * width + col) * 4) as usize;
-                    if src + 3 < image.data.len() && dst + 3 < pixels.len() {
-                        pixels[dst..dst + 4].copy_from_slice(&image.data[src..src + 4]);
+                    if let Some(color) = image.data.get(index * 4..index * 4 + 4) {
+                        texel.copy_from_slice(color);
                     }
                 }
                 (_, SwashRasterContent::Mask) => {
-                    let src = (row * width + col) as usize;
-                    if src < image.data.len() && dst + 3 < pixels.len() {
-                        let coverage = image.data[src];
-                        pixels[dst] = coverage;
-                        pixels[dst + 1] = coverage;
-                        pixels[dst + 2] = coverage;
-                        pixels[dst + 3] = coverage;
+                    if let Some(&coverage) = image.data.get(index) {
+                        texel.fill(coverage);
                     }
                 }
                 (_, SwashRasterContent::SubpixelMask) => {
-                    let src = ((row * width + col) * 4) as usize;
-                    if src + 3 < image.data.len() && dst + 3 < pixels.len() {
-                        let coverage = image.data[src]
-                            .max(image.data[src + 1])
-                            .max(image.data[src + 2]);
-                        pixels[dst] = coverage;
-                        pixels[dst + 1] = coverage;
-                        pixels[dst + 2] = coverage;
-                        pixels[dst + 3] = image.data[src + 3].max(coverage);
+                    if let Some(&[r, g, b, a]) = image.data.get(index * 4..index * 4 + 4) {
+                        let coverage = r.max(g).max(b);
+                        texel.fill(coverage);
+                        if let [_, _, _, alpha] = texel {
+                            *alpha = a.max(coverage);
+                        }
                     }
                 }
                 (AtlasKind::Mask, SwashRasterContent::Color) => {}

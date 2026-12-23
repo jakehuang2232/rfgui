@@ -18,10 +18,12 @@ pub(super) struct SlotDesc<'a> {
     usage: wgpu::TextureUsages,
     sample_count: u32,
     label: Option<Cow<'a, str>>,
+    /// See `ResourceSpan::is_scratch`.
+    pub(super) is_scratch: bool,
 }
 
 impl<'a> SlotDesc<'a> {
-    pub(super) fn new(desc: &'a TextureDesc) -> Self {
+    pub(super) fn new(desc: &'a TextureDesc, is_scratch: bool) -> Self {
         let (width, height) = transient_extent(desc);
         Self {
             width,
@@ -31,6 +33,7 @@ impl<'a> SlotDesc<'a> {
             usage: desc.usage(),
             sample_count: desc.sample_count(),
             label: desc.label().map(Cow::Borrowed),
+            is_scratch,
         }
     }
 

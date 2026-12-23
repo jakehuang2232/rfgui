@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::render_pass::render_target::MEMORYLESS_USAGES;
 
 /// The device scale factors a viewport accepts: from a 25% browser zoom on a
 /// 1x screen to a 500% zoom on a 3x one.
@@ -28,6 +29,7 @@ impl Viewport {
             self.release_render_resource_caches();
         }
         self.gpu.depth_view = None;
+        self.gpu.scratch_depth_view = None;
         self.gpu.depth_texture = None;
         self.gpu.queue = None;
         self.gpu.device = None;
@@ -434,6 +436,16 @@ impl Viewport {
         };
         let texture = device.create_texture(&desc);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // On other devices the usage gains nothing, or is not even known.
+        let saves_memory = device.adapter_info().transient_saves_memory == Some(true);
+        self.gpu.scratch_depth_view = saves_memory.then(|| {
+            let scratch = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Scratch Depth Texture"),
+                usage: MEMORYLESS_USAGES,
+                ..desc
+            });
+            scratch.create_view(&wgpu::TextureViewDescriptor::default())
+        });
 
         if let Some(old) = self.gpu.depth_texture.take() {
             old.destroy();

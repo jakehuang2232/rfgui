@@ -39,11 +39,16 @@ impl GraphicsPassContext {
     }
 }
 
-/// How every pooled texture may be used, whatever its description asks for.
+/// How every pooled texture may be used, whatever its description asks for,
+/// unless it holds nothing outside of a render pass.
 pub(crate) const RENDER_TARGET_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
     .union(wgpu::TextureUsages::TEXTURE_BINDING)
     .union(wgpu::TextureUsages::COPY_SRC)
     .union(wgpu::TextureUsages::COPY_DST);
+
+/// Of an attachment that render passes neither load nor store.
+pub(crate) const MEMORYLESS_USAGES: wgpu::TextureUsages =
+    wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::TRANSIENT_ATTACHMENT);
 
 struct RenderTargetEntry {
     texture: wgpu::Texture,
@@ -72,6 +77,9 @@ struct RenderTargetCompatibility {
     dimension: wgpu::TextureDimension,
     sample_count: u32,
     label: String,
+    /// It can only be attached, by render passes that neither load nor store
+    /// it, and has no memory where the device can do without.
+    is_memoryless: bool,
 }
 
 impl RenderTargetCompatibility {
@@ -83,6 +91,7 @@ impl RenderTargetCompatibility {
             dimension: desc.dimension(),
             sample_count,
             label: color_texture_label(desc),
+            is_memoryless: false,
         }
     }
 
@@ -95,9 +104,22 @@ impl RenderTargetCompatibility {
             && self.dimension == desc.dimension()
             && self.sample_count == sample_count
             && self.label == color_texture_label_str(desc)
+            && !self.is_memoryless
     }
 
+    fn usages(&self) -> wgpu::TextureUsages {
+        if self.is_memoryless {
+            MEMORYLESS_USAGES
+        } else {
+            RENDER_TARGET_USAGES
+        }
+    }
+
+    /// The pixels that take memory.
     fn pixels(&self) -> u64 {
+        if self.is_memoryless {
+            return 0;
+        }
         u64::from(self.width) * u64::from(self.height)
     }
 }
@@ -426,9 +448,14 @@ impl OffscreenRenderTargetPool {
         desc: TextureDesc,
         msaa_sample_count: u32,
     ) -> Option<RenderTargetBundle> {
-        self.acquire_with(allocation_id, desc, msaa_sample_count, |pool, desc, key| {
-            pool.insert_entry(device, desc, key)
-        })
+        let is_memoryless = false;
+        self.acquire_with(
+            allocation_id,
+            desc,
+            msaa_sample_count,
+            is_memoryless,
+            |pool, desc, key| pool.insert_entry(device, desc, key),
+        )
     }
 
     /// Does what `acquire` does, but catches the errors of creating a
@@ -439,12 +466,19 @@ impl OffscreenRenderTargetPool {
         allocation_id: AllocationId,
         desc: TextureDesc,
         msaa_sample_count: u32,
+        is_memoryless: bool,
     ) -> Option<CreatedRenderTarget> {
         let mut created = None;
-        self.acquire_with(allocation_id, desc, msaa_sample_count, |pool, desc, key| {
-            let target = pool.insert_checked(device, desc, key);
-            created.insert(target).entry_id
-        });
+        self.acquire_with(
+            allocation_id,
+            desc,
+            msaa_sample_count,
+            is_memoryless,
+            |pool, desc, key| {
+                let target = pool.insert_checked(device, desc, key);
+                created.insert(target).entry_id
+            },
+        );
         created
     }
 
@@ -453,6 +487,7 @@ impl OffscreenRenderTargetPool {
         allocation_id: AllocationId,
         desc: TextureDesc,
         msaa_sample_count: u32,
+        is_memoryless: bool,
         insert: impl FnOnce(&mut Self, &TextureDesc, RenderTargetCompatibility) -> u32,
     ) -> Option<RenderTargetBundle> {
         if let Some(entry_id) = self.frame_bindings.get(&allocation_id.0).copied() {
@@ -461,6 +496,7 @@ impl OffscreenRenderTargetPool {
 
         let mut key = RenderTargetCompatibility::from_desc(&desc, msaa_sample_count);
         (key.width, key.height) = transient_extent(&desc);
+        key.is_memoryless = is_memoryless;
         let entry_id = match self.available.get_mut(&key).and_then(Vec::pop) {
             Some(id) => {
                 self.entries.get_mut(&id)?.last_acquired_epoch = self.frame_epoch;
@@ -655,7 +691,7 @@ impl OffscreenRenderTargetPool {
             sample_count: 1,
             dimension,
             format,
-            usage: RENDER_TARGET_USAGES,
+            usage: compatibility.usages(),
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -672,7 +708,7 @@ impl OffscreenRenderTargetPool {
                 sample_count: msaa_sample_count,
                 dimension,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: compatibility.usages() & MEMORYLESS_USAGES,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

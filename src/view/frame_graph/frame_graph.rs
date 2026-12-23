@@ -493,6 +493,8 @@ pub(crate) struct TextureAllocation {
     pub(crate) allocation_id: AllocationId,
     /// Those that take turns in it.
     pub(crate) textures: Vec<TextureHandle>,
+    /// None of them holds anything outside of a render pass.
+    pub(crate) is_scratch: bool,
 }
 
 /// Where everything a schedule uses is allocated.

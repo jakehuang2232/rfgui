@@ -146,10 +146,13 @@ impl Viewport {
     /// Makes sure the pool holds a texture for a transient allocation, and
     /// reports it if creating one failed. A later error is picked up at the
     /// start of a frame. Does nothing without a device.
+    ///
+    /// One that `is_scratch` holds nothing outside of a render pass.
     pub(crate) fn create_offscreen_render_target(
         &mut self,
         allocation_id: AllocationId,
         desc: TextureDesc,
+        is_scratch: bool,
     ) -> Result<(), CreationError> {
         let Some(device) = self.gpu.device.as_ref() else {
             return Ok(());
@@ -157,8 +160,10 @@ impl Viewport {
         #[cfg(test)]
         creation_failure_test_support::check(desc.label())?;
         let sample_count = desc.sample_count().max(1);
+        let is_memoryless = is_scratch && self.gpu.scratch_depth_view.is_some();
         let pool = &mut self.frame.offscreen_render_target_pool;
-        let created = pool.acquire_checked(device, allocation_id, desc, sample_count);
+        let created =
+            pool.acquire_checked(device, allocation_id, desc, sample_count, is_memoryless);
         let entry = pool.transient_entry(allocation_id);
         self.check_render_target(entry, created)
     }

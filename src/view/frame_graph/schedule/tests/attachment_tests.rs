@@ -77,6 +77,34 @@ fn contents_are_stored_only_for_later_readers() {
     assert_eq!(stores(ops_of(&schedule, 2)), [DISCARD, DISCARD, DISCARD]);
 }
 
+/// Only then can the device go without memory for it.
+#[test]
+fn a_depth_stencil_is_scratch_while_one_render_pass_of_a_target_has_it_alone() {
+    let is_scratch = |permits: Permits, reader: Option<fn(ResourceId, ResourceId) -> Work>| {
+        let mut scene = Scene::new();
+        let color = scene.persistent(color_desc());
+        let depth = scene.transient(depth_stencil_desc());
+        let commands = [draw(1, WRITE, WRITE), draw(2, READ, READ).requested()];
+        let entries = commands.map(|work| ListEntry::Command(work.with_permits(permits)));
+        scene.target(ROOT, color, Some(depth), entries.into());
+        let mut sequence = vec![SequenceItem::Target(ROOT)];
+        sequence.extend(reader.map(|reader| SequenceItem::Pass(reader(color, depth).requested())));
+        scene.sequence(sequence);
+        let schedule = scene.schedule();
+        let spans = &schedule.plan.resource_spans;
+        let scratch: Vec<_> = spans.iter().filter(|span| span.is_scratch).collect();
+        assert!(scratch.iter().all(|span| span.resource == depth));
+        !scratch.is_empty()
+    };
+    assert!(is_scratch(FREE, None));
+    // The second render pass loads what the first one left.
+    assert!(!is_scratch(Permits::ORDER_BY_RESOURCES, None));
+    assert!(!is_scratch(
+        FREE,
+        Some(|_, depth| compute(3).reads(depth, ResourceUsage::SampledRead))
+    ));
+}
+
 #[test]
 fn a_target_is_cleared_at_its_first_use() {
     let mut scene = Scene::new();

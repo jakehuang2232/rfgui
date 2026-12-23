@@ -559,7 +559,20 @@ impl FrameGraph {
             .collect::<Option<_>>()?;
         let depth_stencil_view = match ops.depth_stencil {
             Some(depth_stencil) => {
-                Some(depth_stencil_attachment_view(ctx, depth_stencil.resource)?)
+                // As for `ResourceSpan::is_scratch`, but the surface's is one
+                // texture whatever the other render passes do with it.
+                let is_scratch = depth_stencil.is_scratch()
+                    && passes
+                        .iter()
+                        .all(|(_, _, pass)| matches!(pass, RecordedPass::List(..)));
+                let resource = depth_stencil.resource;
+                let scratch = (is_scratch && resource == ResourceId::SurfaceDepthStencil)
+                    .then(|| ctx.viewport.scratch_depth_stencil_view())
+                    .flatten();
+                Some(match scratch {
+                    Some(view) => view,
+                    None => depth_stencil_attachment_view(ctx, resource)?,
+                })
             }
             None => None,
         };

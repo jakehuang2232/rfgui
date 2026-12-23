@@ -30,6 +30,18 @@ pub(crate) struct DepthStencilOps {
     pub stencil: Option<AspectOps>,
 }
 
+impl DepthStencilOps {
+    /// Whether nothing comes from before the render pass or is left after it.
+    pub(crate) fn is_scratch(&self) -> bool {
+        [self.depth, self.stencil].iter().all(|aspect| {
+            aspect.is_some_and(|ops| {
+                ops.load_op == AttachmentLoadOp::Clear(())
+                    && ops.store_op == AttachmentStoreOp::Discard
+            })
+        })
+    }
+}
+
 /// A render pass's attachments with their final operations. The values they
 /// are cleared to are in `Schedule::clear_values`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +52,13 @@ pub(crate) struct RenderPassOps {
 }
 
 impl RenderPassOps {
+    /// Whether `resource` is this render pass's depth/stencil, and holds
+    /// nothing outside of it.
+    pub(super) fn uses_as_scratch(&self, resource: ResourceId) -> bool {
+        self.depth_stencil
+            .is_some_and(|ops| ops.resource == resource && ops.is_scratch())
+    }
+
     /// Makes a render pass that begins as `self` does end as `last` does.
     /// Both have the same attachments.
     pub(super) fn end_with(&mut self, last: &Self) {

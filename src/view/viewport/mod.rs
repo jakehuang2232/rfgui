@@ -605,6 +605,10 @@ struct GpuContext {
     msaa_sample_count: u32,
     depth_texture: Option<wgpu::Texture>,
     depth_view: Option<wgpu::TextureView>,
+    /// Takes the place of `depth_view` in a render pass that neither loads
+    /// nor stores it. Only there if the device needs no memory for such an
+    /// attachment.
+    scratch_depth_view: Option<wgpu::TextureView>,
     upload_staging_belt: Option<StagingBelt>,
     #[cfg(not(target_arch = "wasm32"))]
     in_flight_submissions: std::collections::VecDeque<wgpu::SubmissionIndex>,
@@ -765,6 +769,7 @@ impl Viewport {
                 msaa_sample_count: Self::DEFAULT_MSAA_SAMPLE_COUNT,
                 depth_texture: None,
                 depth_view: None,
+                scratch_depth_view: None,
                 upload_staging_belt: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 in_flight_submissions: std::collections::VecDeque::new(),
@@ -926,6 +931,10 @@ impl Viewport {
             resolve_view: frame.resolve_view.as_ref(),
             depth_view: frame.depth_view.as_ref(),
         })
+    }
+
+    pub(crate) fn scratch_depth_stencil_view(&self) -> Option<wgpu::TextureView> {
+        self.gpu.scratch_depth_view.clone()
     }
 
     pub fn device(&self) -> Option<&wgpu::Device> {

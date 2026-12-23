@@ -229,8 +229,9 @@ impl FrameGraph {
             else {
                 continue;
             };
+            let (id, is_scratch) = (allocation.allocation_id, allocation.is_scratch);
             viewport
-                .create_offscreen_render_target(allocation.allocation_id, desc.clone())
+                .create_offscreen_render_target(id, desc.clone(), is_scratch)
                 .map_err(|error| {
                     let textures = allocation.textures.iter().copied();
                     (textures.map(ResourceHandle::Texture).collect(), error)

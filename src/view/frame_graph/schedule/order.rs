@@ -10,7 +10,7 @@ use super::attachments::AttachmentShape;
 use super::constraints::Constraints;
 use super::cut::LogicalPass;
 use super::error::ScheduleError;
-use super::input::ResourceId;
+use super::input::{ResourceId, Unit};
 use crate::view::frame_graph::frame_graph::PassKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,13 @@ pub(crate) struct ResourceSpan {
     pub resource: ResourceId,
     pub first_step: usize,
     pub last_step: usize,
+    /// It is only ever the depth/stencil of a target's drawing, which starts
+    /// from a clear and leaves nothing: it needs no memory of its own.
+    ///
+    /// Not so for a pass that is work of its own. A device can refuse to draw
+    /// very much geometry without that memory, and how much such a pass draws
+    /// is not known.
+    pub is_scratch: bool,
 }
 
 /// Which passes are compatible enough to share a render pass.
@@ -229,13 +236,19 @@ pub(super) fn resource_spans(passes: &[LogicalPass], steps: &[ExecuteStep]) -> V
     let mut positions = FxHashMap::<ResourceId, usize>::default();
     let mut spans: Vec<ResourceSpan> = Vec::new();
     for (step_number, step) in steps.iter().enumerate() {
-        let members = match step {
-            ExecuteStep::Render(group) => group.passes.as_slice(),
+        let (members, ops) = match step {
+            ExecuteStep::Render(group) => (group.passes.as_slice(), Some(&group.ops)),
             ExecuteStep::Compute { pass } | ExecuteStep::Transfer { pass } => {
-                std::slice::from_ref(pass)
+                (std::slice::from_ref(pass), None)
             }
         };
+        let draws_target = members
+            .iter()
+            .all(|&pass| matches!(passes[pass].unit, Unit::Target(_)));
         for resource_use in members.iter().flat_map(|&pass| &passes[pass].uses) {
+            let is_scratch = draws_target
+                && resource_use.attachment
+                && ops.is_some_and(|ops| ops.uses_as_scratch(resource_use.resource));
             let position = *positions
                 .entry(resource_use.resource)
                 .or_insert(spans.len());
@@ -244,9 +257,11 @@ pub(super) fn resource_spans(passes: &[LogicalPass], steps: &[ExecuteStep]) -> V
                     resource: resource_use.resource,
                     first_step: step_number,
                     last_step: step_number,
+                    is_scratch,
                 });
             } else {
                 spans[position].last_step = step_number;
+                spans[position].is_scratch &= is_scratch;
             }
         }
     }

@@ -77,7 +77,7 @@ fn a_texture_the_device_rejects_does_not_stay_in_the_pool() -> Result<(), String
     );
     let unsupported = desc.clone().with_sample_count(3);
     assert!(matches!(
-        viewport.create_offscreen_render_target(AllocationId(0), unsupported),
+        viewport.create_offscreen_render_target(AllocationId(0), unsupported, false),
         Err(CreationError::Rejected(_))
     ));
     let pool = &viewport.frame.offscreen_render_target_pool;
@@ -85,7 +85,7 @@ fn a_texture_the_device_rejects_does_not_stay_in_the_pool() -> Result<(), String
 
     // The allocation is free for the next attempt.
     assert_eq!(
-        viewport.create_offscreen_render_target(AllocationId(0), desc),
+        viewport.create_offscreen_render_target(AllocationId(0), desc, false),
         Ok(())
     );
     Ok(())

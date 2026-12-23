@@ -12,6 +12,7 @@ fn compatibility_fixture() -> RenderTargetCompatibility {
         dimension: wgpu::TextureDimension::D2,
         sample_count: 4,
         label: "Root Effect".to_string(),
+        is_memoryless: false,
     }
 }
 
