@@ -474,10 +474,8 @@ impl Layoutable for Element {
         self.begin_place_scope(placement);
         // What moves this element can leave some below it where they are, and
         // still move or clip what is in those.
-        let has_moved_context = is_in_moved_context
-            || context_moved
-            || self.last_layout_placement != Some(placement);
-        Self::set_moved_context(has_moved_context);
+        let has_moved_context =
+            is_in_moved_context || context_moved || self.last_layout_placement != Some(placement);
         with_layout_place_profile(|profile| {
             profile.node_count += 1;
         });
@@ -501,7 +499,6 @@ impl Layoutable for Element {
             );
         });
         self.update_anchor_snapshot();
-        self.push_ancestor_anchor_scope();
         self.resolve_corner_radii_from_self_box(proposal);
         let max_bw = (self
             .layout_state
@@ -533,57 +530,71 @@ impl Layoutable for Element {
             height: (self.layout_state.layout_size.height - inset_top - inset_bottom).max(0.0),
         };
 
-        let sizes = self.resolve_layout_sizes(proposal);
-        let child_layout_inner_size = Size {
-            width: (sizes.axis_place_constraint.width - inset_left - inset_right).max(0.0),
-            height: (sizes.axis_place_constraint.height - inset_top - inset_bottom).max(0.0),
-        };
-
-        let child_percent_base_width = if self.width_is_known(proposal) {
-            Some(child_layout_inner_size.width.max(0.0))
-        } else {
-            None
-        };
-        let child_percent_base_height = if self.height_is_known(proposal) {
-            Some(child_layout_inner_size.height.max(0.0))
-        } else {
-            None
-        };
-        let (child_available_width, child_available_height) = self
-            .child_layout_limits_for_inner_size(
-                child_layout_inner_size.width,
-                child_layout_inner_size.height,
-            );
-        let moved_cull = self.current_child_moved_cull();
-        let place_children = |element: &mut Self, arena: &mut NodeArena| {
-            element.place_children(
-                proposal.viewport_width,
-                proposal.viewport_height,
-                child_percent_base_width,
-                child_percent_base_height,
-                child_available_width,
-                child_available_height,
-                child_layout_inner_size.width,
-                child_layout_inner_size.height,
-                arena,
-            );
-        };
-        profile_layout_place_time(LayoutPlaceTiming::PlaceChildren, || {
-            place_children(self, arena);
-        });
-        profile_layout_place_time(LayoutPlaceTiming::InlineIfcRootInstall, || {
-            self.run_inline_ifc_root_after_place(arena, placement, child_layout_inner_size.width);
-        });
-        self.sync_moved_descendants(arena);
-        if self.has_moved_descendant && !rect_approx_eq(moved_cull, self.current_child_moved_cull())
-        {
-            // The extent of the content, and with it whether this element
-            // scrolls, is certain only now. The rest is clean.
-            place_children(self, arena);
+        if self.has_no_children_to_place() {
+            self.finish_place_without_children(arena);
+            // Clears what a root that had children installed.
+            self.run_inline_ifc_root_after_place(arena, placement, 0.0);
             self.sync_moved_descendants(arena);
+        } else {
+            let sizes = self.resolve_layout_sizes(proposal);
+            let child_layout_inner_size = Size {
+                width: (sizes.axis_place_constraint.width - inset_left - inset_right).max(0.0),
+                height: (sizes.axis_place_constraint.height - inset_top - inset_bottom).max(0.0),
+            };
+
+            let child_percent_base_width = if self.width_is_known(proposal) {
+                Some(child_layout_inner_size.width.max(0.0))
+            } else {
+                None
+            };
+            let child_percent_base_height = if self.height_is_known(proposal) {
+                Some(child_layout_inner_size.height.max(0.0))
+            } else {
+                None
+            };
+            let (child_available_width, child_available_height) = self
+                .child_layout_limits_for_inner_size(
+                    child_layout_inner_size.width,
+                    child_layout_inner_size.height,
+                );
+            self.push_ancestor_anchor_scope();
+            Self::set_moved_context(has_moved_context);
+            let moved_cull = self.current_child_moved_cull();
+            let place_children = |element: &mut Self, arena: &mut NodeArena| {
+                element.place_children(
+                    proposal.viewport_width,
+                    proposal.viewport_height,
+                    child_percent_base_width,
+                    child_percent_base_height,
+                    child_available_width,
+                    child_available_height,
+                    child_layout_inner_size.width,
+                    child_layout_inner_size.height,
+                    arena,
+                );
+            };
+            profile_layout_place_time(LayoutPlaceTiming::PlaceChildren, || {
+                place_children(self, arena);
+            });
+            profile_layout_place_time(LayoutPlaceTiming::InlineIfcRootInstall, || {
+                self.run_inline_ifc_root_after_place(
+                    arena,
+                    placement,
+                    child_layout_inner_size.width,
+                );
+            });
+            self.sync_moved_descendants(arena);
+            if self.has_moved_descendant
+                && !rect_approx_eq(moved_cull, self.current_child_moved_cull())
+            {
+                // The extent of the content, and with it whether this element
+                // scrolls, is certain only now. The rest is clean.
+                place_children(self, arena);
+                self.sync_moved_descendants(arena);
+            }
+            self.pop_ancestor_anchor_scope();
+            Self::set_moved_context(is_in_moved_context);
         }
-        self.pop_ancestor_anchor_scope();
-        Self::set_moved_context(is_in_moved_context);
         self.end_place_scope();
         self.last_layout_placement = Some(placement);
         self.dirty_flags = self.dirty_flags.without(DirtyPassMask::PLACEMENT);

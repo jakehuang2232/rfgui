@@ -6596,57 +6596,8 @@ impl ElementTrait for Element {
         // property tree carries where that frame is. Moving the owner is not
         // a paint change: hash relative geometry only.
         let mut hasher = crate::view::compositor::paint_signature_hasher();
-        self.layout_state.should_render.hash(&mut hasher);
-        self.backface_culled.hash(&mut hasher);
-        self.core.should_paint.hash(&mut hasher);
-        hash_f32(&mut hasher, self.layout_state.layout_size.width.max(0.0));
-        hash_f32(&mut hasher, self.layout_state.layout_size.height.max(0.0));
-        hash_f32(
-            &mut hasher,
-            self.layout_state.layout_inner_size.width.max(0.0),
-        );
-        hash_f32(
-            &mut hasher,
-            self.layout_state.layout_inner_size.height.max(0.0),
-        );
-        hash_f32(&mut hasher, self.padding.left);
-        hash_f32(&mut hasher, self.padding.right);
-        hash_f32(&mut hasher, self.padding.top);
-        hash_f32(&mut hasher, self.padding.bottom);
-        match self.scroll_direction {
-            ScrollDirection::None => 0_u8,
-            ScrollDirection::Vertical => 1_u8,
-            ScrollDirection::Horizontal => 2_u8,
-            ScrollDirection::Both => 3_u8,
-        }
-        .hash(&mut hasher);
-        hash_f32(&mut hasher, self.scroll.offset.x);
-        hash_f32(&mut hasher, self.scroll.offset.y);
-        hash_f32(&mut hasher, self.layout_state.content_size.width.max(0.0));
-        hash_f32(&mut hasher, self.layout_state.content_size.height.max(0.0));
-        self.inline_span.paint_fragments.len().hash(&mut hasher);
-        let origin = self.layout_state.layout_position;
-        for fragment in &self.inline_span.paint_fragments {
-            hash_f32(&mut hasher, fragment.x - origin.x);
-            hash_f32(&mut hasher, fragment.y - origin.y);
-            hash_f32(&mut hasher, fragment.width.max(0.0));
-            hash_f32(&mut hasher, fragment.height.max(0.0));
-        }
-        hash_f32(&mut hasher, self.layout_transition.visual_offset_x);
-        hash_f32(&mut hasher, self.layout_transition.visual_offset_y);
-        self.layout_transition
-            .override_width
-            .map(f32::to_bits)
-            .hash(&mut hasher);
-        self.layout_transition
-            .override_height
-            .map(f32::to_bits)
-            .hash(&mut hasher);
-        // A transform makes the owner a property boundary; its matrix is
-        // composition state the property tree carries, never recorded.
-        // What the matrix decides for paint, culling and showing the back,
-        // is hashed above.
-        self.resolved_transform.is_some().hash(&mut hasher);
+        self.placed_paint_inputs().hash(&mut hasher);
+        self.hash_paint_fragments(&mut hasher);
         self.drawn_background_color().to_rgba_u8().hash(&mut hasher);
         let paint_width = self.layout_state.layout_size.width.max(0.0);
         let paint_height = self.layout_state.layout_size.height.max(0.0);
@@ -6670,14 +6621,6 @@ impl ElementTrait for Element {
         border_colors.right.to_rgba_u8().hash(&mut hasher);
         border_colors.bottom.to_rgba_u8().hash(&mut hasher);
         border_colors.left.to_rgba_u8().hash(&mut hasher);
-        hash_f32(&mut hasher, self.border_widths.left);
-        hash_f32(&mut hasher, self.border_widths.right);
-        hash_f32(&mut hasher, self.border_widths.top);
-        hash_f32(&mut hasher, self.border_widths.bottom);
-        hash_f32(&mut hasher, self.border_radii.top_left);
-        hash_f32(&mut hasher, self.border_radii.top_right);
-        hash_f32(&mut hasher, self.border_radii.bottom_right);
-        hash_f32(&mut hasher, self.border_radii.bottom_left);
         for shadow in &self.features.box_shadows {
             for channel in shadow.color.to_rgba_f32() {
                 hash_f32(&mut hasher, channel);

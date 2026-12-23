@@ -1043,10 +1043,13 @@ impl NodeArena {
     /// walking the whole subtree per node (the O(N²) trap that bit the
     /// arena refactor).
     pub fn refresh_subtree_dirty_cache(&self, key: NodeKey) -> DirtyFlags {
-        let Some(node) = self.slots.get(key) else {
-            return DirtyFlags::NONE;
-        };
-        let revision = self.subtree_mutation_revision(key);
+        self.slots.get(key).map_or(DirtyFlags::NONE, |node| {
+            self.observe_subtree_dirty(key, node)
+        })
+    }
+
+    fn observe_subtree_dirty(&self, key: NodeKey, node: &Node) -> DirtyFlags {
+        let revision = self.subtree_mutation_revision_of(node);
         if revision.is_some() && node.dirty_observation_revision.get() == revision {
             crate::ui::work_profile::count(|p| p.dirty_subtree_reuses += 1);
             return node.cached_subtree_dirty.get();
@@ -1060,45 +1063,51 @@ impl NodeArena {
             mut animates,
             mut defers,
         ) = {
-            let element = node.element.borrow();
-            (
-                element
-                    .local_dirty_flags()
-                    .union(node.arena_local_dirty.get()),
-                element.placement_eligibility_metadata(),
-                element.dirty_observation_is_tracked(),
-                element
-                    .as_any()
-                    .is::<crate::view::base_component::Element>()
-                    || element.as_any().is::<crate::view::base_component::Text>(),
-                !crate::view::base_component::animation_hooks_are_noop(element.as_ref()),
-                element.is_deferred_to_root_viewport_render(),
-            )
+            use crate::view::base_component::{Element, Text};
+            let host = node.element.borrow();
+            let host = host.as_ref();
+            // Most nodes: named, its answers need no dynamic calls.
+            if let Some(element) = host.as_any().downcast_ref::<Element>() {
+                (
+                    element.local_dirty_flags(),
+                    element.placement_eligibility_metadata(),
+                    element.dirty_observation_is_tracked(),
+                    true,
+                    !crate::view::base_component::animation_hooks_are_noop(element),
+                    element.is_deferred_to_root_viewport_render(),
+                )
+            } else {
+                (
+                    host.local_dirty_flags(),
+                    host.placement_eligibility_metadata(),
+                    host.dirty_observation_is_tracked(),
+                    host.as_any().is::<Text>(),
+                    !crate::view::base_component::animation_hooks_are_noop(host),
+                    host.is_deferred_to_root_viewport_render(),
+                )
+            }
         };
+        aggregate = aggregate.union(node.arena_local_dirty.get());
         // Preserve local render causes before layout consumes work flags.
         // A cached descendant's causes were already observed on its last miss.
-        self.observe_render_causes(key, aggregate);
+        self.observe_render_causes(key, node, aggregate);
         for &child in &node.children {
-            aggregate = aggregate.union(self.refresh_subtree_dirty_cache(child));
-            native_clear &= self.slots.get(child).is_some_and(|child_node| {
-                child_node.parent == Some(key) && child_node.native_dirty_clear_subtree.get()
-            });
+            let Some(child_node) = self.slots.get(child) else {
+                placement_eligibility =
+                    placement_eligibility.union(PlacementEligibilityMetadata::unknown());
+                (native_clear, animates, defers, tracked) = (false, true, true, false);
+                continue;
+            };
+            aggregate = aggregate.union(self.observe_subtree_dirty(child, child_node));
             placement_eligibility =
-                placement_eligibility.union(self.cached_placement_eligibility_metadata(child));
-            animates |= self
-                .slots
-                .get(child)
-                .is_none_or(|child_node| child_node.cached_subtree_animates.get());
-            defers |= self
-                .slots
-                .get(child)
-                .is_none_or(|child_node| child_node.cached_subtree_defers.get());
+                placement_eligibility.union(child_node.cached_placement_eligibility.get());
+            animates |= child_node.cached_subtree_animates.get();
+            defers |= child_node.cached_subtree_defers.get();
             // Parent links carry invalidation. Never certify a subtree whose
             // wiring cannot carry a later child's mutation back to this node.
-            tracked &= self.slots.get(child).is_some_and(|child_node| {
-                child_node.parent == Some(key)
-                    && child_node.dirty_observation_revision.get().is_some()
-            });
+            let is_linked = child_node.parent == Some(key);
+            native_clear &= is_linked && child_node.native_dirty_clear_subtree.get();
+            tracked &= is_linked && child_node.dirty_observation_revision.get().is_some();
         }
         node.cached_subtree_dirty.set(aggregate);
         node.native_dirty_clear_subtree.set(native_clear && tracked);
@@ -1133,7 +1142,11 @@ impl NodeArena {
             let Some(node) = next.and_then(|key| self.slots.get(key)) else {
                 break;
             };
-            node.dirty_observation_revision.set(None);
+            // An observation holds only over others that hold, so there is
+            // none above one that was already dropped.
+            if node.dirty_observation_revision.replace(None).is_none() {
+                break;
+            }
             next = node.parent;
         }
     }

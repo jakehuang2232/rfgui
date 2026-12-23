@@ -246,7 +246,7 @@ fn move_with_another_change_is_a_mutation() {
         NodeChange::Mutation
     );
     mover.layout_state.layout_size.width -= 1.0;
-    mover.set_background_color(Color::rgb(1, 2, 3));
+    mover.padding.left += 1.0;
     assert_eq!(
         mover.place_change_since(&before, &scene.arena),
         NodeChange::Mutation

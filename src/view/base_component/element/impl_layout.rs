@@ -140,18 +140,38 @@ impl Element {
 
         use crate::style::PropertyId;
         let mut padding = self.padding;
-        if self.style_sets_padding(PropertyId::PaddingLeft) {
-            padding.left = resolve(lengths.padding.left, width_base);
-        }
-        if self.style_sets_padding(PropertyId::PaddingRight) {
-            padding.right = resolve(lengths.padding.right, width_base);
-        }
-        if self.style_sets_padding(PropertyId::PaddingTop) {
-            padding.top = resolve(lengths.padding.top, height_base);
-        }
-        if self.style_sets_padding(PropertyId::PaddingBottom) {
-            padding.bottom = resolve(lengths.padding.bottom, height_base);
-        }
+        // Only a side that would change asks whether the style may set it.
+        let resolve_side = |side: &mut f32, length, base, property| {
+            let resolved: f32 = resolve(length, base);
+            if resolved.to_bits() != side.to_bits() && self.style_sets_padding(property) {
+                *side = resolved;
+            }
+        };
+        let of_style = &lengths.padding;
+        resolve_side(
+            &mut padding.left,
+            of_style.left,
+            width_base,
+            PropertyId::PaddingLeft,
+        );
+        resolve_side(
+            &mut padding.right,
+            of_style.right,
+            width_base,
+            PropertyId::PaddingRight,
+        );
+        resolve_side(
+            &mut padding.top,
+            of_style.top,
+            height_base,
+            PropertyId::PaddingTop,
+        );
+        resolve_side(
+            &mut padding.bottom,
+            of_style.bottom,
+            height_base,
+            PropertyId::PaddingBottom,
+        );
         self.border_widths = border_widths;
         self.padding = padding;
     }
@@ -1965,6 +1985,24 @@ impl Element {
                 arena,
             );
         }
+    }
+
+    /// Whether [`Self::finish_place_without_children`] can stand in for
+    /// placing the children.
+    pub(super) fn has_no_children_to_place(&self) -> bool {
+        self.children.is_empty()
+            && self.features.custom_layout.is_none()
+            && self.scroll.window.is_none()
+    }
+
+    /// What placing the children leaves behind when there are none.
+    pub(super) fn finish_place_without_children(&mut self, arena: &NodeArena) {
+        // Nothing was handed down. Children that come later compare with that.
+        self.last_child_clip = None;
+        self.last_child_paint_cull_rect = None;
+        self.update_content_size_from_children(arena, &[]);
+        self.recompute_absolute_descendant_for_hit_test(arena);
+        self.clamp_scroll_offset(arena.device_scale());
     }
 
     fn place_children_at_current_scroll_offset(

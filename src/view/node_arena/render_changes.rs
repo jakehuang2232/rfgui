@@ -90,24 +90,30 @@ impl NodeArena {
     ///
     /// [`NodeChange::Move`]: super::NodeChange::Move
     pub(super) fn note_move(&self, key: NodeKey) {
-        if self.slots.get(key).is_none() {
+        let Some(node) = self.slots.get(key) else {
             return;
-        }
+        };
         let revision = self.move_clock.get().saturating_add(1);
         self.move_clock.set(revision);
         self.move_history.borrow_mut().record(revision, key, true);
-        let mut cursor = Some(key);
+        // The translation takes the same way up.
+        let translation = self.translation_clock.get().saturating_add(1);
+        self.translation_clock.set(translation);
+        node.translation_revision.set(translation);
+        let mut cursor = Some(node);
         for _ in 0..self.slots.len() {
-            let Some(node) = cursor.and_then(|key| self.slots.get(key)) else {
+            let Some(node) = cursor else {
                 break;
             };
-            if node.subtree_move_revision.get() == revision {
+            if node.subtree_move_revision.get() == revision
+                && node.subtree_translation_revision.get() == translation
+            {
                 break;
             }
             node.subtree_move_revision.set(revision);
-            cursor = node.parent;
+            node.subtree_translation_revision.set(translation);
+            cursor = node.parent.and_then(|parent| self.slots.get(parent));
         }
-        self.note_translation(key);
     }
 
     /// Changes on an own move of any node in `key`'s subtree.
@@ -183,6 +189,10 @@ impl NodeArena {
             .map(|node| node.subtree_mutation_revision.get())
     }
 
+    pub(super) fn subtree_mutation_revision_of(&self, node: &Node) -> Option<u64> {
+        (self.mutation_clock.get() != u64::MAX).then(|| node.subtree_mutation_revision.get())
+    }
+
     /// [`Self::subtree_mutation_revision`] for a reader of properties alone,
     /// which a node drawn differently does not concern.
     pub(crate) fn subtree_property_revision(&self, key: NodeKey) -> Option<u64> {
@@ -226,10 +236,7 @@ impl NodeArena {
         })
     }
 
-    pub(super) fn observe_render_causes(&self, key: NodeKey, flags: DirtyFlags) {
-        let Some(node) = self.slots.get(key) else {
-            return;
-        };
+    pub(super) fn observe_render_causes(&self, key: NodeKey, node: &Node, flags: DirtyFlags) {
         let added = flags.without(node.pending_render_changes.get());
         if !added.is_empty() {
             let revision = self.mutation_clock.get().saturating_add(1);
@@ -278,7 +285,7 @@ impl NodeArena {
                 return false;
             };
             crate::ui::work_profile::count(|p| p.render_change_observations += 1);
-            self.observe_render_causes(key, self.pending_render_changes(key));
+            self.observe_render_causes(key, node, self.pending_render_changes(key));
             let flags = node.pending_render_changes.get();
             if !flags.is_empty() {
                 owners.push((key, flags));
