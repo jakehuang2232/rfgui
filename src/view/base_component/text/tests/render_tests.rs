@@ -60,7 +60,7 @@ fn text_records_one_prepared_text_op_from_shaped_context() {
         .expect("measure should install a shaped context")
         .clone();
     let staging = text
-        .shaped_staging_input_for_test([0.0, 0.0])
+        .shaped_staging_input_for_test()
         .expect("placed Text should stage glyphs");
     assert_eq!(
         staging.glyphs.len(),
@@ -98,7 +98,7 @@ fn text_align_shifts_glyphs_and_caret_consistently() {
         text.set_text_align(align);
         place_text_for_read_only_ifc_test(&mut text, 220.0, 120.0);
         let staging = text
-            .shaped_staging_input_for_test([0.0, 0.0])
+            .shaped_staging_input_for_test()
             .expect("aligned Text should stage glyphs");
         let min_glyph_x = staging
             .glyphs
@@ -152,9 +152,7 @@ fn text_color_change_repaints_without_reshaping() {
         std::sync::Arc::ptr_eq(&before, &after),
         "color change must not reshape the text"
     );
-    let staging = text
-        .shaped_staging_input_for_test([0.0, 0.0])
-        .expect("staged glyphs");
+    let staging = text.shaped_staging_input_for_test().expect("staged glyphs");
     assert!(
         staging
             .glyphs

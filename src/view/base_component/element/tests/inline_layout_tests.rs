@@ -73,7 +73,7 @@ fn inline_layout_wraps_children_into_multiple_line_boxes() {
 }
 
 #[test]
-fn inline_ifc_root_staging_input_keeps_paint_local_pos_in_sync() {
+fn inline_ifc_root_staging_input_starts_at_the_content_top() {
     let mut arena = new_test_arena();
     let mut parent = Element::new(0.0, 0.0, 160.0, 0.0);
     let mut parent_style = Style::new();
@@ -119,21 +119,14 @@ fn inline_ifc_root_staging_input_keeps_paint_local_pos_in_sync() {
     let (paint_input, top_offset) = element
         .inline_ifc_root_render_input()
         .expect("inline IFC root should expose a render input");
-    let origin = [13.0_f32, 17.0_f32];
     let staging = element
-        .inline_ifc_root_staging_input(origin, 1.0)
+        .inline_ifc_root_staging_input(1.0)
         .expect("inline IFC root should build a staging input");
     assert!(!staging.glyphs.is_empty(), "fixture should stage glyphs");
     for (staged, raw) in staging.glyphs.iter().zip(paint_input.glyphs.iter()) {
         assert!(
             ((raw.y - top_offset) - staged.paint.local_pos[1]).abs() < 1e-3,
             "content-top offset must land in paint.local_pos",
-        );
-        assert!(
-            (staged.final_paint_pos[0] - (origin[0] + staged.paint.local_pos[0])).abs() < 1e-3
-                && (staged.final_paint_pos[1] - (origin[1] + staged.paint.local_pos[1])).abs()
-                    < 1e-3,
-            "prepared pass consumes paint.local_pos; it must stay in sync with final_paint_pos",
         );
     }
 }

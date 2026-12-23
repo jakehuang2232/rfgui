@@ -31,7 +31,6 @@ fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPrepare
     let mut staging_input =
         crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input(
             &ifc.text_pass_paint_input(),
-            [0.0, 0.0],
             dpr as f32,
             0,
             1.0,
@@ -45,7 +44,7 @@ fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPrepare
         staging_input.glyphs.extend(second);
     }
     TextPassPreparedParams {
-        staging_input,
+        staging_input: staging_input.into(),
         fragments: (0..if doubled { 2 } else { 1 })
             .map(|column| TextPassPreparedFragment {
                 origin: [(4 + shift + column * 48) as f32, (4 + row * 28) as f32],

@@ -18,6 +18,7 @@ use crate::view::render_pass::draw_rect_pass::{
 use crate::view::render_pass::shadow_module::{ShadowParams, ShadowShape};
 use crate::view::render_pass::text_pass::{
     TextPassPreparedFragment, TextPassPreparedParams, TextPassPreparedStagingGlyphInput,
+    TextPassPreparedStagingInput,
 };
 use crate::view::render_pass::texture_composite_pass::TextureCompositeParams;
 use crate::view::sampled_texture::{
@@ -1308,10 +1309,12 @@ pub(crate) fn preedit_glyph_identity_is_exact(
     let [text] = texts.as_ref() else {
         return false;
     };
-    if text.glyphs.is_empty()
+    let glyphs = &text.glyphs.glyphs;
+    if glyphs.is_empty()
         || text.fragments.is_empty()
-        || text.glyphs.iter().any(|glyph| {
-            glyph.color_bits != foreground_color_bits || glyph.opacity_bits != 1.0_f32.to_bits()
+        || glyphs.iter().any(|glyph| {
+            glyph.paint.color.map(f32::to_bits) != foreground_color_bits
+                || glyph.paint.opacity.to_bits() != 1.0_f32.to_bits()
         })
     {
         return false;
@@ -1676,28 +1679,25 @@ impl PaintPayloadIdentity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PreparedTextIdentity {
-    scale_factor_bits: u32,
-    glyphs: Arc<[PreparedTextGlyphIdentity]>,
+    /// The glyphs of the op itself, valid when an identity holds them.
+    glyphs: Arc<TextPassPreparedStagingInput>,
     fragments: Arc<[PreparedTextFragmentIdentity]>,
     scissor_rect: Option<[u32; 4]>,
     stencil_clip_id: Option<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PreparedTextGlyphIdentity {
-    glyph_id: u32,
-    font_size_bits: u32,
-    font_data_id: u64,
-    font_index: u32,
-    normalized_coords_hash: u64,
-    local_pos_bits: [u32; 2],
-    color_bits: [u32; 4],
-    opacity_bits: u32,
-    fragment_index: u32,
-    final_paint_pos_bits: [u32; 2],
+impl PartialEq for PreparedTextIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.fragments == other.fragments
+            && self.scissor_rect == other.scissor_rect
+            && self.stencil_clip_id == other.stencil_clip_id
+            && (Arc::ptr_eq(&self.glyphs, &other.glyphs) || self.glyphs.is_drawn_as(&other.glyphs))
+    }
 }
+
+impl Eq for PreparedTextIdentity {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PreparedTextFragmentIdentity {
@@ -1727,51 +1727,27 @@ impl PreparedTextFragmentIdentity {
     }
 }
 
-impl PreparedTextGlyphIdentity {
-    fn from_glyph(
-        glyph: &TextPassPreparedStagingGlyphInput,
-        fragments: &[TextPassPreparedFragment],
-    ) -> Option<Self> {
-        let font_data = glyph.raster.font_data.as_ref()?;
-        if font_data.data.id() != glyph.raster.font_data_id
-            || font_data.index != glyph.raster.font_index
-            || glyph.raster.glyph_id > u16::MAX as u32
-            || !glyph.raster.font_size.is_finite()
-            || glyph.raster.font_size <= 0.0
-            || glyph.paint.fragment_index as usize >= fragments.len()
-            || glyph.paint.local_pos.iter().any(|value| !value.is_finite())
-            || glyph
-                .paint
-                .color
-                .iter()
-                .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
-            || !glyph.paint.opacity.is_finite()
-            || !(0.0..=1.0).contains(&glyph.paint.opacity)
-            || glyph.final_paint_pos.iter().any(|value| !value.is_finite())
-        {
-            return None;
-        }
-        let fragment = fragments[glyph.paint.fragment_index as usize];
-        let expected_final = [
-            fragment.origin[0] + glyph.paint.local_pos[0],
-            fragment.origin[1] + glyph.paint.local_pos[1],
-        ];
-        if glyph.final_paint_pos.map(f32::to_bits) != expected_final.map(f32::to_bits) {
-            return None;
-        }
-        Some(PreparedTextGlyphIdentity {
-            glyph_id: glyph.raster.glyph_id,
-            font_size_bits: glyph.raster.font_size.to_bits(),
-            font_data_id: glyph.raster.font_data_id,
-            font_index: glyph.raster.font_index,
-            normalized_coords_hash: glyph.raster.normalized_coords_hash,
-            local_pos_bits: glyph.paint.local_pos.map(f32::to_bits),
-            color_bits: glyph.paint.color.map(f32::to_bits),
-            opacity_bits: glyph.paint.opacity.to_bits(),
-            fragment_index: glyph.paint.fragment_index,
-            final_paint_pos_bits: glyph.final_paint_pos.map(f32::to_bits),
-        })
-    }
+/// Whether an identity may hold `glyph`, which is in one of `fragments`.
+fn is_valid_text_glyph(
+    glyph: &TextPassPreparedStagingGlyphInput,
+    fragments: &[TextPassPreparedFragment],
+) -> bool {
+    let TextPassPreparedStagingGlyphInput { raster, paint } = glyph;
+    let is_unit = |value: &f32| value.is_finite() && (0.0..=1.0).contains(value);
+    raster.font_data.as_ref().is_some_and(|font_data| {
+        font_data.data.id() == raster.font_data_id && font_data.index == raster.font_index
+    }) && raster.glyph_id <= u16::MAX as u32
+        && raster.font_size.is_finite()
+        && raster.font_size > 0.0
+        && paint.local_pos.iter().all(|value| value.is_finite())
+        && paint.color.iter().all(is_unit)
+        && is_unit(&paint.opacity)
+        && fragments
+            .get(paint.fragment_index as usize)
+            .is_some_and(|fragment| {
+                let [x, y] = fragment.origin;
+                (x + paint.local_pos[0]).is_finite() && (y + paint.local_pos[1]).is_finite()
+            })
 }
 
 impl PreparedTextIdentity {
@@ -1802,16 +1778,11 @@ impl PreparedTextIdentity {
             .iter()
             .map(PreparedTextFragmentIdentity::from_fragment)
             .collect::<Option<Vec<_>>>()?;
-        // The input length is exact. Avoid repeated growth through an
-        // Option-collect adapter when preparing a long text run.
-        let mut glyphs = Vec::with_capacity(params.staging_input.glyphs.len());
         let mut extents = vec![None::<[[f32; 2]; 2]>; fragments.len()];
         for glyph in &params.staging_input.glyphs {
-            glyphs.push(PreparedTextGlyphIdentity::from_glyph(
-                glyph,
-                &params.fragments,
-            )?);
-            // `from_glyph` proved the index in range and the position finite.
+            if !is_valid_text_glyph(glyph, &params.fragments) {
+                return None;
+            }
             let local = glyph.paint.local_pos;
             let extent = &mut extents[glyph.paint.fragment_index as usize];
             *extent = Some(match *extent {
@@ -1827,8 +1798,7 @@ impl PreparedTextIdentity {
                 extent.map(|extent| extent.map(|point| point.map(f32::to_bits)));
         }
         Some(Self {
-            scale_factor_bits: params.staging_input.scale_factor.to_bits(),
-            glyphs: glyphs.into(),
+            glyphs: params.staging_input.clone(),
             fragments: fragments.into(),
             scissor_rect: params.scissor_rect,
             stencil_clip_id: params.stencil_clip_id,

@@ -69,9 +69,8 @@ fn unified_ifc_staging_applies_vertical_align_to_paint_local_pos() {
             let package = text_area
                 .unified_inline_ifc_render_package(arena)
                 .expect("unified render package");
-            let origin = [7.0_f32, 11.0_f32];
             let paint_input = package.ifc.text_pass_paint_input();
-            let staging = package.text_pass_staging_input(origin, 1.0, 0, 1.0);
+            let staging = package.text_pass_staging_input(1.0, 0, 1.0);
             assert!(!staging.glyphs.is_empty(), "fixture should stage glyphs");
             let mut saw_vertical_shift = false;
             for (staged, raw) in staging.glyphs.iter().zip(paint_input.glyphs.iter()) {
@@ -79,16 +78,6 @@ fn unified_ifc_staging_applies_vertical_align_to_paint_local_pos() {
                 if (staged.paint.local_pos[1] - raw_local_y).abs() > 0.5 {
                     saw_vertical_shift = true;
                 }
-                assert!(
-                    (staged.final_paint_pos[0] - (origin[0] + staged.paint.local_pos[0]))
-                        .abs()
-                        < 1e-3
-                        && (staged.final_paint_pos[1]
-                            - (origin[1] + staged.paint.local_pos[1]))
-                            .abs()
-                            < 1e-3,
-                    "prepared pass consumes paint.local_pos; it must stay in sync with final_paint_pos",
-                );
             }
             assert!(
                 saw_vertical_shift,

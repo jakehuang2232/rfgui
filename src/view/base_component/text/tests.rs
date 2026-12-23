@@ -8,7 +8,10 @@ use crate::style::{
     Style, TextWrap, Transform, TransformOrigin, Translate, VerticalAlign,
 };
 use crate::view::base_component::{DirtyFlags, LayoutConstraints, LayoutPlacement, Layoutable};
-use crate::view::inline_formatting_context::InlineIfcAlignment;
+use crate::view::inline_formatting_context::{
+    InlineFormattingContext, InlineIfcAlignment, InlineIfcInput, InlineIfcItem,
+    InlineIfcLayoutOptions, InlineIfcSourceId,
+};
 use crate::view::node_arena::NodeArena;
 
 fn arena() -> NodeArena {

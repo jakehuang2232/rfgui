@@ -143,14 +143,12 @@ impl InlineTextPassBridgePackage {
 
 pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input(
     input: &InlineIfcTextPassPaintInput,
-    origin: [f32; 2],
     opacity: f32,
     fragment_index: u32,
     scale_factor: f32,
 ) -> TextPassPreparedStagingInput {
     inline_ifc_paint_input_to_text_pass_staging_input_with_color(
         input,
-        origin,
         opacity,
         fragment_index,
         scale_factor,
@@ -163,7 +161,6 @@ pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input(
 /// shaping cache key and injects the live color here instead.
 pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input_with_color(
     input: &InlineIfcTextPassPaintInput,
-    origin: [f32; 2],
     opacity: f32,
     fragment_index: u32,
     scale_factor: f32,
@@ -185,14 +182,7 @@ pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input_with_color(
                 if let Some(color) = color_override {
                     paint.color = color;
                 }
-                TextPassPreparedStagingGlyphInput {
-                    raster,
-                    paint,
-                    final_paint_pos: [
-                        origin[0] + paint.local_pos[0],
-                        origin[1] + paint.local_pos[1],
-                    ],
-                }
+                TextPassPreparedStagingGlyphInput { raster, paint }
             })
             .collect(),
     }

@@ -363,7 +363,7 @@ impl TextArea {
             }
             None => self.preedit_decoration_payload(&package, origin),
         };
-        let staging_input = package.text_pass_staging_input(origin, 1.0, 0, 1.0);
+        let staging_input = package.text_pass_staging_input(1.0, 0, 1.0);
         if staging_input.glyphs.is_empty() {
             return payload;
         }
@@ -380,7 +380,7 @@ impl TextArea {
                 self.layout_state.layout_size.height.max(1.0),
             ]);
         payload.glyph_op = crate::view::paint::PreparedTextOp::new(TextPassPreparedParams {
-            staging_input,
+            staging_input: staging_input.into(),
             fragments: vec![TextPassPreparedFragment { origin, size }],
             scissor_rect: None,
             stencil_clip_id: None,

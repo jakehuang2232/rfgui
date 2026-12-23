@@ -83,30 +83,30 @@ fn text_area_inline_ifc_selection_rects_follow_unified_text_render() {
         .next()
         .expect("unified selection rect");
     let first_glyph = package
-        .text_pass_staging_input([0.0, 0.0], 1.0, 0, 1.0)
+        .text_pass_staging_input(1.0, 0, 1.0)
         .glyphs
         .into_iter()
-        .find(|glyph| glyph.final_paint_pos[0] >= selection_rect.x - 0.5)
+        .find(|glyph| glyph.paint.local_pos[0] >= selection_rect.x - 0.5)
         .expect("selected staged glyph");
 
     assert!(
-        first_glyph.final_paint_pos[0] >= selection_rect.x - 0.5
-            && first_glyph.final_paint_pos[0] <= selection_rect.x + selection_rect.width + 0.5,
+        first_glyph.paint.local_pos[0] >= selection_rect.x - 0.5
+            && first_glyph.paint.local_pos[0] <= selection_rect.x + selection_rect.width + 0.5,
         "selection rect must track unified glyph render x, selection=({}, {}, {}, {}), glyph_x={}",
         selection_rect.x,
         selection_rect.y,
         selection_rect.width,
         selection_rect.height,
-        first_glyph.final_paint_pos[0],
+        first_glyph.paint.local_pos[0],
     );
     assert!(
-        first_glyph.final_paint_pos[1] >= selection_rect.y - 0.5
-            && first_glyph.final_paint_pos[1] <= selection_rect.y + selection_rect.height + 0.5,
+        first_glyph.paint.local_pos[1] >= selection_rect.y - 0.5
+            && first_glyph.paint.local_pos[1] <= selection_rect.y + selection_rect.height + 0.5,
         "selection rect must track unified glyph render y, selection=({}, {}, {}, {}), glyph_y={}",
         selection_rect.x,
         selection_rect.y,
         selection_rect.width,
         selection_rect.height,
-        first_glyph.final_paint_pos[1],
+        first_glyph.paint.local_pos[1],
     );
 }

@@ -54,21 +54,13 @@ impl TextLayoutCache {
         self.entries.push((key, value));
     }
 
-    /// The entry for `key` without touching the recency order.
-    pub(super) fn peek(&self, key: &TextLayoutCacheKey) -> Option<&MeasuredTextIfc> {
-        self.entries
-            .iter()
-            .find(|(candidate, _)| candidate == key)
-            .map(|(_, value)| value)
-    }
-
-    /// Any entry shaped with wrapping allowed, without touching the
+    /// Any entry shaped with this wrapping policy, without touching the
     /// recency order.
-    pub(super) fn peek_wrapped(&self) -> Option<&MeasuredTextIfc> {
+    pub(super) fn peek_shaped(&self, allow_wrap: bool) -> Option<&MeasuredTextIfc> {
         self.entries
             .iter()
             .rev()
-            .find(|(candidate, _)| candidate.allow_wrap)
+            .find(|(candidate, _)| candidate.allow_wrap == allow_wrap)
             .map(|(_, value)| value)
     }
 
@@ -82,18 +74,18 @@ impl TextLayoutCache {
     }
 }
 
-struct MeasureTextCacheEntry {
+struct MeasureTextCacheEntry<V> {
     key: TextMeasureCacheKey,
-    value: MeasuredTextIfc,
+    value: V,
     access_generation: u64,
     estimated_bytes: usize,
 }
 
-/// Shared shaped-text cache, bucketed by a borrowed-key fingerprint. Cache
+/// Shared cache of what measuring a text gave, bucketed by a borrowed-key fingerprint. Cache
 /// hits compare the owned key for collision safety without allocating a
 /// temporary String/Vec, while eviction observes both entry and byte budgets.
-pub(super) struct MeasureTextCache {
-    buckets: FxHashMap<u64, Vec<MeasureTextCacheEntry>>,
+pub(super) struct MeasureTextCache<V> {
+    buckets: FxHashMap<u64, Vec<MeasureTextCacheEntry<V>>>,
     generation: u64,
     len: usize,
     estimated_bytes: usize,
@@ -102,7 +94,7 @@ pub(super) struct MeasureTextCache {
 const MEASURE_CACHE_MAX_ENTRIES: usize = 4096;
 const MEASURE_CACHE_MAX_ESTIMATED_BYTES: usize = 64 * 1024 * 1024;
 
-impl MeasureTextCache {
+impl<V: Clone> MeasureTextCache<V> {
     pub(super) fn new() -> Self {
         Self {
             buckets: FxHashMap::default(),
@@ -112,10 +104,7 @@ impl MeasureTextCache {
         }
     }
 
-    pub(super) fn get_cloned(
-        &mut self,
-        lookup: &TextMeasureCacheLookup<'_>,
-    ) -> Option<MeasuredTextIfc> {
+    pub(super) fn get_cloned(&mut self, lookup: &TextMeasureCacheLookup<'_>) -> Option<V> {
         let bucket = self.buckets.get_mut(&lookup.fingerprint())?;
         let entry = bucket.iter_mut().find(|entry| entry.key.matches(lookup))?;
         self.generation = self.generation.wrapping_add(1);
@@ -123,12 +112,7 @@ impl MeasureTextCache {
         Some(entry.value.clone())
     }
 
-    pub(super) fn insert(
-        &mut self,
-        key: TextMeasureCacheKey,
-        value: MeasuredTextIfc,
-        estimated_bytes: usize,
-    ) {
+    pub(super) fn insert(&mut self, key: TextMeasureCacheKey, value: V, estimated_bytes: usize) {
         self.generation = self.generation.wrapping_add(1);
         let fingerprint = key.fingerprint();
         let bucket = self.buckets.entry(fingerprint).or_default();
@@ -200,7 +184,11 @@ impl MeasureTextCache {
 }
 
 thread_local! {
-    pub(super) static MEASURE_TEXT_CACHE: RefCell<MeasureTextCache> =
+    pub(super) static MEASURE_TEXT_CACHE: RefCell<MeasureTextCache<MeasuredTextIfc>> =
+        RefCell::new(MeasureTextCache::new());
+    /// Natural widths of texts that may wrap, without the shaping they were
+    /// measured from: the text keeps it only with its lines broken.
+    pub(super) static NATURAL_WIDTH_CACHE: RefCell<MeasureTextCache<f32>> =
         RefCell::new(MeasureTextCache::new());
 }
 

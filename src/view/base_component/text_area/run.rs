@@ -455,6 +455,7 @@ impl TextAreaTextRun {
                 self.font_weight,
                 InlineIfcAlignment::Left,
                 self.font_families.as_slice(),
+                None,
             );
             (measured.width, measured.height)
         };

@@ -59,7 +59,7 @@ fn assert_generic_artifact_contract(
                             && op.params.staging_input.glyphs.iter().all(|glyph| {
                                 glyph.raster.font_size.to_bits() == 17.5_f32.to_bits()
                                     && glyph.paint.opacity.to_bits() == 1.0_f32.to_bits()
-                                    && glyph.final_paint_pos.iter().all(|value| value.is_finite())
+                                    && glyph.paint.local_pos.iter().all(|value| value.is_finite())
                             })
                     }),
                     "{name}: authored 17.5px glyph values, opacity, scale, and positions",
@@ -73,7 +73,9 @@ fn assert_generic_artifact_contract(
                     .glyphs
                     .first()
                     .expect("Stage A glyph run has a first glyph");
-                let (glyph_id, local_pos, final_paint_pos) = match (name, chunk.id.scope) {
+                let origin = prepared.params.fragments[0].origin;
+                let first_position = [0, 1].map(|axis| origin[axis] + first.paint.local_pos[axis]);
+                let (glyph_id, local_pos, position) = match (name, chunk.id.scope) {
                     ("plain", PaintPropertyScope::Contents) => {
                         (68, [0.0_f32, 15.0_f32], [8.0_f32, 27.0_f32])
                     }
@@ -98,12 +100,12 @@ fn assert_generic_artifact_contract(
                     (
                         first.raster.glyph_id,
                         first.paint.local_pos.map(f32::to_bits),
-                        first.final_paint_pos.map(f32::to_bits),
+                        first_position.map(f32::to_bits),
                     ),
                     (
                         glyph_id,
                         local_pos.map(f32::to_bits),
-                        final_paint_pos.map(f32::to_bits),
+                        position.map(f32::to_bits),
                     ),
                     "{name}: first authored glyph id and coordinates",
                 );

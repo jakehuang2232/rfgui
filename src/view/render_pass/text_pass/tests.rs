@@ -158,11 +158,10 @@ fn prepared_staging_probe_uses_existing_raster_and_instance_metadata() {
         glyphs: vec![TextPassPreparedStagingGlyphInput {
             raster: raster.clone(),
             paint,
-            final_paint_pos: [23.0 + paint.local_pos[0], 29.0 + paint.local_pos[1]],
         }],
     };
 
-    let probe = build_text_pass_prepared_staging_probe(&input);
+    let probe = build_text_pass_prepared_staging_probe(&input, [23.0, 29.0]);
 
     assert_eq!(probe.scale_factor, scale_factor);
     assert_eq!(probe.glyphs.len(), 1);
@@ -173,7 +172,6 @@ fn prepared_staging_probe_uses_existing_raster_and_instance_metadata() {
         text_raster_key_for_raster_input(&raster, scale_factor)
     );
     assert_eq!(staged.paint, paint);
-    assert_eq!(staged.final_paint_pos, input.glyphs[0].final_paint_pos);
     assert!(staged.instance_size[0] >= 1.0);
     assert!(staged.instance_size[1] >= 1.0);
     assert!(matches!(
@@ -182,9 +180,16 @@ fn prepared_staging_probe_uses_existing_raster_and_instance_metadata() {
     ));
 }
 
+fn glyph_of(
+    params: &mut std::sync::Arc<TextPassPreparedParams>,
+) -> &mut TextPassPreparedStagingGlyphInput {
+    let params = std::sync::Arc::make_mut(params);
+    &mut std::sync::Arc::make_mut(&mut params.staging_input).glyphs[0]
+}
+
 fn cached_input_fixture() -> std::sync::Arc<TextPassPreparedParams> {
     std::sync::Arc::new(TextPassPreparedParams {
-        staging_input: TextPassPreparedStagingInput {
+        staging_input: std::sync::Arc::new(TextPassPreparedStagingInput {
             scale_factor: 1.0,
             glyphs: vec![
                 TextPassPreparedStagingGlyphInput {
@@ -195,11 +200,10 @@ fn cached_input_fixture() -> std::sync::Arc<TextPassPreparedParams> {
                         opacity: 1.,
                         fragment_index: 0,
                     },
-                    final_paint_pos: [1., 12.],
                 };
                 1000
             ],
-        },
+        }),
         fragments: vec![TextPassPreparedFragment {
             origin: [0.; 2],
             size: [40.; 2],
@@ -236,13 +240,11 @@ fn edited_text_input_revalidates_font_sources_and_rehashes_paint() {
     let params = cached_input_fixture();
     let first = resources.input_glyph_hash(&params).unwrap();
     let mut changed = params.clone();
-    std::sync::Arc::make_mut(&mut changed).staging_input.glyphs[0]
-        .paint
-        .color = [0.; 4];
+    glyph_of(&mut changed).paint.color = [0.; 4];
     assert_ne!(Some(first), resources.input_glyph_hash(&changed));
     for damage in 0..4 {
         let mut changed = params.clone();
-        let glyph = &mut std::sync::Arc::make_mut(&mut changed).staging_input.glyphs[0];
+        let glyph = glyph_of(&mut changed);
         match damage {
             0 => glyph.raster.font_data = None,
             1 => glyph.raster.font_data_id ^= 1,
@@ -255,11 +257,7 @@ fn edited_text_input_revalidates_font_sources_and_rehashes_paint() {
     // identities too, rather than editing the old cached allocation in place.
     let mut sole_owner = cached_input_fixture();
     resources.input_glyph_hash(&sole_owner).unwrap();
-    std::sync::Arc::make_mut(&mut sole_owner)
-        .staging_input
-        .glyphs[0]
-        .raster
-        .font_data = None;
+    glyph_of(&mut sole_owner).raster.font_data = None;
     assert!(resources.input_glyph_hash(&sole_owner).is_none());
 }
 

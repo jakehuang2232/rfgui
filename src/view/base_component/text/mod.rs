@@ -131,6 +131,8 @@ pub struct Text {
     /// `Baseline`; written by the style or the parent cascade.
     pub(super) vertical_align: crate::style::VerticalAlign,
     pub(super) layout_cache: TextLayoutCache,
+    /// The width of the content without soft wraps, once measured.
+    pub(super) natural_width: Option<f32>,
     /// Shaped context installed by the last measure; render and the
     /// hit-test/caret APIs consume this same context.
     pub(super) shaped_context: Option<Arc<InlineFormattingContext>>,
@@ -227,6 +229,7 @@ impl Text {
             cursor: Cursor::Default,
             vertical_align: crate::style::VerticalAlign::Baseline,
             layout_cache: TextLayoutCache::default(),
+            natural_width: None,
             shaped_context: None,
             inline_ifc_owned: None,
             paint_memo: Default::default(),

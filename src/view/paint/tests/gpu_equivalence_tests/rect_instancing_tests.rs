@@ -185,14 +185,13 @@ pub(super) fn text_params(
     let staging_input =
         crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input(
             &ifc.text_pass_paint_input(),
-            [0.0, 0.0],
             1.0,
             0,
             1.0,
         );
     assert!(!staging_input.glyphs.is_empty());
     TextPassPreparedParams {
-        staging_input,
+        staging_input: staging_input.into(),
         fragments: vec![TextPassPreparedFragment { origin, size }],
         scissor_rect: None,
         stencil_clip_id: None,

@@ -118,37 +118,28 @@ impl PreparedScrollbarOverlayIdentity {
 }
 
 impl PreparedTextIdentity {
-    /// Fragments move; glyph final positions are recomputed from the moved
-    /// fragment origin exactly as op localization recomputes them, so they
-    /// follow their fragment exactly whenever it moved exactly. Text that
-    /// carries its own clip is not translatable.
+    /// Only the fragments move: glyphs are placed in them, and the identity
+    /// keeps sharing those. Text that carries its own clip is not
+    /// translatable.
     fn translated(&self, point: &impl PointTranslation) -> Option<Self> {
         if self.scissor_rect.is_some() || self.stencil_clip_id.is_some() {
             return None;
         }
         let fragments = translated_all(&self.fragments, |fragment| {
-            Some(PreparedTextFragmentIdentity {
-                origin_bits: point(fragment.origin_bits)?,
-                ..*fragment
-            })
-        })?;
-        let glyphs = translated_all(&self.glyphs, |glyph| {
-            let origin = fragments
-                .get(glyph.fragment_index as usize)?
-                .origin_bits
-                .map(f32::from_bits);
-            let local = glyph.local_pos_bits.map(f32::from_bits);
-            let position = [origin[0] + local[0], origin[1] + local[1]];
-            position
+            let origin_bits = point(fragment.origin_bits)?;
+            let [x, y] = origin_bits.map(f32::from_bits);
+            fragment
+                .local_extent_bits
                 .iter()
-                .all(|value| value.is_finite())
-                .then(|| PreparedTextGlyphIdentity {
-                    final_paint_pos_bits: position.map(f32::to_bits),
-                    ..glyph.clone()
+                .flatten()
+                .map(|local| local.map(f32::from_bits))
+                .all(|[dx, dy]| (x + dx).is_finite() && (y + dy).is_finite())
+                .then_some(PreparedTextFragmentIdentity {
+                    origin_bits,
+                    ..*fragment
                 })
         })?;
         Some(Self {
-            glyphs,
             fragments,
             ..self.clone()
         })
@@ -158,8 +149,7 @@ impl PreparedTextIdentity {
 impl PreparedTextOp {
     /// Translates this op by `delta`. Translation preserves every validated
     /// relation, so the frozen identity is translated alongside instead of
-    /// re-derived from the glyph run. The glyph run moves where it is unless
-    /// another op shares it. On `None` the op is unchanged.
+    /// re-derived. On `None` the op is unchanged.
     pub(crate) fn translate(&mut self, delta: [f32; 2]) -> Option<()> {
         let identity = self
             .identity
@@ -167,14 +157,6 @@ impl PreparedTextOp {
         let params = Arc::make_mut(&mut self.params);
         for (fragment, translated) in params.fragments.iter_mut().zip(identity.fragments.iter()) {
             fragment.origin = translated.origin_bits.map(f32::from_bits);
-        }
-        for (glyph, translated) in params
-            .staging_input
-            .glyphs
-            .iter_mut()
-            .zip(identity.glyphs.iter())
-        {
-            glyph.final_paint_pos = translated.final_paint_pos_bits.map(f32::from_bits);
         }
         self.identity = identity;
         Some(())

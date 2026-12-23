@@ -17,7 +17,9 @@ fn text_area_projection_baked_scroll_translates_root_and_absolute_child_once() {
         let PaintOp::PreparedText(op) = &artifact.ops[chunk.op_range.start] else {
             panic!("glyph chunk must reference a prepared text op")
         };
-        op.params.staging_input.glyphs[0].final_paint_pos
+        let origin = op.params.fragments[0].origin;
+        let local = op.params.staging_input.glyphs[0].paint.local_pos;
+        [origin[0] + local[0], origin[1] + local[1]]
     };
 
     let (arena, roots, root, projected_text) = fixture(0.0);

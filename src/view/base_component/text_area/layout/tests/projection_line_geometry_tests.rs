@@ -129,7 +129,7 @@ fn projected_text_aligns_once_within_each_visual_line() {
                         );
                     }
                 }
-                let staged = package.text_pass_staging_input([0.0, 0.0], 1.0, 0, 1.0);
+                let staged = package.text_pass_staging_input(1.0, 0, 1.0);
                 let painted = package.ifc.text_pass_paint_input_ref();
                 for (glyph, input) in staged.glyphs.iter().zip(&painted.glyphs) {
                     assert!(

@@ -322,11 +322,12 @@ fn text_area_inline_ifc_projection_atomic_placement_honors_vertical_align() {
             .with_element_taken_ref(projection_child, |child, _| child.box_model_snapshot().y)
             .expect("projection snapshot");
         let glyph_y = package
-            .text_pass_staging_input([0.0, 0.0], 1.0, 0, 1.0)
+            .text_pass_staging_input(1.0, 0, 1.0)
             .glyphs
             .first()
             .expect("plain glyph")
-            .final_paint_pos[1];
+            .paint
+            .local_pos[1];
         assert!(
             (placement_y - snapshot_y).abs() < 0.01,
             "visible projection placement should stay sourced from unified atomic placement"

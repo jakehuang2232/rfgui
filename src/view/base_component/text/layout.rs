@@ -81,10 +81,19 @@ impl Layoutable for Text {
             return;
         }
         let mut intrinsic_layout = None;
+        let mut shaped = None;
         if self.auto_width {
-            let next_intrinsic_layout = self.relayout_from_base(None, false);
-            let intrinsic_width = next_intrinsic_layout.width;
-            intrinsic_layout = Some(next_intrinsic_layout);
+            let intrinsic_width = if allow_wrap {
+                let (width, shaping) = self.measure_natural_width();
+                shaped = shaping;
+                width
+            } else {
+                let next_intrinsic_layout = self.relayout_from_base(None, false);
+                let width = next_intrinsic_layout.width;
+                self.natural_width = Some(width);
+                intrinsic_layout = Some(next_intrinsic_layout);
+                width
+            };
             let available = if parent_width_is_constrained {
                 constraints.max_width.max(1.0)
             } else {
@@ -99,13 +108,13 @@ impl Layoutable for Text {
                 self.size.width.min(constraints.max_width.max(1.0)).max(1.0)
             };
             if let Some(layout) = intrinsic_layout.as_ref()
-                && !allow_wrap
                 && (effective_width - layout.width.max(1.0)).abs() <= 0.01
             {
                 self.size.height = layout.height.max(1.0);
                 self.shaped_context = Some(layout.context.clone());
             } else {
-                let layout = self.relayout_from_base(Some(effective_width), allow_wrap);
+                let layout =
+                    self.relayout_from_shaping(Some(effective_width), allow_wrap, shaped.as_ref());
                 let measured_height = layout.height;
                 self.size.height = measured_height.max(1.0);
                 self.shaped_context = Some(layout.context);
@@ -117,12 +126,12 @@ impl Layoutable for Text {
                 self.size.width.max(1.0)
             };
             if let Some(layout) = intrinsic_layout
-                && !allow_wrap
                 && (final_width - layout.width.max(1.0)).abs() <= 0.01
             {
                 self.shaped_context = Some(layout.context);
             } else {
-                let layout = self.relayout_from_base(Some(final_width), allow_wrap);
+                let layout =
+                    self.relayout_from_shaping(Some(final_width), allow_wrap, shaped.as_ref());
                 self.shaped_context = Some(layout.context);
             }
         }

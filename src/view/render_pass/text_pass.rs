@@ -17,7 +17,9 @@ use wgpu::util::DeviceExt;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextPassPreparedParams {
-    pub(crate) staging_input: TextPassPreparedStagingInput,
+    /// Says nothing about where the text is, so everything that keeps the
+    /// text, in whichever space, shares it.
+    pub(crate) staging_input: std::sync::Arc<TextPassPreparedStagingInput>,
     pub(crate) fragments: Vec<TextPassPreparedFragment>,
     pub(crate) scissor_rect: Option<[u32; 4]>,
     pub(crate) stencil_clip_id: Option<u8>,
@@ -394,7 +396,43 @@ pub(crate) struct TextPassPreparedStagingInput {
 pub(crate) struct TextPassPreparedStagingGlyphInput {
     pub(crate) raster: TextPassRasterGlyphInput,
     pub(crate) paint: TextPassGlyphPaintInput,
-    pub(crate) final_paint_pos: [f32; 2],
+}
+
+impl TextPassPreparedStagingGlyphInput {
+    /// Whether `other` draws the same bit for bit.
+    fn is_drawn_as(&self, other: &Self) -> bool {
+        let raster = |raster: &TextPassRasterGlyphInput| {
+            (
+                raster.glyph_id,
+                raster.font_size.to_bits(),
+                raster.font_data_id,
+                raster.font_index,
+                raster.normalized_coords_hash,
+            )
+        };
+        let paint = |paint: &TextPassGlyphPaintInput| {
+            (
+                paint.local_pos.map(f32::to_bits),
+                paint.color.map(f32::to_bits),
+                paint.opacity.to_bits(),
+                paint.fragment_index,
+            )
+        };
+        raster(&self.raster) == raster(&other.raster) && paint(&self.paint) == paint(&other.paint)
+    }
+}
+
+impl TextPassPreparedStagingInput {
+    /// Whether `other` draws the same glyphs bit for bit.
+    pub(crate) fn is_drawn_as(&self, other: &Self) -> bool {
+        self.scale_factor.to_bits() == other.scale_factor.to_bits()
+            && self.glyphs.len() == other.glyphs.len()
+            && self
+                .glyphs
+                .iter()
+                .zip(&other.glyphs)
+                .all(|(glyph, other)| glyph.is_drawn_as(other))
+    }
 }
 
 #[cfg(test)]
@@ -410,7 +448,6 @@ pub(crate) struct TextPassPreparedStagingGlyph {
     pub(crate) glyph_index: usize,
     pub(crate) raster_key: Option<TextRasterKey>,
     pub(crate) paint: TextPassGlyphPaintInput,
-    pub(crate) final_paint_pos: [f32; 2],
     pub(crate) instance_local_pos: [f32; 2],
     pub(crate) instance_size: [f32; 2],
     pub(crate) atlas_kind: TextPassPreparedStagingAtlasKind,
@@ -475,7 +512,8 @@ const MAX_TEXT_INPUT_CACHE_ENTRIES: usize = 4096;
 const MAX_TEXT_INPUT_UNUSED_FRAMES: u64 = 120;
 
 struct CachedTextInput {
-    params: std::sync::Weak<TextPassPreparedParams>,
+    input: std::sync::Weak<TextPassPreparedStagingInput>,
+    fragment_count: usize,
     glyph_hash: Option<u64>,
     last_used_frame: u64,
 }
@@ -507,7 +545,7 @@ impl PreparedTexts {
     /// cannot be drawn. A text without visible glyphs is no failure.
     pub(crate) fn push(
         &mut self,
-        params: &std::sync::Arc<TextPassPreparedParams>,
+        params: &TextPassPreparedParams,
         origin_translation: TextOriginTranslation,
         pass_context: RenderPassContext,
         viewport: &mut Viewport,
@@ -787,6 +825,7 @@ fn collect_prepared_staging_glyphs(
 #[cfg(test)]
 pub(crate) fn build_text_pass_prepared_staging_probe(
     input: &TextPassPreparedStagingInput,
+    origin: [f32; 2],
 ) -> TextPassPreparedStagingProbe {
     let scale_factor = input.scale_factor.max(0.0001);
     let glyphs = with_text_resources(0, |resources| {
@@ -819,10 +858,7 @@ pub(crate) fn build_text_pass_prepared_staging_probe(
                         TextPassPreparedStagingAtlasKind::Mask
                     }
                 };
-                let fragment_origin = [
-                    (glyph.final_paint_pos[0] - glyph.paint.local_pos[0]) * scale_factor,
-                    (glyph.final_paint_pos[1] - glyph.paint.local_pos[1]) * scale_factor,
-                ];
+                let fragment_origin = origin.map(|value| value * scale_factor);
                 let local_pos = snap_text_local_pos(
                     fragment_origin,
                     [
@@ -834,7 +870,6 @@ pub(crate) fn build_text_pass_prepared_staging_probe(
                     glyph_index,
                     raster_key: text_raster_key_for_raster_input(&glyph.raster, scale_factor),
                     paint: glyph.paint,
-                    final_paint_pos: glyph.final_paint_pos,
                     instance_local_pos: local_pos,
                     instance_size: [width, height],
                     atlas_kind,
@@ -1243,7 +1278,7 @@ impl TextResources {
     /// the device is missing.
     fn glyphs_of(
         &mut self,
-        params: &std::sync::Arc<TextPassPreparedParams>,
+        params: &TextPassPreparedParams,
         scale_factor: f32,
         renderer_key: TextRendererKey,
         viewport: &Viewport,
@@ -1282,22 +1317,25 @@ impl TextResources {
         Some(glyphs)
     }
 
-    fn input_glyph_hash(&mut self, params: &std::sync::Arc<TextPassPreparedParams>) -> Option<u64> {
-        let key = std::sync::Arc::as_ptr(params) as usize;
+    fn input_glyph_hash(&mut self, params: &TextPassPreparedParams) -> Option<u64> {
+        let input = &params.staging_input;
+        let key = std::sync::Arc::as_ptr(input) as usize;
         if let Some(entry) = self.input_cache.get_mut(&key)
-            && entry.params.as_ptr() == std::sync::Arc::as_ptr(params)
-            && entry.params.strong_count() > 0
+            && entry.input.as_ptr() == std::sync::Arc::as_ptr(input)
+            && entry.input.strong_count() > 0
+            && entry.fragment_count == params.fragments.len()
         {
             entry.last_used_frame = self.frame_epoch;
             return entry.glyph_hash;
         }
-        let glyph_hash = prepared_text_raster_sources_are_valid(params)
-            .then(|| text_glyph_hash(&params.staging_input));
+        let glyph_hash =
+            prepared_text_raster_sources_are_valid(params).then(|| text_glyph_hash(input));
         if self.input_cache.len() < MAX_TEXT_INPUT_CACHE_ENTRIES {
             self.input_cache.insert(
                 key,
                 CachedTextInput {
-                    params: std::sync::Arc::downgrade(params),
+                    input: std::sync::Arc::downgrade(input),
+                    fragment_count: params.fragments.len(),
                     glyph_hash,
                     last_used_frame: self.frame_epoch,
                 },
@@ -1309,7 +1347,7 @@ impl TextResources {
     fn begin_frame(&mut self) {
         self.frame_epoch = self.frame_epoch.wrapping_add(1);
         self.input_cache.retain(|_, entry| {
-            entry.params.strong_count() > 0
+            entry.input.strong_count() > 0
                 && self.frame_epoch.wrapping_sub(entry.last_used_frame)
                     <= MAX_TEXT_INPUT_UNUSED_FRAMES
         });

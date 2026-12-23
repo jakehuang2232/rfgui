@@ -427,7 +427,6 @@ impl TextAreaUnifiedIfcRootPackage {
 
     pub(crate) fn text_pass_staging_input(
         &self,
-        origin: [f32; 2],
         opacity: f32,
         fragment_index: u32,
         scale_factor: f32,
@@ -435,7 +434,6 @@ impl TextAreaUnifiedIfcRootPackage {
         let paint_input = self.ifc.text_pass_paint_input_ref();
         let mut staging_input = inline_ifc_paint_input_to_text_pass_staging_input(
             &paint_input,
-            origin,
             opacity,
             fragment_index,
             scale_factor,
@@ -446,7 +444,6 @@ impl TextAreaUnifiedIfcRootPackage {
         // applying vertical-align again moves wrapped text out of its line.
         for staged in &mut staging_input.glyphs {
             staged.paint.local_pos[1] -= top_offset;
-            staged.final_paint_pos[1] -= top_offset;
         }
         staging_input
     }

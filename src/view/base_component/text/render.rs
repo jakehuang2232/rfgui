@@ -2,6 +2,7 @@
 //! context measure produced. Text draws no selection.
 
 use crate::style::ColorLike;
+use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input_with_color;
 use crate::view::render_pass::text_pass::{TextPassPreparedFragment, TextPassPreparedParams};
 
 use super::Text;
@@ -64,7 +65,7 @@ impl Text {
         })
     }
 
-    /// Recording materializes the glyph vector and frozen identity on a cache miss.
+    /// Recording materializes the glyph vector on a cache miss.
     pub(super) fn prepared_shadow_text_payload(
         &self,
         paint_offset: [f32; 2],
@@ -87,10 +88,14 @@ impl Text {
         }
         let fragment = source.fragment(paint_offset);
         let params = TextPassPreparedParams {
-            staging_input: crate::view::render_pass::text_pass::TextPassPreparedStagingInput {
-                scale_factor: 1.0,
-                glyphs: source.staged_glyphs(input, fragment.origin).collect(),
-            },
+            staging_input: inline_ifc_paint_input_to_text_pass_staging_input_with_color(
+                input,
+                1.0,
+                0,
+                1.0,
+                source.color_override,
+            )
+            .into(),
             fragments: vec![fragment],
             scissor_rect: None,
             stencil_clip_id: None,
@@ -113,15 +118,13 @@ impl Text {
     #[cfg(test)]
     fn shaped_staging_input(
         &self,
-        origin: [f32; 2],
         opacity: f32,
     ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
         let context = self.shaped_context.as_ref()?;
         let paint_input = context.text_pass_paint_input_ref();
         Some(
-            crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input_with_color(
+            inline_ifc_paint_input_to_text_pass_staging_input_with_color(
                 &paint_input,
-                origin,
                 opacity,
                 0,
                 1.0,
@@ -133,9 +136,8 @@ impl Text {
     #[cfg(test)]
     pub(crate) fn shaped_staging_input_for_test(
         &self,
-        origin: [f32; 2],
     ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
-        self.shaped_staging_input(origin, self.opacity.clamp(0.0, 1.0))
+        self.shaped_staging_input(self.opacity.clamp(0.0, 1.0))
     }
 
     #[cfg(test)]
@@ -167,36 +169,5 @@ impl ShadowTextPaintSource<'_> {
             ],
             size: [self.bounds.width, self.bounds.height],
         }
-    }
-
-    fn staged_glyphs<'a>(
-        &self,
-        input: &'a crate::view::inline_formatting_context::InlineIfcTextPassPaintInput,
-        origin: [f32; 2],
-    ) -> impl ExactSizeIterator<
-        Item = crate::view::render_pass::text_pass::TextPassPreparedStagingGlyphInput,
-    > + 'a {
-        let color_override = self.color_override;
-        input.glyphs.iter().map(move |glyph| {
-            let raster =
-                crate::view::inline_text_pass_adapter::inline_ifc_glyph_to_text_pass_raster_input(
-                    input, glyph,
-                );
-            let mut paint =
-                crate::view::inline_text_pass_adapter::inline_ifc_glyph_to_text_pass_paint_input(
-                    input, glyph, 1.0, 0,
-                );
-            if let Some(color) = color_override {
-                paint.color = color;
-            }
-            crate::view::render_pass::text_pass::TextPassPreparedStagingGlyphInput {
-                raster,
-                paint,
-                final_paint_pos: [
-                    origin[0] + paint.local_pos[0],
-                    origin[1] + paint.local_pos[1],
-                ],
-            }
-        })
     }
 }

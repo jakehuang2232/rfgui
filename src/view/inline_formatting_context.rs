@@ -1838,18 +1838,27 @@ impl InlineFormattingContext {
         builder.push_items(&input.items, &input.default_style, 0);
         let mut layout = self.layout.clone();
         if cache_key.layout != self.cache_key.layout {
-            break_lines_keeping_span_edges(
-                &mut layout,
-                options
-                    .max_width
-                    .map(|width| width + INLINE_IFC_WRAP_EPSILON),
-                &builder.inline_boxes,
-            );
-            layout.align(
-                to_parley_alignment(options.align),
-                AlignmentOptions::default(),
-            );
+            lay_out_lines(&mut layout, options, &builder.inline_boxes);
         }
+        Self::from_parts(builder, layout, cache_key)
+    }
+
+    /// A copy of this context with its lines laid out for `options`, which
+    /// must allow wrapping if and only if this one does. Shapes nothing.
+    pub(crate) fn with_lines_for(&self, options: InlineIfcLayoutOptions) -> Self {
+        debug_assert_eq!(options.allow_wrap, self.allows_wrap());
+        let mut layout = self.layout.clone();
+        lay_out_lines(&mut layout, options, &self.inline_boxes);
+        let builder = InlineIfcBuilder {
+            backing_text: self.backing_text.clone(),
+            source_ranges: self.source_ranges.clone(),
+            style_ranges: self.style_ranges.clone(),
+            inline_boxes: self.inline_boxes.clone(),
+            span_inline_box_ids: self.span_inline_box_ids.clone(),
+            ..InlineIfcBuilder::new()
+        };
+        let mut cache_key = self.cache_key.clone();
+        cache_key.layout = InlineIfcLayoutKey::from_options(options);
         Self::from_parts(builder, layout, cache_key)
     }
 
@@ -3884,21 +3893,27 @@ fn build_parley_layout(
         }
 
         let mut layout = builder.build(backing_text);
-        // Legacy-compatible slack: measured content that fits within a
-        // couple of float-error pixels of the constraint must not wrap.
-        break_lines_keeping_span_edges(
-            &mut layout,
-            layout_options
-                .max_width
-                .map(|width| width + INLINE_IFC_WRAP_EPSILON),
-            inline_boxes,
-        );
-        layout.align(
-            to_parley_alignment(layout_options.align),
-            AlignmentOptions::default(),
-        );
+        lay_out_lines(&mut layout, layout_options, inline_boxes);
         layout
     })
+}
+
+/// Breaks the lines of a shaped layout and aligns them.
+fn lay_out_lines(
+    layout: &mut ParleyLayout<()>,
+    options: InlineIfcLayoutOptions,
+    inline_boxes: &[InlineIfcBoxMapping],
+) {
+    // Legacy-compatible slack: measured content that fits within a
+    // couple of float-error pixels of the constraint must not wrap.
+    let max_width = options
+        .max_width
+        .map(|width| width + INLINE_IFC_WRAP_EPSILON);
+    break_lines_keeping_span_edges(layout, max_width, inline_boxes);
+    layout.align(
+        to_parley_alignment(options.align),
+        AlignmentOptions::default(),
+    );
 }
 
 const INLINE_IFC_WRAP_EPSILON: f32 = 2.0;

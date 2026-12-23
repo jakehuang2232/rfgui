@@ -5895,13 +5895,10 @@ impl Element {
     }
 
     /// Test diagnostic staging input for the full root payload, with
-    /// content-top normalization applied. Prepared passes position glyphs from
-    /// `paint.local_pos` plus the fragment origin; `final_paint_pos` only
-    /// feeds probes, so both must carry the offset to stay in sync.
+    /// content-top normalization applied.
     #[cfg(test)]
     pub(crate) fn inline_ifc_root_staging_input(
         &self,
-        origin: [f32; 2],
         opacity: f32,
     ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
         let install = self.inline_ifc_layout_call_site.current.as_ref()?;
@@ -5912,14 +5909,12 @@ impl Element {
         let top_offset = install.content_top_offset;
         let mut staging_input = inline_ifc_paint_input_to_text_pass_staging_input(
             context.text_pass_paint_input_ref(),
-            origin,
             opacity,
             0,
             1.0,
         );
         for staged in &mut staging_input.glyphs {
             staged.paint.local_pos[1] -= top_offset;
-            staged.final_paint_pos[1] -= top_offset;
         }
         Some(staging_input)
     }

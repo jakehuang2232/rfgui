@@ -516,7 +516,7 @@ fn run_text_pass_fragments(arena: &NodeArena, root: NodeKey) -> Vec<(String, Rec
                 text_area.layout_state.layout_position.y - text_area.scroll_y,
             ];
             let paint_input = package.ifc.text_pass_paint_input();
-            let staging_input = package.text_pass_staging_input(origin, 1.0, 0, 1.0);
+            let staging_input = package.text_pass_staging_input(1.0, 0, 1.0);
             let backing = package.ifc.backing_text().to_string();
             let text_sources = package
                 .source_segments
@@ -543,7 +543,7 @@ fn run_text_pass_fragments(arena: &NodeArena, root: NodeKey) -> Vec<(String, Rec
                         {
                             continue;
                         }
-                        let x = staged.final_paint_pos[0];
+                        let x = origin[0] + staged.paint.local_pos[0];
                         left = Some(left.map_or(x, |current| current.min(x)));
                         right = Some(right.map_or(x + glyph.advance, |current| {
                             current.max(x + glyph.advance)
