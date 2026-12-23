@@ -2391,8 +2391,8 @@ impl InlineFormattingContext {
         )
     }
 
-    /// Memoized paint payload. Built once per shaped context; every paint
-    /// frame after the first borrows instead of rebuilding.
+    /// Memoized paint payload. Built when a text of this shaped context is
+    /// first recorded; every paint frame after that borrows it.
     pub(crate) fn text_pass_paint_input_ref(&self) -> &InlineIfcTextPassPaintInput {
         self.paint_input_cache
             .get_or_init(|| self.compute_text_pass_paint_input())
@@ -2431,20 +2431,6 @@ impl InlineFormattingContext {
             batches: into_exact_vec(batches),
             decorations: self.decoration_paint_fragments(),
         }
-    }
-
-    /// Materialize the retained text-pass payload during layout/frame
-    /// preparation. Artifact recording must only borrow the result through
-    /// [`Self::prepared_text_pass_paint_input_ref`].
-    pub(crate) fn prepare_text_pass_paint_input(&self) {
-        let _ = self.text_pass_paint_input_ref();
-    }
-
-    /// Side-effect-free access used by retained paint recording.
-    pub(crate) fn prepared_text_pass_paint_input_ref(
-        &self,
-    ) -> Option<&InlineIfcTextPassPaintInput> {
-        self.paint_input_cache.get()
     }
 
     /// Measured content size matching the legacy text engine's formula:

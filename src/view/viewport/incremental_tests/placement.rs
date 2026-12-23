@@ -72,3 +72,4 @@ mod placement_skip_tests;
 mod inline_ifc_tests;
 mod microbench_tests;
 mod nested_paint_cull_tests;
+mod text_placement_tests;

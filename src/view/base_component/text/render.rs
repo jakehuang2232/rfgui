@@ -54,10 +54,7 @@ impl Text {
                 color_override: None,
             });
         }
-        let input = self
-            .shaped_context
-            .as_ref()?
-            .prepared_text_pass_paint_input_ref()?;
+        let input = self.shaped_context.as_ref()?.text_pass_paint_input_ref();
         Some(ShadowTextPaintSource {
             bounds,
             input: Some(input),

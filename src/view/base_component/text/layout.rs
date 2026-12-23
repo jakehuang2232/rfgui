@@ -2,8 +2,8 @@
 
 use crate::style::TextWrap;
 use crate::view::base_component::{
-    DirtyFlags, FlexProps, LayoutConstraints, LayoutPlacement, Layoutable, Position, Rect, Size,
-    current_child_cull_rect,
+    DirtyFlags, DirtyPassMask, FlexProps, LayoutConstraints, LayoutPlacement, Layoutable, Position,
+    Rect, Size, current_child_cull_rect,
 };
 use crate::view::node_arena::NodeArena;
 
@@ -15,11 +15,19 @@ impl Layoutable for Text {
     }
 
     fn set_layout_width(&mut self, width: f32) {
-        self.layout_override_width = Some(width.max(0.0));
+        let width = Some(width.max(0.0));
+        if self.layout_override_width != width {
+            self.layout_override_width = width;
+            self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
+        }
     }
 
     fn set_layout_height(&mut self, height: f32) {
-        self.layout_override_height = Some(height.max(0.0));
+        let height = Some(height.max(0.0));
+        if self.layout_override_height != height {
+            self.layout_override_height = height;
+            self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
+        }
     }
 
     fn flex_props(&self) -> FlexProps {
@@ -51,20 +59,66 @@ impl Layoutable for Text {
     }
 
     fn set_layout_offset(&mut self, x: f32, y: f32) {
-        self.position = Position { x, y };
-        self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
+        self.set_position(x, y);
     }
 
     fn measure(&mut self, constraints: LayoutConstraints, _arena: &mut NodeArena) {
         crate::ui::work_profile::count(|p| p.measure_calls += 1);
         if !self.dirty_flags.intersects(DirtyFlags::LAYOUT)
             && self.last_layout_constraints == Some(constraints)
-            && !self.needs_standalone_preparation()
+            && !self.needs_standalone_shaping()
         {
             return;
         }
-        self.layout_override_width = None;
-        self.layout_override_height = None;
+        // The place after this one may assign no size, and so not see that
+        // what it would place has changed.
+        let measured = self.measured_size();
+        let had_override = self.layout_override_width.take().is_some()
+            | self.layout_override_height.take().is_some();
+        self.shape_and_measure(constraints);
+        if had_override || self.measured_size() != measured {
+            self.dirty_flags = self.dirty_flags.union(DirtyPassMask::PLACEMENT);
+        }
+        self.dirty_flags = self.dirty_flags.without(DirtyFlags::LAYOUT);
+        self.last_layout_constraints = Some(constraints);
+    }
+
+    fn place(&mut self, placement: LayoutPlacement, _arena: &mut NodeArena) {
+        crate::ui::work_profile::count(|p| p.place_calls += 1);
+        if !self.dirty_flags.intersects(DirtyPassMask::PLACEMENT)
+            && self.last_layout_placement == Some(placement)
+            // Scrolling around it changes only what culls it.
+            && self.layout_state.should_render == self.may_show(placement)
+        {
+            self.was_placed = false;
+            return;
+        }
+        self.was_placed = true;
+        let available_width = placement.available_width.max(0.0);
+        let available_height = placement.available_height.max(0.0);
+        let max_width = (available_width - self.position.x.max(0.0)).max(0.0);
+        let max_height = (available_height - self.position.y.max(0.0)).max(0.0);
+        let layout_width = self.layout_override_width.unwrap_or(self.size.width);
+        let layout_height = self.layout_override_height.unwrap_or(self.size.height);
+        self.layout_state.layout_size = Size {
+            width: layout_width.max(0.0).min(max_width),
+            height: layout_height.max(0.0).min(max_height),
+        };
+        self.layout_state.layout_position = Position {
+            x: placement.parent_x + self.position.x + placement.visual_offset_x,
+            y: placement.parent_y + self.position.y + placement.visual_offset_y,
+        };
+
+        self.update_resolved_transform();
+        self.layout_state.should_render = self.may_show(placement);
+        self.last_layout_placement = Some(placement);
+        self.dirty_flags = self.dirty_flags.without(DirtyPassMask::PLACEMENT);
+    }
+}
+
+impl Text {
+    /// Shapes this text for `constraints` and takes its automatic size.
+    fn shape_and_measure(&mut self, constraints: LayoutConstraints) {
         let parent_width_is_constrained = constraints.percent_base_width.is_some();
         let allow_wrap = self.text_wrap == TextWrap::Wrap && parent_width_is_constrained;
         self.shaped_context = None;
@@ -72,12 +126,6 @@ impl Layoutable for Text {
         if !self.auto_width && !self.auto_height {
             let layout = self.relayout_from_base(Some(self.size.width.max(1.0)), allow_wrap);
             self.shaped_context = Some(layout.context);
-            self.shaped_context
-                .as_ref()
-                .expect("fixed-size text installs shaped context")
-                .prepare_text_pass_paint_input();
-            self.dirty_flags = self.dirty_flags.without(DirtyFlags::LAYOUT);
-            self.last_layout_constraints = Some(constraints);
             return;
         }
         let mut intrinsic_layout = None;
@@ -135,53 +183,31 @@ impl Layoutable for Text {
                 self.shaped_context = Some(layout.context);
             }
         }
-        self.shaped_context
-            .as_ref()
-            .expect("measured text installs shaped context")
-            .prepare_text_pass_paint_input();
-        self.dirty_flags = self.dirty_flags.without(DirtyFlags::LAYOUT);
-        self.last_layout_constraints = Some(constraints);
     }
 
-    fn place(&mut self, placement: LayoutPlacement, _arena: &mut NodeArena) {
-        crate::ui::work_profile::count(|p| p.place_calls += 1);
-        if !self.dirty_flags.intersects(
-            DirtyFlags::PLACE
-                .union(DirtyFlags::BOX_MODEL)
-                .union(DirtyFlags::HIT_TEST),
-        ) && self.last_layout_placement == Some(placement)
-            // Scrolling around it changes only what culls it.
-            && self.layout_state.should_render == self.may_show(placement)
-        {
-            return;
+    /// Whether the last `place` did anything.
+    pub(crate) fn was_placed(&self) -> bool {
+        self.was_placed
+    }
+
+    /// Whether moving this text by `(dx, dy)` with the parent placing it
+    /// leaves it as shown, or as culled, as it is.
+    pub(crate) fn culls_the_same_moved_by(&self, dx: f32, dy: f32) -> bool {
+        let placed = &self.layout_state;
+        if self.resolved_transform.is_some() || placed.layout_size.width <= 0.0 {
+            return true;
         }
-        let available_width = placement.available_width.max(0.0);
-        let available_height = placement.available_height.max(0.0);
-        let max_width = (available_width - self.position.x.max(0.0)).max(0.0);
-        let max_height = (available_height - self.position.y.max(0.0)).max(0.0);
-        let layout_width = self.layout_override_width.unwrap_or(self.size.width);
-        let layout_height = self.layout_override_height.unwrap_or(self.size.height);
-        self.layout_state.layout_size = Size {
-            width: layout_width.max(0.0).min(max_width),
-            height: layout_height.max(0.0).min(max_height),
-        };
-        self.layout_state.layout_position = Position {
-            x: placement.parent_x + self.position.x + placement.visual_offset_x,
-            y: placement.parent_y + self.position.y + placement.visual_offset_y,
-        };
-
-        self.update_resolved_transform();
-        self.layout_state.should_render = self.may_show(placement);
-        self.last_layout_placement = Some(placement);
-        self.dirty_flags = self.dirty_flags.without(
-            DirtyFlags::PLACE
-                .union(DirtyFlags::BOX_MODEL)
-                .union(DirtyFlags::HIT_TEST),
-        );
+        current_child_cull_rect().is_none_or(|cull| {
+            let bounds = self.standalone_paint_bounds();
+            let moved = Rect {
+                x: bounds.x + dx,
+                y: bounds.y + dy,
+                ..bounds
+            };
+            moved.intersects(cull) == placed.should_render
+        })
     }
-}
 
-impl Text {
     /// Whether some of this text, where it was last placed, may show in what
     /// the parent placing it at `placement` culls its children by.
     fn may_show(&self, placement: LayoutPlacement) -> bool {

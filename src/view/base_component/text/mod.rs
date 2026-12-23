@@ -141,6 +141,8 @@ pub struct Text {
     pub(super) node_id: u64,
     pub(super) parent_id: Option<u64>,
     pub(super) dirty_flags: super::DirtyFlags,
+    /// Whether the last `place` did anything.
+    was_placed: bool,
     pub(super) last_layout_constraints: Option<crate::view::base_component::LayoutConstraints>,
     pub(super) last_layout_placement: Option<crate::view::base_component::LayoutPlacement>,
     pub(super) layout_state: LayoutState,
@@ -234,6 +236,7 @@ impl Text {
             inline_ifc_owned: None,
             paint_memo: Default::default(),
             dirty_flags: super::DirtyFlags::ALL,
+            was_placed: true,
             last_layout_constraints: None,
             last_layout_placement: None,
             layout_state: LayoutState::new(x, y, width, height),
@@ -348,6 +351,8 @@ impl Text {
         self.layout_state.layout_inner_size = self.layout_state.layout_size;
         self.layout_state.should_render = bounds.width > 0.0 && bounds.height > 0.0;
         self.update_resolved_transform();
+        // Not where the last `place` left it.
+        self.last_layout_placement = None;
         // Mirrors Element::place_as_inline_ifc_owned_box: the install is
         // this node's placement pass, so clear local PLACEMENT dirt here
         // or the subtree aggregate stays dirty every frame.
@@ -409,13 +414,10 @@ impl Text {
     /// text/constraints are unchanged. Never-measured Text relies on ordinary
     /// initial dirtiness: an IFC owner can clear that dirtiness during measure
     /// before installing its authoritative payload during placement.
-    fn needs_standalone_preparation(&self) -> bool {
+    fn needs_standalone_shaping(&self) -> bool {
         self.inline_ifc_owned.is_none()
             && self.last_layout_constraints.is_some()
-            && self
-                .shaped_context
-                .as_ref()
-                .is_none_or(|context| context.prepared_text_pass_paint_input_ref().is_none())
+            && self.shaped_context.is_none()
     }
 
     #[cfg(test)]
@@ -987,14 +989,12 @@ impl ElementTrait for Text {
     }
 
     fn dirty_observation_is_tracked(&self) -> bool {
-        // Preparation may fill a shared OnceCell through a read-only handle.
-        // Until it is filled, observe the derived RESOURCE/LAYOUT flags live.
-        // Invalidating an already prepared context requires mutable host access.
-        !self.needs_standalone_preparation()
+        // Clearing the flags does not clear those derived from lost shaping.
+        !self.needs_standalone_shaping()
     }
 
     fn local_dirty_flags(&self) -> super::DirtyFlags {
-        if self.needs_standalone_preparation() {
+        if self.needs_standalone_shaping() {
             self.dirty_flags
                 .union(super::DirtyFlags::LAYOUT)
                 .union(super::DirtyFlags::RESOURCE)

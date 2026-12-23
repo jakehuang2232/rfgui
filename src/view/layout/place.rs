@@ -8,7 +8,7 @@
 use crate::style::{Align, CrossSize, JustifyContent, Layout};
 use crate::view::base_component::{
     DirtyPassMask, Element, ElementTrait, LayoutPlaceTiming, LayoutPlacement,
-    PlacementSkipFailureReason, Rect, cross_item_offset, cross_start_offset,
+    PlacementSkipFailureReason, Rect, Text, cross_item_offset, cross_start_offset,
     main_axis_start_and_gap, profile_layout_place_time, take_place_change,
     with_layout_place_profile,
 };
@@ -479,6 +479,10 @@ fn translation_replay_delta(
     }
     if !crate::view::base_component::host_element(child)
         .is_none_or(|element| element.culls_the_same_moved_by(dx, dy, arena))
+        || !child
+            .as_any()
+            .downcast_ref::<Text>()
+            .is_none_or(|text| text.culls_the_same_moved_by(dx, dy))
     {
         return None;
     }

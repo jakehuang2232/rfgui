@@ -99,9 +99,13 @@ impl Element {
     }
 }
 
-/// How the `place` just run on `node` changed it. Hosts other than Element
-/// do not report it, so their places are mutations.
+/// How the `place` just run on `node` changed it. A Text reports only that
+/// it found nothing to do; other hosts report nothing, so their places are
+/// mutations.
 pub(crate) fn take_place_change(node: &mut Box<dyn ElementTrait>) -> Option<NodeChange> {
+    if let Some(text) = node.as_any().downcast_ref::<Text>() {
+        return text.was_placed().then_some(NodeChange::Mutation);
+    }
     node.as_any_mut()
         .downcast_mut::<Element>()
         .map_or(Some(NodeChange::Mutation), Element::take_place_change)
