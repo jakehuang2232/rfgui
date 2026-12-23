@@ -93,15 +93,15 @@ fn query_memo_rechecks_current_stores_and_generation_maps() {
     assert!(trees.property_writes_since(&current).is_none());
     let generations = trees.generation_store_stamp();
     *trees
-        .effect_generations
-        .entry(EffectNodeId(owner))
+        .scroll_generations
+        .entry(ScrollNodeId(owner))
         .or_default() += 1;
     assert_eq!(
         trees.generation_writes_since(&generations),
         Some([owner].into_iter().collect())
     );
     let generations = trees.generation_store_stamp();
-    trees.effect_generations = Default::default();
+    trees.scroll_generations = Default::default();
     assert!(trees.generation_writes_since(&generations).is_none());
 }
 

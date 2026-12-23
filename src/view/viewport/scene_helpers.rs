@@ -215,7 +215,7 @@ impl Viewport {
         style: &Style,
     ) -> bool {
         use crate::view::node_arena::NodeChange;
-        // The element reports whether only its insets changed. Then the next
+        // The element reports whether it only moved or faded. Then the next
         // place decides what that moved, and until then nothing a recording
         // reads changed. Marking it dirty below notes the change.
         let Some(change) = arena

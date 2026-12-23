@@ -264,8 +264,9 @@ pub(crate) enum NodeChange {
     Translation,
     /// The node's own placement changed, and with it at most its position
     /// relative to its layout frame, the matrix or origin of a transform it
-    /// keeps, and the placed geometry of its subtree; nothing a recording of
-    /// the node reads changed. Its descendants report their own changes.
+    /// keeps, an opacity that stays below 1, and the placed geometry of its
+    /// subtree; nothing a recording of the node reads changed. Its
+    /// descendants report their own changes.
     Move,
 }
 

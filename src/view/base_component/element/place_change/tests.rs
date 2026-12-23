@@ -444,3 +444,57 @@ fn transform_value_change_is_a_move() {
         "the transform goes",
     );
 }
+
+/// An opacity that stays below 1 changes only the value in the effect node:
+/// it does not mutate, the node updates as a fresh sync finds it, and every
+/// paint generation replays. Leaving or reaching 1 is a mutation.
+#[test]
+fn opacity_that_stays_below_one_is_not_a_mutation() {
+    use crate::style::Opacity;
+    use crate::view::compositor::property_tree::{EffectNodeId, PropertyTrees};
+    let mut scene = Scene::new();
+    let floater = scene.floater;
+    let faded = |opacity: f32, left: f32| {
+        let mut style = floater_style(left);
+        style.insert(
+            PropertyId::Opacity,
+            ParsedValue::Opacity(Opacity::new(opacity)),
+        );
+        style
+    };
+    assert_eq!(
+        scene.restyle(floater, &faded(0.5, 0.0)),
+        (NodeChange::Mutation, true),
+        "the effect comes",
+    );
+    let mut trees = PropertyTrees::default();
+    let mut generations = crate::view::compositor::PaintGenerationTracker::default();
+    observe(&scene, &mut trees, &mut generations);
+    let resting = generations.local_generations_for(floater);
+    let effect = |trees: &PropertyTrees| {
+        trees
+            .effect_node_snapshot_for(EffectNodeId(floater))
+            .map(|node| (node.opacity, node.parent))
+    };
+    for (opacity, left) in [(0.25, 0.0), (0.0, 0.0), (0.75, 8.0)] {
+        assert_eq!(
+            scene.restyle(floater, &faded(opacity, left)),
+            (NodeChange::Move, false)
+        );
+        observe(&scene, &mut trees, &mut generations);
+        let mut fresh = PropertyTrees::default();
+        fresh.sync(&scene.arena, &[scene.host]);
+        assert_eq!(effect(&trees), Some((opacity, None)));
+        assert_eq!(effect(&trees), effect(&fresh));
+        assert_eq!(edges(&scene, &trees), edges(&scene, &fresh));
+        assert_eq!(generations.native_observation_replays, scene.arena.len());
+        assert_eq!(generations.local_generations_for(floater), resting);
+    }
+    assert_eq!(
+        scene.restyle(floater, &faded(1.0, 8.0)),
+        (NodeChange::Mutation, true),
+        "the effect goes",
+    );
+    observe(&scene, &mut trees, &mut generations);
+    assert_eq!(effect(&trees), None);
+}

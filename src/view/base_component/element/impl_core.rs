@@ -1429,9 +1429,10 @@ impl Element {
     /// queued can each make the recompute do more than copy the values, so
     /// those take the full path.
     ///
-    /// Returns [`NodeChange::Move`] when at most the insets of the position
-    /// and the value of a transform that stays changed, and that turned no
-    /// back to or away from view: the next place decides what that moved.
+    /// Returns [`NodeChange::Move`] when at most the insets of the position,
+    /// the value of a transform that stays and an opacity that stays below 1
+    /// changed, and that turned no back to or away from view: the next place
+    /// decides what that moved.
     /// Anything else is a mutation.
     pub(crate) fn apply_placement_style(&mut self, style: &Style) -> NodeChange {
         use crate::style::{ParsedValue, PropertyId};
@@ -1462,8 +1463,8 @@ impl Element {
         let previous_transform = self.resolved_transform.is_some();
         let previous_backface = self.backface_culled;
         let mut changed = false;
-        // Whether every change so far only moved the node: new insets, or a
-        // new transform or transform origin.
+        // Whether every change so far only moved the node: new insets, a new
+        // transform or transform origin, or another opacity below 1.
         let mut moves_only = true;
         for (property, value) in placement {
             match value {
@@ -1491,10 +1492,12 @@ impl Element {
                     if self.computed_style.opacity != opacity
                         || self.opacity.to_bits() != opacity.to_bits()
                     {
+                        // Only drawing reads the value. Leaving or reaching
+                        // 1 makes or drops the effect node.
+                        moves_only &= self.opacity != 1.0 && opacity != 1.0;
                         self.computed_style.opacity = opacity;
                         self.opacity = opacity;
                         changed = true;
-                        moves_only = false;
                     }
                 }
                 _ => {}

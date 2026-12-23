@@ -992,19 +992,26 @@ impl PropertyTrees {
                     return true;
                 }
                 Some(incremental::Replay::Moved) => {
-                    // A transform that came or went is a mutation, so a
-                    // stored subtree that only moved keeps its transform
-                    // node and the parent it hangs from.
+                    // A transform or an effect that came or went is a
+                    // mutation, so a stored subtree that only moved keeps
+                    // these nodes and the parents they hang from.
                     let local_transform = node.element.compositor_local_transform_snapshot();
                     let transform_parent = self
                         .transforms
                         .get(&TransformNodeId(key))
                         .map(|transform| transform.parent);
+                    let opacity = effect_opacity(node.element.as_ref());
+                    let effect_parent = self
+                        .effects
+                        .get(&EffectNodeId(key))
+                        .map(|effect| effect.parent);
                     if local_transform.is_some() == transform_parent.is_some()
+                        && opacity.is_some() == effect_parent.is_some()
                         && let Some(walk) = self.moved_subtree_walk(arena, key)
                     {
                         let transform = local_transform.zip(transform_parent);
-                        return self.sync_moved_subtree(arena, key, node, transform, walk);
+                        let effect = opacity.zip(effect_parent);
+                        return self.sync_moved_subtree(arena, key, node, transform, effect, walk);
                     }
                 }
                 None => {}
@@ -1065,53 +1072,8 @@ impl PropertyTrees {
         } else {
             None
         };
-        let opacity = properties.opacity.clamp(0.0, 1.0);
-        // Adding or removing the node records everything inside again, so it
-        // stays while the opacity is on its way.
-        let is_opaque = opacity.to_bits() == 1.0_f32.to_bits();
-        let effect = if is_opaque && !node.element.opacity_is_animating() {
-            if self.effects.remove(&EffectNodeId(key)).is_some() {
-                self.bump_effect_generation(EffectNodeId(key));
-                self.mark_change(
-                    key,
-                    PropertyChangeFlags::EFFECT.union(PropertyChangeFlags::TOPOLOGY),
-                );
-            }
-            inherited.effect
-        } else {
-            let id = EffectNodeId(key);
-            let previous = self.effects.get(&id).copied();
-            let parent_changed = previous.is_some_and(|node| node.parent != inherited.effect);
-            let changed = match previous {
-                Some(previous) => parent_changed || previous.opacity.to_bits() != opacity.to_bits(),
-                None => true,
-            };
-            let generation = if changed {
-                self.bump_effect_generation(id)
-            } else {
-                previous
-                    .map(|node| node.generation)
-                    .unwrap_or_else(|| self.bump_effect_generation(id))
-            };
-            if changed || previous.is_some_and(|node| node.owner != key) {
-                self.effects.insert(
-                    id,
-                    EffectNode {
-                        owner: key,
-                        parent: inherited.effect,
-                        opacity,
-                        generation,
-                    },
-                );
-            }
-            if changed {
-                self.mark_change(key, PropertyChangeFlags::EFFECT);
-                if previous.is_none() || parent_changed {
-                    self.mark_change(key, PropertyChangeFlags::TOPOLOGY);
-                }
-            }
-            Some(id)
-        };
+        let effect =
+            self.sync_effect_node(key, effect_opacity(node.element.as_ref()), inherited.effect);
 
         let clip = if let Some(boundary) = boundary {
             boundary.self_clip
@@ -1448,6 +1410,54 @@ impl PropertyTrees {
         Some(id)
     }
 
+    /// Writes `key`'s effect node under `parent`, or drops it when there is
+    /// no `opacity`, and returns the effect its descendants inherit.
+    fn sync_effect_node(
+        &mut self,
+        key: NodeKey,
+        opacity: Option<f32>,
+        parent: Option<EffectNodeId>,
+    ) -> Option<EffectNodeId> {
+        let id = EffectNodeId(key);
+        let Some(opacity) = opacity else {
+            if self.effects.remove(&id).is_some() {
+                self.bump_effect_generation(id);
+                self.mark_change(
+                    key,
+                    PropertyChangeFlags::EFFECT.union(PropertyChangeFlags::TOPOLOGY),
+                );
+            }
+            return parent;
+        };
+        let previous = self.effects.get(&id).copied();
+        let parent_changed = previous.is_some_and(|node| node.parent != parent);
+        let changed = previous.is_none_or(|previous| {
+            parent_changed || previous.opacity.to_bits() != opacity.to_bits()
+        });
+        let generation = match previous {
+            Some(node) if !changed => node.generation,
+            _ => self.bump_effect_generation(id),
+        };
+        if changed || previous.is_some_and(|node| node.owner != key) {
+            self.effects.insert(
+                id,
+                EffectNode {
+                    owner: key,
+                    parent,
+                    opacity,
+                    generation,
+                },
+            );
+        }
+        if changed {
+            self.mark_change(key, PropertyChangeFlags::EFFECT);
+            if previous.is_none() || parent_changed {
+                self.mark_change(key, PropertyChangeFlags::TOPOLOGY);
+            }
+        }
+        Some(id)
+    }
+
     /// For a stored subtree in which only nodes moved: its children, and
     /// what `key` hands them and their reference scroll when it has
     /// children. None when the stored walk does not cover the children.
@@ -1464,9 +1474,10 @@ impl PropertyTrees {
 
     /// A stored subtree in which only nodes moved: `key` hands its children
     /// what it handed them when stored, so its own properties stand and only
-    /// its spatial edges, its transform's matrix and origin, and the
-    /// children that moved or hold a move need a sync. `transform` is its
-    /// local transform and the parent its stored node hangs from.
+    /// its spatial edges, its transform's matrix and origin, its opacity, and
+    /// the children that moved or hold a move need a sync. `transform` is its
+    /// local transform and the parent its stored node hangs from, and
+    /// `effect` its opacity and that node's parent.
     fn sync_moved_subtree(
         &mut self,
         arena: &NodeArena,
@@ -1476,6 +1487,7 @@ impl PropertyTrees {
             crate::view::base_component::LocalTransformSnapshot,
             Option<TransformNodeId>,
         )>,
+        effect: Option<(f32, Option<EffectNodeId>)>,
         (children, walk): MovedSubtreeWalk,
     ) -> bool {
         let subtree_revision = arena.subtree_mutation_revision(key);
@@ -1490,6 +1502,9 @@ impl PropertyTrees {
         drop(node);
         if let Some((local, parent)) = transform {
             self.sync_transform_node(key, Some(local), false, parent);
+        }
+        if let Some((opacity, parent)) = effect {
+            self.sync_effect_node(key, Some(opacity), parent);
         }
         let (complete, len) = match walk {
             Some((descendants, reference_scroll)) => self.sync_children(
@@ -1921,6 +1936,15 @@ impl PropertyTrees {
             .copied()
             .unwrap_or(PropertyChangeFlags::NONE)
     }
+}
+
+/// The opacity `element`'s effect node holds, or None while it has none.
+/// Adding or removing the node records everything inside again, so it stays
+/// while the opacity is on its way.
+fn effect_opacity(element: &dyn crate::view::base_component::ElementTrait) -> Option<f32> {
+    let opacity = element.retained_paint_properties().opacity.clamp(0.0, 1.0);
+    let is_opaque = opacity.to_bits() == 1.0_f32.to_bits();
+    (!is_opaque || element.opacity_is_animating()).then_some(opacity)
 }
 
 /// A moved subtree's children and, when it has any, what their parent hands

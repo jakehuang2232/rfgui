@@ -140,13 +140,14 @@ impl<K, V> DerefMut for ObservedMap<K, V> {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct PropertyStoreStamp([Stamp; 8]);
+/// The generations a paint observation reads. It has no use for those of
+/// effects: only drawing reads an opacity.
 #[derive(Clone)]
-pub(crate) struct GenerationStoreStamp([Stamp; 3]);
+pub(crate) struct GenerationStoreStamp([Stamp; 2]);
 impl PropertyTrees {
     pub(crate) fn generation_store_stamp(&self) -> GenerationStoreStamp {
         GenerationStoreStamp([
             self.transform_generations.stamp(),
-            self.effect_generations.stamp(),
             self.scroll_generations.stamp(),
         ])
     }
@@ -158,10 +159,7 @@ impl PropertyTrees {
         self.transform_generations.changed_since(&old.0[0], |id| {
             owners.insert(id.0);
         })?;
-        self.effect_generations.changed_since(&old.0[1], |id| {
-            owners.insert(id.0);
-        })?;
-        self.scroll_generations.changed_since(&old.0[2], |id| {
+        self.scroll_generations.changed_since(&old.0[1], |id| {
             owners.insert(id.0);
         })?;
         Some(owners)
