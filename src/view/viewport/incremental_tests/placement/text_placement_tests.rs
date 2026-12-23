@@ -4,7 +4,7 @@ use crate::ui::Rect;
 use crate::view::layout::{CustomLayout, LayoutChildren, LayoutPolicy, LayoutSpace, Size};
 use crate::view::{Text as HostText, TextArea as HostTextArea};
 
-const LAYOUTS: usize = 7;
+const LAYOUTS: usize = 6;
 
 /// Stacks its children, as wide as it is or else at their measured size.
 #[derive(Clone, Copy, PartialEq)]
@@ -76,11 +76,10 @@ impl Page {
                 .align(Align::Center)
                 .cross_size(cross_size)
                 .into(),
-            5 => Layout::Grid,
             _ => Layout::Inline,
         };
         let fills = self.stretches;
-        let custom = (self.layout == 6).then(|| CustomLayout::new(Rows { fills }));
+        let custom = (self.layout == 5).then(|| CustomLayout::new(Rows { fills }));
         rsx! {
             <HostElement style={{
                 layout: Layout::flow().column().no_wrap(),

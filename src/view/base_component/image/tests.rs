@@ -188,7 +188,10 @@ fn rounded_active_slot_image_fixture(
         ActiveSlot::None => unreachable!(),
     }
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.set_border_radius(BorderRadius::uniform(Length::px(12.0)));
     image.apply_style(style);
 

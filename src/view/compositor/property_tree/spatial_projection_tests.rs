@@ -170,7 +170,10 @@ fn transition_visual_offset_changes_only_the_composite_spatial_edge() {
 fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
     let mut root_element = Element::new_with_id(0xb1b0, 0.0, 0.0, 160.0, 90.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_style.insert(
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(ScrollDirection::Vertical),
@@ -399,7 +402,10 @@ fn resolved_origins_match_where_layout_put_the_owners() {
     let mut root_style = Style::new();
     root_style.set_transform(Transform::new([Scale::uniform(1.1)]));
     root_style.set_padding(Padding::new().left(Length::px(17.0)).top(Length::px(78.0)));
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_style.insert(
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(ScrollDirection::Vertical),
@@ -512,7 +518,10 @@ fn a_broken_spatial_edge_leaves_the_transform_unresolved() {
 fn named_anchor_projection_uses_canonical_reference_edge() {
     let mut root_element = Element::new_with_id(0xb300, 0.0, 0.0, 400.0, 300.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_element.apply_style(root_style);
 
     let mut anchor_element = Element::new_with_id(0xb301, 0.0, 0.0, 40.0, 20.0);

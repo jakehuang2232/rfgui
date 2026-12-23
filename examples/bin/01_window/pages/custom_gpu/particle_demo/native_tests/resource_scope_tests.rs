@@ -5,7 +5,7 @@ use rfgui::view::Text;
 fn static_tree() -> RsxNode {
     rfgui::ui::render_root(|| {
         rfgui::ui::rsx! {
-            <Element style={{width:Length::px(160.),height:Length::px(96.),layout:Layout::Grid,background:Color::rgb(6,9,12)}}>
+            <Element style={{width:Length::px(160.),height:Length::px(96.),layout:Layout::flow().column().no_wrap(),background:Color::rgb(6,9,12)}}>
                 <Text style={{color:Color::rgb(255,255,255)}}>GPU scope</Text>
                 <Element style={{width:Length::px(20.),height:Length::px(16.),position:Position::absolute().left(Length::px(100.)).top(Length::px(8.)),background:Color::rgb(0,0,255),opacity:Opacity::new(0.5),box_shadow:vec![BoxShadow::new().color(Color::rgb(255,0,0)).blur(4.)]}} />
             </Element>

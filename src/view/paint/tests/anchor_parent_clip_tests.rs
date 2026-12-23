@@ -139,7 +139,10 @@ fn deferred_image_and_svg_descendants_use_the_same_late_phase_trait_contract() {
     let mut arena = new_test_arena();
     let mut root = Element::new_with_id(0x8d40, 0.0, 0.0, 320.0, 240.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_style.insert(
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(20, 40, 80)),

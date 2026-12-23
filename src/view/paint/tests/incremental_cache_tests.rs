@@ -12,7 +12,10 @@ fn replay_preserves_full_recording_across_content_and_opacity_edits() {
             let mut node = arena.get_mut(root).unwrap();
             let element = node.element.as_any_mut().downcast_mut::<Element>().unwrap();
             let mut style = Style::new();
-            style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+            style.insert(
+                PropertyId::Layout,
+                ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+            );
             style.insert(
                 PropertyId::BackgroundColor,
                 ParsedValue::color_like(Color::rgb(0, 0, 255)),

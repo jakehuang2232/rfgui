@@ -35,7 +35,10 @@ fn perspective_shows_a_side_face_its_back_before_ninety_degrees() {
 fn face(id: u64, turn: f32, backface: Option<BackfaceVisibility>) -> Element {
     let mut element = Element::new_with_id(id, 0.0, 0.0, 200.0, 100.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.set_transform(Transform::new([Rotate::y(Angle::deg(turn))]));
     if let Some(backface) = backface {
         style.insert(
@@ -53,7 +56,10 @@ fn centre_hit(turn: f32, backface: Option<BackfaceVisibility>) -> (bool, bool) {
     let mut arena = new_test_arena();
     let mut root = Element::new_with_id(0xbf_0100, 0.0, 0.0, 200.0, 100.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root.apply_style(style);
     let root = commit_element(&mut arena, Box::new(root));
     let child = commit_child(&mut arena, root, Box::new(face(0xbf_0101, turn, backface)));

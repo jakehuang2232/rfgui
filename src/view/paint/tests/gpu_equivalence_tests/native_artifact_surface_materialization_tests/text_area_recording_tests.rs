@@ -30,7 +30,10 @@ fn fixture(case: u8) -> (NodeArena, Vec<NodeKey>, [f32; 2]) {
     };
     let mut wrapper = Element::new_with_id(0xc1_3000, 0.0, 0.0, 320.0, 240.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
     style.set_padding(
         crate::style::Padding::new()

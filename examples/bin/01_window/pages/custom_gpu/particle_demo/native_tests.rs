@@ -7,8 +7,8 @@ mod resource_scope_tests;
 fn tree() -> RsxNode {
     rfgui::ui::render_root(|| {
         rfgui::ui::rsx! {
-            <Element style={{width:Length::px(160.),height:Length::px(96.),layout:Layout::Grid}}>
-                <Element style={{width:Length::px(80.),height:Length::px(64.),layout:Layout::Grid,position:Position::absolute().left(Length::px(0.)).top(Length::px(0.))}}>
+            <Element style={{width:Length::px(160.),height:Length::px(96.),layout:Layout::flow().column().no_wrap()}}>
+                <Element style={{width:Length::px(80.),height:Length::px(64.),layout:Layout::flow().column().no_wrap(),position:Position::absolute().left(Length::px(0.)).top(Length::px(0.))}}>
                     {host_builder_node::<ParticleCanvas>("ParticleCanvas")}
                 </Element>
                 // A lone fill under opacity is drawn straight into the root.

@@ -14,12 +14,8 @@ fn geometry(
     )
 }
 
-fn scene(text: &str, red: bool, width: f32, font: f32, axis: bool) -> RsxNode {
-    let layout = if axis {
-        Layout::flow().column().into()
-    } else {
-        Layout::Grid
-    };
+fn scene(text: &str, red: bool, width: f32, font: f32) -> RsxNode {
+    let layout = Layout::flow().column();
     rsx! {
         <Element style={{layout:layout,width:Length::px(width),height:Length::px(400.0)}}>
             {(0..32).map(|i| rsx! {
@@ -41,9 +37,8 @@ fn warm(v: &mut Viewport, tree: &RsxNode) {
 #[test]
 fn color_update_does_not_measure_and_unchanged_geometry_reuses_box_models() {
     let mut v = Viewport::new();
-    warm(&mut v, &scene("before", false, 400., 16., true));
-    v.render_rsx(&scene("before", true, 400., 16., true))
-        .unwrap();
+    warm(&mut v, &scene("before", false, 400., 16.));
+    v.render_rsx(&scene("before", true, 400., 16.)).unwrap();
     let (_, p) = profile_ui_work(|| v.run_layout_pass());
     assert_eq!(p.measure_calls, 0);
     // Layout leaves diagnostic snapshots lazy. A later explicit read
@@ -67,45 +62,43 @@ fn color_update_does_not_measure_and_unchanged_geometry_reuses_box_models() {
 }
 
 #[test]
-fn local_text_only_measures_affected_branch_for_axis_and_non_axis_layout() {
-    for axis in [false, true] {
-        let mut v = Viewport::new();
-        warm(&mut v, &scene("before", false, 400., 16., axis));
-        let root = v.scene.ui_root_keys[0];
-        let unchanged = v.scene.node_arena.children_of(root)[31];
-        let before = v
-            .scene
-            .node_arena
-            .get(unchanged)
-            .unwrap()
-            .element
-            .box_model_snapshot();
-        v.render_rsx(&scene("after editing", false, 400., 16., axis))
-            .unwrap();
-        let (_, p) = profile_ui_work(|| v.run_layout_pass());
-        assert_eq!(p.measure_reuses, 31, "axis={axis}: {p:?}");
-        assert!(
-            p.measure_calls <= 3,
-            "only root, changed row, optional text: {p:?}"
-        );
-        assert_eq!(
-            geometry(
-                &v.scene
-                    .node_arena
-                    .get(unchanged)
-                    .unwrap()
-                    .element
-                    .box_model_snapshot()
-            ),
-            geometry(&before)
-        );
-    }
+fn local_text_only_measures_affected_branch() {
+    let mut v = Viewport::new();
+    warm(&mut v, &scene("before", false, 400., 16.));
+    let root = v.scene.ui_root_keys[0];
+    let unchanged = v.scene.node_arena.children_of(root)[31];
+    let before = v
+        .scene
+        .node_arena
+        .get(unchanged)
+        .unwrap()
+        .element
+        .box_model_snapshot();
+    v.render_rsx(&scene("after editing", false, 400., 16.))
+        .unwrap();
+    let (_, p) = profile_ui_work(|| v.run_layout_pass());
+    assert_eq!(p.measure_reuses, 31, "{p:?}");
+    assert!(
+        p.measure_calls <= 3,
+        "only root, changed row, optional text: {p:?}"
+    );
+    assert_eq!(
+        geometry(
+            &v.scene
+                .node_arena
+                .get(unchanged)
+                .unwrap()
+                .element
+                .box_model_snapshot()
+        ),
+        geometry(&before)
+    );
 }
 
 #[test]
 fn parent_constraints_and_font_changes_invalidate_measured_geometry() {
     let mut v = Viewport::new();
-    warm(&mut v, &scene("text", false, 400., 16., true));
+    warm(&mut v, &scene("text", false, 400., 16.));
     let root = v.scene.ui_root_keys[0];
     let row = v.scene.node_arena.children_of(root)[0];
     let text = v.scene.node_arena.children_of(row)[0];
@@ -116,8 +109,7 @@ fn parent_constraints_and_font_changes_invalidate_measured_geometry() {
         .unwrap()
         .element
         .box_model_snapshot();
-    v.render_rsx(&scene("text", false, 300., 16., true))
-        .unwrap();
+    v.render_rsx(&scene("text", false, 300., 16.)).unwrap();
     let (_, p) = profile_ui_work(|| v.run_layout_pass());
     assert!(p.measure_calls >= 33);
     assert_eq!(p.measure_reuses, 0);
@@ -136,8 +128,7 @@ fn parent_constraints_and_font_changes_invalidate_measured_geometry() {
         .unwrap()
         .element
         .box_model_snapshot();
-    v.render_rsx(&scene("text", false, 300., 24., true))
-        .unwrap();
+    v.render_rsx(&scene("text", false, 300., 24.)).unwrap();
     let (_, p) = profile_ui_work(|| v.run_layout_pass());
     assert!(p.measure_calls >= 33);
     let text_after = v
@@ -154,9 +145,8 @@ fn parent_constraints_and_font_changes_invalidate_measured_geometry() {
 fn detailed_layout_profile_preserves_measure_reasons_and_resets_next_pass() {
     use crate::view::base_component::{enable_layout_profile_scoped, layout_place_profile_enabled};
     let mut v = Viewport::new();
-    warm(&mut v, &scene("before", false, 400., 16., true));
-    v.render_rsx(&scene("edited", false, 400., 16., true))
-        .unwrap();
+    warm(&mut v, &scene("before", false, 400., 16.));
+    v.render_rsx(&scene("edited", false, 400., 16.)).unwrap();
     assert!(!layout_place_profile_enabled());
     {
         let _enabled = enable_layout_profile_scoped(true);
@@ -186,7 +176,7 @@ fn detailed_layout_profile_preserves_measure_reasons_and_resets_next_pass() {
 fn fresh_text_update_preserves_unchanged_sibling_ifc_plans() {
     use crate::view::base_component::{DirtyFlags, enable_layout_profile_scoped};
     let mut v = Viewport::new();
-    warm(&mut v, &scene("before", false, 400., 16., true));
+    warm(&mut v, &scene("before", false, 400., 16.));
     let root = v.scene.ui_root_keys[0];
     // Model the completed frame's dirty consumption before the next update.
     super::super::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty(
@@ -194,7 +184,7 @@ fn fresh_text_update_preserves_unchanged_sibling_ifc_plans() {
         root,
         DirtyFlags::ALL,
     );
-    v.render_rsx(&scene("a fresh uncached string", false, 400., 16., true))
+    v.render_rsx(&scene("a fresh uncached string", false, 400., 16.))
         .unwrap();
     let _enabled = enable_layout_profile_scoped(true);
     let p = v.run_layout_pass().place_profile;

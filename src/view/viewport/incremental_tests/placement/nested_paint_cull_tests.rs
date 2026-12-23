@@ -236,8 +236,8 @@ fn texts_are_culled_by_the_scroller_wherever_it_and_they_move() {
     assert!(seen.len() > ROWS / 2, "only {seen:?}");
 }
 
-/// A grid places its children without offsetting them, so scrolling changes
-/// nothing about this text but what culls it.
+/// Its container places this text where it was, so scrolling changes nothing
+/// about it but what culls it.
 #[test]
 fn a_text_placed_where_it_was_is_culled_again_after_scrolling() {
     let tree = rsx! {
@@ -248,7 +248,7 @@ fn a_text_placed_where_it_was_is_culled_again_after_scrolling() {
             scroll_direction: ScrollDirection::Vertical,
         }}>
             <HostElement style={{
-                layout: Layout::Grid,
+                layout: Layout::flow().column().no_wrap(),
                 width: Length::px(80.0),
                 height: Length::px(600.0),
             }}>
@@ -263,8 +263,8 @@ fn a_text_placed_where_it_was_is_culled_again_after_scrolling() {
         scroll_root_to(viewport, scroll);
         run_layout_for_test(viewport, 200.0, 200.0);
         let arena = &viewport.scene.node_arena;
-        let grid = arena.children_of(viewport.scene.ui_root_keys[0])[0];
-        let text = arena.get(arena.children_of(grid)[0]).expect("text");
+        let container = arena.children_of(viewport.scene.ui_root_keys[0])[0];
+        let text = arena.get(arena.children_of(container)[0]).expect("text");
         text.element.box_model_snapshot().should_render
     };
     let shown = [0.0, 400.0, 0.0].map(|scroll| shows_at(&mut viewport, scroll));

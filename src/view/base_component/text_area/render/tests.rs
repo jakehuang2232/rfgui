@@ -270,7 +270,10 @@ fn retained_atomic_projection_scroll_shell() -> (NodeArena, NodeKey, NodeKey, No
         );
     });
     let mut wrapper_style = Style::new();
-    wrapper_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    wrapper_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     crate::view::test_support::get_element_mut::<Element>(&arena, wrapper)
         .apply_style(wrapper_style);
     let mut root_style = Style::new();
@@ -278,7 +281,10 @@ fn retained_atomic_projection_scroll_shell() -> (NodeArena, NodeKey, NodeKey, No
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(ScrollDirection::Vertical),
     );
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     {
         let mut root_element =
             crate::view::test_support::get_element_mut::<Element>(&arena, root);

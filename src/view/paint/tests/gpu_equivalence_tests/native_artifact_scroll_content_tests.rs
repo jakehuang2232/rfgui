@@ -202,7 +202,10 @@ fn single_scroll_fixture(
         SCROLLPORT_HEIGHT,
     );
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_style.insert(
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(crate::style::ScrollDirection::Vertical),
@@ -234,7 +237,10 @@ fn single_scroll_fixture(
         .stop(Color::rgb(24, 72, 224), Some(Length::percent(100.0)))
         .build();
     let mut child_style = Style::new();
-    child_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    child_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     child_style.insert(
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(224, 36, 28)),

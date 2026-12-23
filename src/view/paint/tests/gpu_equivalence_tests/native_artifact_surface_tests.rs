@@ -113,7 +113,10 @@ fn transformed_rect_fixture() -> (NodeArena, NodeKey) {
 fn nested_effect_fixture() -> (NodeArena, NodeKey) {
     let mut root = Element::new_with_id(0xc3_c210, 5.0, 5.0, 54.0, 48.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_style.insert(
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(24, 64, 116)),
@@ -127,7 +130,10 @@ fn nested_effect_fixture() -> (NodeArena, NodeKey) {
 
     let mut child = Element::new_with_id(0xc3_c211, 0.0, 0.0, 32.0, 26.0);
     let mut child_style = Style::new();
-    child_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    child_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     child_style.insert(
         PropertyId::Opacity,
         ParsedValue::Opacity(crate::style::Opacity::new(0.625)),
@@ -140,7 +146,10 @@ fn nested_effect_fixture() -> (NodeArena, NodeKey) {
 
     let mut overlap = Element::new_with_id(0xc3_c212, 0.0, 0.0, 20.0, 16.0);
     let mut overlap_style = Style::new();
-    overlap_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    overlap_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     overlap_style.insert(
         PropertyId::Position,
         ParsedValue::position(

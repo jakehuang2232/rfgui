@@ -328,7 +328,7 @@ impl Layoutable for Element {
                 percent_base_width: child_percent_base_width,
                 percent_base_height: child_percent_base_height,
             };
-            if self.computed_style.layout == Layout::Inline && !self.inline_ifc_owned_by_root {
+            if !self.inline_ifc_owned_by_root {
                 let absolute_mask = self.compute_children_absolute_mask(arena);
                 measure_inline_ifc_root_children(
                     &self.children,
@@ -358,7 +358,7 @@ impl Layoutable for Element {
             // union, is the auto size of this box. An empty stack too: the
             // union holds Text children the IFC never measures, which still
             // carry their constructed size.
-            if self.computed_style.layout == Layout::Inline && !self.inline_ifc_owned_by_root {
+            if !self.inline_ifc_owned_by_root {
                 if let Some((content_w, content_h)) = self.measure_inline_ifc_root_content_size(
                     arena,
                     inner_w,
@@ -533,20 +533,10 @@ impl Layoutable for Element {
             height: (self.layout_state.layout_size.height - inset_top - inset_bottom).max(0.0),
         };
 
-        // A custom layout sizes its content box like the axis layouts do.
-        let is_axis_layout = self.custom_layout.is_some()
-            || matches!(
-                self.computed_style.layout,
-                Layout::Inline | Layout::Flex { .. } | Layout::Flow { .. }
-            );
-        let child_layout_inner_size = if is_axis_layout {
-            let sizes = self.resolve_layout_sizes(proposal);
-            Size {
-                width: (sizes.axis_place_constraint.width - inset_left - inset_right).max(0.0),
-                height: (sizes.axis_place_constraint.height - inset_top - inset_bottom).max(0.0),
-            }
-        } else {
-            self.layout_state.layout_inner_size
+        let sizes = self.resolve_layout_sizes(proposal);
+        let child_layout_inner_size = Size {
+            width: (sizes.axis_place_constraint.width - inset_left - inset_right).max(0.0),
+            height: (sizes.axis_place_constraint.height - inset_top - inset_bottom).max(0.0),
         };
 
         let child_percent_base_width = if self.width_is_known(proposal) {

@@ -21,7 +21,10 @@ fn run_frames() -> Result<(), String> {
             let text_owner = arena.children_of(roots[0])[0];
             // The text area scrolls by itself, inside another scroll container.
             let mut outer_style = Style::new();
-            outer_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+            outer_style.insert(
+                PropertyId::Layout,
+                ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+            );
             outer_style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
             outer_style.insert(
                 PropertyId::ScrollDirection,

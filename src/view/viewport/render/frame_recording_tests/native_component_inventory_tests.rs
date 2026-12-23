@@ -97,7 +97,10 @@ fn count(frame: &PlannedFrame, is_kind: fn(&PaintOp) -> bool) -> usize {
 
 fn box_style(width: f32, height: f32) -> Style {
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(PropertyId::Width, ParsedValue::Length(Length::px(width)));
     style.insert(PropertyId::Height, ParsedValue::Length(Length::px(height)));
     style.insert(

@@ -87,7 +87,10 @@ fn scroll_geometry_and_live_observation_keep_both_axes() {
         set_scroll_direction(&arena, root, direction);
         for owner in [root, child] {
             let mut style = Style::new();
-            style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+            style.insert(
+                PropertyId::Layout,
+                ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+            );
             arena
                 .get_mut(owner)
                 .unwrap()

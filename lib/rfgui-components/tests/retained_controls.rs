@@ -119,7 +119,7 @@ fn scene(case: &str, m: &Model) -> RsxNode {
                 }
                 _ => panic!("unknown control"),
             };
-            rsx! {<Element style={{width:Length::px(320.0),height:Length::px(240.0),layout:Layout::Grid,background:Color::rgb(40,60,80),opacity:Opacity::new(0.75)}}>{content}</Element>}
+            rsx! {<Element style={{width:Length::px(320.0),height:Length::px(240.0),layout:Layout::flow().column().no_wrap(),background:Color::rgb(40,60,80),opacity:Opacity::new(0.75)}}>{content}</Element>}
         })
     })
 }

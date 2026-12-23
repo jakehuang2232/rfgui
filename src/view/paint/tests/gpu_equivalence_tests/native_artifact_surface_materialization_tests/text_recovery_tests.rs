@@ -22,7 +22,10 @@ fn native_text_preparation_loss_recovers_without_changing_content() -> Result<()
         let mut arena = NodeArena::new();
         let mut root = Element::new_with_id(0xc0_1000, 0.0, 0.0, 200.0, 64.0);
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
         style.set_padding(
             crate::style::Padding::new()

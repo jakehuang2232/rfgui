@@ -68,7 +68,10 @@ fn hit_test_maps_points_through_rotated_parent_transform() {
     let root = Element::new(0.0, 0.0, 400.0, 300.0);
     let mut parent = Element::new(0.0, 0.0, 100.0, 100.0);
     let mut parent_style = Style::new();
-    parent_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    parent_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     parent_style.set_padding(
         crate::style::Padding::new()
             .left(Length::px(70.0))

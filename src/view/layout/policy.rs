@@ -471,7 +471,45 @@ impl<'a> LayoutChildren<'a> {
         let (x, y) = (sanitize_coordinate(x), sanitize_coordinate(y));
         let size =
             size.map(|size| Size::new(sanitize_extent(size.width), sanitize_extent(size.height)));
-        place_in_flow_child(&mut self.arena.borrow_mut(), key, placement, x, y, size);
+        let mut arena = self.arena.borrow_mut();
+        arena.with_element_taken_classified(key, |child, arena| {
+            let element = child.as_any_mut().downcast_mut::<Element>();
+            match size {
+                Some(size) => {
+                    if let Some(element) = element {
+                        element.restore_reusable_assignment([Some(size.width), Some(size.height)]);
+                    }
+                    child.set_layout_width(size.width);
+                    child.set_layout_height(size.height);
+                }
+                // Keeping the measured size drops any size an earlier
+                // placement assigned.
+                None => {
+                    if let Some(element) = element {
+                        element.release_reusable_assignment();
+                    }
+                }
+            }
+            child.set_layout_offset(x, y);
+            match Element::in_flow_placement_skip_failure(child.as_ref(), key, arena, placement) {
+                None => {
+                    with_layout_place_profile(|profile| profile.skipped_child_place_calls += 1);
+                    ((), None)
+                }
+                Some(reason) => {
+                    with_layout_place_profile(|profile| {
+                        profile.placement_skip_failures.record(reason);
+                        profile.child_place_calls += 1;
+                    });
+                    profile_layout_place_time(LayoutPlaceTiming::ChildPlace, || {
+                        child.place(placement, arena)
+                    });
+                    // A place that found nothing to do, or only moved the
+                    // node, leaves later passes their observations of it.
+                    ((), take_place_change(child))
+                }
+            }
+        });
     }
 
     fn with_child<R>(&self, index: usize, f: impl FnOnce(&dyn ElementTrait) -> R) -> Option<R> {
@@ -500,56 +538,6 @@ impl<'a> LayoutChildren<'a> {
             }
         }
     }
-}
-
-/// Places the in-flow child `key` at `(x, y)` in its container, at `size` or
-/// else at its measured size, whatever an earlier layout gave it.
-pub(crate) fn place_in_flow_child(
-    arena: &mut NodeArena,
-    key: NodeKey,
-    placement: LayoutPlacement,
-    x: f32,
-    y: f32,
-    size: Option<Size>,
-) {
-    arena.with_element_taken_classified(key, |child, arena| {
-        let element = child.as_any_mut().downcast_mut::<Element>();
-        match size {
-            Some(size) => {
-                if let Some(element) = element {
-                    element.restore_reusable_assignment([Some(size.width), Some(size.height)]);
-                }
-                child.set_layout_width(size.width);
-                child.set_layout_height(size.height);
-            }
-            // Keeping the measured size drops any size an earlier
-            // placement assigned.
-            None => {
-                if let Some(element) = element {
-                    element.release_reusable_assignment();
-                }
-            }
-        }
-        child.set_layout_offset(x, y);
-        match Element::in_flow_placement_skip_failure(child.as_ref(), key, arena, placement) {
-            None => {
-                with_layout_place_profile(|profile| profile.skipped_child_place_calls += 1);
-                ((), None)
-            }
-            Some(reason) => {
-                with_layout_place_profile(|profile| {
-                    profile.placement_skip_failures.record(reason);
-                    profile.child_place_calls += 1;
-                });
-                profile_layout_place_time(LayoutPlaceTiming::ChildPlace, || {
-                    child.place(placement, arena)
-                });
-                // A place that found nothing to do, or only moved the
-                // node, leaves later passes their observations of it.
-                ((), take_place_change(child))
-            }
-        }
-    });
 }
 
 impl ChildAccess for LayoutChildren<'_> {

@@ -196,14 +196,12 @@ impl ComputedStyle {
         match self.layout {
             Layout::Flex { direction, .. } | Layout::Flow { direction, .. } => direction,
             Layout::Inline => crate::style::FlowDirection::Row,
-            _ => crate::style::FlowDirection::Row,
         }
     }
 
     pub const fn layout_flow_direction(&self) -> crate::style::FlowDirection {
         match self.layout {
             Layout::Flow { direction, .. } => direction,
-            Layout::Inline => crate::style::FlowDirection::Row,
             _ => crate::style::FlowDirection::Row,
         }
     }
@@ -225,7 +223,6 @@ impl ComputedStyle {
                 justify_content, ..
             } => justify_content,
             Layout::Inline => crate::style::JustifyContent::Start,
-            _ => crate::style::JustifyContent::Start,
         }
     }
 
@@ -234,7 +231,6 @@ impl ComputedStyle {
             Layout::Flow {
                 justify_content, ..
             } => justify_content,
-            Layout::Inline => crate::style::JustifyContent::Start,
             _ => crate::style::JustifyContent::Start,
         }
     }
@@ -242,14 +238,14 @@ impl ComputedStyle {
     pub const fn layout_axis_cross_size(&self) -> CrossSize {
         match self.layout {
             Layout::Flex { cross_axis, .. } | Layout::Flow { cross_axis, .. } => cross_axis.size,
-            Layout::Inline | Layout::Grid => CrossSize::Fit,
+            Layout::Inline => CrossSize::Fit,
         }
     }
 
     pub const fn layout_axis_align(&self) -> Align {
         match self.layout {
             Layout::Flex { cross_axis, .. } | Layout::Flow { cross_axis, .. } => cross_axis.align,
-            Layout::Inline | Layout::Grid => Align::Start,
+            Layout::Inline => Align::Start,
         }
     }
 }

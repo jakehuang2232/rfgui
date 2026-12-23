@@ -67,7 +67,10 @@ fn active_slot_svg_fixture(
 ) -> (NodeArena, NodeKey, NodeKey, NodeKey, NodeKey, NodeKey) {
     let mut svg = Svg::new_with_id(id, unique_svg(&format!("active-slot-{id}")));
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.set_box_shadow(vec![
         BoxShadow::new()
             .color(Color::rgb(220, 30, 20))
@@ -133,7 +136,10 @@ fn make_svg_wrapper_rounded(arena: &mut NodeArena, owner: NodeKey) {
     arena.with_element_taken(owner, |element, _arena| {
         let svg = element.as_any_mut().downcast_mut::<Svg>().unwrap();
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.set_border_radius(BorderRadius::uniform(crate::style::Length::px(12.0)));
         svg.apply_style(style);
     });
@@ -141,7 +147,10 @@ fn make_svg_wrapper_rounded(arena: &mut NodeArena, owner: NodeKey) {
         arena.with_element_taken(child, |element, _arena| {
             if let Some(element) = element.as_any_mut().downcast_mut::<Element>() {
                 let mut style = Style::new();
-                style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+                style.insert(
+                    PropertyId::Layout,
+                    ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+                );
                 element.apply_style(style);
             }
         });

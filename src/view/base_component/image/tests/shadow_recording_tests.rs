@@ -6,7 +6,10 @@ fn error_wrapper_outer_shadow_records_before_active_subtree_and_excludes_inactiv
 
     let mut image = Image::new_with_id(0x9170, path_source("error-shadow-subtree"));
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.set_box_shadow(vec![
         BoxShadow::new()
             .color(Color::rgb(20, 40, 220))
@@ -92,7 +95,10 @@ fn ready_image_media_with_outer_shadow_records_typed_shadow_prefix() {
         let mut node = arena.get_mut(owner).unwrap();
         let image = node.element.as_any_mut().downcast_mut::<Image>().unwrap();
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.set_box_shadow(vec![BoxShadow::new().offset_x(1.0)]);
         image.apply_style(style);
     }
@@ -177,7 +183,10 @@ fn ready_image_media_with_outer_shadow_records_typed_shadow_prefix() {
         let mut node = arena.get_mut(owner).unwrap();
         let image = node.element.as_any_mut().downcast_mut::<Image>().unwrap();
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.set_box_shadow(vec![BoxShadow::new().offset_x(9.0).offset_y(-4.0)]);
         image.apply_style(style);
     }
@@ -245,7 +254,10 @@ fn ready_image_exact_self_clip_shadow_metadata_and_full_are_canonical() {
         let mut node = arena.get_mut(owner).unwrap();
         let image = node.element.as_any_mut().downcast_mut::<Image>().unwrap();
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(
             PropertyId::Position,
             ParsedValue::position(

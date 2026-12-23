@@ -63,7 +63,10 @@ pub(super) struct Fixture {
 
 pub(super) fn style(size: [f32; 2], at: Option<[f32; 2]>, color: Option<[u8; 4]>) -> Style {
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(PropertyId::Width, ParsedValue::Length(Length::px(size[0])));
     style.insert(PropertyId::Height, ParsedValue::Length(Length::px(size[1])));
     if let Some([x, y]) = at {

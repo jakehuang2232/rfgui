@@ -56,7 +56,10 @@ fn loading_wrapper_coverage_traverses_only_the_active_slot_subtree_in_canonical_
 
     let mut image = Image::new_with_id(0x9140, path_source("loading-active-subtree"));
     let mut image_style = Style::new();
-    image_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    image_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     image_style.set_box_shadow(vec![
         BoxShadow::new()
             .color(Color::rgb(220, 30, 20))

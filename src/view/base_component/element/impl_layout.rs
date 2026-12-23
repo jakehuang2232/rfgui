@@ -1997,7 +1997,6 @@ impl Element {
                 Layout::Inline => LayoutPlaceTiming::PlaceLayoutInline,
                 Layout::Flex { .. } => LayoutPlaceTiming::PlaceLayoutFlex,
                 Layout::Flow { .. } => LayoutPlaceTiming::PlaceLayoutFlow,
-                Layout::Grid => LayoutPlaceTiming::PlaceFlexChildren,
             };
             profile_layout_place_time(LayoutPlaceTiming::PlaceFlexChildren, || {
                 profile_layout_place_time(layout_timing, || {
@@ -2017,6 +2016,7 @@ impl Element {
                 });
             });
         } else {
+            // Inline: only the absolute children are placed here.
             let origin_x = self.layout_state.layout_flow_inner_position.x;
             let origin_y = self.layout_state.layout_flow_inner_position.y;
             let visual_offset_x =
@@ -2024,39 +2024,6 @@ impl Element {
             let visual_offset_y =
                 self.layout_state.layout_position.y - self.layout_state.layout_flow_position.y;
             let child_keys: Vec<crate::view::node_arena::NodeKey> = self.children.clone();
-            // Build the is-absolute mask once: each call is arena.get +
-            // RefCell::borrow + downcast, and this loop used to do it twice
-            // per child (non-abs then abs pass), with more redundant calls
-            // from update_content_size_from_children.
-            let in_flow_owned_by_inline_ifc = matches!(self.computed_style.layout, Layout::Inline);
-            profile_layout_place_time(LayoutPlaceTiming::ChildPlace, || {
-                for (idx, child_key) in child_keys.iter().copied().enumerate() {
-                    if in_flow_owned_by_inline_ifc {
-                        break;
-                    }
-                    if absolute_mask.get(idx).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    let placement = LayoutPlacement {
-                        parent_x: origin_x,
-                        parent_y: origin_y,
-                        visual_offset_x,
-                        visual_offset_y,
-                        available_width: child_available_width,
-                        available_height: child_available_height,
-                        viewport_width,
-                        viewport_height,
-                        percent_base_width: child_percent_base_width,
-                        percent_base_height: child_percent_base_height,
-                    };
-                    // `Layout::Grid` stacks its children at the origin, not
-                    // where an earlier layout left them. Laying them out in
-                    // tracks is a `LayoutPolicy`'s job.
-                    crate::view::layout::policy::place_in_flow_child(
-                        arena, child_key, placement, 0.0, 0.0, None,
-                    );
-                }
-            });
             profile_layout_place_time(LayoutPlaceTiming::AbsoluteChildPlace, || {
                 for (idx, child_key) in child_keys.iter().copied().enumerate() {
                     if !absolute_mask.get(idx).copied().unwrap_or(false) {

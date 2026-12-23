@@ -47,7 +47,10 @@ impl Tree {
         let id = 0xf4_0001 + index as u64;
         let mut element = Element::new_with_id(id, 0.0, 0.0, 120.0, 90.0);
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(
             PropertyId::BackgroundColor,
             ParsedValue::color_like(Color::rgb(25, 55, 95 + index as u8)),

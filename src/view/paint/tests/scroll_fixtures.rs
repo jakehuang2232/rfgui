@@ -50,7 +50,10 @@ pub(crate) fn nested_scroll_plan_fixture() -> (
             PropertyId::ScrollDirection,
             ParsedValue::ScrollDirection(ScrollDirection::Vertical),
         );
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         crate::view::test_support::get_element_mut::<Element>(&arena, owner).apply_style(style);
     }
     install_geometry(
@@ -120,12 +123,18 @@ pub(crate) fn native_scroll_forest_plan_fixture() -> (
             PropertyId::ScrollDirection,
             ParsedValue::ScrollDirection(axis),
         );
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style
     }
     fn neutral_style() -> Style {
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style
     }
 

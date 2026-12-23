@@ -279,7 +279,10 @@ fn make_nested_vertical_scroll_fixture(
     set_scroll_direction(arena, inner, ScrollDirection::Vertical);
     for owner in [outer, inner] {
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         arena
             .get_mut(owner)
             .unwrap()
@@ -421,7 +424,10 @@ fn nested_anchor_parent_fixture(anchor_first: bool) -> (NodeArena, NodeKey, Node
     let mut arena = new_test_arena();
     let mut parent = Element::new_with_id(0x8d00, 0.0, 0.0, 320.0, 240.0);
     let mut parent_style = Style::new();
-    parent_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    parent_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     parent.apply_style(parent_style);
     let parent = commit_element(&mut arena, Box::new(parent));
 

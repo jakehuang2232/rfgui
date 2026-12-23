@@ -67,7 +67,10 @@ fn constraints() -> (LayoutConstraints, LayoutPlacement) {
 fn leaf_element(id: u64, color: Color, opacity: f32, border: bool) -> Element {
     let mut element = Element::new_with_id(id, 10.25, 20.75, 80.0, 40.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
     if border {
         style.set_border(Border::uniform(Length::px(3.0), &Color::hex("#102030")));
@@ -92,7 +95,10 @@ fn apply_gradient_style(
     border_end: &str,
 ) {
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(20, 20, 20)),
@@ -136,7 +142,10 @@ fn prepared_shadow_leaf(
 ) -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationTracker) {
     let mut element = Element::new_with_id(id, 10.25, 20.75, 80.0, 40.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(40, 80, 160)),
@@ -170,7 +179,10 @@ fn prepared_shadow_owner_tree(
     let small_child = |id, color| {
         let mut child = Element::new_with_id(id, 0.0, 0.0, 8.0, 8.0);
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(PropertyId::Width, ParsedValue::Length(Length::px(8.0)));
         style.insert(PropertyId::Height, ParsedValue::Length(Length::px(8.0)));
         style.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
@@ -249,7 +261,10 @@ fn nested_anchor_parent_mixed_siblings(anchor_first: bool) -> (NodeArena, Vec<No
     let mut arena = new_test_arena();
     let mut root = Element::new_with_id(220, 0.0, 0.0, 320.0, 240.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root.apply_style(root_style);
     let root = commit_element(&mut arena, Box::new(root));
 
@@ -304,7 +319,10 @@ fn nested_deferred_viewport_popups() -> (NodeArena, Vec<NodeKey>, NodeKey, NodeK
     let mut arena = new_test_arena();
     let mut root = Element::new_with_id(0x8d20, 0.0, 0.0, 320.0, 240.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root_style.insert(
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(24, 40, 72)),
@@ -321,7 +339,10 @@ fn nested_deferred_viewport_popups() -> (NodeArena, Vec<NodeKey>, NodeKey, NodeK
     let deferred = |id, color| {
         let mut element = Element::new_with_id(id, 0.0, 0.0, 160.0, 100.0);
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(PropertyId::BackgroundColor, ParsedValue::color_like(color));
         style.insert(
             PropertyId::Position,
@@ -362,7 +383,10 @@ fn mixed_native_anchor_parent_siblings(
     let mut arena = new_test_arena();
     let mut root = Element::new_with_id(0x8d30, 0.0, 0.0, 320.0, 240.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root.apply_style(root_style);
     let root = commit_element(&mut arena, Box::new(root));
 

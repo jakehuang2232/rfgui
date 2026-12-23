@@ -95,7 +95,10 @@ fn host_scene(
     let (root, key) = if nested {
         let mut parent = Element::new_with_id(0xd3_a060, 0.0, 0.0, 180.0, 72.0);
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(
             PropertyId::BackgroundColor,
             ParsedValue::color_like(Color::rgb(15, 23, 42)),

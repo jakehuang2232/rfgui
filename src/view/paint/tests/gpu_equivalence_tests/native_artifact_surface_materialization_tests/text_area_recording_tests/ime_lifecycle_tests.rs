@@ -12,7 +12,10 @@ fn scene(dpr: u32) -> (Viewport, NodeKey) {
     let mut arena = NodeArena::new();
     let mut wrapper = Element::new_with_id(0xc03300, 0.0, 0.0, 208.0, 92.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
     style.set_padding(
         crate::style::Padding::new()

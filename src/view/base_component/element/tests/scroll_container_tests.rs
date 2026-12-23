@@ -171,7 +171,10 @@ fn scrollbar_fade_uses_one_frame_sample_and_stops_after_hidden() {
 fn retained_scroll_content_subtree_offset_allows_absolute_descendants_and_fails_closed() {
     let mut content = Element::new_with_id(91_000, 10.25, 20.75, 200.0, 160.0);
     let mut content_style = Style::new();
-    content_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    content_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     content_style.insert(
         PropertyId::Position,
         ParsedValue::position(Position::absolute().left(Length::px(10.25))),

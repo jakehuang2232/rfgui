@@ -4,7 +4,10 @@ use super::*;
 fn ready_svg_media_with_outer_shadow_records_typed_shadow_prefix() {
     let mut svg = freeze_ready_svg(0x93b0, unique_svg("ready-shadow-fallback"), 1.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.set_box_shadow(vec![BoxShadow::new().offset_x(1.0)]);
     svg.apply_style(style);
     let mut arena = new_test_arena();
@@ -92,7 +95,10 @@ fn ready_svg_media_with_outer_shadow_records_typed_shadow_prefix() {
         let mut node = arena.get_mut(owner).unwrap();
         let svg = node.element.as_any_mut().downcast_mut::<Svg>().unwrap();
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.set_box_shadow(vec![BoxShadow::new().offset_x(9.0).offset_y(-4.0)]);
         svg.apply_style(style);
     }
@@ -153,7 +159,10 @@ fn ready_svg_exact_self_clip_shadow_metadata_and_full_are_canonical() {
 
     let mut svg = freeze_ready_svg(0x93b1, unique_svg("ready-exact-self-clip-shadow"), 1.0);
     let mut style = Style::new();
-    style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     style.insert(
         PropertyId::Position,
         ParsedValue::position(

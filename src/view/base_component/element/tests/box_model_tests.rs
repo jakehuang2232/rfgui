@@ -12,7 +12,10 @@ fn justify_content_space_evenly_distributes_free_space() {
 fn child_layout_uses_parent_inner_box_with_padding() {
     let mut root = Element::new(10.0, 20.0, 200.0, 120.0);
     let mut root_style = Style::new();
-    root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    root_style.insert(
+        PropertyId::Layout,
+        ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+    );
     root.apply_style(root_style);
     root.set_padding_left(8.0);
     root.set_padding_top(12.0);

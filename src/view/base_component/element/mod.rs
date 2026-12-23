@@ -733,7 +733,6 @@ impl AxisPlacementEligibilityProfile {
             Layout::Inline => self.inline_child_places += 1,
             Layout::Flex { .. } => self.flex_child_places += 1,
             Layout::Flow { .. } => self.flow_child_places += 1,
-            Layout::Grid => {}
         }
     }
 
@@ -753,7 +752,6 @@ impl AxisPlacementEligibilityProfile {
             Layout::Inline => self.inline_potential_replay_child_places += 1,
             Layout::Flex { .. } => self.flex_potential_replay_child_places += 1,
             Layout::Flow { .. } => self.flow_potential_replay_child_places += 1,
-            Layout::Grid => {}
         }
     }
 

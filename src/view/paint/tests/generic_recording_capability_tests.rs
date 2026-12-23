@@ -8,7 +8,10 @@ fn generic_recording_deferred_phase_and_scrollbar_overlay_keep_canonical_order()
         let mut arena = new_test_arena();
         let mut host = Element::new_with_id(0xc1_4300, 0.0, 0.0, 40.0, 32.0);
         let mut style = Style::new();
-        style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+        style.insert(
+            PropertyId::Layout,
+            ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+        );
         style.insert(PropertyId::Width, ParsedValue::Length(Length::px(40.0)));
         style.insert(PropertyId::Height, ParsedValue::Length(Length::px(32.0)));
         if !deferred {
@@ -22,7 +25,10 @@ fn generic_recording_deferred_phase_and_scrollbar_overlay_keep_canonical_order()
         let make_child = |id, late| {
             let mut child = Element::new_with_id(id, 0.0, 0.0, 20.0, 120.0);
             let mut style = Style::new();
-            style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+            style.insert(
+                PropertyId::Layout,
+                ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+            );
             style.insert(PropertyId::Width, ParsedValue::Length(Length::px(20.0)));
             style.insert(PropertyId::Height, ParsedValue::Length(Length::px(120.0)));
             style.insert(
@@ -161,7 +167,10 @@ fn generic_recording_transparent_resource_slots_preserve_only_active_children() 
             for child_present in [false, true] {
                 let mut arena = new_test_arena();
                 let mut style = Style::new();
-                style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+                style.insert(
+                    PropertyId::Layout,
+                    ParsedValue::Layout(Layout::flow().column().no_wrap().into()),
+                );
                 style.insert(PropertyId::Width, ParsedValue::Length(Length::px(20.0)));
                 style.insert(PropertyId::Height, ParsedValue::Length(Length::px(32.0)));
                 style.insert(
