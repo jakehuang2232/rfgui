@@ -62,7 +62,7 @@ enabling renderer test support or verbose tracing.
 | `redraw 1`, `redraw 100` | Repaint a cached scene with one or 100 stationary opaque rectangles |
 | `move 1`, `move 100` | Advance the same scene through application state, matching `anim opaque` |
 
-Each case runs three pairs of five seconds after 120 warmup frames per run.
+Each case runs four pairs of five seconds (one with `--quick`) after 120 warmup frames per run.
 The control counts calls with phase clocks off. The timed run also records
 boundaries. Both use the same release binary. The order alternates by pair.
 The runner rejects intervals missing a submission or presentation, duplicate
@@ -213,9 +213,12 @@ Build each app with `cargo build --release` inside its directory, then:
 
 ```
 python3 run.py                                # every suite, every framework
+python3 run.py --quick                        # the same, one run a case
 python3 run.py --suite frames --frameworks rfgui,gpui
 python3 run.py --summarize results/<run>      # rebuild summary.md only
 ```
+
+Each case runs four times and the summary takes the medians; `--quick` runs each once, for a first look. `list` and `anim` run at 1000 and 10000.
 
 A run writes `results/<timestamp>/raw.jsonl` and `summary.md`.
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the benchmark matrix and write the raw reports and a summary table.
 
-    python3 run.py                      # every suite, every framework
+    python3 run.py                      # every suite, every framework, four runs a case
+    python3 run.py --quick              # one run a case
     python3 run.py --suite frames --frameworks rfgui,gpui
     python3 run.py --suite fixed --compact   # RFGUI only, build with --features fixed-cost
     python3 run.py --suite frames --compact  # RFGUI only, same build, small inactive window
@@ -29,9 +30,9 @@ FRAMEWORKS = ["rfgui", "slint", "iced", "gpui"]
 STARTUP = [("min", 0, ""), ("medium", 0, ""), ("text-layout", 2000, "")]
 IDLE = [("idle", 0, "")]
 FRAMES = (
-    [("list", n, v) for v in ("full", "virtual") for n in (1000, 5000, 10000)]
+    [("list", n, v) for v in ("full", "virtual") for n in (1000, 10000)]
     + [("partial", 5000, ""), ("partial", 5000, "rows"), ("text-recolor", 500, "")]
-    + [("anim", n, v) for v in ("", "opaque") for n in (100, 500, 1000, 2000, 5000, 10000)]
+    + [("anim", n, v) for v in ("", "opaque") for n in (1000, 10000)]
 )
 # Variants only some frameworks have; elsewhere they are skipped, not failed.
 ONLY = {("partial", "rows"): {"rfgui"}, ("anim", "opaque"): {"rfgui"}}
@@ -39,11 +40,13 @@ ONLY = {("partial", "rows"): {"rfgui"}, ("anim", "opaque"): {"rfgui"}}
 SKIP = {}
 
 SUITES = {
-    # name: (cases, repeats, seconds, warmup frames)
-    "startup": (STARTUP, 10, 0.3, 5),
-    "idle": (IDLE, 1, 30.0, 0),
-    "frames": (FRAMES, 3, 5.0, 120),
+    # name: (cases, seconds, warmup frames)
+    "startup": (STARTUP, 0.3, 5),
+    "idle": (IDLE, 30.0, 0),
+    "frames": (FRAMES, 5.0, 120),
 }
+# Runs of each case.
+REPEATS = 4
 
 FIXED = [("empty", 0), ("redraw", 1), ("move", 1), ("redraw", 100), ("move", 100)]
 
@@ -147,20 +150,19 @@ def run(args):
     if args.suite == "fixed":
         if "rfgui" not in frameworks or not binary("rfgui").exists():
             sys.exit("fixed requires rfgui-bench built with --features fixed-cost")
-        return run_fixed(out_dir, args.repeat or 3)
+        return run_fixed(out_dir, args.repeat)
     missing = [f for f in frameworks if not binary(f).exists()]
     if missing:
         sys.exit(f"not built: {', '.join(missing)}")
     suites = list(SUITES) if args.suite == "all" else [args.suite]
     with open(out_dir / "raw.jsonl", "a") as raw:
         for suite in suites:
-            cases, repeats, seconds, warmup = SUITES[suite]
-            repeats = args.repeat or repeats
+            cases, seconds, warmup = SUITES[suite]
             for scenario, n, variant in cases:
                 for framework in frameworks:
                     if framework not in ONLY.get((scenario, variant), FRAMEWORKS):
                         continue
-                    for attempt in range(repeats):
+                    for attempt in range(args.repeat):
                         skipped = SKIP.get((framework, scenario, n, variant))
                         if skipped:
                             record = {"framework": framework, "scenario": scenario, "n": n,
@@ -347,7 +349,9 @@ def main():
     parser.add_argument("--compact", action="store_true",
                         help="small, non-activating RFGUI window (fixed and frames suites)")
     parser.add_argument("--frameworks", default=",".join(FRAMEWORKS))
-    parser.add_argument("--repeat", type=int, default=0, help="override the suite's repeat count")
+    runs = parser.add_mutually_exclusive_group()
+    runs.add_argument("--repeat", type=int, default=REPEATS, help="runs of each case (default %(default)s)")
+    runs.add_argument("--quick", dest="repeat", action="store_const", const=1, help="one run of each case")
     parser.add_argument("--out", help="result directory (default results/<timestamp>)")
     parser.add_argument("--summarize", metavar="DIR", help="only rebuild summary.md for an earlier run")
     args = parser.parse_args()
