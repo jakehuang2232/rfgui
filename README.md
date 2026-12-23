@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://jakehuang2232.github.io/rfgui/">Live demo</a> ·
+  <a href="#rsx">RSX</a> ·
   <a href="#try-it">Try it</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="changelogs/">Changelog</a>
@@ -18,10 +19,11 @@
 
 ![The 01_window showcase, rendered by RFGUI](examples/screenshots/showcase.png)
 
-**RFGUI draws only what changed.** Every node records what it paints. The engine keeps each raster that is still valid and compiles the rest into a frame graph of GPU passes on `wgpu`, the way a modern game engine plans a frame. You write the UI as React-style components, and the renderer works out what has to be drawn.
+**RFGUI draws only what changed.** Every node records what it paints. The engine keeps each raster that is still valid and compiles the rest into a frame graph of GPU passes on `wgpu`, the way a modern game engine plans a frame. You write the UI in [`rsx!`](#rsx), a JSX-like syntax checked by the Rust compiler, and the renderer works out what has to be drawn.
 
 ## Why RFGUI
 
+- ✍️ **UI in typed RSX.** Components are functions that return `rsx!` trees, with hooks for state. Tags, props and style blocks are checked by the Rust compiler. See [RSX](#rsx) below.
 - ♻️ **Unchanged content is not painted twice.** Painted content is grouped into surfaces, and a surface keeps its raster until something it depends on changes. The raster work in a frame follows what changed, not how much is on screen.
 - 🎞 **Motion reuses rasters.** Transforms, clips, scrolling and opacity live in compositor property trees, apart from the painted content. A scroll, a fade or a moving panel can composite the raster it already has.
 - 🧠 **A frame graph instead of a list of draw calls.** Each pass declares the textures and buffers it reads and writes. Execution order and resource lifetimes come from the graph, so rendering order is deterministic.
@@ -32,7 +34,9 @@
 
 RFGUI is **not** an immediate-mode GUI like egui or imgui. It is closer in spirit to retained UI frameworks combined with engine-style render pipelines.
 
-## A component
+## RSX
+
+UI is written in `rsx!`, a JSX-like syntax that the Rust compiler type-checks. A tag is a Rust type and a prop is a typed field, so a misspelled prop or a value of the wrong type fails to compile.
 
 ```rust
 use rfgui::style::{Layout, Length};
@@ -54,7 +58,104 @@ fn Counter(label: &str) -> RsxNode {
 }
 ```
 
-A component is a function: its parameters are its props, its state lives in hooks, its styles are typed values, and its events bubble up the tree as in the DOM. The [components guide](guides/components.md) covers props, children and keys.
+A component is a function: its parameters are its props, its state lives in hooks, and its events bubble up the tree as in the DOM.
+
+### Styles, states and lists
+
+`style={{ ... }}` is a typed block, not a string. A value is any Rust expression, including `if`. Hover styles nest inside it, and transitions are listed next to the styles they animate. A list is an iterator of `rsx!` nodes, each with a `key`.
+
+```rust
+use rfgui::style::{
+    Align, BorderRadius, Color, Cursor, Layout, Length, Padding, Transition, TransitionProperty,
+};
+use rfgui::ui::{RsxNode, component, rsx, use_state};
+use rfgui::view::{Element, Text};
+
+#[component]
+fn Tabs(labels: &[String]) -> RsxNode {
+    let selected = use_state(|| 0);
+    let current = selected.get();
+    let tabs = labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let selected = selected.clone();
+            rsx! {
+                <Element
+                    key={index}
+                    style={{
+                        padding: Padding::uniform(Length::px(8.0)),
+                        border_radius: BorderRadius::uniform(Length::px(6.0)),
+                        background: if index == current { Color::rgb(59, 130, 246) } else { Color::transparent() },
+                        cursor: Cursor::Pointer,
+                        hover: {
+                            background: Color::rgb(96, 165, 250),
+                        },
+                        transition: [
+                            Transition::new(TransitionProperty::BackgroundColor, 150).ease_in_out(),
+                        ],
+                    }}
+                    on_click={move |_| selected.set(index)}
+                >
+                    <Text>{label.clone()}</Text>
+                </Element>
+            }
+        })
+        .collect::<Vec<_>>();
+
+    rsx! {
+        <Element style={{ layout: Layout::flex().row().align(Align::Center), gap: Length::px(4.0) }}>
+            {tabs}
+        </Element>
+    }
+}
+```
+
+### Components as tags
+
+Your components and the built-in elements are used the same way. A `children` parameter takes the nested content, a prop with no value is `true`, and a child can be text, an expression or another `rsx!` tree.
+
+```rust
+use rfgui::style::{Layout, Length, Padding};
+use rfgui::ui::{RsxNode, component, rsx, use_state};
+use rfgui::view::{Element, Text};
+use rfgui_components::{Button, ButtonVariant, Switch};
+
+#[component]
+fn Panel(title: &str, children: Vec<RsxNode>) -> RsxNode {
+    rsx! {
+        <Element style={{
+            layout: Layout::flow().column(),
+            gap: Length::px(8.0),
+            padding: Padding::uniform(Length::px(12.0)),
+        }}>
+            <Text>{title}</Text>
+            {children}
+        </Element>
+    }
+}
+
+#[component]
+fn Settings() -> RsxNode {
+    let dark_mode = use_state(|| false);
+    let saved = use_state(|| false);
+    let was_saved = saved.get();
+    rsx! {
+        <Panel title="Appearance">
+            <Switch label="Dark mode" binding={dark_mode.binding()} />
+            <Button variant={Some(ButtonVariant::Contained)} on_click={move |_| saved.set(true)}>Save</Button>
+            <Button variant={Some(ButtonVariant::Text)} disabled>Reset</Button>
+            {if was_saved {
+                rsx! { <Text>Saved</Text> }
+            } else {
+                RsxNode::fragment(vec![])
+            }}
+        </Panel>
+    }
+}
+```
+
+`rsx!` only describes a tree, as React's `createElement` does: a component in it runs when the tree is rendered, and is skipped when its props, state and context did not change. The [components guide](guides/components.md) covers props, children and keys in full.
 
 ## What's included
 
@@ -114,7 +215,7 @@ The showcase has a page for each area: layout, appearance, text, images and SVG,
 
 | Command | Shows |
 | --- | --- |
-| `cargo run -r -p examples --bin 00_hello_world` | A minimal app |
+| `cargo run -r -p examples --bin 01_window` | The feature showcase |
 | `cargo run -r -p examples --example multi_window` | Two windows with independent state on one event loop |
 | `cargo run -r -p examples --example focus_navigation` | Tab traversal between fields; add `--features accessibility` for the AccessKit adapter |
 | `cargo run -r -p examples --example virtual_list` | A list of 100,000 rows; append `-- --dynamic` for measured row heights |
@@ -155,7 +256,7 @@ impl App for CounterApp {
 }
 ```
 
-`rfgui` does not open windows itself. A runner hosts the app: the examples' `winit_runner` opens a native window and `web_runner` a browser canvas, both in `examples/src/`. Copy one into your project, or host a `Viewport` yourself as the [hosting guide](guides/embedding.md) describes. The same guide lists the Cargo features for reduced builds.
+`rfgui` does not open windows itself. A runner hosts the app: the examples' `winit_runner` opens a native window and `web_runner` a browser canvas, both in `examples/src/`. Copy one into your project, or host a `Viewport` yourself as the [hosting guide](guides/embedding.md) describes. [`examples/bin/01_window/main.rs`](examples/bin/01_window/main.rs) shows an app handed to both runners. The same guide lists the Cargo features for reduced builds.
 
 `rfgui-components` is not on crates.io yet; depend on it by path or git.
 
