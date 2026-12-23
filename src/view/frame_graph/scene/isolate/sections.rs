@@ -115,6 +115,9 @@ impl Segments {
         self.passes += 1;
         let pass = self.passes;
         let mut paths = Paths::new(scene, resolver.properties(), view.host_offset);
+        let missing = self.runs.len().saturating_sub(self.checked.len());
+        resolver.reserve(missing);
+        paths.reserve(missing);
         for (segment, commands) in &self.runs {
             let segment = *segment;
             if !self.checked.contains_key(segment) {

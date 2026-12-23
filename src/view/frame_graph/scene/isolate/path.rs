@@ -36,7 +36,19 @@ pub(super) struct Layer {
     height: usize,
 }
 
-type Line = Rc<[NodeKey]>;
+/// An owner and everything around it, innermost first.
+struct Line {
+    owner: Option<NodeKey>,
+    /// Shared by everything directly inside the same owner.
+    around: Rc<[NodeKey]>,
+}
+
+impl Line {
+    fn iter(&self) -> impl Iterator<Item = NodeKey> {
+        self.owner.into_iter().chain(self.around.iter().copied())
+    }
+}
+
 type Place = (
     Option<SnapNodeId>,
     Option<TransformNodeId>,
@@ -47,7 +59,9 @@ pub(super) struct Paths<'a, P> {
     properties: &'a P,
     child_clips: &'a ChildClips,
     host_offset: [f32; 2],
-    lines: FxHashMap<SnapNodeId, Resolved<Line>>,
+    /// The owner and the ones around it, by owner. Only of those that have
+    /// something inside.
+    lines: FxHashMap<SnapNodeId, Rc<[NodeKey]>>,
     paths: FxHashMap<Place, Result<Rc<[Layer]>, ExcludeReason>>,
     escaped: FxHashMap<ClipNodeId, Resolved<Escaped>>,
     masks: FxHashMap<MaskPlace, Masks>,
@@ -70,6 +84,11 @@ impl<'a, P: PropertySource> Paths<'a, P> {
             masks: FxHashMap::default(),
             nothing: Rc::new([]),
         }
+    }
+
+    /// Makes room for the paths of about `count` more segments.
+    pub(super) fn reserve(&mut self, count: usize) {
+        self.paths.reserve(count);
     }
 
     /// The groups that apply to a segment, outermost first. An outer owner's
@@ -101,7 +120,7 @@ impl<'a, P: PropertySource> Paths<'a, P> {
         let Ok(line) = self.line(snap) else {
             return false;
         };
-        let at = |owner| line.iter().position(|&other| other == owner);
+        let at = |owner| line.iter().position(|other| other == owner);
         matches!((at(inner), at(outer)), (Some(inner), Some(outer)) if inner < outer)
     }
 
@@ -125,15 +144,20 @@ impl<'a, P: PropertySource> Paths<'a, P> {
             return Ok(Rc::clone(masks));
         }
         let line = self.line(Some(parent))?;
-        let end = line.iter().position(|&owner| Some(owner) == within);
-        let around = &line[..end.map_or(line.len(), |end| end + 1)];
         let applies =
             |owner: &NodeKey| self.child_clips.get(*owner).is_some() && !escaped.contains(owner);
-        let masks: Masks = around.iter().rev().copied().filter(applies).collect();
+        let mut masks = Vec::new();
+        for owner in line.iter() {
+            masks.extend(Some(owner).filter(applies));
+            if Some(owner) == within {
+                break;
+            }
+        }
+        masks.reverse();
         let masks = if masks.is_empty() {
             Rc::clone(&self.nothing)
         } else {
-            masks
+            masks.into()
         };
         self.masks.insert(place, Rc::clone(&masks));
         Ok(masks)
@@ -162,7 +186,7 @@ impl<'a, P: PropertySource> Paths<'a, P> {
         resolver: &Resolver<'_, P>,
         replace: ClipNodeId,
     ) -> Resolved<Escaped> {
-        let line = self.line(Some(SnapNodeId(replace.owner)))?;
+        let line: Vec<_> = self.line(Some(SnapNodeId(replace.owner)))?.iter().collect();
         let mut escaped = Vec::new();
         let mut above = &line[..];
         while let Some((&owner, rest)) = above.split_first() {
@@ -239,20 +263,29 @@ impl<'a, P: PropertySource> Paths<'a, P> {
         })
     }
 
-    /// An owner and everything around it, innermost first.
     fn line(&mut self, snap: Option<SnapNodeId>) -> Resolved<Line> {
-        let Some(leaf) = snap else {
-            return Ok(Rc::new([]));
+        let parent = match snap {
+            Some(snap) => properties::snap(self.properties, snap)?.parent,
+            None => None,
         };
-        if let Some(line) = self.lines.get(&leaf) {
-            return line.clone();
-        }
-        let line = self.climb_from(leaf);
-        self.lines.insert(leaf, line.clone());
-        line
+        let around = match parent {
+            None => Rc::clone(&self.nothing),
+            Some(parent) => match self.lines.get(&parent) {
+                Some(line) => Rc::clone(line),
+                None => {
+                    let line = self.climb_from(parent)?;
+                    self.lines.insert(parent, Rc::clone(&line));
+                    line
+                }
+            },
+        };
+        Ok(Line {
+            owner: snap.map(|snap| snap.0),
+            around,
+        })
     }
 
-    fn climb_from(&self, leaf: SnapNodeId) -> Resolved<Line> {
+    fn climb_from(&self, leaf: SnapNodeId) -> Resolved<Rc<[NodeKey]>> {
         let mut line = Vec::new();
         let mut seen = FxHashSet::default();
         let mut cursor = Some(leaf);
@@ -270,11 +303,11 @@ impl<'a, P: PropertySource> Paths<'a, P> {
 /// Where the group's owner is on `line`. It has to be above the last one,
 /// which also ends every circle.
 fn climb(
-    line: &[NodeKey],
+    line: &Line,
     group: LayerGroup,
     below: &mut Option<usize>,
 ) -> Result<usize, ExcludeReason> {
-    let height = line.iter().position(|&owner| owner == group.owner());
+    let height = line.iter().position(|owner| owner == group.owner());
     let height = height.filter(|height| below.is_none_or(|below| below < *height));
     *below = height;
     height.ok_or(ExcludeReason::Misplaced(group.into()))

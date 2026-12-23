@@ -13,8 +13,15 @@ use crate::view::node_arena::NodeKey;
 
 pub(super) struct Positions<'a, P> {
     pub(super) properties: &'a P,
-    layout: ChainMemo<LayoutPositionNodeId, Vec2>,
+    layout: ChainMemo<LayoutPositionNodeId, LayoutPosition>,
     visual: ChainMemo<VisualOffsetNodeId, Vec2>,
+}
+
+#[derive(Clone, Copy)]
+struct LayoutPosition {
+    position: Vec2,
+    /// What the node adds to the positions that refer to it as their parent.
+    child_reference_offset: Vec2,
 }
 
 impl<'a, P: PropertySource> Positions<'a, P> {
@@ -26,11 +33,19 @@ impl<'a, P: PropertySource> Positions<'a, P> {
         }
     }
 
+    pub(super) fn reserve(&mut self, count: usize) {
+        self.layout.reserve(count);
+        self.visual.reserve(count);
+    }
+
     pub(super) fn layout_position(&mut self, id: LayoutPositionNodeId) -> Resolved<Vec2> {
         let (properties, visual) = (self.properties, &mut self.visual);
-        self.layout.resolve(
+        let resolved = self.layout.resolve(
             id,
-            Vec2::ZERO,
+            LayoutPosition {
+                position: Vec2::ZERO,
+                child_reference_offset: Vec2::ZERO,
+            },
             |id| {
                 let node = properties::layout_position(properties, id)?;
                 let parent = match node.reference {
@@ -40,12 +55,11 @@ impl<'a, P: PropertySource> Positions<'a, P> {
                 };
                 Ok((node, parent.map(LayoutPositionNodeId)))
             },
-            |mut position, id, node| {
+            |above, id, node| {
+                let mut position = above.position;
                 match (node.reference, node.reference_scroll) {
                     (SpatialPositionReference::LayoutParent(Some(parent)), scroll) => {
-                        let parent_id = LayoutPositionNodeId(parent);
-                        let reference = properties::layout_position(properties, parent_id)?;
-                        position += reference.child_reference_offset_at_scroll_zero;
+                        position += above.child_reference_offset;
                         if let Some(scroll) = scroll {
                             if scroll.0 != parent {
                                 return Err(ResolveError::InvalidLayoutReference(id));
@@ -68,9 +82,13 @@ impl<'a, P: PropertySource> Positions<'a, P> {
                         None,
                     ) => position = node.translation_at_scroll_zero,
                 }
-                finite(position, id)
+                Ok(LayoutPosition {
+                    position: finite(position, id)?,
+                    child_reference_offset: node.child_reference_offset_at_scroll_zero,
+                })
             },
-        )
+        );
+        resolved.map(|resolved| resolved.position)
     }
 
     pub(super) fn visual_offset(&mut self, id: VisualOffsetNodeId) -> Resolved<Vec2> {

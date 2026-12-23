@@ -86,6 +86,13 @@ impl<'a, P: PropertySource> Resolver<'a, P> {
         }
     }
 
+    /// Makes room for the values of about `count` more owners.
+    pub(crate) fn reserve(&mut self, count: usize) {
+        self.positions.reserve(count);
+        let unmoved = [0.0_f32.to_bits(); 2];
+        self.snap_offsets.entry(unmoved).or_default().reserve(count);
+    }
+
     pub(crate) fn properties(&self) -> &'a P {
         self.properties
     }
