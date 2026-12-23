@@ -136,7 +136,7 @@ fn transform_style_sample_updates_arena_place_dirty_cache() {
     ));
 
     let child = crate::view::test_support::get_element::<Element>(&arena, child_key);
-    assert_eq!(child.transform.list, transform);
+    assert_eq!(child.drawn_transform().list, transform);
     assert!(child.resolved_transform.is_some());
     assert_style_sample_dirty_flags(
         &arena,
@@ -166,7 +166,7 @@ fn transform_origin_style_sample_updates_arena_place_dirty_cache() {
     assert!(child.resolved_transform.is_none());
     assert!(
         (child
-            .transform
+            .drawn_transform()
             .origin
             .x()
             .resolve_without_percent_base(0.0, 0.0)
@@ -176,7 +176,7 @@ fn transform_origin_style_sample_updates_arena_place_dirty_cache() {
     );
     assert!(
         (child
-            .transform
+            .drawn_transform()
             .origin
             .y()
             .resolve_without_percent_base(0.0, 0.0)
@@ -267,7 +267,7 @@ fn transform_style_sample_updates_element_transform_matrix() {
     ));
 
     let el = crate::view::test_support::get_element::<Element>(&arena, key);
-    assert_eq!(el.transform.list, transform);
+    assert_eq!(el.drawn_transform().list, transform);
     assert!(el.resolved_transform.is_some());
 }
 
@@ -321,7 +321,7 @@ fn transform_origin_style_sample_updates_element_transform_matrix() {
     let el = crate::view::test_support::get_element::<Element>(&arena, key);
     assert!(el.resolved_transform.is_none());
     assert!(
-        (el.transform
+        (el.drawn_transform()
             .origin
             .x()
             .resolve_without_percent_base(0.0, 0.0)
@@ -330,7 +330,7 @@ fn transform_origin_style_sample_updates_element_transform_matrix() {
             < 0.0001
     );
     assert!(
-        (el.transform
+        (el.drawn_transform()
             .origin
             .y()
             .resolve_without_percent_base(0.0, 0.0)
@@ -361,7 +361,7 @@ fn transform_transition_baseline_preserves_start_then_progress_updates_live_tran
     el.apply_style(style);
 
     let _ = el.set_hovered(true);
-    assert_eq!(el.transform.list, from);
+    assert_eq!(el.drawn_transform().list, from);
 
     let node_id = el.stable_id();
     let key = commit_element(&mut arena, Box::new(el));
@@ -379,6 +379,6 @@ fn transform_transition_baseline_preserves_start_then_progress_updates_live_tran
     ));
 
     let el = crate::view::test_support::get_element::<Element>(&arena, key);
-    assert_ne!(el.transform.list, from);
-    assert_ne!(el.transform.list, to);
+    assert_ne!(el.drawn_transform().list, from);
+    assert_ne!(el.drawn_transform().list, to);
 }

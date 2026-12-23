@@ -17,8 +17,8 @@ impl Element {
             return Some(ContentWidths::fixed(self.measured_size().0.max(0.0)));
         }
         let insets = resolve_layout_insets(
-            &self.box_lengths.border_widths,
-            &self.box_lengths.padding,
+            self.box_lengths().border_widths,
+            self.box_lengths().padding,
             proposal.percent_base_width,
             proposal.percent_base_height,
             proposal.viewport_width,
@@ -145,7 +145,7 @@ impl Element {
         }
         let (width, _) = self.measured_size();
         let gap = resolve_px(
-            self.box_lengths.gap,
+            self.box_lengths().gap,
             (width - insets.horizontal()).max(0.0),
             proposal.viewport_width,
             proposal.viewport_height,
@@ -277,7 +277,7 @@ impl Element {
             (inner.height, inner.width)
         };
         let gap = resolve_px(
-            self.box_lengths.gap,
+            self.box_lengths().gap,
             main_limit,
             proposal.viewport_width,
             proposal.viewport_height,

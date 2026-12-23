@@ -41,25 +41,25 @@ impl Element {
         viewport_height: f32,
     ) -> bool {
         resolve_px(
-            self.box_lengths.border_widths.left,
+            self.box_lengths().border_widths.left,
             width_base,
             viewport_width,
             viewport_height,
         ) > 0.0
             || resolve_px(
-                self.box_lengths.border_widths.right,
+                self.box_lengths().border_widths.right,
                 width_base,
                 viewport_width,
                 viewport_height,
             ) > 0.0
             || resolve_px(
-                self.box_lengths.border_widths.top,
+                self.box_lengths().border_widths.top,
                 height_base,
                 viewport_width,
                 viewport_height,
             ) > 0.0
             || resolve_px(
-                self.box_lengths.border_widths.bottom,
+                self.box_lengths().border_widths.bottom,
                 height_base,
                 viewport_width,
                 viewport_height,
@@ -659,23 +659,16 @@ impl Element {
             },
             inherited_style: InheritedElementStyle::default(),
             computed_style: ElementStyle::default(),
-            box_lengths: BoxLengths::of(&ElementStyle::default()),
+            drawn_overrides: DrawnOverrides::default(),
             padding: EdgeInsets {
                 left: 0.0,
                 right: 0.0,
                 top: 0.0,
                 bottom: 0.0,
             },
-            background_color: Box::new(Color::hex("#FFFFFF")),
             paint_recording_inputs: RefCell::default(),
             child_mask_recording_inputs: RefCell::default(),
             child_clip_memo: RefCell::default(),
-            border_colors: EdgeColors {
-                left: Box::new(Color::hex("#000000")),
-                right: Box::new(Color::hex("#000000")),
-                top: Box::new(Color::hex("#000000")),
-                bottom: Box::new(Color::hex("#000000")),
-            },
             border_widths: EdgeInsets {
                 left: 0.0,
                 right: 0.0,
@@ -684,7 +677,6 @@ impl Element {
             },
             border_radii: CornerRadii::zero(),
             border_radius: 0.0,
-            transform: Rare::default(),
             resolved_transform: None,
             #[cfg(test)]
             resolved_local_transform_for_test: None,
@@ -842,7 +834,7 @@ impl Element {
             | StyleField::BorderBottomWidth
             | StyleField::BorderLeftWidth
             | StyleField::Gap => StyleValue::Length(
-                BoxLengths::of(computed)
+                BoxLengthsRef::of(computed)
                     .get(field)
                     .expect("a box length field"),
             ),
@@ -859,31 +851,31 @@ impl Element {
                 self.border_radii.to_array() == *radii
             }
             (StyleField::BackgroundColor, StyleValue::Color(color)) => {
-                is_color(self.background_color.as_ref(), color)
+                is_color(self.drawn_background_color(), color)
             }
             (StyleField::Color, StyleValue::Color(color)) => self.foreground_color == *color,
             (StyleField::BorderTopColor, StyleValue::Color(color)) => {
-                is_color(self.border_colors.top.as_ref(), color)
+                self.drawn_border_colors().top == *color
             }
             (StyleField::BorderRightColor, StyleValue::Color(color)) => {
-                is_color(self.border_colors.right.as_ref(), color)
+                self.drawn_border_colors().right == *color
             }
             (StyleField::BorderBottomColor, StyleValue::Color(color)) => {
-                is_color(self.border_colors.bottom.as_ref(), color)
+                self.drawn_border_colors().bottom == *color
             }
             (StyleField::BorderLeftColor, StyleValue::Color(color)) => {
-                is_color(self.border_colors.left.as_ref(), color)
+                self.drawn_border_colors().left == *color
             }
             (StyleField::BoxShadow, StyleValue::BoxShadow(shadows)) => {
                 self.features.box_shadows == *shadows
             }
             (StyleField::Transform, StyleValue::Transform(transform)) => {
-                self.transform.list == *transform
+                self.drawn_transform().list == *transform
             }
             (StyleField::TransformOrigin, StyleValue::TransformOrigin(origin)) => {
-                self.transform.origin == *origin
+                self.drawn_transform().origin == *origin
             }
-            (field, StyleValue::Length(length)) => self.box_lengths.get(field) == Some(*length),
+            (field, StyleValue::Length(length)) => self.box_lengths().get(field) == Some(*length),
             _ => false,
         }
     }
@@ -896,11 +888,11 @@ impl Element {
         length: Length,
         cx: &mut crate::view::node_arena::InvalidationContext<'_>,
     ) -> bool {
-        let Some(slot) = self.box_lengths.get_mut(field) else {
+        let Some(current) = self.box_lengths().get(field) else {
             return false;
         };
-        if *slot != length {
-            *slot = length;
+        if current != length {
+            self.write_box_length(field, length);
             self.mark_layout_dirty_with(cx);
         }
         true
@@ -1040,12 +1032,12 @@ impl Element {
     }
 
     pub fn set_background_color<T: ColorLike + 'static>(&mut self, color: T) {
-        self.background_color = Box::new(color);
+        self.write_background_color(StoredColor::new(color));
         self.mark_paint_dirty();
     }
 
     pub fn set_background_color_value(&mut self, color: Color) {
-        self.background_color = Box::new(color);
+        self.write_background_color(StoredColor::Plain(color));
         self.mark_paint_dirty();
     }
 
@@ -1054,7 +1046,7 @@ impl Element {
         color: Color,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.background_color = Box::new(color);
+        self.write_background_color(StoredColor::Plain(color));
         self.mark_paint_dirty_with(cx);
     }
 
@@ -1087,7 +1079,7 @@ impl Element {
     }
 
     pub fn set_transform_value(&mut self, transform: Transform) {
-        self.transform.make_mut().list = transform;
+        self.write_transform(|style| style.list = transform);
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1097,13 +1089,13 @@ impl Element {
         transform: Transform,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform.make_mut().list = transform;
+        self.write_transform(|style| style.list = transform);
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
 
     pub fn set_transform_progress_value(&mut self, from: Transform, to: Transform, progress: f32) {
-        self.transform.make_mut().list = interpolate_transform_with_reference_box(
+        let sample = interpolate_transform_with_reference_box(
             &from,
             &to,
             progress,
@@ -1112,6 +1104,7 @@ impl Element {
                 self.layout_state.layout_size.height.max(0.0),
             ),
         );
+        self.write_transform(|style| style.list = sample);
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1123,7 +1116,7 @@ impl Element {
         progress: f32,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform.make_mut().list = interpolate_transform_with_reference_box(
+        let sample = interpolate_transform_with_reference_box(
             &from,
             &to,
             progress,
@@ -1132,12 +1125,13 @@ impl Element {
                 self.layout_state.layout_size.height.max(0.0),
             ),
         );
+        self.write_transform(|style| style.list = sample);
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
 
     pub fn set_transform_origin_value(&mut self, transform_origin: TransformOrigin) {
-        self.transform.make_mut().origin = transform_origin;
+        self.write_transform(|style| style.origin = transform_origin);
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1147,7 +1141,7 @@ impl Element {
         transform_origin: TransformOrigin,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform.make_mut().origin = transform_origin;
+        self.write_transform(|style| style.origin = transform_origin);
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
@@ -1158,16 +1152,16 @@ impl Element {
         to: TransformOrigin,
         progress: f32,
     ) {
-        self.transform.make_mut().origin =
-            crate::style::interpolate_transform_origin_with_reference_box(
-                from,
-                to,
-                progress,
-                glam::Vec2::new(
-                    self.layout_state.layout_size.width.max(0.0),
-                    self.layout_state.layout_size.height.max(0.0),
-                ),
-            );
+        let sample = crate::style::interpolate_transform_origin_with_reference_box(
+            from,
+            to,
+            progress,
+            glam::Vec2::new(
+                self.layout_state.layout_size.width.max(0.0),
+                self.layout_state.layout_size.height.max(0.0),
+            ),
+        );
+        self.write_transform(|style| style.origin = sample);
         self.update_resolved_transform();
         self.mark_place_dirty();
     }
@@ -1179,16 +1173,16 @@ impl Element {
         progress: f32,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.transform.make_mut().origin =
-            crate::style::interpolate_transform_origin_with_reference_box(
-                from,
-                to,
-                progress,
-                glam::Vec2::new(
-                    self.layout_state.layout_size.width.max(0.0),
-                    self.layout_state.layout_size.height.max(0.0),
-                ),
-            );
+        let sample = crate::style::interpolate_transform_origin_with_reference_box(
+            from,
+            to,
+            progress,
+            glam::Vec2::new(
+                self.layout_state.layout_size.width.max(0.0),
+                self.layout_state.layout_size.height.max(0.0),
+            ),
+        );
+        self.write_transform(|style| style.origin = sample);
         self.update_resolved_transform();
         self.mark_place_dirty_with(cx);
     }
@@ -1255,7 +1249,7 @@ impl Element {
     }
 
     pub fn set_border_top_color(&mut self, color: Color) {
-        self.border_colors.top = Box::new(color);
+        self.write_border_color(|borders| borders.top = color);
         self.mark_paint_dirty();
     }
 
@@ -1264,12 +1258,12 @@ impl Element {
         color: Color,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.border_colors.top = Box::new(color);
+        self.write_border_color(|borders| borders.top = color);
         self.mark_paint_dirty_with(cx);
     }
 
     pub fn set_border_right_color(&mut self, color: Color) {
-        self.border_colors.right = Box::new(color);
+        self.write_border_color(|borders| borders.right = color);
         self.mark_paint_dirty();
     }
 
@@ -1278,12 +1272,12 @@ impl Element {
         color: Color,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.border_colors.right = Box::new(color);
+        self.write_border_color(|borders| borders.right = color);
         self.mark_paint_dirty_with(cx);
     }
 
     pub fn set_border_bottom_color(&mut self, color: Color) {
-        self.border_colors.bottom = Box::new(color);
+        self.write_border_color(|borders| borders.bottom = color);
         self.mark_paint_dirty();
     }
 
@@ -1292,12 +1286,12 @@ impl Element {
         color: Color,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.border_colors.bottom = Box::new(color);
+        self.write_border_color(|borders| borders.bottom = color);
         self.mark_paint_dirty_with(cx);
     }
 
     pub fn set_border_left_color(&mut self, color: Color) {
-        self.border_colors.left = Box::new(color);
+        self.write_border_color(|borders| borders.left = color);
         self.mark_paint_dirty();
     }
 
@@ -1306,7 +1300,7 @@ impl Element {
         color: Color,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.border_colors.left = Box::new(color);
+        self.write_border_color(|borders| borders.left = color);
         self.mark_paint_dirty_with(cx);
     }
 
@@ -1494,7 +1488,7 @@ impl Element {
         }
 
         self.authored_style = Rc::clone(authored);
-        self.transform = self.computed_style.transform.clone();
+        self.clear_drawn_transform();
         // The matrix also follows the layout size, as it does on a recompute.
         self.update_resolved_transform();
         if previous_mode != self.computed_style.position.mode() {
@@ -1661,20 +1655,17 @@ impl Element {
             .collect::<Vec<_>>();
 
         if preserve_transform {
-            self.transform.make_mut().list = previous.transform.clone();
+            self.write_transform(|style| style.list = previous.transform.clone());
         }
         if preserve_transform_origin {
-            self.transform.make_mut().origin = previous.transform_origin;
+            self.write_transform(|style| style.origin = previous.transform_origin);
         }
         if preserve_transform || preserve_transform_origin {
             self.update_resolved_transform();
         }
         for field in box_fields {
-            if let (Some(slot), Some(length)) = (
-                self.box_lengths.get_mut(field),
-                previous.box_lengths.get(field),
-            ) {
-                *slot = length;
+            if let Some(length) = previous.box_lengths.view().get(field) {
+                self.write_box_length(field, length);
             }
         }
     }

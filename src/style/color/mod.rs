@@ -6,9 +6,11 @@ use once_cell::sync::Lazy;
 
 mod hex_color;
 mod oklch_color;
+mod stored_color;
 
 pub use hex_color::*;
 pub use oklch_color::*;
+pub(crate) use stored_color::StoredColor;
 
 /// A packed sRGBA color value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

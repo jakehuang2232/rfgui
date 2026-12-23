@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::rare::Rare;
 use crate::style::{
-    BackfaceVisibility, ColorLike, Cursor, TextWrap, TransformKind, TransformStyle,
+    BackfaceVisibility, ColorLike, Cursor, StoredColor, TextWrap, TransformKind, TransformStyle,
 };
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAlignment, InlineIfcTextPassPaintInput,
@@ -107,7 +107,7 @@ pub struct Text {
     /// Signature of `content`, refreshed with every write so paint
     /// observation hashes a word instead of the whole text.
     pub(super) content_hash: u64,
-    pub(super) color: Box<dyn ColorLike>,
+    pub(super) color: StoredColor,
     pub(super) font_families: Vec<String>,
     pub(super) font_size: f32,
     pub(super) line_height: f32,
@@ -215,7 +215,7 @@ impl Text {
             placed_override: [None; 2],
             content_hash: content_signature(&content),
             content,
-            color: Box::new(DEFAULT_COLOR),
+            color: StoredColor::Plain(DEFAULT_COLOR),
             font_families: Vec::new(),
             font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,

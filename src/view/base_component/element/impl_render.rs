@@ -180,8 +180,8 @@ impl Element {
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
         let insets = resolve_layout_insets(
-            &self.box_lengths.border_widths,
-            &self.box_lengths.padding,
+            self.box_lengths().border_widths,
+            self.box_lengths().padding,
             proposal.percent_base_width,
             proposal.percent_base_height,
             proposal.viewport_width,
@@ -232,7 +232,7 @@ impl Element {
             !is_real_flex && matches!(self.computed_style.layout_flow_wrap(), FlowWrap::Wrap);
         let main_limit = if is_row { inner_w } else { inner_h };
         let solver_gap = resolve_px(
-            self.box_lengths.gap,
+            self.box_lengths().gap,
             if is_row { inner_w } else { inner_h },
             proposal.viewport_width,
             proposal.viewport_height,
@@ -291,8 +291,8 @@ impl Element {
             return;
         };
         let insets = resolve_layout_insets(
-            &self.box_lengths.border_widths,
-            &self.box_lengths.padding,
+            self.box_lengths().border_widths,
+            self.box_lengths().padding,
             proposal.percent_base_width,
             proposal.percent_base_height,
             proposal.viewport_width,
@@ -382,7 +382,7 @@ impl Element {
         if !self.core.should_paint {
             return SelfDecorationPaintOps::empty();
         }
-        let fill_color = self.background_color.as_ref().to_rgba_f32();
+        let fill_color = self.drawn_background_color().to_rgba_f32();
         let gradient_paint = self.computed_style.background_image.as_ref().map(|g| {
             resolve_gradient_paint(
                 g,
@@ -450,11 +450,12 @@ impl Element {
             border_gradient: border_gradient_paint,
             ..Default::default()
         };
+        let border_colors = self.drawn_border_colors();
         border.set_border_side_colors(
-            self.border_colors.left.as_ref().to_rgba_f32(),
-            self.border_colors.right.as_ref().to_rgba_f32(),
-            self.border_colors.top.as_ref().to_rgba_f32(),
-            self.border_colors.bottom.as_ref().to_rgba_f32(),
+            border_colors.left.to_rgba_f32(),
+            border_colors.right.to_rgba_f32(),
+            border_colors.top.to_rgba_f32(),
+            border_colors.bottom.to_rgba_f32(),
         );
         border.set_border_widths(left, right, top, bottom);
         border.set_border_radii(outer_radii.to_array());
@@ -816,39 +817,33 @@ impl Element {
     }
 
     fn sync_props_from_computed_style(&mut self) {
-        self.background_color = Box::new(self.computed_style.background_color);
+        self.clear_drawn_overrides();
         self.foreground_color = self.computed_style.color;
         set_rare!(
             self.features,
             box_shadows,
             self.computed_style.box_shadow.clone()
         );
-        self.transform = self.computed_style.transform.clone();
-        self.border_colors.left = Box::new(self.computed_style.border_colors.left);
-        self.border_colors.right = Box::new(self.computed_style.border_colors.right);
-        self.border_colors.top = Box::new(self.computed_style.border_colors.top);
-        self.border_colors.bottom = Box::new(self.computed_style.border_colors.bottom);
-        self.box_lengths = BoxLengths::of(&self.computed_style);
         self.border_widths.left = resolve_px(
-            self.box_lengths.border_widths.left,
+            self.box_lengths().border_widths.left,
             self.core.size.width,
             0.0,
             0.0,
         );
         self.border_widths.right = resolve_px(
-            self.box_lengths.border_widths.right,
+            self.box_lengths().border_widths.right,
             self.core.size.width,
             0.0,
             0.0,
         );
         self.border_widths.top = resolve_px(
-            self.box_lengths.border_widths.top,
+            self.box_lengths().border_widths.top,
             self.core.size.height,
             0.0,
             0.0,
         );
         self.border_widths.bottom = resolve_px(
-            self.box_lengths.border_widths.bottom,
+            self.box_lengths().border_widths.bottom,
             self.core.size.height,
             0.0,
             0.0,
@@ -885,25 +880,25 @@ impl Element {
         self.update_resolved_transform();
         self.scroll_direction = self.computed_style.scroll_direction;
         self.padding.left = resolve_px(
-            self.box_lengths.padding.left,
+            self.box_lengths().padding.left,
             self.core.size.width,
             0.0,
             0.0,
         );
         self.padding.right = resolve_px(
-            self.box_lengths.padding.right,
+            self.box_lengths().padding.right,
             self.core.size.width,
             0.0,
             0.0,
         );
         self.padding.top = resolve_px(
-            self.box_lengths.padding.top,
+            self.box_lengths().padding.top,
             self.core.size.height,
             0.0,
             0.0,
         );
         self.padding.bottom = resolve_px(
-            self.box_lengths.padding.bottom,
+            self.box_lengths().padding.bottom,
             self.core.size.height,
             0.0,
             0.0,
@@ -925,29 +920,20 @@ impl Element {
 
 
     fn compute_local_transform_payload(&self) -> Option<(Mat4, Vec3)> {
-        if self.transform.list.as_slice().is_empty() {
+        let style = self.drawn_transform();
+        if style.list.as_slice().is_empty() {
             return None;
         }
         let size = self.layout_state.layout_size;
         let origin = Vec3::new(
-            resolve_signed_px_with_base(
-                self.transform.origin.x(),
-                Some(size.width.max(0.0)),
-                0.0,
-                0.0,
-            )
-            .unwrap_or(0.0),
-            resolve_signed_px_with_base(
-                self.transform.origin.y(),
-                Some(size.height.max(0.0)),
-                0.0,
-                0.0,
-            )
-            .unwrap_or(0.0),
-            self.transform.origin.z(),
+            resolve_signed_px_with_base(style.origin.x(), Some(size.width.max(0.0)), 0.0, 0.0)
+                .unwrap_or(0.0),
+            resolve_signed_px_with_base(style.origin.y(), Some(size.height.max(0.0)), 0.0, 0.0)
+                .unwrap_or(0.0),
+            style.origin.z(),
         );
         let mut transform = Mat4::IDENTITY;
-        for entry in self.transform.list.as_slice() {
+        for entry in style.list.as_slice() {
             let next = match entry.kind() {
                 TransformKind::Translate { x, y, z } => Mat4::from_translation(Vec3::new(
                     resolve_signed_px_with_base(x, Some(size.width.max(0.0)), 0.0, 0.0)

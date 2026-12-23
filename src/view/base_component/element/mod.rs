@@ -7,8 +7,8 @@ use crate::style::ColorLike;
 use crate::style::{
     Align, AnchorName, BackfaceVisibility, BoxShadow, ClipMode, Collision, CollisionBoundary,
     Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, InheritedElementStyle,
-    JustifyContent, Layout, Length, PositionMode, ScrollDirection, SharedStyle, SizeValue, Style,
-    TextWrap, Transform, TransformKind, TransformOrigin, TransformStyle, TransitionProperty,
+    JustifyContent, Layout, Length, PositionMode, ScrollDirection, SharedStyle, SizeValue,
+    StoredColor, Style, TextWrap, Transform, TransformKind, TransformOrigin, TransitionProperty,
     TransitionTiming, VerticalAlign, compute_element_style,
     interpolate_transform_with_reference_box,
 };
@@ -62,6 +62,8 @@ include!("layout_trait.rs");
 include!("impl_core.rs");
 include!("impl_scroll.rs");
 include!("impl_render.rs");
+mod drawn_values;
+use drawn_values::{BoxLengths, BoxLengthsRef, DrawnOverrides};
 mod moved_cull;
 pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
@@ -86,55 +88,6 @@ struct EdgeInsets {
     right: f32,
     top: f32,
     bottom: f32,
-}
-
-/// Padding, border widths and gap as layout resolves them: the computed
-/// lengths, or the values of running transitions.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BoxLengths {
-    padding: crate::style::EdgeInsets<Length>,
-    border_widths: crate::style::EdgeInsets<Length>,
-    gap: Length,
-}
-
-impl BoxLengths {
-    fn of(computed: &SharedStyle) -> Self {
-        Self {
-            padding: computed.padding,
-            border_widths: computed.border_widths,
-            gap: computed.gap,
-        }
-    }
-
-    fn get(&self, field: StyleField) -> Option<Length> {
-        Some(match field {
-            StyleField::PaddingTop => self.padding.top,
-            StyleField::PaddingRight => self.padding.right,
-            StyleField::PaddingBottom => self.padding.bottom,
-            StyleField::PaddingLeft => self.padding.left,
-            StyleField::BorderTopWidth => self.border_widths.top,
-            StyleField::BorderRightWidth => self.border_widths.right,
-            StyleField::BorderBottomWidth => self.border_widths.bottom,
-            StyleField::BorderLeftWidth => self.border_widths.left,
-            StyleField::Gap => self.gap,
-            _ => return None,
-        })
-    }
-
-    fn get_mut(&mut self, field: StyleField) -> Option<&mut Length> {
-        Some(match field {
-            StyleField::PaddingTop => &mut self.padding.top,
-            StyleField::PaddingRight => &mut self.padding.right,
-            StyleField::PaddingBottom => &mut self.padding.bottom,
-            StyleField::PaddingLeft => &mut self.padding.left,
-            StyleField::BorderTopWidth => &mut self.border_widths.top,
-            StyleField::BorderRightWidth => &mut self.border_widths.right,
-            StyleField::BorderBottomWidth => &mut self.border_widths.bottom,
-            StyleField::BorderLeftWidth => &mut self.border_widths.left,
-            StyleField::Gap => &mut self.gap,
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,14 +175,6 @@ impl CornerRadii {
             .max(self.bottom_right)
             .max(self.bottom_left)
     }
-}
-
-#[derive(Clone)]
-struct EdgeColors {
-    left: Box<dyn ColorLike>,
-    right: Box<dyn ColorLike>,
-    top: Box<dyn ColorLike>,
-    bottom: Box<dyn ColorLike>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3810,7 +3755,7 @@ fn inline_span_needs_spatial_frame(arena: &NodeArena, span: NodeKey) -> bool {
         let element = node.element.as_any().downcast_ref::<Element>()?;
         let mask = element.compute_children_absolute_mask(arena);
         Some((
-            !element.transform.list.as_slice().is_empty(),
+            !element.drawn_transform().list.as_slice().is_empty(),
             element
                 .children
                 .iter()
@@ -4745,7 +4690,7 @@ impl ElementInlineIfcMetadataCollectorState<'_> {
 
     fn resolved_gap(&self, element: &Element) -> f32 {
         resolve_px(
-            element.box_lengths.gap,
+            element.box_lengths().gap,
             self.max_width,
             self.viewport_width,
             self.viewport_height,
@@ -4977,9 +4922,8 @@ pub struct Element {
     /// Computed where `authored_style` sets none.
     inherited_style: InheritedElementStyle,
     computed_style: ElementStyle,
-    box_lengths: BoxLengths,
+    drawn_overrides: DrawnOverrides,
     padding: EdgeInsets,
-    background_color: Box<dyn ColorLike>,
     // State that few elements hold at once is boxed throughout this struct,
     // on its own or in a `Rare` group: an element without it keeps only a
     // pointer.
@@ -4987,11 +4931,9 @@ pub struct Element {
     child_mask_recording_inputs: RefCell<Option<Box<crate::view::paint::RetainedChildMaskPlan>>>,
     /// `child_clip_classification` for one coverage walk and arena clock.
     child_clip_memo: RefCell<Option<Box<((u64, u64), ChildClipClassification)>>>,
-    border_colors: EdgeColors,
     border_widths: EdgeInsets,
     border_radii: CornerRadii,
     border_radius: f32,
-    transform: Rare<TransformStyle>,
     resolved_transform: Option<Box<Mat4>>,
     /// Test fixtures that inject a resolved matrix bypass authored style and
     /// placement. This explicit test source gives the property trees their matrix.
@@ -5068,11 +5010,7 @@ pub struct Element {
 
 impl Element {
     pub(crate) fn paint_signature_inputs_are_tracked(&self) -> bool {
-        self.background_color.is_immutable()
-            && self.border_colors.left.is_immutable()
-            && self.border_colors.right.is_immutable()
-            && self.border_colors.top.is_immutable()
-            && self.border_colors.bottom.is_immutable()
+        self.drawn_background_color().is_immutable()
     }
     #[cfg(test)]
     pub(crate) fn set_resolved_transform_for_test(&mut self, transform: Option<Mat4>) {
@@ -6052,7 +5990,7 @@ impl Element {
             crate::view::inline_formatting_context::InlineIfcPaintStyleKey {
                 brush: self.computed_style.background_color.to_rgba_u8(),
             },
-            self.background_color.as_ref().to_rgba_f32(),
+            self.drawn_background_color().to_rgba_f32(),
             [
                 self.border_widths.left,
                 self.border_widths.right,
@@ -6060,10 +5998,10 @@ impl Element {
                 self.border_widths.bottom,
             ],
             [
-                self.border_colors.left.as_ref().to_rgba_f32(),
-                self.border_colors.right.as_ref().to_rgba_f32(),
-                self.border_colors.top.as_ref().to_rgba_f32(),
-                self.border_colors.bottom.as_ref().to_rgba_f32(),
+                self.drawn_border_colors().left.to_rgba_f32(),
+                self.drawn_border_colors().right.to_rgba_f32(),
+                self.drawn_border_colors().top.to_rgba_f32(),
+                self.drawn_border_colors().bottom.to_rgba_f32(),
             ],
         );
         InlineIfcElementDecorationPackageSource::new(source, insets, style)
@@ -6074,11 +6012,8 @@ impl Element {
     }
 
     fn capture_style_snapshot(&self) -> ElementStyleSnapshot {
-        let [bg_r, bg_g, bg_b, bg_a] = self.background_color.as_ref().to_rgba_u8();
-        let [bt_r, bt_g, bt_b, bt_a] = self.border_colors.top.as_ref().to_rgba_u8();
-        let [br_r, br_g, br_b, br_a] = self.border_colors.right.as_ref().to_rgba_u8();
-        let [bb_r, bb_g, bb_b, bb_a] = self.border_colors.bottom.as_ref().to_rgba_u8();
-        let [bl_r, bl_g, bl_b, bl_a] = self.border_colors.left.as_ref().to_rgba_u8();
+        let [bg_r, bg_g, bg_b, bg_a] = self.drawn_background_color().to_rgba_u8();
+        let border_colors = self.drawn_border_colors();
         ElementStyleSnapshot {
             opacity: self.opacity,
             border_radii: self.border_radii,
@@ -6086,14 +6021,14 @@ impl Element {
             height: self.core.size.height,
             background_color: Color::rgba(bg_r, bg_g, bg_b, bg_a),
             foreground_color: self.foreground_color,
-            border_top_color: Color::rgba(bt_r, bt_g, bt_b, bt_a),
-            border_right_color: Color::rgba(br_r, br_g, br_b, br_a),
-            border_bottom_color: Color::rgba(bb_r, bb_g, bb_b, bb_a),
-            border_left_color: Color::rgba(bl_r, bl_g, bl_b, bl_a),
+            border_top_color: border_colors.top,
+            border_right_color: border_colors.right,
+            border_bottom_color: border_colors.bottom,
+            border_left_color: border_colors.left,
             box_shadows: self.features.box_shadows.clone(),
-            transform: self.transform.list.clone(),
-            transform_origin: self.transform.origin,
-            box_lengths: self.box_lengths,
+            transform: self.drawn_transform().list.clone(),
+            transform_origin: self.drawn_transform().origin,
+            box_lengths: self.box_lengths().to_owned(),
         }
     }
 
@@ -6154,7 +6089,7 @@ impl ElementStyleSnapshot {
             | StyleField::BorderBottomWidth
             | StyleField::BorderLeftWidth
             | StyleField::Gap => StyleValue::Length(
-                BoxLengths::of(current)
+                BoxLengthsRef::of(current)
                     .get(field)
                     .expect("a box length field"),
             ),
@@ -6182,9 +6117,12 @@ impl ElementStyleSnapshot {
             | StyleField::BorderRightWidth
             | StyleField::BorderBottomWidth
             | StyleField::BorderLeftWidth
-            | StyleField::Gap => {
-                StyleValue::Length(self.box_lengths.get(field).expect("a box length field"))
-            }
+            | StyleField::Gap => StyleValue::Length(
+                self.box_lengths
+                    .view()
+                    .get(field)
+                    .expect("a box length field"),
+            ),
         }
     }
 
@@ -6709,10 +6647,7 @@ impl ElementTrait for Element {
         // What the matrix decides for paint, culling and showing the back,
         // is hashed above.
         self.resolved_transform.is_some().hash(&mut hasher);
-        self.background_color
-            .as_ref()
-            .to_rgba_u8()
-            .hash(&mut hasher);
+        self.drawn_background_color().to_rgba_u8().hash(&mut hasher);
         let paint_width = self.layout_state.layout_size.width.max(0.0);
         let paint_height = self.layout_state.layout_size.height.max(0.0);
         hash_resolved_gradient_paint(
@@ -6730,26 +6665,11 @@ impl ElementTrait for Element {
             paint_height,
         );
         self.foreground_color.to_rgba_u8().hash(&mut hasher);
-        self.border_colors
-            .top
-            .as_ref()
-            .to_rgba_u8()
-            .hash(&mut hasher);
-        self.border_colors
-            .right
-            .as_ref()
-            .to_rgba_u8()
-            .hash(&mut hasher);
-        self.border_colors
-            .bottom
-            .as_ref()
-            .to_rgba_u8()
-            .hash(&mut hasher);
-        self.border_colors
-            .left
-            .as_ref()
-            .to_rgba_u8()
-            .hash(&mut hasher);
+        let border_colors = self.drawn_border_colors();
+        border_colors.top.to_rgba_u8().hash(&mut hasher);
+        border_colors.right.to_rgba_u8().hash(&mut hasher);
+        border_colors.bottom.to_rgba_u8().hash(&mut hasher);
+        border_colors.left.to_rgba_u8().hash(&mut hasher);
         hash_f32(&mut hasher, self.border_widths.left);
         hash_f32(&mut hasher, self.border_widths.right);
         hash_f32(&mut hasher, self.border_widths.top);
@@ -7094,12 +7014,12 @@ impl Element {
     #[cfg(test)]
     pub(crate) fn debug_render_state(&self) -> DebugElementRenderState {
         DebugElementRenderState {
-            background_rgba: self.background_color.as_ref().to_rgba_u8(),
+            background_rgba: self.drawn_background_color().to_rgba_u8(),
             foreground_rgba: self.foreground_color.to_rgba_u8(),
-            border_top_rgba: self.border_colors.top.as_ref().to_rgba_u8(),
-            border_right_rgba: self.border_colors.right.as_ref().to_rgba_u8(),
-            border_bottom_rgba: self.border_colors.bottom.as_ref().to_rgba_u8(),
-            border_left_rgba: self.border_colors.left.as_ref().to_rgba_u8(),
+            border_top_rgba: self.drawn_border_colors().top.to_rgba_u8(),
+            border_right_rgba: self.drawn_border_colors().right.to_rgba_u8(),
+            border_bottom_rgba: self.drawn_border_colors().bottom.to_rgba_u8(),
+            border_left_rgba: self.drawn_border_colors().left.to_rgba_u8(),
             opacity: self.opacity,
         }
     }
@@ -7107,7 +7027,7 @@ impl Element {
     #[cfg(test)]
     #[allow(dead_code)]
     pub(crate) fn debug_transform(&self) -> &Transform {
-        &self.transform.list
+        &self.drawn_transform().list
     }
 }
 

@@ -3,7 +3,7 @@
 //! the fields it draws: color, opacity, transform and transform origin.
 
 use crate::rare::initial_value;
-use crate::style::{Color, ColorLike, Transform, TransformOrigin, Transitions};
+use crate::style::{Color, ColorLike, StoredColor, Transform, TransformOrigin, Transitions};
 use crate::transition::{ChannelId, StyleField, StyleTrackRequest, StyleTransition, StyleValue};
 use crate::view::base_component::{
     DirtyFlags, map_transition_timing, mark_transition_requests_pending, push_transition_channels,
@@ -131,7 +131,7 @@ impl Text {
         match (field, value) {
             (StyleField::Color, StyleValue::Color(color)) => {
                 if self.color.to_rgba_u8() != color.to_rgba_u8() {
-                    self.color = Box::new(*color);
+                    self.color = StoredColor::Plain(*color);
                     self.mark_drawn_color_dirty();
                 }
             }

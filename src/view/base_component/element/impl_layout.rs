@@ -120,7 +120,7 @@ impl Element {
     }
 
     fn resolve_lengths_from_parent_inner(&mut self, proposal: LayoutProposal) {
-        let lengths = self.box_lengths;
+        let lengths = self.box_lengths();
         let width_base = proposal.percent_base_width;
         let height_base = proposal.percent_base_height;
         let resolve = |length, base| {
@@ -131,24 +131,29 @@ impl Element {
                 proposal.viewport_height,
             )
         };
-        self.border_widths.left = resolve(lengths.border_widths.left, width_base);
-        self.border_widths.right = resolve(lengths.border_widths.right, width_base);
-        self.border_widths.top = resolve(lengths.border_widths.top, height_base);
-        self.border_widths.bottom = resolve(lengths.border_widths.bottom, height_base);
+        let border_widths = EdgeInsets {
+            left: resolve(lengths.border_widths.left, width_base),
+            right: resolve(lengths.border_widths.right, width_base),
+            top: resolve(lengths.border_widths.top, height_base),
+            bottom: resolve(lengths.border_widths.bottom, height_base),
+        };
 
         use crate::style::PropertyId;
+        let mut padding = self.padding;
         if self.style_sets_padding(PropertyId::PaddingLeft) {
-            self.padding.left = resolve(lengths.padding.left, width_base);
+            padding.left = resolve(lengths.padding.left, width_base);
         }
         if self.style_sets_padding(PropertyId::PaddingRight) {
-            self.padding.right = resolve(lengths.padding.right, width_base);
+            padding.right = resolve(lengths.padding.right, width_base);
         }
         if self.style_sets_padding(PropertyId::PaddingTop) {
-            self.padding.top = resolve(lengths.padding.top, height_base);
+            padding.top = resolve(lengths.padding.top, height_base);
         }
         if self.style_sets_padding(PropertyId::PaddingBottom) {
-            self.padding.bottom = resolve(lengths.padding.bottom, height_base);
+            padding.bottom = resolve(lengths.padding.bottom, height_base);
         }
+        self.border_widths = border_widths;
+        self.padding = padding;
     }
 
     /// Whether the style sets this padding side, rather than the `padding`
@@ -351,8 +356,8 @@ impl Element {
         });
 
         let insets = resolve_layout_insets(
-            &self.box_lengths.border_widths,
-            &self.box_lengths.padding,
+            self.box_lengths().border_widths,
+            self.box_lengths().padding,
             proposal.percent_base_width,
             proposal.percent_base_height,
             proposal.viewport_width,
@@ -2119,7 +2124,7 @@ impl Element {
             child_inner_height
         };
         let gap = resolve_px(
-            self.box_lengths.gap,
+            self.box_lengths().gap,
             gap_base,
             viewport_width,
             viewport_height,

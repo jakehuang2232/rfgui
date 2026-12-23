@@ -2,7 +2,7 @@
 
 use crate::rare::set_rare;
 use crate::style::{
-    ColorLike, ComputedStyle, Cursor, Style, StyleComputeContext, TextAlign, TextWrap,
+    ColorLike, ComputedStyle, Cursor, StoredColor, Style, StyleComputeContext, TextAlign, TextWrap,
     compute_style_with_context,
 };
 use crate::view::base_component::{DirtyFlags, Position, Size};
@@ -149,7 +149,7 @@ impl Text {
             self.explicit_props.insert(TextExplicitProps::COLOR);
             return;
         }
-        self.color = Box::new(color);
+        self.color = StoredColor::new(color);
         self.explicit_props.insert(TextExplicitProps::COLOR);
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::PAINT);
     }
@@ -497,7 +497,7 @@ impl Text {
         if unset(TextExplicitProps::COLOR) {
             let next = inherited.inherited_color().unwrap_or(DEFAULT_COLOR);
             if self.color.to_rgba_u8() != next.to_rgba_u8() {
-                self.color = Box::new(next);
+                self.color = StoredColor::Plain(next);
                 self.dirty_flags = self.dirty_flags.union(DirtyFlags::PAINT);
                 changed = true;
             }
