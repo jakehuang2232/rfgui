@@ -1343,10 +1343,12 @@ fn set_arena_dirty_style_field_by_id(
     let Some(target_key) = find_active_transition_target(arena, root_key, stable_id) else {
         return false;
     };
+    if let (StyleField::Opacity, StyleValue::Scalar(opacity)) = (field, value) {
+        return set_opacity_sample(arena, target_key, *opacity);
+    }
     if !matches!(
         (field, value),
-        (StyleField::Opacity, StyleValue::Scalar(_))
-            | (StyleField::BackgroundColor, StyleValue::Color(_))
+        (StyleField::BackgroundColor, StyleValue::Color(_))
             | (StyleField::Color, StyleValue::Color(_))
             | (StyleField::BorderTopColor, StyleValue::Color(_))
             | (StyleField::BorderRightColor, StyleValue::Color(_))
@@ -1384,9 +1386,6 @@ fn set_arena_dirty_style_field_by_id(
                 return true;
             }
             match (field, value) {
-                (StyleField::Opacity, StyleValue::Scalar(value)) => {
-                    element.set_opacity_with_invalidation(*value, cx);
-                }
                 (StyleField::BackgroundColor, StyleValue::Color(color)) => {
                     element.set_background_color_value_with_invalidation(*color, cx);
                 }
@@ -1454,6 +1453,54 @@ fn set_arena_dirty_style_field_by_id(
         pass_inherited_color(arena, target_key, Some(*color));
     }
     applied
+}
+
+/// Writes one sampled opacity of a running track. Only drawing reads the
+/// value, so what was recorded stays unless the effect node comes or goes.
+/// Returns whether the field applies.
+fn set_opacity_sample(
+    arena: &mut crate::view::node_arena::NodeArena,
+    key: crate::view::node_arena::NodeKey,
+    opacity: f32,
+) -> bool {
+    use crate::view::compositor::property_tree::effect_opacity;
+    use crate::view::node_arena::NodeChange;
+    let change = arena.with_element_taken_classified(key, |element, _| {
+        let has_effect = effect_opacity(element.as_ref()).is_some();
+        let old = element.retained_paint_properties().opacity;
+        let any = element.as_any_mut();
+        if let Some(text) = any.downcast_mut::<Text>() {
+            text.set_opacity(opacity);
+        } else if let Some(element) = any.downcast_mut::<Element>() {
+            // A track that waits out its delay writes the same value every
+            // frame.
+            if old != opacity {
+                element.set_opacity(opacity);
+            }
+        } else {
+            return (None, None);
+        }
+        let change = if old == opacity {
+            None
+        } else if effect_opacity(element.as_ref()).is_some() == has_effect {
+            Some(NodeChange::Move)
+        } else {
+            Some(NodeChange::Mutation)
+        };
+        // Marking it dirty below notes the change.
+        (Some(change), None)
+    });
+    let Some(change) = change.flatten() else {
+        return false;
+    };
+    let flags = DirtyPassMask::PAINT.union(DirtyPassMask::COMPOSITE);
+    match change {
+        Some(NodeChange::Move) => arena.mark_moved_dirty(key, flags),
+        Some(_) => arena.mark_dirty(key, flags),
+        None => return true,
+    }
+    arena.repair_cached_subtree_dirty_ancestors(key);
+    true
 }
 
 pub(crate) fn set_layout_field_by_id(

@@ -264,8 +264,8 @@ pub(crate) enum NodeChange {
     Translation,
     /// The node's own placement changed, and with it at most its position
     /// relative to its layout frame, the matrix or origin of a transform it
-    /// keeps, an opacity that stays below 1, and the placed geometry of its
-    /// subtree; nothing a recording of the node reads changed. Its
+    /// keeps, an opacity whose effect node stays, and the placed geometry of
+    /// its subtree; nothing a recording of the node reads changed. Its
     /// descendants report their own changes.
     Move,
 }
@@ -1136,7 +1136,7 @@ impl NodeArena {
 
     /// [`Self::mark_dirty`] after an own move of `key` ([`NodeChange::Move`]).
     /// The flags schedule the passes that place it again, and that place
-    /// reports what really changed. Its dirty bits count as observed render
+    /// reports what really changed, or only draw it again. Its dirty bits count as observed render
     /// causes: what a recording reads did not change, so no reader of the
     /// mutation history has anything to redo, and the new position reaches
     /// planning as a property change.

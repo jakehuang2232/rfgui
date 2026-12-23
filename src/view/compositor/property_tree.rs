@@ -1941,7 +1941,9 @@ impl PropertyTrees {
 /// The opacity `element`'s effect node holds, or None while it has none.
 /// Adding or removing the node records everything inside again, so it stays
 /// while the opacity is on its way.
-fn effect_opacity(element: &dyn crate::view::base_component::ElementTrait) -> Option<f32> {
+pub(crate) fn effect_opacity(
+    element: &dyn crate::view::base_component::ElementTrait,
+) -> Option<f32> {
     let opacity = element.retained_paint_properties().opacity.clamp(0.0, 1.0);
     let is_opaque = opacity.to_bits() == 1.0_f32.to_bits();
     (!is_opaque || element.opacity_is_animating()).then_some(opacity)

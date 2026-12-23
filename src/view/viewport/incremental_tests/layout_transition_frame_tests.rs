@@ -8,8 +8,10 @@ use crate::style::{
     ScrollDirection, Style, Transition, TransitionProperty,
 };
 use crate::ui::{RsxNode, rsx};
-use crate::view::Element as HostElement;
+use crate::view::base_component::DirtyFlags;
 use crate::view::compositor::property_tree::{EffectNodeId, ScrollNodeId};
+use crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty;
+use crate::view::{Element as HostElement, Text as HostText};
 
 /// A scrolling box around tall content, whose absolute child moves to
 /// `left` with a transition, as a slider thumb does.
@@ -196,4 +198,58 @@ fn a_group_lasts_as_long_as_its_opacity_animates() {
     assert_eq!(at(&mut viewport, &animated, 0.25), Some(1.0));
     assert_eq!(at(&mut viewport, &animated, 0.5), Some(1.0));
     assert_eq!(at(&mut viewport, &animated, 1.5), None);
+}
+
+/// While an opacity is on its way, a frame only writes the value into the
+/// effect node: neither the box nor the text mutates, so what was recorded
+/// of them stays. Waiting out the delay changes nothing at all.
+#[test]
+fn a_running_fade_does_not_mutate_what_fades() {
+    let scene = |opacity: f32| {
+        let transition = || {
+            [Transition::new(TransitionProperty::Opacity, 1000)
+                .linear()
+                .delay(1000)]
+        };
+        rsx! {
+            <HostElement style={{
+                width: Length::px(80.0),
+                height: Length::px(40.0),
+                opacity: Opacity::new(opacity),
+                transition: transition(),
+            }}>
+                <HostText style={{
+                    opacity: Opacity::new(opacity),
+                    transition: transition(),
+                }}>"fades"</HostText>
+            </HostElement>
+        }
+    };
+    let mut viewport = Viewport::new();
+    viewport.set_size(300, 200);
+    viewport.set_use_incremental_commit(true);
+    let mut at = |opacity: f32, now: f64| {
+        frame(&mut viewport, &scene(opacity), 0.0, now);
+        let root = viewport.scene.ui_root_keys[0];
+        clear_subtree_dirty_flags_with_arena_dirty(
+            &mut viewport.scene.node_arena,
+            root,
+            DirtyFlags::ALL,
+        );
+        let arena = &viewport.scene.node_arena;
+        let effects = &viewport.compositor.property_trees.effects;
+        [root, arena.children_of(root)[0]].map(|key| {
+            let effect = effects.get(&EffectNodeId(key)).map(|node| node.opacity);
+            (effect, arena.mutation_revision(key))
+        })
+    };
+    at(1.0, 0.0);
+    at(0.5, 0.0);
+    let waiting = at(0.5, 0.25);
+    assert_eq!(waiting.map(|(opacity, _)| opacity), [Some(1.0); 2]);
+    assert_eq!(at(0.5, 0.75), waiting);
+    for (now, opacity) in [(1.25, 0.875), (1.5, 0.75), (1.75, 0.625)] {
+        let resting = waiting.map(|(_, revision)| (Some(opacity), revision));
+        assert_eq!(at(0.5, now), resting, "at {now}");
+    }
 }
