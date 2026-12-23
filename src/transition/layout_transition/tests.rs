@@ -112,7 +112,7 @@ fn start_layout_track_retarget_uses_current_value_as_from() {
     assert!((state.from - current_before).abs() <= 0.0001);
     assert_eq!(state.to, 20.0);
     assert_eq!(state.transition.duration_ms, 250);
-    assert!(state.started_at_seconds.is_none());
+    assert_eq!(state.started_at_seconds, Some(1.0));
 }
 
 #[test]
@@ -236,12 +236,7 @@ fn updating_x_track_does_not_restart_y_track_timeline() {
         .expect("y track should exist after x update")
         .started_at_seconds;
     assert_eq!(y_started_after, y_started_before);
-    assert!(
-        plugin
-            .tracks
-            .get(&x_key)
-            .expect("x track should exist after update")
-            .started_at_seconds
-            .is_none()
-    );
+    // X goes on from its last sample.
+    let x_track = plugin.tracks.get(&x_key);
+    assert_eq!(x_track.expect("x track").started_at_seconds, Some(1.0));
 }

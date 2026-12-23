@@ -96,6 +96,8 @@ fn padding_border_width_and_gap_transition_through_nested_layout() {
     // Halfway: border 5, padding calc(20px + 2.5%) = 30 left, 27.5 top,
     // gap 10. The outer content box is 330 wide, so the inner left padding,
     // calc(25%), is 82.5.
+    frame(&mut viewport, &scene(true), 0.0, 0.0);
+    assert_positions("first frame", positions(&viewport), [40.0, 40.0, 140.0]);
     frame(&mut viewport, &scene(true), 0.5, 0.5);
     assert_positions("halfway", positions(&viewport), [117.5, 32.5, 142.5]);
 

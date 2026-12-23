@@ -50,14 +50,23 @@ pub struct TransitionFrame {
     pub now_seconds: f64,
 }
 
+/// How long a track has run by `frame`. The frame that samples a track first
+/// starts it: nothing draws while idle, so the time since the frame before
+/// can exceed a whole transition.
 pub(crate) fn elapsed_seconds_from_frame(
     frame: TransitionFrame,
     started_at_seconds: &mut Option<f64>,
 ) -> f32 {
-    let dt = frame.dt_seconds.max(0.0) as f64;
     let now = frame.now_seconds.max(0.0);
-    let start = started_at_seconds.get_or_insert_with(|| (now - dt).max(0.0));
-    (now - *start).max(0.0) as f32
+    let start = *started_at_seconds.get_or_insert(now);
+    (now - start).max(0.0) as f32
+}
+
+/// When a track starts that takes over from one that started at `replaced`.
+/// It goes on from the value of the last sample, so its time does too.
+/// Otherwise a target that changes every frame would hold the value still.
+pub(crate) fn retargeted_start(replaced: Option<f64>, last_sampled: Option<f64>) -> Option<f64> {
+    replaced.and(last_sampled)
 }
 
 /// The aggregate result of running a batch of transition tracks for one frame.

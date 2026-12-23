@@ -141,3 +141,49 @@ fn disabled_leaf_routes_move_and_wheel_to_enabled_parent() {
     assert!(v.dispatch_platform_wheel_event(&wheel(WheelPhase::Momentum)));
     assert_eq!(offset(&v, parent).1, 30.);
 }
+
+/// Runs a frame of transitions at `now` and returns where `key` scrolled to.
+fn frame(v: &mut Viewport, key: NodeId, now: Instant) -> f32 {
+    let (dt, now) = v.transition_timing(now);
+    v.run_post_layout_transitions(dt, now);
+    offset(v, key).1
+}
+
+#[test]
+fn a_wheel_step_after_an_idle_period_scrolls_smoothly() {
+    let (mut v, outer, _) = nested();
+    let start = Instant::now();
+    let at = |ms| start + std::time::Duration::from_millis(ms);
+    frame(&mut v, outer, at(0));
+    // Nothing draws between slow wheel steps, longer than a scroll takes.
+    for (step, time) in [1_000, 2_000].into_iter().enumerate() {
+        let from = step as f32 * 30.;
+        assert!(v.scroll_chain(outer, (0., 30.), true));
+        assert_eq!(frame(&mut v, outer, at(time)), from);
+        let mut last = from;
+        for ms in [50, 100, 150, 200] {
+            let next = frame(&mut v, outer, at(time + ms));
+            assert!(next > last && next < from + 30., "{last} to {next} at {ms}");
+            assert!(next - last < 15., "{last} jumps to {next} at {ms}");
+            last = next;
+        }
+        assert_eq!(frame(&mut v, outer, at(time + 250)), from + 30.);
+    }
+}
+
+#[test]
+fn wheel_steps_every_frame_keep_scrolling() {
+    let (mut v, outer, _) = nested();
+    let start = Instant::now();
+    let mut last = 0.;
+    for step in 0..10 {
+        assert!(v.scroll_chain(outer, (0., 10.), true));
+        let next = frame(
+            &mut v,
+            outer,
+            start + std::time::Duration::from_millis(step * 16),
+        );
+        assert!(step == 0 || next > last, "stays at {last} in frame {step}");
+        last = next;
+    }
+}

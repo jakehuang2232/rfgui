@@ -68,9 +68,12 @@ fn retained_window_accordion_button_false_to_true_hit_tests_without_scroll() {
         .expect("section exists");
 
     run_layout_for_test(&mut viewport, 460.0, 380.0);
-    let post_layout = viewport.run_post_layout_transitions(1.0, 1.0);
-    if post_layout.relayout_required {
-        run_layout_for_test(&mut viewport, 460.0, 380.0);
+    // The first frame starts the transitions, the second ends them.
+    for now in [1.0, 2.0] {
+        let post_layout = viewport.run_post_layout_transitions(1.0, now);
+        if post_layout.relayout_required {
+            run_layout_for_test(&mut viewport, 460.0, 380.0);
+        }
     }
 
     assert_eq!(
@@ -130,9 +133,12 @@ fn retained_window_accordion_button_rerender_false_to_true_hit_tests_without_scr
         .render_rsx(&expanded)
         .expect("rerender expanded retained tree");
     run_layout_for_test(&mut viewport, 460.0, 380.0);
-    let post_layout = viewport.run_post_layout_transitions(1.0, 1.0);
-    if post_layout.relayout_required {
-        run_layout_for_test(&mut viewport, 460.0, 380.0);
+    // The first frame starts the transitions, the second ends them.
+    for now in [1.0, 2.0] {
+        let post_layout = viewport.run_post_layout_transitions(1.0, now);
+        if post_layout.relayout_required {
+            run_layout_for_test(&mut viewport, 460.0, 380.0);
+        }
     }
 
     assert_eq!(

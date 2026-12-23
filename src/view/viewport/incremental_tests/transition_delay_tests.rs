@@ -175,14 +175,13 @@ fn corners_fade_one_by_one() {
     let none = BorderRadius::new();
     let one = none.top_left(Length::px(20.0));
     assert_eq!(show(one, 1.0), [20, 0, 0, 0]);
-    // The first sample is a frame, 16ms, in.
-    let _ = show(none, 1.016);
+    let _ = show(none, 1.0);
     assert_eq!(show(none, 1.2), [10, 0, 0, 0]);
     assert_eq!(show(none, 1.5), [0; 4]);
 
     let other = none.bottom_right(Length::px(40.0));
     let _ = show(one, 2.0);
     assert_eq!(show(one, 2.5), [20, 0, 0, 0]);
-    let _ = show(other, 3.016);
+    let _ = show(other, 3.0);
     assert_eq!(show(other, 3.2), [10, 0, 20, 0]);
 }

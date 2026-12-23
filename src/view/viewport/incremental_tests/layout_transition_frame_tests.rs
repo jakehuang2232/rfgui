@@ -57,6 +57,7 @@ fn a_position_transition_sample_is_placed_before_the_property_sync() {
     viewport.set_size(300, 200);
     viewport.set_use_incremental_commit(true);
     frame(&mut viewport, &scene(0.0), 0.0, 0.0);
+    frame(&mut viewport, &scene(100.0), 0.0, 0.0);
     frame(&mut viewport, &scene(100.0), 0.5, 0.5);
 
     let scroller = viewport.scene.ui_root_keys[0];

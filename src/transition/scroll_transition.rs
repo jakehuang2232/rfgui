@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use super::{
     ChannelId, ClaimMode, RunResult, StartTrackError, TimeFunction, TrackKey, TrackTarget,
     Transition, TransitionFrame, TransitionHost, TransitionPluginId, elapsed_seconds_from_frame,
-    normalized_timeline_progress,
+    normalized_timeline_progress, retargeted_start,
 };
 
 pub const CHANNEL_SCROLL_X: ChannelId = ChannelId(10_001);
@@ -90,6 +90,7 @@ pub struct ScrollTransitionPlugin {
     plugin_id: TransitionPluginId,
     tracks: FxHashMap<TrackKey<TrackTarget>, ScrollTrackState>,
     frame_samples: Vec<ScrollSample>,
+    last_sampled_at_seconds: Option<f64>,
 }
 
 impl Default for ScrollTransitionPlugin {
@@ -110,6 +111,7 @@ impl ScrollTransitionPlugin {
             plugin_id,
             tracks: FxHashMap::default(),
             frame_samples: Vec::new(),
+            last_sampled_at_seconds: None,
         }
     }
 
@@ -132,12 +134,17 @@ impl ScrollTransitionPlugin {
         if !host.claim_track(self.plugin_id, key, ClaimMode::Replace) {
             return Err(StartTrackError::ClaimRejected(key));
         }
+        let replaced = self.tracks.get(&key);
+        let started_at_seconds = retargeted_start(
+            replaced.and_then(|track| track.started_at_seconds),
+            self.last_sampled_at_seconds,
+        );
         self.tracks.insert(
             key,
             ScrollTrackState {
                 from,
                 to,
-                started_at_seconds: None,
+                started_at_seconds,
                 transition,
             },
         );
@@ -195,6 +202,7 @@ impl Transition<TrackTarget> for ScrollTransitionPlugin {
         host: &mut dyn TransitionHost<TrackTarget>,
     ) -> RunResult {
         self.frame_samples.clear();
+        self.last_sampled_at_seconds = Some(frame.now_seconds.max(0.0));
         let mut finished = Vec::new();
 
         for (key, state) in &mut self.tracks {

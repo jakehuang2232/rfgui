@@ -279,6 +279,17 @@ fn native_controls_record_and_reuse_real_component_trees() -> Result<(), String>
                 if frame == 3 || frame == 6 {
                     state_rasters = 0;
                     interact(case, &m, &mut v, frame == 6);
+                    // The first frame starts the transitions this sets off.
+                    let tree = v.with_ui_runtime(|| scene(case, &m));
+                    let started = v.render_rsx_offscreen_for_test(
+                        &tree,
+                        gpu.device.clone(),
+                        gpu.queue.clone(),
+                        SIZE.map(|s| s * dpr),
+                        dpr as f32,
+                        now + std::time::Duration::from_millis(frame * 1000 - 500),
+                    )?;
+                    state_rasters += started.rerasterizations;
                 }
                 let tree = v.with_ui_runtime(|| scene(case, &m));
                 let o = v

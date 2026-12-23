@@ -305,6 +305,14 @@ fn transition_final_sample_renders_then_settles() -> Result<(), String> {
     let _ = redraw(&gpu, &mut viewport, &root, size, 1., now)?;
     viewport.set_pointer_position_viewport(10., 10.);
     viewport.dispatch_pointer_move_event();
+    viewport.drain_platform_requests();
+    // The transition starts from what is already shown. A frame that draws
+    // nothing leaves the next one to a timer.
+    assert!(redraw(&gpu, &mut viewport, &root, size, 1., now)?.is_none());
+    assert_eq!(
+        rfgui::ui::next_timer_deadline(),
+        Some(now + Duration::from_millis(8))
+    );
     let mut frames = vec![idle];
     for millis in [1, 25, 50, 101] {
         frames.push(

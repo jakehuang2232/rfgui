@@ -125,7 +125,7 @@ fn start_visual_track_retarget_uses_current_value_as_from() {
     assert!((state.from - current_before).abs() <= 0.0001);
     assert_eq!(state.to, 20.0);
     assert_eq!(state.transition.duration_ms, 500);
-    assert!(state.started_at_seconds.is_none());
+    assert_eq!(state.started_at_seconds, Some(1.0));
 }
 
 #[test]
@@ -142,13 +142,15 @@ fn start_visual_track_clears_finished_track_when_destination_unchanged() {
     plugin
         .start_visual_track(&mut host, target, field, -12.0, 0.0, transition(100))
         .expect("track should start");
-    plugin.run_tracks(
-        TransitionFrame {
-            dt_seconds: 0.2,
-            now_seconds: 1.0,
-        },
-        &mut host,
-    );
+    for now_seconds in [1.0, 1.2] {
+        plugin.run_tracks(
+            TransitionFrame {
+                dt_seconds: 0.2,
+                now_seconds,
+            },
+            &mut host,
+        );
+    }
     assert!(
         !plugin.tracks.contains_key(&key),
         "finished track should be removed"

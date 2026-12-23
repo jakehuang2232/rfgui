@@ -165,6 +165,17 @@ fn tooltip_glyphs_survive_nested_clips_and_hover_remounts() -> Result<(), String
                         viewport.set_pointer_position_viewport(630.0, 470.0);
                         viewport.dispatch_pointer_move_event();
                     }
+                    if matches!(frame, 1 | 3 | 4 | 6) {
+                        // The first frame starts the transitions this sets off.
+                        viewport.render_rsx_offscreen_for_test(
+                            &viewport.with_ui_runtime(|| scene(placement, rich)),
+                            gpu.device.clone(),
+                            gpu.queue.clone(),
+                            SIZE.map(|s| s * dpr),
+                            dpr as f32,
+                            now + std::time::Duration::from_millis(frame * 1000 - 500),
+                        )?;
+                    }
                     let output = viewport
                         .render_rsx_offscreen_for_test(
                             &viewport.with_ui_runtime(|| scene(placement, rich)),
