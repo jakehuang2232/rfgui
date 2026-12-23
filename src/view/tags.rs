@@ -4,10 +4,10 @@
 
 use crate::style::style_props::{AllStyleSet, NoStylePropSchema, StylePropTrait, TextStyleSet};
 use crate::style::{
-    Animator, BackfaceVisibility, BorderRadius, BoxShadow, ColorLike, Cursor, Flex, FontFamily,
-    FontSize, FontWeight, IntoAnimationStyle, Layout, Length, Opacity, Padding, Position,
-    ScrollDirection, SelectionStyle, Style, TextAlign, TextWrap, Transform, TransformOrigin,
-    Transitions, VerticalAlign,
+    Animator, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily, FontSize,
+    FontWeight, IntoAnimationStyle, Layout, Length, Opacity, Padding, Position, ScrollDirection,
+    SelectionStyle, Style, TextAlign, TextWrap, Transform, TransformOrigin, Transitions,
+    VerticalAlign,
 };
 use crate::ui::RsxNode;
 use crate::ui::{
@@ -290,7 +290,7 @@ pub struct ElementStylePropSchema {
     /// [`animator`](Self::animator) recolors the inheriting `Text` every
     /// frame, as CSS inherits the animated value. A `TextArea` does not
     /// follow the animation: it takes the new color when the style changes.
-    pub color: Option<Box<dyn ColorLike>>,
+    pub color: Option<crate::style::StyleColor>,
     /// Border widths and colors per side; see [`Border`](crate::style::Border).
     /// Default: no border.
     ///
@@ -314,7 +314,7 @@ pub struct ElementStylePropSchema {
     /// When a [`background_image`](Self::background_image) is set, the
     /// gradient is drawn instead and this color does not show. Animates with
     /// `TransitionProperty::BackgroundColor`. Not inherited.
-    pub background_color: Option<Box<dyn ColorLike>>,
+    pub background_color: Option<crate::style::StyleColor>,
     /// Gradient fill of the area inside the border, laid out over the
     /// element's box. Wins over a gradient from
     /// [`background`](Self::background), and is drawn instead of
@@ -516,7 +516,7 @@ pub struct HoverElementStylePropSchema {
     pub cursor: Option<Cursor>,
     /// While hovered, replaces [`ElementStylePropSchema::color`], also for
     /// descendant text that does not set its own.
-    pub color: Option<Box<dyn ColorLike>>,
+    pub color: Option<crate::style::StyleColor>,
     /// While hovered, replaces [`ElementStylePropSchema::border`], all four
     /// sides.
     pub border: Option<crate::style::Border>,
@@ -525,7 +525,7 @@ pub struct HoverElementStylePropSchema {
     /// background color and a gradient replaces the background image.
     pub background: Option<crate::style::Background>,
     /// While hovered, replaces [`ElementStylePropSchema::background_color`].
-    pub background_color: Option<Box<dyn ColorLike>>,
+    pub background_color: Option<crate::style::StyleColor>,
     /// While hovered, replaces [`ElementStylePropSchema::background_image`].
     pub background_image: Option<crate::style::Gradient>,
     /// While hovered, replaces [`ElementStylePropSchema::border_image`].
@@ -599,7 +599,7 @@ pub struct HoverElementStylePropSchema {
 pub struct TextStylePropSchema {
     /// Text color. Default: the inherited color, or `#111111` when no
     /// ancestor sets one.
-    pub color: Option<Box<dyn ColorLike>>,
+    pub color: Option<crate::style::StyleColor>,
     /// Font families in order of preference; see [`FontFamily`]. Default:
     /// inherited.
     pub font: Option<FontFamily>,
@@ -887,7 +887,7 @@ impl Element {
                 crate::ui::IntoPropValue::into_prop_value(debug_type),
             );
         }
-        if let Some(style) = &props.style {
+        if let Some(style) = &mut props.style {
             node = node.with_prop("style", lowered_style_prop_value(style));
         }
         if let Some(handler) = props.on_pointer_down.take() {
@@ -935,10 +935,7 @@ impl Element {
         if let Some(handler) = props.on_blur.take() {
             node = node.with_prop("on_blur", handler);
         }
-        for child in children {
-            node = node.with_child(child);
-        }
-        node
+        node.with_children(children)
     }
 }
 
@@ -952,13 +949,10 @@ impl Text {
     ) -> RsxNode {
         let mut node = RsxNode::tagged("Text", crate::ui::RsxTagDescriptor::for_tag::<Text>());
         with_engine_props!(node, props);
-        if let Some(style) = &props.style {
+        if let Some(style) = &mut props.style {
             node = node.with_prop("style", lowered_style_prop_value(style));
         }
-        for child in children {
-            node = node.with_child(child);
-        }
-        node
+        node.with_children(children)
     }
 }
 
@@ -979,10 +973,7 @@ impl TextAreaProjectionSegment {
         if let Some(v) = props.char_range_end {
             node = node.with_prop("char_range_end", v);
         }
-        for child in children {
-            node = node.with_child(child);
-        }
-        node
+        node.with_children(children)
     }
 }
 
@@ -1465,70 +1456,33 @@ fn into_shared_prop_value<T: 'static>(value: T) -> crate::ui::PropValue {
     crate::ui::PropValue::Shared(SharedPropValue::new(Rc::new(value)))
 }
 
-/// Host `style` payload: the [`Style`] the host applies, lowered when the
-/// prop is built. The schema is not kept: the RSX tree holds every host
-/// prop, and a schema has a slot for every style field.
-struct LoweredStyleProp {
-    schema: std::any::TypeId,
-    /// Shared with the host, which keeps it as long.
-    lowered: Rc<Style>,
-}
-
-/// Host `style` props are rebuilt on every render; equal lowerings reconcile
-/// as an unchanged prop.
-fn into_lowered_style_prop_value<T: StylePropTrait + 'static>(value: T) -> crate::ui::PropValue {
-    lowered_style_prop_value(&value)
-}
-
-/// [`into_lowered_style_prop_value`] for a schema left in its props.
-fn lowered_style_prop_value<T: StylePropTrait + 'static>(value: &T) -> crate::ui::PropValue {
-    crate::ui::PropValue::Shared(SharedPropValue::with_value_eq(
-        Rc::new(LoweredStyleProp {
-            schema: std::any::TypeId::of::<T>(),
-            lowered: Rc::new(value.to_style()),
-        }),
-        lowered_style_eq,
-    ))
-}
-
-fn lowered_style_eq(a: &dyn std::any::Any, b: &dyn std::any::Any) -> bool {
-    match (
-        a.downcast_ref::<LoweredStyleProp>(),
-        b.downcast_ref::<LoweredStyleProp>(),
-    ) {
-        (Some(a), Some(b)) => a.schema == b.schema && a.lowered == b.lowered,
-        _ => false,
-    }
-}
-
-/// The lowered style of a host `style` prop, built from `schema` if given.
-fn lowered_style(
-    value: &crate::ui::PropValue,
-    schema: Option<std::any::TypeId>,
-) -> Option<&Rc<Style>> {
-    let crate::ui::PropValue::Shared(shared) = value else {
-        return None;
-    };
-    shared
-        .value_ref()
-        .downcast_ref::<LoweredStyleProp>()
-        .filter(|prop| schema.is_none_or(|schema| prop.schema == schema))
-        .map(|prop| &prop.lowered)
+/// The prop value of a host `style` schema, whose fields are moved out.
+fn lowered_style_prop_value<T: StylePropTrait + 'static>(schema: &mut T) -> crate::ui::PropValue {
+    crate::ui::PropValue::Style(crate::ui::HostStyleProp {
+        schema: std::any::TypeId::of::<T>(),
+        lowered: Rc::new(schema.take_style()),
+    })
 }
 
 /// The lowered style of a host `style` prop built from schema `T`.
 pub(crate) fn lowered_host_style<T: StylePropTrait + 'static>(
     value: &crate::ui::PropValue,
 ) -> Option<&Rc<Style>> {
-    lowered_style(value, Some(std::any::TypeId::of::<T>()))
+    match value {
+        crate::ui::PropValue::Style(prop) if prop.schema == std::any::TypeId::of::<T>() => {
+            Some(&prop.lowered)
+        }
+        _ => None,
+    }
 }
 
 /// Decodes a host `style` prop to the style its host applies.
 impl FromPropValue for Style {
     fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
-        lowered_style(&value, None)
-            .map(|style| (**style).clone())
-            .ok_or_else(|| "expected host style value".to_string())
+        match value {
+            crate::ui::PropValue::Style(prop) => Ok(Rc::unwrap_or_clone(prop.lowered)),
+            _ => Err("expected host style value".to_string()),
+        }
     }
 }
 
@@ -1572,14 +1526,14 @@ macro_rules! impl_shared_style_prop_value {
 macro_rules! impl_lowered_style_prop_value {
     ($ty:ty) => {
         impl IntoPropValue for $ty {
-            fn into_prop_value(self) -> crate::ui::PropValue {
-                into_lowered_style_prop_value(self)
+            fn into_prop_value(mut self) -> crate::ui::PropValue {
+                lowered_style_prop_value(&mut self)
             }
         }
 
         impl From<$ty> for crate::ui::PropValue {
             fn from(value: $ty) -> Self {
-                into_lowered_style_prop_value(value)
+                value.into_prop_value()
             }
         }
     };
@@ -1608,509 +1562,294 @@ impl_shared_style_prop_value!(HoverElementStylePropSchema, "HoverElementStylePro
 impl_lowered_style_prop_value!(TextStylePropSchema);
 impl_shared_style_prop_value!(SelectionStylePropSchema, "SelectionStylePropSchema");
 
-fn apply_box_color(
+fn insert_color(
     style: &mut Style,
     property: crate::style::PropertyId,
-    color: &Option<Box<dyn ColorLike>>,
+    color: Option<crate::style::StyleColor>,
 ) {
     if let Some(color) = color {
-        style.insert(property, crate::style::style_color_value(color.clone()));
+        style.insert(property, crate::style::ParsedValue::Color(color));
     }
 }
 
-fn apply_background(style: &mut Style, background: Option<&crate::style::Background>) {
-    let Some(background) = background else {
-        return;
-    };
+fn insert_gradient(
+    style: &mut Style,
+    property: crate::style::PropertyId,
+    gradient: Option<crate::style::Gradient>,
+) {
+    if let Some(gradient) = gradient {
+        style.insert(
+            property,
+            crate::style::ParsedValue::Gradient(Box::new(gradient)),
+        );
+    }
+}
+
+fn insert_length(style: &mut Style, property: crate::style::PropertyId, length: Option<Length>) {
+    if let Some(length) = length {
+        crate::style::insert_style_length(style, property, length);
+    }
+}
+
+fn insert_background(style: &mut Style, background: Option<crate::style::Background>) {
     match background {
-        crate::style::Background::Color(color) => {
-            style.insert(
+        Some(crate::style::Background::Color(color)) => {
+            insert_color(
+                style,
                 crate::style::PropertyId::BackgroundColor,
-                crate::style::style_color_value(color.clone()),
+                Some(color),
             );
         }
-        crate::style::Background::Gradient(gradient) => {
-            style.insert(
+        Some(crate::style::Background::Gradient(gradient)) => {
+            insert_gradient(
+                style,
                 crate::style::PropertyId::BackgroundImage,
-                crate::style::ParsedValue::Gradient(Box::new(gradient.clone())),
+                Some(gradient),
             );
         }
+        None => {}
     }
 }
 
-fn apply_selection(selection: &Option<SelectionStylePropSchema>) -> Option<SelectionStyle> {
-    let selection = selection.as_ref()?;
+fn selection_style(selection: &SelectionStylePropSchema) -> SelectionStyle {
     let mut output = SelectionStyle::new();
-    if let Some(background) = &selection.background {
-        match background {
-            crate::style::Background::Color(color) => output.set_background(color.clone()),
-            crate::style::Background::Gradient(_) => {
-                // Selection highlight only supports solid colors; gradients are ignored.
+    // Selection highlight only supports solid colors; gradients are ignored.
+    if let Some(crate::style::Background::Color(color)) = &selection.background {
+        output.set_background(color.clone());
+    }
+    output
+}
+
+/// Moves the style fields every schema has from `$schema` to `$style`.
+macro_rules! take_shared_fields {
+    ($style:ident, $schema:ident) => {{
+        insert_color(
+            &mut $style,
+            crate::style::PropertyId::Color,
+            $schema.color.take(),
+        );
+        if let Some(font) = $schema.font.take() {
+            $style.insert(
+                crate::style::PropertyId::FontFamily,
+                crate::style::ParsedValue::FontFamily(font),
+            );
+        }
+        if let Some(font_size) = $schema.font_size {
+            crate::style::insert_style_font_size(
+                &mut $style,
+                crate::style::PropertyId::FontSize,
+                font_size,
+            );
+        }
+        if let Some(font_weight) = $schema.font_weight {
+            crate::style::insert_style_font_weight(
+                &mut $style,
+                crate::style::PropertyId::FontWeight,
+                font_weight,
+            );
+        }
+        if let Some(text_wrap) = $schema.text_wrap {
+            crate::style::insert_style_text_wrap(
+                &mut $style,
+                crate::style::PropertyId::TextWrap,
+                text_wrap,
+            );
+        }
+        if let Some(cursor) = $schema.cursor {
+            $style.insert(
+                crate::style::PropertyId::Cursor,
+                crate::style::ParsedValue::Cursor(cursor),
+            );
+        }
+        if let Some(opacity) = $schema.opacity {
+            $style.insert(
+                crate::style::PropertyId::Opacity,
+                crate::style::ParsedValue::Opacity(opacity),
+            );
+        }
+        if let Some(transition) = $schema.transition.take() {
+            $style.insert(
+                crate::style::PropertyId::Transition,
+                crate::style::ParsedValue::Transition(transition),
+            );
+        }
+        if let Some(line_height) = $schema.line_height {
+            $style.set_line_height(line_height as f32);
+        }
+        if let Some(transform) = $schema.transform.take() {
+            $style.set_transform(transform);
+        }
+        if let Some(transform_origin) = $schema.transform_origin {
+            $style.set_transform_origin(transform_origin);
+        }
+        if let Some(backface_visibility) = $schema.backface_visibility {
+            $style.insert(
+                crate::style::PropertyId::BackfaceVisibility,
+                crate::style::ParsedValue::BackfaceVisibility(backface_visibility),
+            );
+        }
+    }};
+}
+
+/// How many of the given options are set.
+macro_rules! count_set {
+    ($schema:ident: $($field:ident)*) => {
+        0 $(+ usize::from($schema.$field.is_some()))*
+    };
+}
+
+/// Lowering of the fields a style and its hover style both have.
+macro_rules! impl_take_element_fields {
+    ($ty:ty) => {
+        impl $ty {
+            /// The style the fields set, moved out of them.
+            fn take_fields(&mut self) -> Style {
+                // One for each edge or corner, and a border has widths and
+                // colors.
+                let edges = count_set!(self: padding border_radius border border);
+                let single = count_set!(self:
+                    width height color font font_size font_weight text_wrap cursor opacity
+                    transition position min_width max_width min_height max_height layout flex gap
+                    scroll_direction background background_color background_image border_image
+                    line_height vertical_align box_shadow transform transform_origin
+                    backface_visibility animator);
+                let mut style = Style::new();
+                style.reserve(single + 4 * edges);
+
+                if let Some(position) = self.position.take() {
+                    style.insert(
+                        crate::style::PropertyId::Position,
+                        crate::style::ParsedValue::position(position),
+                    );
+                }
+                insert_length(&mut style, crate::style::PropertyId::Width, self.width);
+                insert_length(&mut style, crate::style::PropertyId::Height, self.height);
+                insert_length(&mut style, crate::style::PropertyId::MinWidth, self.min_width);
+                insert_length(&mut style, crate::style::PropertyId::MaxWidth, self.max_width);
+                insert_length(&mut style, crate::style::PropertyId::MinHeight, self.min_height);
+                insert_length(&mut style, crate::style::PropertyId::MaxHeight, self.max_height);
+                if let Some(layout) = self.layout {
+                    style.insert(
+                        crate::style::PropertyId::Layout,
+                        crate::style::ParsedValue::Layout(layout),
+                    );
+                }
+                if let Some(flex) = self.flex {
+                    crate::style::insert_style_flex(
+                        &mut style,
+                        crate::style::PropertyId::Flex,
+                        flex,
+                    );
+                }
+                insert_length(&mut style, crate::style::PropertyId::Gap, self.gap);
+                if let Some(scroll_direction) = self.scroll_direction {
+                    style.insert(
+                        crate::style::PropertyId::ScrollDirection,
+                        crate::style::ParsedValue::ScrollDirection(scroll_direction),
+                    );
+                }
+                take_shared_fields!(style, self);
+                insert_background(&mut style, self.background.take());
+                insert_color(
+                    &mut style,
+                    crate::style::PropertyId::BackgroundColor,
+                    self.background_color.take(),
+                );
+                insert_gradient(
+                    &mut style,
+                    crate::style::PropertyId::BackgroundImage,
+                    self.background_image.take(),
+                );
+                insert_gradient(
+                    &mut style,
+                    crate::style::PropertyId::BorderImage,
+                    self.border_image.take(),
+                );
+                if let Some(border) = self.border.take() {
+                    style.set_border(border);
+                }
+                if let Some(vertical_align) = self.vertical_align {
+                    style.set_vertical_align(vertical_align);
+                }
+                if let Some(border_radius) = self.border_radius {
+                    style.set_border_radius(border_radius);
+                }
+                if let Some(box_shadow) = self.box_shadow.take() {
+                    style.insert(
+                        crate::style::PropertyId::BoxShadow,
+                        crate::style::ParsedValue::BoxShadow(box_shadow),
+                    );
+                }
+                if let Some(padding) = self.padding {
+                    style.set_padding(padding);
+                }
+                if let Some(animator) = self.animator.take() {
+                    style.insert(
+                        crate::style::PropertyId::Animator,
+                        crate::style::ParsedValue::Animator(Box::new(animator)),
+                    );
+                }
+                if let Some(selection) = &self.selection {
+                    style.set_selection(selection_style(selection));
+                }
+                style
             }
         }
-    }
-    Some(output)
+    };
 }
 
-struct SharedStyleFields<'a> {
-    width: Option<Length>,
-    height: Option<Length>,
-    color: &'a Option<Box<dyn ColorLike>>,
-    font: &'a Option<FontFamily>,
-    font_size: Option<FontSize>,
-    font_weight: Option<FontWeight>,
-    text_wrap: Option<TextWrap>,
-    cursor: Option<Cursor>,
-    opacity: Option<Opacity>,
-    transition: &'a Option<Transitions>,
-}
-
-trait SharedStylePropFields {
-    fn shared_style_fields(&self) -> SharedStyleFields<'_>;
-}
-
-impl SharedStylePropFields for ElementStylePropSchema {
-    fn shared_style_fields(&self) -> SharedStyleFields<'_> {
-        SharedStyleFields {
-            width: self.width,
-            height: self.height,
-            color: &self.color,
-            font: &self.font,
-            font_size: self.font_size,
-            font_weight: self.font_weight,
-            text_wrap: self.text_wrap,
-            cursor: self.cursor,
-            opacity: self.opacity,
-            transition: &self.transition,
-        }
-    }
-}
-
-impl SharedStylePropFields for HoverElementStylePropSchema {
-    fn shared_style_fields(&self) -> SharedStyleFields<'_> {
-        SharedStyleFields {
-            width: self.width,
-            height: self.height,
-            color: &self.color,
-            font: &self.font,
-            font_size: self.font_size,
-            font_weight: self.font_weight,
-            text_wrap: self.text_wrap,
-            cursor: self.cursor,
-            opacity: self.opacity,
-            transition: &self.transition,
-        }
-    }
-}
-
-impl SharedStylePropFields for TextStylePropSchema {
-    fn shared_style_fields(&self) -> SharedStyleFields<'_> {
-        SharedStyleFields {
-            width: None,
-            height: None,
-            color: &self.color,
-            font: &self.font,
-            font_size: self.font_size,
-            font_weight: self.font_weight,
-            text_wrap: self.text_wrap,
-            cursor: self.cursor,
-            opacity: self.opacity,
-            transition: &self.transition,
-        }
-    }
-}
-
-struct ElementStyleFields<'a> {
-    shared: SharedStyleFields<'a>,
-    position: &'a Option<Position>,
-    min_width: Option<Length>,
-    max_width: Option<Length>,
-    min_height: Option<Length>,
-    max_height: Option<Length>,
-    layout: Option<Layout>,
-    flex: Option<Flex>,
-    gap: Option<Length>,
-    scroll_direction: Option<ScrollDirection>,
-    border: &'a Option<crate::style::Border>,
-    background: &'a Option<crate::style::Background>,
-    background_color: &'a Option<Box<dyn ColorLike>>,
-    background_image: &'a Option<crate::style::Gradient>,
-    border_image: &'a Option<crate::style::Gradient>,
-    line_height: Option<f64>,
-    vertical_align: Option<VerticalAlign>,
-    border_radius: Option<BorderRadius>,
-    selection: &'a Option<SelectionStylePropSchema>,
-    box_shadow: &'a Option<Vec<BoxShadow>>,
-    padding: Option<Padding>,
-    transform: &'a Option<Transform>,
-    transform_origin: Option<TransformOrigin>,
-    backface_visibility: Option<BackfaceVisibility>,
-    animator: &'a Option<Animator>,
-}
-
-impl ElementStyleFields<'_> {
-    /// How many properties the fields set in a style.
-    fn property_count(&self) -> usize {
-        let shared = &self.shared;
-        let single = [
-            shared.width.is_some(),
-            shared.height.is_some(),
-            shared.color.is_some(),
-            shared.font.is_some(),
-            shared.font_size.is_some(),
-            shared.font_weight.is_some(),
-            shared.text_wrap.is_some(),
-            shared.cursor.is_some(),
-            shared.opacity.is_some(),
-            shared.transition.is_some(),
-            self.position.is_some(),
-            self.min_width.is_some(),
-            self.max_width.is_some(),
-            self.min_height.is_some(),
-            self.max_height.is_some(),
-            self.layout.is_some(),
-            self.flex.is_some(),
-            self.gap.is_some(),
-            self.scroll_direction.is_some(),
-            self.background.is_some(),
-            self.background_color.is_some(),
-            self.background_image.is_some(),
-            self.border_image.is_some(),
-            self.line_height.is_some(),
-            self.vertical_align.is_some(),
-            self.box_shadow.is_some(),
-            self.transform.is_some(),
-            self.transform_origin.is_some(),
-            self.backface_visibility.is_some(),
-            self.animator.is_some(),
-        ];
-        // One for each edge or corner, and a border has widths and colors.
-        let edges = usize::from(self.padding.is_some())
-            + usize::from(self.border_radius.is_some())
-            + 2 * usize::from(self.border.is_some());
-        single.into_iter().filter(|is_set| *is_set).count() + 4 * edges
-    }
-}
-
-trait ElementStylePropFields: SharedStylePropFields {
-    fn element_style_fields(&self) -> ElementStyleFields<'_>;
-}
-
-impl ElementStylePropFields for ElementStylePropSchema {
-    fn element_style_fields(&self) -> ElementStyleFields<'_> {
-        ElementStyleFields {
-            shared: self.shared_style_fields(),
-            position: &self.position,
-            min_width: self.min_width,
-            max_width: self.max_width,
-            min_height: self.min_height,
-            max_height: self.max_height,
-            layout: self.layout,
-            flex: self.flex,
-            gap: self.gap,
-            scroll_direction: self.scroll_direction,
-            border: &self.border,
-            background: &self.background,
-            background_color: &self.background_color,
-            background_image: &self.background_image,
-            border_image: &self.border_image,
-            line_height: self.line_height,
-            vertical_align: self.vertical_align,
-            border_radius: self.border_radius,
-            selection: &self.selection,
-            box_shadow: &self.box_shadow,
-            padding: self.padding,
-            transform: &self.transform,
-            transform_origin: self.transform_origin,
-            backface_visibility: self.backface_visibility,
-            animator: &self.animator,
-        }
-    }
-}
-
-impl ElementStylePropFields for HoverElementStylePropSchema {
-    fn element_style_fields(&self) -> ElementStyleFields<'_> {
-        ElementStyleFields {
-            shared: self.shared_style_fields(),
-            position: &self.position,
-            min_width: self.min_width,
-            max_width: self.max_width,
-            min_height: self.min_height,
-            max_height: self.max_height,
-            layout: self.layout,
-            flex: self.flex,
-            gap: self.gap,
-            scroll_direction: self.scroll_direction,
-            border: &self.border,
-            background: &self.background,
-            background_color: &self.background_color,
-            background_image: &self.background_image,
-            border_image: &self.border_image,
-            line_height: self.line_height,
-            vertical_align: self.vertical_align,
-            border_radius: self.border_radius,
-            selection: &self.selection,
-            box_shadow: &self.box_shadow,
-            padding: self.padding,
-            transform: &self.transform,
-            transform_origin: self.transform_origin,
-            backface_visibility: self.backface_visibility,
-            animator: &self.animator,
-        }
-    }
-}
-
-fn apply_shared_size_style_fields(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    if let Some(width) = fields.width {
-        crate::style::insert_style_length(style, crate::style::PropertyId::Width, width);
-    }
-    if let Some(height) = fields.height {
-        crate::style::insert_style_length(style, crate::style::PropertyId::Height, height);
-    }
-}
-
-fn apply_shared_color_style_field(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    apply_box_color(style, crate::style::PropertyId::Color, fields.color);
-}
-
-fn apply_shared_typography_style_fields(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    if let Some(font) = fields.font {
-        style.insert(
-            crate::style::PropertyId::FontFamily,
-            crate::style::ParsedValue::FontFamily(font.clone()),
-        );
-    }
-    if let Some(font_size) = fields.font_size {
-        crate::style::insert_style_font_size(style, crate::style::PropertyId::FontSize, font_size);
-    }
-    if let Some(font_weight) = fields.font_weight {
-        crate::style::insert_style_font_weight(
-            style,
-            crate::style::PropertyId::FontWeight,
-            font_weight,
-        );
-    }
-    if let Some(text_wrap) = fields.text_wrap {
-        crate::style::insert_style_text_wrap(style, crate::style::PropertyId::TextWrap, text_wrap);
-    }
-}
-
-fn apply_shared_cursor_style_field(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    if let Some(cursor) = fields.cursor {
-        style.insert(
-            crate::style::PropertyId::Cursor,
-            crate::style::ParsedValue::Cursor(cursor),
-        );
-    }
-}
-
-fn apply_shared_opacity_style_field(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    if let Some(opacity) = fields.opacity {
-        style.insert(
-            crate::style::PropertyId::Opacity,
-            crate::style::ParsedValue::Opacity(opacity),
-        );
-    }
-}
-
-fn apply_shared_transition_style_field(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    if let Some(transition) = fields.transition {
-        style.insert(
-            crate::style::PropertyId::Transition,
-            crate::style::ParsedValue::Transition(transition.clone()),
-        );
-    }
-}
-
-fn apply_backface_visibility(style: &mut Style, backface_visibility: Option<BackfaceVisibility>) {
-    if let Some(backface_visibility) = backface_visibility {
-        style.insert(
-            crate::style::PropertyId::BackfaceVisibility,
-            crate::style::ParsedValue::BackfaceVisibility(backface_visibility),
-        );
-    }
-}
-
-fn apply_shared_style_fields(style: &mut Style, fields: &SharedStyleFields<'_>) {
-    apply_shared_size_style_fields(style, fields);
-    apply_shared_color_style_field(style, fields);
-    apply_shared_typography_style_fields(style, fields);
-    apply_shared_cursor_style_field(style, fields);
-    apply_shared_opacity_style_field(style, fields);
-    apply_shared_transition_style_field(style, fields);
-}
-
-fn apply_element_style_fields<T>(style: &mut Style, schema: &T)
-where
-    T: ElementStylePropFields,
-{
-    let fields = schema.element_style_fields();
-    let shared = &fields.shared;
-    style.reserve(fields.property_count());
-
-    if let Some(position) = fields.position.clone() {
-        style.insert(
-            crate::style::PropertyId::Position,
-            crate::style::ParsedValue::position(position),
-        );
-    }
-    apply_shared_size_style_fields(style, &shared);
-    if let Some(min_width) = fields.min_width {
-        crate::style::insert_style_length(style, crate::style::PropertyId::MinWidth, min_width);
-    }
-    if let Some(max_width) = fields.max_width {
-        crate::style::insert_style_length(style, crate::style::PropertyId::MaxWidth, max_width);
-    }
-    if let Some(min_height) = fields.min_height {
-        crate::style::insert_style_length(style, crate::style::PropertyId::MinHeight, min_height);
-    }
-    if let Some(max_height) = fields.max_height {
-        crate::style::insert_style_length(style, crate::style::PropertyId::MaxHeight, max_height);
-    }
-    if let Some(layout) = fields.layout {
-        style.insert(
-            crate::style::PropertyId::Layout,
-            crate::style::ParsedValue::Layout(layout),
-        );
-    }
-    if let Some(flex) = fields.flex {
-        crate::style::insert_style_flex(style, crate::style::PropertyId::Flex, flex);
-    }
-    if let Some(gap) = fields.gap {
-        crate::style::insert_style_length(style, crate::style::PropertyId::Gap, gap);
-    }
-    if let Some(scroll_direction) = fields.scroll_direction {
-        style.insert(
-            crate::style::PropertyId::ScrollDirection,
-            crate::style::ParsedValue::ScrollDirection(scroll_direction),
-        );
-    }
-    apply_shared_cursor_style_field(style, &shared);
-    apply_shared_color_style_field(style, &shared);
-    apply_background(style, fields.background.as_ref());
-    apply_box_color(
-        style,
-        crate::style::PropertyId::BackgroundColor,
-        fields.background_color,
-    );
-    if let Some(gradient) = fields.background_image {
-        style.insert(
-            crate::style::PropertyId::BackgroundImage,
-            crate::style::ParsedValue::Gradient(Box::new(gradient.clone())),
-        );
-    }
-    if let Some(gradient) = fields.border_image {
-        style.insert(
-            crate::style::PropertyId::BorderImage,
-            crate::style::ParsedValue::Gradient(Box::new(gradient.clone())),
-        );
-    }
-    if let Some(border) = fields.border {
-        style.set_border(border.clone());
-    }
-    apply_shared_typography_style_fields(style, &shared);
-    if let Some(line_height) = fields.line_height {
-        style.set_line_height(line_height as f32);
-    }
-    if let Some(vertical_align) = fields.vertical_align {
-        style.set_vertical_align(vertical_align);
-    }
-    if let Some(border_radius) = fields.border_radius {
-        style.set_border_radius(border_radius);
-    }
-    if let Some(opacity) = shared.opacity {
-        style.insert(
-            crate::style::PropertyId::Opacity,
-            crate::style::ParsedValue::Opacity(opacity),
-        );
-    }
-    if let Some(box_shadow) = fields.box_shadow {
-        style.insert(
-            crate::style::PropertyId::BoxShadow,
-            crate::style::ParsedValue::BoxShadow(box_shadow.clone()),
-        );
-    }
-    if let Some(padding) = fields.padding {
-        style.set_padding(padding);
-    }
-    if let Some(transform) = fields.transform {
-        style.set_transform(transform.clone());
-    }
-    if let Some(transform_origin) = fields.transform_origin {
-        style.set_transform_origin(transform_origin);
-    }
-    apply_backface_visibility(style, fields.backface_visibility);
-    apply_shared_transition_style_field(style, &shared);
-    if let Some(animator) = fields.animator {
-        style.insert(
-            crate::style::PropertyId::Animator,
-            crate::style::ParsedValue::Animator(Box::new(animator.clone())),
-        );
-    }
-    if let Some(selection) = apply_selection(fields.selection) {
-        style.set_selection(selection);
-    }
-}
+impl_take_element_fields!(ElementStylePropSchema);
+impl_take_element_fields!(HoverElementStylePropSchema);
 
 impl IntoAnimationStyle for ElementStylePropSchema {
-    fn into_animation_style(self) -> Style {
-        self.to_style()
+    fn into_animation_style(mut self) -> Style {
+        self.take_style()
     }
 }
 
 impl HoverElementStylePropSchema {
     pub fn to_style(&self) -> Style {
-        let mut style = Style::new();
-        apply_element_style_fields(&mut style, self);
-        style
+        self.clone().take_fields()
     }
 }
 
 impl ElementStylePropSchema {
     pub fn to_style(&self) -> Style {
-        let mut style = Style::new();
-        apply_element_style_fields(&mut style, self);
-        if let Some(hover) = &self.hover {
-            style.set_hover(hover.to_style());
-        }
-        style
+        self.clone().take_style()
     }
 }
 
 impl StylePropTrait for ElementStylePropSchema {
     type Accepted = AllStyleSet;
 
-    fn to_style(&self) -> Style {
-        ElementStylePropSchema::to_style(self)
+    fn take_style(&mut self) -> Style {
+        let mut style = self.take_fields();
+        if let Some(hover) = &mut self.hover {
+            style.set_hover(hover.take_fields());
+        }
+        style
     }
 }
 
 impl TextStylePropSchema {
     pub fn to_style(&self) -> Style {
-        let mut style = Style::new();
-        apply_shared_style_fields(&mut style, &self.shared_style_fields());
-        if let Some(transform) = &self.transform {
-            style.set_transform(transform.clone());
-        }
-        if let Some(transform_origin) = self.transform_origin {
-            style.set_transform_origin(transform_origin);
-        }
-        apply_backface_visibility(&mut style, self.backface_visibility);
-        if let Some(line_height) = self.line_height {
-            style.set_line_height(line_height as f32);
-        }
-        if let Some(text_align) = self.text_align {
-            style.set_text_align(text_align);
-        }
-        style
+        self.clone().take_style()
     }
 }
 
 impl StylePropTrait for TextStylePropSchema {
     type Accepted = TextStyleSet;
 
-    fn to_style(&self) -> Style {
-        TextStylePropSchema::to_style(self)
+    fn take_style(&mut self) -> Style {
+        let mut style = Style::new();
+        style.reserve(count_set!(self:
+            color font font_size font_weight text_wrap cursor opacity transition transform
+            transform_origin backface_visibility line_height text_align));
+        take_shared_fields!(style, self);
+        if let Some(text_align) = self.text_align {
+            style.set_text_align(text_align);
+        }
+        style
     }
 }
 

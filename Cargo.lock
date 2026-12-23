@@ -3050,6 +3050,7 @@ dependencies = [
  "rfgui-segmenter",
  "rustc-hash 2.1.2",
  "slotmap",
+ "smallvec",
  "smol_str 0.3.6",
  "swash",
  "web-time",

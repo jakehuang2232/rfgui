@@ -239,6 +239,12 @@ impl From<Color> for StyleColor {
     }
 }
 
+impl From<HexColor<'_>> for StyleColor {
+    fn from(value: HexColor<'_>) -> Self {
+        Self::Srgb(value.into_color())
+    }
+}
+
 impl From<OklchColor> for StyleColor {
     fn from(value: OklchColor) -> Self {
         Self::Oklch(value)

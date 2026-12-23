@@ -1066,13 +1066,9 @@ fn split_engine_props(
     }
     let stripped = has_engine_props.then(|| {
         let mut stripped = el.clone();
-        stripped.props = std::rc::Rc::new(
-            el.props
-                .iter()
-                .filter(|(name, _)| *name != NODE_REF_PROP && !is_interaction_prop(name))
-                .cloned()
-                .collect(),
-        );
+        stripped
+            .props
+            .retain(|(name, _)| *name != NODE_REF_PROP && !is_interaction_prop(name));
         stripped
     });
     Ok((node_ref, interaction, stripped))

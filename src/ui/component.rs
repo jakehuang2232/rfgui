@@ -165,33 +165,40 @@ impl<'a> IntoOptionalProp<crate::style::Color> for crate::style::HexColor<'a> {
     }
 }
 
-impl IntoOptionalProp<Box<dyn crate::style::ColorLike>> for &str {
-    fn into_optional_prop(self) -> Option<Box<dyn crate::style::ColorLike>> {
-        Some(Box::new(
-            crate::style::IntoColor::<crate::style::Color>::into_color(self),
-        ))
+impl IntoOptionalProp<crate::style::StyleColor> for &str {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        Some(crate::style::Color::hex(self).into())
     }
 }
 
-impl IntoOptionalProp<Box<dyn crate::style::ColorLike>> for String {
-    fn into_optional_prop(self) -> Option<Box<dyn crate::style::ColorLike>> {
-        Some(Box::new(
-            crate::style::IntoColor::<crate::style::Color>::into_color(self),
-        ))
+impl IntoOptionalProp<crate::style::StyleColor> for String {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        self.as_str().into_optional_prop()
     }
 }
 
-impl IntoOptionalProp<Box<dyn crate::style::ColorLike>> for crate::style::Color {
-    fn into_optional_prop(self) -> Option<Box<dyn crate::style::ColorLike>> {
-        Some(Box::new(self))
+impl IntoOptionalProp<crate::style::StyleColor> for crate::style::Color {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        Some(self.into())
     }
 }
 
-impl<'a> IntoOptionalProp<Box<dyn crate::style::ColorLike>> for crate::style::HexColor<'a> {
-    fn into_optional_prop(self) -> Option<Box<dyn crate::style::ColorLike>> {
-        Some(Box::new(
-            crate::style::IntoColor::<crate::style::Color>::into_color(self),
-        ))
+impl<'a> IntoOptionalProp<crate::style::StyleColor> for crate::style::HexColor<'a> {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        Some(self.into())
+    }
+}
+
+/// The color it is now: a style holds resolved colors.
+impl IntoOptionalProp<crate::style::StyleColor> for Box<dyn crate::style::ColorLike> {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        Some(self.to_style_color())
+    }
+}
+
+impl IntoOptionalProp<crate::style::StyleColor> for Option<Box<dyn crate::style::ColorLike>> {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        self.map(|color| color.to_style_color())
     }
 }
 
@@ -223,37 +230,31 @@ impl IntoOptionalProp<crate::style::Background> for crate::style::ConicBuilder {
 
 impl IntoOptionalProp<crate::style::Background> for Box<dyn crate::style::ColorLike> {
     fn into_optional_prop(self) -> Option<crate::style::Background> {
-        Some(crate::style::Background::Color(self))
+        Some(crate::style::Background::Color(self.to_style_color()))
     }
 }
 
 impl IntoOptionalProp<crate::style::Background> for crate::style::Color {
     fn into_optional_prop(self) -> Option<crate::style::Background> {
-        Some(crate::style::Background::Color(Box::new(self)))
+        Some(self.into())
     }
 }
 
 impl<'a> IntoOptionalProp<crate::style::Background> for crate::style::HexColor<'a> {
     fn into_optional_prop(self) -> Option<crate::style::Background> {
-        Some(crate::style::Background::Color(Box::new(
-            crate::style::IntoColor::<crate::style::Color>::into_color(self),
-        )))
+        Some(self.into())
     }
 }
 
 impl IntoOptionalProp<crate::style::Background> for &str {
     fn into_optional_prop(self) -> Option<crate::style::Background> {
-        Some(crate::style::Background::Color(Box::new(
-            crate::style::IntoColor::<crate::style::Color>::into_color(self),
-        )))
+        Some(self.into())
     }
 }
 
 impl IntoOptionalProp<crate::style::Background> for String {
     fn into_optional_prop(self) -> Option<crate::style::Background> {
-        Some(crate::style::Background::Color(Box::new(
-            crate::style::IntoColor::<crate::style::Color>::into_color(self),
-        )))
+        Some(self.into())
     }
 }
 
@@ -965,11 +966,11 @@ fn create_host_element<T: RsxTag>(
     if let Some(RsxKey::Global(global_key)) = key.clone() {
         register_global_key(global_key);
     }
-    // 軌 1 #13: host tag 不進 state lifecycle — 不 push frame、
-    // 不寫 live_keys、不設 components_rendered_in_build。純 node
-    // construction。副作用：非主 render 路徑觸發的 rsx!（例如
-    // TextArea on_render handler）不再誤觸 slot prune。
-    with_component_key(key.clone(), || build_tag_node::<T>(props, children, key))
+    // Host tags have no state lifecycle: no frame, no live keys, no
+    // `components_rendered_in_build`. An `rsx!` outside the main render (a
+    // TextArea `on_render` handler) must not prune slots. Nothing here reads
+    // the component key either: components render later, in the walker.
+    build_tag_node::<T>(props, children, key)
 }
 
 #[inline]

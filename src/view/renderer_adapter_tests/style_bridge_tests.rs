@@ -126,9 +126,9 @@ fn computed_parent_from_style_cascade_falls_back_to_root_font_size() {
 #[test]
 fn as_text_style_accepts_text_style_props() {
     let value = TextStylePropSchema {
-        color: Some(Box::new(IntoColor::<Color>::into_color(Color::hex(
-            "#123456",
-        )))),
+        color: Some(crate::style::StyleColor::from(
+            IntoColor::<Color>::into_color(Color::hex("#123456")),
+        )),
         font_size: Some(FontSize::px(18.0)),
         cursor: Some(Cursor::Text),
         ..empty_text_style()
@@ -171,9 +171,9 @@ fn text_style_set_rejects_unsupported_normalized_fields() {
 fn as_element_style_accepts_box_style_props() {
     let value = ElementStylePropSchema {
         layout: Some(Layout::Inline),
-        background_color: Some(Box::new(IntoColor::<Color>::into_color(Color::hex(
-            "#123456",
-        )))),
+        background_color: Some(crate::style::StyleColor::from(
+            IntoColor::<Color>::into_color(Color::hex("#123456")),
+        )),
         ..empty_element_style()
     }
     .into_prop_value();

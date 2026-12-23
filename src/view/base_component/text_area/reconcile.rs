@@ -156,9 +156,7 @@ fn reconcile_element_pair(
         return Err("tag mismatch");
     }
 
-    if !Rc::ptr_eq(&old.props, &new.props) {
-        diff_and_apply_props(arena, anchor, &old.props, &new.props, apply_ctx)?;
-    }
+    diff_and_apply_props(arena, anchor, &old.props, &new.props, apply_ctx)?;
 
     // `<Text>` (and other host tags that flatten RSX children into a
     // single string content prop on the element itself) leaves the

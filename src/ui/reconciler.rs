@@ -378,36 +378,29 @@ fn reconcile_element(
         return;
     }
 
-    // Fast path: if both props point to the same `Rc` allocation, no prop diff
-    // is needed — this is the common case when a component reuses its props
-    // object across renders.
-    if !Rc::ptr_eq(&old.props, &new.props) {
-        // Diff props: find changed/added keys and removed keys.
-        let mut changed = Vec::new();
-        let mut removed = Vec::new();
+    // Diff props: find changed/added keys and removed keys.
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
 
-        for &(old_key, ref old_val) in old.props.iter() {
-            match new.props.iter().find(|&&(k, _)| k == old_key) {
-                Some((_, new_val)) if new_val != old_val => {
-                    changed.push((old_key, new_val.clone()))
-                }
-                None => removed.push(old_key),
-                _ => {}
-            }
+    for &(old_key, ref old_val) in old.props.iter() {
+        match new.props.iter().find(|&&(k, _)| k == old_key) {
+            Some((_, new_val)) if new_val != old_val => changed.push((old_key, new_val.clone())),
+            None => removed.push(old_key),
+            _ => {}
         }
-        for &(new_key, ref new_val) in new.props.iter() {
-            if !old.props.iter().any(|&(k, _)| k == new_key) {
-                changed.push((new_key, new_val.clone()));
-            }
+    }
+    for &(new_key, ref new_val) in new.props.iter() {
+        if !old.props.iter().any(|&(k, _)| k == new_key) {
+            changed.push((new_key, new_val.clone()));
         }
+    }
 
-        if !changed.is_empty() || !removed.is_empty() {
-            patches.push(Patch::UpdateElementProps {
-                path: path.to_vec(),
-                changed,
-                removed,
-            });
-        }
+    if !changed.is_empty() || !removed.is_empty() {
+        patches.push(Patch::UpdateElementProps {
+            path: path.to_vec(),
+            changed,
+            removed,
+        });
     }
 
     reconcile_children(&old.children, &new.children, path, patches);

@@ -240,13 +240,9 @@ impl RsxTagDescriptor {
     }
 }
 
-/// Shared, reference-counted element props.
-///
-/// Stored as `Rc<Vec<_>>` so that props can be cheaply cloned and so the
-/// reconciler can take a `Rc::ptr_eq` fast path — two elements that reuse the
-/// same props allocation (e.g. from a memoized component) skip the O(n) prop
-/// diff entirely. Mutation uses `Rc::make_mut` (copy-on-write).
-pub type RsxElementProps = Rc<Vec<(&'static str, PropValue)>>;
+/// The props of an element node, in the order they were set. Most elements
+/// have one, which the node holds itself.
+pub type RsxElementProps = smallvec::SmallVec<[(&'static str, PropValue); 1]>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RsxElementNode {
@@ -300,11 +296,6 @@ impl SharedPropValue {
 
     pub fn value(&self) -> Rc<dyn Any> {
         self.value.clone()
-    }
-
-    /// The payload, borrowed.
-    pub(crate) fn value_ref(&self) -> &dyn Any {
-        &*self.value
     }
 
     /// Move out the inner `Rc` without bumping the refcount.
@@ -410,7 +401,7 @@ impl RsxNode {
             identity: RsxNodeIdentity::new(tag, None),
             tag,
             tag_descriptor: None,
-            props: Rc::new(Vec::new()),
+            props: RsxElementProps::new(),
             children: Vec::new(),
         }))
     }
@@ -420,7 +411,7 @@ impl RsxNode {
             identity: RsxNodeIdentity::new(descriptor.type_name, None),
             tag,
             tag_descriptor: Some(descriptor),
-            props: Rc::new(Vec::new()),
+            props: RsxElementProps::new(),
             children: Vec::new(),
         }))
     }
@@ -489,8 +480,15 @@ impl RsxNode {
 
     pub fn with_prop(mut self, key: &'static str, value: impl Into<PropValue>) -> Self {
         if let Self::Element(node) = &mut self {
-            let node = Rc::make_mut(node);
-            Rc::make_mut(&mut node.props).push((key, value.into()));
+            Rc::make_mut(node).props.push((key, value.into()));
+        }
+        self
+    }
+
+    /// Gives a new element node its children.
+    pub(crate) fn with_children(mut self, children: Vec<RsxNode>) -> Self {
+        if let Self::Element(node) = &mut self {
+            Rc::make_mut(node).children = children;
         }
         self
     }
@@ -598,6 +596,26 @@ pub enum PropValue {
     OnChange(TextChangeHandlerProp),
     OnTextAreaRender(TextAreaRenderHandlerProp),
     Shared(SharedPropValue),
+    /// The `style` of a built-in host tag.
+    Style(HostStyleProp),
+}
+
+/// A host tag's `style` prop: the style its host applies, lowered when the
+/// prop is built. The schema is not kept: the RSX tree holds every host
+/// prop, and a schema has a slot for every style field. Equal styles of one
+/// schema are an unchanged prop.
+#[derive(Clone, Debug)]
+pub struct HostStyleProp {
+    pub(crate) schema: TypeId,
+    /// Shared with the host, which keeps it as long.
+    pub(crate) lowered: Rc<crate::style::Style>,
+}
+
+impl PartialEq for HostStyleProp {
+    fn eq(&self, other: &Self) -> bool {
+        self.schema == other.schema
+            && (Rc::ptr_eq(&self.lowered, &other.lowered) || self.lowered == other.lowered)
+    }
 }
 
 pub trait IntoPropValue {

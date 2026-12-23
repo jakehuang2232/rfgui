@@ -36,12 +36,12 @@ fn textarea_uses_style_color_and_inherits_parent_color() {
     let local_color = IntoColor::<Color>::into_color(Color::hex("#aa5500"));
 
     let parent_style = ElementStylePropSchema {
-        color: Some(Box::new(parent_color)),
+        color: Some(crate::style::StyleColor::from(parent_color)),
         ..empty_element_style()
     };
 
     let textarea_style = ElementStylePropSchema {
-        color: Some(Box::new(local_color)),
+        color: Some(crate::style::StyleColor::from(local_color)),
         ..empty_element_style()
     };
 
@@ -142,7 +142,7 @@ fn textarea_style_bridge_resolves_em_font_size_from_inherited_parent() {
 fn textarea_style_bridge_applies_existing_text_fields() {
     let local_color = IntoColor::<Color>::into_color(Color::hex("#aa5500"));
     let textarea_style = ElementStylePropSchema {
-        color: Some(Box::new(local_color)),
+        color: Some(crate::style::StyleColor::from(local_color)),
         font: Some(FontFamily::new(["Inter", "system-ui"])),
         font_weight: Some(FontWeight::new(650)),
         line_height: Some(1.7),
@@ -235,9 +235,9 @@ fn textarea_accepts_on_blur_prop() {
 fn textarea_selection_color_comes_from_its_style_or_an_ancestor() {
     let selection = |hex: &str| ElementStylePropSchema {
         selection: Some(crate::view::SelectionStylePropSchema {
-            background: Some(crate::style::Background::Color(Box::new(
-                IntoColor::<Color>::into_color(Color::hex(hex)),
-            ))),
+            background: Some(crate::style::Background::Color(
+                crate::style::StyleColor::from(IntoColor::<Color>::into_color(Color::hex(hex))),
+            )),
         }),
         ..empty_element_style()
     };

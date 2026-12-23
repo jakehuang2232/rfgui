@@ -2,13 +2,13 @@
 
 //! Background value types used by the typed style system.
 
-use crate::style::color::{Color, ColorLike, HexColor, OklchColor};
+use crate::style::color::{Color, ColorLike, HexColor, OklchColor, StyleColor};
 use crate::style::gradient::{ConicBuilder, Gradient, LinearBuilder, RadialBuilder};
 
 /// A typed background declaration — accepts either a solid color or a gradient.
 #[derive(Clone)]
 pub enum Background {
-    Color(Box<dyn ColorLike>),
+    Color(StyleColor),
     Gradient(Gradient),
 }
 
@@ -38,30 +38,25 @@ impl From<ConicBuilder> for Background {
 
 impl From<Box<dyn ColorLike>> for Background {
     fn from(value: Box<dyn ColorLike>) -> Self {
-        Self::Color(value)
+        Self::Color(value.to_style_color())
     }
 }
 
 impl From<Color> for Background {
     fn from(value: Color) -> Self {
-        Self::Color(Box::new(value))
+        Self::Color(value.into())
     }
 }
 
 impl From<OklchColor> for Background {
     fn from(value: OklchColor) -> Self {
-        Self::Color(Box::new(value))
+        Self::Color(value.into())
     }
 }
 
-impl<'a> From<HexColor<'a>> for Background {
-    fn from(value: HexColor<'a>) -> Self {
-        Self::Color(Box::new(Color::rgba(
-            value.to_rgba_u8()[0],
-            value.to_rgba_u8()[1],
-            value.to_rgba_u8()[2],
-            value.to_rgba_u8()[3],
-        )))
+impl From<HexColor<'_>> for Background {
+    fn from(value: HexColor<'_>) -> Self {
+        Self::Color(value.into())
     }
 }
 

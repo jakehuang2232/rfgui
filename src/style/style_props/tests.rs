@@ -10,7 +10,7 @@ struct TestStyleProp(Style);
 impl StylePropTrait for TestStyleProp {
     type Accepted = TextStyleSet;
 
-    fn to_style(&self) -> Style {
+    fn take_style(&mut self) -> Style {
         self.0.clone()
     }
 }
@@ -351,8 +351,8 @@ fn style_prop_trait_lowers_to_style_without_computing() {
         PropertyId::Color,
         ParsedValue::color_like(Color::rgb(12, 34, 56)),
     );
-    let prop = TestStyleProp(style.clone());
+    let mut prop = TestStyleProp(style.clone());
 
-    assert_eq!(prop.to_style(), style);
-    assert_valid::<TextStyleSet>(&prop.to_style());
+    assert_eq!(prop.take_style(), style);
+    assert_valid::<TextStyleSet>(&prop.take_style());
 }

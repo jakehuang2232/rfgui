@@ -2798,13 +2798,6 @@ where
     );
 }
 
-pub(crate) fn style_color_value<V>(value: V) -> ParsedValue
-where
-    V: IntoStyleFieldValue<StyleColor>,
-{
-    ParsedValue::Color(value.into_style_field_value())
-}
-
 pub(crate) fn insert_style_font_weight<V>(style: &mut Style, property: PropertyId, value: V)
 where
     V: IntoStyleFieldValue<FontWeight>,

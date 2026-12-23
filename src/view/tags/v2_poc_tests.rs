@@ -11,7 +11,9 @@ fn v2_element_build_explicit() {
             let mut init: ElementPropSchema = Default::default();
             init.style = Some({
                 let mut s: ElementStylePropSchema = Default::default();
-                s.background_color = Some(Box::new(crate::style::Color::hex("#000000")));
+                s.background_color = Some(crate::style::StyleColor::from(
+                    crate::style::Color::hex("#000000"),
+                ));
                 s
             });
             init
@@ -33,7 +35,9 @@ fn v2_element_build_inferred() {
             let mut init: ElementPropSchema = Default::default();
             init.style = Some({
                 let mut s = __rsx_default_inner_option(&init.style);
-                s.background_color = Some(Box::new(crate::style::Color::hex("#000000")));
+                s.background_color = Some(crate::style::StyleColor::from(
+                    crate::style::Color::hex("#000000"),
+                ));
                 s
             });
             init
@@ -55,10 +59,14 @@ fn v2_element_build_inferred_nested_hover() {
             let mut init: ElementPropSchema = Default::default();
             init.style = Some({
                 let mut s = __rsx_default_inner_option(&init.style);
-                s.background_color = Some(Box::new(crate::style::Color::hex("#111111")));
+                s.background_color = Some(crate::style::StyleColor::from(
+                    crate::style::Color::hex("#111111"),
+                ));
                 s.hover = Some({
                     let mut h = __rsx_default_inner_option(&s.hover);
-                    h.background_color = Some(Box::new(crate::style::Color::hex("#222222")));
+                    h.background_color = Some(crate::style::StyleColor::from(
+                        crate::style::Color::hex("#222222"),
+                    ));
                     h
                 });
                 s

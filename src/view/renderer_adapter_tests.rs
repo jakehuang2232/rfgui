@@ -53,9 +53,9 @@ fn empty_text_style() -> TextStylePropSchema {
 
 fn style_bg_border(bg_hex: &str, border_hex: &str, border_width: f32) -> ElementStylePropSchema {
     ElementStylePropSchema {
-        background: Some(crate::style::Background::Color(Box::new(
-            IntoColor::<Color>::into_color(Color::hex(bg_hex)),
-        ))),
+        background: Some(crate::style::Background::Color(
+            crate::style::StyleColor::from(IntoColor::<Color>::into_color(Color::hex(bg_hex))),
+        )),
         border: Some(Border::uniform(
             Length::px(border_width),
             &Color::hex(border_hex),
@@ -86,9 +86,9 @@ fn style_with_size(
 
 fn text_style_with_color(color_hex: &str) -> TextStylePropSchema {
     TextStylePropSchema {
-        color: Some(Box::new(IntoColor::<Color>::into_color(Color::hex(
-            color_hex,
-        )))),
+        color: Some(crate::style::StyleColor::from(
+            IntoColor::<Color>::into_color(Color::hex(color_hex)),
+        )),
         ..empty_text_style()
     }
 }

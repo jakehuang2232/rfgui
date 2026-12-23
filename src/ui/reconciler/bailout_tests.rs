@@ -28,33 +28,3 @@ fn ptr_eq_whole_tree_yields_no_patches() {
     let patches = reconcile(Some(&tree), &tree.clone());
     assert!(patches.is_empty(), "got patches: {patches:?}");
 }
-
-#[test]
-fn shared_props_rc_skips_prop_diff() {
-    use crate::ui::{PropValue, RsxElementNode, RsxElementProps};
-
-    // Build shared props: an `Rc<Vec<_>>` reused across two distinct
-    // element allocations. The reconciler must take the `Rc::ptr_eq`
-    // fast path and emit NO `UpdateElementProps` patch.
-    let shared_props: RsxElementProps = Rc::new(vec![
-        ("width", PropValue::I64(100)),
-        ("color", PropValue::I64(1)),
-    ]);
-
-    let make = |children: Vec<RsxNode>| {
-        RsxNode::Element(Rc::new(RsxElementNode {
-            identity: RsxNodeIdentity::new("Element", None),
-            tag: "Element",
-            tag_descriptor: None,
-            props: shared_props.clone(),
-            children,
-        }))
-    };
-
-    let old = make(vec![RsxNode::text("a")]);
-    let new = make(vec![RsxNode::text("b")]);
-    let patches = reconcile(Some(&old), &new);
-    // Only SetText for the changed child; no UpdateElementProps.
-    assert_eq!(patches.len(), 1, "got patches: {patches:?}");
-    assert!(matches!(patches[0], Patch::SetText { .. }));
-}

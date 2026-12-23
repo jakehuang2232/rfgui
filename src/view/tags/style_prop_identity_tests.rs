@@ -5,7 +5,7 @@ use crate::ui::{Patch, reconcile, rsx};
 fn element_style(width: f32, color: &'static str) -> ElementStylePropSchema {
     ElementStylePropSchema {
         width: Some(Length::px(width)),
-        background_color: Some(Box::new(Color::hex(color))),
+        background_color: Some(Color::hex(color).into()),
         hover: Some(HoverElementStylePropSchema {
             opacity: Some(Opacity::new(0.5)),
             ..Default::default()
@@ -16,7 +16,7 @@ fn element_style(width: f32, color: &'static str) -> ElementStylePropSchema {
 
 fn text_style(color: &'static str) -> TextStylePropSchema {
     TextStylePropSchema {
-        color: Some(Box::new(Color::hex(color))),
+        color: Some(Color::hex(color).into()),
         font_size: Some(FontSize::px(15.0)),
         ..Default::default()
     }

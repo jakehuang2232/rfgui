@@ -5,9 +5,9 @@ fn cursor_style_inherits_to_child_when_child_has_no_cursor() {
     let parent_style = ElementStylePropSchema {
         width: Some(Length::px(100.0)),
         height: Some(Length::px(100.0)),
-        background: Some(crate::style::Background::Color(Box::new(
-            IntoColor::<Color>::into_color(Color::hex("#101010")),
-        ))),
+        background: Some(crate::style::Background::Color(
+            crate::style::StyleColor::from(IntoColor::<Color>::into_color(Color::hex("#101010"))),
+        )),
         cursor: Some(Cursor::Pointer),
         ..empty_element_style()
     };
@@ -15,9 +15,9 @@ fn cursor_style_inherits_to_child_when_child_has_no_cursor() {
     let child_style = ElementStylePropSchema {
         width: Some(Length::px(40.0)),
         height: Some(Length::px(40.0)),
-        background: Some(crate::style::Background::Color(Box::new(
-            IntoColor::<Color>::into_color(Color::hex("#ff0000")),
-        ))),
+        background: Some(crate::style::Background::Color(
+            crate::style::StyleColor::from(IntoColor::<Color>::into_color(Color::hex("#ff0000"))),
+        )),
         ..empty_element_style()
     };
 
@@ -41,9 +41,9 @@ fn cursor_style_inherits_to_text_child() {
     let parent_style = ElementStylePropSchema {
         width: Some(Length::px(200.0)),
         height: Some(Length::px(80.0)),
-        background: Some(crate::style::Background::Color(Box::new(
-            IntoColor::<Color>::into_color(Color::hex("#101010")),
-        ))),
+        background: Some(crate::style::Background::Color(
+            crate::style::StyleColor::from(IntoColor::<Color>::into_color(Color::hex("#101010"))),
+        )),
         cursor: Some(Cursor::Pointer),
         ..empty_element_style()
     };

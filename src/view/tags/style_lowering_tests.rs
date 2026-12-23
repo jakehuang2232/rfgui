@@ -4,8 +4,8 @@ use crate::style::{Color, ParsedValue, PropertyId, Transition, TransitionPropert
 use crate::ui::HostStyleTag;
 use std::any::TypeId;
 
-fn color(hex: &'static str) -> Box<dyn ColorLike> {
-    Box::new(Color::hex(hex))
+fn color(hex: &'static str) -> crate::style::StyleColor {
+    Color::hex(hex).into()
 }
 
 fn transition() -> Transitions {
@@ -262,31 +262,4 @@ fn hover_lowering_keeps_shared_fields() {
     let hover = style.hover().expect("hover style should lower");
     assert_shared_fields(hover);
     assert_box_size(hover);
-}
-
-#[test]
-fn inherent_and_trait_to_style_match_for_element_style() {
-    let schema = ElementStylePropSchema {
-        hover: Some(HoverElementStylePropSchema {
-            background_color: Some(color("#111111")),
-            width: Some(Length::px(80.0)),
-            ..Default::default()
-        }),
-        ..element_style()
-    };
-
-    assert_eq!(
-        ElementStylePropSchema::to_style(&schema),
-        <ElementStylePropSchema as StylePropTrait>::to_style(&schema)
-    );
-}
-
-#[test]
-fn inherent_and_trait_to_style_match_for_text_style() {
-    let schema = text_style();
-
-    assert_eq!(
-        TextStylePropSchema::to_style(&schema),
-        <TextStylePropSchema as StylePropTrait>::to_style(&schema)
-    );
 }

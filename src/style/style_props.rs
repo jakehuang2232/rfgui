@@ -12,7 +12,8 @@ pub(crate) trait StylePropSet {
 pub(crate) trait StylePropTrait {
     type Accepted: StylePropSet;
 
-    fn to_style(&self) -> Style;
+    /// The style the fields set, moved out of them.
+    fn take_style(&mut self) -> Style;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,7 +30,7 @@ impl StylePropSet for NoStyleSet {
 impl StylePropTrait for NoStylePropSchema {
     type Accepted = NoStyleSet;
 
-    fn to_style(&self) -> Style {
+    fn take_style(&mut self) -> Style {
         Style::new()
     }
 }
