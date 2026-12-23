@@ -915,6 +915,7 @@ impl Viewport {
         graph.set_max_texture_dimension_2d(self.max_texture_dimension_2d());
         graph.set_resident_shadow_templates(self.resident_shadow_templates());
         graph.set_surface_desc(self.frame_surface_desc());
+        graph.set_rect_buffers(std::mem::take(&mut self.frame.rect_buffers));
         let root_keys_for_build = self.scene.ui_root_keys.clone();
         self.scene
             .node_arena
@@ -1057,6 +1058,7 @@ impl Viewport {
         self.frame.drew_nothing = disposition == FrameDisposition::Unchanged;
         // The submission needed what it owns.
         drop(compiled);
+        self.frame.rect_buffers = graph.take_rect_buffers();
         self.frame.shown_background = match disposition {
             FrameDisposition::SubmitAndPresent => (!has_overlay).then_some(clear_rgba),
             FrameDisposition::Unchanged => self.frame.shown_background,

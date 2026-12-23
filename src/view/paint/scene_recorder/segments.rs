@@ -58,6 +58,8 @@ impl SceneRecorder {
                 self.scene.remove_segment(gone.segment)?;
             }
         }
+        // Nearly always one, for which growing makes room for four.
+        chunks.reserve_exact(new.len().saturating_sub(chunks.len()));
         for (index, RecordedChunk { metadata, ops }) in new.into_iter().enumerate() {
             let groups = groups_of(&metadata);
             if let Some(chunk) = chunks.get_mut(index) {

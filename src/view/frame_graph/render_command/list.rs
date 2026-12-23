@@ -27,7 +27,7 @@ pub(crate) struct CommandList {
     /// Attached for every command, once settled, if any of them needs it.
     pub(crate) depth_stencil: Option<TextureHandle>,
     commands: Vec<Command>,
-    rects: Vec<RunRect>,
+    pub(super) rects: Vec<RunRect>,
     texts: Vec<DrawText>,
     composites: Vec<TextureCompositePass>,
     layers: Vec<DrawCompositeLayer>,
@@ -93,13 +93,14 @@ macro_rules! with_kind {
 }
 
 impl CommandList {
-    pub(crate) fn new(color: TextureHandle, clear: [f64; 4]) -> Self {
+    /// `rects` is empty, and spares growing an array anew.
+    pub(crate) fn new(color: TextureHandle, clear: [f64; 4], rects: Vec<RunRect>) -> Self {
         Self {
             color,
             clear,
             depth_stencil: None,
             commands: Vec::new(),
-            rects: Vec::new(),
+            rects,
             texts: Vec::new(),
             composites: Vec::new(),
             layers: Vec::new(),

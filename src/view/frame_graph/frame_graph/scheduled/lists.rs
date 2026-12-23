@@ -4,7 +4,9 @@
 mod tests;
 
 use super::*;
-use crate::view::frame_graph::render_command::{CommandList, DrawCompositeLayer, DrawText};
+use crate::view::frame_graph::render_command::{
+    CommandList, DrawCompositeLayer, DrawText, RectBuffers,
+};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::schedule::plan::FinalPlan;
 
@@ -33,6 +35,7 @@ pub(in crate::view::frame_graph::frame_graph) struct CommandLists {
     pub(super) incomplete: FxHashSet<usize>,
     /// Something was added to a list the graph does not have.
     lost_command: bool,
+    rect_buffers: RectBuffers,
 }
 
 impl CommandLists {
@@ -152,14 +155,30 @@ impl CommandLists {
 }
 
 impl FrameGraph {
+    /// What an earlier graph returned from [`Self::take_rect_buffers`]. Only
+    /// targets added from now on use it.
+    pub(crate) fn set_rect_buffers(&mut self, buffers: RectBuffers) {
+        self.command_lists.rect_buffers = buffers;
+    }
+
+    /// Ends drawing: the lists have no rectangles anymore.
+    pub(crate) fn take_rect_buffers(&mut self) -> RectBuffers {
+        let lists = &mut self.command_lists;
+        let mut buffers = std::mem::take(&mut lists.rect_buffers);
+        buffers.reclaim(&mut lists.targets);
+        buffers
+    }
+
     /// Starts the command list of the target `color`, which then holds
     /// `clear`, premultiplied, before the first command. A target has a
     /// single list, so asking for it again returns the same one.
     pub(crate) fn add_target(&mut self, color: TextureHandle, clear: [f64; 4]) -> TargetId {
         let lists = &mut self.command_lists;
         *lists.targets_by_color.entry(color).or_insert_with(|| {
-            lists.targets.push(CommandList::new(color, clear));
-            TargetId(lists.targets.len() as u32 - 1)
+            let index = lists.targets.len();
+            let rects = lists.rect_buffers.take(index);
+            lists.targets.push(CommandList::new(color, clear, rects));
+            TargetId(index as u32)
         })
     }
 

@@ -10,6 +10,7 @@ mod composite_layer;
 mod held_texts;
 mod list;
 mod rect;
+mod rect_buffers;
 mod text;
 mod texture_composite;
 
@@ -29,6 +30,7 @@ use crate::view::viewport::Viewport;
 
 pub(crate) use composite_layer::DrawCompositeLayer;
 pub(crate) use list::{CommandList, PreparedRun};
+pub(crate) use rect_buffers::RectBuffers;
 pub(crate) use text::DrawText;
 
 /// One kind of built-in drawing.

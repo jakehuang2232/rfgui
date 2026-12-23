@@ -102,3 +102,37 @@ fn a_translucent_rectangle_covers_nothing_completely() {
     assert_eq!(translucent(1.0, 0.5, 1.0), None);
     assert_eq!(translucent(1.0, 1.0, 0.5), None);
 }
+
+#[test]
+fn a_long_rectangle_array_is_kept_while_frames_need_it() {
+    let mut buffers = RectBuffers::default();
+    // The capacity each list starts with in a frame that draws these many.
+    let mut frame = |rects: [usize; 2]| {
+        let mut index = 0;
+        let mut lists = rects.map(|_| {
+            index += 1;
+            CommandList::new(TextureHandle(0), [0.0; 4], buffers.take(index - 1))
+        });
+        let capacities = [0, 1].map(|list: usize| lists[list].rects.capacity());
+        for (list, rects) in lists.iter_mut().zip(rects) {
+            for _ in 0..rects {
+                list.draw_rect(DrawRectPass::new(
+                    RectPassParams::default(),
+                    DrawRectInput::default(),
+                    DrawRectOutput::default(),
+                ));
+            }
+        }
+        buffers.reclaim(&mut lists);
+        assert!(lists.iter().all(|list| list.rects.is_empty()));
+        capacities
+    };
+    const LONG: usize = 8000;
+    assert_eq!(frame([10, LONG]), [0, 0]);
+    let [short, long] = frame([0, 0]);
+    assert!(short == 0 && long >= LONG);
+    // Nothing was drawn in between, which says nothing about the need.
+    assert_eq!(frame([10, LONG]), [0, long]);
+    assert_eq!(frame([10, 10]), [0, long]);
+    assert_eq!(frame([10, 10]), [0, 0]);
+}
