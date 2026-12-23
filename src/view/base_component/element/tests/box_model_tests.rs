@@ -21,7 +21,7 @@ fn child_layout_uses_parent_inner_box_with_padding() {
 
     let mut arena = new_test_arena();
     let root_key = commit_element(&mut arena, Box::new(root));
-    let child = Element::new(4.0, 6.0, 300.0, 300.0);
+    let child = Element::new(0.0, 0.0, 300.0, 300.0);
     let _child_key = commit_child(&mut arena, root_key, Box::new(child));
 
     measure_and_place(
@@ -50,8 +50,8 @@ fn child_layout_uses_parent_inner_box_with_padding() {
     );
     let snapshot = nth_child_snapshot(&arena, root_key, 0);
 
-    assert_eq!(snapshot.x, 22.0);
-    assert_eq!(snapshot.y, 38.0);
+    assert_eq!(snapshot.x, 18.0);
+    assert_eq!(snapshot.y, 32.0);
     assert_eq!(snapshot.width, 300.0);
     assert_eq!(snapshot.height, 300.0);
 }

@@ -914,6 +914,10 @@ pub struct TextArea {
     /// Constraints of the last full measure; a clean subtree re-measured
     /// with identical constraints skips the O(children) child loops.
     pub(crate) last_measure_constraints: Option<LayoutConstraints>,
+    /// The size and viewport the last full `measure` found, before the
+    /// parent assigned any.
+    measured_layout_size: crate::view::base_component::Size,
+    measured_viewport_size: crate::view::base_component::Size,
     pub(crate) last_atomic_placement: Option<super::LayoutPlacement>,
     /// (origin_x, origin_y, source revision) of the last child placement
     /// apply; identical values skip the O(children) apply loop and a pure
@@ -998,6 +1002,14 @@ impl Default for TextArea {
             children_dirty: true,
             unified_ifc_source_revision: std::cell::Cell::new(0),
             last_measure_constraints: None,
+            measured_layout_size: crate::view::base_component::Size {
+                width: 0.0,
+                height: 0.0,
+            },
+            measured_viewport_size: crate::view::base_component::Size {
+                width: 0.0,
+                height: 0.0,
+            },
             last_atomic_placement: None,
             last_unified_apply: std::cell::Cell::new(None),
             unified_inline_ifc_root_cache: std::cell::RefCell::default(),

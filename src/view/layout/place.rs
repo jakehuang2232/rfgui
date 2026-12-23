@@ -460,7 +460,8 @@ fn translation_replay_delta(
         return None;
     }
     // The setters just ran; any change to this child's own relative offset
-    // or assigned size shows up as fresh PLACEMENT dirt.
+    // or assigned size shows up as fresh PLACEMENT dirt. A Text compares its
+    // assigned size below.
     if child
         .local_dirty_flags()
         .intersects(DirtyPassMask::PLACEMENT)
@@ -482,7 +483,7 @@ fn translation_replay_delta(
         || !child
             .as_any()
             .downcast_ref::<Text>()
-            .is_none_or(|text| text.culls_the_same_moved_by(dx, dy))
+            .is_none_or(|text| text.only_moves_by(dx, dy))
     {
         return None;
     }

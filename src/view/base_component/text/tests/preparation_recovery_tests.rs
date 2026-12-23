@@ -52,7 +52,9 @@ fn a_text_placed_where_it_was_takes_a_changed_size_or_position() {
         text.layout_state.layout_size
     };
     let line = placed(&mut text);
+    assert!(text.only_moves_by(5.0, 0.0));
     text.set_layout_width(120.0);
+    assert!(!text.only_moves_by(5.0, 0.0));
     assert_eq!(placed(&mut text).width, 120.0);
     text.set_layout_height(90.0);
     assert_eq!(placed(&mut text).height, 90.0);

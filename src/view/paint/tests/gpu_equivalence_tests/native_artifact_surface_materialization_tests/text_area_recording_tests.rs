@@ -32,6 +32,11 @@ fn fixture(case: u8) -> (NodeArena, Vec<NodeKey>, [f32; 2]) {
     let mut style = Style::new();
     style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
     style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
+    style.set_padding(
+        crate::style::Padding::new()
+            .left(Length::px(8.0))
+            .top(Length::px(12.0)),
+    );
     wrapper.apply_style(style);
     let root = crate::view::test_support::commit_element(&mut arena, Box::new(wrapper));
     let constraints = LayoutConstraints {

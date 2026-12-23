@@ -1,10 +1,50 @@
 use super::*;
 use crate::style::{Align, CrossSize};
-use crate::view::Text as HostText;
+use crate::ui::Rect;
+use crate::view::layout::{CustomLayout, LayoutChildren, LayoutPolicy, LayoutSpace, Size};
+use crate::view::{Text as HostText, TextArea as HostTextArea};
 
-const LAYOUTS: usize = 5;
+const LAYOUTS: usize = 7;
 
-/// Two texts laid out one of several ways, below a box that pushes them
+/// Stacks its children, as wide as it is or else at their measured size.
+#[derive(Clone, Copy, PartialEq)]
+struct Rows {
+    fills: bool,
+}
+
+impl LayoutPolicy for Rows {
+    type Cache = ();
+
+    fn measure(&self, children: &mut LayoutChildren<'_>, space: LayoutSpace, _: &mut ()) -> Size {
+        let mut size = Size::ZERO;
+        for child in children.iter() {
+            let measured = child.measure(space.child_space());
+            size.width = size.width.max(measured.width);
+            size.height += measured.height;
+        }
+        size
+    }
+
+    fn place(&self, children: &mut LayoutChildren<'_>, bounds: Size, _: &mut ()) {
+        let mut y = 0.0;
+        for child in children.iter() {
+            let height = child.size().height;
+            if self.fills {
+                child.place(Rect {
+                    x: 0.0,
+                    y,
+                    width: bounds.width,
+                    height,
+                });
+            } else {
+                child.place_at(5.0, y);
+            }
+            y += height;
+        }
+    }
+}
+
+/// Two texts, a box and a text area laid out one of several ways, below a box that pushes them
 /// down in a scroller.
 #[derive(Clone, Copy, Debug)]
 struct Page {
@@ -31,12 +71,16 @@ impl Page {
                 .align(Align::Start)
                 .cross_size(cross_size)
                 .into(),
-            _ => Layout::flex()
+            4 => Layout::flex()
                 .column()
                 .align(Align::Center)
                 .cross_size(cross_size)
                 .into(),
+            5 => Layout::Grid,
+            _ => Layout::Inline,
         };
+        let fills = self.stretches;
+        let custom = (self.layout == 6).then(|| CustomLayout::new(Rows { fills }));
         rsx! {
             <HostElement style={{
                 layout: Layout::flow().column().no_wrap(),
@@ -45,16 +89,20 @@ impl Page {
                 scroll_direction: ScrollDirection::Vertical,
             }}>
                 <HostElement style={{ width: Length::px(80.0), height: Length::px(self.above) }} />
-                <HostElement style={{ layout: layout, width: Length::px(self.width) }}>
+                <HostElement custom_layout={custom} style={{ layout: layout, width: Length::px(self.width) }}>
                     <HostText key={0}>"wraps over a few lines when narrow"</HostText>
                     <HostText key={1}>"short"</HostText>
+                    <HostElement key={2}>
+                        <HostElement style={{ width: Length::px(20.0), height: Length::px(5.0) }} />
+                    </HostElement>
+                    <HostTextArea key={3} content={"typed text that wraps when narrow"} />
                 </HostElement>
                 <HostElement style={{ width: Length::px(80.0), height: Length::px(900.0) }} />
             </HostElement>
         }
     }
 
-    /// Where the texts are and whether they render, once `viewport` shows
+    /// Where its children are and whether they render, once `viewport` shows
     /// this page.
     fn place_in(self, viewport: &mut Viewport) -> Vec<([f32; 4], bool)> {
         viewport.render_rsx(&self.tree()).expect("render");
@@ -75,21 +123,26 @@ impl Page {
         );
         run_layout_for_test(viewport, 200.0, 200.0);
         let arena = &viewport.scene.node_arena;
-        let texts = arena.children_of(arena.children_of(root)[1]);
-        let boxes = texts.iter().map(|&text| {
-            let text = arena.get(text).expect("text").element.box_model_snapshot();
+        let children = arena.children_of(arena.children_of(root)[1]);
+        let boxes = children.iter().map(|&child| {
+            let child = arena
+                .get(child)
+                .expect("child")
+                .element
+                .box_model_snapshot();
             (
-                [text.x, text.y, text.width, text.height],
-                text.should_render,
+                [child.x, child.y, child.width, child.height],
+                child.should_render,
             )
         });
         boxes.collect()
     }
 }
 
-/// A text skips placing again only where that would leave it as it is.
+/// A child skips placing again only where that would leave it as it is, and
+/// keeps nothing an earlier layout gave it.
 #[test]
-fn texts_updated_in_place_are_placed_as_in_a_new_tree() {
+fn children_updated_in_place_are_placed_as_in_a_new_tree() {
     let mut updated = Viewport::new();
     updated.set_use_incremental_commit(true);
     let mut random = 0x2545_f491_u32;

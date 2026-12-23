@@ -27,6 +27,11 @@ fn run_frames() -> Result<(), String> {
                 PropertyId::ScrollDirection,
                 ParsedValue::ScrollDirection(ScrollDirection::Vertical),
             );
+            outer_style.set_padding(
+                crate::style::Padding::new()
+                    .left(Length::px(8.0))
+                    .top(Length::px(12.0)),
+            );
             crate::view::test_support::get_element_mut::<Element>(&arena, roots[0])
                 .apply_style(outer_style);
             let mut viewport = Viewport::new();

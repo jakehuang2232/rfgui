@@ -35,6 +35,9 @@ impl Layoutable for TextArea {
                 )
             })
         {
+            // What the parent assigned since then is not measured size.
+            self.layout_state.layout_size = self.measured_layout_size;
+            self.viewport_size = self.measured_viewport_size;
             return;
         }
 
@@ -99,6 +102,8 @@ impl Layoutable for TextArea {
         };
         self.layout_state.layout_size = content_size;
         self.layout_state.layout_inner_size = self.layout_state.layout_size;
+        self.measured_layout_size = self.layout_state.layout_size;
+        self.measured_viewport_size = self.viewport_size;
         self.clamp_scroll_to_content();
         self.flex_info = Some(flex_info);
         self.last_measure_constraints = Some(constraints);
@@ -129,8 +134,8 @@ impl Layoutable for TextArea {
             && (self.viewport_size.height - final_height).abs() > f32::EPSILON
         {
             self.viewport_size.height = final_height;
-            self.clamp_scroll_to_content();
         }
+        self.clamp_scroll_to_content();
 
         let x = placement.parent_x + placement.visual_offset_x + self.flow_offset.x;
         let y = placement.parent_y + placement.visual_offset_y + self.flow_offset.y;

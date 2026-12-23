@@ -24,9 +24,14 @@ fn native_text_preparation_loss_recovers_without_changing_content() -> Result<()
         let mut style = Style::new();
         style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
         style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
+        style.set_padding(
+            crate::style::Padding::new()
+                .left(Length::px(8.0))
+                .top(Length::px(8.0)),
+        );
         root.apply_style(style);
         let root = commit_element(&mut arena, Box::new(root));
-        let mut text = Text::new_with_id(0xc0_1001, 8.0, 8.0, 180.0, 32.0, "MMMM");
+        let mut text = Text::new_with_id(0xc0_1001, 0.0, 0.0, 180.0, 32.0, "MMMM");
         text.set_font("sans-serif");
         text.set_font_size(24.0);
         text.set_color(Color::rgb(255, 0, 0));

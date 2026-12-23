@@ -15,19 +15,11 @@ impl Layoutable for Text {
     }
 
     fn set_layout_width(&mut self, width: f32) {
-        let width = Some(width.max(0.0));
-        if self.layout_override_width != width {
-            self.layout_override_width = width;
-            self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
-        }
+        self.layout_override_width = Some(width.max(0.0));
     }
 
     fn set_layout_height(&mut self, height: f32) {
-        let height = Some(height.max(0.0));
-        if self.layout_override_height != height {
-            self.layout_override_height = height;
-            self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
-        }
+        self.layout_override_height = Some(height.max(0.0));
     }
 
     fn flex_props(&self) -> FlexProps {
@@ -64,19 +56,19 @@ impl Layoutable for Text {
 
     fn measure(&mut self, constraints: LayoutConstraints, _arena: &mut NodeArena) {
         crate::ui::work_profile::count(|p| p.measure_calls += 1);
+        // The place after this assigns them again, or leaves this text at
+        // the size measured here.
+        self.layout_override_width = None;
+        self.layout_override_height = None;
         if !self.dirty_flags.intersects(DirtyFlags::LAYOUT)
             && self.last_layout_constraints == Some(constraints)
             && !self.needs_standalone_shaping()
         {
             return;
         }
-        // The place after this one may assign no size, and so not see that
-        // what it would place has changed.
         let measured = self.measured_size();
-        let had_override = self.layout_override_width.take().is_some()
-            | self.layout_override_height.take().is_some();
         self.shape_and_measure(constraints);
-        if had_override || self.measured_size() != measured {
+        if self.measured_size() != measured {
             self.dirty_flags = self.dirty_flags.union(DirtyPassMask::PLACEMENT);
         }
         self.dirty_flags = self.dirty_flags.without(DirtyFlags::LAYOUT);
@@ -87,6 +79,7 @@ impl Layoutable for Text {
         crate::ui::work_profile::count(|p| p.place_calls += 1);
         if !self.dirty_flags.intersects(DirtyPassMask::PLACEMENT)
             && self.last_layout_placement == Some(placement)
+            && self.placed_override == self.layout_override()
             // Scrolling around it changes only what culls it.
             && self.layout_state.should_render == self.may_show(placement)
         {
@@ -112,6 +105,7 @@ impl Layoutable for Text {
         self.update_resolved_transform();
         self.layout_state.should_render = self.may_show(placement);
         self.last_layout_placement = Some(placement);
+        self.placed_override = self.layout_override();
         self.dirty_flags = self.dirty_flags.without(DirtyPassMask::PLACEMENT);
     }
 }
@@ -190,9 +184,18 @@ impl Text {
         self.was_placed
     }
 
-    /// Whether moving this text by `(dx, dy)` with the parent placing it
-    /// leaves it as shown, or as culled, as it is.
-    pub(crate) fn culls_the_same_moved_by(&self, dx: f32, dy: f32) -> bool {
+    /// The width and height the parent assigns this text, where it does.
+    fn layout_override(&self) -> [Option<f32>; 2] {
+        [self.layout_override_width, self.layout_override_height]
+    }
+
+    /// Whether moving this text by `(dx, dy)` with the parent placing it is
+    /// all a place would do: it keeps its size and stays as shown, or as
+    /// culled, as it is.
+    pub(crate) fn only_moves_by(&self, dx: f32, dy: f32) -> bool {
+        if self.placed_override != self.layout_override() {
+            return false;
+        }
         let placed = &self.layout_state;
         if self.resolved_transform.is_some() || placed.layout_size.width <= 0.0 {
             return true;

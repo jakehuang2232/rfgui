@@ -69,11 +69,16 @@ fn hit_test_maps_points_through_rotated_parent_transform() {
     let mut parent = Element::new(0.0, 0.0, 100.0, 100.0);
     let mut parent_style = Style::new();
     parent_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
+    parent_style.set_padding(
+        crate::style::Padding::new()
+            .left(Length::px(70.0))
+            .top(Length::px(10.0)),
+    );
     parent_style.set_transform(Transform::new([Rotate::z(Angle::deg(90.0))]));
     parent_style.set_transform_origin(TransformOrigin::center());
     parent.apply_style(parent_style);
 
-    let mut child = Element::new(70.0, 10.0, 20.0, 20.0);
+    let mut child = Element::new(0.0, 0.0, 20.0, 20.0);
     child.set_background_color_value(Color::rgb(255, 0, 0));
 
     let mut arena = new_test_arena();

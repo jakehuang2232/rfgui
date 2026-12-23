@@ -118,9 +118,14 @@ fn nested_effect_fixture() -> (NodeArena, NodeKey) {
         PropertyId::BackgroundColor,
         ParsedValue::color_like(Color::rgb(24, 64, 116)),
     );
+    root_style.set_padding(
+        crate::style::Padding::new()
+            .left(Length::px(12.0))
+            .top(Length::px(10.0)),
+    );
     root.apply_style(root_style);
 
-    let mut child = Element::new_with_id(0xc3_c211, 12.0, 10.0, 32.0, 26.0);
+    let mut child = Element::new_with_id(0xc3_c211, 0.0, 0.0, 32.0, 26.0);
     let mut child_style = Style::new();
     child_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
     child_style.insert(

@@ -1858,21 +1858,6 @@ impl Element {
         self.core.set_position(offset_x, offset_y);
     }
 
-    fn in_flow_child_placement_skip_failure(
-        &self,
-        arena: &crate::view::node_arena::NodeArena,
-        child_key: crate::view::node_arena::NodeKey,
-        placement: LayoutPlacement,
-    ) -> Option<PlacementSkipFailureReason> {
-        if arena.subtree_dirty_intersects(child_key, DirtyPassMask::PLACEMENT) {
-            return Some(PlacementSkipFailureReason::DirtySubtree);
-        }
-        let Some(child_node) = arena.get(child_key) else {
-            return Some(PlacementSkipFailureReason::NonBaseElement);
-        };
-        Self::in_flow_placement_skip_failure(&**child_node.element, child_key, arena, placement)
-    }
-
     /// Why `child`, taken out of the arena at `child_key`, must be placed
     /// again at `placement`; `None` when its whole subtree can keep its
     /// placement. The child's own dirty flags count, so layout setters
@@ -2064,22 +2049,12 @@ impl Element {
                         percent_base_width: child_percent_base_width,
                         percent_base_height: child_percent_base_height,
                     };
-                    if let Some(reason) =
-                        self.in_flow_child_placement_skip_failure(arena, child_key, placement)
-                    {
-                        with_layout_place_profile(|profile| {
-                            profile.placement_skip_failures.record(reason);
-                        });
-                    } else {
-                        with_layout_place_profile(|profile| {
-                            profile.skipped_child_place_calls += 1;
-                        });
-                        continue;
-                    }
-                    with_layout_place_profile(|profile| {
-                        profile.child_place_calls += 1;
-                    });
-                    place_child(arena, child_key, placement);
+                    // `Layout::Grid` stacks its children at the origin, not
+                    // where an earlier layout left them. Laying them out in
+                    // tracks is a `LayoutPolicy`'s job.
+                    crate::view::layout::policy::place_in_flow_child(
+                        arena, child_key, placement, 0.0, 0.0, None,
+                    );
                 }
             });
             profile_layout_place_time(LayoutPlaceTiming::AbsoluteChildPlace, || {

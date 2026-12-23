@@ -10,10 +10,15 @@ const FRAME_COUNT: usize = 33;
 
 fn scene(dpr: u32) -> (Viewport, NodeKey) {
     let mut arena = NodeArena::new();
-    let mut wrapper = Element::new_with_id(0xc03300, 0.0, 0.0, 200.0, 80.0);
+    let mut wrapper = Element::new_with_id(0xc03300, 0.0, 0.0, 208.0, 92.0);
     let mut style = Style::new();
     style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
     style.insert(PropertyId::Opacity, ParsedValue::Opacity(Opacity::new(0.5)));
+    style.set_padding(
+        crate::style::Padding::new()
+            .left(Length::px(8.0))
+            .top(Length::px(12.0)),
+    );
     wrapper.apply_style(style);
     let root = commit_element(&mut arena, Box::new(wrapper));
     let mut area = TextArea::with_stable_id(0xc03301);
@@ -21,7 +26,6 @@ fn scene(dpr: u32) -> (Viewport, NodeKey) {
     area.font_size = 20.0;
     area.color = Color::rgb(255, 0, 0);
     area.selection_background_color = Color::rgb(0, 0, 255);
-    area.set_layout_offset(8.0, 12.0);
     let owner = commit_child(&mut arena, root, Box::new(area));
     get_element_mut::<TextArea>(&arena, owner).set_self_node_key(owner);
     let mut viewport = Viewport::new();

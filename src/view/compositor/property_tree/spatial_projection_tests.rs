@@ -175,6 +175,7 @@ fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
         PropertyId::ScrollDirection,
         ParsedValue::ScrollDirection(ScrollDirection::Vertical),
     );
+    root_style.set_padding(Padding::new().left(Length::px(9.0)).top(Length::px(70.0)));
     root_element.apply_style(root_style);
 
     let mut arena = new_test_arena();
@@ -182,7 +183,7 @@ fn scroll_changes_viewport_projection_without_dirtying_the_child_layout_edge() {
     let child = commit_child(
         &mut arena,
         root,
-        Box::new(transformed_element(0xb1b1, 9.0, 70.0, 120.0, 180.0)),
+        Box::new(transformed_element(0xb1b1, 0.0, 0.0, 120.0, 180.0)),
     );
     measure_and_place(&mut arena, root, constraints(), placement());
 
@@ -397,7 +398,7 @@ fn resolved_origins_match_where_layout_put_the_owners() {
     let mut root_element = transformed_element(0xb1f0, 20.0, 18.0, 180.0, 100.0);
     let mut root_style = Style::new();
     root_style.set_transform(Transform::new([Scale::uniform(1.1)]));
-    root_style.set_padding(Padding::uniform(Length::px(8.0)));
+    root_style.set_padding(Padding::new().left(Length::px(17.0)).top(Length::px(78.0)));
     root_style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Grid));
     root_style.insert(
         PropertyId::ScrollDirection,
@@ -412,7 +413,7 @@ fn resolved_origins_match_where_layout_put_the_owners() {
     );
     root_element.apply_style(root_style);
 
-    let mut child_element = transformed_element(0xb1f1, 9.0, 70.0, 120.0, 180.0);
+    let mut child_element = transformed_element(0xb1f1, 0.0, 0.0, 120.0, 180.0);
     let mut child_style = Style::new();
     child_style.insert(
         PropertyId::Transition,
@@ -444,7 +445,7 @@ fn resolved_origins_match_where_layout_put_the_owners() {
     );
     assert_eq!(
         trees.layout_positions[&LayoutPositionNodeId(root)].child_reference_offset_at_scroll_zero,
-        Vec2::splat(8.0),
+        Vec2::new(17.0, 78.0),
         "the parent content reference must be frozen explicitly",
     );
     for owner in [root, child] {

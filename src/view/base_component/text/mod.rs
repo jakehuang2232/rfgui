@@ -100,6 +100,8 @@ pub struct Text {
     pub(super) size: Size,
     pub(super) layout_override_width: Option<f32>,
     pub(super) layout_override_height: Option<f32>,
+    /// The assigned size the last `place` used.
+    pub(super) placed_override: [Option<f32>; 2],
     pub(super) content: String,
     /// Signature of `content`, refreshed with every write so paint
     /// observation hashes a word instead of the whole text.
@@ -207,6 +209,7 @@ impl Text {
             size: Size { width, height },
             layout_override_width: None,
             layout_override_height: None,
+            placed_override: [None; 2],
             content_hash: content_signature(&content),
             content,
             color: Box::new(DEFAULT_COLOR),
