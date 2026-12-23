@@ -221,12 +221,12 @@ fn immutable_text_input_replay_skips_glyph_validation_and_hashing() {
     assert_eq!(first, reused);
     assert_eq!(warm.text_input_glyph_observations, 0);
     assert_ne!(
-        text_draw_cache_key(first.unwrap(), 1, 1.),
-        text_draw_cache_key(first.unwrap(), 1, 2.)
+        text_glyph_cache_key(first.unwrap(), 1, 1.),
+        text_glyph_cache_key(first.unwrap(), 1, 2.)
     );
     assert_ne!(
-        text_draw_cache_key(first.unwrap(), 1, 1.),
-        text_draw_cache_key(first.unwrap(), 2, 1.)
+        text_glyph_cache_key(first.unwrap(), 1, 1.),
+        text_glyph_cache_key(first.unwrap(), 2, 1.)
     );
 }
 

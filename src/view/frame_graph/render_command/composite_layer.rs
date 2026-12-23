@@ -36,6 +36,16 @@ impl RenderCommandKind for CompositeLayers {
         })
     }
 
+    fn bounds(DrawCompositeLayer { params, .. }: &DrawCompositeLayer) -> Option<Rect> {
+        // A rounded outline has an antialiased edge outside the rectangle,
+        // one physical pixel wide, whatever that is in logical pixels.
+        if params.corner_radii.iter().any(|&radius| radius > 0.0) {
+            return None;
+        }
+        let ([x, y], [width, height]) = (params.rect_pos, params.rect_size);
+        Some(Rect::new(x, y, width.max(0.0), height.max(0.0)))
+    }
+
     fn needs_depth_stencil(_layer: &DrawCompositeLayer) -> bool {
         true
     }
@@ -43,13 +53,7 @@ impl RenderCommandKind for CompositeLayers {
     fn describe(layer: &DrawCompositeLayer, depth_stencil: bool) -> RenderCommandDesc {
         let mut desc = describe_drawing(layer.input.layer.handle(), read_only(depth_stencil));
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP | EffectSet::OPACITY;
-        let params = &layer.params;
-        // A rounded outline has an antialiased edge outside the rectangle,
-        // one physical pixel wide, whatever that is in logical pixels.
-        if params.corner_radii.iter().all(|&radius| radius <= 0.0) {
-            let ([x, y], [width, height]) = (params.rect_pos, params.rect_size);
-            desc.bounds = Some(Rect::new(x, y, width.max(0.0), height.max(0.0)));
-        }
+        desc.bounds = Self::bounds(layer);
         desc
     }
 

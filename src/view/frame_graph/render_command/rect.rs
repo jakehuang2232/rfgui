@@ -25,6 +25,11 @@ impl RenderCommandKind for Rects {
         geometry_defect(rect.params.position.iter().chain(&rect.params.size))
     }
 
+    fn bounds(rect: &RunRect) -> Option<Rect> {
+        let ([x, y], [width, height]) = (rect.params.position, rect.params.size);
+        Some(Rect::new(x, y, width.max(0.0), height.max(0.0)))
+    }
+
     fn needs_depth_stencil(_rect: &RunRect) -> bool {
         true
     }
@@ -49,8 +54,7 @@ impl RenderCommandKind for Rects {
             depth_stencil.then(|| (access(writes_depth), access(changes_stencil))),
         );
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP | EffectSet::OPACITY;
-        let ([x, y], [width, height]) = (rect.params.position, rect.params.size);
-        desc.bounds = Some(Rect::new(x, y, width.max(0.0), height.max(0.0)));
+        desc.bounds = Self::bounds(rect);
         desc.opaque_region = opaque_region(rect);
         desc.batch = Some(batch_key(rect));
         desc

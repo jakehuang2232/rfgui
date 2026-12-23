@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use rustc_hash::FxHashMap;
 
 use super::composite_layer::CompositeLayers;
+use super::held_texts::HeldTexts;
 use super::rect::Rects;
 use super::text::Texts;
 use super::texture_composite::{TextureComposites, samples};
@@ -227,6 +228,40 @@ impl CommandList {
         with_kind!(self, kind, |K, params| K::defect(&params[index], textures))
     }
 
+    /// Splits the commands at `positions`, which are in drawing order, into
+    /// runs of one kind. Texts move behind what does not overlap them, to join
+    /// later ones. Commands of one kind keep their order.
+    fn runs(
+        &self,
+        positions: impl IntoIterator<Item = usize>,
+        margin: f32,
+    ) -> Vec<(Kind, Range<usize>)> {
+        let mut runs: Vec<(Kind, Range<usize>)> = Vec::new();
+        let mut held = HeldTexts::default();
+        for position in positions {
+            let Command { kind, index } = self.commands[position];
+            let releases = match kind {
+                Kind::Text => held.is_full(),
+                _ if held.is_empty() => false,
+                _ => with_kind!(self, kind, |K, params| held
+                    .is_touched_by(K::bounds(&params[index]), margin)),
+            };
+            if releases {
+                runs.extend(held.release().map(|range| (Kind::Text, range)));
+            }
+            if kind == Kind::Text {
+                held.hold(index, Texts::bounds(&self.texts[index]));
+                continue;
+            }
+            match runs.last_mut() {
+                Some((open, range)) if *open == kind && range.end == index => range.end += 1,
+                _ => runs.push((kind, index..index + 1)),
+            }
+        }
+        runs.extend(held.release().map(|range| (Kind::Text, range)));
+        runs
+    }
+
     /// Prepares the commands at `positions`, which are in drawing order. A
     /// run that fails is left out.
     pub(crate) fn prepare(
@@ -235,14 +270,8 @@ impl CommandList {
         target: &DrawTarget,
         ctx: &mut PrepareContext<'_, '_>,
     ) -> Vec<PreparedRun> {
-        let mut runs: Vec<(Kind, Range<usize>)> = Vec::new();
-        for position in positions {
-            let Command { kind, index } = self.commands[position];
-            match runs.last_mut() {
-                Some((open, range)) if *open == kind && range.end == index => range.end += 1,
-                _ => runs.push((kind, index..index + 1)),
-            }
-        }
+        // No kind draws further than a physical pixel outside its bounds.
+        let runs = self.runs(positions, 1.0 / target.scale.max(0.0001));
         let prepare = |(kind, range): (Kind, Range<usize>)| {
             let prepared = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(test)]

@@ -1,5 +1,5 @@
-// One per text pass, at a dynamic offset: every pass of a frame shares the
-// fragment storage below and starts at its own fragment_base.
+// At a dynamic offset. All texts of a frame share the fragment storage below,
+// where glyphs number their fragment from fragment_base.
 struct DrawUniform {
     screen_size: vec2<f32>,
     fragment_base: u32,

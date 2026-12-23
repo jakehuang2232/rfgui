@@ -1,9 +1,9 @@
-use crate::view::frame_graph::{FrameResourceContext, PrepareContext};
 use crate::view::render_pass::GraphicsCtx;
 use crate::view::render_pass::render_target::{
     DrawTarget, GraphicsPassContext as RenderPassContext,
     resolve_graphics_pass_scissor_to_target_physical,
 };
+use crate::view::viewport::Viewport;
 use parley::FontData as ParleyFontData;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -50,41 +50,66 @@ impl TextOriginTranslation {
     }
 }
 
-pub(crate) struct TextPreparedState {
+/// Texts drawn one after another into one target. Short neighbours that differ
+/// in nothing but their glyphs share an instanced draw, which draws its
+/// instances in order.
+pub(crate) struct PreparedTexts {
+    target: DrawTarget,
     renderer_key: TextRendererKey,
-    /// Dynamic offset of this pass's draw uniform in the frame's text
-    /// globals.
-    draw_offset: u32,
-    mask_draw: Option<std::rc::Rc<PreparedTextDraw>>,
-    color_draw: Option<std::rc::Rc<PreparedTextDraw>>,
-    scissor_rect: [u32; 4],
-    stencil_clip_id: Option<u8>,
+    screen_size: [f32; 2],
+    draws: Vec<TextDraw>,
 }
 
-struct PreparedTextDraw {
+struct TextDraw {
+    kind: AtlasKind,
+    scissor_rect: [u32; 4],
+    stencil_reference: u32,
+    /// Dynamic offset of its uniform in the frame's text globals.
+    uniform_offset: u32,
+    glyphs: DrawnGlyphs,
+}
+
+enum DrawnGlyphs {
+    /// Of the frame's glyphs, sampling the persistent atlas.
+    Frame(std::ops::Range<u32>),
+    Own(std::rc::Rc<OwnGlyphs>),
+}
+
+/// The glyphs of one text that sample one kind of atlas, numbering fragments
+/// from the text's first.
+#[derive(Clone)]
+enum PreparedGlyphs {
+    /// Copied into the frame's glyphs whenever they are drawn, so that they
+    /// can share a draw.
+    Short(std::rc::Rc<[TextGlyphInstance]>),
+    Own(std::rc::Rc<OwnGlyphs>),
+}
+
+/// Copying more glyphs than this costs more than a draw of their own.
+const MAX_SHORT_GLYPHS: usize = 128;
+
+struct OwnGlyphs {
     vertex_buffer: wgpu::Buffer,
     instance_count: u32,
-    atlas: PreparedAtlasBinding,
+    /// Set when the persistent atlas overflowed this frame.
+    atlas: Option<TransientAtlas>,
 }
 
-/// Which atlas a prepared draw samples from: the shared persistent atlas
-/// (owned by [`TextResources`], survives across frames) or a transient
-/// per-pass atlas built when the persistent one overflowed this frame.
-enum PreparedAtlasBinding {
-    Persistent(AtlasKind),
-    Transient {
-        texture: wgpu::Texture,
-        _view: wgpu::TextureView,
-        bind_group: wgpu::BindGroup,
-    },
-}
-
-impl Drop for PreparedTextDraw {
+impl Drop for OwnGlyphs {
     fn drop(&mut self) {
         self.vertex_buffer.destroy();
-        if let PreparedAtlasBinding::Transient { texture, .. } = &self.atlas {
-            texture.destroy();
-        }
+    }
+}
+
+struct TransientAtlas {
+    texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
+impl Drop for TransientAtlas {
+    fn drop(&mut self) {
+        self.texture.destroy();
     }
 }
 
@@ -103,7 +128,7 @@ struct PersistentAtlas {
     slots: FxHashMap<TextRasterKey, PersistentAtlasSlot>,
     /// Set when an insert failed; the atlas resets at the next frame
     /// boundary (mid-frame resets would invalidate slots already baked
-    /// into earlier passes' instance buffers).
+    /// into the instances of earlier texts).
     overflowed: bool,
 }
 
@@ -264,25 +289,20 @@ struct TextRendererKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum TextPipelineKind {
-    Mask,
-    Color,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum AtlasKind {
     Mask,
     Color,
 }
 
-/// One text pass's draw uniform. Each fills a 256-byte slot, the largest
-/// dynamic offset alignment a device may require, so every pass of a frame
-/// shares one uniform buffer and one bind group.
+/// Each fills a 256-byte slot, the largest dynamic offset alignment a device
+/// may require, so all draws of a frame share one uniform buffer and one bind
+/// group.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct TextDrawUniform {
     screen_size: [f32; 2],
-    /// Index of this pass's first fragment in the frame's fragment storage.
+    /// The fragment, in the frame's fragment storage, that the glyphs number
+    /// theirs from.
     fragment_base: u32,
     _pad: [u32; 61],
 }
@@ -300,9 +320,11 @@ impl TextDrawUniform {
 /// Bytes of [`TextDrawUniform`] the shader reads.
 pub(crate) const TEXT_DRAW_UNIFORM_BINDING_SIZE: u64 = 16;
 pub(crate) const TEXT_DRAW_BUFFER_INITIAL_CAPACITY: u64 =
-    64 * std::mem::size_of::<TextDrawUniform>() as u64;
+    8 * std::mem::size_of::<TextDrawUniform>() as u64;
 pub(crate) const TEXT_FRAGMENT_BUFFER_INITIAL_CAPACITY: u64 =
     256 * std::mem::size_of::<FragmentUniform>() as u64;
+pub(crate) const TEXT_GLYPH_BUFFER_INITIAL_CAPACITY: u64 =
+    1024 * std::mem::size_of::<TextGlyphInstance>() as u64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -315,7 +337,7 @@ pub(crate) struct FragmentUniform {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct TextGlyphInstance {
+pub(crate) struct TextGlyphInstance {
     local_pos: [f32; 2],
     size: [f32; 2],
     uv_min: [f32; 2],
@@ -323,6 +345,14 @@ struct TextGlyphInstance {
     color: [f32; 4],
     opacity: f32,
     fragment_index: u32,
+}
+
+impl TextGlyphInstance {
+    /// The glyph in a text whose fragments start at `first_fragment`.
+    pub(crate) fn in_text_at(mut self, first_fragment: u32) -> Self {
+        self.fragment_index += first_fragment;
+        self
+    }
 }
 
 struct PendingGlyphInstance {
@@ -413,14 +443,14 @@ struct TextResources {
     globals_layout: Option<wgpu::BindGroupLayout>,
     atlas_layout: Option<wgpu::BindGroupLayout>,
     sampler: Option<wgpu::Sampler>,
-    pipelines: FxHashMap<(TextRendererKey, TextPipelineKind), wgpu::RenderPipeline>,
+    pipelines: FxHashMap<(TextRendererKey, AtlasKind), wgpu::RenderPipeline>,
     raster_cache: FxHashMap<TextRasterKey, CachedRasterImage>,
     persistent_atlases: FxHashMap<AtlasKind, PersistentAtlas>,
-    /// Cross-frame instance-buffer cache keyed by glyph content (raster
-    /// keys, colors, snapped positions) — pure moves and scrolls keep
-    /// vertex data identical (the shader adds the per-fragment origin),
-    /// so prepare reuses the buffer and only rebuilds fragment uniforms.
-    draw_cache: FxHashMap<u64, CachedTextDrawEntry>,
+    /// Cross-frame instance cache keyed by glyph content (raster keys,
+    /// colors, local positions). Pure moves and scrolls keep the instances
+    /// identical (the shader adds the per-fragment origin), so prepare
+    /// reuses them and only rebuilds fragment uniforms.
+    glyph_cache: FxHashMap<u64, CachedTextGlyphs>,
     /// Weak ownership ties validation/hash to immutable prepared input. The
     /// allocation cannot be edited or reused while its weak identity survives.
     input_cache: FxHashMap<usize, CachedTextInput>,
@@ -428,10 +458,17 @@ struct TextResources {
     scale_context: SwashScaleContext,
 }
 
-struct CachedTextDrawEntry {
-    mask_draw: Option<std::rc::Rc<PreparedTextDraw>>,
-    color_draw: Option<std::rc::Rc<PreparedTextDraw>>,
+struct CachedTextGlyphs {
+    glyphs: TextGlyphs,
     last_used_frame: u64,
+}
+
+/// A text's glyphs by the atlas they sample, in drawing order. Both `None`
+/// when nothing of it is visible, such as when it is all spaces.
+#[derive(Clone)]
+struct TextGlyphs {
+    mask: Option<PreparedGlyphs>,
+    color: Option<PreparedGlyphs>,
 }
 
 const MAX_TEXT_INPUT_CACHE_ENTRIES: usize = 4096;
@@ -451,88 +488,63 @@ fn with_text_resources<R>(scope: u64, f: impl FnOnce(&mut TextResources) -> R) -
     TEXT_RESOURCES.with(|slot| f(slot.borrow_mut().entry(scope).or_default()))
 }
 
-impl TextPreparedState {
-    /// Records the text's draws. Returns false when one of them is missing
-    /// what it draws with.
-    pub(crate) fn draw(&self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) -> bool {
-        // Dynamic scissor state survives merged passes. An unclipped text
-        // batch must restore the full target after a clipped draw.
-        let scissor = self.scissor_rect;
-        ctx.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
-        // Merged graphics passes retain dynamic stencil state. Text outside
-        // a clip must restore the base reference after an earlier clip pass.
-        ctx.set_stencil_reference(u32::from(self.stencil_clip_id.unwrap_or(0)));
-
-        let mask = draw_prepared_text(ctx, self, TextPipelineKind::Mask, self.mask_draw.as_deref());
-        let color = draw_prepared_text(
-            ctx,
-            self,
-            TextPipelineKind::Color,
-            self.color_draw.as_deref(),
-        );
-        mask && color
+impl PreparedTexts {
+    pub(crate) fn new(target: &DrawTarget) -> Self {
+        let (width, height) = target.meta.physical_size;
+        Self {
+            target: *target,
+            renderer_key: TextRendererKey {
+                format: target.format,
+                sample_count: target.sample_count,
+                stencil_enabled: target.depth_stencil,
+            },
+            screen_size: [width.max(1) as f32, height.max(1) as f32],
+            draws: Vec::new(),
+        }
     }
-}
 
-/// Resolves a text for the frame. `None` leaves nothing to draw, which is a
-/// failure unless `prepared_empty` is set. `target` runs once the text is
-/// known to need it.
-pub(crate) fn prepare_text_prepared_input_pass(
-    params: &std::sync::Arc<TextPassPreparedParams>,
-    origin_translation: TextOriginTranslation,
-    pass_context: RenderPassContext,
-    target: impl FnOnce(&mut PrepareContext<'_, '_>) -> DrawTarget,
-    ctx: &mut PrepareContext<'_, '_>,
-    prepared_empty: &mut bool,
-) -> Option<TextPreparedState> {
-    let resource_scope = ctx.viewport().render_resource_scope_id();
-    if params.staging_input.glyphs.is_empty() {
-        *prepared_empty = true;
-        return None;
-    }
-    let glyph_hash = with_text_resources(resource_scope, |resources| {
-        resources.input_glyph_hash(params)
-    })?;
+    /// Adds a text drawn after the ones before it. Returns false when it
+    /// cannot be drawn. A text without visible glyphs is no failure.
+    pub(crate) fn push(
+        &mut self,
+        params: &std::sync::Arc<TextPassPreparedParams>,
+        origin_translation: TextOriginTranslation,
+        pass_context: RenderPassContext,
+        viewport: &mut Viewport,
+    ) -> bool {
+        if params.staging_input.glyphs.is_empty() {
+            return true;
+        }
+        let scale_factor = self.target.scale.max(0.0001);
+        let scope = viewport.render_resource_scope_id();
+        let glyphs = with_text_resources(scope, |resources| {
+            resources.glyphs_of(params, scale_factor, self.renderer_key, viewport)
+        });
+        let Some(TextGlyphs { mask, color }) = glyphs else {
+            return false;
+        };
+        if mask.is_none() && color.is_none() {
+            return true;
+        }
 
-    let (device, queue) = {
-        let viewport = ctx.viewport();
-        (viewport.device()?.clone(), viewport.queue()?.clone())
-    };
+        let target = &self.target.meta;
+        let target_origin = target.global_origin;
+        let (pass_scissor, explicit_logical_scissor) = if params.scissor_rect.is_some() {
+            (None, params.scissor_rect)
+        } else {
+            (pass_context.scissor_rect, None)
+        };
+        let scissor_rect = resolve_graphics_pass_scissor_to_target_physical(
+            scale_factor,
+            pass_scissor,
+            explicit_logical_scissor,
+            target_origin,
+            target.physical_size,
+        )
+        .unwrap_or([0, 0, target.physical_size.0, target.physical_size.1]);
+        let stencil_clip_id = params.stencil_clip_id.or(pass_context.stencil_clip_id);
 
-    let DrawTarget {
-        meta: target,
-        scale,
-        format: target_format,
-        sample_count,
-        depth_stencil,
-    } = target(ctx);
-    let scale_factor = scale.max(0.0001);
-    let target_origin = target.global_origin;
-    let (pass_scissor, explicit_logical_scissor) = if params.scissor_rect.is_some() {
-        (None, params.scissor_rect)
-    } else {
-        (pass_context.scissor_rect, None)
-    };
-    let scissor_rect = resolve_graphics_pass_scissor_to_target_physical(
-        scale_factor,
-        pass_scissor,
-        explicit_logical_scissor,
-        target_origin,
-        target.physical_size,
-    )
-    .unwrap_or([0, 0, target.physical_size.0, target.physical_size.1]);
-    let stencil_clip_id = params.stencil_clip_id.or(pass_context.stencil_clip_id);
-
-    let renderer_key = TextRendererKey {
-        format: target_format,
-        sample_count,
-        stencil_enabled: depth_stencil,
-    };
-
-    let fragments = params
-        .fragments
-        .iter()
-        .map(|fragment| {
+        let fragments = params.fragments.iter().map(|fragment| {
             let width = fragment.size[0].max(1.0);
             let height = fragment.size[1].max(1.0);
             let fragment_origin = origin_translation.apply(fragment.origin);
@@ -551,122 +563,104 @@ pub(crate) fn prepare_text_prepared_input_pass(
                 ],
                 _pad: [0.0, 0.0],
             }
-        })
-        .collect::<Vec<_>>();
-
-    // Instance data is origin-independent apart from sub-pixel snapping,
-    // so a content hash keyed on glyphs + fragment origin fractions lets
-    // scroll/move frames reuse the previous vertex buffers outright.
-    let draw_cache_key = text_draw_cache_key(glyph_hash, fragments.len(), scale_factor);
-    let cached_draws = with_text_resources(resource_scope, |resources| {
-        let frame_epoch = resources.frame_epoch;
-        resources.draw_cache.get_mut(&draw_cache_key).map(|entry| {
-            entry.last_used_frame = frame_epoch;
-            (entry.mask_draw.clone(), entry.color_draw.clone())
-        })
-    });
-
-    let mut pending = Vec::new();
-    if cached_draws.is_none() {
-        with_text_resources(resource_scope, |resources| {
-            let frame_epoch = resources.frame_epoch;
-            let TextResources {
-                scale_context,
-                raster_cache,
-                ..
-            } = &mut *resources;
-            collect_prepared_staging_glyphs(
-                scale_context,
-                raster_cache,
-                frame_epoch,
-                &params.staging_input,
-                fragments.as_slice(),
-                scale_factor,
-                &mut pending,
-            );
         });
+        let Some(first_fragment) = viewport.push_text_fragments(fragments) else {
+            return false;
+        };
+        for (kind, glyphs) in [(AtlasKind::Mask, mask), (AtlasKind::Color, color)] {
+            let Some(glyphs) = glyphs else { continue };
+            let (fragment_base, glyphs) = match glyphs {
+                PreparedGlyphs::Short(glyphs) => {
+                    let glyphs = glyphs.iter();
+                    let glyphs = glyphs.map(|glyph| glyph.in_text_at(first_fragment));
+                    let Some(instances) = viewport.push_text_glyphs(glyphs) else {
+                        return false;
+                    };
+                    (0, DrawnGlyphs::Frame(instances))
+                }
+                PreparedGlyphs::Own(glyphs) => (first_fragment, DrawnGlyphs::Own(glyphs)),
+            };
+            let uniform = TextDrawUniform::new(self.screen_size, fragment_base);
+            let Some(uniform_offset) = viewport.push_text_draw(uniform) else {
+                return false;
+            };
+            self.add(TextDraw {
+                kind,
+                scissor_rect,
+                stencil_reference: u32::from(stencil_clip_id.unwrap_or(0)),
+                uniform_offset,
+                glyphs,
+            });
+        }
+        true
+    }
 
-        if pending.is_empty() {
-            // Valid glyphs may have no raster image (e.g. spaces). This is a
-            // successfully prepared no-op, distinct from missing font/target
-            // resources or failed GPU draw allocation. Never classify it by
-            // the nonempty glyph count in execute().
-            *prepared_empty = true;
-            return None;
+    fn add(&mut self, draw: TextDraw) {
+        if let Some(last) = self.draws.last_mut()
+            && let DrawnGlyphs::Frame(open) = &mut last.glyphs
+            && let DrawnGlyphs::Frame(next) = &draw.glyphs
+            && last.kind == draw.kind
+            && last.scissor_rect == draw.scissor_rect
+            && last.stencil_reference == draw.stencil_reference
+            && last.uniform_offset == draw.uniform_offset
+            && open.end == next.start
+        {
+            open.end = next.end;
+        } else {
+            self.draws.push(draw);
         }
     }
 
-    let screen_size = [
-        target.physical_size.0.max(1) as f32,
-        target.physical_size.1.max(1) as f32,
-    ];
-    let draw_offset = ctx.viewport().push_text_draw(screen_size, &fragments)?;
-
-    let (mask_draw, color_draw) = with_text_resources(resource_scope, |resources| {
-        resources.ensure_common(&device);
-        let (mask_draw, color_draw) = match cached_draws {
-            Some(draws) => draws,
-            None => {
-                let mask_draw = build_prepared_draw(
-                    &device,
-                    &queue,
-                    resources,
-                    AtlasKind::Mask,
-                    pending.iter().filter(|glyph| glyph.kind == AtlasKind::Mask),
-                )
-                .map(std::rc::Rc::new);
-                let color_draw = build_prepared_draw(
-                    &device,
-                    &queue,
-                    resources,
-                    AtlasKind::Color,
-                    pending
-                        .iter()
-                        .filter(|glyph| glyph.kind == AtlasKind::Color),
-                )
-                .map(std::rc::Rc::new);
-                // Only persistent-atlas draws survive across frames: a
-                // transient atlas is destroyed with the draw and the
-                // persistent one resets at the next frame boundary.
-                let cacheable = |draw: &Option<std::rc::Rc<PreparedTextDraw>>| {
-                    draw.as_ref().is_none_or(|draw| {
-                        matches!(draw.atlas, PreparedAtlasBinding::Persistent(_))
-                    })
+    /// Records the draws. Returns false when one of them is missing what it
+    /// draws with.
+    pub(crate) fn draw(&self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) -> bool {
+        if self.draws.is_empty() {
+            return true;
+        }
+        with_text_resources(ctx.viewport().render_resource_scope_id(), |resources| {
+            // Resolved at record time: a later flush in the same frame may
+            // have replaced a buffer since the texts were prepared.
+            let Some(globals) = resources
+                .globals_layout
+                .as_ref()
+                .and_then(|layout| ctx.viewport().text_globals_bind_group(layout))
+            else {
+                return false;
+            };
+            let frame_glyphs = ctx.viewport().text_glyph_buffer();
+            let mut complete = true;
+            for draw in &self.draws {
+                let persistent = resources.persistent_atlases.get(&draw.kind);
+                let persistent = persistent.map(|atlas| &atlas.bind_group);
+                let (buffer, instances, atlas) = match &draw.glyphs {
+                    DrawnGlyphs::Frame(instances) => {
+                        (frame_glyphs.as_ref(), instances.clone(), persistent)
+                    }
+                    DrawnGlyphs::Own(glyphs) => {
+                        let own = glyphs.atlas.as_ref().map(|atlas| &atlas.bind_group);
+                        let instances = 0..glyphs.instance_count;
+                        (Some(&glyphs.vertex_buffer), instances, own.or(persistent))
+                    }
                 };
-                if (mask_draw.is_some() || color_draw.is_some())
-                    && cacheable(&mask_draw)
-                    && cacheable(&color_draw)
-                {
-                    let frame_epoch = resources.frame_epoch;
-                    resources.draw_cache.insert(
-                        draw_cache_key,
-                        CachedTextDrawEntry {
-                            mask_draw: mask_draw.clone(),
-                            color_draw: color_draw.clone(),
-                            last_used_frame: frame_epoch,
-                        },
-                    );
-                }
-                (mask_draw, color_draw)
+                let pipeline = resources.pipelines.get(&(self.renderer_key, draw.kind));
+                let (Some(buffer), Some(atlas), Some(pipeline)) = (buffer, atlas, pipeline) else {
+                    complete = false;
+                    continue;
+                };
+                // Scissor and stencil reference are left from whatever was
+                // drawn before, so texts without a clip set them too.
+                let [x, y, width, height] = draw.scissor_rect;
+                ctx.set_scissor_rect(x, y, width, height);
+                ctx.set_stencil_reference(draw.stencil_reference);
+                ctx.set_pipeline(pipeline);
+                ctx.set_bind_group(0, &globals, &[draw.uniform_offset]);
+                ctx.set_bind_group(1, atlas, &[]);
+                ctx.set_vertex_buffer(0, buffer.slice(..));
+                ctx.draw(0..6, instances);
             }
-        };
-        resources.ensure_pipeline(&device, renderer_key, TextPipelineKind::Mask);
-        resources.ensure_pipeline(&device, renderer_key, TextPipelineKind::Color);
-        (mask_draw, color_draw)
-    });
-
-    if mask_draw.is_none() && color_draw.is_none() {
-        return None;
+            complete
+        })
     }
-
-    Some(TextPreparedState {
-        renderer_key,
-        draw_offset,
-        mask_draw,
-        color_draw,
-        scissor_rect,
-        stencil_clip_id,
-    })
 }
 
 fn prepared_text_raster_sources_are_valid(params: &TextPassPreparedParams) -> bool {
@@ -711,7 +705,7 @@ mod empty_preparation_tests;
 
 /// Vertex data contains local positions; the shader performs origin-dependent
 /// snapping. Target origins and clips therefore remain live uniforms.
-fn text_draw_cache_key(glyph_hash: u64, fragment_count: usize, scale_factor: f32) -> u64 {
+fn text_glyph_cache_key(glyph_hash: u64, fragment_count: usize, scale_factor: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
     scale_factor.to_bits().hash(&mut hasher);
@@ -747,14 +741,10 @@ fn collect_prepared_staging_glyphs(
     raster_cache: &mut FxHashMap<TextRasterKey, CachedRasterImage>,
     frame_epoch: u64,
     input: &TextPassPreparedStagingInput,
-    fragments: &[FragmentUniform],
     scale_factor: f32,
-    out: &mut Vec<PendingGlyphInstance>,
-) {
+) -> Vec<PendingGlyphInstance> {
+    let mut out = Vec::with_capacity(input.glyphs.len());
     for glyph in input.glyphs.iter() {
-        let Some(fragment) = fragments.get(glyph.paint.fragment_index as usize) else {
-            continue;
-        };
         let Some(image) = rasterize_text_pass_glyph_input(
             scale_context,
             raster_cache,
@@ -780,7 +770,6 @@ fn collect_prepared_staging_glyphs(
             glyph.paint.local_pos[0] * scale_factor + image.placement.left as f32,
             glyph.paint.local_pos[1] * scale_factor - image.placement.top as f32,
         ];
-        let _ = fragment;
         out.push(PendingGlyphInstance {
             kind,
             raster_key: text_raster_key_for_raster_input(&glyph.raster, scale_factor),
@@ -792,6 +781,7 @@ fn collect_prepared_staging_glyphs(
             fragment_index: glyph.paint.fragment_index,
         });
     }
+    out
 }
 
 #[cfg(test)]
@@ -963,37 +953,46 @@ fn swash_font_ref(font_data: &ParleyFontData) -> Option<SwashFontRef<'_>> {
     SwashFontRef::from_index(font_data.data.data(), font_data.index as usize)
 }
 
-fn build_prepared_draw<'a>(
+fn build_prepared_glyphs(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     resources: &mut TextResources,
     atlas_kind: AtlasKind,
-    glyphs: impl Iterator<Item = &'a PendingGlyphInstance>,
-) -> Option<PreparedTextDraw> {
+    pending: &[PendingGlyphInstance],
+) -> Option<PreparedGlyphs> {
+    let glyphs = pending.iter().filter(|glyph| glyph.kind == atlas_kind);
     let glyphs = glyphs.collect::<Vec<_>>();
     if glyphs.is_empty() {
         return None;
     }
-    if let Some(instances) =
-        build_persistent_atlas_instances(device, queue, resources, atlas_kind, glyphs.as_slice())
-    {
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Text Glyph Instance Buffer"),
-            contents: bytemuck::cast_slice(instances.as_slice()),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        return Some(PreparedTextDraw {
-            vertex_buffer,
-            instance_count: instances.len() as u32,
-            atlas: PreparedAtlasBinding::Persistent(atlas_kind),
-        });
-    }
-    build_transient_prepared_draw(device, queue, resources, atlas_kind, glyphs.as_slice())
+    let persistent =
+        build_persistent_atlas_instances(device, queue, resources, atlas_kind, &glyphs);
+    let (instances, atlas) = match persistent {
+        Some(instances) if instances.len() <= MAX_SHORT_GLYPHS => {
+            return Some(PreparedGlyphs::Short(instances.into()));
+        }
+        Some(instances) => (instances, None),
+        None => {
+            let (instances, atlas) =
+                build_transient_atlas(device, queue, resources, atlas_kind, &glyphs);
+            (instances, Some(atlas))
+        }
+    };
+    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Text Own Glyph Instance Buffer"),
+        contents: bytemuck::cast_slice(&instances),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    Some(PreparedGlyphs::Own(std::rc::Rc::new(OwnGlyphs {
+        vertex_buffer,
+        instance_count: instances.len() as u32,
+        atlas,
+    })))
 }
 
 /// Try to serve every glyph from the persistent atlas. Returns `None` when
 /// the atlas overflowed (or a glyph has no stable raster key); the caller
-/// then falls back to a transient per-pass atlas and the persistent atlas
+/// then falls back to a transient per-text atlas and the persistent atlas
 /// resets at the next frame boundary.
 fn build_persistent_atlas_instances(
     device: &wgpu::Device,
@@ -1037,14 +1036,14 @@ fn build_persistent_atlas_instances(
     Some(instances)
 }
 
-fn build_transient_prepared_draw(
+fn build_transient_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     resources: &mut TextResources,
     atlas_kind: AtlasKind,
     glyphs: &[&PendingGlyphInstance],
-) -> Option<PreparedTextDraw> {
-    let atlas = pack_atlas(atlas_kind, glyphs)?;
+) -> (Vec<TextGlyphInstance>, TransientAtlas) {
+    let atlas = pack_atlas(atlas_kind, glyphs);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(match atlas_kind {
             AtlasKind::Mask => "Text Mask Atlas",
@@ -1101,23 +1100,12 @@ fn build_transient_prepared_draw(
             },
         ],
     });
-    let vertex_buffer = super::create_transient_buffer(
-        device,
-        &wgpu::util::BufferInitDescriptor {
-            label: Some("Text Glyph Instance Buffer"),
-            contents: bytemuck::cast_slice(atlas.instances.as_slice()),
-            usage: wgpu::BufferUsages::VERTEX,
-        },
-    );
-    Some(PreparedTextDraw {
-        vertex_buffer,
-        instance_count: atlas.instances.len() as u32,
-        atlas: PreparedAtlasBinding::Transient {
-            texture,
-            _view: view,
-            bind_group: atlas_bind_group,
-        },
-    })
+    let transient = TransientAtlas {
+        texture,
+        _view: view,
+        bind_group: atlas_bind_group,
+    };
+    (atlas.instances, transient)
 }
 
 struct PackedAtlas {
@@ -1127,7 +1115,7 @@ struct PackedAtlas {
     instances: Vec<TextGlyphInstance>,
 }
 
-fn pack_atlas(atlas_kind: AtlasKind, glyphs: &[&PendingGlyphInstance]) -> Option<PackedAtlas> {
+fn pack_atlas(atlas_kind: AtlasKind, glyphs: &[&PendingGlyphInstance]) -> PackedAtlas {
     const PADDING: u32 = 1;
     const MAX_WIDTH: u32 = 2048;
 
@@ -1194,12 +1182,12 @@ fn pack_atlas(atlas_kind: AtlasKind, glyphs: &[&PendingGlyphInstance]) -> Option
         });
     }
 
-    Some(PackedAtlas {
+    PackedAtlas {
         width: atlas_width,
         height: atlas_height,
         pixels,
         instances,
-    })
+    }
 }
 
 fn copy_glyph_to_atlas(
@@ -1250,50 +1238,50 @@ fn copy_glyph_to_atlas(
     }
 }
 
-fn draw_prepared_text(
-    ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
-    prepared: &TextPreparedState,
-    kind: TextPipelineKind,
-    draw: Option<&PreparedTextDraw>,
-) -> bool {
-    let Some(draw) = draw else {
-        return true;
-    };
-    if draw.instance_count == 0 {
-        return true;
-    }
-    with_text_resources(ctx.viewport().render_resource_scope_id(), |resources| {
-        let Some(pipeline) = resources.pipelines.get(&(prepared.renderer_key, kind)) else {
-            return false;
-        };
-        let atlas_bind_group = match &draw.atlas {
-            PreparedAtlasBinding::Persistent(kind) => {
-                let Some(atlas) = resources.persistent_atlases.get(kind) else {
-                    return false;
-                };
-                &atlas.bind_group
-            }
-            PreparedAtlasBinding::Transient { bind_group, .. } => bind_group,
-        };
-        // Resolved at record time: a later flush in the same frame may have
-        // replaced the draw or fragment buffer since this pass prepared.
-        let Some(globals) = resources
-            .globals_layout
-            .as_ref()
-            .and_then(|layout| ctx.viewport().text_globals_bind_group(layout))
-        else {
-            return false;
-        };
-        ctx.set_pipeline(pipeline);
-        ctx.set_bind_group(0, &globals, &[prepared.draw_offset]);
-        ctx.set_bind_group(1, atlas_bind_group, &[]);
-        ctx.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-        ctx.draw(0..6, 0..draw.instance_count);
-        true
-    })
-}
-
 impl TextResources {
+    /// The glyphs of a text as this target draws them. `None` when its font or
+    /// the device is missing.
+    fn glyphs_of(
+        &mut self,
+        params: &std::sync::Arc<TextPassPreparedParams>,
+        scale_factor: f32,
+        renderer_key: TextRendererKey,
+        viewport: &Viewport,
+    ) -> Option<TextGlyphs> {
+        let glyph_hash = self.input_glyph_hash(params)?;
+        let (device, queue) = (viewport.device()?, viewport.queue()?);
+        self.ensure_pipeline(device, renderer_key, AtlasKind::Mask);
+        self.ensure_pipeline(device, renderer_key, AtlasKind::Color);
+        // Instances do not depend on where the text is, so scrolls and moves
+        // find the ones of the frame before.
+        let key = text_glyph_cache_key(glyph_hash, params.fragments.len(), scale_factor);
+        if let Some(entry) = self.glyph_cache.get_mut(&key) {
+            entry.last_used_frame = self.frame_epoch;
+            return Some(entry.glyphs.clone());
+        }
+        let pending = collect_prepared_staging_glyphs(
+            &mut self.scale_context,
+            &mut self.raster_cache,
+            self.frame_epoch,
+            &params.staging_input,
+            scale_factor,
+        );
+        let glyphs = TextGlyphs {
+            mask: build_prepared_glyphs(device, queue, self, AtlasKind::Mask, &pending),
+            color: build_prepared_glyphs(device, queue, self, AtlasKind::Color, &pending),
+        };
+        // An atlas of its own is dropped with the frame. The persistent one
+        // resets at the next frame boundary.
+        if !glyphs.iter().any(PreparedGlyphs::has_own_atlas) {
+            let entry = CachedTextGlyphs {
+                glyphs: glyphs.clone(),
+                last_used_frame: self.frame_epoch,
+            };
+            self.glyph_cache.insert(key, entry);
+        }
+        Some(glyphs)
+    }
+
     fn input_glyph_hash(&mut self, params: &std::sync::Arc<TextPassPreparedParams>) -> Option<u64> {
         let key = std::sync::Arc::as_ptr(params) as usize;
         if let Some(entry) = self.input_cache.get_mut(&key)
@@ -1334,42 +1322,44 @@ impl TextResources {
             }
         }
         if atlas_reset {
-            // Cached instance buffers bake atlas UVs; a reset invalidates
+            // Cached instances bake atlas UVs; a reset invalidates
             // every slot.
-            self.draw_cache.clear();
+            self.glyph_cache.clear();
         }
-        self.evict_draw_cache();
+        self.evict_glyph_cache();
     }
 
-    fn evict_draw_cache(&mut self) {
-        const MAX_DRAW_CACHE_ENTRIES: usize = 4096;
-        const MAX_DRAW_CACHE_BYTES: usize = 64 * 1024 * 1024;
+    fn evict_glyph_cache(&mut self) {
+        const MAX_GLYPH_CACHE_ENTRIES: usize = 4096;
+        const MAX_GLYPH_CACHE_BYTES: usize = 64 * 1024 * 1024;
         const MAX_UNUSED_FRAMES: u64 = 120;
         let frame_epoch = self.frame_epoch;
-        self.draw_cache.retain(|_, entry| {
+        self.glyph_cache.retain(|_, entry| {
             frame_epoch.saturating_sub(entry.last_used_frame) <= MAX_UNUSED_FRAMES
         });
         let mut cached_bytes = self
-            .draw_cache
+            .glyph_cache
             .values()
-            .map(CachedTextDrawEntry::estimated_bytes)
+            .map(CachedTextGlyphs::estimated_bytes)
             .sum::<usize>();
-        if self.draw_cache.len() <= MAX_DRAW_CACHE_ENTRIES && cached_bytes <= MAX_DRAW_CACHE_BYTES {
+        if self.glyph_cache.len() <= MAX_GLYPH_CACHE_ENTRIES
+            && cached_bytes <= MAX_GLYPH_CACHE_BYTES
+        {
             return;
         }
         let mut entries = self
-            .draw_cache
+            .glyph_cache
             .iter()
             .map(|(key, entry)| (*key, entry.last_used_frame))
             .collect::<Vec<_>>();
         entries.sort_by_key(|(_, last_used)| *last_used);
         for (key, _) in entries {
-            if self.draw_cache.len() <= MAX_DRAW_CACHE_ENTRIES
-                && cached_bytes <= MAX_DRAW_CACHE_BYTES
+            if self.glyph_cache.len() <= MAX_GLYPH_CACHE_ENTRIES
+                && cached_bytes <= MAX_GLYPH_CACHE_BYTES
             {
                 break;
             }
-            if let Some(entry) = self.draw_cache.remove(&key) {
+            if let Some(entry) = self.glyph_cache.remove(&key) {
                 cached_bytes = cached_bytes.saturating_sub(entry.estimated_bytes());
             }
         }
@@ -1482,12 +1472,7 @@ impl TextResources {
         }
     }
 
-    fn ensure_pipeline(
-        &mut self,
-        device: &wgpu::Device,
-        key: TextRendererKey,
-        kind: TextPipelineKind,
-    ) {
+    fn ensure_pipeline(&mut self, device: &wgpu::Device, key: TextRendererKey, kind: AtlasKind) {
         self.ensure_common(device);
         if self.pipelines.contains_key(&(key, kind)) {
             return;
@@ -1504,8 +1489,8 @@ impl TextResources {
             source: wgpu::ShaderSource::Wgsl(include_str!("../../shader/text.wgsl").into()),
         });
         let fragment_entry = match kind {
-            TextPipelineKind::Mask => "fs_mask",
-            TextPipelineKind::Color => "fs_color",
+            AtlasKind::Mask => "fs_mask",
+            AtlasKind::Color => "fs_color",
         };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Text Pipeline"),
@@ -1561,7 +1546,7 @@ impl TextResources {
     fn destroy(&mut self) {
         self.pipelines.clear();
         self.raster_cache.clear();
-        self.draw_cache.clear();
+        self.glyph_cache.clear();
         self.input_cache.clear();
         for (_, atlas) in self.persistent_atlases.drain() {
             atlas.texture.destroy();
@@ -1573,13 +1558,29 @@ impl TextResources {
     }
 }
 
-impl CachedTextDrawEntry {
+impl TextGlyphs {
+    fn iter(&self) -> impl Iterator<Item = &PreparedGlyphs> {
+        self.mask.iter().chain(&self.color)
+    }
+}
+
+impl PreparedGlyphs {
+    fn has_own_atlas(&self) -> bool {
+        matches!(self, Self::Own(glyphs) if glyphs.atlas.is_some())
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Short(glyphs) => glyphs.len(),
+            Self::Own(glyphs) => glyphs.instance_count as usize,
+        }
+    }
+}
+
+impl CachedTextGlyphs {
     fn estimated_bytes(&self) -> usize {
-        [self.mask_draw.as_ref(), self.color_draw.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(|draw| draw.instance_count as usize * std::mem::size_of::<TextGlyphInstance>())
-            .sum()
+        self.glyphs.iter().map(PreparedGlyphs::len).sum::<usize>()
+            * std::mem::size_of::<TextGlyphInstance>()
     }
 }
 
@@ -1660,10 +1661,10 @@ pub(crate) fn prewarm_text_pipeline_for_scope(
             stencil_enabled: true,
             ..regular
         };
-        resources.ensure_pipeline(device, regular, TextPipelineKind::Mask);
-        resources.ensure_pipeline(device, regular, TextPipelineKind::Color);
-        resources.ensure_pipeline(device, stencil, TextPipelineKind::Mask);
-        resources.ensure_pipeline(device, stencil, TextPipelineKind::Color);
+        resources.ensure_pipeline(device, regular, AtlasKind::Mask);
+        resources.ensure_pipeline(device, regular, AtlasKind::Color);
+        resources.ensure_pipeline(device, stencil, AtlasKind::Mask);
+        resources.ensure_pipeline(device, stencil, AtlasKind::Color);
     });
 }
 

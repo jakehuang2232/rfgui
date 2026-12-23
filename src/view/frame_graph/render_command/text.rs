@@ -4,8 +4,7 @@ use super::*;
 use crate::view::frame_graph::schedule::command::EffectSet;
 use crate::view::render_pass::render_target::GraphicsPassContext;
 use crate::view::render_pass::text_pass::{
-    TextOriginTranslation, TextPassPreparedFragment, TextPassPreparedParams, TextPreparedState,
-    prepare_text_prepared_input_pass,
+    PreparedTexts, TextOriginTranslation, TextPassPreparedFragment, TextPassPreparedParams,
 };
 
 /// Shaped text, drawn where `origin_translation` moves it.
@@ -20,8 +19,7 @@ pub(super) struct Texts;
 impl RenderCommandKind for Texts {
     const NAME: &'static str = "text";
     type Params = DrawText;
-    /// `None` when there is nothing to draw, or nothing can be.
-    type Prepared = Vec<Option<TextPreparedState>>;
+    type Prepared = PreparedTexts;
 
     fn defect(text: &DrawText, _textures: &[TextureDesc]) -> Option<&'static str> {
         geometry_defect(
@@ -30,6 +28,16 @@ impl RenderCommandKind for Texts {
                 .iter()
                 .flat_map(|TextPassPreparedFragment { origin, size }| origin.iter().chain(size)),
         )
+    }
+
+    fn bounds(text: &DrawText) -> Option<Rect> {
+        // Glyphs are cut off at the fragment they belong to, which is at
+        // least one pixel in size.
+        enclosing(text.params.fragments.iter().map(|fragment| {
+            let [x, y] = text.origin_translation.apply(fragment.origin);
+            let [width, height] = fragment.size.map(|side| side.max(1.0));
+            [[x, y], [x + width, y + height]]
+        }))
     }
 
     fn needs_depth_stencil(text: &DrawText) -> bool {
@@ -42,13 +50,7 @@ impl RenderCommandKind for Texts {
     fn describe(text: &DrawText, depth_stencil: bool) -> RenderCommandDesc {
         let mut desc = describe_drawing(None, read_only(depth_stencil));
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP;
-        // Glyphs are cut off at the fragment they belong to, which is at
-        // least one pixel in size.
-        desc.bounds = enclosing(text.params.fragments.iter().map(|fragment| {
-            let [x, y] = text.origin_translation.apply(fragment.origin);
-            let [width, height] = fragment.size.map(|side| side.max(1.0));
-            [[x, y], [x + width, y + height]]
-        }));
+        desc.bounds = Self::bounds(text);
         desc
     }
 
@@ -57,23 +59,19 @@ impl RenderCommandKind for Texts {
         target: &DrawTarget,
         ctx: &mut PrepareContext<'_, '_>,
     ) -> Self::Prepared {
-        let mut prepared = Vec::with_capacity(run.len());
+        let mut texts = PreparedTexts::new(target);
         for text in run {
-            let mut empty = false;
-            let state = prepare_text_prepared_input_pass(
+            let prepared = texts.push(
                 &text.params,
                 text.origin_translation,
                 text.pass_context,
-                |_| *target,
-                ctx,
-                &mut empty,
+                ctx.viewport,
             );
-            if state.is_none() && !empty {
+            if !prepared {
                 report_left_out(ctx.viewport, Self::NAME, "it could not be prepared");
             }
-            prepared.push(state);
         }
-        prepared
+        texts
     }
 
     fn execute(
@@ -82,10 +80,6 @@ impl RenderCommandKind for Texts {
         _target: &DrawTarget,
         ctx: &mut GraphicsCtx<'_, '_, '_, '_>,
     ) -> bool {
-        let mut complete = true;
-        for text in prepared.iter().flatten() {
-            complete &= text.draw(ctx);
-        }
-        complete
+        prepared.draw(ctx)
     }
 }

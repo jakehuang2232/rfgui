@@ -23,11 +23,11 @@ fn rect(position: [f32; 2], size: [f32; 2], fill_color: [f32; 4]) -> DrawRectPas
     rect_in(pass_context(), position, size, fill_color)
 }
 
-struct Lists(FrameGraph);
+pub(super) struct Lists(pub(super) FrameGraph);
 
 impl Lists {
     /// A new target of the frame's size.
-    fn target(&mut self, clear: [f32; 4]) -> (TargetId, TextureHandle) {
+    pub(super) fn target(&mut self, clear: [f32; 4]) -> (TargetId, TextureHandle) {
         let desc = TextureDesc::new(SIZE[0], SIZE[1], FORMAT, wgpu::TextureDimension::D2);
         let color = self.0.declare_texture::<()>(desc).handle().unwrap();
         (self.0.add_target(color, clear.map(f64::from)), color)
@@ -148,7 +148,7 @@ fn draw_scene(lists: &mut Lists) -> (TargetId, TextureHandle) {
 }
 
 /// Presents the list and returns the pixels with the work of the frame.
-fn render_lists(
+pub(super) fn render_lists(
     mut graph: FrameGraph,
     root: TargetId,
     root_color: TextureHandle,

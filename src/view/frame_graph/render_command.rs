@@ -7,6 +7,7 @@
 //! passes that draw the same things.
 
 mod composite_layer;
+mod held_texts;
 mod list;
 mod rect;
 mod text;
@@ -43,6 +44,10 @@ pub(crate) trait RenderCommandKind {
 
     /// Why the command can never be drawn, going by its parameters alone.
     fn defect(params: &Self::Params, textures: &[TextureDesc]) -> Option<&'static str>;
+
+    /// What the command stays within, where that is known. It changes neither
+    /// color, depth nor stencil outside.
+    fn bounds(params: &Self::Params) -> Option<Rect>;
 
     /// Whether the command only draws into a target with depth and stencil.
     fn needs_depth_stencil(params: &Self::Params) -> bool;

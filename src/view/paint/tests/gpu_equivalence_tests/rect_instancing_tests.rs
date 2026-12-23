@@ -158,20 +158,29 @@ impl Drop for TextGpuCleanup {
 }
 
 pub(super) fn blue_text_params() -> TextPassPreparedParams {
+    text_params("MMM", [0, 0, 255, 255], [4.0, 4.0], [36.0, 24.0])
+}
+
+pub(super) fn text_params(
+    text: &str,
+    color: [u8; 4],
+    origin: [f32; 2],
+    size: [f32; 2],
+) -> TextPassPreparedParams {
     let ifc = InlineFormattingContext::build_with_options(
         InlineIfcInput::new(vec![InlineIfcItem::TextSpan {
             source: InlineIfcSourceId(1),
-            text: "MMM".into(),
+            text: text.into(),
             style: Some(InlineIfcStyle {
                 font_size: 12.0,
                 line_height: 1.2,
                 font_weight: 400,
-                brush: [0, 0, 255, 255],
+                brush: color,
                 font_families: vec!["sans-serif".into()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
             }),
         }]),
-        InlineIfcLayoutOptions::new(Some(40.0), true),
+        InlineIfcLayoutOptions::new(Some(size[0].max(40.0)), true),
     );
     let staging_input =
         crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input(
@@ -184,10 +193,7 @@ pub(super) fn blue_text_params() -> TextPassPreparedParams {
     assert!(!staging_input.glyphs.is_empty());
     TextPassPreparedParams {
         staging_input,
-        fragments: vec![TextPassPreparedFragment {
-            origin: [4.0, 4.0],
-            size: [36.0, 24.0],
-        }],
+        fragments: vec![TextPassPreparedFragment { origin, size }],
         scissor_rect: None,
         stencil_clip_id: None,
     }
@@ -207,7 +213,8 @@ fn native_rect_runs_flush_before_foreign_commands() -> Result<(), String> {
         pass_context: pass_context(),
     };
     graph.draw_text(list, text);
-    graph.draw_rect(list, rect([48.0, 0.0], [8.0, 8.0], RED));
+    // Reaches into the text's box, below its glyphs.
+    graph.draw_rect(list, rect([38.0, 20.0], [18.0, 8.0], RED));
     let (pixels, draws, instances) = render_rect_frame(graph, target, gpu)?;
     assert_eq!((draws, instances), (2, 2), "text splits the run");
     // The pending rect must reach the render pass before the text commands:
@@ -225,7 +232,7 @@ fn native_rect_runs_flush_before_foreign_commands() -> Result<(), String> {
         }
     }
     assert!(glyph_pixels > 10, "text must draw over the earlier rect");
-    assert_eq!(pixel(&pixels, SIZE[0], 52, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, SIZE[0], 52, 24), [255, 0, 0, 255]);
     Ok(())
 }
 

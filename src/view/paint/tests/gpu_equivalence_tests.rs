@@ -473,4 +473,5 @@ mod rect_instancing_tests;
 mod scene_pixel_tests;
 mod scene_renderer;
 mod skipped_render_pass_tests;
+mod text_batch_tests;
 mod text_buffer_tests;

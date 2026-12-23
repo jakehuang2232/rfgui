@@ -35,6 +35,16 @@ impl RenderCommandKind for TextureComposites {
             .or_else(|| geometry_defect(composite.params.bounds.iter().chain(quad)))
     }
 
+    fn bounds(composite: &TextureCompositePass) -> Option<Rect> {
+        let [x, y, width, height] = composite.params.bounds;
+        match composite.params.quad_positions {
+            Some(quad) => enclosing(quad.map(|corner| [corner, corner])),
+            None if width > 0.0 && height > 0.0 => Some(Rect::new(x, y, width, height)),
+            // Without a size it covers the whole target.
+            None => None,
+        }
+    }
+
     fn needs_depth_stencil(composite: &TextureCompositePass) -> bool {
         composite.input.pass_context.stencil_clip_id.is_some()
     }
@@ -49,13 +59,7 @@ impl RenderCommandKind for TextureComposites {
         if params.nine_patch.is_none() {
             desc.absorbs |= EffectSet::AFFINE | EffectSet::PROJECTIVE;
         }
-        let [x, y, width, height] = params.bounds;
-        desc.bounds = match params.quad_positions {
-            Some(quad) => enclosing(quad.map(|corner| [corner, corner])),
-            None if width > 0.0 && height > 0.0 => Some(Rect::new(x, y, width, height)),
-            // Without a size it covers the whole target.
-            None => None,
-        };
+        desc.bounds = Self::bounds(composite);
         desc
     }
 
