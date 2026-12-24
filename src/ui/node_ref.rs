@@ -18,6 +18,15 @@ use std::sync::Arc;
 /// rsx! { <Element node_ref={scene.clone()}>...</Element> }
 /// ```
 ///
+/// A handler, timer or mount callback can also act on the node, for example
+/// `scene.focus()` or `scene.scroll_to(0., 0.)`. A focus or selection change
+/// is carried out when the event ends, and scrolling after the next layout. A
+/// ref that is not bound yet gets until the end of the next frame, so a
+/// handler can show an element and focus it. After that the call is ignored.
+///
+/// A ref does not hold the state of its node. A handler reads that through
+/// [`EventMeta::node`](crate::ui::EventMeta::node).
+///
 /// Clones share one handle and compare equal; separate handles never do.
 /// Binding happens when the element commits and does not trigger a render.
 ///
@@ -55,6 +64,15 @@ impl NodeRef {
                 conflict_reported: Cell::new(false),
             }),
         }
+    }
+
+    crate::ui::node_command::node_operations!();
+
+    fn send(&self, action: crate::ui::NodeAction) {
+        crate::ui::push_node_command(crate::ui::NodeCommand {
+            target: crate::ui::CommandTarget::Ref(self.clone()),
+            action,
+        });
     }
 
     pub(crate) fn key_in(&self, owner: &Arc<()>) -> Option<NodeKey> {

@@ -112,60 +112,6 @@ pub fn get_cursor_by_id(
     None
 }
 
-pub(crate) fn select_all_text_by_id(
-    arena: &crate::view::node_arena::NodeArena,
-    root_key: crate::view::node_arena::NodeKey,
-    node_id: u64,
-) -> bool {
-    arena
-        .mutate_element_ref_with_invalidation(root_key, |element, cx| {
-            if element.stable_id() == node_id {
-                if let Some(text_area) = element.as_any_mut().downcast_mut::<TextArea>() {
-                    text_area.select_all();
-                    cx.invalidate(element.local_dirty_flags());
-                    return true;
-                }
-                return false;
-            }
-            let children: Vec<_> = element.children().to_vec();
-            for child_key in children {
-                if select_all_text_by_id(cx.arena(), child_key, node_id) {
-                    return true;
-                }
-            }
-            false
-        })
-        .unwrap_or(false)
-}
-
-pub(crate) fn select_text_range_by_id(
-    arena: &crate::view::node_arena::NodeArena,
-    root_key: crate::view::node_arena::NodeKey,
-    node_id: u64,
-    start: usize,
-    end: usize,
-) -> bool {
-    arena
-        .mutate_element_ref_with_invalidation(root_key, |element, cx| {
-            if element.stable_id() == node_id {
-                if let Some(text_area) = element.as_any_mut().downcast_mut::<TextArea>() {
-                    text_area.select_range(start, end);
-                    cx.invalidate(element.local_dirty_flags());
-                    return true;
-                }
-                return false;
-            }
-            let children: Vec<_> = element.children().to_vec();
-            for child_key in children {
-                if select_text_range_by_id(cx.arena(), child_key, node_id, start, end) {
-                    return true;
-                }
-            }
-            false
-        })
-        .unwrap_or(false)
-}
-
 /// True when `descendant_key` lies in the subtree rooted at `ancestor_key`
 /// (walks via `arena.parent_of`). `root_key` is retained for API compatibility
 /// and used only to bound the search (ancestor must be reachable from it).

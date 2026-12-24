@@ -64,7 +64,7 @@ fn key_down_focus_is_delivered_before_return() {
     let gain = notified.clone();
     let mut view = render(rsx! {
         <Host focusable
-            on_key_down={|e: &mut KeyDownEvent| e.meta.viewport().set_focus(Some(e.meta.target_id()))}
+            on_key_down={|e: &mut KeyDownEvent| e.meta.target().focus()}
             on_focus={move |_: &mut FocusEvent| gain.set(true)}
         />
     });
@@ -83,7 +83,9 @@ fn redirect_during_blur_skips_the_superseded_target() {
             on_focus={move |e: &mut FocusEvent| gain.borrow_mut().push((true,e.meta.target_id(),e.meta.related_target().map(|t| t.id)))}
             on_blur={move |e: &mut BlurEvent| {
                 lose.borrow_mut().push((false,e.meta.target_id(),e.meta.related_target().map(|t| t.id)));
-                e.meta.viewport().set_focus(redirect.get());
+                if let Some(next) = redirect.get().and_then(|id| e.meta.node(id)) {
+                    next.focus();
+                }
             }}
         >
             <Host focusable /><Host focusable /><Host focusable />
@@ -196,7 +198,7 @@ fn queued_refs_follow_the_current_binding_and_stale_requests_do_not_blur() {
     let target = NodeRef::new();
     let requested = target.clone();
     let mut view = render(rsx! {
-        <Host on_key_up={move |e: &mut KeyUpEvent| e.meta.viewport().request_focus(&requested)}>
+        <Host on_key_up={move |_:&mut KeyUpEvent| requested.focus()}>
             <Host focusable node_ref={target.clone()} />
         </Host>
     });
@@ -227,8 +229,8 @@ fn focus_redirect_cycle_terminates_and_later_requests_work() {
     let log = count.clone();
     let mut view = render(rsx! {
         <Host on_focus={move |_: &mut FocusEvent| log.set(log.get()+1)}>
-            <Host focusable node_ref={left.clone()} on_focus={move |e: &mut FocusEvent| e.meta.viewport().request_focus(&to_right)} />
-            <Host focusable node_ref={right.clone()} on_focus={move |e: &mut FocusEvent| e.meta.viewport().request_focus(&to_left)} />
+            <Host focusable node_ref={left.clone()} on_focus={move |_:&mut FocusEvent| to_right.focus()} />
+            <Host focusable node_ref={right.clone()} on_focus={move |_:&mut FocusEvent| to_left.focus()} />
         </Host>
     });
     assert!(view.request_focus(&left));
@@ -245,7 +247,7 @@ fn full_reset_cannot_be_undone_by_a_blur_handler() {
     let mut view = render(rsx! {
         <Host focusable on_focus={move |_: &mut FocusEvent| log.set(log.get()+1)}
               on_blur={|e: &mut BlurEvent| {
-                  e.meta.viewport().set_focus(Some(e.meta.target_id()));
+                  e.meta.target().focus();
                   e.meta.viewport().acquire_keyboard_capture(e.meta.target_id());
               }} />
     });
@@ -297,11 +299,10 @@ fn focus_request_batch_uses_last_valid_target_and_skips_intermediate_notificatio
     let log = Rc::new(RefCell::new(Vec::new()));
     let notified = log.clone();
     let mut view = render(rsx! {
-        <Host on_key_down={move |e: &mut KeyDownEvent| {
-            let mut viewport = e.meta.viewport();
-            viewport.request_focus(&first);
-            viewport.request_focus(&last);
-            viewport.request_focus(&missing);
+        <Host on_key_down={move |_: &mut KeyDownEvent| {
+            first.focus();
+            last.focus();
+            missing.focus();
         }} on_focus={move |e: &mut FocusEvent| notified.borrow_mut().push(e.meta.target_id())}>
             <Host focusable node_ref={left} />
             <Host focusable node_ref={right.clone()} />

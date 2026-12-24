@@ -21,6 +21,13 @@ impl NodeArena {
         (self.node_ref(key) == Some(node_ref)).then_some(key)
     }
 
+    pub(crate) fn find_node(&self, target: &crate::ui::CommandTarget) -> Option<NodeKey> {
+        match target {
+            crate::ui::CommandTarget::Ref(node_ref) => self.resolve_node_ref(node_ref),
+            crate::ui::CommandTarget::Id(id) => self.contains_key(*id).then_some(*id),
+        }
+    }
+
     pub(crate) fn node_ref(&self, key: NodeKey) -> Option<&NodeRef> {
         self.slots.get(key)?.node_ref.as_ref()
     }

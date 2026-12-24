@@ -191,7 +191,7 @@ where
                         on_key_down={key_down}
                         on_change={text_change}
                         on_blur={blur}
-                        on_focus={|event| event.target.select_all()}
+                        on_focus={|event| event.meta.target().select_all()}
                     />
                 </Element>
                 <Button

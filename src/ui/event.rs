@@ -113,7 +113,7 @@ pub struct ViewportPointerState {
     pub target: Option<EventMetaSnapshot>,
 }
 
-/// Scroll alignment requested by [`EventCommand::ScrollIntoView`].
+/// Where `scroll_into_view` puts the node.
 /// Matches the DOM `ScrollLogicalPosition` options used by
 /// `Element.scrollIntoView`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -130,16 +130,14 @@ pub enum ScrollAlignment {
     End,
 }
 
-/// Options for [`EventCommand::ScrollIntoView`].
+/// Options for `scroll_into_view` on a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScrollIntoViewOptions {
     /// Block-axis (vertical) alignment.
     pub block: ScrollAlignment,
     /// Inline-axis (horizontal) alignment.
     pub inline: ScrollAlignment,
-    /// Animate the scroll rather than jumping. Engine honours this when
-    /// a scroll transition plugin is available; otherwise the action
-    /// completes instantly.
+    /// Animate the scroll rather than jumping.
     pub smooth: bool,
 }
 
@@ -168,27 +166,12 @@ impl DispatchOutcome {
 /// event finishes bubbling.
 #[derive(Clone, Debug)]
 pub enum EventCommand {
-    SetFocus(Option<NodeId>),
-    /// Resolve the binding against the receiving viewport after bubbling.
-    FocusRef(crate::ui::NodeRef),
     SetCursor(Option<Cursor>),
-    SelectTextRangeAll(NodeId),
-    SelectTextRange {
-        target_id: NodeId,
-        start: usize,
-        end: usize,
-    },
     // --- Sprint 5 command additions ---
     /// Ask the runner to schedule another redraw.
     RequestRedraw,
     /// Write text to the host clipboard.
     WriteClipboard(String),
-    /// Scroll the given node into view inside its nearest scrollable
-    /// ancestor.
-    ScrollIntoView {
-        target_id: NodeId,
-        options: ScrollIntoViewOptions,
-    },
     /// Acquire (`Some(node_id)`) or release (`None`) the keyboard capture.
     /// While captured, all key events route to that node regardless of
     /// focus (used for modal overlays, tooltips absorbing Esc, …).
@@ -404,6 +387,22 @@ impl<'d> EventMeta<'d> {
             )
         };
         self.rebind(EventTarget::snapshot(id, bounds, local_bounds))
+    }
+
+    /// Another node of the viewport, to read from or act on. Takes a
+    /// `&NodeRef`, or an ID obtained during this event, such as one from
+    /// [`Self::composed_path`] or `roving_items`. `None` when the viewport has
+    /// no such node.
+    ///
+    /// ```ignore
+    /// if let Some(list) = event.meta.node(&list_ref) {
+    ///     let at_end = list.scroll_offset().1 >= list.max_scroll_offset().1;
+    /// }
+    /// ```
+    pub fn node(&self, node: impl Into<super::NodeHandle>) -> Option<EventTarget<'_>> {
+        let scene = self.scene?;
+        let key = scene.arena().find_node(&node.into().0)?;
+        Some(super::node_id::target_from_scene(scene, key))
     }
 
     pub fn target_id(&self) -> NodeId {
@@ -668,13 +667,6 @@ impl<'d> EventMeta<'d> {
     pub(crate) fn take_viewport_listener_actions(&mut self) -> Vec<EventCommand> {
         std::mem::take(&mut self.state.borrow_mut().viewport_listener_actions)
     }
-
-    pub(crate) fn text_selection_target(&self, target_id: NodeId) -> TextSelectionTarget {
-        TextSelectionTarget {
-            state: self.state.clone(),
-            target_id,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -699,22 +691,6 @@ impl EventViewport {
             .push(EventCommand::SetCursor(cursor));
     }
 
-    /// Request focus for a bound host in this viewport. Invalid refs are ignored.
-    pub fn request_focus(&mut self, target: &crate::ui::NodeRef) {
-        self.state
-            .borrow_mut()
-            .viewport_listener_actions
-            .push(EventCommand::FocusRef(target.clone()));
-    }
-
-    /// The raw ID must come from this event's viewport. Use a ref across callbacks.
-    pub fn set_focus(&mut self, node_id: Option<NodeId>) {
-        self.state
-            .borrow_mut()
-            .viewport_listener_actions
-            .push(EventCommand::SetFocus(node_id));
-    }
-
     /// Request another redraw after this event finishes.
     pub fn request_redraw(&mut self) {
         self.push_action(EventCommand::RequestRedraw);
@@ -724,12 +700,6 @@ impl EventViewport {
     /// after dispatch completes.
     pub fn write_clipboard(&mut self, text: impl Into<String>) {
         self.push_action(EventCommand::WriteClipboard(text.into()));
-    }
-
-    /// Scroll the given node into view inside its nearest scrollable
-    /// ancestor, using `options` for alignment / smoothness.
-    pub fn scroll_into_view(&mut self, target_id: NodeId, options: ScrollIntoViewOptions) {
-        self.push_action(EventCommand::ScrollIntoView { target_id, options });
     }
 
     /// Take keyboard capture for `node_id`. All subsequent key events
@@ -1157,44 +1127,9 @@ pub struct FocusEvent<'d> {
     pub reason: FocusReason,
 }
 
-#[derive(Clone)]
-pub struct TextSelectionTarget {
-    state: Rc<RefCell<EventMetaState>>,
-    target_id: NodeId,
-}
-
-impl fmt::Debug for TextSelectionTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TextSelectionTarget")
-            .field("target_id", &self.target_id)
-            .finish()
-    }
-}
-
-impl TextSelectionTarget {
-    pub fn select_all(&mut self) {
-        self.state
-            .borrow_mut()
-            .viewport_listener_actions
-            .push(EventCommand::SelectTextRangeAll(self.target_id));
-    }
-
-    pub fn select_range(&mut self, start: usize, end: usize) {
-        self.state
-            .borrow_mut()
-            .viewport_listener_actions
-            .push(EventCommand::SelectTextRange {
-                target_id: self.target_id,
-                start,
-                end,
-            });
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct TextAreaFocusEvent<'d> {
     pub meta: EventMeta<'d>,
-    pub target: TextSelectionTarget,
 }
 
 #[derive(Debug, Clone)]

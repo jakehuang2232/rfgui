@@ -162,7 +162,7 @@ impl Drop for StateBatch {
         BATCH_DEPTH.set(BATCH_DEPTH.with(Cell::get) - 1);
         if BATCH_DEPTH.with(Cell::get) == 0 && !std::thread::panicking() {
             flush_state_updates();
-            if peek_state_dirty().has_any() || has_redraw_action() {
+            if peek_state_dirty().has_any() || has_frame_request() {
                 request_state_wakeup();
             }
         }
@@ -184,7 +184,7 @@ impl Drop for StateFrame {
         FRAME_DEPTH.set(FRAME_DEPTH.with(Cell::get) - 1);
         if FRAME_DEPTH.with(Cell::get) == 0
             && !std::thread::panicking()
-            && (peek_state_dirty().has_any() || has_redraw_action())
+            && (peek_state_dirty().has_any() || has_frame_request())
         {
             request_state_wakeup();
         }

@@ -254,7 +254,7 @@ fn shortcut_focus_uses_the_receiving_viewport_and_reports_reason() {
             &*e.meta.composed_path(),
             &[e.meta.target_id(), e.meta.current_target_id()]
         );
-        e.meta.viewport().request_focus(&request);
+        request.focus();
     });
     mount(
         &mut v,
@@ -280,7 +280,7 @@ fn duplicate_commands_are_deterministic_and_listener_redirect_cannot_replay() {
     mount(
         &mut v,
         rsx! {<Host shortcuts={bindings}>
-            <Host focusable auto_focus on_key_down={move |e:&mut KeyDownEvent| e.meta.viewport().request_focus(&dest)}/>
+            <Host focusable auto_focus on_key_down={move |_:&mut KeyDownEvent| dest.focus()}/>
             <Host focusable node_ref={next.clone()}/>
         </Host>},
     );
@@ -311,9 +311,7 @@ fn multiline_escape_arms_tab_escape_and_reaches_dialog_shortcut() {
 fn held_command_cannot_type_after_focus_redirect() {
     let next = NodeRef::new();
     let dest = next.clone();
-    let map = ShortcutMap::new().bind(Shortcut::plain(Key::KeyK), move |e| {
-        e.meta.viewport().request_focus(&dest)
-    });
+    let map = ShortcutMap::new().bind(Shortcut::plain(Key::KeyK), move |_| dest.focus());
     let mut v = Viewport::new();
     mount(
         &mut v,

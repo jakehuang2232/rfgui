@@ -496,7 +496,6 @@ impl EventTarget for TextArea {
         {
             let mut focus_event = TextAreaFocusEvent {
                 meta: event.meta.clone(),
-                target: event.meta.text_selection_target(self_key),
             };
             for handler in &self.on_focus_handlers {
                 handler.call(&mut focus_event);

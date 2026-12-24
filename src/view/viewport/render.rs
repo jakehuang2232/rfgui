@@ -755,6 +755,7 @@ impl Viewport {
             && self.frame.frame_state.is_none()
             && self.transitions.transition_claims.is_empty()
             && !crate::view::base_component::transition_requests_pending()
+            && !crate::ui::has_node_commands()
         {
             return false;
         }
@@ -833,6 +834,7 @@ impl Viewport {
         // Placement may have hidden a previously focused or captured subtree.
         self.focus.reveal_scrolled = false;
         self.sync_interaction();
+        self.run_node_commands_after_layout();
         self.reveal_focus();
         self.reveal_active_descendants();
         // A reveal after placement dirties the scroll owner's placement.

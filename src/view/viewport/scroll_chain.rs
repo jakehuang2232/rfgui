@@ -67,7 +67,7 @@ impl Viewport {
         })
     }
 
-    fn cancel_active_scroll_track(&mut self, id: TrackTarget, axis: ScrollAxis) -> bool {
+    pub(super) fn cancel_active_scroll_track(&mut self, id: TrackTarget, axis: ScrollAxis) -> bool {
         if self
             .transitions
             .scroll_transition_plugin

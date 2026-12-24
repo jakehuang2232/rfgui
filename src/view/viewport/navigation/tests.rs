@@ -127,7 +127,7 @@ fn cancellation_claim_and_explicit_requests_win_but_propagation_alone_does_not()
             <Host on_key_down={move |e:&mut KeyDownEvent| match mode {
                 0 => e.meta.prevent_default(),
                 1 => e.meta.mark_handled(),
-                2 => e.meta.viewport().request_focus(&to),
+                2 => to.focus(),
                 _ => e.meta.stop_propagation(),
             }}>
                 <Host focusable/><Host focusable node_ref={last.clone()}/>

@@ -155,7 +155,7 @@ fn keyboard_redirect_reveals_the_final_target_through_both_scrollports_once() {
     let mut v = mount(rsx! {
         <Host style={{width:Length::px(140.),height:Length::px(100.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
             <Host style={{width:Length::px(140.), layout:Layout::flow().column()}}>
-                <Host focusable on_focus={move |e:&mut FocusEvent|e.meta.viewport().request_focus(&dest)}
+                <Host focusable on_focus={move |_:&mut FocusEvent|dest.focus()}
                     style={{width:Length::px(130.),height:Length::px(180.)}} />
                 <Host style={{width:Length::px(120.), height:Length::px(60.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
                     <Host style={{width:Length::px(120.),layout:Layout::flow().column()}}>

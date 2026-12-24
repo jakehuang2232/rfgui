@@ -343,7 +343,7 @@ impl Viewport {
             return false;
         }
         let arena = &self.scene.node_arena;
-        let stable = {
+        {
             let Some(node) = arena.get(id.key) else {
                 return false;
             };
@@ -355,16 +355,8 @@ impl Viewport {
             {
                 return false;
             }
-            node.element.stable_id()
-        };
-        // Start at the validated slot, never search another root by stable ID.
-        if !crate::view::base_component::select_text_range_by_id(
-            arena, id.key, stable, anchor, focus,
-        ) {
-            return false;
         }
-        self.request_redraw();
-        true
+        self.select_text(id.key, |area| area.select_range(anchor, focus))
     }
 
     /// Resolve an adapter's action against live ownership and interaction

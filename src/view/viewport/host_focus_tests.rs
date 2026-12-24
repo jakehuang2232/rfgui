@@ -69,7 +69,7 @@ fn host_events_release_input_once_and_block_background_redirects() {
                 on_focus={move |e: &mut FocusEvent| gain.borrow_mut().push(e.reason)}
                 on_blur={move |e: &mut BlurEvent| {
                     loss.borrow_mut().push(e.reason);
-                    e.meta.viewport().request_focus(&redirect);
+                    redirect.focus();
                     e.meta.viewport().acquire_keyboard_capture(e.meta.target_id());
                 }} />
             <Host focusable node_ref={other.clone()} />
@@ -119,7 +119,7 @@ fn host_events_release_input_once_and_block_background_redirects() {
 fn deactivation_preserves_selection_and_cancels_unconfirmed_text() {
     let mut view = mount(rsx! {
         <TextArea auto_focus content={"abcdef"}
-            on_focus={|e: &mut TextAreaFocusEvent| e.target.select_all()}
+            on_focus={|e: &mut TextAreaFocusEvent| e.meta.target().select_all()}
             on_blur={|_: &mut BlurEvent| panic!("temporary deactivation isn't an edit submission")}
             style={{width:Length::px(300.),height:Length::px(40.)}}/>
     });

@@ -276,11 +276,13 @@ fn disabled_hit_does_not_blur_or_activate_the_parent() {
 }
 
 #[test]
-fn explicit_clear_even_without_previous_focus_suppresses_pointer_default() {
+fn blur_on_pointer_down_is_not_undone_by_the_pointer_default() {
     let mut v = mount(rsx! {
         <Host focusable style={{width:Length::px(120.),height:Length::px(80.)}}
-            on_pointer_down={|e: &mut PointerDownEvent| e.meta.viewport().set_focus(None)}/>
+            on_pointer_down={|e: &mut PointerDownEvent| e.meta.current_target().blur()}/>
     });
+    let target = root(&v);
+    v.set_focused_node_id(Some(target));
     assert!(down(&mut v));
     assert_eq!(v.focused_node_id(), None);
 }
@@ -374,7 +376,7 @@ fn explicit_click_focus_is_programmatic_and_reveals_the_target() {
     let mut v = mount(
         rsx! {<Host style={{width:Length::px(140.),height:Length::px(60.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
             <Host style={{height:Length::px(50.),width:Length::px(130.)}}
-                on_click={move |e:&mut ClickEvent|e.meta.viewport().request_focus(&dest)}/>
+                on_click={move |_:&mut ClickEvent|dest.focus()}/>
             <Host style={{height:Length::px(190.)}}/>
             <Host focusable node_ref={next.clone()} style={{height:Length::px(32.),width:Length::px(130.)}}
                 on_focus={move |e:&mut FocusEvent|got.set(Some(e.reason))}/>

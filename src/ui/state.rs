@@ -20,7 +20,8 @@ use std::rc::{Rc, Weak};
 mod viewport_runtime;
 use viewport_runtime::*;
 pub(crate) use viewport_runtime::{
-    RuntimeId, ViewportRuntime, current_asset_loader, drain_actions, providers,
+    RuntimeId, ViewportRuntime, current_asset_loader, defer_node_commands, drain_actions,
+    has_node_commands, providers, push_node_command, take_node_commands,
 };
 mod dependencies;
 use dependencies::{ChangedState, StateTargetId};
@@ -2029,7 +2030,7 @@ where
         *slot.borrow_mut() = Some(Rc::new(callback));
     });
     WAKE_REQUESTED.set(false);
-    if peek_state_dirty().has_any() || has_redraw_action() {
+    if peek_state_dirty().has_any() || has_frame_request() {
         request_state_wakeup();
     }
 }

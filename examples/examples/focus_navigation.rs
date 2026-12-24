@@ -197,9 +197,7 @@ fn main() {
     let target = name_ref.clone();
     let form = Form {
         name_ref,
-        commands: ShortcutMap::new().bind(Shortcut::primary(Key::KeyK), move |event| {
-            event.meta.viewport().request_focus(&target);
-        }),
+        commands: ShortcutMap::new().bind(Shortcut::primary(Key::KeyK), move |_| target.focus()),
         name: Binding::new(String::new()),
         email: Binding::new(String::new()),
     };

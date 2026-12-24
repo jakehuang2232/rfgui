@@ -608,8 +608,8 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
                         id
                     })
             };
-            if let Some(id) = target {
-                event.meta.viewport().set_focus(Some(id));
+            if let Some(target) = target.and_then(|id| event.meta.node(id)) {
+                target.focus();
             }
         }
         event.meta.mark_handled();

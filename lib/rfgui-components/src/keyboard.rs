@@ -1,5 +1,5 @@
 use rfgui::platform::Key;
-use rfgui::ui::{KeyDownEvent, NodeId};
+use rfgui::ui::{EventTarget, KeyDownEvent, NodeId};
 
 /// Only a focused control owns unmodified navigation keys.
 pub(crate) fn control_key(event: &KeyDownEvent) -> Option<Key> {
@@ -43,7 +43,7 @@ pub(crate) fn move_group(event: &mut KeyDownEvent, vertical: bool, wrap: bool) {
     };
     let Some(dest) = dest else { return };
     if target != dest {
-        event.meta.viewport().set_focus(Some(dest));
+        event.meta.node(dest).inspect(EventTarget::focus);
     }
     event.meta.mark_handled();
     event.meta.stop_propagation();

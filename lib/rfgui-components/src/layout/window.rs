@@ -398,9 +398,7 @@ fn WindowView(
             if event.pointer.pointer_type == rfgui::platform::PointerType::Touch {
                 event.meta.request_pointer_capture();
             }
-            event
-                .viewport
-                .set_focus(Some(event.meta.current_target_id()));
+            event.meta.current_target().focus();
             let (start_x, start_y) = current_position;
             interaction.set(WindowInteraction::Dragging {
                 start_mouse_x: event.pointer.viewport_x,
@@ -423,9 +421,7 @@ fn WindowView(
             if event.pointer.pointer_type == rfgui::platform::PointerType::Touch {
                 event.meta.request_pointer_capture();
             }
-            event
-                .viewport
-                .set_focus(Some(event.meta.current_target_id()));
+            event.meta.current_target().focus();
             event.viewport.set_cursor(Some(edge.cursor()));
             let (start_x, start_y) = current_position;
             let (start_width, start_height) = size.get_committed();

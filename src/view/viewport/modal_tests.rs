@@ -342,7 +342,7 @@ fn modal_rejects_background_redirects_and_custom_navigation() {
                 <Host focusable node_ref={origin.clone()}/>
                 <Host modal>
                     <Host focusable node_ref={field.clone()}
-                        on_focus={move |e:&mut FocusEvent|e.meta.viewport().request_focus(&redirect)}/>
+                        on_focus={move |_:&mut FocusEvent|redirect.focus()}/>
                 </Host>
             </Host>
         },

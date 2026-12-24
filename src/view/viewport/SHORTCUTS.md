@@ -15,9 +15,7 @@ use rfgui::{
 let search = use_node_ref();
 let dest = search.clone();
 let commands = ShortcutMap::new()
-    .bind(Shortcut::primary(Key::KeyK), move |e| {
-        e.meta.viewport().request_focus(&dest);
-    })
+    .bind(Shortcut::primary(Key::KeyK), move |_| dest.focus())
     .bind(Shortcut::new(Key::F3, Modifiers::SHIFT).repeatable(), |_| {
         // 移到上一筆搜尋結果。
     });

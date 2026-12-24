@@ -1441,87 +1441,16 @@ impl Viewport {
         actions: Vec<EventCommand>,
         reason: crate::ui::FocusReason,
     ) {
-        let mut selection_changed = false;
         for action in actions {
             match action {
-                EventCommand::SetFocus(node_id) => {
-                    self.queue_focus(node_id, reason);
-                }
-                EventCommand::FocusRef(handle) => {
-                    if let Some(key) = self.scene.node_arena.resolve_node_ref(&handle) {
-                        self.queue_focus(Some(key), reason);
-                    }
-                }
                 EventCommand::SetCursor(cursor) => {
                     self.set_cursor(cursor);
-                }
-                EventCommand::SelectTextRangeAll(target_id) => {
-                    if !self.scene.node_arena.interactive(target_id) {
-                        continue;
-                    }
-                    let root_keys = self.scene.ui_root_keys.clone();
-                    let stable_id = self
-                        .scene
-                        .node_arena
-                        .get(target_id)
-                        .map(|n| n.element.stable_id())
-                        .unwrap_or(0);
-                    for &root_key in root_keys.iter().rev() {
-                        if crate::view::base_component::select_all_text_by_id(
-                            &self.scene.node_arena,
-                            root_key,
-                            stable_id,
-                        ) {
-                            selection_changed = true;
-                            break;
-                        }
-                    }
-                }
-                EventCommand::SelectTextRange {
-                    target_id,
-                    start,
-                    end,
-                } => {
-                    if !self.scene.node_arena.interactive(target_id) {
-                        continue;
-                    }
-                    let root_keys = self.scene.ui_root_keys.clone();
-                    let stable_id = self
-                        .scene
-                        .node_arena
-                        .get(target_id)
-                        .map(|n| n.element.stable_id())
-                        .unwrap_or(0);
-                    for &root_key in root_keys.iter().rev() {
-                        if crate::view::base_component::select_text_range_by_id(
-                            &self.scene.node_arena,
-                            root_key,
-                            stable_id,
-                            start,
-                            end,
-                        ) {
-                            selection_changed = true;
-                            break;
-                        }
-                    }
                 }
                 EventCommand::RequestRedraw => {
                     self.request_redraw();
                 }
                 EventCommand::WriteClipboard(text) => {
                     self.set_clipboard_text(text);
-                }
-                EventCommand::ScrollIntoView { target_id, options } => {
-                    let root_keys = self.scene.ui_root_keys.clone();
-                    let scrolled = crate::view::viewport::dispatch::scroll_into_view_impl(
-                        &self.scene.node_arena,
-                        &root_keys,
-                        target_id,
-                        options,
-                    );
-                    if scrolled {
-                        self.request_redraw();
-                    }
                 }
                 EventCommand::KeyboardCapture(node_id) => {
                     self.set_keyboard_capture(node_id);
@@ -1576,9 +1505,7 @@ impl Viewport {
                 }
             }
         }
-        if selection_changed {
-            self.request_redraw();
-        }
+        self.run_node_commands(reason);
     }
 
     pub fn set_selects(&mut self, selects: Vec<u64>) {
@@ -2180,15 +2107,11 @@ pub fn dispatch_scroll_from_hit_test(
 
 /// Scroll `target_key` into view inside its nearest scrollable ancestor.
 /// Returns `true` when a scrollable ancestor was found and a non-zero
-/// delta applied. Currently implements DOM `ScrollAlignment::Nearest`
-/// for both axes regardless of `options.block` / `options.inline` —
-/// Start / Center / End variants are recognised but fall back to
-/// Nearest until a future pass computes precise alignment deltas.
+/// delta applied. Scrolls as little as it takes.
 pub(crate) fn scroll_into_view_impl(
     arena: &crate::view::node_arena::NodeArena,
     _root_keys: &[crate::view::node_arena::NodeKey],
     target_key: crate::view::node_arena::NodeKey,
-    options: crate::ui::ScrollIntoViewOptions,
 ) -> bool {
     let state = arena.interaction_state(target_key);
     if !state.visible || state.inert {
@@ -2200,7 +2123,7 @@ pub(crate) fn scroll_into_view_impl(
     else {
         return false;
     };
-    scroll_rect_into_view_from(arena, target_key, target_rect, options, true, false)
+    scroll_rect_into_view_from(arena, target_key, target_rect, true, false)
 }
 
 /// Scrolls `target_key`'s scroll containers until `target_rect`, in the
@@ -2209,7 +2132,6 @@ pub(crate) fn scroll_rect_into_view_from(
     arena: &crate::view::node_arena::NodeArena,
     target_key: crate::view::node_arena::NodeKey,
     target_rect: crate::ui::Rect,
-    options: crate::ui::ScrollIntoViewOptions,
     include_target: bool,
     reveal_all_ancestors: bool,
 ) -> bool {
@@ -2224,7 +2146,6 @@ pub(crate) fn scroll_rect_into_view_from(
     };
     let mut rect = target_rect;
     let mut scrolled = false;
-    let _ = options; // Start/Center/End: future work.
 
     while let Some(scroller_key) = current {
         current = arena.scroll_parent(scroller_key);
@@ -2266,7 +2187,7 @@ pub(crate) fn scroll_rect_into_view_from(
     scrolled
 }
 
-fn nearest_scroll_delta(
+pub(super) fn nearest_scroll_delta(
     target_rect: crate::ui::Rect,
     scroller_rect: crate::ui::Rect,
 ) -> (f32, f32) {

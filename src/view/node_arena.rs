@@ -26,6 +26,7 @@ mod interaction;
 mod modal;
 mod mutation_history;
 mod roving;
+mod scroll_extent;
 pub(crate) use child_watch::{ChildWatch, LONG_LIST};
 pub use interaction::InteractionProperties;
 pub(crate) use interaction::is_interaction_prop;
@@ -34,6 +35,7 @@ mod render_changes;
 mod viewport_space;
 
 pub(crate) use node_ref_binding::{NODE_REF_PROP, node_ref_from_prop};
+pub(crate) use scroll_extent::ScrollExtent;
 
 use crate::rare::Rare;
 use crate::view::base_component::{DirtyFlags, ElementTrait, PlacementSkipFailureReason};
@@ -473,6 +475,9 @@ pub struct NodeArena {
     /// element callback. Stable-id lookup may trust the wrapper index only for
     /// these explicitly tracked transient placeholders.
     taken_depths: RefCell<FxHashMap<NodeKey, u32>>,
+    /// The scroll extent of the node taken last to be mutated in place, which
+    /// is how handlers run.
+    taken_scroll_extent: Cell<Option<(NodeKey, ScrollExtent)>>,
     /// Physical pixels per logical pixel of the viewport laying the nodes
     /// out; `None` until one does.
     device_scale: Option<f32>,
@@ -1764,6 +1769,7 @@ impl NodeArena {
         f: impl FnOnce(&mut Box<dyn ElementTrait>, &mut RefInvalidationContext<'_>) -> R,
     ) -> Option<R> {
         let result = self.with_element_taken_ref(key, |element, arena| {
+            arena.note_taken_scroll_extent(key, element.as_ref());
             let mut cx = RefInvalidationContext { arena, key };
             f(element, &mut cx)
         });
@@ -1781,7 +1787,8 @@ impl NodeArena {
         key: NodeKey,
         dispatch: impl FnOnce(&mut dyn ElementTrait),
     ) -> bool {
-        let Some((before, after)) = self.with_element_taken_ref(key, |element, _| {
+        let Some((before, after)) = self.with_element_taken_ref(key, |element, arena| {
+            arena.note_taken_scroll_extent(key, element.as_ref());
             let before = element.local_dirty_flags();
             dispatch(element.as_mut());
             (before, element.local_dirty_flags())

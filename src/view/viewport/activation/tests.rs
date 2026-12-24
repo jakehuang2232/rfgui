@@ -122,7 +122,7 @@ fn listener_veto_on_either_edge_and_focus_redirect_win_over_activation() {
             <Host on_key_down={move |e:&mut KeyDownEvent| match mode {
                 0 => e.meta.prevent_default(),
                 1 => e.meta.mark_handled(),
-                2 => e.meta.viewport().request_focus(&destination),
+                2 => destination.focus(),
                 _ => e.meta.stop_propagation(),
             }}
             on_key_up={move |e:&mut KeyUpEvent| match mode {
@@ -153,7 +153,7 @@ fn click_listener_can_move_focus_once_with_keyboard_reason() {
     let mut v = mount(rsx! {
         <Host>
             <Host focusable auto_focus keyboard_activation={KeyboardActivation::Button}
-                on_click={move |e:&mut ClickEvent| e.meta.viewport().request_focus(&destination)}/>
+                on_click={move |_:&mut ClickEvent| destination.focus()}/>
             <Host focusable node_ref={other.clone()} keyboard_activation={KeyboardActivation::RepeatButton}
                 on_focus={move |e:&mut FocusEvent| observed.borrow_mut().push(e.reason)}
                 on_click={|_:&mut ClickEvent| panic!("repeat transferred to new focus")}/>

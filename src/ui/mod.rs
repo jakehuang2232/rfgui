@@ -11,6 +11,9 @@ pub use focus::{FocusRing, InputModality, KeyboardActivation, RovingFocus};
 mod node_id;
 mod semantics;
 pub use semantics::{AdjustHandler, Adjustment, SemanticText, Semantics};
+mod node_command;
+pub use node_command::NodeHandle;
+pub(crate) use node_command::{CommandTarget, NodeAction, NodeCommand};
 mod node_ref;
 mod scroll_window;
 pub use scroll_window::{VerticalScrollWindow, use_fixed_rows, use_measured_rows};
@@ -41,4 +44,7 @@ pub use rfgui_rsx::{component, props, rsx};
 pub use rsx_tree::*;
 pub use runtime::*;
 pub use state::*;
+pub(crate) use state::{
+    defer_node_commands, has_node_commands, push_node_command, take_node_commands,
+};
 pub use use_viewport::{ViewportAction, ViewportHandle, drain_viewport_actions, use_viewport};

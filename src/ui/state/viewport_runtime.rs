@@ -54,6 +54,37 @@ pub(super) fn has_redraw_action() -> bool {
         .contains(&crate::ui::ViewportAction::RequestRedraw)
 }
 
+/// Queues an operation on a node of the running viewport. A thread without
+/// one has no node to act on.
+pub(crate) fn push_node_command(command: crate::ui::NodeCommand) {
+    let runtime = active();
+    if runtime.id.0 != 0 && !runtime.closed.get() {
+        runtime.node_commands.borrow_mut().push(command);
+        request_state_wakeup();
+    }
+}
+
+pub(crate) fn take_node_commands() -> Vec<crate::ui::NodeCommand> {
+    active().node_commands.take()
+}
+
+/// Puts back commands that wait for the next layout, ahead of newer ones.
+pub(crate) fn defer_node_commands(mut commands: Vec<crate::ui::NodeCommand>) {
+    let runtime = active();
+    let mut queue = runtime.node_commands.borrow_mut();
+    commands.append(&mut queue);
+    *queue = commands;
+}
+
+pub(crate) fn has_node_commands() -> bool {
+    !active().node_commands.borrow().is_empty()
+}
+
+/// Whether anything queued needs a frame, besides changed state.
+pub(super) fn has_frame_request() -> bool {
+    has_redraw_action() || has_node_commands()
+}
+
 pub(crate) fn drain_actions() -> Vec<crate::ui::ViewportAction> {
     active().actions.take()
 }
@@ -187,6 +218,7 @@ macro_rules! runtime_fields {
             pub(super) closed: Cell<bool>,
             pub(super) timers: Timers,
             actions: RefCell<Vec<crate::ui::ViewportAction>>,
+            node_commands: RefCell<Vec<crate::ui::NodeCommand>>,
             pub(crate) providers: Rc<crate::ui::context::Providers>,
             $($(#[$attr])* $name: $ty,)*
         }

@@ -173,6 +173,22 @@ impl<'a> EventTarget<'a> {
         }
     }
 
+    // ---- Operations --------------------------------------------------------
+    //
+    // Carried out by the viewport once the event has been delivered. A target
+    // without a scene has no viewport to act on and ignores them.
+
+    crate::ui::node_command::node_operations!();
+
+    fn send(&self, action: crate::ui::NodeAction) {
+        if self.scene.is_some() {
+            crate::ui::push_node_command(crate::ui::NodeCommand {
+                target: crate::ui::CommandTarget::Id(self.id),
+                action,
+            });
+        }
+    }
+
     // ---- Lazy accessors ----------------------------------------------------
     //
     // All of these return a safe default when `scene` is `None` (synthetic
@@ -338,6 +354,23 @@ impl<'a> EventTarget<'a> {
         s
     }
 
+    /// How far the content of this node is scrolled, in logical pixels.
+    pub fn scroll_offset(&self) -> (f32, f32) {
+        self.scroll_extent().offset
+    }
+
+    /// The largest [`Self::scroll_offset`]. Zero along an axis that does not
+    /// scroll.
+    pub fn max_scroll_offset(&self) -> (f32, f32) {
+        self.scroll_extent().max
+    }
+
+    fn scroll_extent(&self) -> crate::view::node_arena::ScrollExtent {
+        self.scene
+            .map(|scene| scene.arena().scroll_extent(self.id))
+            .unwrap_or_default()
+    }
+
     /// `true` if the node is marked disabled. Convenience over `state().disabled`.
     #[inline]
     pub fn disabled(&self) -> bool {
@@ -449,7 +482,7 @@ impl<'a> Iterator for AncestorIter<'a> {
     }
 }
 
-fn target_from_scene(scene: &DispatchScene, key: NodeId) -> EventTarget<'_> {
+pub(super) fn target_from_scene(scene: &DispatchScene, key: NodeId) -> EventTarget<'_> {
     let arena = scene.arena();
     let (bounds, local_bounds) = arena
         .get(key)

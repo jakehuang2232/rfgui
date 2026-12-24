@@ -16,6 +16,7 @@ mod composite_layer_geometry;
 mod compositor_sync;
 mod contacts;
 mod gestures;
+mod node_commands;
 mod scroll_chain;
 pub use gestures::GestureConfig;
 mod debug;

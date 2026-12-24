@@ -322,7 +322,6 @@ impl TextArea {
             arena,
             self_key,
             crate::ui::Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height),
-            crate::ui::ScrollIntoViewOptions::default(),
             false,
             true,
         )

@@ -243,12 +243,7 @@ impl Viewport {
                     {
                         break;
                     }
-                    if dispatch::scroll_into_view_impl(
-                        arena,
-                        &self.scene.ui_root_keys,
-                        key,
-                        Default::default(),
-                    ) {
+                    if dispatch::scroll_into_view_impl(arena, &self.scene.ui_root_keys, key) {
                         changed = true;
                     }
                     break;
@@ -287,7 +282,7 @@ impl Viewport {
         rect.y -= outset;
         rect.width += 2. * outset;
         rect.height += 2. * outset;
-        if dispatch::scroll_rect_into_view_from(arena, key, rect, Default::default(), false, true) {
+        if dispatch::scroll_rect_into_view_from(arena, key, rect, false, true) {
             self.focus.reveal_scrolled = true;
             self.frame.pointer_hover_resync_pending = true;
             self.sync_ime_geometry();

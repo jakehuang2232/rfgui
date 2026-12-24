@@ -626,10 +626,8 @@ fn scroll_into_view_scrolls_the_nearest_container() -> Result<(), String> {
     let scene = |log: &Log| {
         let target = target.clone();
         let reveal = on_pointer_down(move |event| {
-            if let Some(target) = target.get() {
-                event
-                    .viewport
-                    .scroll_into_view(target, ScrollIntoViewOptions::default());
+            if let Some(target) = target.get().and_then(|id| event.meta.node(id)) {
+                target.scroll_into_view(ScrollIntoViewOptions::default());
             }
         });
         let mut content = nested(0, 0., log);

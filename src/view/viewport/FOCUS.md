@@ -30,9 +30,7 @@ let target = editor.clone();
 rsx! {
     <Element>
         <TextArea node_ref={editor} />
-        <Element on_click={move |event: &mut ClickEvent| {
-            event.meta.viewport().request_focus(&target);
-        }}>
+        <Element on_click={move |_: &mut ClickEvent| target.focus()}>
             "回到編輯器"
         </Element>
     </Element>
@@ -41,7 +39,8 @@ rsx! {
 
 - Host 直接呼叫 `viewport.request_focus(&editor)` 會回報目標是否解析成功且符合焦點資格。若回呼重新導向，以 `focused_node_id()` 查詢最終結果。
 - 既有 `set_focused_node_id` 仍接受本地 ID。直接呼叫會在返回前同步通知。事件回呼則在該事件冒泡後一起處理命令。
-- 公開的 `EventCommand` 新增 `FocusRef(NodeRef)`。下游若逐一比對所有變體，需補上此分支。引用只在 UI 執行緒使用。
+- `NodeRef` 與事件的 `EventTarget` 都提供 `focus`、`blur`、`scroll_to`、`scroll_by`、`scroll_into_view`、`select_all` 與 `select_range`。`NodeRef` 也能在計時器與 mount 回呼中使用，引用只在 UI 執行緒使用。事件中以 `event.meta.node(&node_ref)` 或 `event.meta.node(id)` 取得該節點的 `EventTarget`，用來讀取捲動位置等狀態。
+- 焦點與選取在事件結束後處理。捲動等下一次版面計算完成，因此同一個處理函式新增的內容已計入範圍。尚未掛載的 `NodeRef` 保留到下一個 frame 的版面計算之後，屆時仍未掛載就放棄。
 - Host 若要依據鍵盤事件決定是否產生後續輸入，請用 `dispatch_platform_key_event_outcome` 和 `allows_default()`。既有 `dispatch_platform_key_event` 回傳事件是否送達。
 
 ### 派送順序

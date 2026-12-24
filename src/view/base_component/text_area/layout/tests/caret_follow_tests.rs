@@ -480,7 +480,6 @@ fn caret_follow_scrolls_horizontal_parent_to_caret() {
         &arena,
         text_area_key,
         crate::ui::Rect::new(240.0, 0.0, 1.0, 18.0),
-        crate::ui::ScrollIntoViewOptions::default(),
         false,
         true,
     );
