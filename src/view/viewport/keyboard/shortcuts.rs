@@ -15,32 +15,6 @@ enum Command {
     Undo(UndoHistory, UndoDirection),
 }
 
-/// What a chord does to an undo history. Undo is found by its letter, which
-/// moves between keyboard layouts: a German Z is where an American Y is.
-/// `characters` is empty when only the physical key is known.
-fn undo_direction(
-    key: Key,
-    modifiers: Modifiers,
-    characters: Option<&str>,
-) -> Option<UndoDirection> {
-    let letter = characters
-        .filter(|text| text.len() == 1 && text.is_ascii())
-        .and_then(|text| text.chars().next())
-        .filter(char::is_ascii_alphabetic)
-        .map(|letter| letter.to_ascii_lowercase());
-    let is = |physical, wanted| letter.map_or(key == physical, |letter| letter == wanted);
-    if is(Key::KeyZ, 'z') {
-        if modifiers.primary_only() {
-            return Some(UndoDirection::Undo);
-        }
-        let shifted = modifiers.shift() && (modifiers & !Modifiers::SHIFT).primary_only();
-        return shifted.then_some(UndoDirection::Redo);
-    }
-    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
-    (is(Key::KeyY, 'y') && !apple && modifiers.exactly(Modifiers::CTRL))
-        .then_some(UndoDirection::Redo)
-}
-
 fn reserved_for_editor(key: Key, mods: Modifiers, read_only: bool) -> bool {
     use Key::*;
     if mods.primary_only() && matches!(key, KeyC | KeyX | KeyV) {
@@ -154,9 +128,10 @@ impl Viewport {
             .keyboard_capture_node_id()
             .filter(|&id| arena.interactive(id));
         // A manager with nothing to do leaves the chord to what is around it.
-        let undo = undo_direction(key, modifiers, characters)
-            .and_then(|direction| Some((direction, self.undo_history_for(target?)?)))
-            .filter(|(direction, (_, history))| history.can(*direction));
+        let undo = (self.undo.keys)
+            .resolve(key, modifiers, characters)
+            .and_then(|chord| Some((chord, self.undo_history_for(target?)?)))
+            .filter(|((direction, _), (_, history))| history.can(*direction));
         let mut current = target;
         while let Some(id) = current {
             let node = arena.get(id)?;
@@ -172,10 +147,12 @@ impl Viewport {
                     command: Command::Handler(handler),
                 });
             }
-            if let Some((direction, (_, history))) = undo.as_ref().filter(|(_, (o, _))| *o == id) {
+            if let Some(((direction, repeat), (_, history))) =
+                undo.as_ref().filter(|(_, (o, _))| *o == id)
+            {
                 return Some(Binding {
                     owner: Some(id),
-                    repeat: true,
+                    repeat: *repeat,
                     command: Command::Undo(history.clone(), *direction),
                 });
             }

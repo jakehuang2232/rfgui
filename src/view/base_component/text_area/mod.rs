@@ -67,6 +67,7 @@ mod scrollbars;
 mod segment;
 mod state;
 mod style;
+mod undo;
 
 pub use ime_context::TextAreaImeContext;
 pub use render_string::{TextAreaRenderProjection, TextAreaRenderString};
@@ -880,6 +881,8 @@ pub struct TextArea {
     pub(crate) selection_anchor_char: Option<usize>,
     pub(crate) selection_focus_char: Option<usize>,
     pub(crate) selection_background_color: crate::style::Color,
+    /// Edits of the running event that no undo manager has yet.
+    unrecorded_edits: Vec<undo::TextEdit>,
     pub(crate) pointer_selecting: bool,
     /// The word a double-click selected. Dragging on from it selects whole
     /// words, and never less than this one.
@@ -996,6 +999,7 @@ impl Default for TextArea {
             selection_anchor_char: None,
             selection_focus_char: None,
             selection_background_color: style::DEFAULT_SELECTION_BACKGROUND,
+            unrecorded_edits: Vec::new(),
             pointer_selecting: false,
             pointer_word: None,
             is_focused: false,

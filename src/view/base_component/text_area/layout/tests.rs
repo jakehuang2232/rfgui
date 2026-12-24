@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::base_component::text_area::undo::EditKind;
 use crate::view::base_component::{DirtyFlags, ElementTrait, Layoutable, hit_test};
 
 fn placement_dirty_flags() -> DirtyFlags {
@@ -323,7 +324,10 @@ fn typing_with_projections_keeps_caret_at_insertion_point_at(cursor_char: usize)
 
     arena.with_element_taken(root, |el, _| {
         let text_area = el.as_any_mut().downcast_mut::<TextArea>().unwrap();
-        assert!(text_area.insert_text("X"), "insert should succeed");
+        assert!(
+            text_area.insert_text("X", EditKind::Typing),
+            "insert should succeed"
+        );
     });
     crate::view::test_support::measure_and_place(&mut arena, root, constraints, placement);
 

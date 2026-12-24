@@ -52,6 +52,6 @@ pub(crate) use state::{
     defer_node_commands, has_queued_commands, push_node_command, take_node_commands,
     take_undo_requests,
 };
-pub use undo::{UndoCommand, UndoContext, UndoManager, UndoManagerProps, UndoResult};
+pub use undo::{UndoCommand, UndoContext, UndoKeys, UndoManager, UndoManagerProps, UndoResult};
 pub(crate) use undo::{UndoDirection, UndoHistory, UndoNode, WeakUndoHistory};
 pub use use_viewport::{ViewportAction, ViewportHandle, drain_viewport_actions, use_viewport};

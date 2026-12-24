@@ -52,11 +52,34 @@ control.push_undo(self_key, Edit { range, removed, inserted });
 
 `can_merge` 與 `merge` 讓連續的修改合成一步。一步有多個指令時，全部都同意才合併。剛復原或重做過就不合併。
 
+## TextArea
+
+使用者的每次編輯都會登記，外面有沒有 `<UndoManager>` 都可以復原。所有編輯都經過 [text_area/undo.rs](../base_component/text_area/undo.rs) 的 `replace_chars`，新增編輯方式時也要走這裡，事件最後呼叫 `finish_edit`。
+
+- 連續打字、連續往前刪、連續往後刪各自合成一步。停頓超過一秒、移動游標、換行、貼上、剪下、取代選取範圍後都另起一步。
+- 組字中的文字不登記，確認後才登記。組字期間不能復原該欄位。
+- 復原與重做會還原游標和選取範圍，並把焦點移到該欄位。
+- `TextChangeEvent::cause` 分辨編輯、復原、重做。
+- 唯讀或停用的欄位回傳 `Blocked`，步驟保留。
+- App 從外部改寫內容不登記，也不清紀錄。復原時若原位置的文字已經不同，或結果不符合 `max_length`、`multiline`，就丟掉該欄位的步驟。
+
 ## 按鍵
 
-Cmd+Z、Cmd+Shift+Z，其他平台是 Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y。從鍵盤目標往外找，快捷鍵和 manager 誰近誰先，同一個元素上 `shortcuts` 優先。manager 沒有步驟時，按鍵留給更外層的[快捷鍵](SHORTCUTS.md)。長按會連續執行。
+預設是 Cmd+Z、Cmd+Shift+Z，其他平台是 Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y。每個 viewport 可以各自設定，範圍內所有的 manager 和沒有 manager 的節點都照這份設定：
 
-沒有焦點時從最外層元素開始找。整個 App 共用一份紀錄時，把標籤包在最外層；分區各自復原時，那一區要能取得焦點。Z 與 Y 以鍵盤配置產生的字母判斷，只知道實體鍵時才看位置。
+```rust
+// App::on_ready
+ctx.viewport.set_undo_keys(UndoKeys {
+    undo: vec![Shortcut::primary(Key::KeyU).repeatable()],
+    redo: vec![Shortcut::primary(Key::KeyU).with_shift().repeatable()],
+});
+```
+
+清單留空就關掉該按鍵。沒有 `repeatable()` 的按鍵，長按只執行一次，預設的按鍵會連續執行。
+
+從鍵盤目標往外找，快捷鍵和 manager 誰近誰先，同一個元素上 `shortcuts` 優先。manager 沒有步驟時，按鍵留給更外層的[快捷鍵](SHORTCUTS.md)。
+
+沒有焦點時從最外層元素開始找。整個 App 共用一份紀錄時，把標籤包在最外層；分區各自復原時，那一區要能取得焦點。`UndoKeys` 的字母鍵以鍵盤配置產生的字母判斷，只知道實體鍵時才看位置。
 
 ## 節點移除
 

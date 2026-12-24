@@ -226,7 +226,7 @@ fn parent_relayout_scrolls_viewport_down_after_text_insert() {
         el.as_any_mut()
             .downcast_mut::<TextArea>()
             .expect("TextArea child")
-            .insert_text("\nfour\nfive");
+            .insert_text("\nfour\nfive", EditKind::Typing);
     });
     arena.refresh_subtree_dirty_cache(root);
     crate::view::test_support::measure_and_place(&mut arena, root, constraints, placement);

@@ -1,5 +1,6 @@
 use super::*;
 use crate::view::base_component::AnimationFrameRequest;
+use crate::view::base_component::text_area::undo::EditKind;
 
 #[test]
 fn caret_deadlines_follow_phase_without_rounding_or_catchup_frames() {
@@ -150,7 +151,7 @@ fn retained_caret_focus_reset_blur_and_unrender_restart_without_clock_reads() {
 
     text_area.caret_visible = false;
     text_area.caret_blink_epoch = Some(t0);
-    assert!(text_area.insert_text("x"));
+    assert!(text_area.insert_text("x", EditKind::Typing));
     assert!(text_area.caret_visible);
     assert!(text_area.caret_blink_epoch.is_none());
 

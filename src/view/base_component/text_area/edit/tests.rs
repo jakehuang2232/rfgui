@@ -60,7 +60,7 @@ fn text_after_a_line_break_goes_on_the_next_line() {
         let mut t = ta("line1\nline2", "line1\n".chars().count());
         t.cursor_affinity = affinity;
 
-        assert!(t.insert_text("X"));
+        assert!(t.insert_text("X", EditKind::Typing));
 
         assert_eq!(t.content, "line1\nXline2");
         assert_eq!(t.cursor_char, "line1\nX".chars().count());

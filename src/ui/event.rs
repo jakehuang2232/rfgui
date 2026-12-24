@@ -1049,6 +1049,19 @@ pub struct TextInputEvent<'d> {
 pub struct TextChangeEvent<'d> {
     pub meta: EventMeta<'d>,
     pub value: String,
+    pub cause: TextChangeCause,
+}
+
+/// What made the text of a [`TextChangeEvent`] change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextChangeCause {
+    /// Typing, deleting, pasting and the like.
+    #[default]
+    Edit,
+    /// An edit was undone.
+    Undo,
+    /// An undone edit was made again.
+    Redo,
 }
 
 /// Visual style hint attached to a span of preedit text. Mirrors the

@@ -166,6 +166,7 @@ fn number_field_textarea_on_change_updates_numeric_binding() {
     let mut event = TextChangeEvent {
         meta: EventMeta::new(NodeId::default()),
         value: "12.5".to_string(),
+        cause: Default::default(),
     };
     handler.call(&mut event);
 
@@ -233,6 +234,7 @@ fn number_field_blur_reads_latest_draft_without_an_intervening_render() {
             change.call(&mut TextChangeEvent {
                 meta: EventMeta::new(NodeId::default()),
                 value: text.to_owned(),
+                cause: Default::default(),
             });
         });
     }

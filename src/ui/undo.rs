@@ -19,7 +19,9 @@ use std::any::Any;
 use std::fmt;
 
 mod history;
+mod keys;
 pub(crate) use history::{UndoDirection, UndoHistory, UndoNode, WeakUndoHistory};
+pub use keys::UndoKeys;
 
 const DEFAULT_LIMIT: usize = 100;
 
@@ -93,9 +95,9 @@ impl UndoContext<'_, '_> {
 
 /// Keeps steps that can be undone and redone.
 ///
-/// As a tag it covers what is inside it, without adding a node. Cmd+Z and
-/// Cmd+Shift+Z, or Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, use the manager nearest to
-/// the focus:
+/// As a tag it covers what is inside it, without adding a node. The
+/// [`UndoKeys`] of the viewport, such as Cmd+Z, use the manager nearest to the
+/// focus:
 ///
 /// ```ignore
 /// let undo = use_undo_manager();

@@ -1,20 +1,38 @@
 //! Finds the undo history of a node, and carries out what is asked of one.
 //! `crate::ui::undo` keeps the steps.
 use super::*;
-use crate::ui::{UndoCommand, UndoDirection, UndoHistory, UndoNode, WeakUndoHistory};
+use crate::ui::{UndoCommand, UndoDirection, UndoHistory, UndoKeys, UndoNode, WeakUndoHistory};
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Default)]
 pub(super) struct UndoState {
+    pub(super) keys: UndoKeys,
     /// The histories of nodes that recorded a change outside of any manager.
     own: FxHashMap<NodeId, UndoHistory>,
     /// The histories that hold commands of nodes.
     recorded: Vec<WeakUndoHistory>,
 }
 
+impl Viewport {
+    pub fn undo_keys(&self) -> &UndoKeys {
+        &self.undo.keys
+    }
+
+    /// Sets the keys that undo and redo here, for every
+    /// [`UndoManager`](crate::ui::UndoManager) and every node without one.
+    pub fn set_undo_keys(&mut self, keys: UndoKeys) {
+        self.undo.keys = keys;
+    }
+}
+
 impl ViewportControl<'_> {
+    /// See [`Viewport::set_undo_keys`].
+    pub fn set_undo_keys(&mut self, keys: UndoKeys) {
+        self.viewport.set_undo_keys(keys);
+    }
+
     /// Records a change `node` has made to itself, right after making it and
     /// before telling any change handler. It goes to the nearest
     /// [`UndoManager`](crate::ui::UndoManager) around the node, or to one of the node's own.

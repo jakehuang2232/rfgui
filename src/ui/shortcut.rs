@@ -35,15 +35,26 @@ impl Shortcut {
         }
     }
 
+    /// The same chord with Shift held as well.
+    pub fn with_shift(mut self) -> Self {
+        self.modifiers |= Modifiers::SHIFT;
+        self
+    }
+
     pub fn repeatable(mut self) -> Self {
         self.repeat = true;
         self
     }
 
+    pub(crate) fn repeats(self) -> bool {
+        self.repeat
+    }
+
     pub fn matches(self, key: Key, modifiers: Modifiers) -> bool {
         self.key == key
             && if self.primary {
-                modifiers.primary_only()
+                self.modifiers.shift() == modifiers.shift()
+                    && (modifiers & !Modifiers::SHIFT).primary_only()
             } else {
                 self.modifiers.exactly(modifiers)
             }

@@ -15,6 +15,7 @@ use crate::view::base_component::DirtyFlags;
 use super::TextArea;
 use super::caret_map::CaretAffinity;
 use super::edit::{byte_index_at_char, normalize_multiline};
+use super::undo::EditKind;
 
 impl TextArea {
     pub(super) fn content_char_len(&self) -> usize {
@@ -354,7 +355,7 @@ impl TextArea {
         let text = std::mem::take(&mut self.ime_preedit);
         self.ime_preedit_cursor = None;
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::ALL);
-        self.insert_text(&text)
+        self.insert_text(&text, EditKind::Typing)
     }
 
     pub(super) fn clear_preedit(&mut self) -> bool {

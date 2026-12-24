@@ -23,6 +23,7 @@ use crate::view::viewport::ViewportControl;
 
 use super::TextArea;
 use super::caret_map::{CaretAffinity, CaretNavigationMap, VerticalDirection};
+use super::undo::EditKind;
 
 impl TextArea {
     fn caret_position_for(
@@ -498,7 +499,7 @@ impl EventTarget for TextArea {
             set_platform_ime(&event.meta, false);
             set_platform_ime(&event.meta, true);
             if committed {
-                self.notify_change_handlers();
+                self.finish_edit(control, self_key);
             }
         }
         self.mark_caret_scroll_pending();
@@ -621,7 +622,7 @@ impl EventTarget for TextArea {
         event: &mut BlurEvent,
         control: &mut ViewportControl<'_>,
         arena: &NodeArena,
-        _self_key: NodeKey,
+        self_key: NodeKey,
     ) {
         // Blur commits any in-flight preedit (v2 divergence from v1,
         // which dropped it) so the user's composing text isn't lost when
@@ -640,7 +641,7 @@ impl EventTarget for TextArea {
         }
         self.clear_selection();
         if self.commit_preedit() {
-            self.notify_change_handlers();
+            self.finish_edit(control, self_key);
         }
         self.route_preedit_to_runs(arena);
         set_platform_ime(&event.meta, false);
@@ -655,7 +656,7 @@ impl EventTarget for TextArea {
         event: &mut KeyDownEvent,
         control: &mut ViewportControl<'_>,
         arena: &NodeArena,
-        _self_key: NodeKey,
+        self_key: NodeKey,
     ) {
         // Decision A7 / P4.1: keep keydown inert while the IME is composing.
         // Otherwise Enter / Backspace / arrows would mutate committed text
@@ -789,7 +790,7 @@ impl EventTarget for TextArea {
                 }
             }
             Key::Enter | Key::NumberPadEnter if !self.read_only && self.multiline => {
-                self.insert_text("\n");
+                self.insert_text("\n", EditKind::Single);
             }
             Key::Escape if indent && modifiers.none() => {
                 self.navigate_next_tab = true;
@@ -799,7 +800,7 @@ impl EventTarget for TextArea {
                 if shift {
                     self.outdent_lines();
                 } else {
-                    self.insert_text("    ");
+                    self.insert_text("    ", EditKind::Single);
                 }
             }
             // Ctrl+Alt can be AltGr. Only the unambiguous select-all
@@ -814,7 +815,7 @@ impl EventTarget for TextArea {
         }
 
         if self.unified_ifc_source_revision.get() != content_revision {
-            self.notify_change_handlers();
+            self.finish_edit(control, self_key);
         }
         if handled {
             event.meta.mark_handled();
@@ -831,7 +832,7 @@ impl EventTarget for TextArea {
         event: &mut TextInputEvent,
         control: &mut ViewportControl<'_>,
         arena: &NodeArena,
-        _self_key: NodeKey,
+        self_key: NodeKey,
     ) {
         if self.read_only {
             return;
@@ -848,8 +849,12 @@ impl EventTarget for TextArea {
             return;
         }
         let had_preedit = self.clear_preedit();
-        if self.insert_text(event.text.as_str()) {
-            self.notify_change_handlers();
+        let kind = match event.input_type {
+            InputType::Typing => EditKind::Typing,
+            _ => EditKind::Single,
+        };
+        if self.insert_text(event.text.as_str(), kind) {
+            self.finish_edit(control, self_key);
             if had_preedit {
                 self.route_preedit_to_runs(arena);
             }
@@ -887,7 +892,7 @@ impl EventTarget for TextArea {
         event: &mut ImeCommitEvent,
         control: &mut ViewportControl<'_>,
         arena: &NodeArena,
-        _self_key: NodeKey,
+        self_key: NodeKey,
     ) {
         // Owns the commit pipeline: clear preedit state, insert committed
         // text, push preedit clearance to the target Run. The sibling
@@ -900,9 +905,10 @@ impl EventTarget for TextArea {
             return;
         }
         self.clear_preedit();
-        let inserted = !event.text.is_empty() && self.insert_text(event.text.as_str());
+        let inserted =
+            !event.text.is_empty() && self.insert_text(event.text.as_str(), EditKind::Typing);
         if inserted {
-            self.notify_change_handlers();
+            self.finish_edit(control, self_key);
         }
         self.route_preedit_to_runs(arena);
         self.reveal_caret(control, arena);
@@ -960,7 +966,7 @@ impl EventTarget for TextArea {
         event: &mut CutEvent,
         control: &mut ViewportControl<'_>,
         _arena: &NodeArena,
-        _self_key: NodeKey,
+        self_key: NodeKey,
     ) {
         let Some(text) = self.selected_text() else {
             event.meta.stop_propagation();
@@ -969,7 +975,7 @@ impl EventTarget for TextArea {
         event.data.set_text(text);
         if !self.read_only {
             if self.delete_selected_text() {
-                self.notify_change_handlers();
+                self.finish_edit(control, self_key);
             }
             control.request_redraw();
         }
@@ -981,7 +987,7 @@ impl EventTarget for TextArea {
         event: &mut PasteEvent,
         control: &mut ViewportControl<'_>,
         arena: &NodeArena,
-        _self_key: NodeKey,
+        self_key: NodeKey,
     ) {
         if self.read_only {
             event.meta.stop_propagation();
@@ -995,8 +1001,8 @@ impl EventTarget for TextArea {
             event.meta.stop_propagation();
             return;
         }
-        if self.insert_text(&text) {
-            self.notify_change_handlers();
+        if self.insert_text(&text, EditKind::Single) {
+            self.finish_edit(control, self_key);
             self.reveal_caret(control, arena);
             set_platform_ime_cursor_rect(self, &event.meta, arena);
             control.request_redraw();

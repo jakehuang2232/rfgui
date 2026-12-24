@@ -2,8 +2,8 @@ use super::*;
 use crate::platform::{HeadlessBackend, Key, PlatformServices};
 use crate::style::Length;
 use crate::ui::{
-    NodeRef, Shortcut, ShortcutMap, UndoContext, UndoManager, UndoResult, batch_state_updates,
-    component, render_root, rsx, use_context_expect,
+    NodeRef, Shortcut, ShortcutMap, UndoContext, UndoKeys, UndoManager, UndoResult,
+    batch_state_updates, component, render_root, rsx, use_context_expect,
 };
 use crate::view::base_component::{Element, TextArea};
 use crate::view::{Element as Host, TextArea as Editor};
@@ -376,6 +376,31 @@ fn keys_use_the_nearest_manager_and_then_what_is_around_it() {
     assert_eq!(taken(&log), "-2 -1");
     assert!(chord(&mut view, Key::KeyZ, none, None));
     assert_eq!((taken(&log).as_str(), outside.get()), ("", 1));
+}
+
+#[test]
+fn the_viewport_decides_which_keys_undo() {
+    let (manager, log) = (UndoManager::new(), Log::default());
+    let mut view = mount(rsx! {
+        <UndoManager manager={manager.clone()}><Editor auto_focus/></UndoManager>
+    });
+    manager.push(Note::new("1", &log));
+    let none = Modifiers::empty();
+    ViewportControl::new(&mut view).set_undo_keys(UndoKeys {
+        undo: vec![Shortcut::primary(Key::KeyU)],
+        redo: vec![Shortcut::primary(Key::KeyU).with_shift()],
+    });
+    assert!(!chord(&mut view, Key::KeyZ, none, None));
+    assert!(chord(&mut view, Key::KeyU, none, None));
+    assert!(chord(&mut view, Key::KeyU, Modifiers::SHIFT, None));
+    assert_eq!(taken(&log), "-1 +1");
+
+    ViewportControl::new(&mut view).set_undo_keys(UndoKeys {
+        undo: Vec::new(),
+        redo: Vec::new(),
+    });
+    assert!(!chord(&mut view, Key::KeyU, none, None));
+    assert!(manager.can_undo());
 }
 
 #[test]

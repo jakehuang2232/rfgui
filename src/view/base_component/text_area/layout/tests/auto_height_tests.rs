@@ -79,7 +79,7 @@ fn auto_height_parent_grows_after_trailing_newline_insert() {
         el.as_any_mut()
             .downcast_mut::<TextArea>()
             .expect("TextArea child")
-            .insert_text("\n");
+            .insert_text("\n", EditKind::Typing);
     });
     arena.refresh_subtree_dirty_cache(parent_key);
     crate::view::test_support::measure_and_place(
@@ -180,7 +180,7 @@ fn auto_height_parent_grows_for_each_trailing_newline_insert() {
         el.as_any_mut()
             .downcast_mut::<TextArea>()
             .expect("TextArea child")
-            .insert_text("\n\n\n");
+            .insert_text("\n\n\n", EditKind::Typing);
     });
     arena.refresh_subtree_dirty_cache(parent_key);
     crate::view::test_support::measure_and_place(
