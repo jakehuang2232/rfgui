@@ -123,9 +123,7 @@ impl Element {
         {
             return memo.1.clone();
         }
-        let outside_inner_clip: std::sync::Arc<[bool]> = (0..self.children.len())
-            .map(|idx| self.child_renders_outside_inner_clip(idx, arena))
-            .collect();
+        let outside_inner_clip = self.children_outside_inner_clip(arena);
         let outer_radii = normalize_corner_radii(
             self.border_radii,
             self.layout_state.layout_size.width.max(0.0),

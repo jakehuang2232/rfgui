@@ -6259,10 +6259,11 @@ impl ElementTrait for Element {
         if self.children.is_empty() {
             return ScrollGeometryObservation::Inactive;
         }
-        let overflow_child_indices: Vec<bool> = (0..self.children.len())
-            .map(|idx| self.child_renders_outside_inner_clip(idx, arena))
-            .collect();
-        if !self.should_clip_children(&overflow_child_indices, inner_radii, arena) {
+        let clips_children = self.clips_any_children(inner_radii).unwrap_or_else(|| {
+            let outside = self.children_outside_inner_clip(arena);
+            self.should_clip_children(&outside, inner_radii, arena)
+        });
+        if !clips_children {
             return ScrollGeometryObservation::Inactive;
         }
 

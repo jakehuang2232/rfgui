@@ -228,10 +228,7 @@ pub(super) fn native_inputs_are_tracked(
     if !(native.is::<Element>() || native.is::<Text>())
         || arena.mutation_revision(key).is_none()
         || node.children() != node.element.children()
-        || node
-            .children()
-            .iter()
-            .any(|child| arena.parent_of(*child) != Some(key))
+        || !arena.children_are_linked(key, node)
     {
         return false;
     }

@@ -1555,7 +1555,9 @@ impl PropertyTrees {
         let walks = tracked && !children.is_empty();
         let mut complete = true;
         let partial = (seen.is_none() && walks)
-            .then(|| self.partial_child_visits(key, descendants, reference_scroll, children))
+            .then(|| {
+                self.partial_child_visits(arena, key, descendants, reference_scroll, children.len())
+            })
             .flatten();
         let (len, volatile) = if let Some((old_len, visits)) = partial {
             let mut len = old_len;
@@ -1611,13 +1613,15 @@ impl PropertyTrees {
 
     /// When `key` hands its children what it handed them on its last walk
     /// and this sync knows which of them changed since, the children that
-    /// still need a visit, in child order, and the size `key`'s subtree had.
+    /// still need a visit, and the size `key`'s subtree had. Siblings do not
+    /// depend on each other here, so they come in any order.
     fn partial_child_visits(
         &self,
+        arena: &NodeArena,
         key: NodeKey,
         descendants: PropertyTreeState,
         reference_scroll: Option<ScrollNodeId>,
-        children: &[NodeKey],
+        children: usize,
     ) -> Option<(usize, Vec<NodeKey>)> {
         let walk = self.native_subtrees.walk(key)?;
         if walk.descendants != descendants || walk.reference_scroll != reference_scroll {
@@ -1625,26 +1629,17 @@ impl PropertyTrees {
         }
         let len = self.native_subtrees.len(key)?;
         let changed = self.changed_children.as_ref()?.get(&key);
-        let visits = changed.map_or(0, Vec::len) + walk.volatile.len();
-        // Finding each one's position costs a pass over the children; past a
-        // few, the full walk is as cheap.
-        if visits > 32 {
+        let changed = changed.map_or(&[][..], Vec::as_slice);
+        // With most of them to visit, the full walk is as cheap.
+        if changed.len() + walk.volatile.len() > (children / 2).max(32) {
             return None;
         }
-        let mut visits = changed
-            .into_iter()
-            .flatten()
-            .chain(walk.volatile.iter())
-            .filter_map(|&child| {
-                children
-                    .iter()
-                    .position(|&other| other == child)
-                    .map(|index| (index, child))
-            })
-            .collect::<Vec<_>>();
+        // A node may name a parent that does not have it in its list.
+        let changed = changed.iter().filter(|&&child| arena.is_listed(child));
+        let mut visits: Vec<_> = changed.chain(&walk.volatile).copied().collect();
         visits.sort_unstable();
         visits.dedup();
-        Some((len, visits.into_iter().map(|(_, child)| child).collect()))
+        Some((len, visits))
     }
 
     fn sync_spatial_nodes(

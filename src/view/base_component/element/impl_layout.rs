@@ -1658,22 +1658,25 @@ impl Element {
         mask
     }
 
-    fn child_renders_outside_inner_clip(
+    /// Which children render outside the inner clip.
+    fn children_outside_inner_clip(
         &self,
-        index: usize,
         arena: &crate::view::node_arena::NodeArena,
-    ) -> bool {
-        self.children
-            .get(index)
-            .and_then(|k| arena.get(*k))
-            .map(|node| {
-                !matches!(
-                    node.element
-                        .retained_absolute_clip_mode_witness(self.children[index], arena),
-                    RetainedAbsoluteClipModeWitness::Normal
-                )
+    ) -> std::sync::Arc<[bool]> {
+        let is_outside = |&child: &crate::view::node_arena::NodeKey| {
+            arena.get(child).is_some_and(|node| {
+                node.element
+                    .retained_absolute_clip_mode_witness(child, arena)
+                    != RetainedAbsoluteClipModeWitness::Normal
             })
-            .unwrap_or(false)
+        };
+        // None of the settled children is positioned.
+        if let Some(unsettled) = arena.unsettled_of_list(&self.children)
+            && !unsettled.iter().any(is_outside)
+        {
+            return self.children.iter().map(|_| false).collect();
+        }
+        self.children.iter().map(is_outside).collect()
     }
 
     fn recompute_absolute_descendant_for_hit_test(

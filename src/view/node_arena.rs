@@ -933,6 +933,13 @@ impl NodeArena {
             .and_then(|node| node.children.get(index).copied())
     }
 
+    /// Whether the parent of `key`, if it has one, has it among its children.
+    pub(crate) fn is_listed(&self, key: NodeKey) -> bool {
+        self.slots
+            .get(key)
+            .is_some_and(|node| node.active_in_parent)
+    }
+
     pub fn parent_of(&self, key: NodeKey) -> Option<NodeKey> {
         self.slots.get(key).and_then(|node| node.parent)
     }

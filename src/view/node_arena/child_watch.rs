@@ -228,10 +228,19 @@ impl NodeArena {
         }
     }
 
+    /// Whether each child of `node`, which is `key`, names it as its parent.
+    pub(crate) fn children_are_linked(&self, key: NodeKey, node: &Node) -> bool {
+        let unsettled = node.unsettled_children();
+        let children = unsettled.as_ref().unwrap_or(&node.children);
+        children
+            .iter()
+            .all(|&child| self.parent_of(child) == Some(key))
+    }
+
     /// [`Node::unsettled_children`] of the node whose children these are,
     /// for its host, which asks with its own copy of the list.
     #[inline]
-    fn unsettled_of_list(&self, children: &[NodeKey]) -> Option<Vec<NodeKey>> {
+    pub(crate) fn unsettled_of_list(&self, children: &[NodeKey]) -> Option<Vec<NodeKey>> {
         if children.len() <= LONG_LIST {
             return None;
         }

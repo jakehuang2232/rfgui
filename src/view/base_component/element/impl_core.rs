@@ -394,39 +394,42 @@ impl Element {
             )
     }
 
+    /// Whether the children have to be clipped, if that does not depend on
+    /// where they are.
+    fn clips_any_children(&self, inner_radii: CornerRadii) -> Option<bool> {
+        if self.is_fragmentable_inline_element() && self.inline_span.paint_fragments.len() > 1 {
+            return Some(false);
+        }
+        if self.children.is_empty() {
+            return Some(false);
+        }
+        if !self.has_inner_render_area() {
+            return Some(self.has_active_layout_transition());
+        }
+        // Covers glyph/AA bleed past rounded inner rrect.
+        if inner_radii.has_any_rounding() {
+            return Some(true);
+        }
+        let (max_scroll_x, max_scroll_y) = self.max_scroll();
+        (max_scroll_x > 0.0 || max_scroll_y > 0.0).then_some(true)
+    }
+
     fn should_clip_children(
         &self,
         overflow_child_indices: &[bool],
         inner_radii: CornerRadii,
         arena: &crate::view::node_arena::NodeArena,
     ) -> bool {
-        if self.is_fragmentable_inline_element() && self.inline_span.paint_fragments.len() > 1 {
-            return false;
+        if let Some(clips) = self.clips_any_children(inner_radii) {
+            return clips;
         }
-        if self.children.is_empty() {
-            return false;
-        }
-        if self.has_active_layout_transition() && !self.has_inner_render_area() {
-            return true;
-        }
-        if !self.has_inner_render_area() {
-            return false;
-        }
-        // Force clip: (has children AND has border_radius) OR any child has active animator.
-        // Covers glyph/AA bleed past rounded inner rrect, and keeps moving children inside.
-        if inner_radii.has_any_rounding() {
-            return true;
-        }
+        // Keeps moving children inside.
         if self.children.iter().any(|child_key| {
             arena
                 .get(*child_key)
                 .map(|n| n.element.has_active_animator())
                 .unwrap_or(false)
         }) {
-            return true;
-        }
-        let (max_scroll_x, max_scroll_y) = self.max_scroll();
-        if max_scroll_x > 0.0 || max_scroll_y > 0.0 {
             return true;
         }
         let inner = self.inner_clip_rect();

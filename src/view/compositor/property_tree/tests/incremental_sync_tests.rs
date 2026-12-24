@@ -1,5 +1,7 @@
 use super::*;
 use crate::view::base_component::EventTarget;
+use crate::view::paint::tests::scene_tests::Random;
+use crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty;
 
 fn assert_same(incremental: &PropertyTrees, full: &PropertyTrees, arena: &NodeArena) {
     assert_eq!(incremental.states, full.states);
@@ -224,4 +226,52 @@ fn sibling_clip_phase_changes_keep_exact_self_clip_observations() {
         set_clip_mode(&arena, normal, mode);
         sync_pair(&mut incremental, &mut full, &arena, &[root]);
     }
+}
+
+#[test]
+fn any_number_of_changes_in_a_long_list_matches_a_full_sync() {
+    let mut partial = 0;
+    for seed in 0..40 {
+        let mut random = Random(seed);
+        let mut arena = NodeArena::new();
+        let (list, _) = make_vertical_scroll_fixture(&mut arena, 1, 2);
+        for id in 3..130 {
+            let child = insert_element(&mut arena, id);
+            append_child(&mut arena, list, child);
+        }
+        // It names the list as its parent, which does not have it.
+        let unlisted = insert_element(&mut arena, 200);
+        arena.set_parent(unlisted, Some(list));
+        let mut incremental = PropertyTrees::default();
+        let mut full = PropertyTrees::default();
+        for _ in 0..12 {
+            // Unlike mutable access, this is no change of all of them.
+            clear_subtree_dirty_flags_with_arena_dirty(&mut arena, list, DirtyFlags::ALL);
+            arena.clear_element_dirty_flags(unlisted, DirtyFlags::ALL);
+            sync_pair(&mut incremental, &mut full, &arena, &[list]);
+            partial += usize::from(incremental.observed_nodes < 100);
+            if random.one_in(5) {
+                let mut children = arena.children_of(list);
+                let [a, b] = [0, 1].map(|_| random.below(children.len()));
+                children.swap(a, b);
+                arena.set_children(list, children);
+            }
+            let children = arena.children_of(list);
+            let changes = [0, 1, 5, 40, 60, 100][random.below(6)];
+            for _ in 0..changes {
+                let child = children[random.below(children.len())];
+                match random.below(8) {
+                    0 => set_transform(&arena, child, translate_x(random.below(9) as f32)),
+                    1 => set_clip_mode(&arena, child, ClipMode::Viewport),
+                    2 => set_clip_mode(&arena, child, ClipMode::AnchorParent),
+                    3 => set_opacity(&arena, unlisted, 0.5),
+                    _ => set_opacity(&arena, child, random.below(5) as f32 * 0.25),
+                }
+            }
+            if random.one_in(4) {
+                set_opacity(&arena, list, random.below(5) as f32 * 0.25);
+            }
+        }
+    }
+    assert!(partial > 100, "{partial}");
 }
