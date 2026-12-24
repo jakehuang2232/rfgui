@@ -416,3 +416,23 @@ fn recorded_chunks_take_their_layout_frames() {
     }
     assert!(framed > 0, "the corpus records layout-frame chunks");
 }
+
+#[test]
+fn an_identity_knows_its_commands_from_moved_ones() {
+    for scene in Scene::ALL {
+        let (_, artifact) = hosted(scene).place([37.0, 21.0]);
+        assert!(!artifact.ops.is_empty());
+        for chunk in artifact.chunks {
+            let identity = chunk.payload_identity;
+            let mut ops = artifact.ops[chunk.op_range].to_vec();
+            assert!(identity.is_of(&ops), "{identity:?}");
+            let Some(last) = ops.last_mut() else {
+                continue;
+            };
+            localize_artifact_surface_op(last, [1.0, 0.0]).expect("commands move");
+            assert!(!identity.is_of(&ops), "{identity:?}");
+            ops.pop();
+            assert!(!identity.is_of(&ops), "{identity:?}");
+        }
+    }
+}

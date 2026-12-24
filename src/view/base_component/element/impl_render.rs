@@ -469,14 +469,19 @@ impl Element {
             return None;
         }
         let prepared = self.prepared_self_paint_record()?;
-        let mut ops = prepared
-            .shadows
-            .iter()
-            .cloned()
-            .map(PaintOp::PreparedShadow)
-            .collect::<Vec<_>>();
         let metadata = Self::self_paint_metadata(owner, properties, content_revision, &prepared);
-        ops.extend(prepared.decoration.into_iter().map(PaintOp::DrawRect));
+        let SelfDecorationPaintOps { fill, border } = prepared.decoration;
+        let rects = usize::from(fill.is_some()) + usize::from(border.is_some());
+        let mut ops = Vec::with_capacity(prepared.shadows.len() + rects);
+        ops.extend(
+            prepared
+                .shadows
+                .iter()
+                .cloned()
+                .map(PaintOp::PreparedShadow),
+        );
+        ops.extend(fill.map(PaintOp::DrawRect));
+        ops.extend(border.map(PaintOp::DrawRect));
         Some(RecordedChunk { metadata, ops })
     }
 

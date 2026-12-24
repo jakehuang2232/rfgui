@@ -105,7 +105,11 @@ impl SceneRecorder {
             }
         };
         let last = self.last.as_ref();
-        let known = |key: &NodeKey| self.nodes.get(key).map(|node| (*key, &node.inputs));
+        // Nobody comes by the nodes that are gone.
+        let known = |key: &NodeKey| {
+            let node = self.nodes.get(key).filter(|_| arena.contains_key(*key))?;
+            Some((*key, &node.inputs))
+        };
 
         let has_changed = |(key, inputs): &(NodeKey, &Inputs)| {
             PropertyInputs::observe(properties, *key) != inputs.properties

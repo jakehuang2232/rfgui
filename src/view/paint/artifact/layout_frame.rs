@@ -246,7 +246,10 @@ impl PaintChunkMetadata {
                 self.bounds,
             )?,
             payload_identity: self.payload_identity.exactly_translated(to_local)?,
-            ..self.clone()
+            id: self.id,
+            owner: self.owner,
+            properties: self.properties,
+            content_revision: self.content_revision,
         })
     }
 }
@@ -296,27 +299,28 @@ pub(crate) fn metadata_plan_in_layout_frame(
 /// it. `None` means a command disagrees with its own payload identity after
 /// translation.
 pub(crate) fn artifact_plan_in_layout_frame(
-    plan: PaintNodePlan<RecordedChunk>,
+    mut plan: PaintNodePlan<RecordedChunk>,
     arena: &crate::view::node_arena::NodeArena,
 ) -> Option<PaintNodePlan<RecordedChunk>> {
     let _profile = crate::view::paint::work_profile::scope("artifact_plan_in_layout_frame");
-    let localize = |chunk: RecordedChunk| {
+    for chunk in plan
+        .before_children
+        .iter_mut()
+        .chain(&mut plan.after_children)
+    {
         let Some((origin, metadata)) = live_layout_frame_origin(arena, &chunk.metadata.properties)
             .and_then(|origin| Some((origin, chunk.metadata.in_layout_frame(origin)?)))
         else {
-            return Some(chunk);
+            continue;
         };
         let to_local = [-origin[0], -origin[1]];
-        let ops = chunk.ops.iter();
-        let ops = ops.map(|op| super::super::localize_artifact_surface_op(op, to_local));
-        let ops: Vec<_> = ops.collect::<Result<_, _>>().ok()?;
-        let identity = metadata.payload_identity.rebuild_from_localized_ops(&ops);
-        (identity.as_ref() == Some(&metadata.payload_identity))
-            .then_some(RecordedChunk { metadata, ops })
-    };
-    let localize = |chunks: Vec<_>| chunks.into_iter().map(localize).collect::<Option<_>>();
-    Some(PaintNodePlan {
-        before_children: localize(plan.before_children)?,
-        after_children: localize(plan.after_children)?,
-    })
+        for op in &mut chunk.ops {
+            super::super::localize_artifact_surface_op(op, to_local).ok()?;
+        }
+        if !metadata.payload_identity.is_of(&chunk.ops) {
+            return None;
+        }
+        chunk.metadata = metadata;
+    }
+    Some(plan)
 }

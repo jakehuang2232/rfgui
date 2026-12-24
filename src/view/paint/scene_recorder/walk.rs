@@ -435,8 +435,8 @@ impl Walk<'_> {
     ) -> Option<PaintNodePlan<RecordedChunk>> {
         let (paint, contents) = (states.paint, states.descendants);
         // The commands of such a host follow from the metadata. Any other has
-        // to say them every time.
-        if element.supports_retained_command_replay() {
+        // to say them every time, and so does a node that drew nothing.
+        if node.segment.is_some() && element.supports_retained_command_replay() {
             let plan = element.record_shadow_paint_metadata_plan(
                 key, paint, contents, revision, self.arena, context,
             );

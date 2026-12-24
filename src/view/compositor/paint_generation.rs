@@ -123,7 +123,9 @@ impl PaintGenerationTracker {
                 return Some(query.owners.clone());
             }
         }
-        let mut owners = rustc_hash::FxHashSet::default();
+        let expected = self.nodes.writes_since(before);
+        let mut owners =
+            rustc_hash::FxHashSet::with_capacity_and_hasher(expected, Default::default());
         self.nodes.changed_since(before, |owner| {
             owners.insert(owner);
         })?;

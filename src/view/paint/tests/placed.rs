@@ -22,7 +22,7 @@ pub(crate) fn with_placed_chunks(mut artifact: RecordedFrame, scale_factor: f32)
         let ops = &mut ops[chunk.op_range.clone()];
         for delta in [placement.origin, placement.snap].into_iter().flatten() {
             for op in ops.iter_mut() {
-                *op = localize_artifact_surface_op(op, delta).expect("commands move");
+                localize_artifact_surface_op(op, delta).expect("commands move");
             }
         }
         if chunk.payload_identity != PaintPayloadIdentity::None {

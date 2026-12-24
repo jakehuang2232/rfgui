@@ -64,12 +64,12 @@ fn translate_artifact_surface_texture_params(
         .ok_or(ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind))
 }
 
-/// The op moved by `delta`. An op with a clip of its own is refused: clips
+/// Moves the op by `delta`. An op with a clip of its own is refused: clips
 /// belong to the clip tree, not to a prepared payload.
 pub(crate) fn localize_artifact_surface_op(
-    op: &PaintOp,
+    op: &mut PaintOp,
     delta: [f32; 2],
-) -> Result<PaintOp, ArtifactSurfaceLocalizationError> {
+) -> Result<(), ArtifactSurfaceLocalizationError> {
     if delta.into_iter().any(|value| !value.is_finite()) {
         return Err(ArtifactSurfaceLocalizationError::NonFiniteTranslation);
     }
@@ -77,16 +77,11 @@ pub(crate) fn localize_artifact_surface_op(
     let invalid = || ArtifactSurfaceLocalizationError::InvalidLocalizedOp(kind);
     match op {
         PaintOp::PreparedGpu(gpu) => {
-            let mut localized = gpu.clone();
-            translate_artifact_surface_texture_params(&mut localized.params, delta, kind)?;
-            Ok(PaintOp::PreparedGpu(localized))
+            translate_artifact_surface_texture_params(&mut gpu.params, delta, kind)?;
         }
-
         PaintOp::DrawRect(rect) => {
-            let mut localized = rect.clone();
-            translate_nested_scroll_position(&mut localized.params.position, delta)
+            translate_nested_scroll_position(&mut rect.params.position, delta)
                 .ok_or_else(invalid)?;
-            Ok(PaintOp::DrawRect(localized))
         }
         PaintOp::PreparedInlineIfcDecoration(decoration) => {
             let mut fill = decoration.fill.clone();
@@ -100,9 +95,9 @@ pub(crate) fn localize_artifact_surface_op(
                 }
                 None => None,
             };
-            PreparedInlineIfcDecorationOp::new(decoration.descriptor.clone(), fill, border)
+            *op = PreparedInlineIfcDecorationOp::new(decoration.descriptor.clone(), fill, border)
                 .map(PaintOp::inline_decoration)
-                .ok_or_else(invalid)
+                .ok_or_else(invalid)?;
         }
         PaintOp::PreparedShadow(shadow) => {
             let mut origin = [shadow.shape.x, shadow.shape.y];
@@ -112,26 +107,17 @@ pub(crate) fn localize_artifact_surface_op(
                 y: origin[1],
                 ..shadow.shape
             };
-            PreparedShadowOp::new(shape, shadow.params)
-                .map(PaintOp::PreparedShadow)
-                .ok_or_else(invalid)
+            *shadow = PreparedShadowOp::new(shape, shadow.params).ok_or_else(invalid)?;
         }
-        PaintOp::PreparedText(text) => {
-            let mut localized = text.clone();
-            translate_artifact_surface_text(&mut localized, delta)?;
-            Ok(PaintOp::PreparedText(localized))
-        }
+        PaintOp::PreparedText(text) => translate_artifact_surface_text(text, delta)?,
         PaintOp::PreparedImage(image) => {
-            let mut localized = image.clone();
-            translate_artifact_surface_texture_params(&mut localized.params, delta, kind)?;
-            Ok(PaintOp::PreparedImage(localized))
+            translate_artifact_surface_texture_params(&mut image.params, delta, kind)?;
         }
         PaintOp::PreparedSvg(svg) => {
-            let mut localized = svg.clone();
-            translate_artifact_surface_texture_params(&mut localized.params, delta, kind)?;
-            Ok(PaintOp::PreparedSvg(localized))
+            translate_artifact_surface_texture_params(&mut svg.params, delta, kind)?;
         }
     }
+    Ok(())
 }
 
 /// Text with a clip of its own is refused, like any other op.

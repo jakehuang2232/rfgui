@@ -53,6 +53,11 @@ impl<K: NodeMapKey, V> ObservedMap<K, V> {
     fn is_at(&self, stamp: &Stamp) -> bool {
         self.clock == stamp.clock && Arc::ptr_eq(&self.identity, &stamp.identity)
     }
+    /// At most how many keys were written since `old`.
+    pub(crate) fn writes_since(&self, old: &Stamp) -> usize {
+        let writes = self.clock.saturating_sub(old.clock);
+        self.writes.len().min(writes as usize)
+    }
     pub(crate) fn write(&mut self, key: K) {
         self.clock = self.clock.saturating_add(1);
         self.writes.push_back((self.clock, key));
@@ -194,7 +199,14 @@ impl PropertyTrees {
             return Some(query.owners.clone());
         }
         let after = self.property_store_stamp();
-        let mut owners = FxHashSet::default();
+        // A node that comes or goes writes all of these.
+        let expected = [
+            self.layout_positions.writes_since(&old.0[1]),
+            self.states.writes_since(&old.0[6]),
+            self.snaps.writes_since(&old.0[7]),
+        ];
+        let expected = expected.into_iter().max().unwrap_or(0);
+        let mut owners = FxHashSet::with_capacity_and_hasher(expected, Default::default());
         self.transforms.changed_since(&old.0[0], |id| {
             owners.insert(id.0);
         })?;

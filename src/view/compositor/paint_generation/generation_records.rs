@@ -20,6 +20,9 @@ impl GenerationRecords {
     pub(super) fn stamp(&self) -> Stamp {
         self.history.stamp()
     }
+    pub(super) fn writes_since(&self, old: &Stamp) -> usize {
+        self.history.writes_since(old)
+    }
     pub(super) fn changed_since(&self, old: &Stamp, visit: impl FnMut(NodeKey)) -> Option<()> {
         self.history.changed_since(old, visit)
     }

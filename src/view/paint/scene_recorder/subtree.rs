@@ -123,7 +123,9 @@ impl Subtrees {
             };
             let old = self.subtrees.insert(key, unknown);
             let subtree = self.look_at(arena, key, mutation, old);
-            self.subtrees.insert(key, subtree);
+            let known = self.subtrees.get_or_insert_with(key, Subtree::default);
+            *known = subtree;
+            return known;
         }
         &self.subtrees[&key]
     }

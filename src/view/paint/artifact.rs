@@ -457,12 +457,6 @@ impl PreparedInlineIfcDecorationIdentity {
 
 impl PreparedInlineIfcRectIdentity {
     fn from_params(params: &RectPassParams) -> Option<Self> {
-        let colors_are_valid = params
-            .fill_color
-            .iter()
-            .chain(params.border_color.iter())
-            .chain(params.border_side_colors.iter().flatten())
-            .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel));
         if params.position.iter().any(|value| !value.is_finite())
             || params
                 .size
@@ -470,7 +464,7 @@ impl PreparedInlineIfcRectIdentity {
                 .any(|value| !value.is_finite() || *value <= 0.0)
             || !((params.position[0] + params.size[0]).is_finite()
                 && (params.position[1] + params.size[1]).is_finite())
-            || !colors_are_valid
+            || !has_valid_colors(params)
             || !params.opacity.is_finite()
             || !(0.0..=1.0).contains(&params.opacity)
             || params
@@ -875,14 +869,19 @@ impl PreparedDrawRectIdentity {
     }
 }
 
+/// Looks at every channel, which takes less than stopping at a bad one.
+fn has_valid_colors(params: &RectPassParams) -> bool {
+    let is_valid = |color: &[f32; 4]| {
+        let are_valid = color.map(|channel| (channel >= 0.0) & (channel <= 1.0));
+        are_valid == [true; 4]
+    };
+    is_valid(&params.fill_color)
+        && is_valid(&params.border_color)
+        && params.border_side_colors.iter().all(is_valid)
+}
+
 impl PreparedDrawRectParamsIdentity {
     fn from_params(params: &RectPassParams) -> Option<Self> {
-        let colors_are_valid = params
-            .fill_color
-            .iter()
-            .chain(params.border_color.iter())
-            .chain(params.border_side_colors.iter().flatten())
-            .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel));
         if params.position.iter().any(|value| !value.is_finite())
             || params
                 .size
@@ -890,7 +889,7 @@ impl PreparedDrawRectParamsIdentity {
                 .any(|value| !value.is_finite() || *value <= 0.0)
             || !((params.position[0] + params.size[0]).is_finite()
                 && (params.position[1] + params.size[1]).is_finite())
-            || !colors_are_valid
+            || !has_valid_colors(params)
             || !params.opacity.is_finite()
             || !(0.0..=1.0).contains(&params.opacity)
             || params
@@ -1137,6 +1136,41 @@ fn collect_shared<T>(items: impl IntoIterator<Item = Option<T>>) -> Option<Arc<[
 }
 
 impl PaintPayloadIdentity {
+    /// Whether this is the identity of `ops`. The usual payloads are compared
+    /// where they are, without building their identity.
+    pub(crate) fn is_of(&self, ops: &[PaintOp]) -> bool {
+        let are_rects = |rects: &[PreparedDrawRectIdentity], ops: &[PaintOp]| {
+            let is_same = |(rect, op): (&PreparedDrawRectIdentity, &PaintOp)| match op {
+                PaintOp::DrawRect(op) => {
+                    PreparedDrawRectIdentity::from_op(op).is_some_and(|identity| identity == *rect)
+                }
+                _ => false,
+            };
+            rects.len() == ops.len() && rects.iter().zip(ops).all(is_same)
+        };
+        match self {
+            Self::PreparedRects(rects) => are_rects(rects, ops),
+            Self::PreparedShadows(shadows, rects) => {
+                let Some((outer, decoration)) = ops.split_at_checked(shadows.len()) else {
+                    return false;
+                };
+                let is_same = |(shadow, op): (&PreparedShadowIdentity, &PaintOp)| match op {
+                    PaintOp::PreparedShadow(op) => op.identity == *shadow,
+                    _ => false,
+                };
+                shadows.iter().zip(outer).all(is_same) && are_rects(rects, decoration)
+            }
+            Self::PreparedTexts(texts) => {
+                let is_same = |(text, op): (&PreparedTextIdentity, &PaintOp)| match op {
+                    PaintOp::PreparedText(op) => op.identity == *text,
+                    _ => false,
+                };
+                texts.len() == ops.len() && texts.iter().zip(ops).all(is_same)
+            }
+            _ => self.rebuild_from_localized_ops(ops).as_ref() == Some(self),
+        }
+    }
+
     /// Rebuilds the same semantic payload variant from already-localized ops.
     /// Spatial bits may change; asset/source identity and typed payload shape
     /// must remain the variant and cardinality frozen by `self`.
