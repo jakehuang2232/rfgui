@@ -30,7 +30,7 @@ use crate::style::Style;
 use crate::ui::{Patch, PropValue, RsxElementNode, RsxNode};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::renderer_adapter::{
-    ElementDescriptor, arena_insert_child, arena_remove_child, arena_remove_children,
+    ElementDescriptor, arena_insert_children, arena_remove_child, arena_remove_children,
     commit_descriptor_tree, resolve_path,
 };
 
@@ -454,9 +454,8 @@ fn patch_to_fiber_work_with_rsx_at_root(
             index,
             node: _new_node,
         } => {
-            let (parent_key, mut descriptors) = inserted_child_descriptors(
+            let mut parent = InsertionParent::resolve(
                 &parent_path,
-                index,
                 arena,
                 root,
                 ctx,
@@ -464,6 +463,8 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 per_root_new_rsx,
                 new_root_index,
             )?;
+            let mut descriptors = parent.child_descriptors(index)?;
+            let parent_key = parent.key;
             // Single-descriptor case → Create. Multi-descriptor (Fragment
             // expansion) → 軌 1 #5 CreateMany, inserted as consecutive
             // children starting at `index`.
@@ -587,78 +588,92 @@ fn full_new_rsx_path(
     }
 }
 
-/// The arena parent of an `InsertChild` patch and the descriptors its new
-/// child commits as: one, several for a fragment, none for an empty one.
-#[allow(clippy::too_many_arguments)]
-fn inserted_child_descriptors(
-    parent_path: &[usize],
-    index: usize,
-    arena: &NodeArena,
-    root: NodeKey,
-    ctx: Option<&DescriptorContext<'_>>,
-    paths: Option<&mut ArenaPathIndex<'_>>,
-    per_root_new_rsx: Option<&RsxNode>,
-    new_root_index: Option<usize>,
-) -> Option<(NodeKey, Vec<ElementDescriptor>)> {
-    // M5 #5/#6: build a descriptor for the freshly-inserted child via the
-    // cold-path converter. No DescriptorContext → fall back. Callers that
-    // don't have a NEW rsx root on hand (unit tests, the convenience
-    // wrapper `patches_to_fiber_works`) thus keep the pre-M5 behaviour.
-    let ctx = ctx?;
+/// Where the `InsertChild` patches of one child list put their children.
+struct InsertionParent<'a> {
+    key: NodeKey,
+    /// The parent in the new tree.
+    node: &'a RsxNode,
+    identities: crate::ui::ChildIdentities<'a>,
+    inherited: crate::view::renderer_adapter::StyleCascadeContext,
+}
 
-    let walk_old_root = paths.as_ref().map(|index| index.root).or(ctx.old_rsx_root);
+impl<'a> InsertionParent<'a> {
+    fn resolve(
+        parent_path: &[usize],
+        arena: &NodeArena,
+        root: NodeKey,
+        ctx: Option<&DescriptorContext<'a>>,
+        paths: Option<&mut ArenaPathIndex<'_>>,
+        per_root_new_rsx: Option<&'a RsxNode>,
+        new_root_index: Option<usize>,
+    ) -> Option<Self> {
+        // M5 #5/#6: descriptors for a freshly-inserted child come from the
+        // cold-path converter. No DescriptorContext → fall back. Callers that
+        // don't have a NEW rsx root on hand (unit tests, the convenience
+        // wrapper `patches_to_fiber_works`) thus keep the pre-M5 behaviour.
+        let ctx = ctx?;
 
-    // 1) Resolve the arena parent. parent_path is rsx-space from the
-    //    reconciler; translate it so Fragment mid-tree parents land on the
-    //    right arena key.
-    let parent_arena_path = old_rsx_arena_path(paths, parent_path)?;
-    let parent_key = resolve_path(arena, root, parent_arena_path)?;
+        let walk_old_root = paths.as_ref().map(|index| index.root).or(ctx.old_rsx_root);
 
-    // 2) Walk the NEW rsx tree along the SAME OLD rsx-space path to find
-    //    the parent node. 軌 1 #6: when an old-tree snapshot is available,
-    //    run the identity-validated lockstep walk instead — any structural
-    //    drift higher up aborts the translation so the caller falls back.
-    //    Track 1 #10 fix: walk the per-root rsx when the caller provided
-    //    it. ctx.{old,new}_rsx_root is the FULL (fragment-at-root) tree,
-    //    but reconcile_multi emits paths relative to each root_index
-    //    subtree; walking from the full root misaligns by one level for
-    //    root_index > 0.
-    let walk_new_root: &RsxNode = per_root_new_rsx.unwrap_or(ctx.new_rsx_root);
-    let new_parent_rsx = match walk_old_root {
-        Some(old) => walk_rsx_by_index_path_validated(old, walk_new_root, parent_path)?,
-        None => walk_rsx_by_index_path(walk_new_root, parent_path)?,
-    };
+        // 1) Resolve the arena parent. parent_path is rsx-space from the
+        //    reconciler; translate it so Fragment mid-tree parents land on the
+        //    right arena key.
+        let parent_arena_path = old_rsx_arena_path(paths, parent_path)?;
+        let key = resolve_path(arena, root, parent_arena_path)?;
 
-    // 3) Fish out the freshly-authored child at the NEW index.
-    let kids = new_parent_rsx.children()?;
-    let child_rsx = kids.get(index)?;
+        // 2) Walk the NEW rsx tree along the SAME OLD rsx-space path to find
+        //    the parent node. 軌 1 #6: when an old-tree snapshot is available,
+        //    run the identity-validated lockstep walk instead — any structural
+        //    drift higher up aborts the translation so the caller falls back.
+        //    Track 1 #10 fix: walk the per-root rsx when the caller provided
+        //    it. ctx.{old,new}_rsx_root is the FULL (fragment-at-root) tree,
+        //    but reconcile_multi emits paths relative to each root_index
+        //    subtree; walking from the full root misaligns by one level for
+        //    root_index > 0.
+        let walk_new_root = per_root_new_rsx.unwrap_or(ctx.new_rsx_root);
+        let node = match walk_old_root {
+            Some(old) => walk_rsx_by_index_path_validated(old, walk_new_root, parent_path)?,
+            None => walk_rsx_by_index_path(walk_new_root, parent_path)?,
+        };
 
-    // 4) Reuse the cold-path converter. M6 cascade: rebuild the
-    //    `StyleCascadeContext` at the arena parent by replaying its
-    //    ancestors' authored style, as `build_container_element_shell`
-    //    does on the cold path, so text children inherit font_size /
-    //    color / etc. from their ancestors.
-    let inherited = crate::view::renderer_adapter::style_cascade_at_parent(
-        arena,
-        parent_key,
-        ctx.inherited_style,
-        ctx.viewport_width,
-        ctx.viewport_height,
-    );
-    let mut child_path = parent_path.to_vec();
-    child_path.push(index);
-    let full_path = full_new_rsx_path(Some(ctx), new_root_index, &child_path)?;
-    let target = walk_rsx_by_index_path(ctx.new_rsx_root, &full_path)?;
-    if target.identity() != child_rsx.identity() {
-        return None;
+        // 3) M6 cascade: rebuild the `StyleCascadeContext` at the arena
+        //    parent by replaying its ancestors' authored style, as
+        //    `build_container_element_shell` does on the cold path, so text
+        //    children inherit font_size / color / etc. from their ancestors.
+        let inherited = crate::view::renderer_adapter::style_cascade_at_parent(
+            arena,
+            key,
+            ctx.inherited_style,
+            ctx.viewport_width,
+            ctx.viewport_height,
+        );
+        let full_path = full_new_rsx_path(Some(ctx), new_root_index, parent_path)?;
+        let identities =
+            crate::ui::ChildIdentities::by_index_path(ctx.new_rsx_root, &full_path).ok()?;
+        Some(Self {
+            key,
+            node,
+            identities,
+            inherited,
+        })
     }
-    let descriptors = crate::view::renderer_adapter::rsx_subtree_to_descriptors_with_inherited(
-        ctx.new_rsx_root,
-        &full_path,
-        &inherited,
-    )
-    .ok()?;
-    Some((parent_key, descriptors))
+
+    /// What the parent's new child at `index` commits as: one descriptor,
+    /// several for a fragment, none for an empty one.
+    fn child_descriptors(&mut self, index: usize) -> Option<Vec<ElementDescriptor>> {
+        let child = self.node.children()?.get(index)?;
+        let (target, path, global_path) = self.identities.child(index).ok()?;
+        if target.identity() != child.identity() {
+            return None;
+        }
+        crate::view::renderer_adapter::rsx_to_descriptors_with_identity_context(
+            target,
+            path,
+            global_path,
+            &self.inherited,
+        )
+        .ok()
+    }
 }
 
 /// The arena parent of a `ReplaceNode` patch and the descriptors its new
@@ -1025,9 +1040,8 @@ impl FiberWork {
                 remove.iter().all(|key| arena.roots().contains(key))
             }
             FiberWork::ReorderRoots { .. } => true,
-            // 軌 1 #5: fragment expansion. Apply does N successive
-            // arena_insert_child calls — each is the same shape as
-            // a single Create.
+            // 軌 1 #5: fragment expansion, the same shape as N
+            // single Creates.
             FiberWork::CreateMany { .. } => true,
         }
     }
@@ -1231,7 +1245,21 @@ pub fn apply_fiber_works(
             } => {
                 match parent {
                     Some(parent_key) => {
-                        arena_insert_child(arena, parent_key, index, descriptor);
+                        // The reconciler lists the insertions into one
+                        // parent in ascending order, so an index is also
+                        // the final one. Taking them together rebuilds the
+                        // child list once.
+                        let mut inserted = vec![(index, descriptor)];
+                        while let Some(FiberWork::Create {
+                            index, descriptor, ..
+                        }) = works.next_if(|next| {
+                            matches!(next, FiberWork::Create { parent, index, .. }
+                                if *parent == Some(parent_key)
+                                    && inserted.last().is_some_and(|(last, _)| index > last))
+                        }) {
+                            inserted.push((index, descriptor));
+                        }
+                        arena_insert_children(arena, parent_key, inserted);
                     }
                     None => {
                         // Root-level create: commit with no parent,
@@ -1313,9 +1341,7 @@ pub fn apply_fiber_works(
                 // Remove old child subtree, then commit each new
                 // descriptor at successive indices.
                 arena_remove_child(arena, parent, index);
-                for (offset, desc) in descriptors.into_iter().enumerate() {
-                    arena_insert_child(arena, parent, index + offset, desc);
-                }
+                arena_insert_children(arena, parent, (index..).zip(descriptors));
             }
             FiberWork::ReorderRoots { mapping } => {
                 // 軌 1 #4: pure permutation. `new_roots[i] = old_roots[mapping[i]]`.
@@ -1328,12 +1354,7 @@ pub fn apply_fiber_works(
                 index_start,
                 descriptors,
             } => {
-                // Insert in original order; each insert shifts later
-                // indices, so step by `index_start + offset` rather
-                // than recomputing from arena.children_of.
-                for (offset, desc) in descriptors.into_iter().enumerate() {
-                    arena_insert_child(arena, parent, index_start + offset, desc);
-                }
+                arena_insert_children(arena, parent, (index_start..).zip(descriptors));
             }
             FiberWork::Delete { parent, key } => match parent {
                 Some(parent_key) => {

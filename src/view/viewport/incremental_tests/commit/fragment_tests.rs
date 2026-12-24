@@ -51,8 +51,8 @@ fn conditional_unmount_lifecycle_tree(show: bool) -> RsxNode {
 }
 
 /// 軌 1 #5: a Fragment-shaped InsertChild expands to N descriptors
-/// and commits as `FiberWork::CreateMany` — N consecutive
-/// `arena_insert_child` calls. Parent NodeKey survives.
+/// and commits as `FiberWork::CreateMany`, N consecutive
+/// children. Parent NodeKey survives.
 #[test]
 fn incremental_commit_applies_fragment_insert_child_creates_many() {
     use crate::view::fiber_work::{DescriptorContext, apply_fiber_works, patch_to_fiber_work};
@@ -510,4 +510,46 @@ fn keyed_siblings_reorder_after_a_fragment_that_grows() {
     assert_eq!(children.len(), 5);
     assert_eq!(children[..2], [a, b]);
     assert_eq!(children[3..], [y, x]);
+}
+
+/// Children added around kept ones, some of them fragments, land where a
+/// cold build puts them and with the identities it gives them.
+#[test]
+fn inserted_children_match_a_cold_build_around_the_kept_ones() {
+    fn list(rows: impl Iterator<Item = usize>) -> RsxNode {
+        host_el().with_children(
+            rows.map(|row| match row % 3 {
+                2 => RsxNode::fragment(vec![host_el(), host_el()]),
+                _ => rsx! { <HostElement key={row} /> },
+            })
+            .collect(),
+        )
+    }
+    fn child_ids(viewport: &Viewport) -> Vec<u64> {
+        let arena = &viewport.scene.node_arena;
+        arena
+            .children_of(viewport.scene.ui_root_keys[0])
+            .into_iter()
+            .map(|key| arena.get(key).unwrap().element.stable_id())
+            .collect()
+    }
+
+    let mut viewport = Viewport::new();
+    viewport.set_use_incremental_commit(true);
+    viewport
+        .render_rsx(&list([1, 4].into_iter()))
+        .expect("cold render");
+    let parent = viewport.scene.ui_root_keys[0];
+    let kept = viewport.scene.node_arena.children_of(parent);
+
+    viewport
+        .render_rsx(&list(0..9))
+        .expect("incremental render");
+    let mut cold = Viewport::new();
+    cold.render_rsx(&list(0..9)).expect("cold render");
+
+    assert_eq!(viewport.scene.ui_root_keys, [parent]);
+    let children = viewport.scene.node_arena.children_of(parent);
+    assert_eq!([children[1], children[5]], kept[..]);
+    assert_eq!(child_ids(&viewport), child_ids(&cold));
 }

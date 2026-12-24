@@ -3,7 +3,7 @@
 //! Adapters that convert RSX trees into low-level retained host elements.
 use std::rc::Rc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::style::style_props::{StylePropTrait, property_is_inherited, validate_style};
 use crate::style::{
@@ -24,24 +24,52 @@ use crate::view::{ElementStylePropSchema, ImageSource, SvgSource, TextStylePropS
 // `renderer_adapter::*` paths keep working.
 pub(crate) use crate::ui::{
     GlobalNodePath, child_global_node_path, child_identity_token, current_global_node_path,
-    element_runtime_name, next_identity_ordinal, stable_node_id_from_parts,
+    element_runtime_name, global_node_path_of, next_identity_ordinal, stable_node_id_from_parts,
 };
 
+/// What a node takes from the styles of its ancestors. Most elements set
+/// nothing their descendants inherit and pass on the one they were given, so
+/// a copy is cheap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleCascadeContext {
-    pub(crate) parent: ComputedStyle,
-    active_inherited_properties: FxHashSet<PropertyId>,
+    /// Only its inherited fields and the selection color are meaningful.
+    parent: Rc<ComputedStyle>,
+    active_inherited_properties: PropertySet,
     pub(crate) root_font_size: f32,
     pub(crate) viewport_width: f32,
     pub(crate) viewport_height: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PropertySet(u64);
+
+impl PropertySet {
+    fn insert(&mut self, property: PropertyId) {
+        self.0 |= 1 << property as u32;
+    }
+
+    fn contains(self, property: PropertyId) -> bool {
+        self.0 & (1 << property as u32) != 0
+    }
+
+    /// The properties `style` sets for its descendants.
+    fn inherited_from(style: &Style) -> Self {
+        let mut set = Self::default();
+        for declaration in style.declarations() {
+            if property_is_inherited(declaration.property) {
+                set.insert(declaration.property);
+            }
+        }
+        set
+    }
+}
+
 impl Default for StyleCascadeContext {
     fn default() -> Self {
-        let mut active = FxHashSet::default();
+        let mut active = PropertySet::default();
         active.insert(PropertyId::FontSize);
         Self {
-            parent: ComputedStyle::default(),
+            parent: Rc::new(ComputedStyle::default()),
             active_inherited_properties: active,
             root_font_size: 16.0,
             viewport_width: 0.0,
@@ -67,10 +95,10 @@ impl StyleCascadeContext {
             },
         );
         let root_font_size = parent.font_size;
-        let mut active = active_inherited_properties(style);
+        let mut active = PropertySet::inherited_from(style);
         active.insert(PropertyId::FontSize);
         Self {
-            parent,
+            parent: Rc::new(parent),
             active_inherited_properties: active,
             root_font_size,
             viewport_width,
@@ -85,7 +113,18 @@ impl StyleCascadeContext {
     /// Merges the inherited fields an element passes to its descendants:
     /// those of `style`, and of its hover style while `hovered`.
     pub(crate) fn merge_style(&mut self, style: &Style, hovered: bool) {
-        self.parent = compute_style_with_context(
+        let hover = style.hover().filter(|_| hovered);
+        let set = [Some(style), hover]
+            .into_iter()
+            .flatten()
+            .fold(0, |set, style| set | PropertySet::inherited_from(style).0);
+        if set == 0
+            && style.selection().is_none()
+            && hover.is_none_or(|hover| hover.selection().is_none())
+        {
+            return;
+        }
+        self.parent = Rc::new(compute_style_with_context(
             style,
             StyleComputeContext {
                 parent: Some(&self.parent),
@@ -94,17 +133,12 @@ impl StyleCascadeContext {
                 root_font_size: self.root_font_size,
                 hovered,
             },
-        );
-        self.active_inherited_properties
-            .extend(active_inherited_properties(style));
-        if hovered && let Some(hover) = style.hover() {
-            self.active_inherited_properties
-                .extend(active_inherited_properties(hover));
-        }
+        ));
+        self.active_inherited_properties.0 |= set;
     }
 
     pub(crate) fn has_inherited(&self, property: PropertyId) -> bool {
-        self.active_inherited_properties.contains(&property)
+        self.active_inherited_properties.contains(property)
     }
 
     pub(crate) fn inherited_font_families(&self) -> Option<&[String]> {
@@ -175,18 +209,8 @@ pub(crate) fn is_light(color: Color) -> bool {
     red * 0.299 + green * 0.587 + blue * 0.114 > 127.5
 }
 
-fn active_inherited_properties(style: &Style) -> FxHashSet<PropertyId> {
-    let mut active = FxHashSet::default();
-    for declaration in style.declarations() {
-        if property_is_inherited(declaration.property) {
-            active.insert(declaration.property);
-        }
-    }
-    active
-}
-
-pub(crate) fn computed_parent_from_style_cascade(cascade: &StyleCascadeContext) -> ComputedStyle {
-    cascade.parent.clone()
+pub(crate) fn computed_parent_from_style_cascade(cascade: &StyleCascadeContext) -> &ComputedStyle {
+    &cascade.parent
 }
 
 /// Build a `Box<dyn ElementTrait>` for a bare `RsxNode::Text` leaf — i.e.
@@ -220,17 +244,8 @@ fn build_container_element_shell(
     path: &[u64],
     global_path: Option<&GlobalNodePath>,
     style_cascade: &StyleCascadeContext,
-) -> Result<(Element, StyleCascadeContext), String> {
+) -> Result<(Box<Element>, StyleCascadeContext), String> {
     let initial_size = if path.is_empty() { 10_000.0 } else { 0.0 };
-    let mut element = Element::new_with_id(
-        stable_node_id_from_parts(element_runtime_name(node), path, global_path),
-        0.0,
-        0.0,
-        initial_size,
-        initial_size,
-    );
-    element.set_intrinsic_size_as_percent_base(false);
-
     let mut user_style: Option<Rc<Style>> = None;
     for (key, value) in node.props.iter() {
         if *key == "style" {
@@ -241,7 +256,9 @@ fn build_container_element_shell(
             });
         }
     }
-    element.set_layered_style(
+    let mut element = Element::with_layered_style(
+        stable_node_id_from_parts(element_runtime_name(node), path, global_path),
+        initial_size,
         style_cascade.inherited_element_style(),
         user_style.unwrap_or_else(Style::shared_empty),
     );
@@ -796,13 +813,32 @@ pub(crate) fn arena_insert_child(
     desc: ElementDescriptor,
 ) -> NodeKey {
     let key = commit_descriptor_tree(arena, Some(parent), desc);
-    // Remove the tail-appended key that commit_descriptor_tree attached to
-    // the parent's own children? commit_descriptor_tree only touches the
-    // freshly-inserted root's children, not the parent. We still need to
-    // insert `key` into the parent's child list at `index`.
     let mut children = arena.children_of(parent);
-    let insert_at = index.min(children.len());
-    children.insert(insert_at, key);
+    children.insert(index.min(children.len()), key);
+    arena_replace_children(arena, parent, children);
+    key
+}
+
+/// Commit each descriptor as a new child of `parent`, at the index it has
+/// once all of them are in. The indices ascend.
+pub(crate) fn arena_insert_children(
+    arena: &mut NodeArena,
+    parent: NodeKey,
+    inserted: impl IntoIterator<Item = (usize, ElementDescriptor)>,
+) {
+    let mut kept = arena.children_of(parent).into_iter();
+    let mut children = Vec::with_capacity(kept.len());
+    for (index, desc) in inserted {
+        debug_assert!(index >= children.len());
+        children.extend(kept.by_ref().take(index.saturating_sub(children.len())));
+        children.push(commit_descriptor_tree(arena, Some(parent), desc));
+    }
+    children.extend(kept);
+    arena_replace_children(arena, parent, children);
+}
+
+/// Sets the child list of `parent` in both places that hold it.
+fn arena_replace_children(arena: &mut NodeArena, parent: NodeKey, children: Vec<NodeKey>) {
     arena.set_children(parent, children.clone());
     arena.mutate_element_with_invalidation(parent, |element, cx| {
         if let Some(el) = element.as_any_mut().downcast_mut::<Element>() {
@@ -810,7 +846,6 @@ pub(crate) fn arena_insert_child(
             cx.invalidate(crate::view::base_component::DirtyFlags::ALL);
         }
     });
-    key
 }
 
 /// Remove the child of `parent` at `index` (and its whole subtree),
@@ -835,13 +870,7 @@ pub(crate) fn arena_remove_children(arena: &mut NodeArena, parent: NodeKey, remo
         }
     }
     if children.len() != count {
-        arena.set_children(parent, children.clone());
-        arena.mutate_element_with_invalidation(parent, |element, cx| {
-            if let Some(el) = element.as_any_mut().downcast_mut::<Element>() {
-                let _previous = el.replace_children(cx.arena(), children);
-                cx.invalidate(crate::view::base_component::DirtyFlags::ALL);
-            }
-        });
+        arena_replace_children(arena, parent, children);
     }
     arena.remove_subtrees(removed);
 }
@@ -917,8 +946,18 @@ pub(crate) fn rsx_subtree_to_descriptors_with_inherited(
     index_path: &[usize],
     inherited: &StyleCascadeContext,
 ) -> Result<Vec<ElementDescriptor>, String> {
-    let (root, mut path, global_path) =
+    let (root, path, global_path) =
         crate::ui::node_with_identity_context_by_index_path(full_root, index_path)?;
+    rsx_to_descriptors_with_identity_context(root, path, global_path, inherited)
+}
+
+/// Convert `root`, which sits at `path` and `global_path` in its tree.
+pub(crate) fn rsx_to_descriptors_with_identity_context(
+    root: &RsxNode,
+    mut path: Vec<u64>,
+    global_path: Option<GlobalNodePath>,
+    inherited: &StyleCascadeContext,
+) -> Result<Vec<ElementDescriptor>, String> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
     append_nodes_with_path_desc(
@@ -1115,7 +1154,7 @@ pub(crate) fn convert_container_element_desc(
     let children =
         element.build_children(node, path, global_path.as_ref(), &child_style_cascade)?;
     Ok(ElementDescriptor {
-        element: Box::new(element) as Box<dyn ElementTrait>,
+        element,
         children,
         side_slots: Vec::new(),
         node_ref: None,
@@ -1137,10 +1176,7 @@ pub(crate) fn walk_children_descriptors(
     let mut children: Vec<ElementDescriptor> = Vec::new();
     let mut child_path = Vec::with_capacity(path.len().saturating_add(1));
     child_path.extend_from_slice(path);
-    let current_global_path = current_global_node_path(
-        &RsxNode::Element(std::rc::Rc::new(node.clone())),
-        global_path,
-    );
+    let current_global_path = global_node_path_of(&node.identity, global_path);
     let mut ordinals = FxHashMap::<&'static str, usize>::default();
     for child in &node.children {
         let ordinal = next_identity_ordinal(&mut ordinals, child.identity());

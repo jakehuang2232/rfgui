@@ -647,7 +647,43 @@ impl Element {
             );
         }
 
-        let mut el = Element {
+        let authored = if style.declarations().is_empty() {
+            Style::shared_empty()
+        } else {
+            Rc::new(style)
+        };
+        let mut el = Self::unstyled(id, x, y, width, height, authored);
+        el.recompute_style();
+        // Initial mount should not animate from constructor defaults to first user style.
+        el.has_style_snapshot = false;
+        el
+    }
+
+    /// A square element with `authored` as its first style, whose percentage
+    /// children do not resolve against its intrinsic size.
+    pub(crate) fn with_layered_style(
+        id: u64,
+        size: f32,
+        inherited: InheritedElementStyle,
+        authored: Rc<Style>,
+    ) -> Box<Self> {
+        let mut el = Box::new(Self::unstyled(id, 0.0, 0.0, size, size, authored));
+        el.intrinsic_size_is_percent_base = false;
+        el.inherited_style = inherited;
+        el.recompute_style();
+        el
+    }
+
+    /// An element whose style is yet to be computed.
+    fn unstyled(
+        id: u64,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        authored_style: Rc<Style>,
+    ) -> Self {
+        Element {
             core: if id == 0 {
                 ElementCore::new(x, y, width, height)
             } else {
@@ -656,11 +692,7 @@ impl Element {
             debug_type: DebugType::empty(),
             layout_state: crate::view::layout::LayoutState::new(x, y, width, height),
             intrinsic_size_is_percent_base: true,
-            authored_style: if style.declarations().is_empty() {
-                Style::shared_empty()
-            } else {
-                Rc::new(style)
-            },
+            authored_style,
             inherited_style: InheritedElementStyle::default(),
             computed_style: ElementStyle::default(),
             drawn_overrides: DrawnOverrides::default(),
@@ -728,11 +760,7 @@ impl Element {
             inherited_paint_cull_rect: None,
             last_child_paint_cull_rect: None,
             children: Vec::new(),
-        };
-        el.recompute_style();
-        // Initial mount should not animate from constructor defaults to first user style.
-        el.has_style_snapshot = false;
-        el
+        }
     }
 
     pub(crate) fn active_transition_channels(&self) -> Vec<ChannelId> {

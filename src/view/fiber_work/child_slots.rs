@@ -12,8 +12,8 @@
 //! holding it, so that list is still in its old order while they apply.
 
 use super::{
-    ArenaPathIndex, DescriptorContext, FiberWork, NodeArena, NodeKey, Patch, RsxNode,
-    inserted_child_descriptors, replacement_descriptors, resolve_path, walk_rsx_by_index_path,
+    ArenaPathIndex, DescriptorContext, FiberWork, InsertionParent, NodeArena, NodeKey, Patch,
+    RsxNode, replacement_descriptors, resolve_path, walk_rsx_by_index_path,
 };
 use rustc_hash::FxHashMap;
 
@@ -23,7 +23,7 @@ pub(super) struct RootScope<'a, 'c, 'tree> {
     pub(super) root: NodeKey,
     pub(super) ctx: Option<&'a DescriptorContext<'c>>,
     pub(super) old_paths: &'a mut ArenaPathIndex<'tree>,
-    pub(super) new_rsx: Option<&'a RsxNode>,
+    pub(super) new_rsx: Option<&'c RsxNode>,
     pub(super) new_root_index: Option<usize>,
 }
 
@@ -42,18 +42,30 @@ struct ChildList {
     slots: Vec<Slot>,
 }
 
-#[derive(Default)]
-pub(super) struct ChildSlotTracker {
-    lists: FxHashMap<(NodeKey, Vec<usize>), ChildList>,
+/// The child list the latest insertion went into, for the ones after it.
+struct Insertions<'c> {
+    list: (NodeKey, Vec<usize>),
+    parent: InsertionParent<'c>,
+    /// A number of leading slots and the arena children they hold.
+    counted: (usize, usize),
 }
 
-impl ChildSlotTracker {
+#[derive(Default)]
+pub(super) struct ChildSlotTracker<'c> {
+    lists: FxHashMap<(NodeKey, Vec<usize>), ChildList>,
+    insertions: Option<Insertions<'c>>,
+}
+
+impl<'c> ChildSlotTracker<'c> {
     /// The works for a structural patch, at the arena indices it means.
     pub(super) fn translate(
         &mut self,
         patch: &Patch,
-        scope: &mut RootScope<'_, '_, '_>,
+        scope: &mut RootScope<'_, 'c, '_>,
     ) -> Option<Vec<FiberWork>> {
+        if !matches!(patch, Patch::InsertChild { .. }) {
+            self.insertions = None;
+        }
         match patch {
             Patch::RemoveChild { parent_path, index } => {
                 let list_key = self.list(scope, parent_path)?;
@@ -110,26 +122,41 @@ impl ChildSlotTracker {
                 parent_path, index, ..
             } => {
                 let list_key = self.list(scope, parent_path)?;
-                let (parent, mut descriptors) = inserted_child_descriptors(
-                    parent_path,
-                    *index,
-                    scope.arena,
-                    scope.root,
-                    scope.ctx,
-                    Some(&mut *scope.old_paths),
-                    scope.new_rsx,
-                    scope.new_root_index,
-                )?;
+                let mut insertions = match self.insertions.take() {
+                    Some(insertions) if insertions.list == list_key => insertions,
+                    _ => Insertions {
+                        parent: InsertionParent::resolve(
+                            parent_path,
+                            scope.arena,
+                            scope.root,
+                            scope.ctx,
+                            Some(&mut *scope.old_paths),
+                            scope.new_rsx,
+                            scope.new_root_index,
+                        )?,
+                        list: list_key.clone(),
+                        counted: (0, 0),
+                    },
+                };
+                let parent = insertions.parent.key;
+                let mut descriptors = insertions.parent.child_descriptors(*index)?;
                 let base = self.offset(scope, parent_path)?;
                 let list = self.lists.get(&list_key)?;
                 if parent != list.arena_parent {
                     return None;
                 }
-                let at = base + self.leaves_of(scope.root, list.slots.get(..*index)?);
+                let (slots, leaves) = match insertions.counted {
+                    counted if counted.0 <= *index => counted,
+                    _ => (0, 0),
+                };
+                let before = leaves + self.leaves_of(scope.root, list.slots.get(slots..*index)?);
+                let at = base + before;
                 self.lists
                     .get_mut(&list_key)?
                     .slots
                     .insert(*index, Slot::New(descriptors.len()));
+                insertions.counted = (*index + 1, before + descriptors.len());
+                self.insertions = Some(insertions);
                 Some(match descriptors.len() {
                     0 => Vec::new(),
                     1 => {

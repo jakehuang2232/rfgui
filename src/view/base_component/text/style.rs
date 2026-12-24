@@ -54,7 +54,7 @@ impl TextComputedStyleBridge {
         let computed = compute_style_with_context(
             style,
             StyleComputeContext {
-                parent: Some(&parent),
+                parent: Some(parent),
                 viewport_width: inherited.viewport_width,
                 viewport_height: inherited.viewport_height,
                 root_font_size: inherited.root_font_size,

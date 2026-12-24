@@ -1305,56 +1305,71 @@ pub(crate) fn node_with_identity_context_by_index_path<'a>(
     root: &'a RsxNode,
     index_path: &[usize],
 ) -> Result<(&'a RsxNode, Vec<u64>, Option<GlobalNodePath>), String> {
+    let mut node = root;
     let mut token_path = Vec::new();
-    let global_path = current_global_node_path(root, None);
-    let (node, global_path) = node_with_identity_context_by_index_path_impl(
-        root,
-        index_path,
-        &mut token_path,
-        global_path,
-    )?;
+    let mut global_path = current_global_node_path(root, None);
+    for &index in index_path {
+        (node, token_path, global_path) =
+            ChildIdentities::new(node, token_path, global_path).child(index)?;
+    }
     Ok((node, token_path, global_path))
 }
 
-fn node_with_identity_context_by_index_path_impl<'a>(
-    node: &'a RsxNode,
-    index_path: &[usize],
-    token_path: &mut Vec<u64>,
+/// The children of one node with the identity context each has in the tree.
+/// Asking for them in order counts every sibling once.
+pub(crate) struct ChildIdentities<'a> {
+    parent: &'a RsxNode,
+    token_path: Vec<u64>,
     global_path: Option<GlobalNodePath>,
-) -> Result<(&'a RsxNode, Option<GlobalNodePath>), String> {
-    use rustc_hash::FxHashMap;
-    if index_path.is_empty() {
-        let current_global_path = current_global_node_path(node, global_path.as_ref());
-        return Ok((node, current_global_path));
-    }
+    ordinals: rustc_hash::FxHashMap<&'static str, usize>,
+    /// How many children `ordinals` counts.
+    counted: usize,
+}
 
-    let Some(children) = node.children() else {
-        return Err("path traverses through a leaf node".to_string());
-    };
-    let index = index_path[0];
-    let child = children
-        .get(index)
-        .ok_or_else(|| format!("invalid node path index: {index}"))?;
-
-    let current_global_path = current_global_node_path(node, global_path.as_ref());
-    let mut ordinals = FxHashMap::<&'static str, usize>::default();
-    for (child_index, candidate) in children.iter().enumerate() {
-        let ordinal = next_identity_ordinal(&mut ordinals, candidate.identity());
-        let token = child_identity_token(candidate, ordinal);
-        if child_index == index {
-            token_path.push(token);
-            let child_global_path =
-                child_global_node_path(current_global_path.as_ref(), child, token);
-            return node_with_identity_context_by_index_path_impl(
-                child,
-                &index_path[1..],
-                token_path,
-                child_global_path,
-            );
+impl<'a> ChildIdentities<'a> {
+    fn new(parent: &'a RsxNode, token_path: Vec<u64>, global_path: Option<GlobalNodePath>) -> Self {
+        Self {
+            parent,
+            token_path,
+            global_path,
+            ordinals: Default::default(),
+            counted: 0,
         }
     }
 
-    Err(format!("invalid node path index: {index}"))
+    pub(crate) fn by_index_path(root: &'a RsxNode, index_path: &[usize]) -> Result<Self, String> {
+        let (parent, token_path, global_path) =
+            node_with_identity_context_by_index_path(root, index_path)?;
+        Ok(Self::new(parent, token_path, global_path))
+    }
+
+    pub(crate) fn child(
+        &mut self,
+        index: usize,
+    ) -> Result<(&'a RsxNode, Vec<u64>, Option<GlobalNodePath>), String> {
+        let Some(children) = self.parent.children() else {
+            return Err("path traverses through a leaf node".to_string());
+        };
+        let child = children
+            .get(index)
+            .ok_or_else(|| format!("invalid node path index: {index}"))?;
+        if index < self.counted {
+            self.ordinals.clear();
+            self.counted = 0;
+        }
+        for sibling in &children[self.counted..index] {
+            next_identity_ordinal(&mut self.ordinals, sibling.identity());
+        }
+        let ordinal = next_identity_ordinal(&mut self.ordinals, child.identity());
+        self.counted = index + 1;
+
+        let token = child_identity_token(child, ordinal);
+        let mut token_path = Vec::with_capacity(self.token_path.len() + 1);
+        token_path.extend_from_slice(&self.token_path);
+        token_path.push(token);
+        let global_path = child_global_node_path(self.global_path.as_ref(), child, token);
+        Ok((child, token_path, global_path))
+    }
 }
 
 pub fn rendered_node_id(
@@ -1475,7 +1490,14 @@ pub fn current_global_node_path(
     node: &RsxNode,
     inherited: Option<&GlobalNodePath>,
 ) -> Option<GlobalNodePath> {
-    if let Some(RsxKey::Global(global_key)) = node.identity().key {
+    global_node_path_of(node.identity(), inherited)
+}
+
+pub(crate) fn global_node_path_of(
+    identity: &RsxNodeIdentity,
+    inherited: Option<&GlobalNodePath>,
+) -> Option<GlobalNodePath> {
+    if let Some(RsxKey::Global(global_key)) = identity.key {
         return Some(GlobalNodePath {
             key: global_key,
             local_path: Vec::new(),

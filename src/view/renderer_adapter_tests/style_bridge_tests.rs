@@ -124,6 +124,25 @@ fn computed_parent_from_style_cascade_falls_back_to_root_font_size() {
 }
 
 #[test]
+fn a_style_that_sets_nothing_inherited_passes_the_cascade_on() {
+    let mut cascade = StyleCascadeContext::default();
+    cascade.merge_style(&Style::new().with_line_height(2.0), false);
+    let before = cascade.clone();
+
+    let mut hover = Style::new();
+    hover.insert(PropertyId::Cursor, ParsedValue::Cursor(Cursor::Pointer));
+    let mut style = Style::new().with_hover(hover);
+    style.insert(PropertyId::Width, ParsedValue::Length(Length::px(10.0)));
+
+    cascade.merge_style(&style, false);
+    assert_eq!(cascade, before);
+
+    cascade.merge_style(&style, true);
+    assert_eq!(cascade.inherited_cursor(), Some(Cursor::Pointer));
+    assert_eq!(cascade.inherited_line_height(), Some(2.0));
+}
+
+#[test]
 fn as_text_style_accepts_text_style_props() {
     let value = TextStylePropSchema {
         color: Some(crate::style::StyleColor::from(

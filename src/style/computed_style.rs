@@ -131,14 +131,23 @@ impl SharedStyle {
     /// The recently used style equal to `self`, or `self` as a new one.
     fn share(self) -> Rc<Self> {
         let fingerprint = self.fingerprint();
+        self.recent(fingerprint)
+            .unwrap_or_else(|| self.remember(fingerprint))
+    }
+
+    /// The recently used style equal to `self`.
+    fn recent(&self, fingerprint: u64) -> Option<Rc<Self>> {
         RECENT.with_borrow_mut(|recent| {
-            if let Some(index) = recent
+            let index = recent
                 .iter()
-                .position(|(other, style)| *other == fingerprint && **style == self)
-            {
-                recent[..=index].rotate_right(1);
-                return Rc::clone(&recent[0].1);
-            }
+                .position(|(other, style)| *other == fingerprint && **style == *self)?;
+            recent[..=index].rotate_right(1);
+            Some(Rc::clone(&recent[0].1))
+        })
+    }
+
+    fn remember(self, fingerprint: u64) -> Rc<Self> {
+        RECENT.with_borrow_mut(|recent| {
             let style = Rc::new(self);
             recent.truncate(RECENT_STYLES - 1);
             recent.insert(0, (fingerprint, Rc::clone(&style)));
@@ -473,7 +482,8 @@ pub fn compute_style_with_context(parsed: &Style, ctx: StyleComputeContext<'_>) 
         apply_inherited_properties(parent, &mut computed);
         computed.selection_background_color = parent.selection_background_color;
     }
-    compute_style_over(computed, parsed, ctx)
+    compute_style_over(&mut computed, parsed, ctx);
+    computed
 }
 
 /// What an Element takes from its ancestors where its own style sets none:
@@ -513,7 +523,7 @@ pub(crate) fn compute_element_style(
         computed.scrollbar_theme = scrollbar_theme;
     }
     compute_style_over(
-        computed,
+        &mut computed,
         parsed,
         StyleComputeContext {
             parent: None,
@@ -522,15 +532,12 @@ pub(crate) fn compute_element_style(
             root_font_size: 16.0,
             hovered,
         },
-    )
+    );
+    computed
 }
 
 /// Applies what `parsed` declares to `computed`.
-fn compute_style_over(
-    mut computed: ComputedStyle,
-    parsed: &Style,
-    ctx: StyleComputeContext<'_>,
-) -> ComputedStyle {
+fn compute_style_over(computed: &mut ComputedStyle, parsed: &Style, ctx: StyleComputeContext<'_>) {
     let effective_style = ctx
         .hovered
         .then(|| parsed.hover().map(|hover| parsed.clone() + hover.clone()))
@@ -810,8 +817,6 @@ fn compute_style_over(
         resolve_length_px(computed.border_radii.bottom_left),
     )
     .max(0.0);
-
-    computed
 }
 
 fn parse_size_value(input: &ParsedValue) -> Option<SizeValue> {

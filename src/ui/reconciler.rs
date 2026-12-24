@@ -565,9 +565,12 @@ fn reconcile_children(
     let stable_mask = lis_stable_mask(&s.target_seq);
 
     // Build an O(1) position lookup so we can find each node's current index
-    // without an O(n) linear scan.
-    for (pos, &old_idx) in s.current_order.iter().enumerate() {
-        s.pos_lookup.insert(old_idx, pos);
+    // without an O(n) linear scan. Only moves ask for it.
+    let has_moves = stable_mask.contains(&false);
+    if has_moves {
+        for (pos, &old_idx) in s.current_order.iter().enumerate() {
+            s.pos_lookup.insert(old_idx, pos);
+        }
     }
 
     // Emit MoveChild / InsertChild patches.
@@ -607,6 +610,9 @@ fn reconcile_children(
                     index: new_index,
                     node: new_children[new_index].clone(),
                 });
+                if !has_moves {
+                    continue;
+                }
                 // Insert a sentinel so positions of existing nodes stay correct.
                 s.current_order.insert(new_index, usize::MAX);
                 for pos in new_index..s.current_order.len() {
