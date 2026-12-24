@@ -51,6 +51,22 @@ impl TextArea {
             })
             .unwrap_or(fallback)
     }
+
+    /// The word shown at a point. Empty on a line without text.
+    pub(super) fn word_at_screen(
+        &self,
+        arena: &NodeArena,
+        self_key: NodeKey,
+        x: f32,
+        y: f32,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.content.is_empty() {
+            return None;
+        }
+        let (x, y) = arena.point_in_layout_space(self_key, x, y);
+        let char_index = CaretNavigationMap::build(self, arena).char_at_point(x, y)?;
+        Some(self.word_range_at(char_index))
+    }
 }
 
 #[cfg(test)]

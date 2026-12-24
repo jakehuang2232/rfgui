@@ -133,6 +133,7 @@ pub(super) struct PendingClick {
     pub target_id: crate::view::node_arena::NodeKey,
     pub viewport_x: f32,
     pub viewport_y: f32,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Copy)]

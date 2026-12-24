@@ -467,10 +467,21 @@ impl EventTarget for TextArea {
             self.extend_selection_to(target.char_index);
             self.cursor_affinity = target.affinity;
             self.pointer_selecting = !had_preedit;
+            self.pointer_word = None;
         } else {
             self.start_pointer_selection_with_affinity(target.char_index, target.affinity);
             if had_preedit {
                 self.pointer_selecting = false;
+            } else if event.click_count == 2
+                && let Some(word) = self.word_at_screen(
+                    arena,
+                    self_key,
+                    event.pointer.viewport_x,
+                    event.pointer.viewport_y,
+                )
+                && !word.is_empty()
+            {
+                self.select_words_to(word);
             }
         }
         if self.pointer_selecting {
@@ -514,13 +525,15 @@ impl EventTarget for TextArea {
             }
             return;
         }
-        let target = self.cursor_target_at_screen(
-            arena,
-            self_key,
-            event.pointer.viewport_x,
-            event.pointer.viewport_y,
-        );
-        self.update_pointer_selection_with_affinity(target.char_index, target.affinity);
+        let (x, y) = (event.pointer.viewport_x, event.pointer.viewport_y);
+        if self.pointer_word.is_some() {
+            if let Some(word) = self.word_at_screen(arena, self_key, x, y) {
+                self.select_words_to(word);
+            }
+        } else {
+            let target = self.cursor_target_at_screen(arena, self_key, x, y);
+            self.update_pointer_selection_with_affinity(target.char_index, target.affinity);
+        }
         self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();

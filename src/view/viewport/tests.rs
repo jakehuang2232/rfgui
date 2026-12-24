@@ -64,6 +64,7 @@ fn click_requires_same_button_and_target() {
         target_id: 42,
         viewport_x: 10.0,
         viewport_y: 10.0,
+        count: 1,
     };
 
     assert!(is_valid_click_candidate(
@@ -98,6 +99,7 @@ fn click_rejects_large_pointer_travel() {
         target_id: 7,
         viewport_x: 10.0,
         viewport_y: 10.0,
+        count: 1,
     };
 
     assert!(is_valid_click_candidate(

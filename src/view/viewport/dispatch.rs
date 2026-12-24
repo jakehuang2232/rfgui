@@ -53,14 +53,6 @@ impl Viewport {
         self.input_state.pending_click = None;
         let buttons = self.current_ui_pointer_buttons();
         let meta = EventMeta::new(NodeId::default());
-        let event = PointerDownEvent {
-            meta: meta.clone(),
-            pointer: PointerEventData {
-                button: Some(button),
-                ..pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons)
-            },
-            viewport: meta.viewport(),
-        };
         let root_keys = self.scene.ui_root_keys.clone();
         // A blocked hit must neither click through nor act like a background
         // click that would blur the current editor.
@@ -80,6 +72,30 @@ impl Viewport {
         self.input_state.keyboard_press = None;
         self.set_input_modality(crate::ui::InputModality::Pointer);
         let hit_target = hit_target.map(|target| (target.root_key, target.target_key));
+        // `click_count` only tracks the left-button primary click stream.
+        // Right-button becomes `contextmenu`, which carries no count; other
+        // buttons (middle/back/forward) each count independently.
+        let click_count = hit_target.map_or(1, |(_, target_key)| {
+            crate::view::viewport::input::compute_click_count(
+                self.input_state.last_click.filter(|prev| {
+                    prev.pointer_id == sample.id && prev.pointer_type == sample.kind
+                }),
+                button,
+                target_key,
+                x,
+                y,
+                sample.timestamp.unwrap_or_else(crate::time::Instant::now),
+            )
+        });
+        let event = PointerDownEvent {
+            meta: meta.clone(),
+            pointer: PointerEventData {
+                button: Some(button),
+                ..pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons)
+            },
+            viewport: meta.viewport(),
+            click_count,
+        };
         let mut handled = false;
         let mut event_meta = event.meta.clone();
         let dispatched_pointer = self.dispatch_scope(|scene, control| {
@@ -115,6 +131,7 @@ impl Viewport {
                 target_id,
                 viewport_x: x,
                 viewport_y: y,
+                count: click_count,
             });
         }
         if let Some(capture_target_id) = event_meta.pointer_capture_target_id() {
@@ -364,19 +381,7 @@ impl Viewport {
             return false;
         }
         let now = sample.timestamp.unwrap_or_else(crate::time::Instant::now);
-        // `click_count` only tracks the left-button primary click stream.
-        // Right-button becomes `contextmenu`, which carries no count; other
-        // buttons (middle/back/forward) each count independently.
-        let click_count = crate::view::viewport::input::compute_click_count(
-            self.input_state
-                .last_click
-                .filter(|prev| prev.pointer_id == sample.id && prev.pointer_type == sample.kind),
-            button,
-            pending_click.target_id,
-            x,
-            y,
-            now,
-        );
+        let click_count = pending_click.count;
         if !matches!(button, PointerButton::Right) {
             self.input_state.last_click = Some(crate::view::viewport::input::LastClick {
                 pointer_id: sample.id,

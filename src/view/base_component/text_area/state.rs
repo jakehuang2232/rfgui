@@ -7,6 +7,8 @@
 //! need glyph metrics from the Run subtree and live in `events.rs` where
 //! arena access is in scope. State.rs stays glyph-free.
 
+use std::ops::Range;
+
 use crate::platform::word_segmenter::{next_word_boundary, prev_word_boundary, word_segmenter};
 use crate::view::base_component::DirtyFlags;
 
@@ -153,6 +155,38 @@ impl TextArea {
         next_word_boundary(&self.content, word_segmenter(), from)
     }
 
+    /// The word that holds the char at `at`, or the blanks between two words.
+    /// It never goes past the end of the line of text.
+    pub(super) fn word_range_at(&self, at: usize) -> Range<usize> {
+        let at = self.clamp_char(at);
+        let byte = byte_index_at_char(&self.content, at);
+        let (before, after) = self.content.split_at(byte);
+        let start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        let end = byte + after.find('\n').unwrap_or(after.len());
+        let paragraph = &self.content[start..end];
+        let bounds = word_segmenter().word_boundaries_byte_indices(paragraph);
+        let mut to = bounds.partition_point(|&bound| bound <= byte - start);
+        if to == 0 || to == bounds.len() {
+            return at..at;
+        }
+        let mut from = to - 1;
+        let is_blank = |from: usize, to: usize| {
+            paragraph[bounds[from]..bounds[to]]
+                .chars()
+                .all(char::is_whitespace)
+        };
+        if is_blank(from, to) {
+            while from > 0 && is_blank(from - 1, from) {
+                from -= 1;
+            }
+            while to + 1 < bounds.len() && is_blank(to, to + 1) {
+                to += 1;
+            }
+        }
+        let first = at - paragraph[bounds[from]..byte - start].chars().count();
+        first..first + paragraph[bounds[from]..bounds[to]].chars().count()
+    }
+
     pub(super) fn move_cursor_word_left(&mut self) -> bool {
         let target = self.prev_word_boundary_at(self.cursor_char);
         if target == self.cursor_char {
@@ -220,10 +254,27 @@ impl TextArea {
         self.selection_anchor_char = Some(at);
         self.selection_focus_char = Some(at);
         self.pointer_selecting = true;
+        self.pointer_word = None;
         self.reset_caret_blink();
         self.clear_vertical_goal();
         self.cursor_affinity = affinity;
         self.mark_caret_scroll_pending();
+    }
+
+    /// Selects a word, or on from the one a double-click selected to `word`.
+    pub(super) fn select_words_to(&mut self, word: Range<usize>) {
+        let first = self
+            .pointer_word
+            .get_or_insert_with(|| word.clone())
+            .clone();
+        if word.start < first.start {
+            self.select_range(first.end, word.start);
+            self.cursor_affinity = CaretAffinity::Downstream;
+        } else {
+            self.select_range(first.start, word.end.max(first.end));
+            // The end of a word stays on the line of the word.
+            self.cursor_affinity = CaretAffinity::Upstream;
+        }
     }
 
     pub(super) fn update_pointer_selection_with_affinity(

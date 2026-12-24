@@ -309,20 +309,38 @@ impl CaretNavigationMap {
     /// within that line, (3) return its `char_index`. Clicks above the
     /// first / below the last line clamp to the nearest line. Returns
     /// `None` only when the map is empty (no children at all).
-    pub(super) fn pointer_target(&self, x: f32, y: f32) -> Option<VerticalTarget> {
-        if self.lines.is_empty() {
-            return None;
-        }
-        // Step 1: nearest line by vertical distance. `vertical_distance`
-        // returns 0 inside the band, so clicks landing inside a line win
-        // outright. Stable order (insertion / y_top sort) breaks ties at
-        // a shared edge in favor of the upper line.
-        let (line_idx, line) = self.lines.iter().enumerate().min_by(|(_, a), (_, b)| {
+    /// Nearest line by vertical distance. `vertical_distance` returns 0
+    /// inside the band, so clicks landing inside a line win outright. Stable
+    /// order (insertion / y_top sort) breaks ties at a shared edge in favor of
+    /// the upper line.
+    fn line_nearest(&self, y: f32) -> Option<(usize, &CaretVisualLine)> {
+        self.lines.iter().enumerate().min_by(|(_, a), (_, b)| {
             vertical_distance(a, y)
                 .partial_cmp(&vertical_distance(b, y))
                 .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
-        // Step 2: nearest stop by horizontal distance. Stops are sorted
+        })
+    }
+
+    /// The char shown at a point, or the nearest one of its line. That is not
+    /// always the one after the nearest stop: the right half of a char is
+    /// closer to the stop behind it. A line without text gives where it starts.
+    pub(super) fn char_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        let stops = &self.line_nearest(y)?.1.stops;
+        let after = stops
+            .partition_point(|stop| stop.x <= x)
+            .clamp(1, stops.len().saturating_sub(1).max(1));
+        let before = stops.get(after - 1)?.char_index;
+        // Text may run from right to left.
+        Some(
+            stops
+                .get(after)
+                .map_or(before, |stop| before.min(stop.char_index)),
+        )
+    }
+
+    pub(super) fn pointer_target(&self, x: f32, y: f32) -> Option<VerticalTarget> {
+        let (line_idx, line) = self.line_nearest(y)?;
+        // Nearest stop by horizontal distance. Stops are sorted
         // by `x` after build / dedup, so a linear scan is fine.
         let stop = line.stops.iter().min_by(|a, b| {
             let ad = (a.x - x).abs();

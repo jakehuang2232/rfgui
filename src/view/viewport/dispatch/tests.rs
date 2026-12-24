@@ -272,6 +272,7 @@ fn mouse_down_on_scrollbar_requests_focus_keep() {
             timestamp: crate::time::Instant::now(),
         },
         viewport: meta.viewport(),
+        click_count: 1,
     };
 
     let handled =

@@ -247,3 +247,101 @@ fn the_caret_follows_text_on_every_line_of_a_box() {
     }
     assert!(last >= 40.0, "the text takes three lines, caret y={last}");
 }
+
+/// A point in the last quarter of a char, closer to the caret behind it.
+fn point_in(view: &mut Viewport, at: usize) -> (f32, f32) {
+    select(view, at, at);
+    let (left, top, height) = caret(view).unwrap();
+    select(view, at + 1, at + 1);
+    let right = caret(view).unwrap().0;
+    (left + (right - left) * 0.75, top + height * 0.5)
+}
+
+fn pointer_down(view: &mut Viewport, (x, y): (f32, f32)) {
+    view.set_pointer_position_viewport(x, y);
+    view.set_pointer_button_pressed(PointerButton::Left, true);
+    view.dispatch_pointer_down_event(PointerButton::Left);
+}
+
+fn pointer_up(view: &mut Viewport) {
+    view.set_pointer_button_pressed(PointerButton::Left, false);
+    view.dispatch_pointer_up_event(PointerButton::Left);
+    view.dispatch_click_event(PointerButton::Left);
+}
+
+fn selection(view: &Viewport) -> Option<(usize, usize)> {
+    editor(view, |area| {
+        area.selection_anchor_char.zip(area.selection_focus_char)
+    })
+}
+
+#[test]
+fn a_double_click_selects_the_word_under_the_pointer() {
+    for (content, at, expected) in [
+        ("foo bar, x", 6, (4, 7)),
+        ("foo bar, x", 0, (0, 3)),
+        ("foo   bar", 4, (3, 6)),
+        ("ab\ncd ef", 4, (3, 5)),
+    ] {
+        let mut view = plain(content);
+        let point = point_in(&mut view, at);
+        pointer_down(&mut view, point);
+        pointer_up(&mut view);
+        assert_eq!(selection(&view), None, "{content} {at}");
+        pointer_down(&mut view, point);
+        assert_eq!(selection(&view), Some(expected), "{content} {at}");
+        pointer_up(&mut view);
+        assert_eq!(selection(&view), Some(expected), "{content} {at}");
+    }
+}
+
+#[test]
+fn a_double_click_on_an_empty_line_selects_nothing() {
+    let mut view = plain("ab\n\ncd");
+    select(&mut view, 3, 3);
+    let (_, top, height) = caret(&view).unwrap();
+    for _ in 0..2 {
+        pointer_down(&mut view, (4.0, top + height * 0.5));
+        pointer_up(&mut view);
+    }
+    assert_eq!((selection(&view), state(&view).1), (None, 3));
+}
+
+#[test]
+fn dragging_after_a_double_click_selects_whole_words() {
+    let mut view = plain("one two three");
+    let [one, two, three] = [1, 5, 9].map(|at| point_in(&mut view, at));
+    pointer_down(&mut view, two);
+    pointer_up(&mut view);
+    pointer_down(&mut view, two);
+    for (point, expected) in [(three, (4, 13)), (two, (4, 7)), (one, (7, 0))] {
+        view.set_pointer_position_viewport(point.0, point.1);
+        view.dispatch_pointer_move_event();
+        assert_eq!(selection(&view), Some(expected));
+    }
+    pointer_up(&mut view);
+
+    // The next drag goes by char again.
+    pointer_down(&mut view, three);
+    view.set_pointer_position_viewport(one.0, one.1);
+    view.dispatch_pointer_move_event();
+    assert_eq!(selection(&view), Some((10, 2)));
+}
+
+#[test]
+fn a_press_has_the_count_of_its_click() {
+    let counts = Rc::new(RefCell::new(Vec::new()));
+    let (down, click) = (counts.clone(), counts.clone());
+    let mut view = mount(rsx! {
+        <Host style={{ width: Length::px(100.0), height: Length::px(40.0) }}
+            on_pointer_down={move |e: &mut PointerDownEvent| down.borrow_mut().push(e.click_count)}
+            on_click={move |e: &mut ClickEvent| click.borrow_mut().push(e.click_count)}
+        />
+    });
+    view.run_layout_pass();
+    for x in [10.0, 10.0, 60.0] {
+        pointer_down(&mut view, (x, 10.0));
+        pointer_up(&mut view);
+    }
+    assert_eq!(*counts.borrow(), [1, 1, 2, 2, 1, 1]);
+}

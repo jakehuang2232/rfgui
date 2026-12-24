@@ -898,6 +898,10 @@ pub struct PointerDownEvent<'d> {
     pub meta: EventMeta<'d>,
     pub pointer: PointerEventData,
     pub viewport: EventViewport,
+    /// The [`ClickEvent::click_count`] of the click this press starts: `2`
+    /// for the second press of a double-click (matches DOM
+    /// `MouseEvent.detail`).
+    pub click_count: u32,
 }
 
 #[derive(Debug, Clone)]
