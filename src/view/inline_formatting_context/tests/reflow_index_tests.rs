@@ -85,10 +85,10 @@ fn reflow_indexes_preserve_line_glyph_and_caret_geometry() {
                     metrics.block_min_coord + metrics.line_height * 0.5,
                     metrics.block_min_coord + metrics.line_height,
                 ] {
-                    let expected = ifc.layout.lines().enumerate().find_map(|(i, line)| {
+                    let expected = (0..ifc.layout.len()).rev().find(|&i| {
+                        let line = ifc.layout.get(i).unwrap();
                         let m = line.metrics();
-                        (m.block_min_coord <= y && y <= m.block_min_coord + m.line_height)
-                            .then_some(i)
+                        m.block_min_coord <= y && y <= m.block_min_coord + m.line_height
                     });
                     assert_eq!(ifc.line_index_for_cursor_y(y), expected);
                 }

@@ -111,7 +111,7 @@ impl InlineFormattingContext {
         self.visit_caret_candidates(|candidate| {
             let source = match candidate.placed {
                 Some(placed) => Some(placed.source),
-                None => self.source_for_caret_byte(candidate.byte_index),
+                None => self.source_for_caret_byte(candidate.byte_index, candidate.affinity),
             };
             if let Some(source) = source {
                 candidates.push((source, candidate));
@@ -147,44 +147,36 @@ impl InlineFormattingContext {
         into_exact_vec(extents)
     }
 
-    /// The byte and x of the first candidate that is on its line. That is
-    /// nearly always the first one, which the text answers without an index
-    /// of all its clusters.
+    /// The byte and x of the first candidate that is on its line.
     fn first_caret_on_line(
         &self,
         candidates: &[(InlineIfcSourceId, InlineIfcCaretCandidate)],
     ) -> Option<(usize, f32)> {
         candidates.iter().find_map(|(_, candidate)| {
-            let (byte_index, affinity) = (candidate.byte_index, candidate.affinity);
+            let byte_index = candidate.byte_index;
             if let Some(placed) = candidate.placed {
                 return Some((byte_index, placed.x));
             }
-            let (x, y) = match self.caret_index_cache.get() {
-                Some(index) => {
-                    let rect = index.rect(byte_index, affinity);
-                    (rect.x, rect.y)
-                }
-                None => {
-                    let cursor = ParleyCursor::from_byte_index(
-                        &self.layout,
-                        byte_index,
-                        affinity.to_parley(),
-                    )
-                    .geometry(&self.layout, 0.0);
-                    (cursor.x0 as f32, cursor.y0 as f32)
-                }
-            };
-            let line_index = self.line_index_for_cursor_y(y);
-            let on_line = line_index.is_some_and(|line_index| {
-                candidate.is_soft_wrap_boundary || line_index == candidate.line_index
-            });
-            if !on_line {
-                // Many may be off the line in a row, and each look into the
-                // text walks part of it.
-                self.caret_index();
-                return None;
-            }
-            Some((byte_index, x))
+            let (x, y) = self.caret_position(byte_index, candidate.affinity);
+            let line_index = self.line_index_for_cursor_y(y)?;
+            (candidate.is_soft_wrap_boundary || line_index == candidate.line_index)
+                .then_some((byte_index, x))
         })
+    }
+
+    /// Where the caret is, without an index of all clusters when the text is
+    /// plain: Parley finds the few places layout asks for there.
+    fn caret_position(&self, byte_index: usize, affinity: InlineIfcCaretAffinity) -> (f32, f32) {
+        let mut texts =
+            (self.source_ranges.iter()).filter(|source| source.kind == InlineIfcSourceKind::Text);
+        let is_plain = self.inline_boxes.is_empty() && texts.nth(1).is_none();
+        if is_plain && self.caret_index_cache.get().is_none() {
+            let cursor =
+                ParleyCursor::from_byte_index(&self.layout, byte_index, affinity.to_parley())
+                    .geometry(&self.layout, 0.0);
+            return (cursor.x0 as f32, cursor.y0 as f32);
+        }
+        let rect = self.caret_rect(byte_index, affinity);
+        (rect.x, rect.y)
     }
 }

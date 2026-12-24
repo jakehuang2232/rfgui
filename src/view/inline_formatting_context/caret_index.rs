@@ -61,6 +61,11 @@ impl CaretIndex {
                     x += advance;
                 }
             }
+            // A line of boxes alone has an inverted byte range, which would
+            // hide the text after it from the search below.
+            if visual.len() == first_cluster {
+                continue;
+            }
             let first_logical = logical.len();
             logical.extend(first_cluster..visual.len());
             logical[first_logical..].sort_by_key(|&i| visual[i].bytes.start);
@@ -143,6 +148,15 @@ impl CaretIndex {
 
     fn next(&self, index: usize) -> Option<usize> {
         (index + 1 < self.visual.len()).then_some(index + 1)
+    }
+
+    /// The left edge of the left-to-right cluster that starts at `byte`.
+    pub(super) fn left_edge(&self, byte: usize) -> Option<InlineIfcPaintRect> {
+        let cluster = &self.visual[self.cluster_at(byte)?];
+        (cluster.bytes.start == byte && !cluster.rtl).then_some(InlineIfcPaintRect {
+            width: 0.0,
+            ..cluster.rect
+        })
     }
 
     pub(super) fn rect(&self, byte: usize, affinity: InlineIfcCaretAffinity) -> InlineIfcPaintRect {

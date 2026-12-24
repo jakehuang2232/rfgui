@@ -166,7 +166,7 @@ fn inline_ifc_pure_move_shift_matches_full_apply() {
 }
 
 #[test]
-fn inline_ifc_owned_text_computes_carets_only_when_asked() {
+fn inline_ifc_owned_text_computes_carets_of_every_line_when_asked() {
     use crate::view::Text as HostText;
     use crate::view::base_component::Text as TextHost;
 
@@ -175,8 +175,8 @@ fn inline_ifc_owned_text_computes_carets_only_when_asked() {
             padding: Padding::uniform(Length::px(20.0)),
             width: Length::px(400.0),
         }}>
-            <HostElement style={{ layout: Layout::Inline }}>
-                <HostText>"a label"</HostText>
+            <HostElement style={{ layout: Layout::Inline, width: Length::px(120.0) }}>
+                <HostText>"words that wrap over a few lines"</HostText>
             </HostElement>
         </HostElement>
     };
@@ -189,22 +189,38 @@ fn inline_ifc_owned_text_computes_carets_only_when_asked() {
     let inline_root = arena.children_of(viewport.scene.ui_root_keys[0])[0];
     let node = arena.get(arena.children_of(inline_root)[0]).unwrap();
     let text = node.element.as_any().downcast_ref::<TextHost>().unwrap();
+    let lines = text.inline_fragment_positions();
+    assert!(lines.len() > 1);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<String>(),
+        "words that wrap over a few lines"
+    );
     assert!(!text.owned_carets_are_computed_for_test());
 
-    // The carets start at the padding, where the root placed the text.
-    let mut previous_x = 0.0;
-    for boundary in 0..="a label".len() {
-        let (x, y, height) = text.local_char_to_screen_position(boundary).unwrap();
-        assert!(if boundary == 0 {
-            x == 20.0
-        } else {
-            x > previous_x
-        });
-        assert_eq!(
-            text.screen_position_to_local_char(x, y + height / 2.0),
-            Some(boundary)
-        );
-        previous_x = x;
+    // Each line starts at the padding, where the root placed the text.
+    let mut boundary = 0;
+    for (line, position) in &lines {
+        let mut previous_x = 0.0;
+        for index in 0..line.trim_end().len() {
+            let (x, y, height) = text
+                .local_char_to_screen_position(boundary + index)
+                .unwrap();
+            assert!(if index == 0 {
+                x == 20.0
+            } else {
+                x > previous_x
+            });
+            assert_eq!(y, position.y);
+            assert_eq!(
+                text.screen_position_to_local_char(x, y + height / 2.0),
+                Some(boundary + index)
+            );
+            previous_x = x;
+        }
+        boundary += line.len();
     }
     assert!(text.owned_carets_are_computed_for_test());
 }

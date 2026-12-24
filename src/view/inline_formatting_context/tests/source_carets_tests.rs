@@ -87,6 +87,51 @@ fn caret_extents_are_the_ends_of_the_caret_stops() {
 }
 
 #[test]
+fn carets_of_each_text_stay_with_it_around_a_box() {
+    // Wide enough for all of it on one line, then for each part alone.
+    for (width, size_line) in [(400.0, 0), (100.0, 2)] {
+        let context = InlineFormattingContext::build_with_options(
+            InlineIfcInput::new(vec![
+                InlineIfcItem::TextSpan {
+                    source: OUTER,
+                    text: "Variant".into(),
+                    style: None,
+                },
+                InlineIfcItem::AtomicInlineBox {
+                    source: BOX_NODE,
+                    measurement: measured_box(100.0, 30.0),
+                },
+                InlineIfcItem::TextSpan {
+                    source: INNER,
+                    text: "Size".into(),
+                    style: None,
+                },
+            ]),
+            InlineIfcLayoutOptions::new(Some(width), true),
+        );
+        for (source, line_index, chars) in [(OUTER, 0, 7), (INNER, size_line, 4)] {
+            let extents: Vec<_> = context.caret_extents_for_source(source).collect();
+            assert_eq!(extents.len(), 1, "width={width}");
+            assert_eq!(extents[0].line_index, line_index);
+
+            let glyphs: Vec<_> = context
+                .glyph_items_ref()
+                .iter()
+                .filter(|glyph| glyph.source == source)
+                .collect();
+            let (first, last) = (glyphs[0], glyphs[glyphs.len() - 1]);
+            let carets = context.carets_for_source(source);
+            assert_eq!(carets.lines().len(), 1);
+            let xs = &carets.lines()[0];
+            assert_eq!(xs.len(), chars + 1);
+            assert!(xs.is_sorted_by(|a, b| a < b));
+            assert!((xs[0] - first.x).abs() < 0.01);
+            assert!((xs[chars] - (last.x + last.advance)).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
 fn caret_extents_match_the_stops_among_nested_sources_and_boxes() {
     for width in [1.0, 50.0, 150.0, 400.0] {
         assert_extents_match_stops(&fixture(width));

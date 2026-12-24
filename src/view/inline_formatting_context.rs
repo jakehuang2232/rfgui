@@ -2931,9 +2931,23 @@ impl InlineFormattingContext {
         })
     }
 
-    fn caret_index(&self) -> &caret_index::CaretIndex {
-        self.caret_index_cache
-            .get_or_init(|| caret_index::CaretIndex::new(&self.layout, self.backing_text.len()))
+    fn caret_rect(
+        &self,
+        byte_index: usize,
+        affinity: InlineIfcCaretAffinity,
+    ) -> InlineIfcPaintRect {
+        let index = self
+            .caret_index_cache
+            .get_or_init(|| caret_index::CaretIndex::new(&self.layout, self.backing_text.len()));
+        // A text may start after a box or an inset, and its caret with it.
+        let starts_text = affinity == InlineIfcCaretAffinity::Downstream
+            && self.source_ranges.iter().any(|source| {
+                source.kind == InlineIfcSourceKind::Text && source.range.start == byte_index
+            });
+        starts_text
+            .then(|| index.left_edge(byte_index))
+            .flatten()
+            .unwrap_or_else(|| index.rect(byte_index, affinity))
     }
 
     pub(crate) fn caret_geometry_for_byte(
@@ -2942,15 +2956,16 @@ impl InlineFormattingContext {
         affinity: InlineIfcCaretAffinity,
     ) -> Option<InlineIfcCaretGeometry> {
         let byte_index = clamp_utf8_boundary(&self.backing_text, byte_index);
-        let rect = self.caret_index().rect(byte_index, affinity);
+        let rect = self.caret_rect(byte_index, affinity);
         let line_index = self.line_index_for_cursor_y(rect.y)?;
-        let source = self.source_for_caret_byte(byte_index)?;
+        let source = self.source_for_caret_byte(byte_index, affinity)?;
         let style = self.style_for_caret_byte(byte_index).cloned();
         let (y, height) = self
             .source_text_line_rects_map()
             .get(&source)
             .and_then(|rects| {
-                rects.binary_search_by_key(&line_index, |(index, _)| *index)
+                rects
+                    .binary_search_by_key(&line_index, |(index, _)| *index)
                     .ok()
                     .map(|index| &rects[index])
             })
@@ -3314,7 +3329,10 @@ impl InlineFormattingContext {
         line_index: usize,
         byte_index: usize,
     ) {
-        let Some(source) = self.source_for_caret_byte(byte_index) else {
+        // Both edges of the line are the same place in the text.
+        let Some(source) =
+            self.source_for_caret_byte(byte_index, InlineIfcCaretAffinity::Downstream)
+        else {
             return;
         };
         let Some(line) = self.layout.get(line_index) else {
@@ -3376,17 +3394,28 @@ impl InlineFormattingContext {
         }
     }
 
-    fn source_for_caret_byte(&self, byte_index: usize) -> Option<InlineIfcSourceId> {
+    /// The text a caret at `byte_index` belongs to. Where one text ends and
+    /// the next one starts, `affinity` tells which of the two it is.
+    fn source_for_caret_byte(
+        &self,
+        byte_index: usize,
+        affinity: InlineIfcCaretAffinity,
+    ) -> Option<InlineIfcSourceId> {
         self.source_ranges
             .iter()
-            .filter(|range| range.kind == InlineIfcSourceKind::Text)
-            .filter(|range| {
-                range.range.start <= byte_index
-                    && (byte_index < range.range.end
-                        || byte_index == range.range.end && range.range.start < range.range.end)
+            .filter(|source| source.kind == InlineIfcSourceKind::Text)
+            .filter(|source| {
+                let range = &source.range;
+                range.contains(&byte_index) || byte_index == range.end && !range.is_empty()
             })
-            .max_by_key(|range| range.depth)
-            .map(|range| range.source)
+            .max_by_key(|source| {
+                let holds_neighbor = match affinity {
+                    InlineIfcCaretAffinity::Upstream => source.range.start < byte_index,
+                    InlineIfcCaretAffinity::Downstream => byte_index < source.range.end,
+                };
+                (holds_neighbor, source.depth)
+            })
+            .map(|source| source.source)
     }
 
     fn style_for_caret_byte(&self, byte_index: usize) -> Option<&InlineIfcStyle> {
@@ -3397,25 +3426,23 @@ impl InlineFormattingContext {
         })
     }
 
+    /// The line a cursor that starts at `y` is on. A cursor starts where its
+    /// line does, which is also where the line above ends.
     fn line_index_for_cursor_y(&self, y: f32) -> Option<usize> {
-        // Line boxes are stacked vertically. Find the first whose bottom
-        // reaches y, preserving the previous-line choice at a shared edge.
         let mut low = 0;
         let mut high = self.layout.len();
         while low < high {
             let mid = low + (high - low) / 2;
-            let line = self.layout.get(mid)?;
-            let metrics = line.metrics();
-            if metrics.block_min_coord + metrics.line_height < y {
+            if self.layout.get(mid)?.metrics().block_min_coord <= y {
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
-        let line = self.layout.get(low)?;
+        let index = low.checked_sub(1)?;
+        let line = self.layout.get(index)?;
         let metrics = line.metrics();
-        (metrics.block_min_coord <= y && y <= metrics.block_min_coord + metrics.line_height)
-            .then_some(low)
+        (y <= metrics.block_min_coord + metrics.line_height).then_some(index)
     }
 }
 
