@@ -177,7 +177,7 @@ try {
   await checkComposition(`send('start',''); send('update','${lastPreedit}'); send('end','${last}')`, 'Email length 3');
   const edited = [['textbox','Name',{value:'音'}],['textbox','Email',{value:word + last}]];
   await checkTree('composed', edited);
-  // The same WASM must handle both desktop accelerator conventions.
+  // The page uses the primary key of the system it runs on.
   async function focusName(modifier) {
     await evaluate("document.title = 'No field event'");
     for (const type of ['rawKeyDown', 'keyUp']) {
@@ -188,8 +188,7 @@ try {
     await expectModalFocus('focus Name', 'Name');
     await tab(false,'app-canvas','Email');
   }
-  await focusName(2);
-  await focusName(4);
+  await focusName(process.platform === 'darwin' ? 4 : 2);
   await checkTree('shortcut focus', edited);
   // Opening and closing require an RSX commit. Wait for the actual focus
   // notification, without relying on a specific GPU frame duration.

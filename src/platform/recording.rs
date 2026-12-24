@@ -1,0 +1,73 @@
+//! Lets tests see what a viewport asked of its platform.
+use super::*;
+
+/// Take what was recorded out of the fields, which only grow otherwise.
+#[derive(Default)]
+pub struct RecordingPlatform {
+    pub shortcut: Option<DefaultShortcut>,
+    pub assets: AssetLoader,
+    pub clipboard: NullClipboard,
+    /// Leaves the keys for copy, cut and paste to the host.
+    pub clipboard_events: bool,
+    pub cursors: Vec<Cursor>,
+    pub redraws: usize,
+    pub ime: Vec<ImeCommand>,
+    pub window: Vec<WindowCommand>,
+    pub drags: Vec<PendingDrag>,
+    /// What assistive technology asks for before the next frame.
+    pub accessibility_requests: Vec<AccessibilityRequest>,
+    /// The tree after the last frame. Stays `None` without a listener.
+    pub semantics: Option<SemanticTree>,
+    /// Whether assistive technology listens.
+    pub accessibility_active: bool,
+    /// Runs for each call of the waker.
+    pub on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Platform for RecordingPlatform {
+    fn default_shortcut(&self) -> DefaultShortcut {
+        self.shortcut.clone().unwrap_or_default()
+    }
+    fn asset_loader(&self) -> AssetLoader {
+        self.assets.clone()
+    }
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.on_wake.clone().unwrap_or_else(|| Arc::new(|| {}))
+    }
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut self.clipboard
+    }
+    fn set_cursor(&mut self, cursor: Cursor) {
+        self.cursors.push(cursor);
+    }
+    fn request_redraw(&mut self) {
+        self.redraws += 1;
+    }
+    fn apply_ime(&mut self, command: ImeCommand) {
+        self.ime.push(command);
+    }
+    fn apply_window(&mut self, command: WindowCommand) {
+        self.window.push(command);
+    }
+    fn start_drag(&mut self, drag: PendingDrag) {
+        self.drags.push(drag);
+    }
+    fn accessibility(&mut self) -> Option<&mut dyn Accessibility> {
+        Some(self)
+    }
+    fn sends_clipboard_events(&self) -> bool {
+        self.clipboard_events
+    }
+}
+
+impl Accessibility for RecordingPlatform {
+    fn take_requests(&mut self) -> Vec<AccessibilityRequest> {
+        std::mem::take(&mut self.accessibility_requests)
+    }
+    fn is_active(&self) -> bool {
+        self.accessibility_active
+    }
+    fn update(&mut self, tree: SemanticTree) {
+        self.semantics = Some(tree);
+    }
+}

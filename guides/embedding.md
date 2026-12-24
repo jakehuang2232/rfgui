@@ -1,6 +1,6 @@
 # Hosting a viewport
 
-`rfgui` has no windowing dependency. A host creates a `Viewport`, feeds it input, and presents its frames. The two reference hosts are the examples' [`winit_runner`](../examples/src/winit_runner.rs) for native windows and [`web_runner`](../examples/src/web_runner.rs) for a browser canvas; copy one into your project or write your own. The [platform integration guide](../src/platform/PLATFORM.md) (Traditional Chinese) covers the host adapters, asset loaders and headless services in full.
+`rfgui` has no windowing dependency. A host creates a `Viewport` with its own implementation of the `Platform` trait, feeds it input, and presents its frames. [`rfgui-platform`](../lib/rfgui-platform/src/lib.rs) has ready hosts for macOS, Windows, Linux, BSD and browsers: `rfgui_platform::run` opens a window and runs an app in it. The rest of this guide is for writing your own. The [platform integration guide](../src/platform/PLATFORM.md) (Traditional Chinese) covers the host adapters, asset loaders and headless services in full.
 
 ## Rendering a tree
 
@@ -17,9 +17,19 @@ let tree = viewport.with_ui_runtime(|| render_root(|| rsx! { <Card /> }));
 viewport.render_rsx(&tree)?;
 ```
 
-Register `ui::set_redraw_callback` inside `viewport.with_ui_runtime(...)` for each window. Create a `Binding` there too if updates can precede the first build. Standalone calls outside a viewport have a separate thread-local runtime. The host can call `ui::next_timer_deadline()` and `ui::run_due_timers(now)` outside a scope to service all windows on its thread.
+Create a `Binding` inside `viewport.with_ui_runtime(...)` if updates can precede the first build. Standalone calls outside a viewport have a separate thread-local runtime. The host can call `ui::next_timer_deadline()` and `ui::run_due_timers(now)` outside a scope to service all windows on its thread.
 
-When embedding the renderer, register `viewport.set_resource_redraw_callback(...)` to wake a sleeping host after asynchronous image or SVG work. The callback may run on a loader thread. The example runners request a redraw through a weak window reference. Each viewport tracks its own pending resources. Draining host requests preserves the pending frame until the renderer processes the completion.
+## The platform
+
+A `Platform` is what the host does for one viewport: the clipboard, the cursor, redraws, window and IME commands, and the shortcuts the user's system expects. Pass it to `Viewport::with_platform`; it stays with that viewport. `Viewport::new()` uses `HeadlessBackend`, which keeps the clipboard in memory and has no window.
+
+Report each kind of input with one call: `dispatch_app_pointer`, `dispatch_app_wheel`, `dispatch_app_key`, `dispatch_app_ime_preedit`, `dispatch_app_ime_commit`, `dispatch_platform_contact` for touches, and `dispatch_app_event` for the window itself. The viewport tells the app first, then runs its built-in behavior. Before these calls and `render_frame` return, they pass whatever was asked for on to the platform. After any other method, such as `set_focus` or `dispatch_semantic_action`, call `viewport.flush_platform()` once.
+
+The viewport calls `Platform::waker` for state changes and finished image or SVG work, possibly from a loader thread. It must only schedule a frame, and it is not repeated before the next one, so a hidden window has to remember it. Hold the window weakly in it.
+
+Screen readers and other assistive technology connect through `Platform::accessibility`. Return an `Accessibility` that queues what the system asks for and passes on the semantic tree; the viewport runs the requests before each frame and supplies the tree after it. The default is none.
+
+An app reaches features only one platform has through `ctx.viewport.platform_mut::<MyPlatform>()`. With `rfgui-platform` the types are `PlatformMacOS`, `PlatformWindows`, `PlatformUnix` and `PlatformWeb`; hiding the macOS window shadow, for example, is `platform_mut::<PlatformMacOS>()` followed by `set_window_shadow(false)`.
 
 ## Cargo features
 
@@ -33,5 +43,5 @@ All of these are on by default except `renderer-test-support`. Depend on `rfgui`
 | `extended-image-formats` | Every format the `image` crate decodes by default | PNG and JPEG only |
 | `renderer-test-support` | Observation hooks for native integration tests | — |
 
-Use `Viewport::with_asset_loader` to supply encoded image and SVG bytes without a filesystem.
+Return an `AssetLoader` from `Platform::asset_loader` to supply encoded image and SVG bytes without a filesystem.
 

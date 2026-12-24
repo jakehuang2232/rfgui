@@ -204,11 +204,8 @@ impl Viewport {
     /// Exercise the native entry. Surface acquisition retries remain normal
     /// host behavior and yield no sample.
     #[doc(hidden)]
-    pub fn render_frame_for_performance(
-        &mut self,
-        services: crate::platform::PlatformServices<'_>,
-    ) -> RenderFrameResult {
-        self.render_frame(services)
+    pub fn render_frame_for_performance(&mut self) -> RenderFrameResult {
+        self.render_frame()
     }
     /// Last production frame's CPU phases and cumulative completion counts.
     /// Completion phases: staging, encoder finish, submit, cleanup, present, wait.

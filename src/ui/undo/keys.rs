@@ -6,24 +6,21 @@ use crate::ui::Shortcut;
 /// [`ViewportControl::set_undo_keys`](crate::view::ViewportControl::set_undo_keys);
 /// an empty list turns the keys off.
 ///
-/// The default is Cmd+Z and Cmd+Shift+Z on Apple targets, and Ctrl+Z,
-/// Ctrl+Shift+Z and Ctrl+Y elsewhere. Unlike other shortcuts, a letter here is
-/// the one the keyboard layout types: a German Z is where an American Y is.
+/// They start as [`DefaultShortcut::undo`](crate::ui::DefaultShortcut::undo) of the
+/// platform. Unlike other shortcuts, a letter here is the one the keyboard
+/// layout types: a German Z is where an American Y is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoKeys {
     pub undo: Vec<Shortcut>,
     pub redo: Vec<Shortcut>,
 }
 
+/// Primary+Z and primary+Shift+Z, which every system has.
 impl Default for UndoKeys {
     fn default() -> Self {
-        let mut redo = vec![Shortcut::primary(Key::KeyZ).with_shift().repeatable()];
-        if !cfg!(any(target_os = "macos", target_os = "ios")) {
-            redo.push(Shortcut::new(Key::KeyY, Modifiers::CTRL).repeatable());
-        }
         Self {
             undo: vec![Shortcut::primary(Key::KeyZ).repeatable()],
-            redo,
+            redo: vec![Shortcut::primary(Key::KeyZ).with_shift().repeatable()],
         }
     }
 }
@@ -36,10 +33,13 @@ impl UndoKeys {
         key: Key,
         modifiers: Modifiers,
         characters: Option<&str>,
+        primary: Modifiers,
     ) -> Option<(UndoDirection, bool)> {
         let key = characters.and_then(typed_letter).unwrap_or(key);
         let find = |shortcuts: &[Shortcut], direction| {
-            let mut matching = shortcuts.iter().filter(|s| s.matches(key, modifiers));
+            let mut matching = shortcuts
+                .iter()
+                .filter(|s| s.matches(key, modifiers, primary));
             matching.next().map(|s| (direction, s.repeats()))
         };
         find(&self.undo, UndoDirection::Undo).or_else(|| find(&self.redo, UndoDirection::Redo))

@@ -1,5 +1,5 @@
 //! Physical key bindings. A map belongs to an Element or to one App.
-use super::{KeyDownEvent, KeyDownHandlerProp};
+use super::{KeyDownEvent, KeyDownHandlerProp, UndoKeys};
 use crate::platform::{Key, Modifiers};
 
 /// A physical key with exact non-lock modifiers. Repeats are consumed by
@@ -26,12 +26,12 @@ impl Shortcut {
         Self::new(key, Modifiers::empty())
     }
 
-    /// Cmd on Apple targets, Ctrl elsewhere. On the web either single
-    /// accelerator is accepted, since the same WASM runs on both families.
+    /// A command of the system the viewport runs on: Ctrl, or Cmd where its
+    /// platform gives [`DefaultShortcut::apple`].
     pub fn primary(key: Key) -> Self {
         Self {
             primary: true,
-            ..Self::new(key, Modifiers::PRIMARY)
+            ..Self::plain(key)
         }
     }
 
@@ -50,14 +50,72 @@ impl Shortcut {
         self.repeat
     }
 
-    pub fn matches(self, key: Key, modifiers: Modifiers) -> bool {
-        self.key == key
-            && if self.primary {
-                self.modifiers.shift() == modifiers.shift()
-                    && (modifiers & !Modifiers::SHIFT).primary_only()
-            } else {
-                self.modifiers.exactly(modifiers)
-            }
+    /// `primary` is [`DefaultShortcut::primary`] of the viewport.
+    pub fn matches(self, key: Key, modifiers: Modifiers, primary: Modifiers) -> bool {
+        let command = if self.primary {
+            primary
+        } else {
+            Modifiers::empty()
+        };
+        self.key == key && (self.modifiers | command).exactly(modifiers)
+    }
+}
+
+/// The keys built-in behavior uses in a viewport. Its platform picks them,
+/// because the same program can meet either keyboard: a browser runs on both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultShortcut {
+    /// The modifier [`Shortcut::primary`] stands for.
+    pub primary: Modifiers,
+    pub copy: Vec<Shortcut>,
+    pub cut: Vec<Shortcut>,
+    pub paste: Vec<Shortcut>,
+    pub select_all: Vec<Shortcut>,
+    pub undo: UndoKeys,
+    /// Holding any of these moves and deletes by words.
+    pub word_modifiers: Modifiers,
+    /// Holding any of these moves to the ends of lines and of the text.
+    pub line_modifiers: Modifiers,
+}
+
+impl Default for DefaultShortcut {
+    fn default() -> Self {
+        Self::standard()
+    }
+}
+
+impl DefaultShortcut {
+    /// Windows, Linux and most others.
+    pub fn standard() -> Self {
+        let mut undo = UndoKeys::default();
+        undo.redo
+            .push(Shortcut::new(Key::KeyY, Modifiers::CTRL).repeatable());
+        Self {
+            primary: Modifiers::CTRL,
+            copy: vec![Shortcut::primary(Key::KeyC)],
+            cut: vec![Shortcut::primary(Key::KeyX)],
+            paste: vec![Shortcut::primary(Key::KeyV)],
+            select_all: vec![Shortcut::primary(Key::KeyA)],
+            undo,
+            word_modifiers: Modifiers::ALT | Modifiers::CTRL,
+            line_modifiers: Modifiers::empty(),
+        }
+    }
+
+    /// macOS and iOS.
+    pub fn apple() -> Self {
+        Self {
+            primary: Modifiers::META,
+            undo: UndoKeys::default(),
+            word_modifiers: Modifiers::ALT,
+            line_modifiers: Modifiers::META,
+            ..Self::standard()
+        }
+    }
+
+    pub(crate) fn has(&self, list: &[Shortcut], key: Key, modifiers: Modifiers) -> bool {
+        list.iter()
+            .any(|shortcut| shortcut.matches(key, modifiers, self.primary))
     }
 }
 
@@ -87,11 +145,12 @@ impl ShortcutMap {
         &self,
         key: Key,
         modifiers: Modifiers,
+        primary: Modifiers,
     ) -> Option<(bool, KeyDownHandlerProp)> {
         self.0
             .iter()
             .rev()
-            .find(|(s, _)| s.matches(key, modifiers))
+            .find(|(s, _)| s.matches(key, modifiers, primary))
             .map(|(s, h)| (s.repeat, h.clone()))
     }
 }

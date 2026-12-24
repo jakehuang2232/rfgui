@@ -60,7 +60,7 @@ rsx! {
 | default_prevented | 取消預設動作 |
 | propagation_stopped | 中止傳遞，單獨使用不取消預設動作 |
 
-Native 與 Web runner 對已承接或取消的按鍵略過自身衍生的文字與剪貼簿操作。獨立的 DOM 事件與平台 IME 訊息仍按各自流程處理。Web 原生事件取消與鍵盤出入 canvas 的瀏覽器測試見 F3。
+`dispatch_app_key` 對已承接或取消的按鍵略過衍生的文字與剪貼簿操作。獨立的 DOM 事件與平台 IME 訊息仍按各自流程處理。Web 原生事件取消與鍵盤出入 canvas 的瀏覽器測試見 F3。
 
 ## F2 節點互動
 
@@ -127,7 +127,7 @@ node scripts/test-browser-focus.mjs
 | `focused_node_id()` | A 的編輯器 | None | A 的編輯器 |
 | 鍵盤與指標擷取 | 依事件而定 | 全部解除 | 不自動恢復 |
 
-- 新建 Viewport 預設可接收輸入。Runner 建立後依視窗實際焦點初始化。使用 App 的 host 只需呼叫 `dispatch_app_event(&AppEvent::HostFocus(active), services)`，狀態會在 App 回呼前更新。其餘 host 直接呼叫 `set_host_focus(bool)`。重複的值不重送節點通知。
+- 新建 Viewport 預設可接收輸入。Runner 建立後依視窗實際焦點初始化。使用 App 的 host 只需呼叫 `dispatch_app_event(&AppEvent::HostFocus(active))`，狀態會在 App 回呼前更新。其餘 host 直接呼叫 `set_host_focus(bool)`。重複的值不重送節點通知。
 - 暫停時釋放按鍵、修飾鍵、hover、拖曳、擷取及組字。焦點變更使用新增的 `FocusReason::WindowDeactivation`，下游若完整比對 enum 需補分支。背景視窗拒絕焦點請求與輸入。恢復時重驗目標，以 `WindowActivation` 通知。停用、inert、移除或身分不明會放棄恢復。首次 auto_focus 等視窗啟用後才套用。
 - TextArea 暫停時保留選取範圍，取消尚未由平台確認的組字，停止游標閃爍。暫停與恢復略過編輯器的 on_blur 和 on_focus，避免提交表單或重新全選。一般欄位切換沿用原先的 Blur 語意。需要捨棄記憶目標時呼叫 `clear_input_state()`。Web 以 Tab 離開 Canvas 時會先清除欄位焦點，重新進入時依導覽方向起步。
 
@@ -146,6 +146,7 @@ winit 原生事件缺少組字識別碼。共用轉接器使用 `dispatch_app_im
 ```sh
 cargo test --locked -p rfgui --lib viewport::host_focus_tests -- --test-threads=1
 cargo test --locked -p examples --test caret_blink_tests --test scroll_coordinate_tests -- --ignored --test-threads=1
+# Windows 或 Linux
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 ```
 
@@ -402,11 +403,12 @@ macOS 27.3（26C62），顯示縮放 2×。以 `renderer-perf` 執行 `multi_win
 
 ```sh
 cargo test --locked -p rfgui --test focus_navigation
-cargo test --locked -p examples --lib winit_ime
+cargo test --locked -p rfgui-platform --lib winit_ime
+# macOS 原生視窗
+cargo test --locked -p rfgui-platform --test macos_main_thread
+# 以下兩項在 Windows 或 Linux 執行
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
-# macOS 自動合併分頁時，僅對本次程序指定手動分頁
-cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify -AppleWindowTabbingMode manual
 cargo run --locked -p examples --example focus_navigation
 ```
 

@@ -1,8 +1,9 @@
 //! Small native workload for demand rendering and transition measurements.
-use rfgui::app::{App, AppConfig, AppContext};
+use rfgui::app::{App, AppContext};
 use rfgui::style::{Color, Length, Transition, TransitionProperty};
 use rfgui::ui::{RsxNode, rsx};
 use rfgui::view::{Element, TextArea};
+use rfgui_platform::AppConfig;
 
 struct Probe(RsxNode);
 
@@ -43,7 +44,8 @@ fn main() {
             }} />
         }
     };
-    examples::winit_runner::run(
+    examples::register_fonts();
+    rfgui_platform::run(
         Probe(scene),
         AppConfig {
             title: "RFGUI scheduling probe".into(),

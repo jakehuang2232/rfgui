@@ -4,27 +4,33 @@
 //! (`view::viewport`) and any concrete platform backend (winit, web,
 //! headless, ...).
 //!
-//! The core owns input, platform requests and the service contracts. Hosts
-//! supply OS or browser adapters. Surface handles use wgpu's portable traits.
+//! The core owns input and decides what a platform has to do. A host supplies
+//! a [`Platform`] for each viewport. Surface handles use wgpu's portable traits.
 
 use crate::style::Cursor;
+use crate::ui::DefaultShortcut;
+use crate::view::viewport::{SemanticAction, SemanticId, SemanticNode, SemanticTree};
+use std::any::Any;
+use std::sync::Arc;
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
 pub(crate) mod assets;
 pub use assets::{AssetLoader, AssetRequest};
-pub mod callback;
 pub mod headless;
 pub mod input;
+#[cfg(any(test, feature = "renderer-test-support"))]
+mod recording;
 pub mod word_segmenter;
 
-pub use callback::{CallbackCursorSink, CallbackRedrawRequester};
-pub use headless::{HeadlessBackend, NullClipboard, NullCursorSink, NullRedrawRequester};
+pub use headless::{HeadlessBackend, NullClipboard};
 pub use input::{
     ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformImePreedit,
     PlatformInputType, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
     PlatformPointerEventKind, PlatformPreeditAttribute, PlatformPreeditStyle, PlatformTextInput,
     PlatformWheelEvent, PointerType, WheelDeltaMode, WheelPhase,
 };
+#[cfg(any(test, feature = "renderer-test-support"))]
+pub use recording::RecordingPlatform;
 pub use word_segmenter::{
     GraphemeSegmenter, LineSegmenter, TextSegmenter, WordSegmenter, next_word_boundary,
     prev_word_boundary, word_segmenter,
@@ -43,40 +49,106 @@ impl<T> SurfaceTarget for T where T: WindowHandle + Send + Sync + ?Sized {}
 
 /// Read/write access to the host clipboard.
 ///
-/// Backend-provided. On platforms without a clipboard (headless tests, some
-/// wasm contexts) implementors may return `None` from `get` and silently drop
-/// writes in `set`.
+/// Where there is none, `get` may return `None` and `set` drop the text.
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: &str);
 }
 
-/// Sink for mouse-cursor changes produced by the viewport.
+/// Connects one window to a screen reader or another assistive technology.
 ///
-/// The viewport records the desired cursor per frame; the backend is expected
-/// to apply it to the native window. Idempotent — the backend is responsible
-/// for deduping redundant updates if it cares.
-pub trait CursorSink {
+/// The viewport asks for the requests before each frame and hands over the
+/// tree after it. Nothing here runs without a frame, so schedule one when the
+/// system asks for something or starts to listen.
+pub trait Accessibility {
+    /// What the system asked for since the last call, in order.
+    ///
+    /// A system that calls from another thread has to leave its requests in a
+    /// queue. Name targets from the tree the system last got: the viewport
+    /// ignores those that are gone or changed too much.
+    fn take_requests(&mut self) -> Vec<AccessibilityRequest>;
+
+    /// Whether the system listens. The viewport builds no tree otherwise.
+    fn is_active(&self) -> bool;
+
+    /// The whole tree after a frame. Keep it to pass on only what
+    /// [`SemanticTree::changes_since`] finds, and to answer the system between
+    /// frames.
+    fn update(&mut self, tree: SemanticTree);
+}
+
+/// What assistive technology asks of a node.
+#[derive(Clone, Debug)]
+pub enum AccessibilityRequest {
+    Action {
+        target: SemanticId,
+        action: SemanticAction,
+    },
+    /// Select text in an editor.
+    /// See [`Viewport::set_semantic_selection`](crate::view::Viewport::set_semantic_selection).
+    Select {
+        /// The editor as it was when the offsets were taken.
+        editor: SemanticNode,
+        anchor: usize,
+        focus: usize,
+    },
+}
+
+/// What a host does for one viewport. The host hands it over with
+/// [`Viewport::with_platform`](crate::view::Viewport::with_platform), and the
+/// viewport calls it once the event or frame that asked is over.
+///
+/// A method must not call into the viewport. When a system call reports back
+/// at once, such as a window that resizes while it is told to, queue that
+/// event and deliver it after the call into the viewport returns.
+///
+/// Features only one system has belong on the type itself. Apps reach them
+/// through [`ViewportControl::platform_mut`](crate::view::ViewportControl::platform_mut).
+pub trait Platform: Any {
+    /// Keys the user of this system expects. Read once, for a new viewport.
+    fn default_shortcut(&self) -> DefaultShortcut {
+        DefaultShortcut::standard()
+    }
+
+    /// Where images and SVG come from. Read once, for a new viewport.
+    fn asset_loader(&self) -> AssetLoader {
+        AssetLoader::default()
+    }
+
+    /// Schedules a frame. Read once, for a new viewport.
+    ///
+    /// The callback may run on any thread, also while the viewport is at
+    /// work, so it must only schedule. The viewport does not repeat a call
+    /// before the next frame: a window that is hidden or has no surface has
+    /// to keep the request until it can draw. Hold the window weakly.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
+
+    fn clipboard(&mut self) -> &mut dyn Clipboard;
+
+    /// Only called with a cursor that differs from the one before.
     fn set_cursor(&mut self, cursor: Cursor);
-}
 
-/// Request that the host schedule another redraw.
-///
-/// The viewport can mark itself dirty internally; this trait exists so a
-/// backend can also be poked externally (e.g. by an animation plugin inside
-/// the viewport asking the event loop to wake up on the next vsync).
-pub trait RedrawRequester {
-    fn request_redraw(&self);
-}
+    /// Schedules a frame, as [`Self::waker`] does, on the viewport's thread.
+    fn request_redraw(&mut self);
 
-/// Bundle of platform capabilities passed into user-facing `App` hooks.
-///
-/// The viewport itself never stores one of these; it is assembled by the
-/// backend once per event/frame and handed down through `AppContext`.
-pub struct PlatformServices<'a> {
-    pub clipboard: &'a mut dyn Clipboard,
-    pub cursor: &'a mut dyn CursorSink,
-    pub redraw: &'a dyn RedrawRequester,
+    fn apply_ime(&mut self, command: ImeCommand);
+
+    /// Remember [`WindowCommand::Close`] and retire the window once the call
+    /// into the viewport returns.
+    fn apply_window(&mut self, command: WindowCommand);
+
+    fn start_drag(&mut self, _drag: PendingDrag) {}
+
+    /// The way to this system's assistive technology, if it has one.
+    fn accessibility(&mut self) -> Option<&mut dyn Accessibility> {
+        None
+    }
+
+    /// Whether the system itself reports copy, cut and paste, as a browser
+    /// does. The viewport then leaves those keys to it.
+    fn sends_clipboard_events(&self) -> bool {
+        false
+    }
 }
 
 /// Host window lifecycle action requested by a handler.
@@ -119,62 +191,17 @@ pub struct PendingDrag {
     pub effect_allowed: crate::ui::DragEffect,
 }
 
-/// Outbound requests drained from the viewport after a frame or event
-/// dispatch. The backend applies these to real platform APIs.
-///
-#[derive(Debug, Default, Clone)]
-pub struct PlatformRequests {
-    /// Most-recently-requested cursor, if the viewport wants to change it.
+/// What the viewport asks of its platform, until
+/// [`Viewport::flush_platform`](crate::view::Viewport::flush_platform).
+#[derive(Debug, Default)]
+pub(crate) struct PlatformRequests {
     pub cursor: Option<Cursor>,
-    /// Text the viewport wants written to the host clipboard.
     pub clipboard_write: Option<String>,
-    /// Whether the viewport wants another redraw scheduled.
     pub request_redraw: bool,
-    /// Host window lifecycle ops batched in dispatch order. Drained once
-    /// per frame; the backend applies them sequentially.
+    /// In dispatch order, as are the two below.
     pub window_commands: Vec<WindowCommand>,
-    /// IME control ops batched in dispatch order.
     pub ime_commands: Vec<ImeCommand>,
-    /// Drag operations the viewport wants the runner to start. Usually
-    /// zero or one per frame.
     pub pending_drags: Vec<PendingDrag>,
-    /// Runner should read the OS clipboard and dispatch a
-    /// [`crate::ui::PasteEvent`]. Coalesced to a single request per
-    /// frame — duplicates are idempotent.
+    /// Read the clipboard and dispatch a [`crate::ui::PasteEvent`].
     pub request_paste: bool,
 }
-
-impl PlatformRequests {
-    /// Consume the portable requests exactly once. Write before reading a
-    /// requested paste. Return nonempty text for the host to dispatch after
-    /// releasing its services. Window, IME and drag commands stay with the host.
-    pub fn apply_services(&mut self, services: PlatformServices<'_>) -> Option<String> {
-        if let Some(cursor) = self.cursor.take() {
-            services.cursor.set_cursor(cursor);
-        }
-        if let Some(text) = self.clipboard_write.take() {
-            services.clipboard.set(&text);
-        }
-        if std::mem::take(&mut self.request_redraw) {
-            services.redraw.request_redraw();
-        }
-        if std::mem::take(&mut self.request_paste) {
-            services.clipboard.get().filter(|text| !text.is_empty())
-        } else {
-            None
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.cursor.is_none()
-            && self.clipboard_write.is_none()
-            && !self.request_redraw
-            && self.window_commands.is_empty()
-            && self.ime_commands.is_empty()
-            && self.pending_drags.is_empty()
-            && !self.request_paste
-    }
-}
-
-#[cfg(test)]
-mod tests;

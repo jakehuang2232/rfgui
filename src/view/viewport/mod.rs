@@ -47,6 +47,7 @@ mod frame;
 mod frame_streams;
 mod gpu_errors;
 mod gpu_resources;
+mod host;
 #[cfg(test)]
 mod incremental_tests;
 mod input;
@@ -85,10 +86,10 @@ use crate::transition::{
     Transition, TransitionFrame, TransitionHost, TransitionPluginId, VisualTransitionPlugin,
 };
 use crate::ui::{
-    BlurEvent, ClickEvent, EventCommand, EventMeta, FocusEvent, ImePreeditEvent, KeyDownEvent,
-    KeyEventData, KeyUpEvent, NodeId, Patch, PointerButtons as UiPointerButtons, PointerDownEvent,
-    PointerEventData, PointerMoveEvent, PointerUpEvent, PropValue, RsxNode, TextInputEvent,
-    peek_state_dirty, take_state_dirty,
+    BlurEvent, ClickEvent, DefaultShortcut, EventCommand, EventMeta, FocusEvent, ImePreeditEvent,
+    KeyDownEvent, KeyEventData, KeyUpEvent, NodeId, Patch, PointerButtons as UiPointerButtons,
+    PointerDownEvent, PointerEventData, PointerMoveEvent, PointerUpEvent, PropValue, RsxNode,
+    TextInputEvent, peek_state_dirty, take_state_dirty,
 };
 use crate::view::ElementStylePropSchema;
 use crate::view::frame_graph::scene::targets::retain::RetainedTargets;
@@ -122,8 +123,9 @@ pub use self::input::{PointerButton, ViewportDebugOptions};
 use self::transitions_tick::active_channels_by_node;
 use crate::app::App;
 use crate::platform::{
-    Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerEvent,
-    PlatformPointerEventKind, PlatformRequests, PlatformTextInput, PlatformWheelEvent, PointerType,
+    HeadlessBackend, Modifiers, Platform, PlatformImePreedit, PlatformKeyEvent,
+    PlatformPointerEvent, PlatformPointerEventKind, PlatformRequests, PlatformTextInput,
+    PlatformWheelEvent, PointerType,
 };
 
 pub use crate::platform::WindowHandle;
@@ -272,12 +274,16 @@ pub struct Viewport {
     input_state: InputState,
     gesture_config: GestureConfig,
     wheel_config: crate::app::WheelConfig,
-    clipboard_fallback: Option<String>,
+    platform: Box<dyn Platform>,
+    default_shortcut: DefaultShortcut,
+    /// The latest move, until a frame or another event needs it delivered.
+    pending_pointer_move: Option<PlatformPointerEvent>,
     focus: focus::FocusManager,
     undo: undo::UndoState,
     scene: SceneState,
     transitions: TransitionRuntime,
     cursor_override: Option<Cursor>,
+    cursor_override_changed: bool,
     last_recorded_cursor: Option<Cursor>,
     pending_platform_requests: PlatformRequests,
     /// Set inside `render_rsx` whenever any transition or
@@ -748,17 +754,30 @@ impl Viewport {
         }
     }
 
+    /// A viewport without a window. See [`HeadlessBackend`].
     pub fn new() -> Self {
-        Self::with_asset_loader(Default::default())
+        Self::with_platform(HeadlessBackend::default())
     }
 
-    /// Install the host's byte transport before mounting any nodes.
-    /// Clone the same loader for viewports that intentionally share assets.
-    pub fn with_asset_loader(loader: crate::platform::AssetLoader) -> Self {
+    /// A viewport that `platform` serves for as long as it exists.
+    pub fn with_platform(platform: impl Platform) -> Self {
         let debug_options = ViewportDebugOptions::from_env();
+        let runtime = crate::ui::ViewportRuntime::new(platform.asset_loader());
+        let resource_redraw = super::resource_redraw::ResourceRedraw::default();
+        let waker = platform.waker();
+        {
+            let _runtime = runtime.enter();
+            let waker = waker.clone();
+            crate::ui::set_redraw_callback(move || waker());
+        }
+        resource_redraw.set_callback(move || waker());
+        let default_shortcut = platform.default_shortcut();
         Viewport {
-            runtime: crate::ui::ViewportRuntime::new(loader),
-            resource_redraw: Default::default(),
+            runtime,
+            resource_redraw,
+            platform: Box::new(platform),
+            undo: undo::UndoState::with_keys(default_shortcut.undo.clone()),
+            default_shortcut,
             style: Style::new(),
             clear_color: Box::new(HexColor::new("#000000")),
             scale_factor: 1.0,
@@ -814,12 +833,12 @@ impl Viewport {
             input_state: InputState::default(),
             gesture_config: GestureConfig::default(),
             wheel_config: Default::default(),
-            clipboard_fallback: None,
+            pending_pointer_move: None,
             focus: focus::FocusManager::default(),
-            undo: Default::default(),
             scene: SceneState::new(),
             transitions: TransitionRuntime::new(),
             cursor_override: None,
+            cursor_override_changed: false,
             last_recorded_cursor: None,
             pending_platform_requests: PlatformRequests::default(),
             is_animating: false,

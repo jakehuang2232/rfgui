@@ -455,7 +455,7 @@ impl<'a> SceneRun<'a> {
                 now,
             )
             .unwrap_or_else(|error| panic!("{} frame={frame}: {error}", self.label));
-        let _ = self.viewport.drain_platform_requests();
+        self.viewport.flush_platform();
         (output, rebuild)
     }
 }

@@ -47,7 +47,7 @@ fn records() -> RsxNode {
 
 - 增量提交及完整重建都通過首段、中段、尾端及返回頂端的捲動位置與指標命中檢查。另驗證拖曳捲軸時的雙視窗隔離、捲動折返、零預載、清單清空與重新增長。
 - Apple M5 Metal 離屏測試在 160 × 100、DPR 1 的畫面檢查交錯紅藍列。直接跳頁後比對每列內部與邊緣像素，滾輪動畫則逐行檢查取樣畫面沒有空白，最後確認停在 333 像素。
-- 原生示範在 macOS 編譯，Windows、iOS、WASM 和精簡版 ARM64／x86_64 Linux 通過範例交叉編譯檢查。Android ARM64 通過範例與函式庫的編譯檢查。未部署手機或嵌入式實機，Android 整合仍須由宿主透過 `run_android` 提供 Activity。
+- 原生示範在 macOS 編譯，Windows、WASM 和精簡版 ARM64／x86_64 Linux 通過範例交叉編譯檢查。iOS 與 Android ARM64 通過函式庫的編譯檢查，`rfgui-platform` 目前沒有手機 host。未部署手機或嵌入式實機。
 
 ## F11.3 動態列高 DynamicVirtualList
 
@@ -130,7 +130,7 @@ cargo run --locked -p examples --example virtual_list
 cargo run --locked -p examples --example virtual_list -- --dynamic
 cargo test --locked -p rfgui --lib scroll_window
 cargo test --locked -p rfgui-components --lib --test virtual_list -- --nocapture --test-threads=1
-cargo test --locked -p examples --lib --features accessibility
+cargo test --locked -p rfgui-platform --features accessibility
 cargo test --locked -p rfgui-components --test retained_controls -- --ignored --test-threads=1
 cargo test --locked -p rfgui --features renderer-test-support --test layout_assignment_regression -- --ignored --test-threads=1
 cargo test --locked --release -p rfgui-components --test virtual_list -- --ignored --nocapture --test-threads=1

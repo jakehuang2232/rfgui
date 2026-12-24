@@ -7,8 +7,8 @@ How RFGUI turns a tree of components into GPU passes: where the code lives, how 
 ```text
 .
 ├── src/
-│   ├── app.rs         # the App trait and configuration a runner hosts
-│   ├── platform/      # input types, host services, asset loading and headless adapters
+│   ├── app.rs         # the App trait a host runs
+│   ├── platform/      # input types, the Platform trait, asset loading and headless adapters
 │   ├── style/         # typed style model + parsing/computation
 │   ├── ui/            # RSX tree, components, hooks, events, focus, shortcuts, semantics
 │   ├── view/          # elements, layout, viewport, paint recording, compositor, frame graph
@@ -18,8 +18,9 @@ How RFGUI turns a tree of components into GPU passes: where the code lives, how 
 ├── rsx-macro/         # rfgui-rsx: the rsx! and #[component] proc macros
 ├── lib/
 │   ├── rfgui-components/  # widget library
+│   ├── rfgui-platform/    # windows and browser canvases that run an App
 │   └── rfgui-segmenter/   # word, grapheme and line-break segmentation
-├── examples/          # runnable demos and the winit / web runners
+├── examples/          # runnable demos
 ├── tests/             # integration tests and benchmarks
 ├── guides/            # guides for app, component and host authors
 ├── changelogs/        # release notes, one file per version

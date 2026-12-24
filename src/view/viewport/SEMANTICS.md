@@ -35,7 +35,7 @@ let form = rsx! {
 
 ## F9.2 身分與樹結構
 
-排版後以 `viewport.semantic_tree()` 取得一份擁有資料的快照。從 `roots()` 和各節點的 `children` 依序走訪，使用 `get(&id)` 取得節點。`nodes()` 可用於整批列舉。跨 root 的 Popup 可能先於其擁有者列出。
+平台會在每一幀之後收到語意樹。其他用途可在排版後以 `viewport.semantic_tree()` 取得一份擁有資料的快照。從 `roots()` 和各節點的 `children` 依序走訪，使用 `get(&id)` 取得節點。`nodes()` 可用於整批列舉。跨 root 的 Popup 可能先於其擁有者列出。
 
 - `SemanticId` 包含 arena 所有權、節點世代與角色世代。修改名稱、值、焦點或同一節點的順序可以沿用 ID。角色變更會使舊動作失效，即使稍後切回原角色。只在目前 Viewport 內使用 `by_node_id` 對照本地節點。
 - 停用控制項仍可被讀取。inert、未啟用資源分支、隱藏背面、Modal 背景會被排除。跨 root Popup 接在最上層 Modal。視窗暫停時不公開作用中焦點。
@@ -43,7 +43,7 @@ let form = rsx! {
 
 ## F9.3 動作與編輯器
 
-對快照中列出的動作呼叫 `viewport.dispatch_semantic_action(&node.id, action)`。引擎以當下狀態重驗資格，拒絕跨視窗、已移除、角色已替換或不再可用的目標。
+平台把快照中列出的動作放進 `AccessibilityRequest`，由 Viewport 執行。也可以直接呼叫 `viewport.dispatch_semantic_action(&node.id, action)`。引擎以當下狀態重驗資格，拒絕跨視窗、已移除、角色已替換或不再可用的目標。
 
 | 動作 | 行為 |
 | --- | --- |
@@ -61,7 +61,9 @@ Host 保留上一份快照，第一次使用 `SemanticTree::default()`。透過 
 
 ## F9.5 原生與 Web
 
-原生 `examples` 的 `accessibility` feature 啟用 AccessKit。每個視窗持有各自的 ID 對照、事件佇列與前次快照。作業系統要求啟用時才投影。平台回呼只排入請求並喚醒所屬視窗。下一次重繪由 UI 執行緒處理，停用後清除對照。AccessKit 的文字位置用邏輯行與行內字元索引，換行、最後空行和多位元組文字都需保留。尚未提供軟換行的逐字幾何。
+核心透過 [`Platform::accessibility()`](../../platform/PLATFORM.md#無障礙) 與系統溝通：每一幀開始前執行系統要求的動作，之後把語意樹交給正在聽取的平台。
+
+`rfgui-platform` 的 `accessibility` feature 在原生視窗啟用 AccessKit。每個視窗持有各自的 ID 對照、事件佇列與前次快照。作業系統要求啟用時才投影。平台回呼只排入請求並喚醒所屬視窗。下一次重繪由 UI 執行緒處理，停用後清除對照。AccessKit 的文字位置用邏輯行與行內字元索引，換行、最後空行和多位元組文字都需保留。尚未提供軟換行的逐字幾何。
 
 Web runner 可在原有的 Canvas 上加上 `data-rfgui-semantics`。啟用後建立平行的 DOM 樹，Canvas 維持唯一的頁面 Tab 停靠點。DOM 的 focusin 和 click 會轉交引擎。文字輸入與組字仍透過 Canvas。鏡像不提供原生 HTML 編輯器的文字範圍操作。啟用時欄位值會出現在 DOM，請勿把它當成密碼遮罩。
 
@@ -74,8 +76,9 @@ Web runner 可在原有的 Canvas 上加上 `data-rfgui-semantics`。啟用後�
 ```sh
 cargo test --locked -p rfgui --lib viewport::semantics -- --test-threads=1
 cargo test --locked -p rfgui-components --test semantics -- --test-threads=1
-cargo test --locked -p examples --features accessibility --lib winit_runner::accessibility -- --test-threads=1
+cargo test --locked -p rfgui-platform --features accessibility
 cargo run --locked -p examples --features accessibility --example focus_navigation
+# Windows 或 Linux
 cargo run --locked -p examples --features accessibility,renderer-perf --example multi_window -- --verify-routing
 cargo test --locked --release -p rfgui --lib semantic_tree_scale -- --ignored --nocapture --test-threads=1
 ```

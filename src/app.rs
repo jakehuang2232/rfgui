@@ -1,23 +1,21 @@
 //! `App` trait and supporting types — the contract between user code and
 //! any backend runner.
 //!
-//! The engine owns the app lifecycle. Host runners supply platform services
-//! and adapt their events to this API.
+//! The engine owns the app lifecycle. A host gives the viewport a
+//! [`Platform`](crate::platform::Platform) and passes its events on.
 //!
 //! Flow per frame / event batch:
-//!   1. Host drains its platform events, wraps each in an `AppEvent`, and
-//!      calls `App::on_event(...)`.
-//!   2. Host calls `App::build(...)` inside a root render to get a fresh,
-//!      resolved `RsxNode` tree.
-//!   3. The viewport commits and paints the tree in `render_frame`.
-//!   4. Host drains `Viewport::drain_platform_requests()` and applies the
-//!      cursor / clipboard / redraw requests to the real host window.
+//!   1. The host calls one `Viewport::dispatch_app_*` method for an event. The
+//!      viewport tells the app, then carries out its own behavior.
+//!   2. `Viewport::render_frame` runs `App::build` inside a root render when
+//!      the tree is out of date, then commits and paints it.
+//!   3. Before either returns, the viewport passes the cursor, clipboard,
+//!      redraw and window requests on to the platform.
 
 use crate::platform::{
-    PlatformImePreedit, PlatformKeyEvent, PlatformPointerEvent, PlatformServices,
-    PlatformTextInput, PlatformWheelEvent,
+    PlatformImePreedit, PlatformKeyEvent, PlatformPointerEvent, PlatformTextInput,
+    PlatformWheelEvent,
 };
-use crate::style::Color;
 use crate::ui::RsxNode;
 use crate::view::viewport::ViewportControl;
 
@@ -30,9 +28,9 @@ pub enum WindowTheme {
 }
 
 /// Platform-neutral application event. Wraps the `Platform*Event` types
-/// from `crate::platform::input`; hosts translate their own event shapes
-/// (winit `WindowEvent`, DOM events, …) into one of these before calling
-/// `App::on_event`.
+/// from `crate::platform::input`. A host passes window events to
+/// `Viewport::dispatch_app_event`; pointer, wheel, key and text events reach
+/// the app through the `Viewport` method for that kind of input.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
     Pointer(PlatformPointerEvent),
@@ -40,9 +38,8 @@ pub enum AppEvent {
     Key(PlatformKeyEvent),
     TextInput(PlatformTextInput),
     ImePreedit(PlatformImePreedit),
-    /// Logical surface size changed, in physical pixels. The host is
-    /// expected to also call `Viewport::set_size`; this event just lets
-    /// the `App` react (e.g. layout hints).
+    /// Surface size changed, in physical pixels. The viewport takes on the
+    /// size and scale before the app sees this.
     Resized {
         width: u32,
         height: u32,
@@ -51,10 +48,9 @@ pub enum AppEvent {
         /// without racing a separate `ScaleFactorChanged`.
         scale: f32,
     },
-    /// DPI / scale factor changed. Host also pushes it to the viewport.
-    /// `suggested_size` is the new physical size the host recommends
-    /// adopting (mirrors winit 0.29+ callback semantics). `None` when the
-    /// backend cannot suggest a size.
+    /// DPI / scale factor changed. The viewport takes it on, and
+    /// `suggested_size` with it, before the app sees this. That is the new
+    /// physical size, or `None` when a `Resized` tells it.
     ScaleFactorChanged {
         scale: f32,
         suggested_size: Option<(u32, u32)>,
@@ -93,13 +89,11 @@ pub enum AppEvent {
 
 /// View into the world that `App` methods are allowed to mutate.
 ///
-/// Composes a `ViewportControl` (scoped access to the viewport) with
-/// `PlatformServices` (clipboard, cursor sink, redraw requester) so the
-/// `App` never needs a direct reference to either the concrete `Viewport`
-/// or the host's platform backend types.
+/// The clipboard, the cursor and redraws are on `viewport`, as is
+/// [`platform_mut`](ViewportControl::platform_mut) for what only the host's
+/// own platform type offers.
 pub struct AppContext<'a> {
     pub viewport: ViewportControl<'a>,
-    pub services: PlatformServices<'a>,
 }
 
 /// Configuration the runner uses to stand up its host window.
@@ -136,38 +130,6 @@ impl Default for WheelConfig {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct AppConfig {
-    pub title: String,
-    pub initial_size: (u32, u32),
-    pub scale_factor: Option<f32>,
-    /// Request a transparent host surface. Runners pass this to their
-    /// window-attribute builder and, on platforms that need it (macOS),
-    /// also drop the native drop-shadow so the transparent region stays
-    /// visually clean. No-op on platforms without transparency support.
-    pub transparent: bool,
-    /// Initial viewport clear color. `None` means the runner leaves the
-    /// viewport's built-in default (opaque black) untouched. Typical
-    /// transparent apps set `Color::transparent()` here.
-    pub clear_color: Option<Color>,
-    /// Mouse wheel / trackpad normalization. Runners use this to convert
-    /// raw host wheel events into logical-pixel deltas.
-    pub wheel: WheelConfig,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            title: String::from("rfgui"),
-            initial_size: (1280, 800),
-            scale_factor: None,
-            transparent: false,
-            clear_color: None,
-            wheel: WheelConfig::default(),
-        }
-    }
-}
-
 /// Contract an application implements to run under a backend runner.
 ///
 /// Implementors own their UI state and return a fresh `RsxNode` from
@@ -187,9 +149,9 @@ pub trait App {
         None
     }
 
-    /// Called once after the surface is created and the viewport is ready
-    /// to render the first frame. Hooks that need the GPU (texture upload,
-    /// font preloading, …) go here.
+    /// Called once, before the first event or frame. The host has attached
+    /// the surface by then, so hooks that need the GPU (texture upload, font
+    /// preloading, …) go here.
     fn on_ready(&mut self, _ctx: &mut AppContext<'_>) {}
 
     /// Called when the runner is about to exit. Return value is currently

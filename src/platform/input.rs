@@ -117,6 +117,8 @@ pub enum WheelPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlatformWheelEvent {
+    /// Positive moves on to what is right of or below the visible part, as a
+    /// browser reports it. winit and AppKit report the opposite sign.
     pub delta_x: f32,
     pub delta_y: f32,
     /// Pointer position (viewport-space logical pixels) at the time of the
@@ -132,8 +134,8 @@ pub struct PlatformWheelEvent {
 bitflags! {
     /// Modifier key state (modifier keys held + lock states).
     ///
-    /// Shared by keyboard and pointer events. Use [`Modifiers::command`] for
-    /// the platform-canonical shortcut modifier (Cmd on macOS and iOS, Ctrl elsewhere).
+    /// Shared by keyboard and pointer events. Which one commands use, Ctrl or
+    /// Cmd, is [`DefaultShortcut::primary`](crate::ui::DefaultShortcut::primary).
     /// Use [`Modifiers::exactly`] for shortcut matching (ignores lock state).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Modifiers: u8 {
@@ -148,12 +150,6 @@ bitflags! {
 }
 
 impl Modifiers {
-    /// The native command modifier. Browser adapters can select Meta explicitly.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub const PRIMARY: Self = Self::META;
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    pub const PRIMARY: Self = Self::CTRL;
-
     #[inline]
     pub fn shift(&self) -> bool {
         self.contains(Self::SHIFT)
@@ -181,19 +177,6 @@ impl Modifiers {
     #[inline]
     pub fn scroll_lock(&self) -> bool {
         self.contains(Self::SCROLL_LOCK)
-    }
-
-    /// Platform-canonical primary shortcut modifier.
-    /// Uses Cmd on macOS and iOS, Ctrl on other targets.
-    #[inline]
-    pub fn command(&self) -> bool {
-        self.contains(Self::PRIMARY)
-    }
-
-    /// Exact command modifier, ignoring lock state. A WASM build runs on
-    /// systems using either Ctrl or Cmd. Never treat Ctrl+Meta as a command.
-    pub fn primary_only(self) -> bool {
-        self.exactly(Self::PRIMARY) || (cfg!(target_arch = "wasm32") && self.exactly(Self::META))
     }
 
     /// True if any non-lock modifier held.

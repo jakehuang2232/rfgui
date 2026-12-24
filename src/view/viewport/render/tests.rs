@@ -119,7 +119,7 @@ fn viewport_drop_and_hook_unmount_cancel_only_their_own_timers() {
         Some(now + Duration::from_millis(530))
     );
     run_due_timers(now + Duration::from_secs(20));
-    assert!(viewport.drain_platform_requests().request_redraw);
+    assert!(viewport.take_platform_requests().request_redraw);
     assert_eq!(fired.get(), 0);
 
     viewport.update_animation_frame_schedule(now);
@@ -137,8 +137,8 @@ fn viewport_drop_and_hook_unmount_cancel_only_their_own_timers() {
         Some(now + Duration::from_millis(1530))
     );
     run_due_timers(now + Duration::from_millis(1530));
-    assert!(other.drain_platform_requests().request_redraw);
-    assert!(!other.drain_platform_requests().request_redraw);
+    assert!(other.take_platform_requests().request_redraw);
+    assert!(!other.take_platform_requests().request_redraw);
     drop(other);
     assert_eq!(next_timer_deadline(), None);
 }
@@ -163,7 +163,7 @@ fn animation_deadline_uses_existing_wakeup_without_dirtying_component_state() {
             .with_ui_runtime(crate::ui::peek_state_dirty)
             .has_any()
     );
-    assert!(viewport.drain_platform_requests().request_redraw);
+    assert!(viewport.take_platform_requests().request_redraw);
     assert_eq!(next_timer_deadline(), None);
     run_due_timers(now + Duration::from_secs(1));
     assert_eq!(count.get(), 1);
@@ -177,11 +177,11 @@ fn failed_acquisition_preserves_consumed_frontend_changes_for_retry() {
     let now = Instant::now();
     viewport.render_rsx_at(&root, now, None).unwrap();
     assert!(viewport.frame.render_required);
-    assert!(viewport.drain_platform_requests().request_redraw);
+    assert!(viewport.take_platform_requests().request_redraw);
     let first_attempt = viewport.frame.frame_number;
     viewport.render_rsx_at(&root, now, None).unwrap();
     assert_eq!(viewport.frame.frame_number, first_attempt + 1);
     assert!(viewport.frame.render_required);
-    assert!(viewport.drain_platform_requests().request_redraw);
+    assert!(viewport.take_platform_requests().request_redraw);
     assert_eq!(viewport.frame.completion_counts.submits, 0);
 }

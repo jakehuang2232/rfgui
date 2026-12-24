@@ -6,10 +6,10 @@ build = "build.rs"
 
 [features]
 default = ["system-fonts", "desktop-clipboard", "rfgui/filesystem-assets", "rfgui/background-workers", "rfgui/extended-image-formats"]
-system-fonts = ["rfgui/system-fonts", "dep:fontique"]
-desktop-clipboard = ["dep:arboard"]
-accessibility = ["dep:accesskit", "dep:accesskit_winit"]
-renderer-perf = ["rfgui/renderer-test-support"]
+system-fonts = ["rfgui-platform/system-fonts"]
+desktop-clipboard = ["rfgui-platform/desktop-clipboard"]
+accessibility = ["rfgui-platform/accessibility"]
+renderer-perf = ["rfgui/renderer-test-support", "rfgui-platform/renderer-perf"]
 
 [lib]
 path = "src/lib.rs"
@@ -30,66 +30,23 @@ required-features = ["renderer-perf"]
 [dependencies]
 rfgui = { path = "..", default-features = false }
 rfgui-components = { path = "../lib/rfgui-components", default-features = false }
-rfgui-segmenter = { path = "../lib/rfgui-segmenter" }
+rfgui-platform = { path = "../lib/rfgui-platform", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-winit = "0.30.13"
 wgpu = "30.0.0"
 bytemuck = { version = "1.14", features = ["derive"] }
-smol_str = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4.0"
-accesskit = { version = "0.25.2", optional = true }
-accesskit_winit = { version = "0.34.3", optional = true }
 
-[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-arboard = { version = "3.6.1", optional = true }
-
-# Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
-# then need no host-side Fontconfig installation for the target architecture.
-[target.'cfg(target_os = "linux")'.dependencies]
-fontique = { version = "0.12", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
-
-[target.'cfg(target_os = "android")'.dependencies]
-winit = { version = "0.30.13", features = ["android-native-activity"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSTextInputContext"] }
+# The two-window check scripts winit events. macOS windows do not use winit.
+[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
+winit = "0.30.13"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rlsf = "0.2"
 wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-time = "1"
-console_error_panic_hook = "0.1"
-web-sys = { version = "0.3.85", features = [
-    "console",
-    "CssStyleDeclaration",
-    "ClipboardEvent",
-    "CompositionEvent",
-    "DataTransfer",
-    "Document",
-    "Element",
-    "Event",
-    "EventTarget",
-    "FocusEvent",
-    "FontFace",
-    "FontFaceSet",
-    "HtmlCanvasElement",
-    "HtmlElement",
-    "Response",
-    "KeyboardEvent",
-    "MouseEvent",
-    "Performance",
-    "PointerEvent",
-    "WheelEvent",
-    "Window",
-] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-accesskit_consumer = "0.39.3"
+web-sys = { version = "0.3.85", features = ["Document", "Window"] }
 
 [dev-dependencies]
 rfgui = { path = "..", default-features = false, features = ["renderer-test-support"] }

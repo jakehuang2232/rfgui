@@ -1,12 +1,14 @@
 //! Two independent counter windows on one native event loop.
 #[cfg(not(target_arch = "wasm32"))]
 use rfgui::{
-    app::{App, AppConfig, AppContext},
+    app::{App, AppContext},
     platform::WindowCommand,
     style::{Color, Layout, Length, Padding},
     ui::{ClickEvent, KeyboardActivation, RsxNode, global_state, rsx},
     view::{Element, Text},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use rfgui_platform::AppConfig;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{cell::Cell, rc::Rc};
 
@@ -57,7 +59,10 @@ impl App for Counter {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "renderer-perf"))]
+#[cfg(all(
+    feature = "renderer-perf",
+    not(any(target_os = "macos", target_arch = "wasm32"))
+))]
 #[path = "multi_window/verify.rs"]
 mod verify;
 
@@ -78,12 +83,13 @@ fn main() {
     });
     if let Some(mode) = std::env::args().find(|arg| arg == "--verify" || arg == "--verify-routing")
     {
-        #[cfg(feature = "renderer-perf")]
+        #[cfg(all(feature = "renderer-perf", not(target_os = "macos")))]
         return verify::run(apps, shutdowns, mode == "--verify-routing");
-        #[cfg(not(feature = "renderer-perf"))]
-        panic!("{mode} requires --features renderer-perf");
+        #[cfg(any(target_os = "macos", not(feature = "renderer-perf")))]
+        panic!("{mode} requires a winit window and --features renderer-perf");
     }
-    examples::winit_runner::run_windows(apps);
+    examples::register_fonts();
+    rfgui_platform::run_windows(apps);
 }
 
 #[cfg(target_arch = "wasm32")]

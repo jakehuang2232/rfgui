@@ -6,7 +6,7 @@
 
 直接向平台入口送入交錯觸點後，曾觀察到觸點 2 的移動和放開送到觸點 1 的捕捉目標，觸點 1 隨後的取消被拒絕。另有兩個單指問題。TextArea 取消後，沒有按鍵的滑鼠移動仍會改變選取。拖曳取消時，來源收不到結束通知，而且 host 仍可取到尚未送出的拖曳要求。這些案例已收錄於[核心回歸測試](input/tests.rs)。
 
-保留每個 Viewport 的 runtime、鍵盤焦點、IME 工作階段、Popup 與 Modal 邊界。多指狀態放在 [Viewport 的接觸路由](contacts.rs)。原生裝置識別碼與座標轉換留在 [examples](../../../examples/src/winit_touch.rs)。
+保留每個 Viewport 的 runtime、鍵盤焦點、IME 工作階段、Popup 與 Modal 邊界。多指狀態放在 [Viewport 的接觸路由](contacts.rs)。原生裝置識別碼與座標轉換留在 [rfgui-platform](../../../lib/rfgui-platform/src/winit_touch.rs)。
 
 ## F12.2 直接接觸與相容性
 
@@ -14,7 +14,7 @@
 
 - 每一筆 `PlatformContact` 透過 `Viewport::dispatch_platform_contact` 送入一次。它帶有邏輯座標、按鍵、壓力、`rfgui::time::Instant` 取樣時間和階段。回傳值表示序列是否被接受。不要對同一筆輸入再呼叫舊的 pointer dispatch 或自行合成點擊。
 - `ContactId` 由 host 指派的裝置編號、指標類型、指標 ID 組成，作用域限於單一 Viewport。從 Down 起到 Up 或 Cancel 為一次接觸，直到結束才可重用該 ID。壓力限制在 0 至 1，結束時歸零。重複開始、無對應開始的事件與失焦後的輸入都會被拒絕。若結束事件的座標無效，使用最後有效位置取消。
-- Web 將 winit 隨手指變化的 DeviceId 正規化為裝置 0，保留每指獨立的 pointer ID。所有接觸結束後，下一個 Down 才會成為主要觸點。若滑鼠按鍵已按住，runner 不接受一組新的直接接觸。觸控期間仍沿用既有的滑鼠與滾輪抑制策略，避免 host 重複派送相容事件。滑鼠多鍵、懸停及滾輪沿用舊入口。
+- Web 將 winit 隨手指變化的 DeviceId 正規化為裝置 0，保留每指獨立的 pointer ID。所有接觸結束後，下一個 Down 才會成為主要觸點。若滑鼠按鍵已按住，runner 不接受一組新的直接接觸。觸控期間 `dispatch_app_pointer` 與 `dispatch_app_wheel` 不做事，避免重複派送相容事件。滑鼠多鍵、懸停及滾輪沿用舊入口。
 - 舊的 `dispatch_platform_pointer_event` 適用於單一指標來源。按下後由相同類型與 ID 的指標持有至最後一個按鍵放開或取消。使用多點輸入的 host 應直接傳入完整的 `PlatformContact`。
 
 ### 元件入口
@@ -50,10 +50,10 @@ let surface = rsx! {
 
 ```sh
 cargo test --locked -p rfgui --lib -- view::viewport::input::tests:: --test-threads=1
-cargo test --locked -p examples --lib -- winit_touch::tests:: --test-threads=1
+cargo test --locked -p rfgui-platform --lib -- winit_touch::tests:: --test-threads=1
 ```
 
-核心測試覆蓋不同裝置使用相同 ID、跨視窗隔離、父節點捕捉、失焦與失效清理。[轉接測試](../../../examples/src/winit_touch/tests.rs) 注入 winit 事件，檢查邏輯座標、主要觸點先離開以及次要接觸。這些測試沒有使用實體觸控面板。
+核心測試覆蓋不同裝置使用相同 ID、跨視窗隔離、父節點捕捉、失焦與失效清理。[轉接測試](../../../lib/rfgui-platform/src/winit_touch/tests.rs) 注入 winit 事件，檢查邏輯座標、主要觸點先離開以及次要接觸。這些測試沒有使用實體觸控面板。
 
 ### 2026-12-17 驗收紀錄
 
@@ -105,7 +105,7 @@ let surface = rsx! {
 - 取樣跨度不足 8 ms，或最後一次有效移動距放手已達 80 ms，就不啟動慣性。Web 轉接在 canvas 的捕捉階段記錄 `PointerEvent.timeStamp`，同一批合併位置使用該批的時間。無法對應時與原生 winit 一樣使用收到事件的時間。
 - 最高 5,000 邏輯像素／秒，速度大於 40 才開始慣性。預設每秒阻尼係數為 6，每幀以實際經過時間積分指數衰減。速度降至 10、到達捲動邊界、收到新按壓或滾輪、幀間隔超過 250 ms 時停止。取消或停住再放開不啟動慣性。接觸期間可逐軸轉交位移，放開後的慣性只留在原容器。觸碰以停止慣性時不產生 Tap 或 Click。
 - host 傳入的 `PlatformWheelEvent` 自帶位置、修飾鍵和時間。呼叫 `on_wheel` 後才處理預設捲動。可呼叫 `prevent_default()` 攔截。Pixel、Line、Page 分別以邏輯像素、`Viewport::set_wheel_config` 設定的行距和視窗大小換算。
-- winit 的原生和 Web 轉接共用 [winit_wheel.rs](../../../examples/src/winit_wheel.rs)，先套用 host 的行距、縮放與死區，再送 Pixel。Started、Moved、Ended 或 Cancelled 對應 Began、Changed、Ended。零位移樣本在轉接層略過。Began 和 Changed 會累加平滑捲動，直接位移只取消實際移動的容器及軸。winit 的這組事件無法區分系統慣性，其他 host 可明確傳 Momentum，直接套用而不疊加動畫。
+- winit 的原生和 Web 轉接共用 [winit_wheel.rs](../../../lib/rfgui-platform/src/winit_wheel.rs)，先套用 host 的行距、縮放與死區，再送 Pixel。Started、Moved、Ended 或 Cancelled 對應 Began、Changed、Ended。零位移樣本在轉接層略過。Began 和 Changed 會累加平滑捲動，直接位移只取消實際移動的容器及軸。winit 的這組事件無法區分系統慣性。macOS 原生 host 會明確傳 Momentum，直接套用而不疊加動畫。
 
 ## F12.6 巢狀捲動
 

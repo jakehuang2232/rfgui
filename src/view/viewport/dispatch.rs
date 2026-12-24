@@ -1393,6 +1393,10 @@ impl Viewport {
     /// `WindowEvent::ModifiersChanged` (winit) or `keydown`/`keyup` (web)
     /// so pointer and key events can be tagged with the current set.
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        // A move that is waiting happened with the keys held until now.
+        if self.deliver_pointer_move() {
+            self.flush_platform();
+        }
         if !self.has_host_focus() {
             return;
         }
@@ -1417,9 +1421,8 @@ impl Viewport {
             .unwrap_or(Cursor::Default)
     }
 
-    /// Record the currently-desired cursor into the pending platform
-    /// request queue. Deduped against the last value recorded — the backend
-    /// only sees changes.
+    /// Record the currently-desired cursor for the platform. Deduped against
+    /// the last value recorded, so it only sees changes.
     pub(super) fn notify_cursor_handler(&mut self) {
         let cursor = self.resolve_cursor();
         if self.last_recorded_cursor == Some(cursor) {
@@ -1630,6 +1633,14 @@ impl Viewport {
     /// A cursor can cross the surface edge during an active selection.
     /// Clear hover, but keep the capture and last coordinates until Up/Cancel.
     pub fn pointer_left_viewport(&mut self) {
+        self.begin_host_call();
+        if self.input_state.contacts.is_empty() {
+            self.leave_pointer();
+        }
+        self.flush_platform();
+    }
+
+    fn leave_pointer(&mut self) {
         if self.input_state.pressed_pointer_buttons.is_empty() {
             self.clear_pointer_position_viewport();
             return;

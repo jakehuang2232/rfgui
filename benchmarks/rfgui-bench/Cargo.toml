@@ -29,8 +29,8 @@ phases = ["pixel-dump", "rfgui/frame-profiling"]
 bench-harness = { path = "../harness" }
 rfgui = { path = "../.." }
 rfgui-components = { path = "../../lib/rfgui-components" }
-# The example runner hosts the `idle` scenario unchanged.
-examples = { path = "../../examples" }
+# The stock host runs the `idle` scenario unchanged.
+rfgui-platform = { path = "../../lib/rfgui-platform" }
 winit = "0.30.13"
 pollster = "0.4.0"
 # Already in the graph through rfgui; named here for the pixel dump only.

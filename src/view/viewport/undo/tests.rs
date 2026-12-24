@@ -1,5 +1,5 @@
 use super::*;
-use crate::platform::{HeadlessBackend, Key, PlatformServices};
+use crate::platform::Key;
 use crate::style::Length;
 use crate::ui::{
     NodeRef, Shortcut, ShortcutMap, UndoContext, UndoKeys, UndoManager, UndoResult,
@@ -99,7 +99,7 @@ fn redo(view: &mut Viewport, manager: &UndoManager) {
 fn chord(view: &mut Viewport, key: Key, extra: Modifiers, typed: Option<&str>) -> bool {
     let input = PlatformKeyEvent {
         key,
-        modifiers: Modifiers::PRIMARY | extra,
+        modifiers: Modifiers::CTRL | extra,
         characters: typed.map(Into::into),
         repeat: false,
         pressed: true,
@@ -381,7 +381,7 @@ fn keys_use_the_nearest_manager_and_then_what_is_around_it() {
     for _ in 0..3 {
         let input = PlatformKeyEvent {
             key: Key::KeyZ,
-            modifiers: Modifiers::PRIMARY,
+            modifiers: Modifiers::CTRL,
             characters: None,
             repeat: true,
             pressed: true,
@@ -480,14 +480,9 @@ fn a_tag_without_a_manager_keeps_one() {
     let mut view = Viewport::new();
     view.set_size(240, 200);
     view.set_app(Box::new(Page(log.clone())));
-    let mut host = HeadlessBackend::default();
-    let mut frame = |view: &mut Viewport| {
+    let frame = |view: &mut Viewport| {
         view.needs_rebuild = true;
-        view.render_frame(PlatformServices {
-            clipboard: &mut host.clipboard,
-            cursor: &mut host.cursor,
-            redraw: &host.redraw,
-        });
+        view.render_frame();
         view.run_layout_pass();
     };
     frame(&mut view);
@@ -540,13 +535,8 @@ fn what_a_render_read_is_kept_current() {
         editor: editor.clone(),
         shown: shown.clone(),
     }));
-    let mut host = HeadlessBackend::default();
-    let mut frame = |view: &mut Viewport| {
-        view.render_frame(PlatformServices {
-            clipboard: &mut host.clipboard,
-            cursor: &mut host.cursor,
-            redraw: &host.redraw,
-        });
+    let frame = |view: &mut Viewport| {
+        view.render_frame();
         taken(&seen)
     };
     assert_eq!(frame(&mut view), "false false None");

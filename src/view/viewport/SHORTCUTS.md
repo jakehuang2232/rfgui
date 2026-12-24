@@ -29,7 +29,7 @@ let form = rsx! {
 
 - 在元件中以 `use_node_ref()` 保留參照。若命令由 App 持有，請在建立 App 時呼叫一次 `NodeRef::new()` 並存入欄位，每次 `App::build` 綁定相同的參照。`App::build` 沒有元件的 Hook 環境。
 - `Shortcut::plain` 要求沒有修飾鍵。`Shortcut::new` 精確比對實體鍵與修飾鍵，忽略 Caps Lock、Num Lock 和 Scroll Lock。字元輸入仍使用鍵盤配置產生的文字。
-- `Shortcut::primary` 在 macOS、iOS 使用 Cmd，在其他原生目標使用 Ctrl。同一份 WASM 接受單獨的 Ctrl 或 Cmd。Ctrl 和 Cmd 同時按下不符合 primary。
+- `Shortcut::primary` 代表這個 viewport 的 `DefaultShortcut::primary`，見 F13.3。Ctrl 和 Cmd 同時按下不符合 primary。
 - 判斷範圍是一次 KeyDown。同一份表有多個符合條件的宣告時，最後一個生效。預設會吃掉重複按下的事件，只有原目標和修飾鍵仍符合時 `repeatable()` 才會再次執行。命令若把焦點移進編輯器，原按鍵必須放開才可產生文字。KeyUp 不會執行命令。
 - `ElementPropSchema` 與 `InteractionProperties` 的直接結構初始化需要補上 `shortcuts` 欄位。RSX 可省略。快捷鍵表跟隨節點更新、移除，不需要手動解除註冊。
 
@@ -47,22 +47,23 @@ let form = rsx! {
 
 ## F13.3 編輯、IME 與剪貼簿
 
-- host 或 Viewport 任一方標記為組字中，快捷鍵就不執行。依實際鍵盤目標判斷。可編輯文字欄位保留可能產生文字的按鍵，唯讀欄位不保留這些鍵。編輯器保留 primary+C、X、V，內建處理未使用的 Enter、方向鍵與 Escape 可由外層接手。多行編輯器按 Escape 會準備下一次 Tab 跳出，也會讓對話框接收 Escape。
-- [共用 winit 轉接](../../../examples/src/winit_keyboard.rs)在 `DispatchOutcome::allows_default()` 為 true 時才衍生文字和剪貼簿動作。原生平台只以 primary+A 全選。Windows 與 Linux 收到 Ctrl+Alt 時，比對無修飾的鍵盤配置字元，不會將普通 Ctrl+Alt+A 插入欄位。Mac 瀏覽器以執行環境辨識 Option 輸入。轉接只使用 winit 實際送來的可列印字元。
-- 原生貼上只讀取一次剪貼簿，按鍵重複、放開、組字及其他修飾鍵不會再讀取。Web 使用 DOM clipboard 事件，畫布會同步處理 Tab 和已宣告的快捷鍵，避免同一筆事件再由 winit 派送。瀏覽器或作業系統保留的按鍵仍可能無法到達畫布。
+- 內建按鍵由 [`Platform::default_shortcut`](../../platform/mod.rs) 決定，建立 Viewport 時讀一次，之後用 `Viewport::default_shortcut()` 查詢。`DefaultShortcut` 包含 primary 修飾鍵、複製、剪下、貼上、全選、復原與重做，以及依字和依行移動的修飾鍵。`apple()` 用 Cmd，`standard()` 用 Ctrl。核心一律預設 `standard()`，同一份 WASM 在 Mac 瀏覽器上由平台回傳 `apple()`。復原鍵另可用 `set_undo_keys` 更換。
+- host 或 Viewport 任一方標記為組字中，快捷鍵就不執行。依實際鍵盤目標判斷。可編輯文字欄位保留可能產生文字的按鍵，唯讀欄位不保留這些鍵。編輯器保留複製、剪下、貼上的按鍵，內建處理未使用的 Enter、方向鍵與 Escape 可由外層接手。多行編輯器按 Escape 會準備下一次 Tab 跳出，也會讓對話框接收 Escape。
+- `Viewport::dispatch_app_key` 在 `DispatchOutcome::allows_default()` 為 true 時才輸入文字和操作剪貼簿。[共用 winit 轉接](../../../lib/rfgui-platform/src/winit_keyboard.rs)只判斷這個按鍵會打出什麼文字。Windows 與 Linux 收到 Ctrl+Alt 時，比對無修飾的鍵盤配置字元，不會將普通 Ctrl+Alt+A 插入欄位。Mac 瀏覽器以執行環境辨識 Option 輸入。轉接只使用 winit 實際送來的可列印字元。
+- 貼上只讀取一次剪貼簿，按鍵重複、放開、組字及其他修飾鍵不會再讀取。Web 的 `Platform::sends_clipboard_events` 回傳 true，改用 DOM clipboard 事件，畫布會同步處理 Tab 和已宣告的快捷鍵，避免同一筆事件再由 winit 派送。瀏覽器或作業系統保留的按鍵仍可能無法到達畫布。
 
 ## F13.4 驗證
 
 ```sh
-cargo test --locked -p rfgui --lib -- viewport::keyboard::tests --test-threads=1
-cargo test --locked -p examples --lib -- winit_keyboard --test-threads=1
+cargo test --locked -p rfgui --lib -- viewport::keyboard::tests viewport::host::tests --test-threads=1
+cargo test --locked -p rfgui-platform --lib -- winit_keyboard --test-threads=1
 cargo run --locked -p examples --example focus_navigation
 bash scripts/check-platform-targets.sh
 ```
 
 - [核心測試](keyboard/tests.rs)覆蓋區域和 App 優先序、完整及增量更新、焦點重新導向、重複綁定、卸載、視窗隔離、Popup、Modal、IME 與輸入擷取。
-- [轉接測試](../../../examples/src/winit_keyboard/tests.rs)檢查實際文字內容、剪貼簿預設操作及 App 事件次數。
-- 在範例聚焦 Email，按 Cmd+K 或 Ctrl+K，焦點應移至 Name。按 F2 後，F4 不得切換到背景表單的對話框。Escape 應回到原欄位，F4 即可開啟 Controls。
+- [host 入口測試](host/tests.rs)檢查剪貼簿預設操作、文字輸入及 App 事件次數。[轉接測試](../../../lib/rfgui-platform/src/winit_keyboard/tests.rs)檢查按鍵會打出的文字。
+- 在範例聚焦 Email，按 Cmd+K（Mac）或 Ctrl+K（其他系統），焦點應移至 Name。按 F2 後，F4 不得切換到背景表單的對話框。Escape 應回到原欄位，F4 即可開啟 Controls。
 - 瀏覽器測試沿用 [焦點驗收](FOCUS.md) 的 WASM 建置方式，對包含 `rfgui.js` 和 `rfgui_bg.wasm` 的目錄執行 `node scripts/test-browser-focus.mjs target/browser-f13 --zh-only`。
 
 ### 2026-12-18 驗收紀錄

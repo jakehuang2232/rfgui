@@ -6,6 +6,13 @@ use rfgui::view::Viewport;
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
 mod gpu;
 
+/// Whether a frame was asked for since the last call.
+fn take_redraw(viewport: &mut Viewport) -> bool {
+    let asked = viewport.redraw_requested();
+    viewport.flush_platform();
+    asked
+}
+
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn caret_deadlines_submit_only_blink_frames() -> Result<(), String> {
@@ -35,7 +42,7 @@ fn caret_deadlines_submit_only_blink_frames() -> Result<(), String> {
         let visible = render(&mut viewport, start)?;
         let visible_pixels = gpu.read(&visible.texture, size)?;
         // Focus dispatch may request a follow-up for event handlers.
-        viewport.drain_platform_requests();
+        viewport.flush_platform();
         let mut frames = 0;
         for millis in 1..=1_590 {
             let now = start + Duration::from_millis(millis);
@@ -44,7 +51,7 @@ fn caret_deadlines_submit_only_blink_frames() -> Result<(), String> {
                 continue;
             }
             frames += 1;
-            assert!(viewport.drain_platform_requests().request_redraw);
+            assert!(take_redraw(&mut viewport));
             let frame = render(&mut viewport, now)?;
             let pixels = gpu.read(&frame.texture, size)?;
             if millis == 1_060 {
@@ -53,7 +60,7 @@ fn caret_deadlines_submit_only_blink_frames() -> Result<(), String> {
                 assert_ne!(pixels, visible_pixels, "hidden caret must change pixels");
             }
             assert!(
-                !viewport.drain_platform_requests().request_redraw,
+                !take_redraw(&mut viewport),
                 "painted blink must not queue a redundant frame: DPR {dpr}"
             );
             assert_eq!(

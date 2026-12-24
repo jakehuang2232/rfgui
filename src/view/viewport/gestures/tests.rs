@@ -1,5 +1,5 @@
 use super::*;
-use crate::platform::{ContactId, ContactPhase::*, HeadlessBackend};
+use crate::platform::{ContactId, ContactPhase::*};
 use crate::style::{Layout, Length, ScrollDirection};
 use crate::ui::{ClickEvent, PointerCancelEvent, rsx};
 use crate::view::Element as Host;
@@ -17,21 +17,18 @@ fn mount(tree: RsxNode) -> Viewport {
 }
 
 fn send(v: &mut Viewport, t: Instant, ms: u64, id: u64, phase: ContactPhase, position: Point) {
-    assert!(v.dispatch_platform_contact(
-        PlatformContact {
-            id: ContactId {
-                device: 1,
-                pointer_id: id,
-                pointer_type: PointerType::Touch
-            },
-            timestamp: t + Duration::from_millis(ms),
-            position,
-            phase,
-            pressure: 1.,
-            button: PointerButton::Left
+    assert!(v.dispatch_platform_contact(PlatformContact {
+        id: ContactId {
+            device: 1,
+            pointer_id: id,
+            pointer_type: PointerType::Touch
         },
-        HeadlessBackend::default().services()
-    ));
+        timestamp: t + Duration::from_millis(ms),
+        position,
+        phase,
+        pressure: 1.,
+        button: PointerButton::Left
+    }));
 }
 
 #[derive(Clone, Default)]

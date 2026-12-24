@@ -11,7 +11,7 @@ metadata = json.loads(subprocess.check_output(
 backends = {
     "winit", "arboard", "web-sys", "js-sys", "wasm-bindgen", "wasm-bindgen-futures",
     "accesskit_winit", "accesskit_macos", "accesskit_windows", "accesskit_unix",
-    "objc2", "objc2-app-kit", "windows", "windows-sys", "rfd",
+    "rfgui-platform", "objc2", "objc2-app-kit", "windows", "windows-sys", "rfd",
 }
 packages = {pkg["name"]: pkg for pkg in metadata["packages"]}
 violations = []

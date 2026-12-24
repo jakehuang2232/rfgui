@@ -684,15 +684,15 @@ impl EventTarget for TextArea {
             self.navigate_next_tab = false;
         }
         let shortcut = modifiers.ctrl() || modifiers.meta();
-        // Apple hardware keyboards use Option for words and Cmd for line edges.
-        // Ctrl+Arrow is word navigation on Windows and Linux.
-        let apple_keyboard = cfg!(any(target_os = "macos", target_os = "ios"));
-        let word = modifiers.alt() || (!apple_keyboard && modifiers.ctrl());
-        let line_jump = apple_keyboard && modifiers.meta();
+        let keys = control.default_shortcut();
+        let word = modifiers.intersects(keys.word_modifiers);
+        let line_jump = modifiers.intersects(keys.line_modifiers);
+        let select_all = keys.has(&keys.select_all, key, modifiers);
         let mut handled = true;
         let content_revision = self.unified_ifc_source_revision.get();
 
         match key {
+            _ if select_all => self.select_all(),
             Key::ArrowLeft => {
                 if line_jump {
                     self.handle_visual_line_jump(arena, false, shift);
@@ -802,11 +802,6 @@ impl EventTarget for TextArea {
                 } else {
                     self.insert_text("    ", EditKind::Single);
                 }
-            }
-            // Ctrl+Alt can be AltGr. Only the unambiguous select-all
-            // chord may replace an editor selection.
-            Key::KeyA if modifiers.primary_only() => {
-                self.select_all();
             }
             // Vertical motion + clipboard punted to a follow-up pass.
             _ => {

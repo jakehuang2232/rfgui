@@ -1,8 +1,6 @@
 use super::*;
 use crate::app::AppEvent;
-use crate::platform::{
-    ImeCommand, Key, NullClipboard, NullCursorSink, NullRedrawRequester, PlatformServices,
-};
+use crate::platform::{ImeCommand, Key, RecordingPlatform};
 use crate::style::{Layout, Length, ScrollDirection};
 use crate::ui::{Binding, FocusReason, InputType, NodeRef, TextAreaFocusEvent, rsx};
 use crate::view::base_component::TextArea as Editor;
@@ -10,7 +8,7 @@ use crate::view::{Element as Host, TextArea};
 use std::{cell::RefCell, rc::Rc};
 
 fn mount(tree: RsxNode) -> Viewport {
-    let mut view = Viewport::new();
+    let mut view = Viewport::with_platform(RecordingPlatform::default());
     view.set_size(320, 120);
     view.set_use_incremental_commit(true);
     view.render_rsx(&tree).unwrap();
@@ -19,14 +17,13 @@ fn mount(tree: RsxNode) -> Viewport {
 }
 
 fn host(view: &mut Viewport, active: bool) {
-    view.dispatch_app_event(
-        &AppEvent::HostFocus(active),
-        PlatformServices {
-            clipboard: &mut NullClipboard::default(),
-            cursor: &mut NullCursorSink,
-            redraw: &NullRedrawRequester,
-        },
-    );
+    view.dispatch_app_event(&AppEvent::HostFocus(active));
+}
+
+/// What the platform was told to do with the IME since the last call.
+fn ime(view: &mut Viewport) -> Vec<ImeCommand> {
+    view.flush_platform();
+    std::mem::take(&mut view.platform_mut::<RecordingPlatform>().unwrap().ime)
 }
 
 fn editor(view: &Viewport, id: NodeId, inspect: impl FnOnce(&Editor)) {
@@ -132,12 +129,9 @@ fn deactivation_preserves_selection_and_cancels_unconfirmed_text() {
         area.pointer_selecting = true;
     });
     view.dispatch_ime_preedit_event("字".into(), None);
-    view.drain_platform_requests();
+    ime(&mut view);
     host(&mut view, false);
-    assert_eq!(
-        view.drain_platform_requests().ime_commands,
-        [ImeCommand::Disable]
-    );
+    assert_eq!(ime(&mut view), [ImeCommand::Disable]);
     assert_eq!(view.focused_ime_cursor_rect(), None);
     assert!(!view.is_ime_composing());
     editor(&view, id, |area| {
@@ -150,17 +144,10 @@ fn deactivation_preserves_selection_and_cancels_unconfirmed_text() {
         );
     });
     host(&mut view, true);
-    assert!(
-        view.drain_platform_requests()
-            .ime_commands
-            .contains(&ImeCommand::Enable)
-    );
+    assert!(ime(&mut view).contains(&ImeCommand::Enable));
     assert!(!view.dispatch_ime_commit_event("字".into()));
     assert!(view.dispatch_copy_event());
-    assert_eq!(
-        view.drain_platform_requests().clipboard_write.as_deref(),
-        Some("bcd")
-    );
+    assert_eq!(view.clipboard_text().as_deref(), Some("bcd"));
     assert!(view.dispatch_text_input_event("文".into()));
     editor(&view, id, |area| {
         assert!(area.is_focused);
@@ -201,13 +188,13 @@ fn suspended_remount_waits_for_activation_and_revokes_the_old_generation() {
     assert!(view.request_focus(&handle));
     let token = view.begin_ime_session().unwrap();
     view.set_host_focus(false);
-    view.drain_platform_requests();
+    ime(&mut view);
     view.render_rsx(&tree("b")).unwrap();
     let updated = view.node_arena().resolve_node_ref(&handle).unwrap();
     assert_ne!(updated, token.owner());
     assert_eq!(view.logical_focus_node_id(), Some(updated));
     assert_eq!(view.focused_node_id(), None);
-    assert!(view.drain_platform_requests().ime_commands.is_empty());
+    assert!(ime(&mut view).is_empty());
     view.set_host_focus(true);
     assert_eq!(view.focused_node_id(), Some(updated));
     assert!(!view.finish_ime_session(&token, "舊".into()));
@@ -270,25 +257,11 @@ fn late_untagged_commit_and_its_text_event_do_not_follow_focus() {
     view.dispatch_ime_preedit_event(String::new(), None);
     assert!(view.focus_next());
     assert!(view.dispatch_ime_preedit_event(String::new(), None));
-    assert!(!view.dispatch_app_ime_commit(
-        "一".into(),
-        PlatformServices {
-            clipboard: &mut NullClipboard::default(),
-            cursor: &mut NullCursorSink,
-            redraw: &NullRedrawRequester,
-        }
-    ));
+    assert!(!view.dispatch_app_ime_commit("一".into()));
     assert!(!view.dispatch_text_input_event_full("一".into(), InputType::ImeCommit, false));
     assert_eq!(text.snapshot().get(), "");
     assert!(view.dispatch_ime_preedit_event("二".into(), None));
-    assert!(view.dispatch_app_ime_commit(
-        "二".into(),
-        PlatformServices {
-            clipboard: &mut NullClipboard::default(),
-            cursor: &mut NullCursorSink,
-            redraw: &NullRedrawRequester,
-        }
-    ));
+    assert!(view.dispatch_app_ime_commit("二".into()));
     assert_eq!(text.snapshot().get(), "二");
 }
 
@@ -306,19 +279,19 @@ fn candidate_rect_tracks_scroll_and_scale_without_a_key_event() {
     let root = view.scene.ui_root_keys[0];
     let stable = view.node_arena().get(root).unwrap().element.stable_id();
     let (x, y, w, h) = view.focused_ime_cursor_rect().unwrap();
-    view.drain_platform_requests();
+    ime(&mut view);
     set_scroll_offset_by_id(view.node_arena(), root, stable, (0., 12.));
     view.render_rsx(&tree).unwrap();
     let moved = (x, y - 12., w, h);
     assert_eq!(view.focused_ime_cursor_rect(), Some(moved));
     let cmd = ImeCommand::SetCursorRect(x, y - 12., w, h);
-    assert!(view.drain_platform_requests().ime_commands.contains(&cmd));
+    assert!(ime(&mut view).contains(&cmd));
     view.render_rsx(&tree).unwrap();
-    assert!(view.drain_platform_requests().ime_commands.is_empty());
+    assert!(ime(&mut view).is_empty());
     view.set_scale_factor(2.);
     view.set_size(640, 240);
     view.render_rsx(&tree).unwrap();
-    assert!(view.drain_platform_requests().ime_commands.contains(&cmd));
+    assert!(ime(&mut view).contains(&cmd));
 }
 
 #[test]
@@ -339,24 +312,10 @@ fn app_callback_cannot_forward_composition_to_another_field() {
         let second = view.node_arena().children_of(view.scene.ui_root_keys[0])[1];
         view.set_app(Box::new(Redirect(second, redirect_on_preedit)));
         assert_eq!(
-            view.dispatch_app_ime_preedit(
-                &preedit("未"),
-                PlatformServices {
-                    clipboard: &mut NullClipboard::default(),
-                    cursor: &mut NullCursorSink,
-                    redraw: &NullRedrawRequester,
-                }
-            ),
+            view.dispatch_app_ime_preedit(&preedit("未")),
             !redirect_on_preedit
         );
-        assert!(!view.dispatch_app_ime_commit(
-            "末".into(),
-            PlatformServices {
-                clipboard: &mut NullClipboard::default(),
-                cursor: &mut NullCursorSink,
-                redraw: &NullRedrawRequester,
-            }
-        ));
+        assert!(!view.dispatch_app_ime_commit("末".into()));
         assert_eq!(view.focused_node_id(), Some(second));
         editor(&view, second, |area| {
             assert!(area.content.is_empty());
@@ -367,19 +326,15 @@ fn app_callback_cannot_forward_composition_to_another_field() {
 
 #[test]
 fn inactive_first_mount_defers_auto_focus_until_the_host_is_active() {
-    let mut view = Viewport::new();
+    let mut view = Viewport::with_platform(RecordingPlatform::default());
     view.set_host_focus(false);
     view.render_rsx(&rsx! {<TextArea auto_focus/>}).unwrap();
     assert!(!view.dispatch_platform_key_event(&key()));
     assert_eq!(view.focused_node_id(), None);
-    assert!(view.drain_platform_requests().ime_commands.is_empty());
+    assert!(ime(&mut view).is_empty());
     view.set_host_focus(true);
     assert_eq!(view.focused_node_id(), Some(view.scene.ui_root_keys[0]));
-    assert!(
-        view.drain_platform_requests()
-            .ime_commands
-            .contains(&ImeCommand::Enable)
-    );
+    assert!(ime(&mut view).contains(&ImeCommand::Enable));
 }
 
 #[test]

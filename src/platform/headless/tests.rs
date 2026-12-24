@@ -1,27 +1,15 @@
 use super::*;
 
 #[test]
-fn null_clipboard_roundtrip() {
-    let mut cb = NullClipboard::default();
-    assert_eq!(cb.get(), None);
-    cb.set("abc");
-    assert_eq!(cb.get().as_deref(), Some("abc"));
-}
-
-#[test]
-fn null_cursor_is_noop() {
-    let mut c = NullCursorSink;
-    c.set_cursor(Cursor::Pointer);
-}
-
-#[test]
-fn null_redraw_is_noop() {
-    let r = NullRedrawRequester;
-    r.request_redraw();
-}
-
-#[test]
-fn headless_bundle_defaults() {
-    let b = HeadlessBackend::default();
-    assert_eq!(b.clipboard.buf, None);
+fn headless_viewports_keep_their_own_clipboard() {
+    let mut a = crate::view::Viewport::new();
+    let mut b = crate::view::Viewport::new();
+    a.set_clipboard_text("alpha");
+    assert_eq!(a.clipboard_text().as_deref(), Some("alpha"));
+    a.flush_platform();
+    let host = a.platform_mut::<HeadlessBackend>().unwrap();
+    assert_eq!(host.clipboard.get().as_deref(), Some("alpha"));
+    host.clipboard.set("beta");
+    assert_eq!(a.clipboard_text().as_deref(), Some("beta"));
+    assert_eq!(b.clipboard_text(), None);
 }

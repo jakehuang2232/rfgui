@@ -85,13 +85,13 @@ fn removing_the_focused_element_leaves_nothing_focused() {
     render(&mut viewport, tree(&log, true, Color::rgb(0, 0, 0)));
     focus_editor(&mut viewport);
     assert_eq!(take(&log), ["editor focus"]);
-    viewport.drain_platform_requests();
+    viewport.take_platform_requests();
 
     render(&mut viewport, tree(&log, false, Color::rgb(0, 0, 0)));
     assert_eq!(viewport.focused_node_id(), None);
     assert_eq!(viewport.keyboard_dispatch_target(), Some(root(&viewport)));
     // The blur that would have turned off the editor's IME never comes.
-    let requests = viewport.drain_platform_requests();
+    let requests = viewport.take_platform_requests();
     assert!(matches!(requests.ime_commands[..], [ImeCommand::Disable]));
     press(&mut viewport);
     assert_eq!(take(&log), ["root key"]);

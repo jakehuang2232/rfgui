@@ -1,5 +1,5 @@
 //! On-demand accessibility projection. No work is scheduled on the render path.
-//! Host adapters own their previous snapshot and the platform's ID mapping.
+//! The platform owns its previous snapshot and the mapping to its own IDs.
 use super::*;
 use crate::ui::{AriaRole, EventSource, NodeState, Rect, SemanticText, Semantics};
 use crate::view::NodeArena;
@@ -70,6 +70,8 @@ pub struct SemanticTree {
     positions: FxHashMap<NodeId, usize>,
     roots: Vec<SemanticId>,
     focused: Option<SemanticId>,
+    logical_size: (f32, f32),
+    scale_factor: f32,
 }
 
 /// Apply changes as a batch. Replace roots and focus only when changed.
@@ -98,6 +100,16 @@ impl SemanticTree {
 
     pub fn focused(&self) -> Option<&SemanticId> {
         self.focused.as_ref()
+    }
+
+    /// The size of the viewport, in the coordinates of the bounds.
+    pub fn logical_size(&self) -> (f32, f32) {
+        self.logical_size
+    }
+
+    /// Physical pixels for each of those units.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
     }
 
     pub fn nodes(&self) -> &[SemanticNode] {
@@ -184,12 +196,16 @@ impl Viewport {
         actions
     }
 
-    /// Sample after layout. A host can request a new snapshot after input or
-    /// a commit, and retain only the last one for incremental platform updates.
+    /// Sample after layout. A platform gets this after each frame through
+    /// [`Accessibility`](crate::platform::Accessibility) while it listens.
     pub fn semantic_tree(&self) -> SemanticTree {
         let arena = &self.scene.node_arena;
         let owner = arena.mutation_identity();
-        let mut tree = SemanticTree::default();
+        let mut tree = SemanticTree {
+            logical_size: self.logical_size(),
+            scale_factor: self.scale_factor(),
+            ..Default::default()
+        };
         let mut stack: Vec<_> = arena.roots().iter().rev().copied().collect();
         let mut edges = Vec::new();
         let mut names = FxHashMap::<NodeId, String>::default();

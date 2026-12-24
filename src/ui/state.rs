@@ -2050,9 +2050,8 @@ mod queue_tests;
 #[cfg(test)]
 mod tests;
 
-/// Register the wakeup for the current UI runtime. Hosts should call this
-/// inside [`Viewport::with_ui_runtime`](crate::view::Viewport::with_ui_runtime).
-pub fn set_redraw_callback<F>(callback: F)
+/// Register the wakeup for the current UI runtime.
+pub(crate) fn set_redraw_callback<F>(callback: F)
 where
     F: Fn() + 'static,
 {
@@ -2065,7 +2064,8 @@ where
     }
 }
 
-pub fn clear_redraw_callback() {
+#[cfg(test)]
+pub(crate) fn clear_redraw_callback() {
     REDRAW_CALLBACK.with(|slot| {
         *slot.borrow_mut() = None;
     });

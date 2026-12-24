@@ -696,8 +696,8 @@ impl EventViewport {
         self.push_action(EventCommand::RequestRedraw);
     }
 
-    /// Queue a clipboard write. Runner delivers it to the OS clipboard
-    /// after dispatch completes.
+    /// Queue a clipboard write. The platform gets it after dispatch
+    /// completes.
     pub fn write_clipboard(&mut self, text: impl Into<String>) {
         self.push_action(EventCommand::WriteClipboard(text.into()));
     }
@@ -725,7 +725,7 @@ impl EventViewport {
     }
 
     /// Start a drag operation from `source_id` with the given payload.
-    /// The runner relays the request to the OS drag machinery.
+    /// The platform relays the request to the OS drag machinery.
     pub fn start_drag(
         &mut self,
         source_id: NodeId,
@@ -739,9 +739,8 @@ impl EventViewport {
         });
     }
 
-    /// Request a paste from the OS clipboard. The runner drains this,
-    /// reads the clipboard asynchronously if needed, and dispatches a
-    /// [`PasteEvent`] back to the focused node.
+    /// Request a paste from the clipboard. Once dispatch completes, the
+    /// viewport reads it and sends the focused node a [`PasteEvent`].
     pub fn request_paste(&mut self) {
         self.push_action(EventCommand::RequestPaste);
     }

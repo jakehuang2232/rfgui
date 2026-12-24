@@ -15,11 +15,8 @@ enum Command {
     Undo(UndoHistory, UndoDirection),
 }
 
-fn reserved_for_editor(key: Key, mods: Modifiers, read_only: bool) -> bool {
+fn types_text(key: Key, mods: Modifiers, read_only: bool) -> bool {
     use Key::*;
-    if mods.primary_only() && matches!(key, KeyC | KeyX | KeyV) {
-        return true;
-    }
     if read_only || mods.meta() || (mods.ctrl() && !mods.alt()) {
         return false;
     }
@@ -120,16 +117,22 @@ impl Viewport {
                     ..
                 })
             );
-            if reserved_for_editor(key, modifiers, read_only) {
+            let keys = &self.default_shortcut;
+            if [&keys.copy, &keys.cut, &keys.paste]
+                .into_iter()
+                .any(|list| keys.has(list, key, modifiers))
+                || types_text(key, modifiers, read_only)
+            {
                 return None;
             }
         }
         let capture = self
             .keyboard_capture_node_id()
             .filter(|&id| arena.interactive(id));
+        let primary = self.default_shortcut.primary;
         // A manager with nothing to do leaves the chord to what is around it.
         let undo = (self.undo.keys)
-            .resolve(key, modifiers, characters)
+            .resolve(key, modifiers, characters, primary)
             .and_then(|chord| Some((chord, self.undo_history_for(target?)?)))
             .filter(|((direction, _), (_, history))| history.can(*direction));
         let mut current = target;
@@ -139,7 +142,7 @@ impl Viewport {
                 .interaction
                 .shortcuts
                 .as_ref()
-                .and_then(|m| m.resolve(key, modifiers))
+                .and_then(|m| m.resolve(key, modifiers, primary))
             {
                 return Some(Binding {
                     owner: Some(id),
@@ -164,7 +167,8 @@ impl Viewport {
         if capture.is_some() || self.active_modal_node_id().is_some() {
             return None;
         }
-        let (repeat, handler) = self.app.as_ref()?.shortcuts()?.resolve(key, modifiers)?;
+        let app = self.app.as_ref()?.shortcuts()?;
+        let (repeat, handler) = app.resolve(key, modifiers, primary)?;
         Some(Binding {
             owner: None,
             repeat,

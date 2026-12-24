@@ -1,7 +1,7 @@
 //! Main-thread native regression. Real surfaces and redraws, scripted winit inputs.
 use super::*;
-use examples::winit_runner::WindowGroup;
 use rfgui::time::{Duration, Instant};
+use rfgui_platform::winit_runner::WindowGroup;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalPosition,

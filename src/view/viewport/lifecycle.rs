@@ -35,6 +35,7 @@ impl Viewport {
         self.gpu.device = None;
         self.gpu.instance = None;
         self.needs_reconfigure = false;
+        self.pending_pointer_move = None;
         self.frame.render_required = true;
     }
 
@@ -80,35 +81,21 @@ impl Viewport {
         self.frame.render_required = true;
     }
 
+    /// Show this cursor everywhere, until set to `None`.
     pub fn set_cursor(&mut self, cursor: Option<Cursor>) {
         self.cursor_override = cursor;
+        self.cursor_override_changed = true;
     }
 
-    /// Push text the viewport wants written to the host clipboard into the
-    /// pending platform request queue, and mirror it to the in-memory
-    /// fallback so immediate reads from within this frame still see it.
+    /// Put text on the platform's clipboard, along with its other requests.
     pub fn set_clipboard_text(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.clipboard_fallback = Some(text.clone());
-        self.pending_platform_requests.clipboard_write = Some(text);
+        self.pending_platform_requests.clipboard_write = Some(text.into());
     }
 
-    /// Return the in-memory clipboard fallback. Actual host-clipboard reads
-    /// are the backend's responsibility.
+    /// The text on the platform's clipboard, or what is about to be.
     pub fn clipboard_text(&mut self) -> Option<String> {
-        self.clipboard_fallback.clone()
-    }
-
-    /// Drain the outbound platform requests accumulated since the last
-    /// drain. Backends call this after each render/event batch and apply
-    /// the results to the real window/clipboard.
-    pub fn drain_platform_requests(&mut self) -> PlatformRequests {
-        // Fold the internal `redraw_requested` flag into the drain so the
-        // backend only has to look in one place.
-        if self.take_redraw_request() {
-            self.pending_platform_requests.request_redraw = true;
-        }
-        std::mem::take(&mut self.pending_platform_requests)
+        let written = self.pending_platform_requests.clipboard_write.clone();
+        written.or_else(|| self.platform.clipboard().get())
     }
 
     /// Sets the device scale factor. A value outside `MIN_SCALE_FACTOR` and
@@ -186,13 +173,6 @@ impl Viewport {
         self.redraw_requested = true;
     }
 
-    /// Wake a sleeping host when a resource this viewport is waiting for completes.
-    /// May run on a loader thread. The callback should schedule a redraw on the
-    /// host event loop. Capture a weak window reference to avoid extending its life.
-    pub fn set_resource_redraw_callback(&self, wake: impl Fn() + Send + Sync + 'static) {
-        self.resource_redraw.set_callback(wake);
-    }
-
     pub fn redraw_requested(&self) -> bool {
         self.redraw_requested
             || self.animation_redraw_pending.get()
@@ -207,7 +187,7 @@ impl Viewport {
         self.is_animating
     }
 
-    pub fn take_redraw_request(&mut self) -> bool {
+    pub(super) fn take_redraw_request(&mut self) -> bool {
         let animation = self.animation_redraw_pending.replace(false);
         let resource = self.resource_redraw.take_request();
         std::mem::take(&mut self.redraw_requested) || animation || resource

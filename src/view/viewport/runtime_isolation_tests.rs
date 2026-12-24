@@ -1,17 +1,8 @@
 use super::Viewport;
 use crate::app::{App, AppContext, AppEvent};
-use crate::platform::{HeadlessBackend, PlatformServices};
 use crate::ui::{self, RsxNode, global_state, use_global_state};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-fn services(host: &mut HeadlessBackend) -> PlatformServices<'_> {
-    PlatformServices {
-        clipboard: &mut host.clipboard,
-        cursor: &mut host.cursor,
-        redraw: &host.redraw,
-    }
-}
 
 struct Probe {
     initial: u32,
@@ -43,17 +34,15 @@ fn probe(initial: u32) -> (Viewport, Rc<RefCell<Vec<u32>>>) {
         initial,
         builds: builds.clone(),
     }));
-    viewport.app_on_ready(services(&mut HeadlessBackend::default()));
     (viewport, builds)
 }
 
 #[test]
 fn interleaved_app_events_only_rebuild_their_own_viewport() {
-    let mut host = HeadlessBackend::default();
     let (mut a, a_builds) = probe(10);
     let (mut b, b_builds) = probe(20);
-    a.render_frame(services(&mut host));
-    b.render_frame(services(&mut host));
+    a.render_frame();
+    b.render_frame();
     assert_eq!(*a_builds.borrow(), [10]);
     assert_eq!(*b_builds.borrow(), [20]);
     let event = AppEvent::Resized {
@@ -61,14 +50,14 @@ fn interleaved_app_events_only_rebuild_their_own_viewport() {
         height: 50,
         scale: 1.,
     };
-    a.dispatch_app_event(&event, services(&mut host));
-    b.render_frame(services(&mut host));
-    a.render_frame(services(&mut host));
+    a.dispatch_app_event(&event);
+    b.render_frame();
+    a.render_frame();
     assert_eq!(*a_builds.borrow(), [10, 11]);
     assert_eq!(*b_builds.borrow(), [20]);
     drop(a);
-    b.dispatch_app_event(&event, services(&mut host));
-    b.render_frame(services(&mut host));
+    b.dispatch_app_event(&event);
+    b.render_frame();
     assert_eq!(*b_builds.borrow(), [20, 21]);
 }
 
@@ -288,17 +277,16 @@ fn explicit_redraw_in_a_batch_wakes_only_the_selected_window() {
 fn explicit_handle_redraw_rebuilds_only_the_owning_app_once_per_frame() {
     let (mut a, builds_a) = probe(1);
     let (mut b, builds_b) = probe(2);
-    let mut host = HeadlessBackend::default();
-    a.render_frame(services(&mut host));
-    b.render_frame(services(&mut host));
+    a.render_frame();
+    b.render_frame();
     let handle = a.with_ui_runtime(ui::use_viewport);
     b.with_ui_runtime(|| {
         handle.request_redraw();
         handle.request_redraw();
     });
-    b.render_frame(services(&mut host));
-    a.render_frame(services(&mut host));
-    a.render_frame(services(&mut host));
+    b.render_frame();
+    a.render_frame();
+    a.render_frame();
     assert_eq!(*builds_a.borrow(), [1, 1]);
     assert_eq!(*builds_b.borrow(), [2]);
 }
@@ -346,16 +334,15 @@ fn explicit_shared_binding_invalidates_the_other_windows_cached_tree() {
     );
     a.set_app(Box::new(Reader(value.clone(), log_a.clone())));
     b.set_app(Box::new(Reader(value.clone(), log_b.clone())));
-    let mut host = HeadlessBackend::default();
-    a.render_frame(services(&mut host));
-    b.render_frame(services(&mut host));
+    a.render_frame();
+    b.render_frame();
     let wakes = observe_wakes(&b);
     a.with_ui_runtime(|| ui::batch_state_updates(|| value.set(9)));
     assert_eq!(wakes.get(), 1);
-    b.render_frame(services(&mut host));
+    b.render_frame();
     assert_eq!(*log_b.borrow(), [4, 9]);
     assert_eq!(*log_a.borrow(), [4]);
-    a.render_frame(services(&mut host));
+    a.render_frame();
     assert_eq!(*log_a.borrow(), [4, 9]);
     drop(b);
     a.with_ui_runtime(|| ui::batch_state_updates(|| value.set(10)));

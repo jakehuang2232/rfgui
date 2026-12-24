@@ -147,13 +147,8 @@ fn app_frame_captures_flush_build_and_commit_without_stale_direct_samples() {
     let mut v = Viewport::new();
     let binding = Binding::new(0);
     v.set_app(Box::new(ProfileApp(binding.clone())));
-    let mut host = crate::platform::HeadlessBackend::default();
-    let mut render = |v: &mut Viewport| {
-        v.render_frame(crate::platform::PlatformServices {
-            clipboard: &mut host.clipboard,
-            cursor: &mut host.cursor,
-            redraw: &host.redraw,
-        });
+    let render = |v: &mut Viewport| {
+        v.render_frame();
     };
     render(&mut v);
     binding.set(1);

@@ -1,0 +1,99 @@
+//! What a viewport can ask of macOS.
+#[cfg(feature = "accessibility")]
+use super::accessibility::NativeAdapter;
+use super::clipboard::PasteboardClipboard;
+use super::cursor;
+use super::window::MacWindow;
+use objc2_core_foundation::CFRunLoop;
+use rfgui::platform::{Clipboard, ImeCommand, Platform, WindowCommand};
+use rfgui::style::Cursor;
+use rfgui::ui::DefaultShortcut;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+/// The macOS side of one window. Methods outside the engine's platform
+/// interface are features that only macOS has.
+pub struct PlatformMacOS {
+    // Drop the adapter before the view it extends.
+    #[cfg(feature = "accessibility")]
+    accessibility: NativeAdapter,
+    window: Rc<MacWindow>,
+    clipboard: PasteboardClipboard,
+}
+
+impl PlatformMacOS {
+    pub(super) fn new(window: Rc<MacWindow>) -> Self {
+        Self {
+            #[cfg(feature = "accessibility")]
+            accessibility: NativeAdapter::new(window.view(), waker(&window)),
+            window,
+            clipboard: PasteboardClipboard::general(),
+        }
+    }
+
+    #[cfg(feature = "accessibility")]
+    pub(super) fn focus_changed(&mut self, focused: bool) {
+        self.accessibility.focus_changed(focused);
+    }
+
+    /// Show or hide the native drop shadow. A transparent window usually
+    /// hides it, because it follows the outline of the drawn pixels.
+    pub fn set_window_shadow(&mut self, visible: bool) {
+        self.window.set_shadow(visible);
+    }
+}
+
+fn waker(window: &MacWindow) -> Arc<dyn Fn() + Send + Sync> {
+    let redraw = window.queue().redraw_flag();
+    Arc::new(move || {
+        // The first request wakes the loop. It clears the flag to draw.
+        if !redraw.swap(true, Ordering::AcqRel)
+            && let Some(main) = CFRunLoop::main()
+        {
+            main.wake_up();
+        }
+    })
+}
+
+impl Platform for PlatformMacOS {
+    fn default_shortcut(&self) -> DefaultShortcut {
+        DefaultShortcut::apple()
+    }
+
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        waker(&self.window)
+    }
+
+    #[cfg(feature = "accessibility")]
+    fn accessibility(&mut self) -> Option<&mut dyn rfgui::platform::Accessibility> {
+        Some(&mut self.accessibility)
+    }
+
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut self.clipboard
+    }
+
+    fn set_cursor(&mut self, cursor: Cursor) {
+        self.window.view().set_cursor(cursor::native(cursor));
+    }
+
+    fn request_redraw(&mut self) {
+        self.window.queue().request_redraw();
+    }
+
+    fn apply_ime(&mut self, command: ImeCommand) {
+        let view = self.window.view();
+        match command {
+            ImeCommand::Enable => view.set_ime_allowed(true),
+            ImeCommand::Disable => view.set_ime_allowed(false),
+            ImeCommand::SetCursorRect(x, y, width, height) => {
+                view.set_ime_caret(x, y, width, height)
+            }
+        }
+    }
+
+    fn apply_window(&mut self, command: WindowCommand) {
+        self.window.apply(command);
+    }
+}

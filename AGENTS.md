@@ -4,14 +4,15 @@
 
 ## 1. Engine core 不依賴平台 backend
 
-`rfgui/Cargo.toml` 的 dependencies **不可**含 winit、arboard、web-sys 等 platform-facing crate（feature gate 也不行）。
+`rfgui` 與 `rfgui-components` 的 dependencies **不可**含 winit、arboard、objc2、web-sys 等 platform-facing crate（feature gate 也不行），也不可依賴 `rfgui-platform`。
 
-- Backend 實作住 `examples/` 或下游 consumer crate
-- 規劃 viewport decoupling 時不提議把 winit 加進 rfgui crate
+- `Platform` trait 定義在 `rfgui`，實作住 `lib/rfgui-platform` 或下游 consumer crate。依賴方向是 App → platform → core
+- 換一個視窗系統就要重寫的部分放 platform，收到事實後怎麼反應放 core
+- macOS 直接使用 AppKit，Windows、Linux、BSD 與瀏覽器使用 winit。macOS 的正式依賴不可含 winit
 - 寫新 code 前先驗要加的 dep 不污染 rfgui/Cargo.toml
 - 意圖：rfgui 可嵌進任何 host（非 winit event loop、embedded、headless、其他 framework）而不拖入無關依賴
 
-現況基線：winit 只在 `examples/Cargo.toml`。arboard 已從 viewport src 拔除（Cargo.toml 殘留項待清）。
+`scripts/check-platform-boundary.py` 檢查 core 與 components 的直接依賴。
 
 ## 2. rsx-macro 不依賴具體 component types
 

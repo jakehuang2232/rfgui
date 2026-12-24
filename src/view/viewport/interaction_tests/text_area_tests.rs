@@ -191,7 +191,7 @@ fn a_read_only_editor_does_not_take_the_input_method() {
     };
     let commands = |view: &mut Viewport| {
         view.run_layout_pass();
-        view.drain_platform_requests().ime_commands
+        view.take_platform_requests().ime_commands
     };
     let mut view = mount(tree(true));
     assert!(view.focused_node_id().is_some());
@@ -205,6 +205,7 @@ fn a_read_only_editor_does_not_take_the_input_method() {
 #[test]
 fn line_keys_stay_on_an_empty_line() {
     let mut view = plain("ab\n\ncd");
+    view.default_shortcut = DefaultShortcut::apple();
     for key in [Key::ArrowRight, Key::ArrowLeft] {
         select(&mut view, 3, 3);
         press(&mut view, key, Modifiers::META);

@@ -256,9 +256,17 @@ impl App for CounterApp {
 }
 ```
 
-`rfgui` does not open windows itself. A runner hosts the app: the examples' `winit_runner` opens a native window and `web_runner` a browser canvas, both in `examples/src/`. Copy one into your project, or host a `Viewport` yourself as the [hosting guide](guides/embedding.md) describes. [`examples/bin/01_window/main.rs`](examples/bin/01_window/main.rs) shows an app handed to both runners. The same guide lists the Cargo features for reduced builds.
+`rfgui` does not open windows itself. `rfgui-platform` does, with the same call on macOS, Windows, Linux and in a browser:
 
-`rfgui-components` is not on crates.io yet; depend on it by path or git.
+```rust
+fn main() {
+    rfgui_platform::run(CounterApp, rfgui_platform::AppConfig::default());
+}
+```
+
+[`examples/bin/01_window/main.rs`](examples/bin/01_window/main.rs) is a complete app. To put a `Viewport` into a window of your own, read the [hosting guide](guides/embedding.md), which also lists the Cargo features for reduced builds.
+
+`rfgui-platform` and `rfgui-components` are not on crates.io yet; depend on them by path or git.
 
 ## Component library
 

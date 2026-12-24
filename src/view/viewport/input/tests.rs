@@ -80,7 +80,7 @@ fn cancel_retires_pending_drag_and_notifies_source_once() {
     assert!(send(&mut v, 1, Kind::Cancel));
     assert!(!v.is_dragging());
     assert_eq!(ends.get(), 1);
-    assert!(v.drain_platform_requests().pending_drags.is_empty());
+    assert!(v.take_platform_requests().pending_drags.is_empty());
     assert!(!send(&mut v, 1, Kind::Cancel));
     assert!(!send(&mut v, 1, Kind::Up(Left)));
     assert!(!send(&mut v, 1, Kind::Click(Left)));
@@ -108,7 +108,7 @@ fn legacy_pointer_cannot_steal_or_release_another_capture() {
     assert!(send(&mut v, 1, Kind::Cancel));
 }
 
-use crate::platform::{ContactId, ContactPhase, HeadlessBackend, PlatformContact};
+use crate::platform::{ContactId, ContactPhase, PlatformContact};
 use crate::ui::ContactEvent;
 use ContactPhase::{Cancel, Down, Move, Up};
 use std::cell::RefCell;
@@ -133,7 +133,7 @@ fn sample(id: ContactId, phase: ContactPhase, x: f32) -> PlatformContact {
 }
 
 fn contact(v: &mut Viewport, id: ContactId, phase: ContactPhase, x: f32) -> bool {
-    v.dispatch_platform_contact(sample(id, phase, x), HeadlessBackend::default().services())
+    v.dispatch_platform_contact(sample(id, phase, x))
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn separate_contacts_capture_independently_and_secondary_never_takes_focus_or_cl
     let (a, b) = (children[0], children[1]);
     let (first, second) = (touch(1), touch(2));
     let start = sample(first, Down, 10.);
-    assert!(v.dispatch_platform_contact(start, HeadlessBackend::default().services()));
+    assert!(v.dispatch_platform_contact(start));
     assert!(!contact(&mut v, first, Down, 10.));
     assert!(contact(&mut v, second, Down, 100.));
     assert_eq!(v.contact_capture(first), Some(a));
@@ -299,7 +299,7 @@ fn contact_timestamp_reaches_primary_pointer_handlers() {
         on_pointer_down={move |event:&mut PointerDownEvent|observed.borrow_mut().push(event.pointer.timestamp)}/>},
     );
     let event = sample(touch(1), Down, 10.);
-    assert!(v.dispatch_platform_contact(event, HeadlessBackend::default().services()));
+    assert!(v.dispatch_platform_contact(event));
     assert_eq!(times.take(), [event.timestamp]);
     assert!(!contact(&mut v, touch(1), Move, f32::NAN));
     assert!(contact(&mut v, touch(1), Up, f32::NAN));

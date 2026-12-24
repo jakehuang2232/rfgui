@@ -84,12 +84,12 @@ fn focus_rings_replay_match_fresh_pixels_and_idle_without_submission() -> Result
         assert!(fresh.focus_previous());
         let reference = redraw(&gpu, &mut fresh, &tree, dpr, now)?.unwrap();
         assert!(reference == second, "reused and cold DPR {dpr}");
-        v.drain_platform_requests();
+        v.flush_platform();
         let before = v.renderer_performance_sample().2;
         let acquires = v.frame_acquisition_count_for_test();
         for _ in 0..20 {
             v.request_redraw();
-            v.drain_platform_requests();
+            v.flush_platform();
             assert!(redraw(&gpu, &mut v, &tree, dpr, now)?.is_none());
         }
         assert_eq!(v.renderer_performance_sample().2, before);

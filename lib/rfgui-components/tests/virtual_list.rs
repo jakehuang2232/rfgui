@@ -1,7 +1,6 @@
 //! Exercise the normal app rebuild, reconciliation, scroll and layout paths.
 use rfgui::{
     app::{App, AppContext},
-    platform::HeadlessBackend,
     style::Length,
     ui::{RsxNode, UiWorkProfile, profile_ui_work, rsx},
     view::{Element, Viewport, viewport::set_scroll_offset_by_id},
@@ -30,7 +29,7 @@ impl App for List {
 
 fn frame(view: &mut Viewport) -> UiWorkProfile {
     profile_ui_work(|| {
-        view.render_frame(HeadlessBackend::default().services());
+        view.render_frame();
         view.layout_for_test();
     })
     .1

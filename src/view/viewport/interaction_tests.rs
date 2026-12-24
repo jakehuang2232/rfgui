@@ -102,7 +102,7 @@ fn incremental_disable_blurs_once_releases_capture_and_stops_ime() {
     assert!(v.request_focus(&editor));
     v.set_keyboard_capture(Some(first));
     v.set_pointer_capture_node_id(Some(first));
-    v.drain_platform_requests();
+    v.take_platform_requests();
     v.render_rsx(&build(true)).unwrap();
     assert_eq!(children(&v)[0], first);
     assert_eq!(v.focused_node_id(), None);
@@ -112,7 +112,7 @@ fn incremental_disable_blurs_once_releases_capture_and_stops_ime() {
     assert!(v.node_state(first).unwrap().disabled);
     assert!(!v.request_focus(&editor));
     assert!(
-        v.drain_platform_requests()
+        v.take_platform_requests()
             .ime_commands
             .iter()
             .any(|cmd| matches!(cmd, crate::platform::ImeCommand::Disable))
@@ -292,12 +292,12 @@ fn explicit_false_prevents_root_editor_from_receiving_fallback_input_or_ime() {
     let mut v = mount(rsx! {
         <TextArea focusable={false} style={{width:Length::px(120.),height:Length::px(40.)}} />
     });
-    v.drain_platform_requests();
+    v.take_platform_requests();
     down(&mut v);
     assert_eq!(v.focused_node_id(), None);
     assert!(!v.dispatch_text_input_event("a".into()));
     assert!(!v.dispatch_ime_preedit_event("字".into(), None));
-    assert!(v.drain_platform_requests().ime_commands.is_empty());
+    assert!(v.take_platform_requests().ime_commands.is_empty());
 }
 
 #[test]

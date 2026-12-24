@@ -1,0 +1,161 @@
+//! What one native window does for its viewport.
+use super::*;
+use rfgui::platform::{Clipboard, ImeCommand, NullClipboard, Platform, WindowCommand};
+use rfgui::style::Cursor;
+use rfgui::ui::DefaultShortcut;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub struct WinitPlatform {
+    // Drop the adapter before the native window.
+    #[cfg(feature = "accessibility")]
+    accessibility: super::accessibility::NativeAdapter,
+    window: Arc<Window>,
+    clipboard: Box<dyn Clipboard>,
+    /// A frame is wanted. winit drops the redraw request of a hidden window on
+    /// some systems, so this stays set until the window can draw.
+    redraw: Arc<AtomicBool>,
+    wake: EventLoopProxy<()>,
+    pub(super) closing: bool,
+}
+
+impl WinitPlatform {
+    /// The window must not have been shown yet.
+    #[cfg_attr(not(feature = "accessibility"), allow(unused_variables))]
+    pub(super) fn new(
+        event_loop: &ActiveEventLoop,
+        window: Arc<Window>,
+        wake: EventLoopProxy<()>,
+    ) -> Self {
+        Self {
+            #[cfg(feature = "accessibility")]
+            accessibility: super::accessibility::NativeAdapter::new(event_loop, &window),
+            window,
+            clipboard: clipboard(),
+            redraw: Arc::default(),
+            wake,
+            closing: false,
+        }
+    }
+
+    #[cfg(feature = "accessibility")]
+    pub(super) fn process_event(&mut self, event: &WindowEvent) {
+        self.accessibility.process_event(&self.window, event);
+    }
+
+    #[cfg(feature = "renderer-perf")]
+    pub(super) fn redraw_wanted(&self) -> bool {
+        self.redraw.load(Ordering::Acquire)
+    }
+
+    pub(super) fn take_redraw(&self) -> bool {
+        self.redraw.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// Falls back to memory where the system has none, as on headless machines.
+fn clipboard() -> Box<dyn Clipboard> {
+    #[cfg(feature = "desktop-clipboard")]
+    if let Some(host) = crate::desktop_backend::ArboardClipboard::new() {
+        return Box::new(host);
+    }
+    Box::new(NullClipboard::default())
+}
+
+impl Platform for WinitPlatform {
+    fn default_shortcut(&self) -> DefaultShortcut {
+        crate::winit_keyboard::default_shortcut()
+    }
+
+    // A loader thread only wakes the loop, which then asks the window.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let (redraw, wake) = (self.redraw.clone(), self.wake.clone());
+        Arc::new(move || {
+            if !redraw.swap(true, Ordering::AcqRel) {
+                let _ = wake.send_event(());
+            }
+        })
+    }
+
+    #[cfg(feature = "accessibility")]
+    fn accessibility(&mut self) -> Option<&mut dyn rfgui::platform::Accessibility> {
+        Some(&mut self.accessibility)
+    }
+
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut *self.clipboard
+    }
+
+    fn set_cursor(&mut self, cursor: Cursor) {
+        self.window.set_cursor(winit_cursor_from(cursor));
+    }
+
+    fn request_redraw(&mut self) {
+        self.redraw.store(true, Ordering::Release);
+    }
+
+    fn apply_window(&mut self, command: WindowCommand) {
+        let window = &self.window;
+        match command {
+            WindowCommand::Close => self.closing = true,
+            WindowCommand::Minimize => window.set_minimized(true),
+            WindowCommand::Maximize => window.set_maximized(true),
+            WindowCommand::Restore => {
+                window.set_minimized(false);
+                window.set_maximized(false);
+            }
+            WindowCommand::SetFullscreen(enable) => {
+                use winit::window::Fullscreen;
+                window.set_fullscreen(enable.then_some(Fullscreen::Borderless(None)));
+            }
+            WindowCommand::SetTitle(title) => window.set_title(&title),
+        }
+    }
+
+    fn apply_ime(&mut self, command: ImeCommand) {
+        crate::winit_ime::apply(&self.window, &command);
+    }
+}
+
+fn winit_cursor_from(cursor: Cursor) -> winit::window::Cursor {
+    use rfgui::style::Cursor as C;
+    use winit::window::CursorIcon;
+    let icon = match cursor {
+        C::Default => CursorIcon::Default,
+        C::ContextMenu => CursorIcon::ContextMenu,
+        C::Help => CursorIcon::Help,
+        C::Pointer => CursorIcon::Pointer,
+        C::Progress => CursorIcon::Progress,
+        C::Wait => CursorIcon::Wait,
+        C::Cell => CursorIcon::Cell,
+        C::Crosshair => CursorIcon::Crosshair,
+        C::Text => CursorIcon::Text,
+        C::VerticalText => CursorIcon::VerticalText,
+        C::Alias => CursorIcon::Alias,
+        C::Copy => CursorIcon::Copy,
+        C::Move => CursorIcon::Move,
+        C::NoDrop => CursorIcon::NoDrop,
+        C::NotAllowed => CursorIcon::NotAllowed,
+        C::Grab => CursorIcon::Grab,
+        C::Grabbing => CursorIcon::Grabbing,
+        C::EResize => CursorIcon::EResize,
+        C::NResize => CursorIcon::NResize,
+        C::NeResize => CursorIcon::NeResize,
+        C::NwResize => CursorIcon::NwResize,
+        C::SResize => CursorIcon::SResize,
+        C::SeResize => CursorIcon::SeResize,
+        C::SwResize => CursorIcon::SwResize,
+        C::WResize => CursorIcon::WResize,
+        C::EwResize => CursorIcon::EwResize,
+        C::NsResize => CursorIcon::NsResize,
+        C::NeswResize => CursorIcon::NeswResize,
+        C::NwseResize => CursorIcon::NwseResize,
+        C::ColResize => CursorIcon::ColResize,
+        C::RowResize => CursorIcon::RowResize,
+        C::AllScroll => CursorIcon::AllScroll,
+        C::ZoomIn => CursorIcon::ZoomIn,
+        C::ZoomOut => CursorIcon::ZoomOut,
+        C::DndAsk => CursorIcon::Alias,
+        C::AllResize => CursorIcon::Move,
+    };
+    winit::window::Cursor::Icon(icon)
+}

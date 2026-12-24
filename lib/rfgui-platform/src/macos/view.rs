@@ -1,0 +1,734 @@
+//! The window's content view. It translates AppKit input into engine types and
+//! implements the text input protocol for input methods.
+use super::event::HostEvent;
+use super::ime::{KeyOutcome, KeyTurn, utf8_range};
+use super::keys;
+use super::queue::EventQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+};
+use objc2_app_kit::{
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
+    NSEventModifierFlags, NSEventPhase, NSPasteboardTypeFileURL,
+    NSPasteboardURLReadingFileURLsOnlyKey, NSResponder, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy,
+};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNumber,
+    NSObject, NSObjectProtocol, NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
+    NSUInteger, NSURL,
+};
+use rfgui::app::WindowTheme;
+use rfgui::platform::{
+    Key, Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton,
+    PlatformWheelEvent, WheelDeltaMode, WheelPhase,
+};
+use rfgui::time::Instant;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+pub(super) struct ViewState {
+    queue: Rc<EventQueue>,
+    cursor: RefCell<Retained<NSCursor>>,
+    pointer_inside: Cell<bool>,
+    modifiers: Cell<Modifiers>,
+    /// Keys whose press reached the host. Only those report a release.
+    keys_down: RefCell<Vec<u16>>,
+    size: Cell<(u32, u32)>,
+    scale: Cell<f64>,
+    dark: Cell<bool>,
+    ime_allowed: Cell<bool>,
+    /// The host was told that an input method is in use.
+    ime_active: Cell<bool>,
+    marked: RefCell<String>,
+    caret: Cell<NSRect>,
+    input_source: RefCell<Option<Retained<NSString>>>,
+    /// Set while the input method interprets a key.
+    turn: RefCell<Option<KeyTurn>>,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and RfguiView has no Drop impl.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ViewState]
+    pub(super) struct RfguiView;
+
+    unsafe impl NSObjectProtocol for RfguiView {}
+
+    /// Geometry and appearance.
+    impl RfguiView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        // A layer update needs no backing store, unlike drawRect:.
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            self.ivars().queue.render();
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.report_size();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn did_change_backing_properties(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            let Some(scale) = self.window().map(|window| window.backingScaleFactor()) else {
+                return;
+            };
+            if self.ivars().scale.replace(scale) != scale {
+                let _hold = self.ivars().queue.hold();
+                self.push(HostEvent::ScaleFactorChanged(scale as f32));
+                self.report_size();
+            }
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn did_change_effective_appearance(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            let dark = self.is_dark();
+            if self.ivars().dark.replace(dark) != dark {
+                self.push(HostEvent::ThemeChanged(if dark {
+                    WindowTheme::Dark
+                } else {
+                    WindowTheme::Light
+                }));
+            }
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            self.addCursorRect_cursor(self.bounds(), &self.ivars().cursor.borrow());
+        }
+    }
+
+    /// Pointer and wheel.
+    impl RfguiView {
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.pointer_moved(event);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.pointer_moved(event);
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, event: &NSEvent) {
+            self.pointer_moved(event);
+        }
+
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, event: &NSEvent) {
+            self.pointer_moved(event);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.pointer_button(event, true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            self.pointer_button(event, false);
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            self.pointer_button(event, true);
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &NSEvent) {
+            self.pointer_button(event, false);
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            self.pointer_button(event, true);
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            self.pointer_button(event, false);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, event: &NSEvent) {
+            self.ivars().pointer_inside.set(true);
+            self.pointer_moved(event);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().pointer_inside.set(false);
+            self.push(HostEvent::PointerLeft);
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let _hold = self.ivars().queue.hold();
+            self.pointer_moved(event);
+            let point = self.point(event);
+            // Momentum events carry no ordinary phase.
+            let phase = match (event.phase(), event.momentumPhase()) {
+                (_, NSEventPhase::Ended | NSEventPhase::Cancelled) => WheelPhase::Ended,
+                (_, momentum) if momentum != NSEventPhase::None => WheelPhase::Momentum,
+                (NSEventPhase::MayBegin | NSEventPhase::Began, _) => WheelPhase::Began,
+                (NSEventPhase::Ended | NSEventPhase::Cancelled, _) => WheelPhase::Ended,
+                _ => WheelPhase::Changed,
+            };
+            self.push(HostEvent::Wheel(PlatformWheelEvent {
+                // AppKit moves the content. The engine moves the scroll offset.
+                delta_x: -event.scrollingDeltaX() as f32,
+                delta_y: -event.scrollingDeltaY() as f32,
+                position: (point.x as f32, point.y as f32),
+                modifiers: keys::modifiers(event.modifierFlags()),
+                delta_mode: if event.hasPreciseScrollingDeltas() {
+                    WheelDeltaMode::Pixel
+                } else {
+                    WheelDeltaMode::Line
+                },
+                phase,
+                timestamp: Instant::now(),
+            }));
+        }
+    }
+
+    /// Keyboard.
+    impl RfguiView {
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            self.press_key(event);
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &NSEvent) {
+            let _hold = self.ivars().queue.hold();
+            self.sync_modifiers(event.modifierFlags());
+            let code = event.keyCode();
+            let mut down = self.ivars().keys_down.borrow_mut();
+            let Some(index) = down.iter().position(|key| *key == code) else {
+                return;
+            };
+            down.swap_remove(index);
+            drop(down);
+            self.push_key(code, None, false, false, None);
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            let _hold = self.ivars().queue.hold();
+            let flags = event.modifierFlags();
+            self.sync_modifiers(flags);
+            let code = event.keyCode();
+            if let Some(pressed) = keys::modifier_pressed(keys::physical_key(code), flags) {
+                self.push_key(code, None, pressed, false, None);
+            }
+        }
+
+        // Cmd+. arrives here instead of keyDown:.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+            if let Some(event) = NSApplication::sharedApplication(self.mtm()).currentEvent()
+                && event.r#type() == objc2_app_kit::NSEventType::KeyDown
+            {
+                self.press_key(&event);
+            }
+        }
+
+        // AppKit otherwise keeps Ctrl+Tab and Ctrl+Esc for itself.
+        #[unsafe(method(_wantsKeyDownForEvent:))]
+        fn wants_key_down(&self, _event: &NSEvent) -> bool {
+            true
+        }
+    }
+
+    unsafe impl NSTextInputClient for RfguiView {
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            self.composing()
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            match self.ivars().marked.borrow().encode_utf16().count() {
+                0 => NSRange::new(NSNotFound as NSUInteger, 0),
+                length => NSRange::new(0, length),
+            }
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            // The engine does not expose the text around the caret.
+            NSRange::new(NSNotFound as NSUInteger, 0)
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(&self, string: &AnyObject, selected: NSRange, _replacement: NSRange) {
+            let text = plain_text(string);
+            let _hold = self.ivars().queue.hold();
+            *self.ivars().marked.borrow_mut() = text.clone();
+            if !self.ivars().ime_active.replace(true) {
+                self.push(HostEvent::ImeEnabled);
+            }
+            let cursor =
+                (!text.is_empty()).then(|| utf8_range(&text, selected.location, selected.length));
+            self.push(preedit(text, cursor));
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            // The system accepts the marked text as it stands, for example
+            // when the user switches the input source.
+            let text = std::mem::take(&mut *self.ivars().marked.borrow_mut());
+            if !text.is_empty() {
+                self.commit(text);
+            }
+        }
+
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, string: &AnyObject, _replacement: NSRange) {
+            let text = plain_text(string);
+            let had_marked = !std::mem::take(&mut *self.ivars().marked.borrow_mut()).is_empty();
+            let control = text.chars().next().is_none_or(char::is_control);
+            let mut turn = self.ivars().turn.borrow_mut();
+            if let Some(turn) = turn.as_mut() {
+                if control {
+                    turn.command = true;
+                } else if !(had_marked || turn.was_composing || turn.committed) {
+                    turn.inserted.get_or_insert_default().push_str(&text);
+                    return;
+                }
+            }
+            drop(turn);
+            if !control {
+                self.commit(text);
+            } else if had_marked {
+                self.push(preedit(String::new(), None));
+            }
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, _command: Sel) {
+            // The engine has its own key bindings. The default implementation
+            // would beep for every command it does not know.
+            if let Some(turn) = self.ivars().turn.borrow_mut().as_mut() {
+                turn.command = true;
+            }
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn attributed_substring(
+            &self,
+            _range: NSRange,
+            _actual: NSRangePointer,
+        ) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index(&self, _point: NSPoint) -> NSUInteger {
+            0
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, _range: NSRange, _actual: NSRangePointer) -> NSRect {
+            let rect = self.convertRect_toView(self.ivars().caret.get(), None);
+            self.window()
+                .map_or(rect, |window| window.convertRectToScreen(rect))
+        }
+    }
+
+    unsafe impl NSDraggingDestination for RfguiView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            let paths = dragged_files(info);
+            if paths.is_empty() {
+                return NSDragOperation::None;
+            }
+            self.push(HostEvent::FilesHovered(paths));
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.push(HostEvent::FilesHoverCancelled);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let paths = dragged_files(info);
+            let accepted = !paths.is_empty();
+            if accepted {
+                self.push(HostEvent::FilesDropped(paths));
+            }
+            accepted
+        }
+    }
+);
+
+impl RfguiView {
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        queue: Rc<EventQueue>,
+        frame: NSRect,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ViewState {
+            queue,
+            cursor: RefCell::new(NSCursor::arrowCursor()),
+            pointer_inside: Cell::new(false),
+            modifiers: Cell::new(Modifiers::empty()),
+            keys_down: RefCell::default(),
+            size: Cell::new((0, 0)),
+            scale: Cell::new(1.),
+            dark: Cell::new(false),
+            ime_allowed: Cell::new(false),
+            ime_active: Cell::new(false),
+            marked: RefCell::default(),
+            caret: Cell::new(NSRect::ZERO),
+            input_source: RefCell::new(None),
+            turn: RefCell::new(None),
+        });
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        this.setWantsLayer(true);
+        this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
+        this.ivars().dark.set(this.is_dark());
+        // The area follows the visible part of the view. It stays active in a
+        // background window, so hover keeps working there.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(&this),
+                None,
+            )
+        };
+        this.addTrackingArea(&area);
+        this.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        this
+    }
+
+    fn push(&self, event: HostEvent) {
+        self.ivars().queue.push(event);
+    }
+
+    pub(super) fn scale(&self) -> f64 {
+        self.ivars().scale.get()
+    }
+
+    /// Content size in physical pixels.
+    pub(super) fn physical_size(&self) -> (u32, u32) {
+        let size = self.frame().size;
+        let scale = self.scale();
+        (
+            (size.width * scale).round() as u32,
+            (size.height * scale).round() as u32,
+        )
+    }
+
+    fn report_size(&self) {
+        let size = self.physical_size();
+        if self.ivars().size.replace(size) != size {
+            self.push(HostEvent::Resized {
+                width: size.0,
+                height: size.1,
+            });
+        }
+    }
+
+    fn is_dark(&self) -> bool {
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        self.effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]))
+            .is_some_and(|name| &*name == dark)
+    }
+
+    pub(super) fn set_cursor(&self, cursor: Retained<NSCursor>) {
+        let state = self.ivars();
+        if *state.cursor.borrow() == cursor {
+            return;
+        }
+        *state.cursor.borrow_mut() = cursor.clone();
+        if let Some(window) = self.window() {
+            window.invalidateCursorRectsForView(self);
+            // Cursor rectangles rest while a button is held.
+            if window.isKeyWindow()
+                && (state.pointer_inside.get() || NSEvent::pressedMouseButtons() != 0)
+            {
+                cursor.set();
+            }
+        }
+    }
+
+    fn point(&self, event: &NSEvent) -> NSPoint {
+        self.convertPoint_fromView(event.locationInWindow(), None)
+    }
+
+    fn pointer_moved(&self, event: &NSEvent) {
+        let point = self.point(event);
+        let size = self.frame().size;
+        let inside =
+            (0. ..=size.width).contains(&point.x) && (0. ..=size.height).contains(&point.y);
+        if inside || NSEvent::pressedMouseButtons() != 0 {
+            self.report_point(event);
+        }
+    }
+
+    fn report_point(&self, event: &NSEvent) {
+        let point = self.point(event);
+        let _hold = self.ivars().queue.hold();
+        self.sync_modifiers(event.modifierFlags());
+        self.push(HostEvent::PointerMoved {
+            x: point.x as f32,
+            y: point.y as f32,
+        });
+    }
+
+    fn pointer_button(&self, event: &NSEvent, pressed: bool) {
+        let _hold = self.ivars().queue.hold();
+        // A drag can end outside the window, after the last button is up.
+        self.report_point(event);
+        let button = match event.buttonNumber() {
+            0 => PlatformPointerButton::Left,
+            1 => PlatformPointerButton::Right,
+            2 => PlatformPointerButton::Middle,
+            3 => PlatformPointerButton::Back,
+            4 => PlatformPointerButton::Forward,
+            other => PlatformPointerButton::Other(other as u16),
+        };
+        self.push(HostEvent::PointerButton { button, pressed });
+    }
+
+    fn sync_modifiers(&self, flags: NSEventModifierFlags) {
+        let modifiers = keys::modifiers(flags);
+        if self.ivars().modifiers.replace(modifiers) != modifiers {
+            self.push(HostEvent::Modifiers(modifiers));
+        }
+    }
+
+    /// AppKit sends key releases to the key window only. Forget what was held
+    /// when focus leaves, and read the real state when it comes back.
+    pub(super) fn focus_changed(&self, focused: bool) {
+        let _hold = self.ivars().queue.hold();
+        self.ivars().keys_down.borrow_mut().clear();
+        if focused {
+            // The engine ignores modifiers until it has focus.
+            self.push(HostEvent::Focused(true));
+            self.sync_modifiers(NSEvent::modifierFlags_class());
+        } else {
+            self.sync_modifiers(NSEventModifierFlags::empty());
+            self.push(HostEvent::Focused(false));
+        }
+    }
+
+    fn press_key(&self, event: &NSEvent) {
+        let state = self.ivars();
+        let _hold = state.queue.hold();
+        self.sync_modifiers(event.modifierFlags());
+        self.sync_input_source();
+        let raw = event.characters().map(|text| text.to_string());
+        let outcome = if state.ime_allowed.get() {
+            *state.turn.borrow_mut() = Some(KeyTurn {
+                was_composing: self.composing(),
+                ..Default::default()
+            });
+            self.interpretKeyEvents(&NSArray::from_slice(&[event]));
+            let turn = state.turn.borrow_mut().take().unwrap_or_default();
+            turn.finish(raw.as_deref(), self.composing())
+        } else {
+            let shortcut = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+            KeyOutcome::Forward(
+                raw.as_deref()
+                    .filter(|text| {
+                        keys::is_typed_text(text) && !event.modifierFlags().intersects(shortcut)
+                    })
+                    .map(Into::into),
+            )
+        };
+        match outcome {
+            KeyOutcome::Consumed => {}
+            KeyOutcome::Commit(text) => self.push(HostEvent::ImeCommit(text)),
+            KeyOutcome::Forward(text) => {
+                let code = event.keyCode();
+                let mut down = state.keys_down.borrow_mut();
+                if !down.contains(&code) {
+                    down.push(code);
+                }
+                drop(down);
+                self.push_key(
+                    code,
+                    self.reported_text(event),
+                    true,
+                    event.isARepeat(),
+                    text,
+                );
+            }
+        }
+    }
+
+    /// The key's text as the engine reports it. Ctrl and Cmd would otherwise
+    /// turn letters into control characters.
+    fn reported_text(&self, event: &NSEvent) -> Option<smol_str::SmolStr> {
+        let shortcut = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+        let text = if event.modifierFlags().intersects(shortcut) {
+            event.charactersIgnoringModifiers()
+        } else {
+            event.characters()
+        };
+        keys::key_text(&text?.to_string())
+    }
+
+    fn push_key(
+        &self,
+        code: u16,
+        characters: Option<smol_str::SmolStr>,
+        pressed: bool,
+        repeat: bool,
+        text: Option<smol_str::SmolStr>,
+    ) {
+        let key: Key = keys::physical_key(code);
+        self.push(HostEvent::Key {
+            event: PlatformKeyEvent {
+                key,
+                characters,
+                modifiers: self.ivars().modifiers.get(),
+                repeat,
+                is_composing: self.composing(),
+                pressed,
+                timestamp: Instant::now(),
+            },
+            text,
+        });
+    }
+
+    fn composing(&self) -> bool {
+        !self.ivars().marked.borrow().is_empty()
+    }
+
+    fn commit(&self, text: String) {
+        let _hold = self.ivars().queue.hold();
+        if let Some(turn) = self.ivars().turn.borrow_mut().as_mut() {
+            turn.committed = true;
+        }
+        self.push(preedit(String::new(), None));
+        self.push(HostEvent::ImeCommit(text));
+    }
+
+    /// Another input source starts a new input method session.
+    fn sync_input_source(&self) {
+        let state = self.ivars();
+        let source = self
+            .inputContext()
+            .and_then(|context| context.selectedKeyboardInputSource());
+        if *state.input_source.borrow() == source {
+            return;
+        }
+        *state.input_source.borrow_mut() = source;
+        if state.ime_active.replace(false) {
+            state.marked.borrow_mut().clear();
+            self.push(HostEvent::ImeDisabled);
+        }
+    }
+
+    pub(super) fn set_ime_allowed(&self, allowed: bool) {
+        let state = self.ivars();
+        if state.ime_allowed.replace(allowed) == allowed || allowed {
+            return;
+        }
+        state.marked.borrow_mut().clear();
+        // The input method keeps its own copy, and would show it again the
+        // next time a text field gets focus.
+        if let Some(context) = self.inputContext() {
+            context.discardMarkedText();
+        }
+        if state.ime_active.replace(false) {
+            self.push(HostEvent::ImeDisabled);
+        }
+    }
+
+    /// Where the input method places its candidate window, in logical pixels.
+    pub(super) fn set_ime_caret(&self, x: f32, y: f32, width: f32, height: f32) {
+        self.ivars().caret.set(NSRect::new(
+            NSPoint::new(x.into(), y.into()),
+            NSSize::new(width.into(), height.into()),
+        ));
+        if let Some(context) = self.inputContext() {
+            context.invalidateCharacterCoordinates();
+        }
+    }
+}
+
+fn preedit(text: String, cursor: Option<(usize, usize)>) -> HostEvent {
+    HostEvent::ImePreedit(PlatformImePreedit {
+        text,
+        cursor_start: cursor.map(|(start, _)| start),
+        cursor_end: cursor.map(|(_, end)| end),
+        selection_start: None,
+        selection_end: None,
+        attributes: Vec::new(),
+    })
+}
+
+/// Input methods pass either a plain or an attributed string.
+fn plain_text(string: &AnyObject) -> String {
+    if let Some(text) = string.downcast_ref::<NSString>() {
+        text.to_string()
+    } else if let Some(text) = string.downcast_ref::<NSAttributedString>() {
+        text.string().to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn dragged_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
+    let only_files = NSDictionary::<NSString, AnyObject>::from_slices(
+        &[unsafe { NSPasteboardURLReadingFileURLsOnlyKey }],
+        &[&*NSNumber::new_bool(true)],
+    );
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    let objects = unsafe {
+        info.draggingPasteboard()
+            .readObjectsForClasses_options(&classes, Some(&only_files))
+    };
+    objects
+        .iter()
+        .flat_map(|objects| objects.iter())
+        .filter_map(|object| object.downcast::<NSURL>().ok()?.path())
+        .map(|path| PathBuf::from(path.to_string()))
+        .collect()
+}

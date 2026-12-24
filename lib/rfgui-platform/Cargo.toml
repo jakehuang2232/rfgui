@@ -1,0 +1,94 @@
+[package]
+name = "rfgui-platform"
+version = "0.1.0-alpha.1"
+edition = "2024"
+description = "Windows, macOS, Linux and browser hosts for RFGUI"
+license = "MIT"
+repository = "https://github.com/jakehuang2232/rfgui"
+
+[features]
+default = ["system-fonts", "desktop-clipboard"]
+system-fonts = ["rfgui/system-fonts", "dep:fontique"]
+# The system clipboard on Windows, Linux and BSD. macOS always has it.
+desktop-clipboard = ["dep:arboard"]
+# Screen reader support in native windows.
+accessibility = ["dep:accesskit", "dep:accesskit_macos", "dep:accesskit_winit"]
+# Frame measurements controlled by RFGUI_WINDOW_PERF_* variables.
+renderer-perf = ["rfgui/renderer-test-support", "dep:wgpu"]
+
+[dependencies]
+rfgui = { version = "0.1.0-alpha.11", path = "../..", default-features = false }
+smol_str = "0.3"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+accesskit = { version = "0.25.2", optional = true }
+pollster = "0.4.0"
+wgpu = { version = "30.0.0", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+winit = "0.30.13"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = { version = "0.27.3", optional = true }
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
+raw-window-handle = "0.6"
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+accesskit_winit = { version = "0.34.3", optional = true }
+arboard = { version = "3.6.1", optional = true }
+
+# Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
+# then need no host-side Fontconfig installation for the target architecture.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.12", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+raw-window-handle = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3.85", features = [
+    "console",
+    "CssStyleDeclaration",
+    "ClipboardEvent",
+    "CompositionEvent",
+    "DataTransfer",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "FocusEvent",
+    "FontFace",
+    "FontFaceSet",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Response",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Performance",
+    "PointerEvent",
+    "WheelEvent",
+    "Window",
+] }
+
+[dev-dependencies]
+rfgui = { path = "../..", default-features = false, features = ["renderer-test-support"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+accesskit_consumer = "0.39.3"
+
+# The winit input translation has no user on macOS, but its tests run there.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+winit = "0.30.13"
+
+# AppKit only accepts views and windows on the main thread, and the standard
+# test harness runs tests on other threads.
+[[test]]
+name = "macos_main_thread"
+path = "src/main_thread_tests.rs"
+harness = false

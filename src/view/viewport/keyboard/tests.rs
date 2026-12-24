@@ -51,7 +51,7 @@ fn exact_modifiers_locks_repeat_and_release() {
         });
     mount(&mut v, rsx! {<Host shortcuts={bindings}/>});
     let mut input = key(Key::KeyS);
-    input.modifiers = Modifiers::PRIMARY | Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK;
+    input.modifiers = Modifiers::CTRL | Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK;
     assert!(v.dispatch_platform_key_event_outcome(&input).handled);
     input.repeat = true;
     assert!(v.dispatch_platform_key_event_outcome(&input).handled);
@@ -67,7 +67,7 @@ fn exact_modifiers_locks_repeat_and_release() {
         Modifiers::ALT,
         Modifiers::CTRL | Modifiers::META,
     ] {
-        input.modifiers = Modifiers::PRIMARY | extra;
+        input.modifiers = Modifiers::CTRL | extra;
         assert!(
             v.dispatch_platform_key_event_outcome(&input)
                 .allows_default()
@@ -349,7 +349,7 @@ fn shortcut_reservations_follow_live_capture_and_editor_capabilities() {
     );
     let children = v.node_arena().children_of(v.node_arena().roots()[0]);
     for k in [Key::KeyC, Key::KeyV, Key::KeyX] {
-        assert!(!v.has_shortcut(k, Modifiers::PRIMARY));
+        assert!(!v.has_shortcut(k, Modifiers::CTRL));
     }
     assert!(v.has_shortcut(Key::Enter, Modifiers::empty()));
     assert!(!v.has_shortcut(Key::KeyA, Modifiers::empty()));
@@ -381,7 +381,7 @@ fn only_primary_a_selects_all() {
     for modifiers in [
         Modifiers::CTRL | Modifiers::ALT,
         Modifiers::CTRL | Modifiers::META,
-        (Modifiers::CTRL | Modifiers::META) - Modifiers::PRIMARY,
+        Modifiers::META,
     ] {
         v.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
             modifiers,
@@ -390,7 +390,7 @@ fn only_primary_a_selects_all() {
         assert_eq!(selection(&v), 0);
     }
     v.dispatch_platform_key_event_outcome(&PlatformKeyEvent {
-        modifiers: Modifiers::PRIMARY,
+        modifiers: Modifiers::CTRL,
         ..key(Key::KeyA)
     });
     assert_eq!(selection(&v), 3);

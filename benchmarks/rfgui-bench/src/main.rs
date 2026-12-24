@@ -5,11 +5,8 @@ mod fixed;
 mod scenes;
 
 use bench_harness::{Config, WINDOW_HEIGHT, WINDOW_WIDTH, scene};
-use rfgui::app::{App, AppConfig, AppContext, WheelConfig};
-use rfgui::platform::{
-    CallbackCursorSink, CallbackRedrawRequester, NullClipboard, PlatformServices, WheelDeltaMode,
-    WheelPhase,
-};
+use rfgui::app::{App, AppContext, WheelConfig};
+use rfgui::platform::{WheelDeltaMode, WheelPhase};
 use rfgui::style::Color;
 use rfgui::ui::{RsxNode, global_state, rsx};
 use rfgui::view::viewport::Viewport;
@@ -55,9 +52,6 @@ struct Host {
     app: Option<Box<dyn App>>,
     window: Option<Arc<Window>>,
     viewport: Option<Viewport>,
-    clipboard: NullClipboard,
-    cursor: CallbackCursorSink,
-    redraw: CallbackRedrawRequester,
     scrolled: f32,
     compact: bool,
 }
@@ -93,11 +87,6 @@ impl Host {
         };
         #[cfg(not(feature = "fixed-cost"))]
         let tick = bench_harness::tick();
-        viewport.app_on_ready(PlatformServices {
-            clipboard: &mut self.clipboard,
-            cursor: &mut self.cursor,
-            redraw: &self.redraw,
-        });
         match self.config.scenario.as_str() {
             #[cfg(feature = "fixed-cost")]
             "fixed" if self.config.variant != "move" => viewport.invalidate_frame_for_profiling(),
@@ -126,26 +115,20 @@ impl Host {
         if std::env::var("BENCH_RA_REPORT").is_ok_and(|at| at.parse() == Ok(tick.frame)) {
             viewport.request_retained_auto_report();
         }
-        let services = PlatformServices {
-            clipboard: &mut self.clipboard,
-            cursor: &mut self.cursor,
-            redraw: &self.redraw,
-        };
         // Diagnostic: count the passes of one frame.
         if pass_report_frame() == Some(tick.frame) {
-            let (_, work) = rfgui::ui::profile_ui_work(|| viewport.render_frame(services));
+            let (_, work) = rfgui::ui::profile_ui_work(|| viewport.render_frame());
             eprintln!(
                 "pass report frame={} graphics_passes_recorded={} render_passes_begun={}",
                 tick.frame, work.graphics_passes_recorded, work.render_passes_begun
             );
         } else {
-            let _ = viewport.render_frame(services);
+            let _ = viewport.render_frame();
         }
         #[cfg(feature = "fixed-cost")]
         if self.config.scenario == "fixed" {
             fixed::enter("host");
         }
-        let _ = viewport.drain_platform_requests();
         #[cfg(feature = "fixed-cost")]
         if self.compact && !fixed::has_presented() {
             std::thread::sleep(rfgui::time::Duration::from_millis(10));
@@ -291,10 +274,10 @@ fn main() {
     }
     let app = Box::new(BenchApp { config });
     if config.scenario == "idle" {
-        // Nothing drives this scenario, so the stock example runner hosts it.
-        examples::winit_runner::run_windows([(
+        // Nothing drives this scenario, so the stock host runs it.
+        rfgui_platform::run_windows([(
             app as Box<dyn App>,
-            AppConfig {
+            rfgui_platform::AppConfig {
                 title: String::from("bench-rfgui"),
                 initial_size: (WINDOW_WIDTH as u32, WINDOW_HEIGHT as u32),
                 scale_factor: None,
@@ -321,9 +304,6 @@ fn main() {
         app: Some(app),
         window: None,
         viewport: None,
-        clipboard: NullClipboard::default(),
-        cursor: CallbackCursorSink::new(|_| {}),
-        redraw: CallbackRedrawRequester::new(|| {}),
         scrolled: 0.0,
         compact,
     };

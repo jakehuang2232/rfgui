@@ -4,7 +4,7 @@
 //! The application shortcut Cmd/Ctrl+K focuses Name outside a modal.
 //! The desktop loops. In a browser the host page gets Tab at the boundary.
 use rfgui::{
-    app::{App, AppConfig, AppContext},
+    app::{App, AppContext},
     platform::Key,
     style::{Color, Layout, Length, Padding, Position},
     ui::{
@@ -15,6 +15,7 @@ use rfgui::{
 };
 
 use rfgui_components::{Button, NumberField, Select, Slider, ToggleButton, ToggleButtonGroup};
+use rfgui_platform::AppConfig;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
@@ -206,8 +207,6 @@ fn main() {
         initial_size: (340, 280),
         ..Default::default()
     };
-    #[cfg(target_arch = "wasm32")]
-    examples::web_runner::run(form, config);
-    #[cfg(not(target_arch = "wasm32"))]
-    examples::winit_runner::run(form, config);
+    examples::register_fonts();
+    rfgui_platform::run(form, config);
 }

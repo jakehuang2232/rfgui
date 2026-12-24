@@ -1,8 +1,10 @@
 //! Production redraw admission, with acquisition deferred until surface execution.
+use rfgui::platform::RecordingPlatform;
 use rfgui::style::{Color, Length, Opacity, ScrollDirection, Transition, TransitionProperty};
 use rfgui::time::{Duration, Instant};
 use rfgui::ui::{RsxNode, rsx};
 use rfgui::view::{Element, TextArea, Viewport};
+use std::sync::Arc;
 
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
 mod gpu;
@@ -26,6 +28,13 @@ fn redraw(
         )?
         .map(|texture| gpu.read(&texture, size))
         .transpose()
+}
+
+/// Whether a frame was asked for since the last call.
+fn take_redraw(viewport: &mut Viewport) -> bool {
+    let asked = viewport.redraw_requested();
+    viewport.flush_platform();
+    asked
 }
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -82,14 +91,14 @@ fn surface_acquisition_failure_aborts_without_submit_and_retries_the_same_render
         // The surface may stay unavailable (locked screen, sleeping
         // display): the retry waits a frame instead of redrawing at once,
         // and each further failure doubles the wait.
-        assert!(!viewport.drain_platform_requests().request_redraw);
+        assert!(!take_redraw(&mut viewport));
         assert_eq!(
             rfgui::ui::next_timer_deadline(),
             Some(now + Duration::from_millis(16))
         );
         viewport.fail_next_surface_acquisition_for_test();
         assert!(redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)?.is_none());
-        assert!(!viewport.drain_platform_requests().request_redraw);
+        assert!(!take_redraw(&mut viewport));
         assert_eq!(
             rfgui::ui::next_timer_deadline(),
             Some(now + Duration::from_millis(32))
@@ -131,7 +140,7 @@ fn unchanged_redraws_do_not_acquire_or_submit_and_changes_preserve_pixels() -> R
         let acquires = viewport.frame_acquisition_count_for_test();
         for _ in 0..20 {
             viewport.request_redraw();
-            viewport.drain_platform_requests();
+            viewport.flush_platform();
             let (frame, work) = rfgui::ui::profile_ui_work(|| {
                 redraw(&gpu, &mut viewport, &root, size, dpr as f32, now)
             });
@@ -228,18 +237,20 @@ fn asynchronous_resource_completion_wakes_a_clean_scene() -> Result<(), String> 
     let draw = |v: &mut Viewport, tree: &RsxNode| redraw(&gpu, v, tree, [64, 64], 1., now);
     draw(&mut unrelated, &idle)?.unwrap();
     for (tree, is_svg) in [(&image, false), (&svg, true)] {
-        let mut views = [Viewport::new(), Viewport::new()];
         let (tx, rx) = std::sync::mpsc::channel();
-        let hold = hold_next_resource_load_for_test();
-        for (id, view) in views.iter_mut().enumerate() {
+        let mut views = [0, 1].map(|id| {
             let tx = tx.clone();
-            view.set_resource_redraw_callback(move || {
-                let _ = tx.send(id);
-            });
+            Viewport::with_platform(RecordingPlatform {
+                on_wake: Some(Arc::new(move || _ = tx.send(id))),
+                ..Default::default()
+            })
+        });
+        let hold = hold_next_resource_load_for_test();
+        for view in &mut views {
             let before = draw(view, tree)?.unwrap();
             assert_ne!(pixel_at(&before, [64, 64], 1, [12, 12]), RED);
             assert!(draw(view, tree)?.is_none());
-            view.drain_platform_requests();
+            view.flush_platform();
         }
         let wait_for_both = || {
             let mut ids = [
@@ -256,7 +267,7 @@ fn asynchronous_resource_completion_wakes_a_clean_scene() -> Result<(), String> 
             // Document and raster completion are distinct notifications.
             let hold_raster = hold_next_resource_load_for_test();
             for v in views.iter_mut().rev() {
-                assert!(v.drain_platform_requests().request_redraw);
+                assert!(take_redraw(v));
                 // The document alone shows nothing new, so nothing is drawn.
                 assert!(draw(v, tree)?.is_none());
                 assert!(draw(v, tree)?.is_none());
@@ -266,7 +277,7 @@ fn asynchronous_resource_completion_wakes_a_clean_scene() -> Result<(), String> 
         }
         assert!(draw(&mut unrelated, &idle)?.is_none());
         for view in &mut views {
-            assert!(view.drain_platform_requests().request_redraw);
+            assert!(take_redraw(view));
             let ready = draw(view, tree)?.expect("reader lost its completion");
             assert_eq!(pixel_at(&ready, [64, 64], 1, [12, 12]), RED);
             assert!(draw(view, tree)?.is_none());
@@ -275,7 +286,7 @@ fn asynchronous_resource_completion_wakes_a_clean_scene() -> Result<(), String> 
             // A third viewport adopts an already-ready raster after its freeze.
             let mut late = Viewport::new();
             draw(&mut late, tree)?.unwrap();
-            assert!(late.drain_platform_requests().request_redraw);
+            assert!(take_redraw(&mut late));
             let ready = draw(&mut late, tree)?.unwrap();
             assert_eq!(pixel_at(&ready, [64, 64], 1, [12, 12]), RED);
             assert!(draw(&mut late, tree)?.is_none());
@@ -305,7 +316,7 @@ fn transition_final_sample_renders_then_settles() -> Result<(), String> {
     let _ = redraw(&gpu, &mut viewport, &root, size, 1., now)?;
     viewport.set_pointer_position_viewport(10., 10.);
     viewport.dispatch_pointer_move_event();
-    viewport.drain_platform_requests();
+    viewport.flush_platform();
     // The transition starts from what is already shown. A frame that draws
     // nothing leaves the next one to a timer.
     assert!(redraw(&gpu, &mut viewport, &root, size, 1., now)?.is_none());
@@ -385,12 +396,12 @@ fn animation_that_shows_nothing_waits_on_a_timer_and_does_not_submit() -> Result
     let acquired = viewport.frame_acquisition_count_for_test();
     viewport.set_pointer_position_viewport(10., 10.);
     viewport.dispatch_pointer_move_event();
-    viewport.drain_platform_requests();
+    viewport.flush_platform();
     for millis in [1, 25, 50] {
         let now = now + Duration::from_millis(millis);
         assert!(redraw(&gpu, &mut viewport, &root, size, 1., now)?.is_none());
         assert!(viewport.is_animating());
-        assert!(!viewport.drain_platform_requests().request_redraw);
+        assert!(!take_redraw(&mut viewport));
         assert_eq!(
             rfgui::ui::next_timer_deadline(),
             Some(now + Duration::from_millis(8))

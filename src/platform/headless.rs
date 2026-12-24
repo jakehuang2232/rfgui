@@ -1,10 +1,9 @@
-//! Headless backend: null implementations of every platform trait.
-//!
-//! Intended for unit tests, offscreen rendering, and any host that has no
-//! real window, clipboard, or cursor. Zero external dependencies.
+//! A platform for unit tests, offscreen rendering and any host without a
+//! window: it draws nothing by itself and keeps the clipboard in memory.
 
-use super::{Clipboard, CursorSink, RedrawRequester};
+use super::{AssetLoader, Clipboard, ImeCommand, Platform, WindowCommand};
 use crate::style::Cursor;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub struct NullClipboard {
@@ -21,37 +20,35 @@ impl Clipboard for NullClipboard {
 }
 
 #[derive(Default)]
-pub struct NullCursorSink;
-
-impl CursorSink for NullCursorSink {
-    fn set_cursor(&mut self, _cursor: Cursor) {}
-}
-
-#[derive(Default)]
-pub struct NullRedrawRequester;
-
-impl RedrawRequester for NullRedrawRequester {
-    fn request_redraw(&self) {}
-}
-
-/// Convenience bundle: owns all three null services so a test harness can
-/// construct a `PlatformServices` handle with one local value.
-#[derive(Default)]
 pub struct HeadlessBackend {
     pub clipboard: NullClipboard,
-    pub cursor: NullCursorSink,
-    pub redraw: NullRedrawRequester,
+    assets: AssetLoader,
 }
 
 impl HeadlessBackend {
-    /// Borrow the same portable services used by a host runner.
-    pub fn services(&mut self) -> super::PlatformServices<'_> {
-        super::PlatformServices {
-            clipboard: &mut self.clipboard,
-            cursor: &mut self.cursor,
-            redraw: &self.redraw,
+    /// Clone one loader for the viewports that share its assets.
+    pub fn with_asset_loader(assets: AssetLoader) -> Self {
+        Self {
+            assets,
+            ..Self::default()
         }
     }
+}
+
+impl Platform for HeadlessBackend {
+    fn asset_loader(&self) -> AssetLoader {
+        self.assets.clone()
+    }
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(|| {})
+    }
+    fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut self.clipboard
+    }
+    fn set_cursor(&mut self, _: Cursor) {}
+    fn request_redraw(&mut self) {}
+    fn apply_ime(&mut self, _: ImeCommand) {}
+    fn apply_window(&mut self, _: WindowCommand) {}
 }
 
 #[cfg(test)]

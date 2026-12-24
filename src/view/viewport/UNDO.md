@@ -68,7 +68,7 @@ control.push_undo(self_key, Edit { range, removed, inserted });
 
 ## 按鍵
 
-預設是 Cmd+Z、Cmd+Shift+Z，其他平台是 Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y。每個 viewport 可以各自設定，範圍內所有的 manager 和沒有 manager 的節點都照這份設定：
+預設來自 Platform 的 [`DefaultShortcut`](SHORTCUTS.md)：Mac 鍵盤是 Cmd+Z、Cmd+Shift+Z，其他是 Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y。每個 viewport 可以各自設定，範圍內所有的 manager 和沒有 manager 的節點都照這份設定：
 
 ```rust
 // App::on_ready

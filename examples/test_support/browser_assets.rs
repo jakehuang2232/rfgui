@@ -1,9 +1,10 @@
 //! Loopback browser fixture for scripts/test-browser-focus.mjs.
 //! The server supplies the same origin resources and a deliberate 404.
-use rfgui::app::{App, AppConfig, AppContext};
+use rfgui::app::{App, AppContext};
 use rfgui::style::{Color, Layout, Length};
 use rfgui::ui::{RsxNode, rsx};
 use rfgui::view::{Element, Image, ImageSource, Svg, SvgSource, Text};
+use rfgui_platform::AppConfig;
 
 struct Assets;
 
@@ -33,8 +34,6 @@ fn main() {
         initial_size: (320, 200),
         ..Default::default()
     };
-    #[cfg(target_arch = "wasm32")]
-    examples::web_runner::run(Assets, config);
-    #[cfg(not(target_arch = "wasm32"))]
-    examples::winit_runner::run(Assets, config);
+    examples::register_fonts();
+    rfgui_platform::run(Assets, config);
 }

@@ -89,16 +89,19 @@ impl Viewport {
     }
 
     /// Pin the owner before an application callback can move focus.
-    pub fn dispatch_app_ime_preedit(
-        &mut self,
-        event: &PlatformImePreedit,
-        services: crate::platform::PlatformServices<'_>,
-    ) -> bool {
+    pub fn dispatch_app_ime_preedit(&mut self, event: &PlatformImePreedit) -> bool {
+        self.begin_host_call();
+        let handled = self.app_ime_preedit(event);
+        self.flush_platform();
+        handled
+    }
+
+    fn app_ime_preedit(&mut self, event: &PlatformImePreedit) -> bool {
         let _batch = self.runtime.begin_batch();
         let Some(owner) = self.preedit_target(event.text.is_empty()) else {
             return false;
         };
-        self.dispatch_app_event(&crate::app::AppEvent::ImePreedit(event.clone()), services);
+        self.notify_app(&crate::app::AppEvent::ImePreedit(event.clone()));
         self.active_input_target() == Some(owner) && self.dispatch_platform_ime_preedit(event)
     }
 
@@ -120,11 +123,16 @@ impl Viewport {
 
     /// Accept one untagged platform commit before notifying the app. A
     /// callback that moves focus cannot forward either event to the new field.
-    pub fn dispatch_app_ime_commit(
-        &mut self,
-        text: String,
-        services: crate::platform::PlatformServices<'_>,
-    ) -> bool {
+    /// It may also come without a composition, from an emoji panel or
+    /// dictation.
+    pub fn dispatch_app_ime_commit(&mut self, text: String) -> bool {
+        self.begin_host_call();
+        let handled = self.app_ime_commit(text);
+        self.flush_platform();
+        handled
+    }
+
+    fn app_ime_commit(&mut self, text: String) -> bool {
         let _batch = self.runtime.begin_batch();
         let Some(target) = self.commit_target() else {
             return false;
@@ -137,7 +145,7 @@ impl Viewport {
             input_type: crate::platform::PlatformInputType::ImeCommit,
             is_composing: false,
         };
-        self.dispatch_app_event(&crate::app::AppEvent::TextInput(input.clone()), services);
+        self.notify_app(&crate::app::AppEvent::TextInput(input.clone()));
         if self.active_input_target() != Some(target) || self.focus.text.committed != Some(target) {
             return false;
         }

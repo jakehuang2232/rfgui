@@ -112,22 +112,18 @@ impl Form {
     }
 
     fn undo(&mut self) {
-        assert!(self.press(Key::KeyZ, Modifiers::PRIMARY));
+        assert!(self.press(Key::KeyZ, Modifiers::CTRL));
     }
 
     fn redo(&mut self) {
-        assert!(self.press(Key::KeyZ, Modifiers::PRIMARY | Modifiers::SHIFT));
+        assert!(self.press(Key::KeyZ, Modifiers::CTRL | Modifiers::SHIFT));
     }
 }
 
 #[test]
 fn every_edit_is_undone_and_redone_with_its_caret() {
     type Edit = fn(&mut Form);
-    let word = if cfg!(target_os = "macos") {
-        Modifiers::ALT
-    } else {
-        Modifiers::CTRL
-    };
+    let word = Modifiers::CTRL;
     let edits: [(&str, Edit); 9] = [
         ("type", |form| form.typed("字")),
         ("paste", |form| {

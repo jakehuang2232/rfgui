@@ -1,5 +1,4 @@
 use crate::app::{App, AppContext};
-use crate::platform::{HeadlessBackend, PlatformServices};
 use crate::style::{Layout, Length, ScrollDirection};
 use crate::ui::{Binding, NodeRef, RsxNode, ScrollEvent, rsx};
 use crate::view::{Element as Host, TextArea, viewport::Viewport};
@@ -103,13 +102,8 @@ fn state_set_by_the_handler_is_built_in_the_same_frame() {
         position: Binding::new(0.),
         builds: builds.clone(),
     }));
-    let mut host = HeadlessBackend::default();
-    let mut frame = |view: &mut Viewport| {
-        view.render_frame(PlatformServices {
-            clipboard: &mut host.clipboard,
-            cursor: &mut host.cursor,
-            redraw: &host.redraw,
-        });
+    let frame = |view: &mut Viewport| {
+        view.render_frame();
     };
     frame(&mut view);
     lay_out(&mut view);

@@ -1,5 +1,5 @@
 use super::Viewport;
-use crate::platform::{AssetLoader, AssetRequest};
+use crate::platform::{AssetLoader, AssetRequest, HeadlessBackend};
 use crate::ui::rsx;
 use crate::view::image_resource::{ImageSnapshot, acquire_image_resource, snapshot_image};
 use crate::view::svg_resource::{
@@ -7,6 +7,10 @@ use crate::view::svg_resource::{
 };
 use crate::view::{Element, Image, ImageSource, Svg, SvgSource};
 use std::{cell::RefCell, rc::Rc};
+
+fn with_loader(loader: AssetLoader) -> Viewport {
+    Viewport::with_platform(HeadlessBackend::with_asset_loader(loader))
+}
 
 fn png(color: u8) -> Vec<u8> {
     let mut file = std::io::Cursor::new(Vec::new());
@@ -20,7 +24,7 @@ fn png(color: u8) -> Vec<u8> {
 fn rsx_mount_uses_the_owning_loader_and_keeps_exact_paths() {
     let paths = Rc::new(RefCell::new(Vec::new()));
     let record = paths.clone();
-    let mut view = Viewport::with_asset_loader(AssetLoader::new(move |path, request| {
+    let mut view = with_loader(AssetLoader::new(move |path, request| {
         record.borrow_mut().push(path.as_os_str().to_owned());
         if path.extension().unwrap() == "svg" {
             request.complete(
@@ -60,9 +64,9 @@ fn only_clones_share_pending_images_and_completion_wakes_current_readers() {
     let loader = AssetLoader::new(move |_, request| {
         assert!(slot.replace(Some(request)).is_none());
     });
-    let a = Viewport::with_asset_loader(loader.clone());
-    let b = Viewport::with_asset_loader(loader);
-    let c = Viewport::with_asset_loader(AssetLoader::new(|_, request| request.complete(png(91))));
+    let a = with_loader(loader.clone());
+    let b = with_loader(loader);
+    let c = with_loader(AssetLoader::new(|_, request| request.complete(png(91))));
     let acquire = || acquire_image_resource(&ImageSource::Path("test.png".into()));
     let first = a.with_ui_runtime(|| {
         let other = c.with_ui_runtime(acquire);
@@ -100,10 +104,10 @@ fn only_clones_share_pending_images_and_completion_wakes_current_readers() {
 fn svg_loaders_with_the_same_path_cannot_replace_each_others_result() {
     let held = Rc::new(RefCell::new(None));
     let slot = held.clone();
-    let a = Viewport::with_asset_loader(AssetLoader::new(move |_, request| {
+    let a = with_loader(AssetLoader::new(move |_, request| {
         slot.replace(Some(request));
     }));
-    let b = Viewport::with_asset_loader(AssetLoader::new(|_, request| request.fail("missing")));
+    let b = with_loader(AssetLoader::new(|_, request| request.fail("missing")));
     let acquire = || acquire_svg_document(&SvgSource::Path("shared.svg".into()));
     let x = a.with_ui_runtime(acquire);
     let y = b.with_ui_runtime(acquire);
@@ -134,7 +138,7 @@ fn inline_assets_bypass_the_host_and_late_completion_does_not_retain_it() {
     let loader = AssetLoader::new(move |_, request| {
         assert!(slot.replace(Some(request)).is_none());
     });
-    let view = Viewport::with_asset_loader(loader);
+    let view = with_loader(loader);
     let image = view.with_ui_runtime(|| {
         let _inline = acquire_image_resource(&ImageSource::Rgba {
             width: 1,
@@ -146,7 +150,8 @@ fn inline_assets_bypass_the_host_and_late_completion_does_not_retain_it() {
         assert!(held.borrow().is_none());
         acquire_image_resource(&ImageSource::Path("pending".into()))
     });
-    view.set_resource_redraw_callback(|| panic!("retired reader was woken"));
+    view.resource_redraw
+        .set_callback(|| panic!("retired reader was woken"));
     {
         let (_reader, _) = view.resource_redraw.begin_frame();
         assert!(matches!(
@@ -172,7 +177,7 @@ fn image_decode_preserves_extension_only_formats_and_prefers_known_bytes() {
         .unwrap();
     let tga = file.into_inner();
     assert!(image::guess_format(&tga).is_err());
-    let view = Viewport::with_asset_loader(AssetLoader::new(move |path, request| {
+    let view = with_loader(AssetLoader::new(move |path, request| {
         request.complete(if path.ends_with("sample.tga") {
             tga.clone()
         } else {

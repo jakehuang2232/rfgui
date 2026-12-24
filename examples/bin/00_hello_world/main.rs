@@ -3,9 +3,10 @@ extern crate rfgui_components;
 
 mod scene;
 
-use rfgui::app::{App, AppConfig, AppContext, WheelConfig};
+use rfgui::app::{App, AppContext, WheelConfig};
 use rfgui::style::Color;
 use rfgui::ui::{RsxNode, rsx};
+use rfgui_platform::AppConfig;
 
 use crate::scene::MainScene;
 
@@ -28,12 +29,7 @@ fn make_config() -> AppConfig {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    examples::winit_runner::run(HelloWorldApp, make_config());
-}
-
-#[cfg(target_arch = "wasm32")]
-fn main() {
-    examples::web_runner::run(HelloWorldApp, make_config());
+    examples::register_fonts();
+    rfgui_platform::run(HelloWorldApp, make_config());
 }

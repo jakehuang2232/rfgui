@@ -1,7 +1,6 @@
 //! Grid layout through the normal app build, reconciliation and layout paths.
 use rfgui::{
     app::{App, AppContext},
-    platform::HeadlessBackend,
     style::{CrossSize, Layout, Length, ScrollDirection},
     ui::{RsxNode, profile_ui_work, rsx},
     view::layout::{ChildSpace, CustomLayout, LayoutChildren, LayoutPolicy, LayoutSpace, Size},
@@ -19,7 +18,7 @@ impl App for Scene {
 
 fn mount(view: &mut Viewport, scene: impl Fn() -> RsxNode + 'static) {
     view.set_app(Box::new(Scene(Box::new(scene))));
-    view.render_frame(HeadlessBackend::default().services());
+    view.render_frame();
     view.layout_for_test();
 }
 

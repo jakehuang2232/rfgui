@@ -2,7 +2,6 @@
 //! No surface is acquired: these numbers exclude layout, raster, and GPU work.
 //! Run alone with --ignored --nocapture --test-threads=1, without trace/features.
 use rfgui::app::{App, AppContext};
-use rfgui::platform::{HeadlessBackend, PlatformServices};
 use rfgui::time::Instant;
 use rfgui::ui::{Binding, RsxNode, component, rsx};
 use rfgui::view::Element;
@@ -38,16 +37,11 @@ fn state_build_commit_cpu_baseline() {
             state: state.clone(),
             rows,
         }));
-        let mut host = HeadlessBackend::default();
         let mut samples = Vec::new();
         for frame in 0..230 {
             let start = Instant::now();
             state.set(frame + 1);
-            viewport.render_frame(PlatformServices {
-                clipboard: &mut host.clipboard,
-                cursor: &mut host.cursor,
-                redraw: &host.redraw,
-            });
+            viewport.render_frame();
             let ms = start.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(state.snapshot().get(), frame + 1);
             if frame >= 30 {

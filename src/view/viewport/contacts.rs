@@ -1,7 +1,7 @@
 //! Direct contacts are viewport-local. Only the primary contact feeds the
 //! compatibility stream (click, focus, hover and desktop drag and drop).
 use super::*;
-use crate::platform::{ContactId, ContactPhase, PlatformContact, PlatformServices};
+use crate::platform::{ContactId, ContactPhase, PlatformContact};
 use crate::ui::{ContactEvent, EventPhase, EventTarget, Rect};
 
 #[derive(Clone, Debug)]
@@ -37,11 +37,14 @@ impl Viewport {
     /// Accept one sample. A true result means the sequence was accepted,
     /// independently of whether a handler consumed the event. Do not send
     /// a second pointer event for the same contact.
-    pub fn dispatch_platform_contact(
-        &mut self,
-        mut sample: PlatformContact,
-        services: PlatformServices<'_>,
-    ) -> bool {
+    pub fn dispatch_platform_contact(&mut self, sample: PlatformContact) -> bool {
+        self.begin_host_call();
+        let accepted = self.dispatch_contact(sample);
+        self.flush_platform();
+        accepted
+    }
+
+    fn dispatch_contact(&mut self, mut sample: PlatformContact) -> bool {
         use ContactPhase::*;
         if !self.has_host_focus() {
             return false;
@@ -106,25 +109,18 @@ impl Viewport {
             contact.compatibility = false;
         }
         if let Some(press) = self.gesture_contact(&mut contact, suppressed) {
-            self.forward_primary_contact(
-                PlatformContact {
-                    phase: Cancel,
-                    pressure: 0.,
-                    ..press
-                },
-                PlatformServices {
-                    clipboard: &mut *services.clipboard,
-                    cursor: &mut *services.cursor,
-                    redraw: services.redraw,
-                },
-            );
+            self.forward_primary_contact(PlatformContact {
+                phase: Cancel,
+                pressure: 0.,
+                ..press
+            });
         }
         let compatibility = contact.compatibility;
         if !terminal {
             self.input_state.contacts.push(contact);
         }
         if compatibility {
-            self.forward_primary_contact(sample, services);
+            self.forward_primary_contact(sample);
         }
         true
     }
@@ -227,23 +223,16 @@ impl Viewport {
         meta.default_prevented()
     }
 
-    fn forward_primary_contact(&mut self, sample: PlatformContact, services: PlatformServices<'_>) {
+    fn forward_primary_contact(&mut self, sample: PlatformContact) {
         use PlatformPointerEventKind as Kind;
-        let mut send = |v: &mut Self, kind| {
+        let send = |v: &mut Self, kind| {
             let event = PlatformPointerEvent {
                 kind,
                 pointer_id: sample.id.pointer_id,
                 pointer_type: sample.id.pointer_type,
                 pressure: sample.pressure,
             };
-            v.dispatch_app_event(
-                &crate::app::AppEvent::Pointer(event),
-                PlatformServices {
-                    clipboard: &mut *services.clipboard,
-                    cursor: &mut *services.cursor,
-                    redraw: services.redraw,
-                },
-            );
+            v.notify_app(&crate::app::AppEvent::Pointer(event));
             v.dispatch_pointer_at(&event, Some(sample.timestamp));
         };
         let (x, y) = sample.position;

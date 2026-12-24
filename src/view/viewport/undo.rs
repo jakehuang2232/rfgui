@@ -17,6 +17,15 @@ pub(super) struct UndoState {
     recorded: Vec<WeakUndoHistory>,
 }
 
+impl UndoState {
+    pub(super) fn with_keys(keys: UndoKeys) -> Self {
+        Self {
+            keys,
+            ..Self::default()
+        }
+    }
+}
+
 impl Viewport {
     pub fn undo_keys(&self) -> &UndoKeys {
         &self.undo.keys

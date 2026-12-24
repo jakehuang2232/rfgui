@@ -1627,10 +1627,16 @@ impl Viewport {
     /// Requires a live `App` set via `set_app`. Checks global dirty
     /// state, runs `App::build` through [`crate::ui::render_root`] when a
     /// rebuild is needed, then delegates to `render_rsx` for the GPU work.
-    pub fn render_frame(
-        &mut self,
-        services: crate::platform::PlatformServices<'_>,
-    ) -> super::RenderFrameResult {
+    pub fn render_frame(&mut self) -> super::RenderFrameResult {
+        self.begin_host_call();
+        self.run_accessibility_requests();
+        let result = self.render_app_frame();
+        self.update_accessibility();
+        self.flush_platform();
+        result
+    }
+
+    fn render_app_frame(&mut self) -> super::RenderFrameResult {
         phase!(self.frame.phase_observer, "frontend");
         crate::ui::flush_host_updates();
         let _runtime = self.runtime.enter();
@@ -1661,9 +1667,7 @@ impl Viewport {
         let mut scene_start = build_start;
         if self.needs_rebuild || self.cached_rsx.is_none() {
             phase!(self.frame.phase_observer, "build");
-            let rsx = self.with_app(services, |app, ctx| {
-                crate::ui::render_root(|| app.build(ctx))
-            });
+            let rsx = self.with_app(|app, ctx| crate::ui::render_root(|| app.build(ctx)));
             self.cached_rsx = Some(rsx);
             self.needs_rebuild = false;
             scene_start = Instant::now();
@@ -1703,73 +1707,6 @@ impl Viewport {
     /// without a completed scene update report a cleared sample.
     pub fn frontend_profile(&self) -> FrontendProfile {
         self.frame.frontend
-    }
-
-    /// Forward an `AppEvent` to the held `App::on_event`.
-    pub fn dispatch_app_event(
-        &mut self,
-        event: &crate::app::AppEvent,
-        services: crate::platform::PlatformServices<'_>,
-    ) {
-        let _runtime = self.runtime.enter();
-        let _batch = crate::ui::begin_state_batch();
-        if let crate::app::AppEvent::HostFocus(active) = event {
-            self.set_host_focus(*active);
-        }
-        if self.app.is_none() {
-            return;
-        }
-        self.with_app(services, |app, ctx| {
-            crate::ui::run_callback("App::on_event", || app.on_event(event, ctx))
-        });
-    }
-
-    /// Call `App::on_ready` exactly once (subsequent calls are no-ops).
-    pub fn app_on_ready(&mut self, services: crate::platform::PlatformServices<'_>) {
-        let _runtime = self.runtime.enter();
-        if self.ready_dispatched {
-            return;
-        }
-        self.ready_dispatched = true;
-        self.with_app(services, |app, ctx| app.on_ready(ctx));
-    }
-
-    /// Call `App::on_shutdown`.
-    pub fn app_on_shutdown(&mut self, services: crate::platform::PlatformServices<'_>) {
-        let _runtime = self.runtime.enter();
-        if self.app.is_none() {
-            return;
-        }
-        self.with_app(services, |app, ctx| app.on_shutdown(ctx));
-    }
-
-    /// Temporarily extract the App, build an AppContext, call the
-    /// closure, then put the App back. This sidesteps the borrow-checker
-    /// conflict between `&mut self` (for `ViewportControl`) and
-    /// `&mut self.app`.
-    ///
-    /// The reborrowing of `services` fields breaks the invariant lifetime
-    /// binding that `&'a mut` references carry, allowing the compiler to
-    /// pick a shorter, block-scoped lifetime for the `AppContext`.
-    fn with_app<R>(
-        &mut self,
-        services: crate::platform::PlatformServices<'_>,
-        f: impl FnOnce(&mut dyn crate::app::App, &mut crate::app::AppContext<'_>) -> R,
-    ) -> R {
-        let mut app = self.app.take().expect("no app set");
-        let result = {
-            let mut ctx = crate::app::AppContext {
-                viewport: super::ViewportControl::new(self),
-                services: crate::platform::PlatformServices {
-                    clipboard: &mut *services.clipboard,
-                    cursor: &mut *services.cursor,
-                    redraw: services.redraw,
-                },
-            };
-            f(&mut *app, &mut ctx)
-        };
-        self.app = Some(app);
-        result
     }
 
     /// Drain the runtime queue populated by `ui::use_viewport()` and

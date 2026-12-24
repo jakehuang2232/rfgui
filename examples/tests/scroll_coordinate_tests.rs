@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use rfgui::platform::ImeCommand;
+use rfgui::platform::{ImeCommand, RecordingPlatform};
 use rfgui::style::{
     Anchor, Angle, ClipMode, Collision, CollisionBoundary, Color, Layout, Length, Position, Rotate,
     ScrollDirection, Transform,
@@ -289,8 +289,17 @@ struct Press {
     ime_cursor: Option<[f32; 4]>,
 }
 
+fn recorded() -> Viewport {
+    Viewport::with_platform(RecordingPlatform::default())
+}
+
+fn platform(viewport: &mut Viewport) -> &mut RecordingPlatform {
+    viewport.platform_mut().unwrap()
+}
+
 fn press_all(viewport: &mut Viewport, log: &Log) -> Vec<Press> {
-    let _ = viewport.drain_platform_requests();
+    viewport.flush_platform();
+    platform(viewport).ime.clear();
     probe_points()
         .into_iter()
         .map(|[x, y]| {
@@ -301,9 +310,8 @@ fn press_all(viewport: &mut Viewport, log: &Log) -> Vec<Press> {
             viewport.dispatch_pointer_down_event(PointerButton::Left);
             viewport.set_pointer_button_pressed(PointerButton::Left, false);
             viewport.dispatch_pointer_up_event(PointerButton::Left);
-            let ime_cursor = viewport
-                .drain_platform_requests()
-                .ime_commands
+            viewport.flush_platform();
+            let ime_cursor = std::mem::take(&mut platform(viewport).ime)
                 .into_iter()
                 .rev()
                 .find_map(|command| match command {
@@ -441,7 +449,7 @@ fn assert_scrolled_in_place(scene: Scene, steps: &[Step]) -> Result<(), String> 
         }
     }
     // Presses, in a viewport that keeps the focus and hover they leave.
-    let mut viewport = Viewport::new();
+    let mut viewport = recorded();
     for (frame, &step) in steps.iter().enumerate() {
         if frame > 0 {
             scroll_to(&viewport, step);
@@ -454,7 +462,7 @@ fn assert_scrolled_in_place(scene: Scene, steps: &[Step]) -> Result<(), String> 
             now,
         )?;
         let scrolled_presses = press_all(&mut viewport, &log);
-        let mut fresh = Viewport::new();
+        let mut fresh = recorded();
         render(
             &gpu,
             &mut fresh,
@@ -551,7 +559,7 @@ fn rows_wheeled_in_place() -> Result<(), String> {
         start + std::time::Duration::from_millis(frame * 16)
     };
     let log: Log = Rc::default();
-    let mut viewport = Viewport::new();
+    let mut viewport = recorded();
     render(&gpu, &mut viewport, &scrolled(rows(0, 0., &log)), 1, now())?;
     let offset_of = |viewport: &Viewport| {
         let arena = viewport.node_arena();
@@ -592,7 +600,7 @@ fn rows_wheeled_in_place() -> Result<(), String> {
             at,
         )?;
         let scrolled_presses = press_all(&mut viewport, &log);
-        let mut fresh = Viewport::new();
+        let mut fresh = recorded();
         render(
             &gpu,
             &mut fresh,
@@ -723,7 +731,7 @@ fn scrolls_made_during_layout_are_told_in_the_next_frame() -> Result<(), String>
         told.borrow_mut().clear();
         render(&gpu, &mut viewport, &tree, 1, now)?;
         assert!(told.borrow().is_empty());
-        assert!(viewport.take_redraw_request());
+        assert!(viewport.redraw_requested());
         render(&gpu, &mut viewport, &tree, 1, now)?;
         render(&gpu, &mut viewport, &tree, 1, now)?;
         assert_eq!(*told.borrow(), [offset]);

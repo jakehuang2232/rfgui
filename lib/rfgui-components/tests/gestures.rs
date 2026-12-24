@@ -3,7 +3,7 @@ use rfgui::{
     platform::{
         ContactId,
         ContactPhase::{self, *},
-        HeadlessBackend, PlatformContact, PlatformPointerButton, PointerType,
+        PlatformContact, PlatformPointerButton, PointerType,
     },
     style::{Layout, Length, ScrollDirection},
     time::{Duration, Instant},
@@ -34,9 +34,7 @@ fn touch(v: &mut Viewport, phase: ContactPhase, position: (f32, f32), timestamp:
                 timestamp,
                 pressure: 0.6,
                 button: PlatformPointerButton::Left
-            },
-            HeadlessBackend::default().services()
-        ),
+            }),
         "rejected {phase:?}"
     );
 }

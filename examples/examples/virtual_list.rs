@@ -1,11 +1,12 @@
 //! Scroll 100,000 rows (pass --dynamic to measure variable heights) without allocating the entire data set.
 use rfgui::{
-    app::{App, AppConfig, AppContext, AppEvent},
+    app::{App, AppContext, AppEvent},
     style::{Color, Length, Padding},
     ui::{Binding, RsxNode, rsx},
     view::{Element, Text},
 };
 use rfgui_components::{DynamicVirtualList, VirtualList, VirtualRowBuilder};
+use rfgui_platform::AppConfig;
 use std::rc::Rc;
 
 struct Records {
@@ -72,8 +73,6 @@ fn main() {
         #[cfg(target_arch = "wasm32")]
         dynamic: true,
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    examples::winit_runner::run(app, config);
-    #[cfg(target_arch = "wasm32")]
-    examples::web_runner::run(app, config);
+    examples::register_fonts();
+    rfgui_platform::run(app, config);
 }

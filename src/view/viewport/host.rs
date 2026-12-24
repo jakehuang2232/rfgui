@@ -1,0 +1,373 @@
+//! What a host calls. Each kind of event has one method, which tells the app,
+//! carries out the built-in behavior, and hands the platform what both asked
+//! for. That comes last, after the state batch, so that the platform never
+//! meets a viewport halfway through an event.
+use super::*;
+use crate::app::{AppContext, AppEvent};
+use crate::platform::{AccessibilityRequest, Platform, PlatformInputType, WheelDeltaMode};
+use crate::ui::{DefaultShortcut, DispatchOutcome};
+use std::any::Any;
+
+#[cfg(test)]
+mod tests;
+
+impl Viewport {
+    /// The platform this viewport was created with, when it is a `T`.
+    pub fn platform_mut<T: Platform>(&mut self) -> Option<&mut T> {
+        let platform: &mut dyn Any = &mut *self.platform;
+        platform.downcast_mut()
+    }
+
+    /// The keys of this system, as its platform gave them.
+    pub fn default_shortcut(&self) -> &DefaultShortcut {
+        &self.default_shortcut
+    }
+
+    /// Pass on what the viewport asks of its platform.
+    ///
+    /// `render_frame`, `dispatch_app_*`, `dispatch_platform_contact`,
+    /// `pointer_left_viewport` and `app_on_shutdown` do this themselves. After
+    /// calling anything else, such as `set_focus` or
+    /// `dispatch_semantic_action`, call this once.
+    pub fn flush_platform(&mut self) {
+        self.apply_platform_requests();
+        if !std::mem::take(&mut self.pending_platform_requests.request_paste) {
+            return;
+        }
+        let text = self.platform.clipboard().get();
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.dispatch_paste_event(text);
+            self.apply_platform_requests();
+            // A paste that asks for another waits for the next call, which a
+            // frame makes sure of.
+            if self.pending_platform_requests.request_paste {
+                self.platform.request_redraw();
+            }
+        }
+    }
+
+    fn apply_platform_requests(&mut self) {
+        if std::mem::take(&mut self.cursor_override_changed) {
+            self.notify_cursor_handler();
+        }
+        let requests = self.take_platform_requests();
+        // The caller reads the clipboard after everything else.
+        self.pending_platform_requests.request_paste = requests.request_paste;
+        let platform = &mut *self.platform;
+        if let Some(cursor) = requests.cursor {
+            platform.set_cursor(cursor);
+        }
+        if let Some(text) = requests.clipboard_write {
+            platform.clipboard().set(&text);
+        }
+        if requests.request_redraw {
+            platform.request_redraw();
+        }
+        for command in requests.window_commands {
+            platform.apply_window(command);
+        }
+        for command in requests.ime_commands {
+            platform.apply_ime(command);
+        }
+        for drag in requests.pending_drags {
+            platform.start_drag(drag);
+        }
+    }
+
+    pub(super) fn run_accessibility_requests(&mut self) {
+        let Some(system) = self.platform.accessibility() else {
+            return;
+        };
+        for request in system.take_requests() {
+            match request {
+                AccessibilityRequest::Action { target, action } => {
+                    self.dispatch_semantic_action(&target, action);
+                }
+                AccessibilityRequest::Select {
+                    editor,
+                    anchor,
+                    focus,
+                } => {
+                    self.set_semantic_selection(&editor, anchor, focus);
+                }
+            }
+        }
+    }
+
+    pub(super) fn update_accessibility(&mut self) {
+        let active = (self.platform.accessibility()).is_some_and(|system| system.is_active());
+        if !active {
+            return;
+        }
+        let tree = self.semantic_tree();
+        if let Some(system) = self.platform.accessibility() {
+            system.update(tree);
+        }
+    }
+
+    pub(super) fn take_platform_requests(&mut self) -> PlatformRequests {
+        self.pending_platform_requests.request_redraw |= self.take_redraw_request();
+        std::mem::take(&mut self.pending_platform_requests)
+    }
+
+    /// Before anything a host reports: the app is ready, and the pointer is
+    /// where it was last seen.
+    pub(super) fn begin_host_call(&mut self) {
+        self.ensure_app_ready();
+        self.deliver_pointer_move();
+    }
+
+    fn ensure_app_ready(&mut self) {
+        if self.app.is_some() && !std::mem::replace(&mut self.ready_dispatched, true) {
+            let _runtime = self.runtime.enter();
+            self.with_app(|app, ctx| app.on_ready(ctx));
+        }
+    }
+
+    /// Whether one was waiting.
+    pub(super) fn deliver_pointer_move(&mut self) -> bool {
+        let Some(event) = self.pending_pointer_move.take() else {
+            return false;
+        };
+        self.send_pointer(event);
+        true
+    }
+
+    fn send_pointer(&mut self, event: PlatformPointerEvent) -> bool {
+        self.notify_app(&AppEvent::Pointer(event));
+        self.dispatch_platform_pointer_event(&event)
+    }
+
+    /// Call `App::on_event`.
+    pub(super) fn notify_app(&mut self, event: &AppEvent) {
+        if self.app.is_none() {
+            return;
+        }
+        let _batch = self.runtime.begin_batch();
+        self.with_app(|app, ctx| {
+            crate::ui::run_callback("App::on_event", || app.on_event(event, ctx))
+        });
+    }
+
+    /// Temporarily extract the App, build an AppContext, call the closure,
+    /// then put the App back.
+    pub(super) fn with_app<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn App, &mut AppContext<'_>) -> R,
+    ) -> R {
+        let mut app = self.app.take().expect("no app set");
+        let mut ctx = AppContext {
+            viewport: ViewportControl::new(self),
+        };
+        let result = f(&mut *app, &mut ctx);
+        self.app = Some(app);
+        result
+    }
+
+    /// Report an event of the window itself. The viewport takes on a new
+    /// size, scale or focus first. Pointer, wheel, key and text input have
+    /// methods of their own; here they would only reach the app.
+    pub fn dispatch_app_event(&mut self, event: &AppEvent) {
+        self.begin_host_call();
+        {
+            let _batch = self.runtime.begin_batch();
+            match *event {
+                AppEvent::HostFocus(active) => self.set_host_focus(active),
+                AppEvent::Resized {
+                    width,
+                    height,
+                    scale,
+                } => {
+                    self.set_scale_factor(scale);
+                    self.set_size(width, height);
+                    self.request_redraw();
+                }
+                AppEvent::ScaleFactorChanged {
+                    scale,
+                    suggested_size,
+                } => {
+                    self.set_scale_factor(scale);
+                    if let Some((width, height)) = suggested_size {
+                        self.set_size(width, height);
+                    }
+                    self.request_redraw();
+                }
+                _ => {}
+            }
+            self.notify_app(event);
+        }
+        self.flush_platform();
+    }
+
+    /// Report a mouse or pen. Touches go to
+    /// [`Self::dispatch_platform_contact`], and while any is down this does
+    /// nothing.
+    ///
+    /// `Down` and `Up` happen where the last `Move` was, so send one first
+    /// when the system gives them a position. Only the latest of several
+    /// moves arrives, with the next frame or before the next other event. A
+    /// click follows from `Up`; do not send one.
+    pub fn dispatch_app_pointer(&mut self, event: &PlatformPointerEvent) -> bool {
+        use PlatformPointerEventKind as Kind;
+        self.ensure_app_ready();
+        if !self.input_state.contacts.is_empty() {
+            return false;
+        }
+        let same_pointer = self.pending_pointer_move.is_none_or(|waiting| {
+            (waiting.pointer_type, waiting.pointer_id) == (event.pointer_type, event.pointer_id)
+        });
+        let is_move = matches!(event.kind, Kind::Move { .. });
+        if !(is_move && same_pointer) {
+            self.deliver_pointer_move();
+        }
+        let handled = match event.kind {
+            Kind::Move { .. } => {
+                self.pending_pointer_move = Some(*event);
+                // Even if nothing turns out to change, a frame delivers it.
+                self.request_redraw();
+                true
+            }
+            Kind::Click(_) => false,
+            Kind::Cancel => self.send_pointer(*event),
+            Kind::Down(button) => {
+                self.set_pointer_button_pressed(button, true);
+                self.send_pointer(*event)
+            }
+            Kind::Up(button) => {
+                self.set_pointer_button_pressed(button, false);
+                let released = self.send_pointer(*event);
+                let clicked = self.send_pointer(PlatformPointerEvent {
+                    kind: Kind::Click(button),
+                    pressure: 0.,
+                    ..*event
+                });
+                released || clicked
+            }
+        };
+        self.flush_platform();
+        handled
+    }
+
+    /// Report a wheel or trackpad in logical pixels or lines, as the system
+    /// measured it. [`Self::set_wheel_config`] scales it, once for the app
+    /// and the built-in scrolling, and drops what is left without distance.
+    pub fn dispatch_app_wheel(&mut self, event: &PlatformWheelEvent) -> bool {
+        self.begin_host_call();
+        let handled = match self.normalized_wheel(event) {
+            Some(event) if self.input_state.contacts.is_empty() => {
+                self.notify_app(&AppEvent::Wheel(event));
+                self.dispatch_platform_wheel_event(&event)
+            }
+            _ => false,
+        };
+        self.flush_platform();
+        handled
+    }
+
+    fn normalized_wheel(&self, event: &PlatformWheelEvent) -> Option<PlatformWheelEvent> {
+        let config = self.wheel_config;
+        let per_axis = |delta: f32, page: f32| match event.delta_mode {
+            WheelDeltaMode::Line => delta * config.mouse_line_step,
+            WheelDeltaMode::Page => delta * page,
+            WheelDeltaMode::Pixel => {
+                let delta = delta * config.touchpad_pixel_scale;
+                if delta.abs() < config.touchpad_deadzone {
+                    0.
+                } else {
+                    delta
+                }
+            }
+        };
+        let delta_x = per_axis(event.delta_x, self.logical_width);
+        let delta_y = per_axis(event.delta_y, self.logical_height);
+        let moves = delta_x.is_finite() && delta_y.is_finite() && (delta_x, delta_y) != (0., 0.);
+        moves.then_some(PlatformWheelEvent {
+            delta_x,
+            delta_y,
+            delta_mode: WheelDeltaMode::Pixel,
+            ..*event
+        })
+    }
+
+    /// Report a key. `text` is what the press types if nothing makes use of
+    /// the key, or `None` for a press that types nothing: a command, a control
+    /// character, or Alt where it does not select characters.
+    pub fn dispatch_app_key(
+        &mut self,
+        event: &PlatformKeyEvent,
+        text: Option<&str>,
+    ) -> DispatchOutcome {
+        self.begin_host_call();
+        let outcome = self.key_with_default_action(event, text);
+        self.flush_platform();
+        outcome
+    }
+
+    fn key_with_default_action(
+        &mut self,
+        event: &PlatformKeyEvent,
+        text: Option<&str>,
+    ) -> DispatchOutcome {
+        if !self.has_host_focus() {
+            return DispatchOutcome::default();
+        }
+        self.notify_app(&AppEvent::Key(event.clone()));
+        let outcome = self.dispatch_platform_key_event_outcome(event);
+        if !outcome.allows_default()
+            || !event.pressed
+            || !self.has_host_focus()
+            || event.is_composing
+            || self.is_ime_composing()
+        {
+            return outcome;
+        }
+        if !event.repeat && !self.platform.sends_clipboard_events() {
+            let (key, held, keys) = (event.key, event.modifiers, &self.default_shortcut);
+            if keys.has(&keys.copy, key, held) {
+                self.dispatch_copy_event();
+            } else if keys.has(&keys.cut, key, held) {
+                self.dispatch_cut_event();
+            } else if keys.has(&keys.paste, key, held)
+                && let Some(text) = self.clipboard_text().filter(|text| !text.is_empty())
+            {
+                self.dispatch_paste_event(text);
+            }
+        }
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            let input = PlatformTextInput {
+                text: text.to_owned(),
+                input_type: PlatformInputType::Typing,
+                is_composing: false,
+            };
+            self.notify_app(&AppEvent::TextInput(input.clone()));
+            self.dispatch_platform_text_input(&input);
+        }
+        outcome
+    }
+
+    /// Call `App::on_shutdown`.
+    pub fn app_on_shutdown(&mut self) {
+        if self.app.is_some() {
+            let _runtime = self.runtime.enter();
+            self.with_app(|app, ctx| app.on_shutdown(ctx));
+        }
+        self.flush_platform();
+    }
+}
+
+impl ViewportControl<'_> {
+    /// The platform of this viewport, when it is a `T`: the way to what only
+    /// one system offers.
+    pub fn platform_mut<T: Platform>(&mut self) -> Option<&mut T> {
+        self.viewport.platform_mut()
+    }
+
+    pub fn default_shortcut(&self) -> &DefaultShortcut {
+        self.viewport.default_shortcut()
+    }
+
+    /// Show this cursor everywhere, until set to `None`.
+    pub fn set_cursor(&mut self, cursor: Option<Cursor>) {
+        self.viewport.set_cursor(cursor);
+    }
+}
