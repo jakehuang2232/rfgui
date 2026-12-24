@@ -336,3 +336,43 @@ fn assistive_technology_gets_the_tree_and_acts_through_the_platform() {
     let editor = tree.nodes().iter().find_map(|n| n.editor.as_ref()).unwrap();
     assert_eq!((editor.anchor, editor.focus), (1, 3));
 }
+
+#[test]
+fn a_new_last_line_scrolls_into_view() {
+    use crate::style::{Layout, ScrollDirection, flex};
+    // The text area scrolls itself, or what is around it does.
+    for own in [true, false] {
+        let text = crate::ui::Binding::new(String::new());
+        let (mut view, _) = page(move || {
+            rsx! { <Host style={{
+                width: Length::px(150.),
+                height: Length::px(60.),
+                layout: Layout::flex().column(),
+                scroll_direction: if own { ScrollDirection::None } else { ScrollDirection::Vertical },
+            }}>
+                <TextArea auto_focus binding={text.clone()}
+                    style={{ flex: flex().grow(if own { 1. } else { 0. }) }}/>
+            </Host> }
+        });
+        let area = view.focused_node_id().unwrap();
+        for _ in 0..8 {
+            view.dispatch_app_key(&press(Key::Enter, Modifiers::empty()), None);
+            view.render_frame();
+            view.run_layout_pass();
+            view.reveal_caret();
+            view.run_layout_pass();
+        }
+        let scroller = if own {
+            area
+        } else {
+            view.scene.ui_root_keys[0]
+        };
+        let extent = view.node_arena().scroll_extent(scroller);
+        assert!(extent.max.1 > 60., "{own} {extent:?}");
+        // Scrolling by whole device pixels may leave up to half of one.
+        assert!(
+            (extent.max.1 - extent.offset.1).abs() <= 0.5,
+            "{own} {extent:?}"
+        );
+    }
+}

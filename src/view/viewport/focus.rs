@@ -4,6 +4,7 @@ mod scopes;
 use super::*;
 use crate::ui::{EventSource, FocusReason, InputModality, NodeRef};
 use crate::view::NodeArena;
+use crate::view::base_component::TextArea;
 use std::any::TypeId;
 
 #[derive(Clone, Copy)]
@@ -287,6 +288,34 @@ impl Viewport {
             self.focus.reveal_scrolled = true;
             self.frame.pointer_hover_resync_pending = true;
             self.sync_ime_geometry();
+            self.request_redraw();
+        }
+    }
+
+    /// Input in a text area moved its caret, and layout has now placed it.
+    pub(super) fn reveal_caret(&mut self) {
+        let Some(key) = self.focused_node_id() else {
+            return;
+        };
+        let arena = &self.scene.node_arena;
+        let asked = arena.get(key).is_some_and(|node| {
+            (node.element.as_any().downcast_ref::<TextArea>())
+                .is_some_and(|area| area.pending_ancestor_scroll)
+        });
+        if !asked {
+            return;
+        }
+        // Nothing of the text area itself changes.
+        let scrolled = arena.with_element_taken_ref_classified(key, |element, arena| {
+            let area = element.as_any_mut().downcast_mut::<TextArea>();
+            (
+                area.is_some_and(|area| area.finish_reveal_caret(arena)),
+                None,
+            )
+        });
+        if scrolled == Some(true) {
+            self.focus.reveal_scrolled = true;
+            self.frame.pointer_hover_resync_pending = true;
             self.request_redraw();
         }
     }

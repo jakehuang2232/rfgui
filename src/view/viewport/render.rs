@@ -837,6 +837,7 @@ impl Viewport {
         self.scene.node_arena.observe_new_scroll_watches();
         self.run_node_commands_after_layout();
         self.reveal_focus();
+        self.reveal_caret();
         self.reveal_active_descendants();
         // A reveal after placement dirties the scroll owner's placement.
         // Finish it before sampling the scroll snapshot for this same frame.

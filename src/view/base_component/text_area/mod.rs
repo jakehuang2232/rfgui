@@ -902,6 +902,9 @@ pub struct TextArea {
     scrollbar_theme: crate::style::ScrollbarTheme,
     pub(crate) viewport_size: crate::view::base_component::Size,
     pub(crate) pending_caret_scroll: bool,
+    /// The caret has to come into view in the scroll containers around this,
+    /// which are not laid out before it is.
+    pub(crate) pending_ancestor_scroll: bool,
     pub(crate) ime_preedit: String,
     pub(crate) ime_preedit_cursor: Option<(usize, usize)>,
     pub(crate) vertical_cursor_x: Option<f32>,
@@ -1018,6 +1021,7 @@ impl Default for TextArea {
                 height: 0.0,
             },
             pending_caret_scroll: false,
+            pending_ancestor_scroll: false,
             ime_preedit: String::new(),
             ime_preedit_cursor: None,
             vertical_cursor_x: None,

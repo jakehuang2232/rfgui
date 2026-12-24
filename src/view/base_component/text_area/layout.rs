@@ -160,7 +160,6 @@ impl Layoutable for TextArea {
             if self.scroll_caret_into_view(arena) {
                 self.place_inline_children(placement, arena);
             }
-            self.scroll_caret_into_ancestor_views(arena);
         }
         self.dirty_flags = self.dirty_flags.without(
             DirtyFlags::PLACE
@@ -265,14 +264,25 @@ impl TextArea {
     }
 
     /// Scrolls the caret into view because of input. A wheel animation still
-    /// running would take it away again.
+    /// running would take it away again. The scroll containers around this
+    /// follow once the input is laid out.
     pub(super) fn reveal_caret(
         &mut self,
         control: &mut crate::view::viewport::ViewportControl<'_>,
         arena: &crate::view::node_arena::NodeArena,
     ) -> bool {
         control.stop_smooth_scroll(self.stable_id());
+        self.pending_ancestor_scroll = true;
         self.scroll_caret_into_view(arena)
+    }
+
+    /// After layout: scrolls what is around this as input asked for.
+    pub(crate) fn finish_reveal_caret(
+        &mut self,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> bool {
+        std::mem::take(&mut self.pending_ancestor_scroll)
+            && self.scroll_caret_into_ancestor_views(arena)
     }
 
     pub(super) fn scroll_caret_into_view(
@@ -339,10 +349,7 @@ impl TextArea {
         changed
     }
 
-    pub(super) fn scroll_caret_into_ancestor_views(
-        &self,
-        arena: &crate::view::node_arena::NodeArena,
-    ) -> bool {
+    fn scroll_caret_into_ancestor_views(&self, arena: &crate::view::node_arena::NodeArena) -> bool {
         if self.self_node_key.is_none() {
             return false;
         }

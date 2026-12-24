@@ -354,12 +354,14 @@ impl EventTarget for TextArea {
     fn set_scroll_offset(&mut self, offset: (f32, f32)) {
         self.scrollbars
             .note_scroll(self.get_scroll_offset(), offset);
-        self.restore_scroll_offset(offset);
-    }
-
-    fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
         // This is where the text was asked to be, not where the caret is.
         self.pending_caret_scroll = false;
+        self.scroll_text_to(offset);
+    }
+
+    /// A commit puts back what it saved. An edit that caused the commit still
+    /// has to scroll to the caret.
+    fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
         self.scroll_text_to(offset);
     }
 
