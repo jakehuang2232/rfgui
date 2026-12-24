@@ -2434,10 +2434,15 @@ impl InlineFormattingContext {
     pub(crate) fn measure_content_size(&self) -> (f32, f32) {
         let mut max_bottom = 0.0f32;
         let mut line_count = 0usize;
+        // Lines start where Parley puts them, on whole pixels. Their
+        // `block_min_coord` is above that where a line is less high than the
+        // font.
+        let mut line_top = 0.0f64;
         for line in self.layout.lines() {
-            let metrics = line.metrics();
+            let line_height = line.metrics().line_height;
             line_count += 1;
-            max_bottom = max_bottom.max(metrics.block_min_coord + metrics.line_height);
+            max_bottom = max_bottom.max(line_top.round() as f32 + line_height);
+            line_top += f64::from(line_height);
         }
         let mut max_width = 0.0f32;
         self.visit_glyphs(|glyph| {

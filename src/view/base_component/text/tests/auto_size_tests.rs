@@ -302,3 +302,32 @@ fn placed_text_box_preserves_fractional_layout_coordinates() {
     assert!((snapshot.width - 10.4).abs() < 0.01);
     assert!((snapshot.height - 20.6).abs() < 0.01);
 }
+
+/// The line height says how far lines are apart, whatever the font needs.
+#[test]
+fn auto_height_is_that_of_its_lines() {
+    let mut a = arena();
+    for line_height in [0.8, 1.0, 1.25, 1.5, 2.0] {
+        for lines in [1, 2, 3] {
+            let mut text = Text::from_content(&["Hgpy"; 3][..lines].join("\n"));
+            text.set_font_size(20.0);
+            text.set_line_height(line_height);
+            text.measure(
+                LayoutConstraints {
+                    max_width: 300.0,
+                    max_height: 300.0,
+                    viewport_width: 300.0,
+                    percent_base_width: Some(300.0),
+                    percent_base_height: Some(300.0),
+                    viewport_height: 300.0,
+                },
+                &mut a,
+            );
+            assert_eq!(
+                text.measured_size().1,
+                lines as f32 * line_height * 20.0,
+                "{lines} lines of {line_height}"
+            );
+        }
+    }
+}

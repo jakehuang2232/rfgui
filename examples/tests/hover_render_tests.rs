@@ -152,7 +152,8 @@ fn hover_transition_from_scrolling_under_a_still_pointer_does_not_flash() -> Res
             viewport.set_pointer_position_viewport(pointer.0 as f32, pointer.1 as f32);
             viewport.dispatch_pointer_move_event();
         }
-        if (2..40).contains(&frame) && frame % 3 == 0 {
+        // Far enough for the box to stop under the pointer.
+        if (2..14).contains(&frame) && frame % 3 == 0 {
             viewport.dispatch_pointer_wheel_event(0.0, 40.0);
         }
         let output = viewport.render_rsx_offscreen_for_test(
