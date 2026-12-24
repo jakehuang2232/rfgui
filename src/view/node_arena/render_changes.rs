@@ -206,12 +206,17 @@ impl NodeArena {
 
     fn propagate_subtree_mutation(&self, key: NodeKey, revision: u64, reaches_properties: bool) {
         let mut cursor = Some(key);
+        let mut child = key;
         // Corrupt parent graphs still terminate. They cannot acquire a valid
         // subtree proof; normal trees require only the ancestor depth here.
         for _ in 0..self.slots.len() {
-            let Some(node) = cursor.and_then(|key| self.slots.get(key)) else {
+            let Some(node_key) = cursor else {
                 break;
             };
+            let Some(node) = self.slots.get(node_key) else {
+                break;
+            };
+            node.note_child_mutation(node_key, child);
             if node.subtree_mutation_revision.get() == revision {
                 break;
             }
@@ -219,6 +224,7 @@ impl NodeArena {
             if reaches_properties {
                 node.subtree_property_revision.set(revision);
             }
+            child = node_key;
             cursor = node.parent;
         }
     }

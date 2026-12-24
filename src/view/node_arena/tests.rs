@@ -195,6 +195,7 @@ fn assert_cached_paint_clean(arena: &NodeArena, key: NodeKey) {
     );
 }
 
+mod child_watch_tests;
 mod dirty_propagation_tests;
 mod invalidation_tests;
 mod topology_tests;

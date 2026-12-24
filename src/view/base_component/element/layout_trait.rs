@@ -175,19 +175,13 @@ impl Element {
         };
         !self.layout_dirty
             && self.last_layout_proposal == Some(proposal)
-            && !self
-                .children
-                .iter()
-                .any(|&child| arena.subtree_dirty_intersects(child, DirtyPassMask::LAYOUT))
+            && !arena.any_dirty(&self.children, DirtyPassMask::LAYOUT)
     }
 
     pub(crate) fn place_is_noop(&self, placement: LayoutPlacement, arena: &NodeArena) -> bool {
         let mask = DirtyPassMask::PLACEMENT;
         !self.dirty_flags.intersects(mask)
-            && !self
-                .children
-                .iter()
-                .any(|&child| arena.subtree_dirty_intersects(child, mask))
+            && !arena.any_dirty(&self.children, mask)
             && !self.inline_ifc_layout_call_site_dirty_gate(arena, placement)
             && self.last_layout_placement == Some(placement)
             && self.parent_clip_matches_current_placement(placement)

@@ -993,19 +993,11 @@ fn record_layout_gate_child_candidates(
     mask: DirtyFlags,
     phase: LayoutGateCandidatePhase,
 ) -> bool {
-    let mut clean_children = 0;
-    let mut dirty_children = 0;
-    for &child_key in children {
-        if arena.subtree_dirty_intersects(child_key, mask) {
-            dirty_children += 1;
-        } else {
-            clean_children += 1;
-        }
-    }
-
     if !layout_place_profile_enabled() {
-        return dirty_children > 0;
+        return arena.any_dirty(children, mask);
     }
+    let dirty_children = arena.count_dirty(children, mask);
+    let clean_children = children.len() - dirty_children;
     LAYOUT_GATE_CANDIDATE_PROFILE.with(|profile| {
         let mut profile = profile.borrow_mut();
         match phase {
@@ -5144,9 +5136,7 @@ impl Element {
         // The placement gate that runs just before this one already
         // refreshed the per-pass subtree dirty cache; query it without
         // recording another round of gate candidates.
-        self.children
-            .iter()
-            .any(|&child_key| arena.subtree_dirty_intersects(child_key, DirtyPassMask::LAYOUT))
+        arena.any_dirty(&self.children, DirtyPassMask::LAYOUT)
             || self.inline_ifc_paint_is_dirty(arena)
     }
 

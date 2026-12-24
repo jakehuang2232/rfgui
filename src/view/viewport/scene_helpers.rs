@@ -19,7 +19,7 @@ impl Viewport {
         changed
     }
 
-    pub(super) fn apply_hover_target(
+    pub(in crate::view) fn apply_hover_target(
         arena: &crate::view::node_arena::NodeArena,
         root_keys: &[crate::view::node_arena::NodeKey],
         target: Option<crate::view::node_arena::NodeKey>,
@@ -544,6 +544,8 @@ fn update_hover_state(
         if observed.is_some_and(|(_, previous)| previous == desired) {
             return (desired.is_some(), false, true);
         }
+        let watch = node.child_watch.as_ref().map(|watch| &watch.hover);
+        let is_partial = observed.is_some();
         // A certified subtree already has correct off-path state. Reuse the
         // existing ancestor-path helper to visit only old/new hover branches.
         let children = if let Some((_, previous)) = observed {
@@ -561,6 +563,21 @@ fn update_hover_state(
                 }
             }
             branches
+        } else if let Some(mut children) =
+            watch.and_then(|watch| watch.begin()).filter(|_| path_valid)
+        {
+            // Every other child is off the path and correct, as is the whole
+            // list but for the branch the target is on now.
+            let next = target_path
+                .iter()
+                .position(|&k| k == key)
+                .and_then(|index| target_path.get(index + 1));
+            if let Some(&next) = next
+                && !children.contains(&next)
+            {
+                children.push(next);
+            }
+            children
         } else {
             node.element.children().to_vec()
         };
@@ -576,6 +593,7 @@ fn update_hover_state(
                     .as_any()
                     .is::<crate::view::base_component::Text>())
                 && node.element.children() == node.children());
+        let is_long_list = node.child_watch.is_some();
         drop(node);
         let mut contains_target = target_key == Some(key);
         let mut changed = false;
@@ -589,9 +607,29 @@ fn update_hover_state(
                 path_valid,
                 recascade,
             );
-            tracked &= child_tracked && arena.parent_of(child) == Some(key);
+            let is_linked = arena.parent_of(child) == Some(key);
+            tracked &= child_tracked && is_linked;
             contains_target |= contains;
             changed |= child_changed;
+            // What changes in it from now on is noted by the arena.
+            if is_long_list
+                && let Some(node) = arena.get(key)
+                && let Some(watch) = &node.child_watch
+                && (contains
+                    || !is_linked
+                    || arena
+                        .get(child)
+                        .is_none_or(|child| child.hover_observation.get().is_none()))
+            {
+                watch.hover.note(child);
+            }
+        }
+        if is_long_list
+            && !is_partial
+            && let Some(node) = arena.get(key)
+            && let Some(watch) = &node.child_watch
+        {
+            watch.hover.finish();
         }
         let hovered = contains_target && arena.in_active_scope(key);
         let needs_update = arena

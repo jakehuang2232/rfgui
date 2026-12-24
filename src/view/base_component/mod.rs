@@ -227,12 +227,8 @@ pub(crate) fn animation_frame_request(
         if request == AnimationFrameRequest::NextFrame {
             return request;
         }
-        let children = node.children.clone();
         drop(node);
-        for child in children {
-            if arena.subtree_animation_idle(child) {
-                continue;
-            }
+        for child in arena.children_to_animate(key) {
             request = request.merge(visit(arena, child, seen, now));
             if request == AnimationFrameRequest::NextFrame {
                 break;
@@ -259,12 +255,41 @@ fn native_noop_tick_children(
     arena: &crate::view::node_arena::NodeArena,
     key: crate::view::node_arena::NodeKey,
     post_layout: bool,
-) -> Option<Vec<crate::view::node_arena::NodeKey>> {
+) -> Option<TickChildren> {
     let node = arena.get(key)?;
     let host = node.element.as_any();
     let noop = host.is::<Text>() || host.downcast_ref::<Element>()
         .is_some_and(|element| !post_layout || element.post_layout_animation_is_noop());
-    noop.then(|| node.element.children().to_vec())
+    noop.then(|| TickChildren::of(node.element.as_ref()))
+}
+
+/// The children a tick goes on to.
+enum TickChildren {
+    Named(Vec<crate::view::node_arena::NodeKey>),
+    /// Many, and the same as in the arena, which knows those to look at.
+    LongList,
+}
+
+impl TickChildren {
+    fn of(host: &dyn ElementTrait) -> Self {
+        let children = host.children();
+        if children.len() > crate::view::node_arena::LONG_LIST && host.as_any().is::<Element>() {
+            Self::LongList
+        } else {
+            Self::Named(children.to_vec())
+        }
+    }
+
+    fn to_visit(
+        self,
+        arena: &crate::view::node_arena::NodeArena,
+        key: crate::view::node_arena::NodeKey,
+    ) -> Vec<crate::view::node_arena::NodeKey> {
+        match self {
+            Self::Named(children) => children,
+            Self::LongList => arena.children_to_animate(key),
+        }
+    }
 }
 
 /// The element a native host lays out and hit-tests as: an `Element`, or
@@ -308,7 +333,7 @@ pub(crate) fn tick_animation_frames(
         let Some((children, dirty)) = native_noop_tick_children(arena, key, false)
             .map(|children| (children, DirtyFlags::NONE))
             .or_else(|| arena.mutate_element_with_invalidation(key, |element, cx| {
-            let children = element.children().to_vec();
+            let children = TickChildren::of(element.as_ref());
             let dirty = element.tick_animation_frame(now);
             if !dirty.is_empty() {
                 cx.invalidate(dirty);
@@ -318,7 +343,7 @@ pub(crate) fn tick_animation_frames(
             return false;
         };
         let mut changed = !dirty.is_empty();
-        for child in children {
+        for child in children.to_visit(arena, key) {
             if !arena.subtree_animation_idle(child) {
                 changed |= visit(arena, child, now, seen);
             }
@@ -351,7 +376,7 @@ pub(crate) fn tick_post_layout_animation_frames(
         let Some((children, dirty)) = native_noop_tick_children(arena, key, true)
             .map(|children| (children, DirtyFlags::NONE))
             .or_else(|| arena.mutate_element_with_invalidation(key, |element, cx| {
-            let children = element.children().to_vec();
+            let children = TickChildren::of(element.as_ref());
             let dirty = element.tick_post_layout_animation_frame(now);
             if !dirty.is_empty() {
                 cx.invalidate(dirty);
@@ -361,7 +386,7 @@ pub(crate) fn tick_post_layout_animation_frames(
             return false;
         };
         let mut changed = !dirty.is_empty();
-        for child in children {
+        for child in children.to_visit(arena, key) {
             if !arena.subtree_animation_idle(child) {
                 changed |= visit(arena, child, now, seen);
             }

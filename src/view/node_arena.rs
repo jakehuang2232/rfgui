@@ -21,10 +21,12 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::ops::Deref;
 use std::sync::Arc;
 
+mod child_watch;
 mod interaction;
 mod modal;
 mod mutation_history;
 mod roving;
+pub(crate) use child_watch::{ChildWatch, LONG_LIST};
 pub use interaction::InteractionProperties;
 pub(crate) use interaction::is_interaction_prop;
 mod node_ref_binding;
@@ -130,6 +132,8 @@ pub struct Node {
     render_changes_since_capture: Cell<DirtyFlags>,
     pub(crate) parent: Option<NodeKey>,
     pub(crate) children: Vec<NodeKey>,
+    /// Which of many children a walk has to look at.
+    pub(crate) child_watch: Option<Box<ChildWatch>>,
     /// Arena-owned local dirty bits for the node itself.
     ///
     /// This is scaffold for migrating invalidation ownership out of
@@ -200,6 +204,7 @@ impl Node {
             parent,
             active_in_parent: parent.is_none(),
             children: Vec::new(),
+            child_watch: None,
             arena_local_dirty: Cell::new(DirtyFlags::NONE),
             cached_subtree_dirty: Cell::new(crate::view::base_component::DirtyFlags::ALL),
             cached_placement_eligibility: Cell::new(PlacementEligibilityMetadata::unknown()),
@@ -821,7 +826,6 @@ impl NodeArena {
         if self.dirty_observation_holds(key, node) && !node.cached_subtree_defers.get() {
             return;
         }
-        let child_count = node.children.len();
         let element = node.element.borrow();
         if element.is_deferred_to_root_viewport_render() {
             let sid = element.stable_id();
@@ -833,10 +837,8 @@ impl NodeArena {
             }
         }
         drop(element);
-        for index in 0..child_count {
-            if let Some(child_key) = self.child_key_at(key, index) {
-                self.collect_viewport_clip_nodes_subtree(child_key, out);
-            }
+        for child in self.children_that_may_defer(key) {
+            self.collect_viewport_clip_nodes_subtree(child, out);
         }
     }
 
@@ -983,6 +985,7 @@ impl NodeArena {
         }
         let node = &mut self.slots[key];
         node.element.get_mut().sync_children_mirror(&children);
+        node.child_watch = ChildWatch::of(&children);
         node.children = children;
     }
 
@@ -990,6 +993,7 @@ impl NodeArena {
         self.note_topology_change(parent);
         if let Some(node) = self.slots.get_mut(parent) {
             node.children.push(child);
+            node.child_watch = ChildWatch::of(&node.children);
             node.element.get_mut().sync_children_mirror(&node.children);
             if let Some(child) = self.slots.get_mut(child)
                 && child.parent == Some(parent)
@@ -1091,8 +1095,14 @@ impl NodeArena {
         // Preserve local render causes before layout consumes work flags.
         // A cached descendant's causes were already observed on its last miss.
         self.observe_render_causes(key, node, aggregate);
-        for &child in &node.children {
+        let watch = node.dirt_watch();
+        // The others are settled, which leaves all of this as it is.
+        let unsettled = watch.and_then(|watch| watch.begin());
+        for &child in unsettled.as_ref().unwrap_or(&node.children) {
             let Some(child_node) = self.slots.get(child) else {
+                if let Some(watch) = watch {
+                    watch.note(child);
+                }
                 placement_eligibility =
                     placement_eligibility.union(PlacementEligibilityMetadata::unknown());
                 (native_clear, animates, defers, tracked) = (false, true, true, false);
@@ -1108,6 +1118,15 @@ impl NodeArena {
             let is_linked = child_node.parent == Some(key);
             native_clear &= is_linked && child_node.native_dirty_clear_subtree.get();
             tracked &= is_linked && child_node.dirty_observation_revision.get().is_some();
+            if let Some(watch) = watch
+                && watch.is_kept()
+                && !self.is_settled(key, child_node)
+            {
+                watch.note(child);
+            }
+        }
+        if let Some(watch) = watch {
+            watch.finish();
         }
         node.cached_subtree_dirty.set(aggregate);
         node.native_dirty_clear_subtree.set(native_clear && tracked);
@@ -1138,15 +1157,21 @@ impl NodeArena {
     /// content. Invalidate this proof independently of the render journal.
     fn invalidate_dirty_observation(&self, key: NodeKey) {
         let mut next = Some(key);
+        let mut child = key;
         for _ in 0..self.slots.len() {
-            let Some(node) = next.and_then(|key| self.slots.get(key)) else {
+            let Some(node_key) = next else {
                 break;
             };
+            let Some(node) = self.slots.get(node_key) else {
+                break;
+            };
+            node.note_child_dirt(node_key, child);
             // An observation holds only over others that hold, so there is
             // none above one that was already dropped.
             if node.dirty_observation_revision.replace(None).is_none() {
                 break;
             }
+            child = node_key;
             next = node.parent;
         }
     }
@@ -1244,12 +1269,15 @@ impl NodeArena {
         }
 
         let mut current = Some(key);
+        let mut child = key;
         while let Some(node_key) = current {
             let Some(node) = self.slots.get(node_key) else {
                 return;
             };
+            node.note_child_dirt(node_key, child);
             node.cached_subtree_dirty
                 .set(node.cached_subtree_dirty.get().union(flags));
+            child = node_key;
             current = node.parent;
         }
     }
@@ -1276,30 +1304,26 @@ impl NodeArena {
 
         let mut current = Some(key);
         let mut last = DirtyFlags::NONE;
+        let mut child = key;
         while let Some(node_key) = current {
             let Some(node) = self.slots.get(node_key) else {
                 return last;
             };
+            node.note_child_dirt(node_key, child);
 
-            let (child_count, parent, previous, mut aggregate) = {
-                let element = node.element.borrow();
-                (
-                    node.children.len(),
-                    node.parent,
-                    node.cached_subtree_dirty.get(),
-                    element
-                        .local_dirty_flags()
-                        .union(node.arena_local_dirty.get()),
-                )
-            };
+            let previous = node.cached_subtree_dirty.get();
+            let mut aggregate = node
+                .element
+                .borrow()
+                .local_dirty_flags()
+                .union(node.arena_local_dirty.get());
 
+            let unsettled = node.unsettled_children();
+            let children = unsettled.as_ref().unwrap_or(&node.children);
             #[cfg(test)]
             self.dirty_repair_child_visits
-                .set(self.dirty_repair_child_visits.get() + child_count);
-            for index in 0..child_count {
-                let Some(child) = self.child_key_at(node_key, index) else {
-                    break;
-                };
+                .set(self.dirty_repair_child_visits.get() + children.len());
+            for &child in children {
                 aggregate = aggregate.union(self.cached_subtree_dirty(child));
             }
 
@@ -1312,7 +1336,8 @@ impl NodeArena {
             if aggregate == previous {
                 break;
             }
-            current = parent;
+            child = node_key;
+            current = node.parent;
         }
         last
     }
@@ -1413,7 +1438,8 @@ impl NodeArena {
             return;
         }
         let mut aggregate = DirtyFlags::NONE;
-        for &child in &node.children {
+        let unsettled = node.unsettled_children();
+        for &child in unsettled.as_ref().unwrap_or(&node.children) {
             if let Some(child_node) = self.slots.get(child) {
                 self.clear_arena_dirty_branch(child, child_node, flags);
                 aggregate = aggregate.union(child_node.cached_subtree_dirty.get());
@@ -1474,7 +1500,8 @@ impl NodeArena {
         // A bit that stays is observed again: it can be the cause of another
         // render once this one is acknowledged.
         let mut holds = aggregate.is_empty();
-        for child in &node.children {
+        let unsettled = node.unsettled_children();
+        for child in unsettled.as_ref().unwrap_or(&node.children) {
             let Some(child) = self.slots.get(*child) else {
                 continue;
             };
