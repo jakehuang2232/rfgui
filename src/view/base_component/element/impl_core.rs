@@ -710,6 +710,7 @@ impl Element {
             last_layout_placement: None,
             last_scroll_chain: [0.0, 0.0],
             place_dirty_by_scroll_only: false,
+            child_order: Default::default(),
             last_layout_proposal: None,
             flex_info: None,
             has_absolute_descendant_for_hit_test: false,

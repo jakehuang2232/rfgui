@@ -68,6 +68,7 @@ mod moved_cull;
 pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
 mod place_change;
+mod scrolled_children;
 pub(crate) use place_change::take_place_change;
 include!("impl_layout.rs");
 include!("helpers.rs");
@@ -4853,9 +4854,9 @@ struct ElementFeatures {
     custom_layout_cache: Option<Box<dyn std::any::Any>>,
     /// Read by the parent's custom layout policy.
     layout_data: Option<crate::view::layout::LayoutData>,
-    /// Of a long child list, the children a hit can land in, in child order,
-    /// as of the last place; `None` means all of them.
-    hit_test_children: Option<Box<[crate::view::node_arena::NodeKey]>>,
+    /// Of a long child list, the indices of the children a hit can land in, in
+    /// order, as of the last place; `None` means all of them.
+    hit_test_children: Option<Box<[u32]>>,
 }
 
 initial_value!(
@@ -4985,6 +4986,7 @@ pub struct Element {
     /// Whether this element's own scroll offset is all that changed since
     /// its last place. Its children keep their scroll-zero positions.
     place_dirty_by_scroll_only: bool,
+    child_order: scrolled_children::ChildOrder,
     last_layout_proposal: Option<LayoutProposal>,
     flex_info: Option<Box<crate::view::layout::FlexLayoutInfo>>,
     has_absolute_descendant_for_hit_test: bool,

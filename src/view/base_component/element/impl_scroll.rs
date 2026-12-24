@@ -856,12 +856,6 @@ impl Element {
         self.shows_moved_descendant
     }
 
-    /// The children a hit test has to try, when the last place narrowed
-    /// them down.
-    pub(crate) fn hit_test_children(&self) -> Option<&[crate::view::node_arena::NodeKey]> {
-        self.features.hit_test_children.as_deref()
-    }
-
     pub(crate) fn is_absolute_positioned_for_hit_test(&self) -> bool {
         self.computed_style.position.mode() == PositionMode::Absolute
     }

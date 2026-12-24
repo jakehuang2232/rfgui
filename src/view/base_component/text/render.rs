@@ -17,7 +17,7 @@ impl Text {
     }
 
     /// Where its glyphs show if it is shaped by this Text itself.
-    pub(super) fn standalone_paint_bounds(&self) -> super::super::Rect {
+    pub(in crate::view::base_component) fn standalone_paint_bounds(&self) -> super::super::Rect {
         let (bounds, overhang) = self.standalone_box();
         with_overhang(bounds, overhang)
     }

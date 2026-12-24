@@ -269,8 +269,7 @@ fn hit_test_subtree(
         .as_any()
         .downcast_ref::<Element>()
         .and_then(Element::hit_test_children)
-        .unwrap_or(&node.children)
-        .to_vec();
+        .unwrap_or_else(|| node.children.to_vec());
     drop(node);
 
     for child_key in children.iter().rev() {

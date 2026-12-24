@@ -433,7 +433,9 @@ impl Layoutable for Element {
             && !context_moved
             && self.last_layout_placement == Some(placement)
             && self.adopt_paint_cull_scope(arena)
-            && (self.children.is_empty() || self.child_paint_cull_matches_last_place())
+            && (self.children.is_empty()
+                || self.child_paint_cull_matches_last_place()
+                || (scrolled_only && self.cull_scrolled_children(placement, arena)))
         {
             self.register_subtree_anchors(arena);
             if scrolled_only {

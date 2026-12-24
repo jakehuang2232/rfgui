@@ -1683,7 +1683,7 @@ impl Element {
         // A long list keeps the children a hit can land in: one that renders
         // or has a positioned descendant that may escape it. Every child of
         // an axis layout was just placed, which is where both can change.
-        let narrow = self.children.len() > 32
+        let narrow = self.children.len() > scrolled_children::LONG_LIST
             && matches!(
                 self.computed_style.layout,
                 Layout::Flex { .. } | Layout::Flow { .. }
@@ -1691,26 +1691,20 @@ impl Element {
         let mut candidates = narrow.then(Vec::new);
         let mut escapes = false;
         let mut lets_out = false;
-        for &child_key in &self.children {
-            let (child_escapes, hittable) = arena.get(child_key).map_or((false, false), |node| {
-                lets_out |= lets_out_with(child_key, node.element.as_ref(), arena);
-                let host = node.element.as_any();
-                if let Some(el) = host.downcast_ref::<Element>() {
-                    let child_escapes = el.is_absolute_positioned_for_hit_test()
-                        || el.has_absolute_descendant_for_hit_test;
-                    (
-                        child_escapes,
-                        child_escapes || el.layout_state.should_render,
-                    )
-                } else if host.is::<crate::view::base_component::Text>() {
-                    (false, node.element.box_model_snapshot().should_render)
-                } else {
-                    (false, true)
-                }
-            });
-            escapes |= child_escapes;
-            if hittable && let Some(candidates) = candidates.as_mut() {
-                candidates.push(child_key);
+        for (index, &child_key) in self.children.iter().enumerate() {
+            let Some(node) = arena.get(child_key) else {
+                continue;
+            };
+            let child = node.element.as_ref();
+            lets_out |= lets_out_with(child_key, child, arena);
+            escapes |= child
+                .as_any()
+                .downcast_ref::<Element>()
+                .is_some_and(scrolled_children::has_hit_escape);
+            if let Some(candidates) = candidates.as_mut()
+                && scrolled_children::is_hit_candidate(child)
+            {
+                candidates.push(index as u32);
             }
         }
         self.has_absolute_descendant_for_hit_test = escapes;
@@ -2143,6 +2137,7 @@ impl Element {
         profile_layout_place_time(LayoutPlaceTiming::RecomputeHitTest, || {
             self.recompute_absolute_descendant_for_hit_test(arena);
         });
+        self.note_child_order(arena);
         self.pop_children_scroll_scope();
         self.pop_child_clip_scope();
         self.pop_hit_test_clip_scope();
