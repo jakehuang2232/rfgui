@@ -1,6 +1,6 @@
 [package]
 name = "icu_segmenter"
-version = "2.2.0"
+version = "2.4.0"
 edition = "2024"
 description = "rfgui system segmenter compatibility shim for Parley"
 license = "MIT OR Apache-2.0"
@@ -10,4 +10,5 @@ default = []
 compiled_data = []
 
 [dependencies]
+icu_locale_core = { version = "2.2", default-features = false }
 rfgui-segmenter = { path = "../../lib/rfgui-segmenter" }

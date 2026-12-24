@@ -2,15 +2,17 @@ use std::cell::Ref;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::style::VerticalAlign;
 use crate::ui::Rect;
 use crate::view::base_component::{
     DirtyFlags, LayoutConstraints, LayoutPlacement, Position, Size, baseline_cross_offset,
 };
 use crate::view::inline_formatting_context::{
-    InlineFormattingContext, InlineIfcAtomicBoxPlacementPackage, InlineIfcAtomicMeasureConstraints,
-    InlineIfcCacheKey, InlineIfcCaretAffinity, InlineIfcCaretGeometry, InlineIfcInput,
-    InlineIfcItem, InlineIfcLayoutOptions, InlineIfcMeasuredAtomicBox, InlineIfcPaintRect,
-    InlineIfcSize, InlineIfcSourceId, InlineIfcStyle,
+    InlineFormattingContext, InlineIfcAtomicAlign, InlineIfcAtomicBoxPlacementPackage,
+    InlineIfcAtomicMeasureConstraints, InlineIfcCacheKey, InlineIfcCaretAffinity,
+    InlineIfcCaretGeometry, InlineIfcInput, InlineIfcItem, InlineIfcLayoutOptions,
+    InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcSize, InlineIfcSourceId,
+    InlineIfcStyle,
 };
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::layout::{FlexLayoutInfo, LayoutState};
@@ -80,7 +82,7 @@ pub(crate) struct TextAreaUnifiedIfcRootPackage {
     pub(crate) atomic_sources: Vec<InlineIfcSourceId>,
     pub(crate) width_constraint: Option<f32>,
     pub(crate) allow_wrap: bool,
-    pub(crate) vertical_align: crate::style::VerticalAlign,
+    pub(crate) vertical_align: VerticalAlign,
     /// child_key → index into `source_segments`; per-child queries run
     /// once per segment (per editor line), so a linear find would make
     /// the placement pass O(n²).
@@ -115,7 +117,7 @@ struct TextAreaUnifiedIfcRootCacheEntry {
 struct TextAreaUnifiedIfcRootCacheKey {
     ifc: InlineIfcCacheKey,
     ime_preedit_cursor: Option<(usize, usize)>,
-    vertical_align: crate::style::VerticalAlign,
+    vertical_align: VerticalAlign,
     allow_wrap: bool,
 }
 
@@ -127,7 +129,7 @@ struct TextAreaUnifiedIfcRootSource {
     atomic_sources: Vec<InlineIfcSourceId>,
     width_constraint: Option<f32>,
     allow_wrap: bool,
-    vertical_align: crate::style::VerticalAlign,
+    vertical_align: VerticalAlign,
 }
 
 impl TextAreaUnifiedIfcRootSource {
@@ -234,12 +236,11 @@ impl TextAreaUnifiedIfcRootPackage {
 
     pub(crate) fn content_rect(&self) -> Option<InlineIfcPaintRect> {
         let snapshot = self.ifc.text_layout_snapshot_ref();
-        let top_offset = self.content_top_offset();
         let mut rect: Option<InlineIfcPaintRect> = None;
         for line in &snapshot.lines {
             let line_rect = InlineIfcPaintRect {
                 x: line.x,
-                y: line.y - top_offset,
+                y: line.y,
                 width: line.width,
                 height: line.height,
             };
@@ -258,18 +259,17 @@ impl TextAreaUnifiedIfcRootPackage {
 
     /// How far glyphs reach above and below the first `height` of the content.
     pub(crate) fn overhang(&self, height: f32) -> [f32; 2] {
-        self.ifc.overhang(self.content_top_offset(), height)
+        self.ifc.overhang(height)
     }
 
     pub(crate) fn visual_line_rects(&self) -> Vec<Rect> {
-        let top_offset = self.content_top_offset();
         self.ifc
             .text_layout_snapshot_ref()
             .lines
             .iter()
             .map(|line| Rect {
                 x: line.x,
-                y: line.y - top_offset,
+                y: line.y,
                 width: line.width.max(0.0),
                 height: line.height.max(1.0),
             })
@@ -293,14 +293,13 @@ impl TextAreaUnifiedIfcRootPackage {
                 })
                 .collect(),
             TextAreaUnifiedIfcSourceKind::TextRun => {
-                let top_offset = self.content_top_offset();
-                let mut rects = if self.vertical_align == crate::style::VerticalAlign::Baseline {
+                let mut rects = if self.vertical_align == VerticalAlign::Baseline {
                     self.ifc
                         .source_line_rects(segment.source)
                         .into_iter()
                         .map(|rect| Rect {
                             x: rect.x,
-                            y: rect.y - top_offset,
+                            y: rect.y,
                             width: rect.width.max(0.0),
                             height: rect.height.max(1.0),
                         })
@@ -311,7 +310,7 @@ impl TextAreaUnifiedIfcRootPackage {
                         .iter()
                         .map(|(_, rect)| Rect {
                             x: rect.x,
-                            y: rect.y - top_offset,
+                            y: rect.y,
                             width: rect.width.max(0.0),
                             height: rect.height.max(1.0),
                         })
@@ -437,20 +436,12 @@ impl TextAreaUnifiedIfcRootPackage {
         scale_factor: f32,
     ) -> TextPassPreparedStagingInput {
         let paint_input = self.ifc.text_pass_paint_input_ref();
-        let mut staging_input = inline_ifc_paint_input_to_text_pass_staging_input(
+        inline_ifc_paint_input_to_text_pass_staging_input(
             &paint_input,
             opacity,
             fragment_index,
             scale_factor,
-        );
-        let top_offset = self.content_top_offset();
-        // IFC already aligns glyphs and source text rectangles using the
-        // shaped font metrics. Only normalize the shared content origin here;
-        // applying vertical-align again moves wrapped text out of its line.
-        for staged in &mut staging_input.glyphs {
-            staged.paint.local_pos[1] -= top_offset;
-        }
-        staging_input
+        )
     }
 
     pub(crate) fn selection_rects_for_char_range(&self, range: Range<usize>) -> Vec<Rect> {
@@ -459,7 +450,6 @@ impl TextAreaUnifiedIfcRootPackage {
         }
 
         let paint_input = self.ifc.text_pass_paint_input_ref();
-        let top_offset = self.content_top_offset();
         let mut out = Vec::new();
         for segment in self
             .source_segments
@@ -470,7 +460,7 @@ impl TextAreaUnifiedIfcRootPackage {
             // fragments paint at (line box for Baseline, aligned text box
             // otherwise) — glyph paint y is the baseline, so deriving the
             // band from it drew selections ~an ascent below the text.
-            let text_line_rects = if self.vertical_align == crate::style::VerticalAlign::Baseline {
+            let text_line_rects = if self.vertical_align == VerticalAlign::Baseline {
                 &[]
             } else {
                 self.ifc.source_text_line_rects(segment.source)
@@ -514,13 +504,13 @@ impl TextAreaUnifiedIfcRootPackage {
                 if right <= left {
                     continue;
                 }
-                let band = if self.vertical_align == crate::style::VerticalAlign::Baseline {
-                    Some((line.y - top_offset, line.height.max(1.0)))
+                let band = if self.vertical_align == VerticalAlign::Baseline {
+                    Some((line.y, line.height.max(1.0)))
                 } else {
                     text_line_rects
                         .iter()
                         .find(|(line_index, _)| *line_index == line.line_index)
-                        .map(|(_, rect)| (rect.y - top_offset, rect.height.max(1.0)))
+                        .map(|(_, rect)| (rect.y, rect.height.max(1.0)))
                 };
                 let Some((band_y, band_height)) = band else {
                     continue;
@@ -650,7 +640,7 @@ impl TextAreaUnifiedIfcRootPackage {
             }) else {
                 continue;
             };
-            let y_top = line.y - self.content_top_offset();
+            let y_top = line.y;
             if lines
                 .iter()
                 .any(|indexed| (indexed.line.y_top - y_top).abs() <= 0.5)
@@ -838,10 +828,7 @@ impl TextAreaUnifiedIfcRootPackage {
     fn caret_line_top_height(&self, line_index: usize) -> Option<(f32, f32)> {
         let snapshot = self.ifc.text_layout_snapshot_ref();
         let line = snapshot.lines.get(line_index)?;
-        Some((
-            line.y - self.content_top_offset(),
-            line.height.max(1.0),
-        ))
+        Some((line.y, line.height.max(1.0)))
     }
 
     fn committed_local_char_to_backing_byte(
@@ -988,7 +975,6 @@ impl TextAreaUnifiedIfcRootPackage {
         let paint_input = self.ifc.text_pass_paint_input_ref();
         let text_height = self.text_line_height();
         let text_baseline = self.inline_baseline_for_line_height(text_height);
-        let top_offset = self.content_top_offset();
         let mut out = Vec::new();
         for (line_position, line) in paint_input.lines.iter().enumerate() {
             let mut left: Option<f32> = None;
@@ -1015,26 +1001,13 @@ impl TextAreaUnifiedIfcRootPackage {
                 x: left,
                 // Follow the already-aligned glyph baseline, including tall
                 // projection lines, rather than applying alignment again.
-                y: baseline_y.unwrap_or(line.y + line.baseline) - top_offset
-                    + (text_height - text_baseline) - 1.0,
+                y: baseline_y.unwrap_or(line.y + line.baseline) + (text_height - text_baseline)
+                    - 1.0,
                 width: (right - left).max(1.0),
                 height: 1.0,
             });
         }
         out
-    }
-
-    /// Parley lets a line's `block_min_coord` go negative when an atomic
-    /// box is taller than the surrounding text ascent. TextArea content
-    /// must start at the TextArea origin, so every package consumer
-    /// shifts by this offset to pin the top-most line at `y == 0`.
-    fn content_top_offset(&self) -> f32 {
-        self.ifc
-            .text_layout_snapshot_ref()
-            .lines
-            .iter()
-            .map(|line| line.y)
-            .fold(0.0f32, f32::min)
     }
 
     fn aligned_atomic_box_placement_package(
@@ -1043,7 +1016,6 @@ impl TextAreaUnifiedIfcRootPackage {
     ) -> InlineIfcAtomicBoxPlacementPackage {
         let mut package = self.ifc.atomic_box_placement_package(source);
         let snapshot = self.ifc.text_layout_snapshot_ref();
-        let top_offset = self.content_top_offset();
         for placement in &mut package.placements {
             let Some(line) = snapshot.lines.get(placement.line_index) else {
                 continue;
@@ -1052,11 +1024,11 @@ impl TextAreaUnifiedIfcRootPackage {
             let align_offset = baseline_cross_offset(
                 line.baseline,
                 line.height,
-                item_height,
+                placement.measurement.baseline(),
                 item_height,
                 self.vertical_align,
             );
-            placement.rect.y = line.y + align_offset - top_offset;
+            placement.rect.y = line.y + align_offset;
         }
         package
     }
@@ -1075,7 +1047,6 @@ impl TextAreaUnifiedIfcRootPackage {
 
     fn line_rects_for_backing_range(&self, range: Range<usize>) -> Vec<Rect> {
         let snapshot = self.ifc.text_layout_snapshot_ref();
-        let top_offset = self.content_top_offset();
         snapshot
             .lines
             .iter()
@@ -1088,7 +1059,7 @@ impl TextAreaUnifiedIfcRootPackage {
             })
             .map(|line| Rect {
                 x: line.x,
-                y: line.y - top_offset,
+                y: line.y,
                 width: line.width,
                 height: line.height,
             })
@@ -1380,7 +1351,11 @@ impl TextArea {
                         let measurement = InlineIfcMeasuredAtomicBox::new(
                             InlineIfcSize::new(snapshot.width, snapshot.height),
                             InlineIfcAtomicMeasureConstraints::new(width_constraint),
-                        );
+                        )
+                        .with_align(match self.vertical_align {
+                            VerticalAlign::Baseline => InlineIfcAtomicAlign::Baseline(None),
+                            _ => InlineIfcAtomicAlign::Line,
+                        });
                         source_segments.push(TextAreaUnifiedIfcSourceSegment {
                             child_key,
                             source,

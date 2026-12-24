@@ -3545,7 +3545,6 @@ struct ElementInlineIfcLayoutCallSiteState {
 struct ElementInlineIfcPendingPlan {
     cache_key: InlineIfcCacheKey,
     children_snapshot: Vec<NodeKey>,
-    content_top_offset: f32,
     content_size: (f32, f32),
     /// Exact max width used to build `cache_key`. Auto-sized roots can have a
     /// different final place-time inner width, so the consumer must not
@@ -3561,7 +3560,6 @@ struct ElementInlineIfcPendingPlan {
 struct ElementInlineIfcRootInstall {
     cache_key: InlineIfcCacheKey,
     children_snapshot: Vec<NodeKey>,
-    content_top_offset: f32,
     /// IFC content size (insets excluded) for this shaping, so measure can
     /// return it without rebuilding geometry when the IFC is unchanged.
     content_size: (f32, f32),
@@ -3660,16 +3658,13 @@ fn install_inline_ifc_span_op(
     paint_fragments: &[InlineIfcPaintRect],
     origin_x: f32,
     origin_y: f32,
-    top_offset: f32,
     change: NodeChange,
 ) {
     // The formatting context root's content origin: the frame its
     // layout-parent descendants are placed in.
     let root_content_origin = [origin_x, origin_y];
     // Every rect is the content origin plus its plan-relative offset, in
-    // that order, exactly as the paint witness re-derives it; folding the
-    // top offset in after the rect drifts by an ulp at some origins.
-    let origin_y = origin_y - top_offset;
+    // that order, exactly as the paint witness re-derives it.
     let mut package = package.cloned();
     if let Some(package) = package
         .as_mut()
@@ -3864,11 +3859,8 @@ fn install_inline_ifc_text_op(
     paint_bounds: &InlineIfcPaintRect,
     origin_x: f32,
     origin_y: f32,
-    top_offset: f32,
     change: NodeChange,
 ) {
-    // The same content origin as span installs and the paint witness.
-    let origin_y = origin_y - top_offset;
     let absolute = lines
         .iter()
         .cloned()
@@ -3950,9 +3942,8 @@ fn clear_inline_ifc_node_install(arena: &mut NodeArena, node_key: NodeKey) {
 }
 
 /// Geometry extracted from a shaped inline IFC root context, in content
-/// coordinates (before the content-top normalization shift).
+/// coordinates.
 struct InlineIfcRootGeometry {
-    content_top_offset: f32,
     content_size: (f32, f32),
     nodes: Vec<InlineIfcRootNodeGeometry>,
 }
@@ -4011,11 +4002,10 @@ fn inline_ifc_atomic_layout_placement(
     flow_origin_y: f32,
     visual_offset_x: f32,
     visual_offset_y: f32,
-    content_top_offset: f32,
     root_placement: LayoutPlacement,
     aligned_rect: InlineIfcPaintRect,
 ) -> (LayoutPlacement, [f32; 2]) {
-    let offset = [aligned_rect.x, aligned_rect.y - content_top_offset];
+    let offset = [aligned_rect.x, aligned_rect.y];
     let placement = LayoutPlacement {
         parent_x: flow_origin_x + offset[0],
         parent_y: flow_origin_y + offset[1],
@@ -4133,7 +4123,6 @@ fn inline_ifc_root_geometry(
     let mut source_texts = context.take_source_texts();
     let decorations = context.decoration_paint_fragments();
     let line_inputs = context.line_inputs();
-    let content_top_offset = line_inputs.iter().map(|line| line.y).fold(0.0f32, f32::min);
 
     let mut content: Option<InlineIfcPaintRect> = None;
     let merge = |rect: InlineIfcPaintRect, content: &mut Option<InlineIfcPaintRect>| {
@@ -4235,13 +4224,12 @@ fn inline_ifc_root_geometry(
         .map(|rect| {
             (
                 (rect.x + rect.width).max(0.0),
-                (rect.y + rect.height - content_top_offset).max(0.0),
+                (rect.y + rect.height).max(0.0),
             )
         })
         .unwrap_or((0.0, 0.0));
 
     Some(InlineIfcRootGeometry {
-        content_top_offset,
         content_size,
         nodes,
     })
@@ -5158,7 +5146,7 @@ impl Element {
         //    changed. This is what makes dragging a window cheap.
         // 3. Otherwise (first install, or structural/paint change without a
         //    measure): shape from scratch.
-        let (cache_key, children_snapshot, top_offset, content_size, plan_inner_width, plan) =
+        let (cache_key, children_snapshot, content_size, plan_inner_width, plan) =
             if let Some(pending) = self.take_inline_ifc_pending() {
                 // Measure may run several times before place; only the plan
                 // place installs is final.
@@ -5168,7 +5156,6 @@ impl Element {
                 (
                     pending.cache_key,
                     pending.children_snapshot,
-                    pending.content_top_offset,
                     pending.content_size,
                     pending.inner_width,
                     pending.plan,
@@ -5222,14 +5209,9 @@ impl Element {
                     placement.viewport_height,
                     Some(&install),
                 ) {
-                    Some((cache_key, children, top_offset, content_size, plan)) => (
-                        cache_key,
-                        children,
-                        top_offset,
-                        content_size,
-                        rebuild_inner_width,
-                        plan,
-                    ),
+                    Some((cache_key, children, content_size, plan)) => {
+                        (cache_key, children, content_size, rebuild_inner_width, plan)
+                    }
                     None => {
                         self.dirty_flags = self.dirty_flags.union(DirtyPassMask::PAINT);
                         return;
@@ -5243,14 +5225,9 @@ impl Element {
                     placement.viewport_height,
                     None,
                 ) {
-                    Some((cache_key, children, top_offset, content_size, plan)) => (
-                        cache_key,
-                        children,
-                        top_offset,
-                        content_size,
-                        inner_width,
-                        plan,
-                    ),
+                    Some((cache_key, children, content_size, plan)) => {
+                        (cache_key, children, content_size, inner_width, plan)
+                    }
                     None => return,
                 }
             };
@@ -5260,8 +5237,7 @@ impl Element {
             .map(|install| install.installed_nodes)
             .unwrap_or_default();
 
-        let installed_nodes =
-            self.apply_inline_ifc_install_plan(arena, &plan, top_offset, placement);
+        let installed_nodes = self.apply_inline_ifc_install_plan(arena, &plan, placement);
 
         for stale_key in previously_installed {
             if installed_nodes.contains(&stale_key) {
@@ -5273,7 +5249,6 @@ impl Element {
         self.inline_ifc_site_mut().current = Some(Box::new(ElementInlineIfcRootInstall {
             cache_key,
             children_snapshot,
-            content_top_offset: top_offset,
             content_size,
             build_inner_width: plan_inner_width,
             applied_inner_width: inner_width,
@@ -5319,7 +5294,6 @@ impl Element {
                 arena,
                 &install.plan,
                 origins.0 != install.applied_origins.0 || origins.1 != install.applied_origins.1,
-                install.content_top_offset,
                 placement,
                 has_atomic,
                 has_positioned,
@@ -5379,7 +5353,6 @@ impl Element {
     ) -> Option<(
         InlineIfcCacheKey,
         Vec<NodeKey>,
-        f32,
         (f32, f32),
         Vec<InlineIfcNodeInstallOp>,
     )> {
@@ -5402,7 +5375,6 @@ impl Element {
                 return Some((
                     cache_key,
                     self.children.clone(),
-                    installed.content_top_offset,
                     installed.content_size,
                     plan,
                 ));
@@ -5425,7 +5397,6 @@ impl Element {
             root_key,
             inline_ifc_plan_of_same_shape(installed, &candidate.cache_key),
         )?;
-        let top_offset = geometry.content_top_offset;
         let content_size = geometry.content_size;
         let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
         self.inline_ifc_site_mut()
@@ -5434,7 +5405,6 @@ impl Element {
         Some((
             candidate.cache_key,
             self.children.clone(),
-            top_offset,
             content_size,
             plan,
         ))
@@ -5465,7 +5435,6 @@ impl Element {
         arena: &mut NodeArena,
         plan: &[InlineIfcNodeInstallOp],
         moved: bool,
-        top_offset: f32,
         placement: LayoutPlacement,
         has_atomic: bool,
         has_positioned: bool,
@@ -5502,7 +5471,6 @@ impl Element {
                             paint_fragments,
                             origin_x,
                             origin_y,
-                            top_offset,
                             NodeChange::Translation,
                         );
                     }
@@ -5527,7 +5495,6 @@ impl Element {
                             paint_bounds,
                             origin_x,
                             origin_y,
-                            top_offset,
                             NodeChange::Translation,
                         );
                     }
@@ -5538,7 +5505,6 @@ impl Element {
                         flow_origin_y,
                         visual_offset_x,
                         visual_offset_y,
-                        top_offset,
                         placement,
                         atomic.aligned_rect,
                     );
@@ -5576,7 +5542,6 @@ impl Element {
         &mut self,
         arena: &mut NodeArena,
         plan: &[InlineIfcNodeInstallOp],
-        top_offset: f32,
         placement: LayoutPlacement,
     ) -> Vec<NodeKey> {
         let origin_x = self.layout_state.layout_inner_position.x;
@@ -5612,7 +5577,6 @@ impl Element {
                         paint_fragments,
                         origin_x,
                         origin_y,
-                        top_offset,
                         NodeChange::Mutation,
                     );
                     place_inline_ifc_span_absolute_children(arena, *node_key, placement);
@@ -5632,7 +5596,6 @@ impl Element {
                     paint_bounds,
                     origin_x,
                     origin_y,
-                    top_offset,
                     NodeChange::Mutation,
                 ),
                 InlineIfcNodeInstallOp::Atomic { atomic } => {
@@ -5641,7 +5604,6 @@ impl Element {
                         flow_origin_y,
                         visual_offset_x,
                         visual_offset_y,
-                        top_offset,
                         placement,
                         atomic.aligned_rect,
                     );
@@ -5812,12 +5774,10 @@ impl Element {
         // Stash the origin-independent plan so the upcoming place phase
         // reuses this shaping instead of redoing collect + geometry.
         let content_size = geometry.content_size;
-        let top_offset = geometry.content_top_offset;
         let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
         self.inline_ifc_site_mut().pending = Some(Box::new(ElementInlineIfcPendingPlan {
             cache_key: candidate.cache_key,
             children_snapshot: self.children.clone(),
-            content_top_offset: top_offset,
             content_size,
             inner_width,
             plan,
@@ -5848,16 +5808,13 @@ impl Element {
     /// Test diagnostic for the full root-shaped payload before it is split
     /// into source-filtered Text passes.
     #[cfg(test)]
-    pub(crate) fn inline_ifc_root_render_input(
-        &self,
-    ) -> Option<(InlineIfcTextPassPaintInput, f32)> {
+    pub(crate) fn inline_ifc_root_render_input(&self) -> Option<InlineIfcTextPassPaintInput> {
         let install = self.inline_ifc_install()?;
         let context = self.inline_ifc_context(&install.cache_key)?;
-        Some((context.text_pass_paint_input(), install.content_top_offset))
+        Some(context.text_pass_paint_input())
     }
 
-    /// Test diagnostic staging input for the full root payload, with
-    /// content-top normalization applied.
+    /// Test diagnostic staging input for the full root payload.
     #[cfg(test)]
     pub(crate) fn inline_ifc_root_staging_input(
         &self,
@@ -5865,17 +5822,12 @@ impl Element {
     ) -> Option<crate::view::render_pass::text_pass::TextPassPreparedStagingInput> {
         let install = self.inline_ifc_install()?;
         let context = self.inline_ifc_context(&install.cache_key)?;
-        let top_offset = install.content_top_offset;
-        let mut staging_input = inline_ifc_paint_input_to_text_pass_staging_input(
+        Some(inline_ifc_paint_input_to_text_pass_staging_input(
             context.text_pass_paint_input_ref(),
             opacity,
             0,
             1.0,
-        );
-        for staged in &mut staging_input.glyphs {
-            staged.paint.local_pos[1] -= top_offset;
-        }
-        Some(staging_input)
+        ))
     }
 
     /// Takes over the values an Element keeps of what it inherits, where its

@@ -88,7 +88,11 @@ fn fixture(case: u8) -> (NodeArena, Vec<NodeKey>, [f32; 2]) {
     let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
     let (x, y, height) = text_area.caret_screen_position(&arena).unwrap();
     assert!(height > 4.0);
-    let caret = if case == 1 { [9.0, 14.0] } else { [x, y + 2.0] };
+    let caret = if case == 1 {
+        [9.0, 14.0]
+    } else {
+        [x, y + height * 0.5]
+    };
     drop(node);
     let mut stack = vec![root];
     while let Some(key) = stack.pop() {

@@ -1,7 +1,7 @@
 //! Minimal `icu_segmenter` compatibility shim for Parley.
 //!
 //! This crate intentionally implements only the API surface that Parley
-//! 0.11.x uses (`complex-scripts` feature off). It delegates segmentation
+//! 0.12.x uses (`complex-scripts` feature off). It delegates segmentation
 //! to `rfgui-segmenter`, which uses platform text services where available
 //! and Unicode rule fallbacks elsewhere.
 
@@ -22,6 +22,8 @@ fn with_segmenter<R>(f: impl FnOnce(&dyn TextSegmenter) -> R) -> R {
 }
 
 pub mod options {
+    use icu_locale_core::LanguageIdentifier;
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct WordBreakInvariantOptions;
 
@@ -39,18 +41,20 @@ pub mod options {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct LineBreakOptions<'a> {
+        /// Ignored, as is `content_locale`: how strict line breaking is and
+        /// what it takes from the language is up to the platform. RFGUI leaves
+        /// both at what Parley sets by default.
+        pub strictness: Option<LineBreakStrictness>,
         pub word_option: Option<LineBreakWordOption>,
-        // Real icu_segmenter carries `content_locale: Option<&'a
-        // LanguageIdentifier>` here; Parley never sets it, so the shim only
-        // keeps the lifetime alive.
-        _marker: core::marker::PhantomData<&'a ()>,
+        pub content_locale: Option<&'a LanguageIdentifier>,
     }
 
     impl LineBreakOptions<'_> {
         pub const fn default() -> Self {
             Self {
+                strictness: None,
                 word_option: None,
-                _marker: core::marker::PhantomData,
+                content_locale: None,
             }
         }
     }
@@ -59,6 +63,14 @@ pub mod options {
         fn default() -> Self {
             Self::default()
         }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum LineBreakStrictness {
+        Loose,
+        Normal,
+        Strict,
+        Anywhere,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,9 +111,8 @@ impl GraphemeClusterSegmenterBorrowed<'_> {
 
 /// Parley builds one shaping cluster per grapheme segment and counts the
 /// cluster's shaping-relevant chars in a `u8` (`map_len` in
-/// `parley::shape::fill_cluster_in_place`, still unguarded as of parley
-/// 0.11), so a segment with more than 255 chars panics with "attempt to
-/// add with overflow" in debug builds and silently wraps in release.
+/// `parley::shape::fill_cluster_in_place`). Up to 0.11 a segment with more
+/// than 255 chars overflowed it; 0.12 stops counting there.
 /// Real grapheme clusters stay far below this; only pathological input
 /// (thousands of combining marks on one base) reaches it. Splitting such
 /// segments at the boundary level keeps every byte offset intact, unlike

@@ -252,10 +252,27 @@ impl InlineIfcAtomicMeasureConstraints {
     }
 }
 
+/// What a line leaves room for around an atomic box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum InlineIfcAtomicAlign {
+    /// The box has its baseline, this far below its top, on that of the line.
+    /// Without one, its bottom edge is there.
+    Baseline(Option<f32>),
+    /// The box lies anywhere in the line, which is only as high as it.
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum InlineIfcAtomicAlignShapeKey {
+    Baseline(Option<u32>),
+    Line,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InlineIfcMeasuredAtomicBox {
     pub(crate) constraints: InlineIfcAtomicMeasureConstraints,
     pub(crate) measured_size: InlineIfcSize,
+    pub(crate) align: InlineIfcAtomicAlign,
 }
 
 impl InlineIfcMeasuredAtomicBox {
@@ -266,6 +283,19 @@ impl InlineIfcMeasuredAtomicBox {
         Self {
             constraints,
             measured_size,
+            align: InlineIfcAtomicAlign::Baseline(None),
+        }
+    }
+
+    pub(crate) fn with_align(self, align: InlineIfcAtomicAlign) -> Self {
+        Self { align, ..self }
+    }
+
+    /// How far the baseline is below the top of the box.
+    pub(crate) fn baseline(&self) -> f32 {
+        match self.align {
+            InlineIfcAtomicAlign::Baseline(Some(baseline)) => baseline,
+            _ => self.measured_size.height,
         }
     }
 
@@ -393,6 +423,7 @@ pub(crate) enum InlineIfcPaintKeyItem {
 pub(crate) struct InlineIfcAtomicBoxShapeKey {
     pub(crate) measured_width_bits: u32,
     pub(crate) measured_height_bits: u32,
+    pub(crate) align: InlineIfcAtomicAlignShapeKey,
     pub(crate) constraints: InlineIfcAtomicConstraintsShapeKey,
 }
 
@@ -401,6 +432,12 @@ impl InlineIfcAtomicBoxShapeKey {
         Self {
             measured_width_bits: measurement.measurement_width_bits(),
             measured_height_bits: measurement.measurement_height_bits(),
+            align: match measurement.align {
+                InlineIfcAtomicAlign::Baseline(baseline) => {
+                    InlineIfcAtomicAlignShapeKey::Baseline(baseline.map(f32_cache_bits))
+                }
+                InlineIfcAtomicAlign::Line => InlineIfcAtomicAlignShapeKey::Line,
+            },
             constraints: InlineIfcAtomicConstraintsShapeKey::from_constraints(
                 &measurement.constraints,
             ),
@@ -1932,23 +1969,28 @@ impl InlineFormattingContext {
         baseline.is_finite().then_some(baseline)
     }
 
-    /// How far the font reaches above and below a box of `height` that starts
-    /// at `top`. It does where a line is less high than the font, and glyphs
+    /// How far the font reaches above and below a box of `height` around the
+    /// lines. It does where a line is less high than the font, and glyphs
     /// show there too: the line height only says how far lines are apart. A
     /// box that cuts the last line off has nothing below it.
-    pub(crate) fn overhang(&self, top: f32, height: f32) -> [f32; 2] {
+    pub(crate) fn overhang(&self, height: f32) -> [f32; 2] {
         /// A box takes its height from the lines, give or take rounding.
         const TOLERANCE: f32 = 0.01;
         let last = self.layout.len().saturating_sub(1);
         let (Some(first), Some(last)) = (self.layout.get(0), self.layout.get(last)) else {
             return [0.0; 2];
         };
-        let (first, last) = (first.metrics(), last.metrics());
-        let bottom = top + height;
-        let holds_last = last.block_min_coord + last.line_height <= bottom + TOLERANCE;
-        let above = top - (first.baseline - first.ascent);
+        // The line's own metrics are rounded, and may cut a row of pixels off.
+        let reach = |line: &parley::Line<'_, ()>, side: fn(&parley::FontMetrics) -> f32| {
+            line.runs()
+                .map(|run| side(run.font_metrics()))
+                .fold(0.0, f32::max)
+        };
+        let above = reach(&first, |font| font.ascent) - first.metrics().baseline;
+        let metrics = last.metrics();
+        let holds_last = metrics.block_min_coord + metrics.line_height <= height + TOLERANCE;
         let below = if holds_last {
-            last.baseline + last.descent - bottom
+            metrics.baseline + reach(&last, |font| font.descent) - height
         } else {
             0.0
         };
@@ -2228,7 +2270,7 @@ impl InlineFormattingContext {
                 };
 
                 let run = glyph_run.run();
-                let run_metrics = run.metrics();
+                let run_metrics = run.font_metrics();
                 let item_top = line_metrics.baseline - run_metrics.ascent;
                 let item_height = (run_metrics.ascent + run_metrics.descent).max(0.0);
                 let font = run.font();
@@ -2245,19 +2287,18 @@ impl InlineFormattingContext {
                 // A glyph run ends where the style of the run changes. Its
                 // glyphs are read with their clusters, and placed the way
                 // `GlyphRun::positioned_glyphs` does it.
-                let mut glyphs = run
+                let glyphs = run
                     .visual_clusters()
                     .flat_map(|cluster| {
                         let range = cluster.text_range();
-                        cluster.glyphs().map(move |glyph| (glyph, range.clone()))
+                        let style = cluster.style_index();
+                        (cluster.glyphs()).map(move |glyph| (glyph, range.clone(), style))
                     })
-                    .skip(consumed_run.1)
-                    .peekable();
-                let style_index = glyphs.peek().map(|(glyph, _)| glyph.style_index());
+                    .skip(consumed_run.1);
                 let mut offset = glyph_run.offset();
 
-                for (glyph, cluster_range) in
-                    glyphs.take_while(|(glyph, _)| Some(glyph.style_index()) == style_index)
+                for (glyph, cluster_range, _) in
+                    glyphs.take_while(|(_, _, style)| *style == glyph_run.style_index())
                 {
                     consumed_run.1 += 1;
                     let x = glyph.x + offset;
@@ -3761,10 +3802,11 @@ fn build_parley_layout(
         let mut builder = ctx
             .layout
             .ranged_builder(&mut ctx.font, backing_text, 1.0, true);
-        builder.push_default(StyleProperty::FontSize(default_style.font_size.max(1.0)));
-        builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-            default_style.line_height.max(0.1),
-        )));
+        // Parley makes every line at least as high as one of the default style,
+        // as CSS does. Here a line is as high as what is on it: a row of boxes
+        // has no text to leave room for. Each text has a style of its own.
+        builder.push_default(StyleProperty::FontSize(0.0));
+        builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(0.0)));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(
             default_style.font_weight as f32,
         )));
@@ -3812,6 +3854,14 @@ fn build_parley_layout(
                 index: inline_box.insertion_byte,
                 width: inline_box.measurement.measured_size.width,
                 height: inline_box.measurement.measured_size.height,
+                baseline: match inline_box.measurement.align {
+                    InlineIfcAtomicAlign::Baseline(baseline) => baseline,
+                    InlineIfcAtomicAlign::Line => None,
+                },
+                vertical_align: match inline_box.measurement.align {
+                    InlineIfcAtomicAlign::Baseline(_) => parley::VerticalAlign::BASELINE,
+                    InlineIfcAtomicAlign::Line => parley::VerticalAlign::TOP,
+                },
             });
         }
 

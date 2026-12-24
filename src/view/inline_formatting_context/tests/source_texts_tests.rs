@@ -32,7 +32,7 @@ fn expected_texts(context: &InlineFormattingContext) -> BTreeMap<u64, ExpectedTe
                 }
                 let source = context.source_for_byte(cluster.start).unwrap();
                 let style = context.style_at_byte(cluster.start).unwrap();
-                let (ascent, descent) = (run.metrics().ascent, run.metrics().descent);
+                let (ascent, descent) = (run.font_metrics().ascent, run.font_metrics().descent);
                 let shift = inline_vertical_align_offset(
                     style.vertical_align,
                     metrics.block_min_coord,

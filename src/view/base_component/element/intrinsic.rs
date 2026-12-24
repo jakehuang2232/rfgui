@@ -226,17 +226,9 @@ impl Element {
     fn inline_root_first_baseline(&self, arena: &NodeArena) -> Option<f32> {
         let site = self.inline_ifc_layout_call_site.as_ref()?;
         // A measure that reshaped leaves its plan pending until place.
-        let (cache_key, plan, top_offset) = match (site.pending.as_ref(), site.current.as_ref()) {
-            (Some(pending), _) => (
-                &pending.cache_key,
-                &pending.plan,
-                pending.content_top_offset,
-            ),
-            (None, Some(install)) => (
-                &install.cache_key,
-                &install.plan,
-                install.content_top_offset,
-            ),
+        let (cache_key, plan) = match (site.pending.as_ref(), site.current.as_ref()) {
+            (Some(pending), _) => (&pending.cache_key, &pending.plan),
+            (None, Some(install)) => (&install.cache_key, &install.plan),
             (None, None) => return None,
         };
         let context = site.cache.context_for(cache_key)?;
@@ -252,10 +244,10 @@ impl Element {
                 Some(atomic.aligned_rect.y + baseline)
             });
             if let Some(baseline) = boxed {
-                return Some(baseline - top_offset);
+                return Some(baseline);
             }
         }
-        Some(context.first_baseline()? - top_offset)
+        context.first_baseline()
     }
 
     /// The baseline of the first in-flow child that reports one (in a row,

@@ -44,7 +44,7 @@ smol_str = "0.3"
 bitflags = "2"
 slotmap = "1.0"
 smallvec = "1.15"
-parley = { version = "0.11.0", default-features = false, features = ["std"] }
+parley = { version = "0.12.0", default-features = false, features = ["std"] }
 swash = "0.2.7"
 
 [dev-dependencies]

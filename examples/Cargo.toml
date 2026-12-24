@@ -48,7 +48,7 @@ arboard = { version = "3.6.1", optional = true }
 # Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
 # then need no host-side Fontconfig installation for the target architecture.
 [target.'cfg(target_os = "linux")'.dependencies]
-fontique = { version = "0.11", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
+fontique = { version = "0.12", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }

@@ -115,8 +115,11 @@ fn inline_ifc_root_staging_input_starts_at_the_content_top() {
     let element = crate::view::test_support::get_element::<Element>(&arena, parent_key);
     // The installed text keeps its own payload and lines; the root's shaped
     // context must not also keep its glyph, snapshot and caret derivations.
-    assert_eq!(element.inline_ifc_context_holds_derived_caches(), Some(false));
-    let (paint_input, top_offset) = element
+    assert_eq!(
+        element.inline_ifc_context_holds_derived_caches(),
+        Some(false)
+    );
+    let paint_input = element
         .inline_ifc_root_render_input()
         .expect("inline IFC root should expose a render input");
     let staging = element
@@ -125,8 +128,8 @@ fn inline_ifc_root_staging_input_starts_at_the_content_top() {
     assert!(!staging.glyphs.is_empty(), "fixture should stage glyphs");
     for (staged, raw) in staging.glyphs.iter().zip(paint_input.glyphs.iter()) {
         assert!(
-            ((raw.y - top_offset) - staged.paint.local_pos[1]).abs() < 1e-3,
-            "content-top offset must land in paint.local_pos",
+            (raw.y - staged.paint.local_pos[1]).abs() < 1e-3,
+            "staged glyphs must stay where the lines have them",
         );
     }
 }

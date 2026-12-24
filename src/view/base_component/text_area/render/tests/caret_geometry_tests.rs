@@ -7,8 +7,10 @@ fn projection_fallback_caret_start_uses_projection_left_edge() {
     let (x, y, height) = caret_position(&arena, root);
 
     assert!((x - snap.x).abs() < 0.5, "x={x}, snap.x={}", snap.x);
-    assert!((height - snap.height).abs() < 0.01, "height={height}");
+    // The caret is as high as the line, which also holds what the text next to
+    // the box has below the baseline.
     assert!((y - snap.y).abs() < 0.5, "y={y}, snap.y={}", snap.y);
+    assert!(height > snap.height, "height={height}");
 }
 
 #[test]

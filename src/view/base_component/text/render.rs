@@ -31,7 +31,7 @@ impl Text {
             height: self.size.height.max(self.layout_state.layout_size.height),
         };
         let shaped = self.shaped_context.as_ref();
-        let overhang = shaped.map_or([0.0; 2], |shaped| shaped.overhang(0.0, bounds.height));
+        let overhang = shaped.map_or([0.0; 2], |shaped| shaped.overhang(bounds.height));
         (bounds, overhang)
     }
 
