@@ -255,3 +255,4 @@ mod reflow_index_tests;
 mod reflow_cache_tests;
 mod caret_index_tests;
 mod source_carets_tests;
+mod source_texts_tests;

@@ -107,7 +107,8 @@ impl InlineFormattingContext {
     }
 
     fn compute_caret_extents(&self) -> Vec<InlineIfcCaretExtent> {
-        let mut candidates = Vec::new();
+        // Two for each glyph, and the ends of the lines.
+        let mut candidates = Vec::with_capacity(self.glyph_boxes().len() * 2 + 4);
         self.visit_caret_candidates(|candidate| {
             let source = match candidate.placed {
                 Some(placed) => Some(placed.source),

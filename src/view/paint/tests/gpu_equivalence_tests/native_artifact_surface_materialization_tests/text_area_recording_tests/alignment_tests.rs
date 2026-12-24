@@ -60,7 +60,7 @@ fn assert_pixels(
     let mut expected = Vec::new();
     for segment in &package.source_segments {
         for (index, text) in package.ifc.source_text_line_rects(segment.source) {
-            let line = lines[index];
+            let line = lines[*index];
             let y = match align {
                 VerticalAlign::Top => line.y,
                 VerticalAlign::Middle => line.y + (line.height - text.height) / 2.0,

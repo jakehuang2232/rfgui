@@ -111,7 +111,7 @@ fn projected_text_aligns_once_within_each_visual_line() {
                         );
                     }
                     for (fragment, (line_index, rect)) in fragments.iter().zip(shaped) {
-                        let line = lines[line_index];
+                        let line = lines[*line_index];
                         let expected_y = match align {
                             VerticalAlign::Top | VerticalAlign::Baseline => line.y,
                             VerticalAlign::Middle => line.y + (line.height - rect.height) / 2.0,

@@ -20,9 +20,12 @@ use crate::view::font_system::with_shared_parley_context;
 
 mod caret_index;
 mod source_carets;
+mod source_texts;
 
 pub(crate) use source_carets::InlineIfcSourceCarets;
 use source_carets::{InlineIfcCaretCandidate, InlineIfcCaretExtent, InlineIfcPlacedCaret};
+pub(crate) use source_texts::InlineIfcSourceTexts;
+use source_texts::{BySource, InlineIfcGlyphBox};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InlineIfcSourceId(pub(crate) u64);
@@ -812,7 +815,6 @@ pub(crate) struct InlineIfcDecorationFragment {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InlineIfcGlyphItem {
     pub(crate) line_index: usize,
-    pub(crate) run_index: usize,
     pub(crate) source: InlineIfcSourceId,
     pub(crate) cluster_range: Range<usize>,
     pub(crate) glyph_id: u32,
@@ -830,17 +832,28 @@ pub(crate) struct InlineIfcGlyphItem {
 /// A glyph of the shaped layout while it is visited.
 struct VisitedGlyph<'a> {
     line_index: usize,
-    run_index: usize,
     source: InlineIfcSourceId,
+    /// Bytes from the glyph to where another source or style takes over.
+    same_source_bytes: usize,
     cluster_range: Range<usize>,
     glyph_id: u32,
     x: f32,
     y: f32,
     advance: f32,
+    /// The ascent and descent of the font around the aligned baseline.
+    top: f32,
+    bottom: f32,
     font_size: f32,
     font: &'a FontData,
     normalized_coords_hash: u64,
     style: &'a InlineIfcStyle,
+}
+
+/// Bytes of the backing text that share their source and style.
+struct ResolvedBytes<'a> {
+    bytes: Range<usize>,
+    source: Option<InlineIfcSourceId>,
+    style: Option<&'a InlineIfcStyle>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -868,6 +881,17 @@ impl InlineIfcTextPaintBatchKey {
             brush: glyph.style.brush,
             font_data_id: glyph.font_data_id,
             font_index: glyph.font_index,
+            normalized_coords_hash: glyph.normalized_coords_hash,
+            font_size_bits: glyph.font_size.to_bits(),
+            font_weight: glyph.style.font_weight,
+        }
+    }
+
+    fn of_visited(glyph: &VisitedGlyph<'_>) -> Self {
+        Self {
+            brush: glyph.style.brush,
+            font_data_id: glyph.font.data.id(),
+            font_index: glyph.font.index,
             normalized_coords_hash: glyph.normalized_coords_hash,
             font_size_bits: glyph.font_size.to_bits(),
             font_weight: glyph.style.font_weight,
@@ -1452,55 +1476,6 @@ pub(crate) struct InlineIfcTextLayoutSnapshot {
     pub(crate) decorations: Vec<InlineIfcDecorationPaintFragment>,
 }
 
-impl InlineIfcTextLayoutSnapshot {
-    /// The paint payload of `source`: only the lines holding its glyphs, and
-    /// no decorations.
-    fn text_pass_paint_input_for(&self, source: InlineIfcSourceId) -> InlineIfcTextPassPaintInput {
-        let kept = |line: &InlineIfcTextLine| {
-            let glyphs = line.glyphs.iter();
-            glyphs.filter(|glyph| glyph.source == source).count()
-        };
-        let mut lines = Vec::with_capacity(self.lines.iter().filter(|line| kept(line) > 0).count());
-        let mut glyphs = Vec::with_capacity(self.lines.iter().map(kept).sum());
-        let mut batches = Vec::new();
-        for line in self.lines.iter().filter(|line| kept(line) > 0) {
-            let line_position = lines.len() as u32;
-            lines.push(InlineIfcTextPassLineInput {
-                line_index: line.line_index,
-                x: line.x,
-                y: line.y,
-                width: line.width,
-                height: line.height,
-                baseline: line.baseline,
-                range: line.range.clone(),
-            });
-            for glyph in line.glyphs.iter().filter(|glyph| glyph.source == source) {
-                let font_data = glyph.font_data.as_ref();
-                glyphs.push(InlineIfcTextPassGlyphInput {
-                    glyph_id: glyph.glyph_id,
-                    // Parley positioned glyphs are absolute in layout space
-                    // (alignment shift included); line.x must not be added
-                    // again or aligned lines paint double-shifted.
-                    x: glyph.x,
-                    y: glyph.y,
-                    advance: glyph.advance,
-                    cluster_start: glyph.cluster_range.start as u32,
-                    cluster_end: glyph.cluster_range.end as u32,
-                    line: line_position,
-                    batch: batch_of_glyph(&mut batches, source, glyph.batch_key, font_data),
-                });
-            }
-        }
-
-        InlineIfcTextPassPaintInput {
-            lines,
-            glyphs,
-            batches: into_exact_vec(batches),
-            decorations: Vec::new(),
-        }
-    }
-}
-
 fn line_input(line_index: usize, line: &parley::Line<'_, ()>) -> InlineIfcTextPassLineInput {
     let metrics = line.metrics();
     InlineIfcTextPassLineInput {
@@ -1520,7 +1495,7 @@ fn batch_of_glyph(
     batches: &mut Vec<InlineIfcTextPassBatchInput>,
     source: InlineIfcSourceId,
     batch_key: InlineIfcTextPaintBatchKey,
-    font_data: Option<&FontData>,
+    font_data: &FontData,
 ) -> u32 {
     let shares = |batch: &InlineIfcTextPassBatchInput| {
         batch.source == source && batch.batch_key == batch_key
@@ -1533,7 +1508,7 @@ fn batch_of_glyph(
             batches.push(InlineIfcTextPassBatchInput {
                 source,
                 batch_key,
-                font_data: font_data.cloned(),
+                font_data: Some(font_data.clone()),
             });
             batches.len() - 1
         }),
@@ -1541,7 +1516,7 @@ fn batch_of_glyph(
     batch as u32
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct InlineIfcTextPassPaintInput {
     pub(crate) lines: Vec<InlineIfcTextPassLineInput>,
     pub(crate) glyphs: Vec<InlineIfcTextPassGlyphInput>,
@@ -1551,6 +1526,24 @@ pub(crate) struct InlineIfcTextPassPaintInput {
 }
 
 impl InlineIfcTextPassPaintInput {
+    /// Adds `glyph`, which is on the payload's line at index `line`.
+    fn push_glyph(&mut self, glyph: &VisitedGlyph<'_>, line: u32) {
+        let batch_key = InlineIfcTextPaintBatchKey::of_visited(glyph);
+        self.glyphs.push(InlineIfcTextPassGlyphInput {
+            glyph_id: glyph.glyph_id,
+            // Parley positioned glyphs are absolute in layout space
+            // (alignment shift included); line.x must not be added
+            // again or aligned lines paint double-shifted.
+            x: glyph.x,
+            y: glyph.y,
+            advance: glyph.advance,
+            cluster_start: glyph.cluster_range.start as u32,
+            cluster_end: glyph.cluster_range.end as u32,
+            line,
+            batch: batch_of_glyph(&mut self.batches, glyph.source, batch_key, glyph.font),
+        });
+    }
+
     pub(crate) fn batch_of(
         &self,
         glyph: &InlineIfcTextPassGlyphInput,
@@ -1786,6 +1779,11 @@ pub(crate) struct InlineFormattingContext {
     // list and the snapshot are computed lazily once and reused.
     glyph_items_cache: std::cell::OnceCell<Vec<InlineIfcGlyphItem>>,
     snapshot_cache: std::cell::OnceCell<InlineIfcTextLayoutSnapshot>,
+    /// Where each glyph is, without its font and style. Layout reads the
+    /// rects, carets and decorations of every text from it.
+    glyph_boxes_cache: std::cell::OnceCell<Vec<InlineIfcGlyphBox>>,
+    /// Payloads read along with the glyph boxes that nobody took yet.
+    source_texts: std::cell::Cell<Option<InlineIfcSourceTexts>>,
     /// How far the carets reach per line and source, for layout.
     caret_extents_cache: std::cell::OnceCell<Vec<InlineIfcCaretExtent>>,
     // Build the indexed cluster geometry and whole-layout stop set once;
@@ -1801,8 +1799,7 @@ pub(crate) struct InlineFormattingContext {
     /// which made per-segment callers (TextArea child placement) O(n²).
     source_line_rects_cache:
         std::cell::OnceCell<HashMap<InlineIfcSourceId, Vec<InlineIfcPaintRect>>>,
-    source_text_line_rects_cache:
-        std::cell::OnceCell<HashMap<InlineIfcSourceId, Vec<(usize, InlineIfcPaintRect)>>>,
+    source_text_line_rects_cache: std::cell::OnceCell<BySource<Vec<(usize, InlineIfcPaintRect)>>>,
     /// Atomic box placements grouped by source, built in one pass over the
     /// laid-out items. Per-source queries used to rescan every line item,
     /// and paint validation asks once per atomic child.
@@ -1888,6 +1885,8 @@ impl InlineFormattingContext {
             shaped,
             glyph_items_cache: std::cell::OnceCell::new(),
             snapshot_cache: std::cell::OnceCell::new(),
+            glyph_boxes_cache: std::cell::OnceCell::new(),
+            source_texts: std::cell::Cell::new(None),
             caret_extents_cache: std::cell::OnceCell::new(),
             caret_stops_cache: std::cell::OnceCell::new(),
             caret_index_cache: std::cell::OnceCell::new(),
@@ -1974,6 +1973,7 @@ impl InlineFormattingContext {
     pub(crate) fn holds_derived_caches_for_test(&self) -> bool {
         self.glyph_items_cache.get().is_some()
             || self.snapshot_cache.get().is_some()
+            || self.glyph_boxes_cache.get().is_some()
             || self.caret_extents_cache.get().is_some()
             || self.caret_stops_cache.get().is_some()
             || self.caret_index_cache.get().is_some()
@@ -1983,6 +1983,8 @@ impl InlineFormattingContext {
     fn clear_derived_caches(&mut self) {
         self.glyph_items_cache.take();
         self.snapshot_cache.take();
+        self.glyph_boxes_cache.take();
+        self.source_texts.take();
         self.caret_extents_cache.take();
         self.caret_stops_cache.take();
         self.caret_index_cache.take();
@@ -2084,22 +2086,11 @@ impl InlineFormattingContext {
         {
             return fragments;
         }
-        let glyphs = self.glyph_items_ref();
         let inline_boxes = self.inline_box_placements();
-        let mut run_metrics = HashMap::<usize, (f32, f32)>::new();
-        for line in self.layout.lines() {
-            for item in line.items() {
-                let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                    continue;
-                };
-                let run = glyph_run.run();
-                let metrics = run.metrics();
-                run_metrics.insert(run.index(), (metrics.ascent, metrics.descent));
-            }
-        }
         for (line_index, line) in self.layout.lines().enumerate() {
             let line_range = line.text_range();
             let metrics = line.metrics();
+            let line_glyphs = self.glyph_boxes_of_line(line_index);
             for source in self
                 .source_ranges
                 .iter()
@@ -2135,29 +2126,12 @@ impl InlineFormattingContext {
                 };
 
                 if start < end {
-                    for glyph in glyphs.iter().filter(|glyph| {
-                        glyph.line_index == line_index
-                            && glyph.cluster_range.start < source.range.end
-                            && glyph.cluster_range.end > source.range.start
+                    for glyph in line_glyphs.iter().filter(|glyph| {
+                        (glyph.cluster_start as usize) < source.range.end
+                            && glyph.cluster_end as usize > source.range.start
                     }) {
-                        include(glyph.x, glyph.x + glyph.advance.max(0.0));
-                        let (ascent, descent) = run_metrics
-                            .get(&glyph.run_index)
-                            .copied()
-                            .unwrap_or((glyph.font_size * 0.88, glyph.font_size * 0.2));
-                        let item_top = metrics.baseline - ascent;
-                        let item_height = (ascent + descent).max(0.0);
-                        let vertical_offset = inline_vertical_align_offset(
-                            glyph.style.vertical_align,
-                            metrics.block_min_coord,
-                            metrics.line_height,
-                            item_top,
-                            item_height,
-                        );
-                        include_vertical(
-                            item_top + vertical_offset,
-                            item_top + vertical_offset + item_height,
-                        );
+                        include(glyph.left, glyph.right.max(glyph.left));
+                        include_vertical(glyph.top, glyph.bottom);
                     }
                 }
 
@@ -2213,7 +2187,6 @@ impl InlineFormattingContext {
         self.visit_glyphs(|glyph| {
             output.push(InlineIfcGlyphItem {
                 line_index: glyph.line_index,
-                run_index: glyph.run_index,
                 source: glyph.source,
                 cluster_range: glyph.cluster_range,
                 glyph_id: glyph.glyph_id,
@@ -2238,13 +2211,17 @@ impl InlineFormattingContext {
             .lines()
             .map(|line| line.text_range())
             .collect::<Vec<_>>();
+        // Source and style of the last glyph, and the bytes they reach over.
+        let mut resolved: Option<ResolvedBytes<'_>> = None;
         for (line_index, line) in self.layout.lines().enumerate() {
             let trailing_wrap_whitespace_start = line_ranges
                 .get(line_index)
                 .cloned()
                 .filter(|_| self.is_soft_wrap_after(&line_ranges, line_index))
                 .and_then(|range| self.trailing_whitespace_start(range));
-            let mut consumed_glyphs_by_run = HashMap::<usize, usize>::new();
+            let line_metrics = line.metrics();
+            // The glyph runs of one run follow each other.
+            let mut consumed_run = (usize::MAX, 0);
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                     continue;
@@ -2252,39 +2229,49 @@ impl InlineFormattingContext {
 
                 let run = glyph_run.run();
                 let run_metrics = run.metrics();
-                let line_metrics = line.metrics();
                 let item_top = line_metrics.baseline - run_metrics.ascent;
                 let item_height = (run_metrics.ascent + run_metrics.descent).max(0.0);
                 let font = run.font();
+                let font_size = run.font_size();
                 let normalized_coords = run.normalized_coords();
                 let normalized_coords_hash = if normalized_coords.is_empty() {
                     0
                 } else {
                     hash_inline_ifc_value(&normalized_coords)
                 };
-                let run_index = run.index();
-                let glyph_count = glyph_run.glyphs().count();
-                let start_glyph = *consumed_glyphs_by_run.get(&run_index).unwrap_or(&0);
-                consumed_glyphs_by_run.insert(run_index, start_glyph + glyph_count);
-                let cluster_ranges = run
+                if consumed_run.0 != run.index() {
+                    consumed_run = (run.index(), 0);
+                }
+                // A glyph run ends where the style of the run changes. Its
+                // glyphs are read with their clusters, and placed the way
+                // `GlyphRun::positioned_glyphs` does it.
+                let mut glyphs = run
                     .visual_clusters()
                     .flat_map(|cluster| {
                         let range = cluster.text_range();
-                        cluster.glyphs().map(move |_| range.clone())
+                        cluster.glyphs().map(move |glyph| (glyph, range.clone()))
                     })
-                    .skip(start_glyph)
-                    .take(glyph_count);
+                    .skip(consumed_run.1)
+                    .peekable();
+                let style_index = glyphs.peek().map(|(glyph, _)| glyph.style_index());
+                let mut offset = glyph_run.offset();
 
-                for (glyph, cluster_range) in glyph_run.positioned_glyphs().zip(cluster_ranges) {
+                for (glyph, cluster_range) in
+                    glyphs.take_while(|(glyph, _)| Some(glyph.style_index()) == style_index)
+                {
+                    consumed_run.1 += 1;
+                    let x = glyph.x + offset;
+                    offset += glyph.advance;
                     if trailing_wrap_whitespace_start
                         .is_some_and(|start| cluster_range.start >= start)
                     {
                         continue;
                     }
-                    let Some(source) = self.source_for_byte(cluster_range.start) else {
-                        continue;
+                    let resolved = match &resolved {
+                        Some(resolved) if resolved.bytes.contains(&cluster_range.start) => resolved,
+                        _ => resolved.insert(self.resolve_bytes_around(cluster_range.start)),
                     };
-                    let Some(style) = self.style_at_byte(cluster_range.start) else {
+                    let (Some(source), Some(style)) = (resolved.source, resolved.style) else {
                         continue;
                     };
                     let vertical_offset = inline_vertical_align_offset(
@@ -2294,22 +2281,48 @@ impl InlineFormattingContext {
                         item_top,
                         item_height,
                     );
+                    let top = item_top + vertical_offset;
                     visit(VisitedGlyph {
                         line_index,
-                        run_index,
                         source,
+                        same_source_bytes: resolved.bytes.end - cluster_range.start,
                         cluster_range,
                         glyph_id: glyph.id,
-                        x: glyph.x,
-                        y: glyph.y + vertical_offset,
+                        x,
+                        y: glyph.y + glyph_run.baseline() + vertical_offset,
                         advance: glyph.advance,
-                        font_size: run.font_size(),
+                        top,
+                        bottom: top + item_height,
+                        font_size,
                         font,
                         normalized_coords_hash,
                         style,
                     });
                 }
             }
+        }
+    }
+
+    /// The source and style of `byte_index`, with the bytes around it no
+    /// range starts or ends in, so that they have the same ones.
+    fn resolve_bytes_around(&self, byte_index: usize) -> ResolvedBytes<'_> {
+        let sources = self.source_ranges.iter().map(|source| &source.range);
+        let styles = self.style_ranges.iter().map(|style| &style.range);
+        let mut bytes = 0..usize::MAX;
+        for edge in sources
+            .chain(styles)
+            .flat_map(|range| [range.start, range.end])
+        {
+            if edge <= byte_index {
+                bytes.start = bytes.start.max(edge);
+            } else {
+                bytes.end = bytes.end.min(edge);
+            }
+        }
+        ResolvedBytes {
+            bytes,
+            source: self.source_for_byte(byte_index),
+            style: self.style_at_byte(byte_index),
         }
     }
 
@@ -2361,47 +2374,43 @@ impl InlineFormattingContext {
     }
 
     fn compute_text_layout_snapshot(&self) -> InlineIfcTextLayoutSnapshot {
-        let glyph_items = self.glyph_items_ref();
         let inline_boxes = self
             .inline_box_placements()
             .into_iter()
             .filter(|placement| placement.role == InlineIfcInlineBoxRole::Atomic)
             .collect::<Vec<_>>();
         let decorations = self.decoration_paint_fragments();
-        let mut lines = Vec::new();
-
-        for (line_index, line) in self.layout.lines().enumerate() {
-            let first_glyph = glyph_items.partition_point(|glyph| glyph.line_index < line_index);
-            let end_glyph = glyph_items.partition_point(|glyph| glyph.line_index <= line_index);
-            let glyphs = glyph_items[first_glyph..end_glyph]
-                .iter()
-                .map(|glyph| InlineIfcTextGlyph {
-                    source: glyph.source,
-                    cluster_range: glyph.cluster_range.clone(),
-                    glyph_id: glyph.glyph_id,
-                    x: glyph.x,
-                    y: glyph.y,
-                    advance: glyph.advance,
-                    font_size: glyph.font_size,
-                    font_data: glyph.font_data.clone(),
-                    font_data_id: glyph.font_data_id,
-                    font_index: glyph.font_index,
-                    normalized_coords_hash: glyph.normalized_coords_hash,
-                    batch_key: InlineIfcTextPaintBatchKey::from_glyph(glyph),
-                })
-                .collect();
-
-            let line = line_input(line_index, &line);
-            lines.push(InlineIfcTextLine {
-                line_index,
+        let mut lines = (self.line_inputs().into_iter())
+            .map(|line| InlineIfcTextLine {
+                line_index: line.line_index,
                 x: line.x,
                 y: line.y,
                 width: line.width,
                 height: line.height,
                 baseline: line.baseline,
                 range: line.range,
-                glyphs,
+                glyphs: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        self.visit_glyphs(|glyph| {
+            let batch_key = InlineIfcTextPaintBatchKey::of_visited(&glyph);
+            lines[glyph.line_index].glyphs.push(InlineIfcTextGlyph {
+                source: glyph.source,
+                cluster_range: glyph.cluster_range,
+                glyph_id: glyph.glyph_id,
+                x: glyph.x,
+                y: glyph.y,
+                advance: glyph.advance,
+                font_size: glyph.font_size,
+                font_data: Some(glyph.font.clone()),
+                font_data_id: batch_key.font_data_id,
+                font_index: batch_key.font_index,
+                normalized_coords_hash: glyph.normalized_coords_hash,
+                batch_key,
             });
+        });
+        for line in &mut lines {
+            line.glyphs = into_exact_vec(std::mem::take(&mut line.glyphs));
         }
 
         InlineIfcTextLayoutSnapshot {
@@ -2415,19 +2424,6 @@ impl InlineFormattingContext {
         self.text_pass_paint_input_ref().clone()
     }
 
-    /// The payload of one source, built from the snapshot. Inline roots
-    /// keep these per-source payloads; memoizing the whole-root payload too
-    /// would keep a second copy of every glyph for the context's lifetime.
-    pub(crate) fn text_pass_paint_input_for_source(
-        &self,
-        source: InlineIfcSourceId,
-    ) -> Arc<InlineIfcTextPassPaintInput> {
-        Arc::new(
-            self.text_layout_snapshot_ref()
-                .text_pass_paint_input_for(source),
-        )
-    }
-
     /// Memoized paint payload. Built when a text of this shaped context is
     /// first recorded; every paint frame after that borrows it.
     pub(crate) fn text_pass_paint_input_ref(&self) -> &InlineIfcTextPassPaintInput {
@@ -2438,36 +2434,15 @@ impl InlineFormattingContext {
     /// Reads the shaped layout: the snapshot, which only hit tests and carets
     /// need, would stay for as long as this context does.
     fn compute_text_pass_paint_input(&self) -> InlineIfcTextPassPaintInput {
-        let lines = self.layout.lines().enumerate();
-        let lines = lines.map(|(index, line)| line_input(index, &line));
-        let mut glyphs = Vec::new();
-        let mut batches = Vec::new();
-        self.visit_glyphs(|glyph| {
-            let batch_key = InlineIfcTextPaintBatchKey {
-                brush: glyph.style.brush,
-                font_data_id: glyph.font.data.id(),
-                font_index: glyph.font.index,
-                normalized_coords_hash: glyph.normalized_coords_hash,
-                font_size_bits: glyph.font_size.to_bits(),
-                font_weight: glyph.style.font_weight,
-            };
-            glyphs.push(InlineIfcTextPassGlyphInput {
-                glyph_id: glyph.glyph_id,
-                x: glyph.x,
-                y: glyph.y,
-                advance: glyph.advance,
-                cluster_start: glyph.cluster_range.start as u32,
-                cluster_end: glyph.cluster_range.end as u32,
-                line: glyph.line_index as u32,
-                batch: batch_of_glyph(&mut batches, glyph.source, batch_key, Some(glyph.font)),
-            });
-        });
-        InlineIfcTextPassPaintInput {
-            lines: into_exact_vec(lines.collect()),
-            glyphs: into_exact_vec(glyphs),
-            batches: into_exact_vec(batches),
+        let mut input = InlineIfcTextPassPaintInput {
+            lines: self.line_inputs(),
             decorations: self.decoration_paint_fragments(),
-        }
+            ..Default::default()
+        };
+        self.visit_glyphs(|glyph| input.push_glyph(&glyph, glyph.line_index as u32));
+        input.glyphs = into_exact_vec(input.glyphs);
+        input.batches = into_exact_vec(input.batches);
+        input
     }
 
     /// Measured content size matching the legacy text engine's formula:
@@ -2558,6 +2533,9 @@ impl InlineFormattingContext {
 
     pub(crate) fn inline_box_placements(&self) -> Vec<InlineIfcInlineBoxPlacement> {
         let mut placements = Vec::new();
+        if self.inline_boxes.is_empty() {
+            return placements;
+        }
         for (line_index, line) in self.layout.lines().enumerate() {
             for item in line.items() {
                 if let PositionedLayoutItem::InlineBox(inline_box) = item {
@@ -2733,123 +2711,11 @@ impl InlineFormattingContext {
         })
     }
 
-    /// Per-line rects of `source`'s text where `y`/`height` track the text
-    /// box (parley run ascent/descent above and below the baseline) rather
-    /// than the full line box, so a Text node owned by a unified root
-    /// reports the position its glyphs actually paint at. Returns
-    /// `(line_index, rect)` pairs in IFC content coordinates.
-    pub(crate) fn source_text_line_rects(
-        &self,
-        source: InlineIfcSourceId,
-    ) -> Vec<(usize, InlineIfcPaintRect)> {
-        self.source_text_line_rects_map()
-            .get(&source)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// One glyph pass building every source's per-line text-box rects at
-    /// once; see `source_line_rects_map` for why.
-    fn source_text_line_rects_map(
-        &self,
-    ) -> &HashMap<InlineIfcSourceId, Vec<(usize, InlineIfcPaintRect)>> {
-        self.source_text_line_rects_cache.get_or_init(|| {
-            // Map run index → (ascent, descent) so we can size the text box
-            // off the actual font metrics parley used for each run.
-            let mut run_metrics: HashMap<usize, (f32, f32)> = HashMap::new();
-            for line in self.layout.lines() {
-                for item in line.items() {
-                    let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                        continue;
-                    };
-                    let run = glyph_run.run();
-                    let metrics = run.metrics();
-                    run_metrics.insert(run.index(), (metrics.ascent, metrics.descent));
-                }
-            }
-
-            // glyph_items carries the per-glyph source (innermost,
-            // nesting-aware) and run index, plus the baseline-relative
-            // line geometry.
-            let glyphs = self.glyph_items_ref();
-            let line_metrics: Vec<(f32, f32, f32)> = self
-                .layout
-                .lines()
-                .map(|line| {
-                    let metrics = line.metrics();
-                    (
-                        metrics.block_min_coord,
-                        metrics.line_height,
-                        metrics.baseline,
-                    )
-                })
-                .collect();
-            let mut by_source: HashMap<
-                InlineIfcSourceId,
-                std::collections::BTreeMap<usize, (f32, f32, f32, f32)>,
-            > = HashMap::new();
-            for glyph in glyphs.iter() {
-                // Positioned glyph x is absolute (alignment offset included).
-                let left = glyph.x;
-                let right = left + glyph.advance;
-                let (ascent, descent) = run_metrics
-                    .get(&glyph.run_index)
-                    .copied()
-                    .unwrap_or((glyph.font_size * 0.88, glyph.font_size * 0.2));
-                let entry = by_source
-                    .entry(glyph.source)
-                    .or_default()
-                    .entry(glyph.line_index)
-                    .or_insert((f32::MAX, f32::MIN, f32::MAX, f32::MIN));
-                entry.0 = entry.0.min(left);
-                entry.1 = entry.1.max(right);
-                let (line_top, line_height, baseline) = line_metrics
-                    .get(glyph.line_index)
-                    .copied()
-                    .unwrap_or((0.0, ascent + descent, ascent));
-                let item_top = baseline - ascent;
-                let item_height = (ascent + descent).max(0.0);
-                let vertical_offset = inline_vertical_align_offset(
-                    glyph.style.vertical_align,
-                    line_top,
-                    line_height,
-                    item_top,
-                    item_height,
-                );
-                entry.2 = entry.2.min(item_top + vertical_offset);
-                entry.3 = entry.3.max(item_top + vertical_offset + item_height);
-            }
-
-            by_source
-                .into_iter()
-                .map(|(source, by_line)| {
-                    let rects = by_line
-                        .into_iter()
-                        .filter_map(|(line_index, (left, right, top, bottom))| {
-                            if right <= left || bottom <= top {
-                                return None;
-                            }
-                            Some((
-                                line_index,
-                                InlineIfcPaintRect {
-                                    x: left,
-                                    y: top,
-                                    width: right - left,
-                                    height: (bottom - top).max(1.0),
-                                },
-                            ))
-                        })
-                        .collect();
-                    (source, rects)
-                })
-                .collect()
-        })
-    }
-
     pub(crate) fn element_package_distributor(
         &self,
         input: InlineIfcElementPackageDistributionInput,
     ) -> InlineIfcElementPackageDistributor {
+        self.prepare_source_texts();
         let decoration_fragments = self.decoration_paint_fragments();
         let mut packages_by_source =
             HashMap::<InlineIfcSourceId, InlineIfcDistributedElementPackages>::new();
@@ -2960,15 +2826,11 @@ impl InlineFormattingContext {
         let line_index = self.line_index_for_cursor_y(rect.y)?;
         let source = self.source_for_caret_byte(byte_index, affinity)?;
         let style = self.style_for_caret_byte(byte_index).cloned();
-        let (y, height) = self
-            .source_text_line_rects_map()
-            .get(&source)
-            .and_then(|rects| {
-                rects
-                    .binary_search_by_key(&line_index, |(index, _)| *index)
-                    .ok()
-                    .map(|index| &rects[index])
-            })
+        let rects = self.source_text_line_rects(source);
+        let (y, height) = rects
+            .binary_search_by_key(&line_index, |(index, _)| *index)
+            .ok()
+            .map(|index| &rects[index])
             .map(|(_, rect)| (rect.y, rect.height))
             .unwrap_or((rect.y, rect.height.max(1.0)));
         Some(InlineIfcCaretGeometry {
@@ -2995,7 +2857,6 @@ impl InlineFormattingContext {
 
     /// Lists every place a caret stop may be at, line by line in visual order.
     fn visit_caret_candidates(&self, mut visit: impl FnMut(InlineIfcCaretCandidate)) {
-        let glyphs = self.glyph_items_ref();
         let inline_box_placements = self
             .inline_box_placements()
             .into_iter()
@@ -3037,26 +2898,23 @@ impl InlineFormattingContext {
                 placed: None,
             });
 
-            let first_glyph = glyphs.partition_point(|glyph| glyph.line_index < line_index);
-            for glyph in glyphs[first_glyph..]
-                .iter()
-                .take_while(|glyph| glyph.line_index == line_index)
-            {
+            for glyph in self.glyph_boxes_of_line(line_index) {
+                let cluster_range = glyph.cluster_start as usize..glyph.cluster_end as usize;
                 visit(InlineIfcCaretCandidate {
                     line_index,
-                    byte_index: glyph.cluster_range.start,
+                    byte_index: cluster_range.start,
                     affinity: InlineIfcCaretAffinity::Downstream,
-                    is_line_head: glyph.cluster_range.start == line_range.start,
+                    is_line_head: cluster_range.start == line_range.start,
                     is_line_tail: false,
                     is_soft_wrap_boundary: false,
                     placed: None,
                 });
                 visit(InlineIfcCaretCandidate {
                     line_index,
-                    byte_index: glyph.cluster_range.end,
+                    byte_index: cluster_range.end,
                     affinity: InlineIfcCaretAffinity::Upstream,
                     is_line_head: false,
-                    is_line_tail: glyph.cluster_range.end == line_range.end,
+                    is_line_tail: cluster_range.end == line_range.end,
                     is_soft_wrap_boundary: false,
                     placed: None,
                 });
@@ -3241,9 +3099,9 @@ impl InlineFormattingContext {
                 let right = (start_cursor.x0 as f32).max(end_cursor.x0 as f32);
                 let text_rect = self
                     .source_text_line_rects(source_range.source)
-                    .into_iter()
+                    .iter()
                     .find(|(index, _)| *index == line_index)
-                    .map(|(_, rect)| rect);
+                    .map(|(_, rect)| *rect);
                 rects.push(InlineIfcSelectionRect {
                     line_index,
                     source: source_range.source,

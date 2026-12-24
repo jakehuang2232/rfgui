@@ -43,7 +43,7 @@ use crate::view::inline_formatting_context::{
     InlineIfcElementRootSourceBuilder, InlineIfcIntrinsicSize, InlineIfcItem,
     InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcPercentBase, InlineIfcSize,
     InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle,
-    InlineIfcTextLayoutSnapshot, InlineIfcTextPassPaintInput,
+    InlineIfcTextPassLineInput, InlineIfcTextPassPaintInput,
 };
 #[cfg(test)]
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
@@ -3996,7 +3996,7 @@ enum InlineIfcRootNodeGeometryKind {
 /// Where the shaped inline box of `node_key` sits on its line, aligned.
 fn inline_ifc_atomic_install(
     context: &InlineFormattingContext,
-    snapshot: &InlineIfcTextLayoutSnapshot,
+    lines: &[InlineIfcTextPassLineInput],
     node_key: NodeKey,
     element: &dyn ElementTrait,
     source: InlineIfcSourceId,
@@ -4004,7 +4004,7 @@ fn inline_ifc_atomic_install(
     let package = context.atomic_box_placement_package(source);
     let placement = exact_inline_ifc_atomic_placement(&package, source)?;
     let vertical_align = inline_atomic_vertical_align(element);
-    let line = snapshot.lines.get(placement.line_index)?;
+    let line = lines.get(placement.line_index)?;
     let mut aligned_rect = placement.rect;
     let item_height = aligned_rect.height.max(0.0);
     let align_offset = baseline_cross_offset(
@@ -4088,13 +4088,13 @@ fn kept_inline_ifc_text_plan(
 /// glyphs, which fall back to the bounds of the lines.
 fn inline_ifc_text_node_geometry(
     context: &InlineFormattingContext,
-    snapshot: &InlineIfcTextLayoutSnapshot,
+    lines: &[InlineIfcTextPassLineInput],
     source: InlineIfcSourceId,
 ) -> (Arc<[TextIfcOwnedLine]>, InlineIfcPaintRect) {
-    let lines = text_ifc_owned_lines_for_source(context, snapshot, source);
+    let lines = text_ifc_owned_lines_for_source(context, lines, source);
     let glyph_rects = context
         .source_text_line_rects(source)
-        .into_iter()
+        .iter()
         .map(|(_, rect)| crate::ui::Rect {
             x: rect.x,
             y: rect.y,
@@ -4147,12 +4147,10 @@ fn inline_ifc_root_geometry(
             _ => None,
         })
         .peekable();
-    let snapshot = context.text_layout_snapshot_ref();
-    let content_top_offset = snapshot
-        .lines
-        .iter()
-        .map(|line| line.y)
-        .fold(0.0f32, f32::min);
+    let mut source_texts = context.take_source_texts();
+    let decorations = context.decoration_paint_fragments();
+    let line_inputs = context.line_inputs();
+    let content_top_offset = line_inputs.iter().map(|line| line.y).fold(0.0f32, f32::min);
 
     let mut content: Option<InlineIfcPaintRect> = None;
     let merge = |rect: InlineIfcPaintRect, content: &mut Option<InlineIfcPaintRect>| {
@@ -4179,11 +4177,11 @@ fn inline_ifc_root_geometry(
         let source = sources_by_node.get(&node_key).copied()?;
         let node = arena.get(node_key)?;
         if node.element.as_any().is::<Text>() {
-            let paint_input = context.text_pass_paint_input_for_source(source);
+            let paint_input = Arc::new(source_texts.take(source));
             let (lines, paint_bounds) =
                 match installed_text.next_if(|(installed, ..)| *installed == node_key) {
                     Some((_, lines, paint_bounds)) => (lines.clone(), paint_bounds),
-                    None => inline_ifc_text_node_geometry(context, snapshot, source),
+                    None => inline_ifc_text_node_geometry(context, &line_inputs, source),
                 };
             merge(paint_bounds, &mut content);
             for line in lines.iter() {
@@ -4218,8 +4216,7 @@ fn inline_ifc_root_geometry(
         if is_span {
             // The decoration distributor already computed this span's
             // per-line extents (its own glyphs plus nested children).
-            let raw_fragments = snapshot
-                .decorations
+            let raw_fragments = decorations
                 .iter()
                 .filter(|fragment| fragment.source == source)
                 .collect::<Vec<_>>();
@@ -4237,8 +4234,13 @@ fn inline_ifc_root_geometry(
             continue;
         }
 
-        let atomic =
-            inline_ifc_atomic_install(context, snapshot, node_key, node.element.as_ref(), source)?;
+        let atomic = inline_ifc_atomic_install(
+            context,
+            &line_inputs,
+            node_key,
+            node.element.as_ref(),
+            source,
+        )?;
         merge(atomic.aligned_rect, &mut content);
         nodes.push(InlineIfcRootNodeGeometry {
             node_key,
@@ -4335,7 +4337,7 @@ fn build_inline_ifc_install_plan(
 /// shifts to absolute).
 fn text_ifc_owned_lines_for_source(
     context: &InlineFormattingContext,
-    snapshot: &InlineIfcTextLayoutSnapshot,
+    line_inputs: &[InlineIfcTextPassLineInput],
     source: InlineIfcSourceId,
 ) -> Vec<TextIfcOwnedLine> {
     let Some(byte_range) = context
@@ -4349,16 +4351,20 @@ fn text_ifc_owned_lines_for_source(
     let text = &context.backing_text()[byte_range.clone()];
     // Caret extents use byte offsets. Index UTF-8 boundaries once instead of
     // counting the entire text prefix again for every line.
-    let char_boundaries: Vec<usize> = text
-        .char_indices()
-        .map(|(byte, _)| byte)
-        .chain(std::iter::once(text.len()))
-        .collect();
+    let char_boundaries: Option<Vec<usize>> = (!text.is_ascii()).then(|| {
+        text.char_indices()
+            .map(|(byte, _)| byte)
+            .chain(std::iter::once(text.len()))
+            .collect()
+    });
 
     let char_at = |byte: usize| {
-        char_boundaries
-            .binary_search(&(byte - byte_range.start))
-            .expect("IFC caret stop must be on a UTF-8 boundary")
+        let offset = byte - byte_range.start;
+        char_boundaries.as_ref().map_or(offset, |boundaries| {
+            boundaries
+                .binary_search(&offset)
+                .expect("IFC caret stop must be on a UTF-8 boundary")
+        })
     };
 
     // Each line keeps both the line box (`rect`, used for layout bounds and
@@ -4369,7 +4375,7 @@ fn text_ifc_owned_lines_for_source(
     context
         .caret_extents_for_source(source)
         .filter_map(|extent| {
-            let line = snapshot.lines.get(extent.line_index)?;
+            let line = line_inputs.get(extent.line_index)?;
             let mut rect = crate::ui::Rect {
                 x: line.x,
                 y: line.y,

@@ -308,7 +308,7 @@ impl TextAreaUnifiedIfcRootPackage {
                 } else {
                     self.ifc
                         .source_text_line_rects(segment.source)
-                        .into_iter()
+                        .iter()
                         .map(|(_, rect)| Rect {
                             x: rect.x,
                             y: rect.y - top_offset,
@@ -471,7 +471,7 @@ impl TextAreaUnifiedIfcRootPackage {
             // otherwise) — glyph paint y is the baseline, so deriving the
             // band from it drew selections ~an ascent below the text.
             let text_line_rects = if self.vertical_align == crate::style::VerticalAlign::Baseline {
-                Vec::new()
+                &[]
             } else {
                 self.ifc.source_text_line_rects(segment.source)
             };

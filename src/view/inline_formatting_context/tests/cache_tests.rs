@@ -483,7 +483,7 @@ fn measuring_and_painting_keep_no_glyphs_but_the_painted_ones() {
 
     assert!(painted.lines.len() > 1);
     let source = painted.batches[0].source;
-    assert_eq!(*painted, *context.text_pass_paint_input_for_source(source));
+    assert_eq!(*painted, context.take_source_texts().take(source));
     let snapshot = context.text_layout_snapshot_ref();
     let glyphs = snapshot.lines.iter().flat_map(|line| &line.glyphs);
     let right = glyphs.map(|glyph| glyph.x + glyph.advance);
