@@ -33,7 +33,12 @@ pub(crate) enum NodeAction {
     ScrollBy { dx: f32, dy: f32 },
     ScrollIntoView(ScrollIntoViewOptions),
     SelectAll,
-    SelectRange { start: usize, end: usize },
+    SelectRange {
+        start: usize,
+        end: usize,
+    },
+    /// Carried out with the requests of undo managers.
+    Undo(crate::ui::UndoDirection),
 }
 
 impl NodeAction {
@@ -105,6 +110,23 @@ macro_rules! node_operations {
         /// and puts the caret at `end`. Other nodes ignore it.
         pub fn select_range(&self, start: usize, end: usize) {
             self.send($crate::ui::node_command::NodeAction::SelectRange { start, end });
+        }
+
+        /// Undoes the last step, when the event ends, as the undo keys would
+        /// with the focus here: in the nearest
+        /// [`UndoManager`]($crate::ui::UndoManager), or without one in the
+        /// changes of this node alone.
+        pub fn undo(&self) {
+            self.send($crate::ui::node_command::NodeAction::Undo(
+                $crate::ui::UndoDirection::Undo,
+            ));
+        }
+
+        /// Makes the step undone last again, like [`Self::undo`].
+        pub fn redo(&self) {
+            self.send($crate::ui::node_command::NodeAction::Undo(
+                $crate::ui::UndoDirection::Redo,
+            ));
         }
     };
 }

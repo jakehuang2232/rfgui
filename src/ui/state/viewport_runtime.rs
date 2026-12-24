@@ -62,7 +62,12 @@ pub(super) fn has_redraw_action() -> bool {
 pub(crate) fn push_node_command(command: crate::ui::NodeCommand) {
     let runtime = active();
     if runtime.id.0 != 0 && !runtime.closed.get() {
-        runtime.node_commands.borrow_mut().push(command);
+        if let crate::ui::NodeAction::Undo(direction) = command.action {
+            let request = (UndoSource::Node(command.target), direction);
+            runtime.undo_requests.borrow_mut().push(request);
+        } else {
+            runtime.node_commands.borrow_mut().push(command);
+        }
         request_state_wakeup();
     }
 }
@@ -79,7 +84,14 @@ pub(crate) fn defer_node_commands(mut commands: Vec<crate::ui::NodeCommand>) {
     *queue = commands;
 }
 
-pub(crate) type UndoRequest = (crate::ui::UndoHistory, crate::ui::UndoDirection);
+/// Whose steps an undo or redo asks for.
+pub(crate) enum UndoSource {
+    History(crate::ui::UndoHistory),
+    /// The history the keys use on this node.
+    Node(crate::ui::CommandTarget),
+}
+
+pub(crate) type UndoRequest = (UndoSource, crate::ui::UndoDirection);
 
 /// Queues an undo or redo with the viewport that carries the history, or the
 /// running one before any does.
@@ -94,7 +106,7 @@ pub(crate) fn push_undo_request(
         owner.runtime()
     };
     if let Some(runtime) = runtime.filter(|runtime| runtime.id.0 != 0 && !runtime.closed.get()) {
-        let request = (history.clone(), direction);
+        let request = (UndoSource::History(history.clone()), direction);
         runtime.undo_requests.borrow_mut().push(request);
         let _scope = runtime.enter();
         request_state_wakeup();

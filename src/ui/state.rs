@@ -20,9 +20,9 @@ use std::rc::{Rc, Weak};
 mod viewport_runtime;
 use viewport_runtime::*;
 pub(crate) use viewport_runtime::{
-    RuntimeId, ViewportRuntime, current_asset_loader, defer_node_commands, drain_actions,
-    has_queued_commands, providers, push_node_command, push_undo_request, take_node_commands,
-    take_undo_requests,
+    RuntimeId, UndoSource, ViewportRuntime, current_asset_loader, defer_node_commands,
+    drain_actions, has_queued_commands, providers, push_node_command, push_undo_request,
+    take_node_commands, take_undo_requests,
 };
 mod dependencies;
 use dependencies::{ChangedState, StateTargetId};

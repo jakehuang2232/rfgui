@@ -49,7 +49,7 @@ pub use rsx_tree::*;
 pub use runtime::*;
 pub use state::*;
 pub(crate) use state::{
-    defer_node_commands, has_queued_commands, push_node_command, take_node_commands,
+    UndoSource, defer_node_commands, has_queued_commands, push_node_command, take_node_commands,
     take_undo_requests,
 };
 pub use undo::{UndoCommand, UndoContext, UndoKeys, UndoManager, UndoManagerProps, UndoResult};

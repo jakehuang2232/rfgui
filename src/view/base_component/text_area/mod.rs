@@ -883,6 +883,9 @@ pub struct TextArea {
     pub(crate) selection_background_color: crate::style::Color,
     /// Edits of the running event that no undo manager has yet.
     unrecorded_edits: Vec<undo::TextEdit>,
+    /// The event that wrote to `text_binding` last. Until it ends, the binding
+    /// still holds the text from before.
+    bound_text_written: std::cell::Cell<Option<u64>>,
     pub(crate) pointer_selecting: bool,
     /// The word a double-click selected. Dragging on from it selects whole
     /// words, and never less than this one.
@@ -1000,6 +1003,7 @@ impl Default for TextArea {
             selection_focus_char: None,
             selection_background_color: style::DEFAULT_SELECTION_BACKGROUND,
             unrecorded_edits: Vec::new(),
+            bound_text_written: std::cell::Cell::new(None),
             pointer_selecting: false,
             pointer_word: None,
             is_focused: false,

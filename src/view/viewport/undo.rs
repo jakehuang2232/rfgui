@@ -1,7 +1,9 @@
 //! Finds the undo history of a node, and carries out what is asked of one.
 //! `crate::ui::undo` keeps the steps.
 use super::*;
-use crate::ui::{UndoCommand, UndoDirection, UndoHistory, UndoKeys, UndoNode, WeakUndoHistory};
+use crate::ui::{
+    UndoCommand, UndoDirection, UndoHistory, UndoKeys, UndoNode, UndoSource, WeakUndoHistory,
+};
 
 #[cfg(test)]
 mod tests;
@@ -76,8 +78,16 @@ impl Viewport {
 
     /// Runs what handlers, timers and menus asked for.
     pub(super) fn run_undo_requests(&mut self) {
-        for (history, direction) in crate::ui::take_undo_requests() {
-            self.run_undo(&history, direction);
+        for (source, direction) in crate::ui::take_undo_requests() {
+            let history = match source {
+                UndoSource::History(history) => Some(history),
+                UndoSource::Node(target) => (self.scene.node_arena.find_node(&target))
+                    .and_then(|key| self.undo_history_for(key))
+                    .map(|(_, history)| history),
+            };
+            if let Some(history) = history {
+                self.run_undo(&history, direction);
+            }
         }
     }
 

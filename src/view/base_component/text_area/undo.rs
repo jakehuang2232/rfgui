@@ -139,6 +139,7 @@ impl TextEdit {
             if area.read_only || !area.ime_preedit.is_empty() || !arena.interactive(node) {
                 return UndoResult::Blocked;
             }
+            area.read_bound_text();
             // Something else has written to the text since.
             if !area.can_replace(self.start, old, new) {
                 return UndoResult::Stale;

@@ -31,8 +31,11 @@ undo.register("Move item", move || put(from), move || put(to));
 - App 若自己持有，在建立時呼叫一次 `UndoManager::new()`。`with_limit(n)` 可改步數上限，預設 100。
 - 同一個事件裡登記的指令是一步。事件以外每個指令各自一步，要合成一步時包進 `batch_state_updates`。
 - `undo()` 和 `redo()` 等事件結束後才執行，和 `NodeRef` 的操作相同。
+- `node_ref.undo()` 和 `node_ref.redo()` 等同焦點在該節點時按下按鍵：用外面最近的 manager，沒有時只復原該節點自己的修改。
 - 復原或重做期間，對同一個 manager 的登記會被忽略，因此在 `on_change` 裡登記不會重複。
 - 在 render 裡讀 `can_undo()`、`can_redo()`、`undo_name()`、`redo_name()`，值改變時該元件會重新 render。值沒變就不會，連續登記不會每次都 render。
+
+範例在 01_window 的 [Undo & Redo 頁](../../../examples/bin/01_window/pages/undo/mod.rs)。
 
 ## 自訂元件的用法
 
@@ -61,7 +64,7 @@ control.push_undo(self_key, Edit { range, removed, inserted });
 - 復原與重做會還原游標和選取範圍，並把焦點移到該欄位。
 - `TextChangeEvent::cause` 分辨編輯、復原、重做。
 - 唯讀或停用的欄位回傳 `Blocked`，步驟保留。
-- App 從外部改寫內容不登記，也不清紀錄。復原時若原位置的文字已經不同，或結果不符合 `max_length`、`multiline`，就丟掉該欄位的步驟。
+- App 從外部改寫內容不登記，也不清紀錄。復原前會先讀 `binding` 的最新值，所以 App 的指令剛還原的文字不必等下一幀。之後若原位置的文字已經不同，或結果不符合 `max_length`、`multiline`，就丟掉該欄位的步驟。
 
 ## 按鍵
 

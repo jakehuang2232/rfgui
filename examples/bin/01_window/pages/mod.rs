@@ -13,6 +13,7 @@ pub mod media;
 pub mod state;
 pub mod text;
 pub mod transform;
+pub mod undo;
 pub mod welcome;
 
 use crate::page::Page;
@@ -33,6 +34,7 @@ use media::MediaPage;
 use state::StatePage;
 use text::TextPage;
 use transform::TransformPage;
+use undo::UndoPage;
 use welcome::WelcomePage;
 
 /// A page's title and summary above its demos.
@@ -52,6 +54,7 @@ pub fn PageView(page: Page, navigate: &Binding<Page>, animation_on: &Binding<boo
         Page::Transform => rsx! { <TransformPage /> },
         Page::Animation => rsx! { <AnimationPage animation_on={animations} /> },
         Page::State => rsx! { <StatePage /> },
+        Page::Undo => rsx! { <UndoPage /> },
         Page::CustomGpu => rsx! { <CustomGpuPage animation_on={animation_on.clone()} /> },
         Page::ErrorBoundary => rsx! { <ErrorBoundaryPage /> },
         Page::Licenses => rsx! { <LicensesPage /> },

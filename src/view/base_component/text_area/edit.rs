@@ -240,6 +240,18 @@ impl TextArea {
         };
         if binding.get_committed() != self.content {
             binding.set(self.content.clone());
+            self.bound_text_written.set(crate::ui::current_event());
+        }
+    }
+
+    /// Takes over what was written to the binding since the last frame.
+    pub(super) fn read_bound_text(&mut self) {
+        let event = crate::ui::current_event();
+        if event.is_some() && self.bound_text_written.get() == event {
+            return;
+        }
+        if let Some(text) = self.text_binding.as_ref().map(|b| b.get_committed()) {
+            self.set_content_from_external(text);
         }
     }
 

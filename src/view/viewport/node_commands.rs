@@ -111,7 +111,8 @@ impl Viewport {
             }
             NodeAction::ScrollTo { .. }
             | NodeAction::ScrollBy { .. }
-            | NodeAction::ScrollIntoView(_) => {}
+            | NodeAction::ScrollIntoView(_)
+            | NodeAction::Undo(_) => {}
         }
     }
 

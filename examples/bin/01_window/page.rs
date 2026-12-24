@@ -3,8 +3,8 @@
 use crate::rfgui::ui::{RsxNode, rsx};
 use crate::rfgui_components::material_symbol::{
     AccountTreeIcon, AnimationIcon, BugReportIcon, DashboardIcon, GavelIcon, HomeIcon, ImageIcon,
-    MemoryIcon, NotificationsIcon, PaletteIcon, TextFieldsIcon, ToggleOnIcon, ViewAgendaIcon,
-    ViewInArIcon,
+    MemoryIcon, NotificationsIcon, PaletteIcon, TextFieldsIcon, ToggleOnIcon, UndoIcon,
+    ViewAgendaIcon, ViewInArIcon,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Page {
     Transform,
     Animation,
     State,
+    Undo,
     CustomGpu,
     ErrorBoundary,
     Licenses,
@@ -50,6 +51,7 @@ pub const PAGE_GROUPS: [PageGroup; 4] = [
             Page::Transform,
             Page::Animation,
             Page::State,
+            Page::Undo,
             Page::CustomGpu,
             Page::ErrorBoundary,
         ],
@@ -74,6 +76,7 @@ impl Page {
             Self::Transform => "Transform & 3D",
             Self::Animation => "Animation",
             Self::State => "Components & State",
+            Self::Undo => "Undo & Redo",
             Self::CustomGpu => "Custom GPU Paint",
             Self::ErrorBoundary => "Error Boundary",
             Self::Licenses => "Licenses",
@@ -101,6 +104,7 @@ impl Page {
                 "Keyframe animations, and transitions on style, transform, layout and position."
             }
             Self::State => "State that stays with a component, even when it moves.",
+            Self::Undo => "Histories that text areas and app commands share.",
             Self::CustomGpu => "A host element that draws itself with its own WGSL shader.",
             Self::ErrorBoundary => {
                 "A component that panics while rendering gives way to a fallback; the rest of \
@@ -123,6 +127,7 @@ impl Page {
             Self::Transform => rsx! { <ViewInArIcon /> },
             Self::Animation => rsx! { <AnimationIcon /> },
             Self::State => rsx! { <AccountTreeIcon /> },
+            Self::Undo => rsx! { <UndoIcon /> },
             Self::CustomGpu => rsx! { <MemoryIcon /> },
             Self::ErrorBoundary => rsx! { <BugReportIcon /> },
             Self::Licenses => rsx! { <GavelIcon /> },

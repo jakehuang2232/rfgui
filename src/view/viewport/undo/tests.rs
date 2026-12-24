@@ -331,6 +331,30 @@ fn a_node_without_a_manager_has_its_own() {
 }
 
 #[test]
+fn a_node_ref_undoes_what_the_keys_would_on_that_node() {
+    let (alone, inside, log) = (NodeRef::new(), NodeRef::new(), Log::default());
+    let manager = UndoManager::new();
+    let mut view = mount(rsx! {
+        <Host>
+            <Editor node_ref={alone.clone()}/>
+            <UndoManager manager={manager.clone()}><Editor node_ref={inside.clone()}/></UndoManager>
+        </Host>
+    });
+    for (field, text) in [(&alone, "1"), (&inside, "2")] {
+        let key = node(&view, field);
+        ViewportControl::new(&mut view).push_undo(key, Note::new(text, &log));
+    }
+    for (field, seen) in [(&alone, "-1 +1"), (&inside, "-2 +2")] {
+        let _batch = view.runtime.begin_batch();
+        field.undo();
+        field.redo();
+        assert_eq!(taken(&log), "");
+        view.run_undo_requests();
+        assert_eq!(taken(&log), seen);
+    }
+}
+
+#[test]
 fn keys_use_the_nearest_manager_and_then_what_is_around_it() {
     let (outer, inner, log) = (UndoManager::new(), UndoManager::new(), Log::default());
     let outside = Rc::new(Cell::new(0));

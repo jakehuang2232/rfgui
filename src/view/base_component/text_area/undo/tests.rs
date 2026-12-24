@@ -263,3 +263,23 @@ fn a_field_that_cannot_change_or_was_rewritten_is_left_alone() {
     assert_eq!(form.content(0), "xyz");
     assert!(!form.manager.can_undo(), "the steps no longer fit the text");
 }
+
+#[test]
+fn text_an_app_command_put_back_is_there_before_the_next_frame() {
+    let mut form = Form::new("");
+    form.typed("abc");
+    let text = form.text.clone();
+    batch_state_updates(|| text.set(String::new()));
+    form.commit();
+    let (cleared, restored) = (text.clone(), text);
+    form.manager.register(
+        "Clear",
+        move || restored.set("abc".into()),
+        move || cleared.set(String::new()),
+    );
+    form.undo();
+    form.undo();
+    assert_eq!(form.text.get_committed(), "");
+    form.redo();
+    assert_eq!(form.text.get_committed(), "abc");
+}
