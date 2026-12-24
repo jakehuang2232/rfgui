@@ -397,3 +397,5 @@ fn explicit_click_focus_is_programmatic_and_reveals_the_target() {
             > 0.
     );
 }
+
+mod text_area_tests;

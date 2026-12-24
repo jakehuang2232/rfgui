@@ -82,7 +82,7 @@ fn projection_caret_prefers_inner_text_glyphs_when_descendant_exists() {
 }
 
 #[test]
-fn hard_newline_caret_honours_affinity() {
+fn caret_after_a_hard_newline_is_on_the_next_line() {
     use crate::view::base_component::text_area::caret_map::CaretAffinity;
 
     fn fixture(affinity: CaretAffinity) -> (NodeArena, NodeKey) {
@@ -137,11 +137,9 @@ fn hard_newline_caret_honours_affinity() {
     let (down_arena, down_root) = fixture(CaretAffinity::Downstream);
     let (_, down_y, _) = caret_position(&down_arena, down_root);
 
-    assert!(
-        up_y < down_y,
-        "Upstream should render before the newline on the upper line; \
-         Downstream should render after it on the lower line (up={up_y}, down={down_y})",
-    );
+    let line_height = 14.0 * 1.25;
+    assert_eq!(up_y, down_y);
+    assert!(up_y >= line_height * 0.9, "caret y={up_y}");
 }
 
 /// TextArea caret geometry now comes from the unified root IFC. A

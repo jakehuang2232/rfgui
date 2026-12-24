@@ -7,6 +7,7 @@
 //! min/max bug) is honored — none of the ops collapse the anchor/focus pair
 //! before clearing.
 
+use crate::platform::word_segmenter::word_segmenter;
 use crate::ui::{EventMeta, TextChangeEvent};
 use crate::view::base_component::DirtyFlags;
 use crate::view::node_arena::NodeKey;
@@ -74,11 +75,7 @@ impl TextArea {
             return deleted;
         }
 
-        let insert_at_char = if deleted {
-            self.cursor_char
-        } else {
-            self.insert_char_for_current_visual_slot()
-        };
+        let insert_at_char = self.cursor_char;
         let insert_at_byte = byte_index_at_char(&self.content, insert_at_char);
         self.content.insert_str(insert_at_byte, &incoming);
         self.cursor_char = insert_at_char + incoming.chars().count();
@@ -138,10 +135,11 @@ impl TextArea {
         if self.cursor_char == 0 {
             return false;
         }
+        let target = self.prev_character_at(self.cursor_char);
+        let start_byte = byte_index_at_char(&self.content, target);
         let end_byte = byte_index_at_char(&self.content, self.cursor_char);
-        let start_byte = byte_index_at_char(&self.content, self.cursor_char - 1);
         self.content.replace_range(start_byte..end_byte, "");
-        self.cursor_char -= 1;
+        self.cursor_char = target;
         self.mark_content_dirty();
         self.reset_caret_blink();
         self.clear_vertical_goal();
@@ -159,7 +157,7 @@ impl TextArea {
             return false;
         }
         let start_byte = byte_index_at_char(&self.content, self.cursor_char);
-        let end_byte = byte_index_at_char(&self.content, self.cursor_char + 1);
+        let end_byte = byte_index_at_char(&self.content, self.next_character_at(self.cursor_char));
         self.content.replace_range(start_byte..end_byte, "");
         self.mark_content_dirty();
         self.reset_caret_blink();
@@ -227,11 +225,7 @@ impl TextArea {
         if self.content == value {
             return false;
         }
-        let normalized = if self.multiline {
-            value
-        } else {
-            value.replace('\n', " ")
-        };
+        let normalized = normalize_multiline(&value, self.multiline);
         let normalized = match self.max_length {
             Some(limit) => truncate_to_chars(&normalized, limit),
             None => normalized,
@@ -250,6 +244,16 @@ impl TextArea {
         self.clear_vertical_goal();
         self.mark_caret_scroll_pending();
         true
+    }
+
+    /// Brings content that came with the first props into the form edits keep.
+    pub(crate) fn normalize_content(&mut self) {
+        if self.content.contains(['\r', '\n']) {
+            self.content = normalize_multiline(&self.content, self.multiline);
+        }
+        if let Some(limit) = self.max_length {
+            self.content = truncate_to_chars(&self.content, limit);
+        }
     }
 
     /// Apply a new character limit to the live value. The cold conversion
@@ -347,37 +351,33 @@ impl TextArea {
             None => usize::MAX,
         }
     }
-
-    fn insert_char_for_current_visual_slot(&self) -> usize {
-        if self.cursor_affinity
-            != crate::view::base_component::text_area::caret_map::CaretAffinity::Upstream
-            || self.cursor_char == 0
-        {
-            return self.cursor_char;
-        }
-        if self
-            .content
-            .chars()
-            .nth(self.cursor_char - 1)
-            .is_some_and(|ch| ch == '\n')
-        {
-            self.cursor_char - 1
-        } else {
-            self.cursor_char
-        }
-    }
 }
 
+/// Gives every line break one form, or leaves none in a single line.
 pub(super) fn normalize_multiline(text: &str, multiline: bool) -> String {
-    if multiline {
-        text.to_string()
-    } else {
-        text.replace('\n', " ")
+    let line_break = if multiline { "\n" } else { " " };
+    let mut normalized = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['\r', '\n']) {
+        normalized.push_str(&rest[..at]);
+        normalized.push_str(line_break);
+        rest = &rest[at..];
+        rest = rest.strip_prefix("\r\n").unwrap_or(&rest[1..]);
     }
+    normalized.push_str(rest);
+    normalized
 }
 
+/// The start of `value`, up to `max_chars` and without part of a character
+/// that is made of several.
 pub(super) fn truncate_to_chars(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
+    let end = byte_index_at_char(value, max_chars);
+    if end == value.len() || value.is_ascii() {
+        return value[..end].to_string();
+    }
+    let boundaries = word_segmenter().grapheme_boundaries_byte_indices(value);
+    let kept = boundaries.partition_point(|&boundary| boundary <= end);
+    value[..kept.checked_sub(1).map_or(0, |last| boundaries[last])].to_string()
 }
 
 pub(super) fn byte_index_at_char(value: &str, char_index: usize) -> usize {

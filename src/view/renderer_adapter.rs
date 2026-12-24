@@ -373,17 +373,7 @@ pub(crate) fn convert_text_area_element_desc(
     }
     text_area.ingest_props(node)?;
 
-    // Mirror apply_prop's normalization: collapse `\n` when single-line,
-    // and truncate to `max_length`. Order matches v1 setter semantics.
-    if !text_area.multiline && text_area.content.contains('\n') {
-        text_area.content = text_area.content.replace('\n', " ");
-    }
-    if let Some(limit) = text_area.max_length
-        && text_area.content.chars().count() > limit
-    {
-        text_area.content = text_area.content.chars().take(limit).collect();
-    }
-
+    text_area.normalize_content();
     text_area.apply_style_cold(style.as_deref(), style_cascade);
 
     let child_descriptors =

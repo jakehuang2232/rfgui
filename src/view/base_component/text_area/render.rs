@@ -311,7 +311,7 @@ impl TextArea {
         if !self.should_draw_caret() {
             return None;
         }
-        let (x, y, line_height) = self.caret_screen_position(arena)?;
+        let (x, y, line_height) = self.shown_caret_position(arena)?;
         let op = fill_rect_op(RectPassParams {
             position: [x + paint_offset[0], y + paint_offset[1]],
             size: [CARET_WIDTH, line_height.max(1.0)],
@@ -467,6 +467,22 @@ impl TextArea {
     /// Caret paint is a pure read of viewport-ticked retained state.
     pub(super) fn should_draw_caret(&self) -> bool {
         self.is_focused && self.layout_state.should_render && self.caret_visible
+    }
+
+    /// Where the caret is drawn and scrolled to. Text that wraps ends inside
+    /// the content: only spaces reach out of it, and the caret after them
+    /// waits at the edge.
+    pub(super) fn shown_caret_position(&self, arena: &NodeArena) -> Option<(f32, f32, f32)> {
+        let (x, y, height) = self.caret_screen_position(arena)?;
+        if !self.auto_wrap {
+            return Some((x, y, height));
+        }
+        let width = self
+            .viewport_size
+            .width
+            .max(self.layout_state.content_size.width);
+        let left = self.layout_state.layout_position.x - self.scroll_x;
+        Some((x.min(left + (width - 1.0).max(0.0)), y, height))
     }
 
     /// Resolve `cursor_char` to a screen-space `(x, y_top, line_height)`.
@@ -709,9 +725,10 @@ impl TextArea {
         // Fallback: the descendant reported a `y` that disagrees with
         // the map (e.g. legacy `Text` inline path snapping a gap byte
         // to the wrong fragment). Re-anchor to whichever map stop
-        // matches `cursor_char` on the affinity-resolved line.
-        let line_height = (line.y_bottom - line.y_top).max(1.0);
-        if (descendant_y - line.y_top).abs() > line_height * 0.5
+        // matches `cursor_char` on the affinity-resolved line. A box may
+        // hold several lines of text, all of them on this one.
+        let half_line = 0.5 * self.font_size.max(1.0);
+        if !(line.y_top - half_line..line.y_bottom).contains(&descendant_y)
             && let Some(stop) = line.stops.iter().find(|s| s.char_index == self.cursor_char)
         {
             return Some((stop.x, stop.y_top, stop.height));

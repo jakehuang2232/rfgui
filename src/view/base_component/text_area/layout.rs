@@ -44,8 +44,6 @@ impl Layoutable for TextArea {
 
         // Sync run subtree to latest `content` before measuring (edits
         // flag `children_dirty`; see projection.rs).
-        let had_children_dirty = self.children_dirty;
-        let previous_layout_height = self.layout_state.layout_size.height;
         self.rebuild_children_if_dirty(
             arena,
             constraints.viewport_width,
@@ -64,7 +62,7 @@ impl Layoutable for TextArea {
         self.measure_unified_inline_ifc_atomic_children(constraints, arena);
         self.clear_generated_text_children_layout_dirty(arena);
 
-        let (mut content_size, content_overhang, flex_info) =
+        let (content_size, content_overhang, flex_info) =
             if let Some(package) = self.unified_inline_ifc_render_package(arena) {
                 let content_size = package.content_size();
                 (
@@ -88,21 +86,6 @@ impl Layoutable for TextArea {
                     },
                 )
             };
-        if had_children_dirty {
-            let trailing_newline_count = self
-                .content
-                .chars()
-                .rev()
-                .take_while(|ch| *ch == '\n')
-                .count();
-            if trailing_newline_count > 0 {
-                let line_height = self.font_size.max(1.0) * self.line_height.max(0.8);
-                content_size.height = content_size
-                    .height
-                    .max(previous_layout_height + line_height * trailing_newline_count as f32);
-            }
-        }
-
         self.content_overhang = content_overhang;
         self.layout_state.content_size = content_size;
         self.viewport_size = Size {
@@ -296,7 +279,7 @@ impl TextArea {
         &mut self,
         arena: &crate::view::node_arena::NodeArena,
     ) -> bool {
-        let Some((cx, cy, line_height)) = self.caret_screen_position(arena) else {
+        let Some((cx, cy, line_height)) = self.shown_caret_position(arena) else {
             return false;
         };
         let viewport_left = self.layout_state.layout_position.x;
@@ -363,7 +346,7 @@ impl TextArea {
         if self.self_node_key.is_none() {
             return false;
         }
-        let Some((cx, cy, line_height)) = self.caret_screen_position(arena) else {
+        let Some((cx, cy, line_height)) = self.shown_caret_position(arena) else {
             return false;
         };
         self.scroll_rect_into_ancestor_views(

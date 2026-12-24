@@ -64,6 +64,9 @@ pub(crate) struct TextAreaUnifiedIfcCaretStop {
 pub(crate) struct TextAreaUnifiedIfcCaretLine {
     pub(crate) y_top: f32,
     pub(crate) y_bottom: f32,
+    /// The least and the greatest char index a stop of the line has.
+    pub(crate) first_char: usize,
+    pub(crate) last_char: usize,
     pub(crate) stops: Vec<TextAreaUnifiedIfcCaretStop>,
 }
 
@@ -92,6 +95,8 @@ pub(crate) struct TextAreaUnifiedIfcRootPackage {
     /// stops (O(lines)), and per-segment callers (child_layout_rects for
     /// every line break) made that O(lines²) per measure/place.
     visual_caret_lines_cache: std::cell::OnceCell<Vec<TextAreaUnifiedIfcCaretLine>>,
+    /// The bytes of each line that has text, in their order, and its index.
+    text_lines_cache: std::cell::OnceCell<Vec<(Range<usize>, usize)>>,
     pub(super) caret_navigation_map_cache:
         std::cell::RefCell<Option<super::caret_map::CaretNavigationMapCache>>,
 }
@@ -162,6 +167,7 @@ impl TextAreaUnifiedIfcRootSource {
             vertical_align,
             segment_index_by_child,
             visual_caret_lines_cache: std::cell::OnceCell::new(),
+            text_lines_cache: std::cell::OnceCell::new(),
             caret_navigation_map_cache: std::cell::RefCell::default(),
         }
     }
@@ -334,8 +340,19 @@ impl TextAreaUnifiedIfcRootPackage {
         let mut rect: Option<Rect> = None;
         let mut content_width = 0.0_f32;
         for segment in &self.source_segments {
+            // Text that wraps ends inside the box. Only spaces reach out of
+            // it, and there is nothing in them to scroll to.
+            let right_edge = match self.width_constraint {
+                Some(width)
+                    if self.allow_wrap && segment.kind == TextAreaUnifiedIfcSourceKind::TextRun =>
+                {
+                    width
+                }
+                _ => f32::INFINITY,
+            };
             for child_rect in self.child_layout_rects(segment.child_key) {
-                content_width = content_width.max(child_rect.x + child_rect.width.max(0.0));
+                let right = child_rect.x + child_rect.width.max(0.0);
+                content_width = content_width.max(right.min(right_edge));
             }
         }
         for line in self.visual_line_rects() {
@@ -450,81 +467,93 @@ impl TextAreaUnifiedIfcRootPackage {
             return Vec::new();
         }
 
-        let paint_input = self.ifc.text_pass_paint_input_ref();
-        let mut out = Vec::new();
-        for segment in self
+        // Segments are in the order of the text, and so are their byte ranges.
+        let selected: Vec<(&TextAreaUnifiedIfcSourceSegment, Range<usize>)> = self
             .source_segments
             .iter()
             .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::TextRun)
-        {
-            // Vertical band per line comes from the same geometry the run
-            // fragments paint at (line box for Baseline, aligned text box
-            // otherwise) — glyph paint y is the baseline, so deriving the
-            // band from it drew selections ~an ascent below the text.
-            let text_line_rects = if self.vertical_align == VerticalAlign::Baseline {
-                &[]
-            } else {
-                self.ifc.source_text_line_rects(segment.source)
+            .filter_map(|segment| {
+                let start = range.start.max(segment.char_range.start);
+                let end = range.end.min(segment.char_range.end);
+                let byte_at = |char_index: usize| {
+                    segment.backing_byte_range.start
+                        + byte_offset_for_char_count(
+                            self.ifc.backing_text(),
+                            segment.backing_byte_range.clone(),
+                            char_index - segment.char_range.start,
+                        )
+                };
+                (start < end).then(|| (segment, byte_at(start)..byte_at(end)))
+            })
+            .collect();
+
+        struct Extent {
+            selected: usize,
+            line: usize,
+            left: f32,
+            right: f32,
+        }
+        let paint_input = self.ifc.text_pass_paint_input_ref();
+        let mut extents: Vec<Extent> = Vec::new();
+        for glyph in &paint_input.glyphs {
+            let (start, end) = (glyph.cluster_start as usize, glyph.cluster_end as usize);
+            let index = selected.partition_point(|(_, bytes)| bytes.end <= start);
+            let Some((segment, bytes)) = selected.get(index) else {
+                continue;
             };
-            let start = range.start.max(segment.char_range.start);
-            let end = range.end.min(segment.char_range.end);
-            if start >= end {
+            if end <= bytes.start || paint_input.source_of(glyph) != segment.source {
                 continue;
             }
-            let backing_start = segment.backing_byte_range.start
-                + byte_offset_for_char_count(
-                    self.ifc.backing_text(),
-                    segment.backing_byte_range.clone(),
-                    start - segment.char_range.start,
-                );
-            let backing_end = segment.backing_byte_range.start
-                + byte_offset_for_char_count(
-                    self.ifc.backing_text(),
-                    segment.backing_byte_range.clone(),
-                    end - segment.char_range.start,
-                );
-
-            for (line_position, line) in paint_input.lines.iter().enumerate() {
-                let mut left: Option<f32> = None;
-                let mut right: Option<f32> = None;
-                for glyph in paint_input.glyphs.iter().filter(|glyph| {
-                    glyph.line as usize == line_position
-                        && paint_input.source_of(glyph) == segment.source
-                        && (glyph.cluster_start as usize) < backing_end
-                        && glyph.cluster_end as usize > backing_start
-                }) {
-                    let x = glyph.x;
-                    left = Some(left.map_or(x, |current| current.min(x)));
-                    right = Some(
-                        right.map_or(x + glyph.advance, |current| current.max(x + glyph.advance)),
-                    );
+            let line = glyph.line as usize;
+            let (left, right) = (glyph.x, glyph.x + glyph.advance);
+            // Glyphs come line by line, in the order they are seen in.
+            match extents
+                .iter_mut()
+                .rev()
+                .take_while(|extent| extent.line == line)
+                .find(|extent| extent.selected == index)
+            {
+                Some(extent) => {
+                    extent.left = extent.left.min(left);
+                    extent.right = extent.right.max(right);
                 }
-                let (Some(left), Some(right)) = (left, right) else {
-                    continue;
-                };
-                if right <= left {
-                    continue;
-                }
-                let band = if self.vertical_align == VerticalAlign::Baseline {
-                    Some((line.y, line.height.max(1.0)))
-                } else {
-                    text_line_rects
-                        .iter()
-                        .find(|(line_index, _)| *line_index == line.line_index)
-                        .map(|(_, rect)| (rect.y, rect.height.max(1.0)))
-                };
-                let Some((band_y, band_height)) = band else {
-                    continue;
-                };
-                out.push(Rect {
-                    x: left,
-                    y: band_y,
-                    width: right - left,
-                    height: band_height,
-                });
+                None => extents.push(Extent {
+                    selected: index,
+                    line,
+                    left,
+                    right,
+                }),
             }
         }
-        out
+        extents.sort_by_key(|extent| (extent.selected, extent.line));
+
+        extents
+            .into_iter()
+            .filter(|extent| extent.right > extent.left)
+            .filter_map(|extent| {
+                let line = &paint_input.lines[extent.line];
+                // Vertical band per line comes from the same geometry the run
+                // fragments paint at (line box for Baseline, aligned text box
+                // otherwise) — glyph paint y is the baseline, so deriving the
+                // band from it drew selections ~an ascent below the text.
+                let (y, height) = if self.vertical_align == VerticalAlign::Baseline {
+                    (line.y, line.height)
+                } else {
+                    let (segment, _) = selected[extent.selected];
+                    let rects = self.ifc.source_text_line_rects(segment.source);
+                    let rect = rects
+                        .binary_search_by_key(&line.line_index, |(index, _)| *index)
+                        .ok()?;
+                    (rects[rect].1.y, rects[rect].1.height)
+                };
+                Some(Rect {
+                    x: extent.left,
+                    y,
+                    width: extent.right - extent.left,
+                    height: height.max(1.0),
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn preedit_underline_rects(&self) -> Vec<Rect> {
@@ -598,8 +627,15 @@ impl TextAreaUnifiedIfcRootPackage {
 
     pub(crate) fn visual_caret_lines_ref(&self) -> &[TextAreaUnifiedIfcCaretLine] {
         self.visual_caret_lines_cache.get_or_init(|| {
-            let mut lines = Vec::new();
+            let mut lines = CaretLines::default();
             let consumed_wrap_whitespace = self.ifc.soft_wrap_trailing_whitespace_ranges();
+            // Where boxes start and end, in the order of the text.
+            let projections: Vec<Range<usize>> = self
+                .source_segments
+                .iter()
+                .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+                .map(|segment| segment.char_range.clone())
+                .collect();
             for segment in self.source_segments.iter().filter(|segment| {
                 matches!(
                     segment.kind,
@@ -609,6 +645,7 @@ impl TextAreaUnifiedIfcRootPackage {
                 self.push_text_segment_committed_caret_stops(
                     segment,
                     &consumed_wrap_whitespace,
+                    &projections,
                     &mut lines,
                 );
             }
@@ -620,7 +657,23 @@ impl TextAreaUnifiedIfcRootPackage {
             {
                 self.push_projection_atomic_caret_stops(segment, &mut lines);
             }
-            normalize_root_caret_lines(&mut lines)
+            if lines.0.iter().all(Option::is_none) {
+                // No text and no box: the caret waits where the text will start.
+                push_root_caret_stop(
+                    &mut lines,
+                    0,
+                    TextAreaUnifiedIfcCaretStop {
+                        char_index: 0,
+                        affinity: super::caret_map::CaretAffinity::Downstream,
+                        x: 0.0,
+                        y_top: 0.0,
+                        height: self.text_line_height(),
+                        is_line_head: true,
+                        is_line_tail: true,
+                    },
+                );
+            }
+            normalize_root_caret_lines(lines)
         })
     }
 
@@ -628,26 +681,25 @@ impl TextAreaUnifiedIfcRootPackage {
     /// breaks, but does not emit a shaped line for that empty paragraph.
     /// Add a caret stop in the gap so it remains clickable and reachable by
     /// keyboard navigation.
-    fn push_missing_empty_paragraph_caret_stops(
-        &self,
-        lines: &mut Vec<IndexedTextAreaUnifiedIfcCaretLine>,
-    ) {
+    fn push_missing_empty_paragraph_caret_stops(&self, lines: &mut CaretLines) {
         let snapshot = self.ifc.text_layout_snapshot_ref();
         for line in snapshot.lines.iter().filter(|line| line.glyphs.is_empty()) {
-            let Some(line_break) = self.source_segments.iter().find(|segment| {
-                segment.kind == TextAreaUnifiedIfcSourceKind::LineBreak
-                    && line.range.start <= segment.backing_byte_range.start
-                    && segment.backing_byte_range.end <= line.range.end
-            }) else {
-                continue;
-            };
-            let y_top = line.y;
-            if lines
-                .iter()
-                .any(|indexed| (indexed.line.y_top - y_top).abs() <= 0.5)
-            {
+            if lines.0.get(line.line_index).is_some_and(Option::is_some) {
                 continue;
             }
+            let first = self
+                .source_segments
+                .partition_point(|segment| segment.backing_byte_range.start < line.range.start);
+            let Some(line_break) = self.source_segments[first..]
+                .iter()
+                .take_while(|segment| segment.backing_byte_range.start < line.range.end)
+                .find(|segment| {
+                    segment.kind == TextAreaUnifiedIfcSourceKind::LineBreak
+                        && segment.backing_byte_range.end <= line.range.end
+                })
+            else {
+                continue;
+            };
             push_root_caret_stop(
                 lines,
                 line.line_index,
@@ -655,7 +707,7 @@ impl TextAreaUnifiedIfcRootPackage {
                     char_index: line_break.char_range.start,
                     affinity: super::caret_map::CaretAffinity::Downstream,
                     x: line.x,
-                    y_top,
+                    y_top: line.y,
                     height: line.height.max(1.0),
                     is_line_head: true,
                     is_line_tail: true,
@@ -668,7 +720,8 @@ impl TextAreaUnifiedIfcRootPackage {
         &self,
         segment: &TextAreaUnifiedIfcSourceSegment,
         consumed_wrap_whitespace: &[Range<usize>],
-        lines: &mut Vec<IndexedTextAreaUnifiedIfcCaretLine>,
+        projections: &[Range<usize>],
+        lines: &mut CaretLines,
     ) {
         let span = segment
             .char_range
@@ -680,16 +733,20 @@ impl TextAreaUnifiedIfcRootPackage {
         // and tail stops from its placement rect; leaking the run's
         // cross-slot geometry onto the shared char index would override
         // them (e.g. the chip-head stop inheriting the chip-tail x).
-        let atomic_starts_at_end = self.source_segments.iter().any(|other| {
-            other.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                && other.char_range.start == segment.char_range.end
-        });
-        let atomic_ends_at_start = self.source_segments.iter().any(|other| {
-            other.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                && other.char_range.end == segment.char_range.start
-        });
+        let atomic_starts_at_end = projections
+            .binary_search_by_key(&segment.char_range.end, |range| range.start)
+            .is_ok();
+        let atomic_ends_at_start = projections
+            .binary_search_by_key(&segment.char_range.start, |range| range.end)
+            .is_ok();
+        let backing_text = self.ifc.backing_text();
+        let mut backing_bytes = self.committed_char_bytes(segment);
         for local_char in 0..=span {
-            let byte_index = self.committed_local_char_to_backing_byte(segment, local_char);
+            let byte_index = backing_bytes
+                .next()
+                .unwrap_or(segment.backing_byte_range.end);
+            // What follows a hard line break is on the next line only.
+            let starts_paragraph = backing_text[..byte_index].ends_with('\n');
             for affinity in [
                 InlineIfcCaretAffinity::Downstream,
                 InlineIfcCaretAffinity::Upstream,
@@ -698,12 +755,22 @@ impl TextAreaUnifiedIfcRootPackage {
                 // invisible: the only valid positions are immediately
                 // before it (upper-line tail) and after it (lower-line
                 // head). Do not expose any intermediate caret slots.
-                if consumed_wrap_whitespace.iter().any(|range| {
-                    (byte_index > range.start && byte_index < range.end)
-                        || (byte_index == range.start
-                            && affinity == InlineIfcCaretAffinity::Downstream)
-                        || (byte_index == range.end && affinity == InlineIfcCaretAffinity::Upstream)
-                }) {
+                let consumed =
+                    consumed_wrap_whitespace.partition_point(|range| range.end < byte_index);
+                if consumed_wrap_whitespace[consumed..]
+                    .iter()
+                    .take(2)
+                    .any(|range| {
+                        (byte_index > range.start && byte_index < range.end)
+                            || (byte_index == range.start
+                                && affinity == InlineIfcCaretAffinity::Downstream)
+                            || (byte_index == range.end
+                                && affinity == InlineIfcCaretAffinity::Upstream)
+                    })
+                {
+                    continue;
+                }
+                if starts_paragraph && affinity == InlineIfcCaretAffinity::Upstream {
                     continue;
                 }
                 if local_char == span
@@ -718,61 +785,55 @@ impl TextAreaUnifiedIfcRootPackage {
                 {
                     continue;
                 }
-                let Some(geometry) = self.ifc.caret_geometry_for_byte(byte_index, affinity) else {
+                let Some((x, line_index)) = self.ifc.caret_x_for_byte(byte_index, affinity) else {
                     continue;
                 };
                 let line_index = self
                     .line_index_for_backing_byte(byte_index, affinity)
-                    .unwrap_or(geometry.line_index);
-                push_root_caret_stop(lines, line_index, {
-                    let (y_top, height) = self
-                        .caret_line_top_height(line_index)
-                        .unwrap_or((geometry.y, geometry.height));
+                    .unwrap_or(line_index);
+                let Some((y_top, height)) = self.caret_line_top_height(line_index) else {
+                    continue;
+                };
+                push_root_caret_stop(
+                    lines,
+                    line_index,
                     TextAreaUnifiedIfcCaretStop {
                         char_index: segment.char_range.start + local_char,
                         affinity: caret_affinity_from_ifc(affinity),
-                        x: geometry.x,
+                        x,
                         y_top,
                         height,
                         is_line_head: false,
                         is_line_tail: false,
-                    }
-                });
+                    },
+                );
             }
         }
     }
 
     fn caret_line_rects_for_segment(&self, segment: &TextAreaUnifiedIfcSourceSegment) -> Vec<Rect> {
-        self.visual_caret_lines_ref()
+        // The text goes on from line to line.
+        let lines = self.visual_caret_lines_ref();
+        let first = lines.partition_point(|line| line.last_char < segment.char_range.start);
+        lines[first..]
             .iter()
+            .take_while(|line| line.first_char <= segment.char_range.end)
             .filter_map(|line| {
-                let stops = line
+                let (left, right) = line
                     .stops
                     .iter()
                     .filter(|stop| {
                         segment.char_range.start <= stop.char_index
                             && stop.char_index <= segment.char_range.end
                     })
-                    .collect::<Vec<_>>();
-                if stops.is_empty() {
-                    return None;
-                }
-                let left = stops
-                    .iter()
-                    .map(|stop| stop.x)
-                    .fold(f32::INFINITY, f32::min);
-                let right = stops
-                    .iter()
-                    .map(|stop| stop.x)
-                    .fold(f32::NEG_INFINITY, f32::max);
+                    .fold(None, |extent: Option<(f32, f32)>, stop| {
+                        let (left, right) = extent.unwrap_or((stop.x, stop.x));
+                        Some((left.min(stop.x), right.max(stop.x)))
+                    })?;
                 Some(Rect {
-                    x: if left.is_finite() { left } else { 0.0 },
+                    x: left,
                     y: line.y_top,
-                    width: if right.is_finite() && left.is_finite() {
-                        (right - left).max(0.0)
-                    } else {
-                        0.0
-                    },
+                    width: right - left,
                     height: (line.y_bottom - line.y_top).max(1.0),
                 })
             })
@@ -784,46 +845,39 @@ impl TextAreaUnifiedIfcRootPackage {
         byte_index: usize,
         affinity: InlineIfcCaretAffinity,
     ) -> Option<usize> {
-        let snapshot = self.ifc.text_layout_snapshot_ref();
-        match affinity {
-            InlineIfcCaretAffinity::Downstream => snapshot
-                .lines
+        // Lines may share a boundary. One that only has boxes has no bytes,
+        // and is not in the order of the others.
+        let lines = self.text_lines_cache.get_or_init(|| {
+            let lines = &self.ifc.text_layout_snapshot_ref().lines;
+            lines
                 .iter()
-                .find(|line| line.range.start == byte_index)
-                .or_else(|| {
-                    snapshot
-                        .lines
-                        .iter()
-                        .find(|line| line.range.start <= byte_index && byte_index < line.range.end)
-                })
-                .or_else(|| {
-                    snapshot
-                        .lines
-                        .iter()
-                        .rev()
-                        .find(|line| line.range.end == byte_index)
-                })
-                .map(|line| line.line_index),
-            InlineIfcCaretAffinity::Upstream => {
-                snapshot
-                    .lines
-                    .iter()
-                    .rev()
-                    .find(|line| line.range.end == byte_index)
-                    .or_else(|| {
-                        snapshot.lines.iter().rev().find(|line| {
-                            line.range.start < byte_index && byte_index <= line.range.end
-                        })
-                    })
-                    .or_else(|| {
-                        snapshot
-                            .lines
-                            .iter()
-                            .find(|line| line.range.start == byte_index)
-                    })
-                    .map(|line| line.line_index)
-            }
+                .filter(|line| line.range.start <= line.range.end)
+                .map(|line| (line.range.clone(), line.line_index))
+                .collect()
+        });
+        let starts_at = || {
+            let index = lines.partition_point(|(range, _)| range.start < byte_index);
+            lines
+                .get(index)
+                .filter(|(range, _)| range.start == byte_index)
+        };
+        let ends_at = || {
+            let index = lines.partition_point(|(range, _)| range.end <= byte_index);
+            lines[..index]
+                .last()
+                .filter(|(range, _)| range.end == byte_index)
+        };
+        let holds = || {
+            let index = lines.partition_point(|(range, _)| range.start < byte_index);
+            lines[..index]
+                .last()
+                .filter(|(range, _)| byte_index < range.end)
+        };
+        match affinity {
+            InlineIfcCaretAffinity::Downstream => starts_at().or_else(holds).or_else(ends_at),
+            InlineIfcCaretAffinity::Upstream => ends_at().or_else(holds).or_else(starts_at),
         }
+        .map(|(_, line_index)| *line_index)
     }
 
     fn caret_line_top_height(&self, line_index: usize) -> Option<(f32, f32)> {
@@ -832,40 +886,29 @@ impl TextAreaUnifiedIfcRootPackage {
         Some((line.y, line.height.max(1.0)))
     }
 
-    fn committed_local_char_to_backing_byte(
+    /// The backing byte of each char of a segment and of its end, leaving out
+    /// what is being composed in it.
+    fn committed_char_bytes(
         &self,
         segment: &TextAreaUnifiedIfcSourceSegment,
-        local_char: usize,
-    ) -> usize {
-        let span = segment
-            .char_range
-            .end
-            .saturating_sub(segment.char_range.start);
-        let local_char = local_char.min(span);
-        let Some(preedit_range) = segment.preedit_backing_byte_range.as_ref() else {
-            return segment.backing_byte_range.start
-                + byte_offset_for_char_count(
-                    self.ifc.backing_text(),
-                    segment.backing_byte_range.clone(),
-                    local_char,
-                );
+    ) -> impl Iterator<Item = usize> + '_ {
+        let bytes = segment.backing_byte_range.clone();
+        let preedit = segment
+            .preedit_backing_byte_range
+            .clone()
+            .unwrap_or(bytes.end..bytes.end);
+        let text = self.ifc.backing_text();
+        let chars_of = move |range: Range<usize>| {
+            text[range.clone()]
+                .char_indices()
+                .map(move |(offset, _)| range.start + offset)
         };
-        let before_preedit =
-            self.backing_char_count(segment.backing_byte_range.start..preedit_range.start);
-        if local_char <= before_preedit {
-            return segment.backing_byte_range.start
-                + byte_offset_for_char_count(
-                    self.ifc.backing_text(),
-                    segment.backing_byte_range.start..preedit_range.start,
-                    local_char,
-                );
-        }
-        preedit_range.end
-            + byte_offset_for_char_count(
-                self.ifc.backing_text(),
-                preedit_range.end..segment.backing_byte_range.end,
-                local_char - before_preedit,
-            )
+        // The caret is ahead of what is composed where that starts.
+        let after = (preedit.end < bytes.end)
+            .then(|| chars_of(preedit.end..bytes.end).skip(1).chain([bytes.end]));
+        chars_of(bytes.start..preedit.start)
+            .chain([preedit.start])
+            .chain(after.into_iter().flatten())
     }
 
     fn root_caret_geometry_from_ifc(
@@ -887,7 +930,7 @@ impl TextAreaUnifiedIfcRootPackage {
     fn push_projection_atomic_caret_stops(
         &self,
         segment: &TextAreaUnifiedIfcSourceSegment,
-        lines: &mut Vec<IndexedTextAreaUnifiedIfcCaretLine>,
+        lines: &mut CaretLines,
     ) {
         let atomic_package = self.aligned_atomic_box_placement_package(segment.source);
         let Some(atomic) = atomic_package.placements.first() else {
@@ -976,39 +1019,33 @@ impl TextAreaUnifiedIfcRootPackage {
         let paint_input = self.ifc.text_pass_paint_input_ref();
         let text_height = self.text_line_height();
         let text_baseline = self.inline_baseline_for_line_height(text_height);
-        let mut out = Vec::new();
-        for (line_position, line) in paint_input.lines.iter().enumerate() {
-            let mut left: Option<f32> = None;
-            let mut right: Option<f32> = None;
-            let mut baseline_y: Option<f32> = None;
-            for glyph in paint_input.glyphs.iter().filter(|glyph| {
-                glyph.line as usize == line_position
-                    && (glyph.cluster_start as usize) < range.end
-                    && glyph.cluster_end as usize > range.start
-            }) {
-                let x = glyph.x;
-                left = Some(left.map_or(x, |current| current.min(x)));
-                right =
-                    Some(right.map_or(x + glyph.advance, |current| current.max(x + glyph.advance)));
-                baseline_y.get_or_insert(glyph.y);
+        // Left, right and baseline of what is underlined on each line. Glyphs
+        // come line by line.
+        let mut extents: Vec<(u32, f32, f32, f32)> = Vec::new();
+        for glyph in paint_input.glyphs.iter().filter(|glyph| {
+            (glyph.cluster_start as usize) < range.end && glyph.cluster_end as usize > range.start
+        }) {
+            let (left, right) = (glyph.x, glyph.x + glyph.advance);
+            match extents.last_mut() {
+                Some(extent) if extent.0 == glyph.line => {
+                    extent.1 = extent.1.min(left);
+                    extent.2 = extent.2.max(right);
+                }
+                _ => extents.push((glyph.line, left, right, glyph.y)),
             }
-            let (Some(left), Some(right)) = (left, right) else {
-                continue;
-            };
-            if right <= left {
-                continue;
-            }
-            out.push(Rect {
+        }
+        extents
+            .into_iter()
+            .filter(|(_, left, right, _)| right > left)
+            .map(|(_, left, right, baseline)| Rect {
                 x: left,
                 // Follow the already-aligned glyph baseline, including tall
                 // projection lines, rather than applying alignment again.
-                y: baseline_y.unwrap_or(line.y + line.baseline) + (text_height - text_baseline)
-                    - 1.0,
+                y: baseline + (text_height - text_baseline) - 1.0,
                 width: (right - left).max(1.0),
                 height: 1.0,
-            });
-        }
-        out
+            })
+            .collect()
     }
 
     fn aligned_atomic_box_placement_package(
@@ -1926,73 +1963,64 @@ fn merge_rect(current: Option<InlineIfcPaintRect>, next: InlineIfcPaintRect) -> 
     }
 }
 
-struct IndexedTextAreaUnifiedIfcCaretLine {
-    line_index: usize,
-    line: TextAreaUnifiedIfcCaretLine,
-}
+/// Caret lines by the index of their line.
+#[derive(Default)]
+struct CaretLines(Vec<Option<TextAreaUnifiedIfcCaretLine>>);
 
 fn push_root_caret_stop(
-    lines: &mut Vec<IndexedTextAreaUnifiedIfcCaretLine>,
+    lines: &mut CaretLines,
     line_index: usize,
     stop: TextAreaUnifiedIfcCaretStop,
 ) {
-    if let Some(line) = lines.iter_mut().find(|line| line.line_index == line_index) {
-        line.line.y_top = line.line.y_top.min(stop.y_top);
-        line.line.y_bottom = line.line.y_bottom.max(stop.y_top + stop.height);
-        line.line.stops.push(stop);
-        return;
+    if lines.0.len() <= line_index {
+        lines.0.resize(line_index + 1, None);
     }
-    lines.push(IndexedTextAreaUnifiedIfcCaretLine {
-        line_index,
-        line: TextAreaUnifiedIfcCaretLine {
-            y_top: stop.y_top,
-            y_bottom: stop.y_top + stop.height,
-            stops: vec![stop],
-        },
+    let line = lines.0[line_index].get_or_insert_with(|| TextAreaUnifiedIfcCaretLine {
+        y_top: stop.y_top,
+        y_bottom: stop.y_top + stop.height,
+        first_char: stop.char_index,
+        last_char: stop.char_index,
+        stops: Vec::new(),
     });
+    line.y_top = line.y_top.min(stop.y_top);
+    line.y_bottom = line.y_bottom.max(stop.y_top + stop.height);
+    line.first_char = line.first_char.min(stop.char_index);
+    line.last_char = line.last_char.max(stop.char_index);
+    line.stops.push(stop);
 }
 
-fn normalize_root_caret_lines(
-    lines: &mut Vec<IndexedTextAreaUnifiedIfcCaretLine>,
-) -> Vec<TextAreaUnifiedIfcCaretLine> {
-    lines.sort_by(|a, b| {
-        a.line
-            .y_top
-            .partial_cmp(&b.line.y_top)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.line_index.cmp(&b.line_index))
-    });
-    let mut out = Vec::with_capacity(lines.len());
-    for indexed in lines.drain(..) {
-        let mut line = indexed.line;
-        line.stops
-            .sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+fn normalize_root_caret_lines(lines: CaretLines) -> Vec<TextAreaUnifiedIfcCaretLine> {
+    let mut lines: Vec<_> = lines.0.into_iter().flatten().collect();
+    lines.sort_by(|a, b| a.y_top.total_cmp(&b.y_top));
+    let mut kept_at = rustc_hash::FxHashMap::default();
+    for line in &mut lines {
+        line.stops.sort_by(|a, b| a.x.total_cmp(&b.x));
+        kept_at.clear();
         let mut deduped: Vec<TextAreaUnifiedIfcCaretStop> = Vec::with_capacity(line.stops.len());
         for stop in line.stops.drain(..) {
-            if let Some(existing) = deduped
-                .iter_mut()
-                .find(|existing| existing.char_index == stop.char_index)
-            {
-                if stop.x > existing.x
-                    || stop.affinity == super::caret_map::CaretAffinity::Downstream
-                {
-                    *existing = stop;
+            match kept_at.entry(stop.char_index) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(deduped.len());
+                    deduped.push(stop);
                 }
-                continue;
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    let existing = &mut deduped[*entry.get()];
+                    if stop.x > existing.x
+                        || stop.affinity == super::caret_map::CaretAffinity::Downstream
+                    {
+                        *existing = stop;
+                    }
+                }
             }
-            deduped.push(stop);
         }
-        deduped.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+        deduped.sort_by(|a, b| a.x.total_cmp(&b.x));
         for stop in &mut deduped {
             stop.y_top = line.y_top;
             stop.height = (line.y_bottom - line.y_top).max(1.0);
         }
         line.stops = deduped;
-        if !line.stops.is_empty() {
-            out.push(line);
-        }
     }
-    out
+    lines
 }
 
 fn caret_affinity_from_ifc(affinity: InlineIfcCaretAffinity) -> super::caret_map::CaretAffinity {

@@ -15,6 +15,7 @@
 
 use std::ops::Range;
 
+use crate::platform::word_segmenter::word_segmenter;
 use crate::view::base_component::{Element, Text};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
@@ -114,6 +115,16 @@ impl CaretNavigationMap {
                         .collect(),
                 })
                 .collect::<Vec<_>>();
+            if !text_area.content.is_ascii() {
+                // The caret never goes inside what is seen as one character.
+                let boundaries =
+                    word_segmenter().grapheme_boundaries_char_indices(&text_area.content);
+                for line in &mut lines {
+                    line.stops
+                        .retain(|stop| boundaries.binary_search(&stop.char_index).is_ok());
+                }
+                lines.retain(|line| !line.stops.is_empty());
+            }
             normalize_caret_navigation_lines(&mut lines);
             let map = std::rc::Rc::new(Self { lines });
             *package.caret_navigation_map_cache.borrow_mut() = Some(CaretNavigationMapCache {
@@ -678,21 +689,25 @@ fn normalize_caret_navigation_lines(lines: &mut Vec<CaretVisualLine>) {
     });
     let merged = merge_visual_lines(std::mem::take(lines));
     *lines = merged;
+    let mut kept_at = rustc_hash::FxHashMap::default();
     for line in lines.iter_mut() {
         line.stops
             .sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+        kept_at.clear();
         let mut deduped: Vec<CaretStop> = Vec::with_capacity(line.stops.len());
         for stop in line.stops.drain(..) {
-            if let Some(existing) = deduped
-                .iter_mut()
-                .find(|existing| existing.char_index == stop.char_index)
-            {
-                if stop.x > existing.x {
-                    *existing = stop;
+            match kept_at.entry(stop.char_index) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(deduped.len());
+                    deduped.push(stop);
                 }
-                continue;
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    let existing = &mut deduped[*entry.get()];
+                    if stop.x > existing.x {
+                        *existing = stop;
+                    }
+                }
             }
-            deduped.push(stop);
         }
         line.stops = deduped;
         for stop in line.stops.iter_mut() {

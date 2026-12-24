@@ -140,30 +140,17 @@ impl TextArea {
                 if target >= len {
                     return false;
                 }
-                target + 1
+                self.next_character_at(target)
             } else {
                 if target == 0 {
                     return false;
                 }
-                target - 1
+                self.prev_character_at(target)
             };
 
-            let mut target_affinity = self
+            let target_affinity = self
                 .affinity_matching_y(arena, target, reference_y)
                 .unwrap_or_else(|| self.affinity_nearest_y(arena, target, reference_y));
-            if right
-                && target_affinity == CaretAffinity::Upstream
-                && self
-                    .content
-                    .chars()
-                    .nth(target.saturating_sub(1))
-                    .is_some_and(|ch| ch == '\n')
-                && self
-                    .caret_position_for(arena, target, CaretAffinity::Downstream)
-                    .is_some()
-            {
-                target_affinity = CaretAffinity::Downstream;
-            }
             let Some((target_x, target_y, _)) =
                 self.caret_position_for(arena, target, target_affinity)
             else {
@@ -320,6 +307,9 @@ fn set_platform_ime(meta: &EventMeta, enabled: bool) {
 }
 
 fn set_platform_ime_cursor_rect(text_area: &TextArea, meta: &EventMeta, arena: &NodeArena) {
+    if text_area.read_only {
+        return;
+    }
     let Some((x, y, width, height)) = text_area.ime_cursor_rect_in(arena) else {
         return;
     };
@@ -397,7 +387,7 @@ impl EventTarget for TextArea {
         if !self.is_focused {
             return None;
         }
-        let (x, y, height) = self.caret_screen_position(arena)?;
+        let (x, y, height) = self.shown_caret_position(arena)?;
         Some((x, y, 1.0, height.max(1.0)))
     }
 
@@ -595,7 +585,9 @@ impl EventTarget for TextArea {
         self.set_focused(true);
         self.mark_caret_scroll_pending();
         self.reveal_caret(control, arena);
-        set_platform_ime(&event.meta, true);
+        if !self.read_only {
+            set_platform_ime(&event.meta, true);
+        }
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         // Resuming the same field must not run select-all / initialization again.
         if event.reason != crate::ui::FocusReason::WindowActivation

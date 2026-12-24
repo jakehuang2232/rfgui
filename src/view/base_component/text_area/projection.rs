@@ -39,6 +39,8 @@ pub(crate) enum ChildSlot {
     Run,
     LineBreak,
     Projection {
+        /// Tells the projection from every other one the TextArea has had.
+        id: u64,
         identity: RsxNodeIdentity,
         last_node: RsxNode,
     },
@@ -250,20 +252,21 @@ impl TextArea {
             std::collections::VecDeque::new();
         let mut proj_buckets: rustc_hash::FxHashMap<
             RsxNodeIdentity,
-            std::collections::VecDeque<(NodeKey, RsxNode)>,
+            std::collections::VecDeque<(NodeKey, u64, RsxNode)>,
         > = rustc_hash::FxHashMap::default();
         for (key, slot) in old_children.iter().zip(old_slots.into_iter()) {
             match slot {
                 ChildSlot::Run => run_queue.push_back(*key),
                 ChildSlot::LineBreak => line_break_queue.push_back(*key),
                 ChildSlot::Projection {
+                    id,
                     identity,
                     last_node,
                 } => {
                     proj_buckets
                         .entry(identity)
                         .or_default()
-                        .push_back((*key, last_node));
+                        .push_back((*key, id, last_node));
                 }
             }
         }
@@ -360,9 +363,6 @@ impl TextArea {
                     let final_node = crate::ui::provide_context_node(ctx, node);
 
                     let identity = projection_root_identity(&final_node);
-                    let segment_index = new_children.len();
-                    let scope = [self.stable_id(), 0x5445_5832, segment_index as u64];
-
                     // Equal unkeyed identities are matched by occurrence order. A
                     // stack would swap siblings on every rebuild and invalidate
                     // otherwise unchanged artifact command ordering. Explicit keys
@@ -373,8 +373,14 @@ impl TextArea {
                         None
                     };
 
+                    // A projection keeps its id wherever edits move it to, so
+                    // one that is new must not get an id of its position.
+                    let new_id = self.next_projection_id;
+                    self.next_projection_id += 1;
+                    let mut id = new_id;
+
                     let final_key = match reused_key {
-                        Some((existing_key, last_node)) => {
+                        Some((existing_key, existing_id, last_node)) => {
                             let reconcile_anchor =
                                 self.projection_reconcile_anchor(arena, existing_key);
                             let result = reconcile_anchor
@@ -387,11 +393,12 @@ impl TextArea {
                                         &final_node,
                                         &apply_ctx,
                                         &inherited_style,
-                                        &scope,
+                                        &self.projection_scope(existing_id),
                                     )
                                 });
                             match result {
                                 Ok(()) => {
+                                    id = existing_id;
                                     self.update_projection_segment_style(
                                         arena,
                                         existing_key,
@@ -404,7 +411,7 @@ impl TextArea {
                                     self.commit_projection_segment(
                                         arena,
                                         self_key,
-                                        segment_index,
+                                        new_id,
                                         range.clone(),
                                         &final_node,
                                         viewport_width,
@@ -416,7 +423,7 @@ impl TextArea {
                         None => self.commit_projection_segment(
                             arena,
                             self_key,
-                            segment_index,
+                            new_id,
                             range.clone(),
                             &final_node,
                             viewport_width,
@@ -430,6 +437,7 @@ impl TextArea {
                     new_children.push(key);
                     new_ranges.push(range);
                     new_slots.push(ChildSlot::Projection {
+                        id,
                         identity,
                         last_node: final_node,
                     });
@@ -445,7 +453,7 @@ impl TextArea {
             arena.remove_subtree(stale);
         }
         for (_, bucket) in proj_buckets.drain() {
-            for (stale_key, _) in bucket {
+            for (stale_key, _, _) in bucket {
                 arena.remove_subtree(stale_key);
             }
         }
@@ -629,6 +637,11 @@ impl TextArea {
         }) {
             return;
         }
+        // What is composed shows in place of the selection. The content only
+        // changes once it is committed.
+        let replaced_at = self
+            .selection_range_chars()
+            .map(|(start, end)| take_segments_in(segments, start..end));
         let preedit = Segment::Plain {
             text: self.ime_preedit.clone(),
             range: cursor..cursor,
@@ -636,6 +649,11 @@ impl TextArea {
             is_preedit: true,
             preedit_cursor: self.ime_preedit_cursor,
         };
+
+        if let Some(at) = replaced_at {
+            segments.insert(at, preedit);
+            return;
+        }
 
         let mut idx = 0;
         while idx < segments.len() {
@@ -736,13 +754,13 @@ impl TextArea {
         &self,
         arena: &mut NodeArena,
         parent_key: NodeKey,
-        segment_index: usize,
+        id: u64,
         range: Range<usize>,
         node: &RsxNode,
         viewport_width: f32,
         viewport_height: f32,
     ) -> Option<NodeKey> {
-        let scope = [self.stable_id(), 0x5445_5832, segment_index as u64];
+        let scope = self.projection_scope(id);
         let inherited_style = self.projection_inherited_style();
         let children = match descriptors_unwrap_providers(
             node,
@@ -759,7 +777,7 @@ impl TextArea {
         }
         let desc = wrap_projection_children(
             self.stable_id(),
-            segment_index,
+            id,
             range,
             self.vertical_align,
             self.font_size,
@@ -772,6 +790,10 @@ impl TextArea {
             Some(parent_key),
             desc,
         ))
+    }
+
+    fn projection_scope(&self, id: u64) -> [u64; 3] {
+        [self.stable_id(), 0x5445_5832, id]
     }
 
     fn projection_reconcile_anchor(
@@ -1097,6 +1119,59 @@ fn expand_plain_paragraphs(
     }
 }
 
+/// Takes the text in `chars` out and returns the index of what follows it. A
+/// projection stays when only part of it is in there.
+fn take_segments_in(segments: &mut Vec<Segment>, chars: Range<usize>) -> usize {
+    let mut at = 0;
+    let mut kept = Vec::with_capacity(segments.len() + 1);
+    for segment in segments.drain(..) {
+        let starts_before = match &segment {
+            Segment::Plain { range, .. }
+            | Segment::LineBreak { range }
+            | Segment::Projection { range, .. } => range.start < chars.start,
+        };
+        match segment {
+            Segment::Plain {
+                text,
+                range,
+                is_placeholder,
+                is_preedit,
+                preedit_cursor,
+            } if range.start <= chars.end && range.end >= chars.start => {
+                for part in [
+                    range.start..chars.start.min(range.end),
+                    chars.end.max(range.start)..range.end,
+                ] {
+                    if part.start >= part.end {
+                        continue;
+                    }
+                    let is_before = part.start < chars.start;
+                    let local = part.start - range.start..part.end - range.start;
+                    kept.push(Segment::Plain {
+                        text: slice_chars(&text, local),
+                        range: part,
+                        is_placeholder,
+                        is_preedit,
+                        preedit_cursor,
+                    });
+                    if is_before {
+                        at = kept.len();
+                    }
+                }
+                continue;
+            }
+            Segment::LineBreak { range } | Segment::Projection { range, .. }
+                if chars.start <= range.start && range.end <= chars.end => {}
+            segment => kept.push(segment),
+        }
+        if starts_before {
+            at = kept.len();
+        }
+    }
+    *segments = kept;
+    at
+}
+
 /// `on_render` runs during layout, outside any root render, so a user
 /// component in a projection would never render. Such a projection is left
 /// out, with a warning once per component.
@@ -1173,7 +1248,7 @@ fn descriptors_unwrap_providers(
 /// projection presents as a single child of TextArea.
 fn wrap_projection_children(
     text_area_stable_id: u64,
-    segment_index: usize,
+    id: u64,
     range: Range<usize>,
     vertical_align: crate::style::VerticalAlign,
     font_size: f32,
@@ -1183,7 +1258,7 @@ fn wrap_projection_children(
 ) -> crate::view::renderer_adapter::ElementDescriptor {
     let wrapper_id = text_area_stable_id
         .wrapping_mul(1_000_003)
-        .wrapping_add(segment_index as u64 + 1);
+        .wrapping_add(id + 1);
     let mut wrapper = TextAreaProjectionSegment::with_stable_id(wrapper_id);
     wrapper.set_char_range(range);
     wrapper.set_vertical_align(vertical_align);

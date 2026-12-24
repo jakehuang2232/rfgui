@@ -2838,23 +2838,41 @@ impl InlineFormattingContext {
         })
     }
 
+    fn caret_index(&self) -> &caret_index::CaretIndex {
+        self.caret_index_cache.get_or_init(|| {
+            let len = self.backing_text.len();
+            caret_index::CaretIndex::new(&self.layout, len, &self.source_ranges)
+        })
+    }
+
     fn caret_rect(
         &self,
         byte_index: usize,
         affinity: InlineIfcCaretAffinity,
     ) -> InlineIfcPaintRect {
-        let index = self
-            .caret_index_cache
-            .get_or_init(|| caret_index::CaretIndex::new(&self.layout, self.backing_text.len()));
+        let index = self.caret_index();
         // A text may start after a box or an inset, and its caret with it.
         let starts_text = affinity == InlineIfcCaretAffinity::Downstream
-            && self.source_ranges.iter().any(|source| {
-                source.kind == InlineIfcSourceKind::Text && source.range.start == byte_index
-            });
+            && index
+                .texts_at(byte_index)
+                .any(|text| self.source_ranges[text].range.start == byte_index);
         starts_text
             .then(|| index.left_edge(byte_index))
             .flatten()
             .unwrap_or_else(|| index.rect(byte_index, affinity))
+    }
+
+    /// Where the caret at a byte is on its line, and the index of the line.
+    pub(crate) fn caret_x_for_byte(
+        &self,
+        byte_index: usize,
+        affinity: InlineIfcCaretAffinity,
+    ) -> Option<(f32, usize)> {
+        let byte_index = clamp_utf8_boundary(&self.backing_text, byte_index);
+        let rect = self.caret_rect(byte_index, affinity);
+        let line_index = self.line_index_for_cursor_y(rect.y)?;
+        self.source_for_caret_byte(byte_index, affinity)?;
+        Some((rect.x, line_index))
     }
 
     pub(crate) fn caret_geometry_for_byte(
@@ -3300,13 +3318,9 @@ impl InlineFormattingContext {
         byte_index: usize,
         affinity: InlineIfcCaretAffinity,
     ) -> Option<InlineIfcSourceId> {
-        self.source_ranges
-            .iter()
-            .filter(|source| source.kind == InlineIfcSourceKind::Text)
-            .filter(|source| {
-                let range = &source.range;
-                range.contains(&byte_index) || byte_index == range.end && !range.is_empty()
-            })
+        self.caret_index()
+            .texts_at(byte_index)
+            .map(|text| &self.source_ranges[text])
             .max_by_key(|source| {
                 let holds_neighbor = match affinity {
                     InlineIfcCaretAffinity::Upstream => source.range.start < byte_index,

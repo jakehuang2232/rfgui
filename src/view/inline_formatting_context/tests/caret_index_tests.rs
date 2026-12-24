@@ -6,7 +6,7 @@ fn assert_parley_cursor_equivalence(context: &InlineFormattingContext) {
     if context.layout.lines().any(lines_without_text) {
         return;
     }
-    let index = caret_index::CaretIndex::new(&context.layout, context.backing_text.len());
+    let index = caret_index::CaretIndex::new(&context.layout, context.backing_text.len(), &[]);
     for byte in 0..=context.backing_text.len() + 2 {
         for affinity in [
             InlineIfcCaretAffinity::Downstream,

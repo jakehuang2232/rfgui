@@ -55,26 +55,17 @@ fn delete_next_word_at_end_is_noop() {
 }
 
 #[test]
-fn insert_at_hard_newline_upstream_slot_stays_on_previous_line() {
-    let mut t = ta("line1\nline2", "line1\n".chars().count());
-    t.cursor_affinity = CaretAffinity::Upstream;
+fn text_after_a_line_break_goes_on_the_next_line() {
+    for affinity in [CaretAffinity::Upstream, CaretAffinity::Downstream] {
+        let mut t = ta("line1\nline2", "line1\n".chars().count());
+        t.cursor_affinity = affinity;
 
-    assert!(t.insert_text("X"));
+        assert!(t.insert_text("X"));
 
-    assert_eq!(t.content, "line1X\nline2");
-    assert_eq!(t.cursor_char, "line1X".chars().count());
-    assert_eq!(t.cursor_affinity, CaretAffinity::Downstream);
-}
-
-#[test]
-fn insert_at_hard_newline_downstream_slot_stays_on_next_line() {
-    let mut t = ta("line1\nline2", "line1\n".chars().count());
-    t.cursor_affinity = CaretAffinity::Downstream;
-
-    assert!(t.insert_text("X"));
-
-    assert_eq!(t.content, "line1\nXline2");
-    assert_eq!(t.cursor_char, "line1\nX".chars().count());
+        assert_eq!(t.content, "line1\nXline2");
+        assert_eq!(t.cursor_char, "line1\nX".chars().count());
+        assert_eq!(t.cursor_affinity, CaretAffinity::Downstream);
+    }
 }
 
 #[test]

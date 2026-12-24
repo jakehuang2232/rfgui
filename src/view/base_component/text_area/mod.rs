@@ -913,6 +913,8 @@ pub struct TextArea {
     /// can identity-match → `reconcile_existing_subtree` instead of full
     /// teardown.
     pub(crate) child_slots: Vec<crate::view::base_component::text_area::projection::ChildSlot>,
+    /// What tells the next new projection from every one before it.
+    next_projection_id: u64,
     pub(crate) self_node_key: Option<NodeKey>,
     pub(crate) children_dirty: bool,
     /// Bumped whenever unified-IFC source inputs change (content edits,
@@ -1014,6 +1016,7 @@ impl Default for TextArea {
             children: Vec::new(),
             child_char_ranges: Vec::new(),
             child_slots: Vec::new(),
+            next_projection_id: 0,
             self_node_key: None,
             children_dirty: true,
             unified_ifc_source_revision: std::cell::Cell::new(0),
@@ -1828,7 +1831,7 @@ impl ElementTrait for TextArea {
                 if self.multiline != v {
                     self.multiline = v;
                     if !v && self.content.contains('\n') {
-                        self.content = self.content.replace('\n', " ");
+                        self.content = edit::normalize_multiline(&self.content, v);
                         self.sync_bound_text();
                     }
                     self.mark_content_dirty();
@@ -1853,6 +1856,9 @@ impl ElementTrait for TextArea {
                     return PropApplyOutcome::DecodeFailed(name);
                 };
                 self.read_only = v;
+                if v {
+                    self.clear_preedit();
+                }
                 PropApplyOutcome::Applied
             }
             "max_length" => {

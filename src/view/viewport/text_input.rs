@@ -208,6 +208,22 @@ impl Viewport {
     }
 
     pub(super) fn sync_ime_geometry(&mut self) {
+        // An editor may turn read-only, or stop being it, while it has focus.
+        let editor = self.active_input_target().and_then(|key| {
+            match self.scene.node_arena.get(key)?.element.semantic_text()? {
+                crate::ui::SemanticText::Editor { read_only, .. } => Some(!read_only),
+                _ => None,
+            }
+        });
+        if let Some(accepts_text) = editor
+            && accepts_text != self.focus.text.enabled
+        {
+            self.queue_ime_command(if accepts_text {
+                ImeCommand::Enable
+            } else {
+                ImeCommand::Disable
+            });
+        }
         if self.focus.text.enabled
             && let Some((x, y, w, h)) = self.focused_ime_cursor_rect()
         {

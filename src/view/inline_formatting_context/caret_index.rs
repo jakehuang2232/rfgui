@@ -10,6 +10,8 @@ pub(super) struct CaretIndex {
     byte_to_visual: Vec<usize>,
     text_len: usize,
     last_line: InlineIfcPaintRect,
+    /// The bytes of each text, in their order, and its index as a source.
+    texts: Vec<(Range<usize>, usize)>,
 }
 
 struct LineIndex {
@@ -27,7 +29,11 @@ struct ClusterGeometry {
 }
 
 impl CaretIndex {
-    pub(super) fn new(layout: &ParleyLayout<()>, text_len: usize) -> Self {
+    pub(super) fn new(
+        layout: &ParleyLayout<()>,
+        text_len: usize,
+        sources: &[InlineIfcSourceRange],
+    ) -> Self {
         let mut visual = Vec::new();
         let mut logical = Vec::new();
         let mut lines = Vec::new();
@@ -99,12 +105,28 @@ impl CaretIndex {
         let byte_to_visual = (0..text_len)
             .map(|byte| Self::find_cluster(&visual, &logical, &lines, byte).unwrap_or(usize::MAX))
             .collect();
+        let texts = sources
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| source.kind == InlineIfcSourceKind::Text)
+            .map(|(index, source)| (source.range.clone(), index))
+            .collect();
         Self {
             visual,
             byte_to_visual,
             text_len,
             last_line,
+            texts,
         }
+    }
+
+    /// The sources of the texts that hold `byte` or end there.
+    pub(super) fn texts_at(&self, byte: usize) -> impl Iterator<Item = usize> + '_ {
+        let first = self.texts.partition_point(|(range, _)| range.end < byte);
+        self.texts[first..]
+            .iter()
+            .take_while(move |(range, _)| range.start <= byte)
+            .map(|(_, index)| *index)
     }
 
     fn find_cluster(

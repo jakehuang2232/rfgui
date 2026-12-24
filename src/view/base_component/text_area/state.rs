@@ -12,6 +12,7 @@ use crate::view::base_component::DirtyFlags;
 
 use super::TextArea;
 use super::caret_map::CaretAffinity;
+use super::edit::{byte_index_at_char, normalize_multiline};
 
 impl TextArea {
     pub(super) fn content_char_len(&self) -> usize {
@@ -94,7 +95,7 @@ impl TextArea {
         if self.cursor_char == 0 {
             return false;
         }
-        self.extend_selection_to(self.cursor_char - 1);
+        self.extend_selection_to(self.prev_character_at(self.cursor_char));
         true
     }
 
@@ -102,8 +103,41 @@ impl TextArea {
         if self.cursor_char >= self.content_char_len() {
             return false;
         }
-        self.extend_selection_to(self.cursor_char + 1);
+        self.extend_selection_to(self.next_character_at(self.cursor_char));
         true
+    }
+
+    /// Where what is seen as one character starts, ahead of `from`. An emoji or
+    /// a letter with an accent may be several chars.
+    pub(super) fn prev_character_at(&self, from: usize) -> usize {
+        let end = byte_index_at_char(&self.content, from);
+        let before = &self.content[..end];
+        let paragraph = &before[before.rfind('\n').map_or(0, |at| at + 1)..];
+        if paragraph.is_ascii() {
+            return from.saturating_sub(1);
+        }
+        // What follows may belong to the last character here, but not start it.
+        let start = word_segmenter()
+            .grapheme_boundaries_byte_indices(paragraph)
+            .into_iter()
+            .rfind(|&boundary| boundary < paragraph.len())
+            .unwrap_or(0);
+        from - paragraph[start..].chars().count()
+    }
+
+    /// Where what is seen as one character ends, after `from`.
+    pub(super) fn next_character_at(&self, from: usize) -> usize {
+        let rest = &self.content[byte_index_at_char(&self.content, from)..];
+        let paragraph = &rest[..rest.find('\n').unwrap_or(rest.len())];
+        if paragraph.is_ascii() {
+            return (from + 1).min(self.content_char_len());
+        }
+        let end = word_segmenter()
+            .grapheme_boundaries_byte_indices(paragraph)
+            .into_iter()
+            .find(|&boundary| boundary > 0)
+            .unwrap_or(paragraph.len());
+        from + paragraph[..end].chars().count()
     }
 
     /// macOS Option+Left target: nearest word START strictly before
@@ -243,11 +277,7 @@ impl TextArea {
     /// the target child Run lives in `projection::route_preedit_to_runs`
     /// since it needs arena access; callers in `events.rs` invoke both.
     pub(super) fn set_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) -> bool {
-        let normalized = if self.multiline {
-            text
-        } else {
-            text.replace('\n', " ")
-        };
+        let normalized = normalize_multiline(&text, self.multiline);
         if self.ime_preedit == normalized && self.ime_preedit_cursor == cursor {
             return false;
         }
