@@ -70,7 +70,7 @@ fn native_long_content_windows_scroll_across_color_boundary() -> Result<(), Stri
         .into_iter()
         .enumerate()
         {
-            get_element_mut::<Element>(v.node_arena(), root).set_scroll_offset((0., scroll));
+            get_element_mut::<Element>(v.node_arena(), root).restore_scroll_offset((0., scroll));
             v.begin_offscreen_test_frame(
                 gpu.device.clone(),
                 gpu.queue.clone(),

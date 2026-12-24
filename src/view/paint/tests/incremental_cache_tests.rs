@@ -96,15 +96,6 @@ fn absent_owners_release_recorded_commands_before_reentry() {
     assert_eq!(cache.stats.recorded_nodes, 1, "nothing is kept of it");
 }
 
-#[test]
-fn large_optional_payload_does_not_set_every_command_storage_size() {
-    use std::mem::size_of;
-    assert!(size_of::<PaintOp>() < size_of::<PreparedScrollbarOverlayOp>());
-    assert!(
-        size_of::<PaintPayloadIdentity>() < size_of::<artifact::PreparedScrollbarOverlayIdentity>()
-    );
-}
-
 mod child_list_tests;
 mod native_observation_tests;
 mod subtree_recording_tests;

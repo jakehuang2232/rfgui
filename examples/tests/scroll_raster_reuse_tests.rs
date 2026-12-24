@@ -2,7 +2,8 @@
 use rfgui::style::{Angle, Color, Layout, Length, Rotate, ScrollDirection, Transform};
 use rfgui::time::{Duration, Instant};
 use rfgui::ui::{RsxNode, rsx};
-use rfgui::view::viewport::{get_scroll_offset_by_id, set_scroll_offset_by_id};
+use rfgui::view::node_arena::NodeArena;
+use rfgui::view::viewport::get_scroll_offset_by_id;
 use rfgui::view::{Element, Text, Viewport};
 
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
@@ -50,13 +51,19 @@ fn cold_pixels(
     // overflow clamps the offset away, as it does for the warm viewport.
     render(&mut viewport)?;
     let arena = viewport.node_arena();
-    let root = arena.roots()[0];
-    let id = arena.get(root).unwrap().element.stable_id();
-    set_scroll_offset_by_id(arena, root, id, offset);
+    scroll_to(arena, offset);
     viewport.release_render_resource_caches();
     let cold = render(&mut viewport)?;
     assert_eq!(cold.reuses, 0);
     gpu.read(&cold.texture, size)
+}
+
+fn scroll_to(arena: &NodeArena, offset: (f32, f32)) {
+    // Without bringing up the scrollbar, which would be in the pixels.
+    arena.mutate_element_ref_with_invalidation(arena.roots()[0], |element, cx| {
+        element.restore_scroll_offset(offset);
+        cx.invalidate(element.local_dirty_flags());
+    });
 }
 
 #[test]
@@ -91,9 +98,7 @@ fn scroll_interest_reuses_rasters_and_refreshes_exposed_or_changed_content() -> 
         for (frame, &(offset, changed, rows)) in cases.iter().enumerate() {
             if frame > 0 {
                 let arena = viewport.node_arena();
-                let root = arena.roots()[0];
-                let id = arena.get(root).unwrap().element.stable_id();
-                assert!(set_scroll_offset_by_id(arena, root, id, offset));
+                scroll_to(arena, offset);
             }
             let tree = scene(changed, rows);
             let output = viewport.render_rsx_offscreen_for_test(

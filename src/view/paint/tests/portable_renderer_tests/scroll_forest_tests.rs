@@ -66,7 +66,7 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
                 child,
                 Box::new(element(id + 1, [20.0, 96.0], content_style(96.0, color))),
             );
-            get_element_mut::<Element>(&arena, child).set_scroll_offset((0.0, offset));
+            get_element_mut::<Element>(&arena, child).restore_scroll_offset((0.0, offset));
         }
         let independent = commit_element(
             &mut arena,
@@ -81,7 +81,7 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
             independent,
             Box::new(element(0xc8_111, [20.0, 80.0], content_style(80.0, RED))),
         );
-        get_element_mut::<Element>(&arena, independent).set_scroll_offset((0.0, 16.0));
+        get_element_mut::<Element>(&arena, independent).restore_scroll_offset((0.0, 16.0));
         let mut viewport = Viewport::new();
         viewport.install_single_viewport_forest_for_test(arena, vec![root, independent]);
         // Ordered sequence: an independent-root offset round trip, then an
@@ -92,9 +92,9 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
                 .enumerate()
         {
             get_element_mut::<Element>(viewport.node_arena(), independent)
-                .set_scroll_offset((0.0, independent_offset as f32));
+                .restore_scroll_offset((0.0, independent_offset as f32));
             get_element_mut::<Element>(viewport.node_arena(), root)
-                .set_scroll_offset((0.0, outer as f32));
+                .restore_scroll_offset((0.0, outer as f32));
             let label = format!("scroll forest DPR={dpr} frame={frame}");
             (gpu.progress)(&label);
             begin(&mut viewport, gpu, SIZE, dpr)?;

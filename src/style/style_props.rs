@@ -153,6 +153,7 @@ style_prop_registry! {
     PaddingLeft => { inherited: false, animatable: true },
     Gap => { inherited: false, animatable: true },
     ScrollDirection => { inherited: false, animatable: false },
+    ScrollbarTheme => { inherited: true, animatable: false },
     Cursor => { inherited: true, animatable: false },
     Color => { inherited: true, animatable: true },
     BackgroundColor => { inherited: false, animatable: true },
@@ -212,6 +213,7 @@ fn apply_inherited_property(
         PropertyId::FontSize => child.font_size = parent.font_size,
         PropertyId::FontWeight => child.font_weight = parent.font_weight,
         PropertyId::LineHeight => child.line_height = parent.line_height,
+        PropertyId::ScrollbarTheme => child.scrollbar_theme = parent.scrollbar_theme,
         PropertyId::TextWrap => child.text_wrap = parent.text_wrap,
         PropertyId::VerticalAlign => child.vertical_align = parent.vertical_align,
         _ => {}

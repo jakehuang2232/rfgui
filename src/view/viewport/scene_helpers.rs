@@ -6,6 +6,25 @@ use crate::ui::{PointerEnterEvent, PointerLeaveEvent};
 use crate::view::base_component::{BoxModelSnapshot, DirtyFlags, ElementTrait};
 use std::rc::Rc;
 
+/// Tells the previous hover target that the pointer is off its scrollbar.
+/// The next move may never reach it: what it goes to can stop the event.
+fn leave_scrollbar(
+    arena: &crate::view::node_arena::NodeArena,
+    key: crate::view::node_arena::NodeKey,
+) -> bool {
+    let is_pointed_at = arena.get(key).is_some_and(|node| {
+        crate::view::base_component::host_element(node.element.as_ref())
+            .is_some_and(|element| element.is_scrollbar_pointed_at())
+    });
+    is_pointed_at
+        && arena
+            .mutate_element_ref_with_invalidation(key, |element, cx| {
+                element.leave_scrollbar();
+                cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
+            })
+            .is_some()
+}
+
 impl Viewport {
     pub(super) fn cancel_pointer_interactions(
         arena: &crate::view::node_arena::NodeArena,
@@ -58,8 +77,8 @@ impl Viewport {
             next_target,
             pointer,
         );
-        *hovered_node_id = next_target;
-        let hover_changed = Self::apply_hover_target(arena, root_keys, next_target, recascade);
+        let hover_changed =
+            Self::sync_hover_visual_only(arena, root_keys, hovered_node_id, next_target, recascade);
         (hover_changed, transition_dispatched)
     }
 
@@ -70,8 +89,10 @@ impl Viewport {
         next_target: Option<crate::view::node_arena::NodeKey>,
         recascade: &mut Vec<crate::view::node_arena::NodeKey>,
     ) -> bool {
-        *hovered_node_id = next_target;
-        Self::apply_hover_target(arena, root_keys, next_target, recascade)
+        let left = std::mem::replace(hovered_node_id, next_target)
+            .filter(|&left| Some(left) != next_target)
+            .is_some_and(|left| leave_scrollbar(arena, left));
+        Self::apply_hover_target(arena, root_keys, next_target, recascade) || left
     }
 
     /// Recascades the text under the elements whose hover change moved a
@@ -141,7 +162,7 @@ impl Viewport {
             if let Some(offset) = map.get(&stable_id) {
                 let _ = arena.mutate_element_ref_with_invalidation(key, |element, cx| {
                     let before = element.get_scroll_offset();
-                    element.set_scroll_offset(*offset);
+                    element.restore_scroll_offset(*offset);
                     if before != *offset {
                         cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
                     }

@@ -6,7 +6,9 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::style::style_props::{StylePropTrait, property_is_inherited, validate_style};
-use crate::style::{Color, Cursor, Length, ParsedValue, Position, PropertyId, TextWrap};
+use crate::style::{
+    Color, Cursor, Length, ParsedValue, Position, PropertyId, ScrollbarTheme, TextWrap,
+};
 use crate::style::{
     ComputedStyle, InheritedElementStyle, Style, StyleComputeContext, compute_style_with_context,
 };
@@ -135,6 +137,11 @@ impl StyleCascadeContext {
             .then_some(self.parent.text_wrap)
     }
 
+    pub(crate) fn inherited_scrollbar_theme(&self) -> Option<ScrollbarTheme> {
+        self.has_inherited(PropertyId::ScrollbarTheme)
+            .then_some(self.parent.scrollbar_theme)
+    }
+
     pub(crate) fn inherited_line_height(&self) -> Option<f32> {
         self.has_inherited(PropertyId::LineHeight)
             .then_some(self.parent.line_height)
@@ -152,12 +159,20 @@ impl StyleCascadeContext {
             vertical_align: self.inherited_vertical_align(),
             cursor: self.inherited_cursor(),
             text_wrap: self.inherited_text_wrap(),
+            scrollbar_theme: self.inherited_scrollbar_theme(),
+            has_light_text: self.inherited_color().is_some_and(is_light),
         }
     }
 
     pub(crate) fn inherited_selection_background_color(&self) -> Option<Color> {
         self.parent.selection_background_color
     }
+}
+
+/// Whether text of this color is meant for a dark background.
+pub(crate) fn is_light(color: Color) -> bool {
+    let [red, green, blue, _] = color.to_rgba_u8().map(f32::from);
+    red * 0.299 + green * 0.587 + blue * 0.114 > 127.5
 }
 
 fn active_inherited_properties(style: &Style) -> FxHashSet<PropertyId> {

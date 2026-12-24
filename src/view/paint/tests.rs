@@ -2111,7 +2111,6 @@ fn first_text_color_bits(artifact: &RecordedFrame) -> [u32; 4] {
             PaintOp::DrawRect(_) => None,
             PaintOp::PreparedInlineIfcDecoration(_)
             | PaintOp::PreparedShadow(_)
-            | PaintOp::PreparedScrollbarOverlay(_)
             | PaintOp::PreparedImage(_)
             | PaintOp::PreparedSvg(_)
             | PaintOp::PreparedGpu(_) => None,

@@ -6,8 +6,8 @@ use crate::style::style_props::{AllStyleSet, NoStylePropSchema, StylePropTrait, 
 use crate::style::{
     Animator, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily, FontSize,
     FontWeight, IntoAnimationStyle, Layout, Length, Opacity, Padding, Position, ScrollDirection,
-    SelectionStyle, Style, TextAlign, TextWrap, Transform, TransformOrigin, Transitions,
-    VerticalAlign,
+    ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap, Transform, TransformOrigin,
+    Transitions, VerticalAlign,
 };
 use crate::ui::RsxNode;
 use crate::ui::{
@@ -275,6 +275,12 @@ pub struct ElementStylePropSchema {
     /// element's visible content box. An `Inline` element still breaks its
     /// lines at its own width. Not inherited.
     pub scroll_direction: Option<ScrollDirection>,
+    /// Whether the scrollbars suit a light or a dark interface. Default
+    /// [`ScrollbarTheme::Auto`]: dark where the text [`color`](Self::color)
+    /// is light, else light. It looks at that color alone, not at what is
+    /// behind the scrollbar. Inherited, so setting it once at the root is
+    /// enough.
+    pub scrollbar_theme: Option<ScrollbarTheme>,
     /// The mouse cursor while the pointer is over this element. Default
     /// [`Cursor::Default`]. Inherited: descendants, including child text,
     /// use it unless they set their own.
@@ -511,6 +517,9 @@ pub struct HoverElementStylePropSchema {
     pub gap: Option<Length>,
     /// While hovered, replaces [`ElementStylePropSchema::scroll_direction`].
     pub scroll_direction: Option<ScrollDirection>,
+    /// While hovered, replaces [`ElementStylePropSchema::scrollbar_theme`],
+    /// also for descendants that do not set their own.
+    pub scrollbar_theme: Option<ScrollbarTheme>,
     /// While hovered, replaces [`ElementStylePropSchema::cursor`], also for
     /// descendants that do not set their own.
     pub cursor: Option<Cursor>,
@@ -1710,7 +1719,7 @@ macro_rules! impl_take_element_fields {
                 let single = count_set!(self:
                     width height color font font_size font_weight text_wrap cursor opacity
                     transition position min_width max_width min_height max_height layout flex gap
-                    scroll_direction background background_color background_image border_image
+                    scroll_direction scrollbar_theme background background_color background_image border_image
                     line_height vertical_align box_shadow transform transform_origin
                     backface_visibility animator);
                 let mut style = Style::new();
@@ -1746,6 +1755,12 @@ macro_rules! impl_take_element_fields {
                     style.insert(
                         crate::style::PropertyId::ScrollDirection,
                         crate::style::ParsedValue::ScrollDirection(scroll_direction),
+                    );
+                }
+                if let Some(scrollbar_theme) = self.scrollbar_theme {
+                    style.insert(
+                        crate::style::PropertyId::ScrollbarTheme,
+                        crate::style::ParsedValue::ScrollbarTheme(scrollbar_theme),
                     );
                 }
                 take_shared_fields!(style, self);

@@ -9,8 +9,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::Key;
 
 use crate::view::base_component::{
-    Rect, ScrollAxisSnapshot, ScrollGeometryObservation, ScrollGeometrySnapshot,
-    ScrollbarOverlayWitness, ScrollbarPaintStateWitness, Size, SpatialPositionReferenceSnapshot,
+    Rect, ScrollAxisSnapshot, ScrollGeometryObservation, ScrollGeometrySnapshot, ScrollbarLook,
+    ScrollbarOverlayWitness, Size, SpatialPositionReferenceSnapshot,
     canonical_horizontal_scrollbar_geometry, canonical_vertical_scrollbar_geometry,
     logical_scissor_for_clip_rect,
 };
@@ -534,6 +534,8 @@ impl ScrollNodeSnapshot {
                     self.content_size.height,
                     self.offset.y,
                     can_scroll_x,
+                    self.scrollbar_overlay.vertical_look,
+                    self.scrollbar_overlay.device_scale,
                 )
             })
             .flatten();
@@ -544,6 +546,8 @@ impl ScrollNodeSnapshot {
                     self.content_size.width,
                     self.offset.x,
                     can_scroll_y,
+                    self.scrollbar_overlay.horizontal_look,
+                    self.scrollbar_overlay.device_scale,
                 )
             })
             .flatten();
@@ -2019,10 +2023,10 @@ fn scrollbar_overlay_bits_equal(
         && optional_rect_bits_equal(left.vertical_thumb, right.vertical_thumb)
         && optional_rect_bits_equal(left.horizontal_track, right.horizontal_track)
         && optional_rect_bits_equal(left.horizontal_thumb, right.horizontal_thumb)
-        && left.interaction == right.interaction
-        && left.paint_state == right.paint_state
-        && f32_bits_equal(left.sampled_alpha, right.sampled_alpha)
-        && f32_bits_equal(left.shadow_blur_radius, right.shadow_blur_radius)
+        && left.vertical_look == right.vertical_look
+        && left.horizontal_look == right.horizontal_look
+        && left.is_light == right.is_light
+        && f32_bits_equal(left.device_scale, right.device_scale)
 }
 
 fn rect_is_finite_non_negative(rect: Rect) -> bool {
@@ -2074,10 +2078,18 @@ fn scroll_geometry_snapshot_is_valid(snapshot: ScrollGeometrySnapshot) -> bool {
     }
 
     let overlay = snapshot.scrollbar_overlay;
-    if !overlay.shadow_blur_radius.is_finite()
-        || overlay.shadow_blur_radius < 0.0
-        || !overlay.sampled_alpha.is_finite()
-        || !(0.0..=1.0).contains(&overlay.sampled_alpha)
+    !(!overlay.device_scale.is_finite()
+        || overlay.device_scale <= 0.0
+        || [
+            (overlay.vertical_look, overlay.vertical_thumb),
+            (overlay.horizontal_look, overlay.horizontal_thumb),
+        ]
+        .into_iter()
+        .any(|(look, thumb)| {
+            !(0.0..=1.0).contains(&look.opacity)
+                || !(0.0..=1.0).contains(&look.expansion)
+                || (look != ScrollbarLook::HIDDEN && thumb.is_none())
+        })
         || overlay.vertical_track.is_some() != overlay.vertical_thumb.is_some()
         || overlay.horizontal_track.is_some() != overlay.horizontal_thumb.is_some()
         || overlay
@@ -2097,45 +2109,7 @@ fn scroll_geometry_snapshot_is_valid(snapshot: ScrollGeometrySnapshot) -> bool {
             && !matches!(
                 snapshot.configured_axis,
                 ScrollAxisSnapshot::Horizontal | ScrollAxisSnapshot::Both
-            ))
-    {
-        return false;
-    }
-    let has_geometry = overlay.vertical_track.is_some() || overlay.horizontal_track.is_some();
-    if matches!(
-        overlay.interaction.dragging_axis,
-        Some(ScrollAxisSnapshot::Both)
-    ) || (matches!(
-        overlay.interaction.dragging_axis,
-        Some(ScrollAxisSnapshot::Vertical)
-    ) && overlay.vertical_track.is_none())
-        || (matches!(
-            overlay.interaction.dragging_axis,
-            Some(ScrollAxisSnapshot::Horizontal)
-        ) && overlay.horizontal_track.is_none())
-    {
-        return false;
-    }
-    let alpha_is_hidden = overlay.sampled_alpha.to_bits() == 0.0_f32.to_bits();
-    let alpha_is_opaque = overlay.sampled_alpha.to_bits() == 1.0_f32.to_bits();
-    let forced_opaque = overlay.interaction.hovered || overlay.interaction.dragging_axis.is_some();
-    if (has_geometry && forced_opaque && !alpha_is_opaque)
-        || (has_geometry
-            && !forced_opaque
-            && overlay.interaction.has_interaction_timestamp != !alpha_is_hidden)
-    {
-        return false;
-    }
-    let expected_paint_state = if !has_geometry {
-        ScrollbarPaintStateWitness::NotPaintable
-    } else if alpha_is_opaque {
-        ScrollbarPaintStateWitness::OpaqueNow
-    } else if alpha_is_hidden {
-        ScrollbarPaintStateWitness::HiddenNow
-    } else {
-        ScrollbarPaintStateWitness::TranslucentNow
-    };
-    overlay.paint_state == expected_paint_state && (has_geometry || alpha_is_hidden)
+            )))
 }
 
 #[cfg(test)]

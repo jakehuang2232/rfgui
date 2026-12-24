@@ -39,7 +39,7 @@ fn nested_scroll_leaf_fixture(
     {
         let mut element = crate::view::test_support::get_element_mut::<Element>(&arena, outer);
         set_position(&mut element, host_origin[0], host_origin[1]);
-        element.set_scroll_offset((0.0, outer_offset_y));
+        element.restore_scroll_offset((0.0, outer_offset_y));
         element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
     }
     {
@@ -49,7 +49,7 @@ fn nested_scroll_leaf_fixture(
             host_origin[0],
             host_origin[1] - outer_offset_y,
         );
-        element.set_scroll_offset((0.0, inner_offset_y));
+        element.restore_scroll_offset((0.0, inner_offset_y));
         element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
     }
     {
@@ -264,7 +264,7 @@ fn single_scroll_fixture(
             width: SCROLLPORT_WIDTH,
             height: CONTENT_HEIGHT,
         };
-        root_element.set_scroll_offset((0.0, offset_y));
+        root_element.restore_scroll_offset((0.0, offset_y));
         root_element.clear_local_dirty_flags(DirtyPassMask::LAYOUT.union(DirtyPassMask::PLACEMENT));
     }
     arena

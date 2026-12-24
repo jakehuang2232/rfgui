@@ -86,7 +86,7 @@ impl Viewport {
             crate::ui::work_profile::count(|p| p.scroll_restore_nodes += 1);
             let _ = arena.mutate_element_ref_with_invalidation(key, |element, cx| {
                 let before = element.get_scroll_offset();
-                element.set_scroll_offset(*offset);
+                element.restore_scroll_offset(*offset);
                 if before != *offset {
                     cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
                 }

@@ -7,7 +7,6 @@ use rfgui::style::{
 };
 use rfgui::time::Instant;
 use rfgui::ui::{RsxNode, rsx};
-use rfgui::view::viewport::set_scroll_offset_by_id;
 use rfgui::view::{Element, Text, Viewport};
 
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
@@ -171,9 +170,11 @@ fn assert_scrolled_in_place(content: fn() -> Vec<RsxNode>, offsets: &[f32]) -> R
         for (frame, &offset) in offsets.iter().enumerate() {
             if frame > 0 {
                 let arena = viewport.node_arena();
-                let root = arena.roots()[0];
-                let id = arena.get(root).unwrap().element.stable_id();
-                assert!(set_scroll_offset_by_id(arena, root, id, (0., offset)));
+                // Without bringing up the scrollbar, which would be in the pixels.
+                arena.mutate_element_ref_with_invalidation(arena.roots()[0], |element, cx| {
+                    element.restore_scroll_offset((0., offset));
+                    cx.invalidate(element.local_dirty_flags());
+                });
             }
             let pixels = render(&mut viewport, &scrolled(content()))?;
             let mut fresh = Viewport::new();

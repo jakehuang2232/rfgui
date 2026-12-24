@@ -103,11 +103,12 @@ impl StyleFixture {
         self.content_style.set_transform(translate(translation));
         get_element_mut::<Element>(&self.arena, self.transformed)
             .apply_style(self.content_style.clone());
-        // set_scroll_offset only installs the offset and marks placement dirty;
+        // restore_scroll_offset only installs the offset and marks placement dirty;
         // it does not need a preceding layout. Apply all inputs, then perform
         // exactly one production layout pass per state for both scenes.
         if matches!(self.scene, StyleScene::ScrollingGradient) {
-            get_element_mut::<Element>(&self.arena, self.root).set_scroll_offset((0.0, scroll_y));
+            get_element_mut::<Element>(&self.arena, self.root)
+                .restore_scroll_offset((0.0, scroll_y));
         }
         // Establish actual spatial snapshots without a resolved-transform hook.
         self.layout();
@@ -186,7 +187,7 @@ fn native_scrolled_and_translated_gradient_pixels() -> Result<(), String> {
             content_style.set_transform(translate(translation));
             let arena = viewport.node_arena();
             get_element_mut::<Element>(arena, transformed).apply_style(content_style.clone());
-            get_element_mut::<Element>(arena, root).set_scroll_offset((0.0, scroll_y));
+            get_element_mut::<Element>(arena, root).restore_scroll_offset((0.0, scroll_y));
             viewport.begin_offscreen_test_frame(
                 gpu.device.clone(),
                 gpu.queue.clone(),

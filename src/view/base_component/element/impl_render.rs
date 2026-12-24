@@ -64,19 +64,11 @@ impl IntoIterator for SelfDecorationPaintOps {
 
 impl Element {
     #[cfg(test)]
-    pub(crate) fn set_scrollbar_shadow_blur_radius_for_test(&mut self, radius: f32) {
-        set_rare!(self.scroll, scrollbar_shadow_blur, radius);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_sampled_scrollbar_alpha_for_test(&mut self, alpha: f32) {
-        set_rare!(self.scroll, interaction_pending, false);
-        set_rare!(
-            self.scroll,
-            last_interaction,
-            Some(crate::time::Instant::now())
-        );
-        set_rare!(self.scroll, scrollbar_alpha, alpha);
+    pub(crate) fn hold_vertical_scrollbar_for_test(&mut self, is_held: bool) {
+        self.point_at_scrollbar(is_held.then_some(ScrollbarAxis::Vertical));
+        if !is_held {
+            set_rare!(self.scroll, scrollbars, [ScrollbarVisibility::HIDDEN; 2]);
+        }
     }
 
     #[cfg(test)]

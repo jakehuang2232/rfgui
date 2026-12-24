@@ -65,7 +65,9 @@ impl EventTarget for Element {
         _self_key: crate::view::node_arena::NodeKey,
     ) {
         if !event.is_activation()
-            && self.is_scrollbar_hit(event.pointer.local_x, event.pointer.local_y)
+            && self
+                .scrollbar_at(event.pointer.local_x, event.pointer.local_y)
+                .is_some()
         {
             event.meta.stop_propagation();
             return;
@@ -100,7 +102,10 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if self.is_scrollbar_hit(event.pointer.local_x, event.pointer.local_y) {
+        if self
+            .scrollbar_at(event.pointer.local_x, event.pointer.local_y)
+            .is_some()
+        {
             event.meta.stop_propagation();
             return;
         }
@@ -339,10 +344,10 @@ impl EventTarget for Element {
 
     fn cancel_pointer_interaction(&mut self) -> bool {
         let canceled = self.end_scrollbar_drag();
-        if canceled {
-            self.note_scrollbar_interaction();
+        if let Some(axis) = canceled {
+            self.note_scrollbar_use(axis);
         }
-        canceled
+        canceled.is_some()
     }
 
     fn hover_update_needed(&self, hovered: bool) -> bool {
@@ -354,11 +359,6 @@ impl EventTarget for Element {
             return false;
         }
         self.is_hovered = hovered;
-        // Hover is an animation boundary only for actual overflowing scrollbars.
-        // Leave starts their hold/fade epoch at the next viewport frame sample.
-        if self.has_scrollbar() {
-            self.note_scrollbar_interaction();
-        }
         self.recompute_style();
         true
     }
@@ -412,15 +412,10 @@ impl EventTarget for Element {
             .unwrap();
         let changed = !approx_eq(next_x, self.scroll.requested_offset.x)
             || !approx_eq(next_y, self.scroll.requested_offset.y);
-        if changed {
-            self.note_scrollbar_interaction();
-        }
-        if self.scroll_to(Position {
+        self.scroll_visibly_to(Position {
             x: next_x,
             y: next_y,
-        }) {
-            self.mark_scroll_dirty();
-        }
+        });
         changed
     }
 
@@ -438,6 +433,17 @@ impl EventTarget for Element {
     }
 
     fn set_scroll_offset(&mut self, offset: (f32, f32)) {
+        self.scroll_visibly_to(Position {
+            x: offset.0,
+            y: offset.1,
+        });
+    }
+
+    fn leave_scrollbar(&mut self) {
+        self.point_at_scrollbar(None);
+    }
+
+    fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
         if self.scroll_to(Position {
             x: offset.0,
             y: offset.1,
@@ -454,20 +460,12 @@ impl EventTarget for Element {
         &self,
         now: Instant,
     ) -> crate::view::base_component::AnimationFrameRequest {
-        use crate::view::base_component::AnimationFrameRequest;
-        if self.scroll.interaction_pending {
-            return AnimationFrameRequest::NextFrame;
-        }
-        if self.is_hovered || self.scroll.scrollbar_drag.is_some() {
-            return AnimationFrameRequest::None;
-        }
-        match self.scroll.last_interaction {
-            Some(last) if now < last + SCROLLBAR_HOLD => {
-                AnimationFrameRequest::At(last + SCROLLBAR_HOLD)
-            }
-            Some(_) => AnimationFrameRequest::NextFrame,
-            None => AnimationFrameRequest::None,
-        }
+        ScrollbarAxis::BOTH
+            .map(|axis| {
+                self.scroll.scrollbars[axis as usize].next_frame(now, self.holds_scrollbar(axis))
+            })
+            .into_iter()
+            .fold(Default::default(), AnimationFrameRequest::merge)
     }
 
     fn take_style_transition_requests(&mut self) -> Vec<StyleTrackRequest> {

@@ -104,7 +104,7 @@ fn native_scroll_culling_reentry_and_deferred_pixels() -> Result<(), String> {
         // Re-entry must show the formerly culled red.
         for (frame, scroll) in [0.0, 0.0, 160.0, 160.0, 0.0, 0.0].into_iter().enumerate() {
             get_element_mut::<Element>(viewport.node_arena(), root)
-                .set_scroll_offset((0.0, scroll));
+                .restore_scroll_offset((0.0, scroll));
             viewport.begin_offscreen_test_frame(
                 gpu.device.clone(),
                 gpu.queue.clone(),

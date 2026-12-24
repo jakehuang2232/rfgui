@@ -13,7 +13,6 @@ pub(crate) enum ArtifactSurfacePaintOpKind {
     DrawRect,
     InlineIfcDecoration,
     Shadow,
-    ScrollbarOverlay,
     Text,
     Image,
     Svg,
@@ -32,7 +31,6 @@ fn artifact_surface_paint_op_kind(op: &PaintOp) -> ArtifactSurfacePaintOpKind {
         PaintOp::DrawRect(_) => ArtifactSurfacePaintOpKind::DrawRect,
         PaintOp::PreparedInlineIfcDecoration(_) => ArtifactSurfacePaintOpKind::InlineIfcDecoration,
         PaintOp::PreparedShadow(_) => ArtifactSurfacePaintOpKind::Shadow,
-        PaintOp::PreparedScrollbarOverlay(_) => ArtifactSurfacePaintOpKind::ScrollbarOverlay,
         PaintOp::PreparedText(_) => ArtifactSurfacePaintOpKind::Text,
         PaintOp::PreparedImage(_) => ArtifactSurfacePaintOpKind::Image,
         PaintOp::PreparedSvg(_) => ArtifactSurfacePaintOpKind::Svg,
@@ -118,10 +116,6 @@ pub(crate) fn localize_artifact_surface_op(
                 .map(PaintOp::PreparedShadow)
                 .ok_or_else(invalid)
         }
-        PaintOp::PreparedScrollbarOverlay(overlay) => overlay
-            .translated_by(delta)
-            .map(PaintOp::scrollbar_overlay)
-            .ok_or_else(invalid),
         PaintOp::PreparedText(text) => {
             let mut localized = text.clone();
             translate_artifact_surface_text(&mut localized, delta)?;

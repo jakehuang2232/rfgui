@@ -7,8 +7,7 @@ use slotmap::SlotMap;
 
 use crate::ui::Rect;
 use crate::view::base_component::{
-    Rect as LayoutRect, ScrollAxisSnapshot, ScrollbarInteractionWitness, ScrollbarOverlayWitness,
-    ScrollbarPaintStateWitness, Size,
+    Rect as LayoutRect, ScrollAxisSnapshot, ScrollbarOverlayWitness, Size,
 };
 use crate::view::compositor::property_tree::{
     ClipBehavior, ClipGeometry, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, EffectNodeId,
@@ -409,14 +408,10 @@ impl Nodes {
                     vertical_thumb: None,
                     horizontal_track: None,
                     horizontal_thumb: None,
-                    interaction: ScrollbarInteractionWitness {
-                        hovered: false,
-                        dragging_axis: None,
-                        has_interaction_timestamp: false,
-                    },
-                    paint_state: ScrollbarPaintStateWitness::NotPaintable,
-                    sampled_alpha: 0.0,
-                    shadow_blur_radius: 0.0,
+                    vertical_look: crate::view::base_component::ScrollbarLook::HIDDEN,
+                    horizontal_look: crate::view::base_component::ScrollbarLook::HIDDEN,
+                    is_light: false,
+                    device_scale: 1.0,
                 },
                 generation: 1,
             },

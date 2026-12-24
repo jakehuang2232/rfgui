@@ -90,14 +90,10 @@ fn projection_scroll_node(owner: NodeKey, offset: Vec2) -> ScrollNode {
             vertical_thumb: None,
             horizontal_track: None,
             horizontal_thumb: None,
-            interaction: crate::view::base_component::ScrollbarInteractionWitness {
-                hovered: false,
-                dragging_axis: None,
-                has_interaction_timestamp: false,
-            },
-            paint_state: ScrollbarPaintStateWitness::NotPaintable,
-            sampled_alpha: 0.0,
-            shadow_blur_radius: 0.0,
+            vertical_look: crate::view::base_component::ScrollbarLook::HIDDEN,
+            horizontal_look: crate::view::base_component::ScrollbarLook::HIDDEN,
+            is_light: false,
+            device_scale: 1.0,
         },
         generation: 1,
     }

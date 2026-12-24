@@ -1,28 +1,26 @@
-const SCROLLBAR_HOLD: Duration = Duration::from_millis(900);
-const SCROLLBAR_FADE: Duration = Duration::from_millis(350);
-
 impl Element {
     pub(crate) fn post_layout_animation_is_noop(&self) -> bool {
-        !self.scroll.interaction_pending
-            && self.scroll.last_interaction.is_none()
-            && self.scroll.scrollbar_alpha.to_bits() == 0.0_f32.to_bits()
+        self.scroll.scrollbars == [ScrollbarVisibility::HIDDEN; 2]
             && self.scroll.scrollbar_drag.is_none()
-            && (!self.is_hovered || !self.has_scrollbar())
     }
 
-    /// Returns whether a scrollbar was being dragged.
-    fn end_scrollbar_drag(&mut self) -> bool {
-        let dragged = self.scroll.scrollbar_drag.is_some();
+    /// The axis of the scrollbar that was being dragged.
+    fn end_scrollbar_drag(&mut self) -> Option<ScrollbarAxis> {
+        let axis = self.scroll.scrollbar_drag.map(|drag| drag.axis);
         set_rare!(self.scroll, scrollbar_drag, None);
-        dragged
+        axis
     }
 
-    fn note_scrollbar_interaction(&mut self) {
-        // Event dispatch must not sample time independently from the frame.
-        // Keep an immediate interaction visible to same-turn hit testing,
-        // then let `tick_animation_frame` bind both alpha and the hold/fade
-        // epoch to the viewport-owned frame sample.
-        set_rare!(self.scroll, interaction_pending, true);
+    fn note_scrollbar_use(&mut self, axis: ScrollbarAxis) {
+        self.scroll.make_mut().scrollbars[axis as usize].note_use();
+    }
+
+    /// Whether the scrollbar of `axis` stays up without being used again.
+    fn holds_scrollbar(&self, axis: ScrollbarAxis) -> bool {
+        self.scroll
+            .scrollbar_drag
+            .is_some_and(|drag| drag.axis == axis)
+            || self.scroll.pointed_scrollbar == Some(axis)
     }
 
     fn max_scroll(&self) -> (f32, f32) {
@@ -75,16 +73,34 @@ impl Element {
         moved
     }
 
-    fn has_scrollbar(&self) -> bool {
+    /// Scrolls on behalf of the user or the app, which brings up the
+    /// scrollbars of the axes it moves along.
+    fn scroll_visibly_to(&mut self, requested: Position) {
+        let before = self.scroll.requested_offset;
+        if !approx_eq(before.x, requested.x) {
+            self.note_scrollbar_use(ScrollbarAxis::Horizontal);
+        }
+        if !approx_eq(before.y, requested.y) {
+            self.note_scrollbar_use(ScrollbarAxis::Vertical);
+        }
+        if self.scroll_to(requested) {
+            self.mark_scroll_dirty();
+        }
+    }
+
+    /// Whether there is more content along `axis` than fits, and scrolling
+    /// that way is on.
+    fn has_scrollbar(&self, axis: ScrollbarAxis) -> bool {
         let (max_x, max_y) = self.max_scroll();
-        (matches!(
-            self.scroll_direction,
-            ScrollDirection::Horizontal | ScrollDirection::Both
-        ) && max_x > 0.0)
-            || (matches!(
-                self.scroll_direction,
-                ScrollDirection::Vertical | ScrollDirection::Both
-            ) && max_y > 0.0)
+        match (axis, self.scroll_direction) {
+            (ScrollbarAxis::Horizontal, ScrollDirection::Horizontal | ScrollDirection::Both) => {
+                max_x > 0.0
+            }
+            (ScrollbarAxis::Vertical, ScrollDirection::Vertical | ScrollDirection::Both) => {
+                max_y > 0.0
+            }
+            _ => false,
+        }
     }
 
     fn local_inner_origin(&self) -> (f32, f32) {
@@ -94,61 +110,47 @@ impl Element {
         )
     }
 
-    fn scrollbar_visibility_alpha(&self) -> f32 {
-        if self.scroll.interaction_pending {
-            1.0
-        } else {
-            self.scroll.scrollbar_alpha
+    /// Whether the scrollbars are drawn light, for a dark interface.
+    pub(crate) fn has_light_scrollbar(&self) -> bool {
+        match self.computed_style.scrollbar_theme {
+            ScrollbarTheme::Light => false,
+            ScrollbarTheme::Dark => true,
+            ScrollbarTheme::Auto => {
+                if self.sets_text_cascade_property(crate::style::PropertyId::Color) {
+                    crate::view::renderer_adapter::is_light(self.computed_style.color)
+                } else {
+                    self.inherited_style.has_light_text
+                }
+            }
         }
     }
 
-    fn tick_scrollbar_visibility(&mut self, now: Instant) -> bool {
-        let lifecycle_changed = self.scroll.interaction_pending;
-        if lifecycle_changed {
-            set_rare!(self.scroll, last_interaction, Some(now));
-            set_rare!(self.scroll, interaction_pending, false);
-        }
+    fn scrollbar_look(&self, axis: ScrollbarAxis) -> ScrollbarLook {
+        self.scroll.scrollbars[axis as usize].look()
+    }
 
-        let has_scrollbar = self.has_scrollbar();
-        let forced_opaque = self.scroll.scrollbar_drag.is_some() || self.is_hovered;
-        let next_alpha = if !has_scrollbar {
-            set_rare!(self.scroll, last_interaction, None);
-            0.0
-        } else if forced_opaque {
-            1.0
-        } else if let Some(last) = self.scroll.last_interaction {
-            let elapsed = now.duration_since(last);
-            if elapsed <= SCROLLBAR_HOLD {
-                1.0
+    /// Returns whether a scrollbar looks different at `now`.
+    fn tick_scrollbar_visibility(&mut self, now: Instant) -> bool {
+        let pointed = self.scroll.pointed_scrollbar;
+        if pointed.is_some_and(|axis| !self.has_scrollbar(axis)) {
+            set_rare!(self.scroll, pointed_scrollbar, None);
+        }
+        let before = self.scroll.scrollbars;
+        let after = ScrollbarAxis::BOTH.map(|axis| {
+            if self.has_scrollbar(axis) {
+                before[axis as usize].at(now, self.holds_scrollbar(axis))
             } else {
-                let fade_elapsed = elapsed - SCROLLBAR_HOLD;
-                if fade_elapsed >= SCROLLBAR_FADE {
-                    set_rare!(self.scroll, last_interaction, None);
-                    0.0
-                } else {
-                    1.0 - (fade_elapsed.as_secs_f32() / SCROLLBAR_FADE.as_secs_f32())
-                }
+                ScrollbarVisibility::HIDDEN
             }
-        } else {
-            0.0
-        };
-        let changed = (has_scrollbar && lifecycle_changed)
-            || self.scroll.scrollbar_alpha.to_bits() != next_alpha.to_bits();
-        set_rare!(self.scroll, scrollbar_alpha, next_alpha);
-        changed
+        });
+        set_rare!(self.scroll, scrollbars, after);
+        std::iter::zip(before, after).any(|(before, after)| !before.looks_like(&after))
     }
 
     fn scrollbar_geometry(&self, inner_x: f32, inner_y: f32) -> ScrollbarGeometry {
         let mut geometry = ScrollbarGeometry::default();
-        let (max_scroll_x, max_scroll_y) = self.max_scroll();
-        let can_scroll_x = matches!(
-            self.scroll_direction,
-            ScrollDirection::Horizontal | ScrollDirection::Both
-        ) && max_scroll_x > 0.0;
-        let can_scroll_y = matches!(
-            self.scroll_direction,
-            ScrollDirection::Vertical | ScrollDirection::Both
-        ) && max_scroll_y > 0.0;
+        let can_scroll_x = self.has_scrollbar(ScrollbarAxis::Horizontal);
+        let can_scroll_y = self.has_scrollbar(ScrollbarAxis::Vertical);
 
         if can_scroll_y {
             if let Some((track, thumb)) = canonical_vertical_scrollbar_geometry(
@@ -161,6 +163,8 @@ impl Element {
                 self.layout_state.content_size.height,
                 self.scroll.offset.y,
                 can_scroll_x,
+                self.scrollbar_look(ScrollbarAxis::Vertical),
+                self.device_scale,
             ) {
                 geometry.vertical_track = Some(track);
                 geometry.vertical_thumb = Some(thumb);
@@ -178,6 +182,8 @@ impl Element {
                 self.layout_state.content_size.width,
                 self.scroll.offset.x,
                 can_scroll_y,
+                self.scrollbar_look(ScrollbarAxis::Horizontal),
+                self.device_scale,
             ) {
                 geometry.horizontal_track = Some(track);
                 geometry.horizontal_thumb = Some(thumb);
@@ -206,9 +212,7 @@ impl Element {
         };
         let changed = !approx_eq(next_scroll, *current_scroll);
         *current_scroll = next_scroll;
-        if self.scroll_to(requested) {
-            self.mark_scroll_dirty();
-        }
+        self.scroll_visibly_to(requested);
         changed
     }
 
@@ -256,24 +260,26 @@ impl Element {
         Some(ratio * max_scroll)
     }
 
-    fn is_scrollbar_hit(&self, local_x: f32, local_y: f32) -> bool {
-        if self.scrollbar_visibility_alpha() <= 0.0 {
-            return false;
-        }
+    /// The axis of the scrollbar at a point. One that does not show is not
+    /// there: what is behind it gets the pointer.
+    fn scrollbar_at(&self, local_x: f32, local_y: f32) -> Option<ScrollbarAxis> {
         let (inner_x, inner_y) = self.local_inner_origin();
-        let geometry = self.scrollbar_geometry(inner_x, inner_y);
-        geometry
-            .vertical_track
-            .is_some_and(|track| track.contains(local_x, local_y))
-            || geometry
-                .vertical_thumb
-                .is_some_and(|thumb| thumb.contains(local_x, local_y))
-            || geometry
-                .horizontal_track
-                .is_some_and(|track| track.contains(local_x, local_y))
-            || geometry
-                .horizontal_thumb
-                .is_some_and(|thumb| thumb.contains(local_x, local_y))
+        let Size { width, height } = self.layout_state.layout_inner_size;
+        let (x, y) = (local_x - inner_x, local_y - inner_y);
+        if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+            return None;
+        }
+        [
+            (ScrollbarAxis::Vertical, width - x),
+            (ScrollbarAxis::Horizontal, height - y),
+        ]
+        .into_iter()
+        .find(|&(axis, from_edge)| {
+            from_edge <= SCROLLBAR_HIT_THICKNESS
+                && self.scrollbar_look(axis).opacity > 0.0
+                && self.has_scrollbar(axis)
+        })
+        .map(|(axis, _)| axis)
     }
 
     fn handle_scrollbar_pointer_down(
@@ -285,102 +291,48 @@ impl Element {
         if event.pointer.button != Some(UiPointerButton::Left) {
             return false;
         }
-        if !self.is_scrollbar_hit(event.pointer.local_x, event.pointer.local_y) {
+        let (local_x, local_y) = (event.pointer.local_x, event.pointer.local_y);
+        let Some(axis) = self.scrollbar_at(local_x, local_y) else {
             return false;
-        }
-        let local_x = event.pointer.local_x;
-        let local_y = event.pointer.local_y;
+        };
         let (inner_x, inner_y) = self.local_inner_origin();
         let geometry = self.scrollbar_geometry(inner_x, inner_y);
-
-        if let Some(thumb) = geometry.vertical_thumb {
-            if thumb.contains(local_x, local_y) {
-                control.cancel_scroll_track(self.core.id, ScrollAxis::Y);
-                set_rare!(
-                    self.scroll,
-                    scrollbar_drag,
-                    Some(ScrollbarDragState {
-                        axis: ScrollbarAxis::Vertical,
-                        grab_offset: local_y - thumb.y,
-                        reanchor_on_first_move: false,
-                    })
-                );
-                control.set_pointer_capture(self_key);
-                self.note_scrollbar_interaction();
-                return true;
-            }
+        let offset = self.scroll.requested_offset;
+        let (thumb, scroll_axis, from) = match axis {
+            ScrollbarAxis::Vertical => (geometry.vertical_thumb, ScrollAxis::Y, offset.y),
+            ScrollbarAxis::Horizontal => (geometry.horizontal_thumb, ScrollAxis::X, offset.x),
+        };
+        let Some(thumb) = thumb else {
+            return false;
+        };
+        let (at, thumb_start, thumb_length) = match axis {
+            ScrollbarAxis::Vertical => (local_y, thumb.y, thumb.height),
+            ScrollbarAxis::Horizontal => (local_x, thumb.x, thumb.width),
+        };
+        let is_on_thumb = (thumb_start..thumb_start + thumb_length).contains(&at);
+        let grab_offset = if is_on_thumb {
+            at - thumb_start
+        } else {
+            // The thumb comes to the pointer, middle first.
+            thumb_length * 0.5
+        };
+        if is_on_thumb {
+            control.cancel_scroll_track(self.core.id, scroll_axis);
+        } else if let Some(to) = self.scroll_value_from_drag(axis, local_x, local_y, grab_offset) {
+            let _ = control.start_scroll_track(self.core.id, scroll_axis, from, to);
         }
-        if let Some(track) = geometry.vertical_track {
-            if track.contains(local_x, local_y) {
-                let grab = geometry
-                    .vertical_thumb
-                    .map(|thumb| thumb.height * 0.5)
-                    .unwrap_or(0.0);
-                if let Some(to) =
-                    self.scroll_value_from_drag(ScrollbarAxis::Vertical, local_x, local_y, grab)
-                {
-                    let from = self.scroll.requested_offset.y;
-                    let _ = control.start_scroll_track(self.core.id, ScrollAxis::Y, from, to);
-                }
-                set_rare!(
-                    self.scroll,
-                    scrollbar_drag,
-                    Some(ScrollbarDragState {
-                        axis: ScrollbarAxis::Vertical,
-                        grab_offset: grab,
-                        reanchor_on_first_move: true,
-                    })
-                );
-                control.set_pointer_capture(self_key);
-                self.note_scrollbar_interaction();
-                return true;
-            }
-        }
-
-        if let Some(thumb) = geometry.horizontal_thumb {
-            if thumb.contains(local_x, local_y) {
-                control.cancel_scroll_track(self.core.id, ScrollAxis::X);
-                set_rare!(
-                    self.scroll,
-                    scrollbar_drag,
-                    Some(ScrollbarDragState {
-                        axis: ScrollbarAxis::Horizontal,
-                        grab_offset: local_x - thumb.x,
-                        reanchor_on_first_move: false,
-                    })
-                );
-                control.set_pointer_capture(self_key);
-                self.note_scrollbar_interaction();
-                return true;
-            }
-        }
-        if let Some(track) = geometry.horizontal_track {
-            if track.contains(local_x, local_y) {
-                let grab = geometry
-                    .horizontal_thumb
-                    .map(|thumb| thumb.width * 0.5)
-                    .unwrap_or(0.0);
-                if let Some(to) =
-                    self.scroll_value_from_drag(ScrollbarAxis::Horizontal, local_x, local_y, grab)
-                {
-                    let from = self.scroll.requested_offset.x;
-                    let _ = control.start_scroll_track(self.core.id, ScrollAxis::X, from, to);
-                }
-                set_rare!(
-                    self.scroll,
-                    scrollbar_drag,
-                    Some(ScrollbarDragState {
-                        axis: ScrollbarAxis::Horizontal,
-                        grab_offset: grab,
-                        reanchor_on_first_move: true,
-                    })
-                );
-                control.set_pointer_capture(self_key);
-                self.note_scrollbar_interaction();
-                return true;
-            }
-        }
-        false
+        set_rare!(
+            self.scroll,
+            scrollbar_drag,
+            Some(ScrollbarDragState {
+                axis,
+                grab_offset,
+                reanchor_on_first_move: !is_on_thumb,
+            })
+        );
+        control.set_pointer_capture(self_key);
+        self.note_scrollbar_use(axis);
+        true
     }
 
     fn handle_scrollbar_pointer_move(
@@ -419,29 +371,33 @@ impl Element {
                 drag.grab_offset,
             );
             if changed {
-                self.note_scrollbar_interaction();
                 control.request_redraw();
             }
             return true;
         }
-        if self.scrollbar_visibility_alpha() <= 0.0 {
-            return false;
-        }
-        let (inner_x, inner_y) = self.local_inner_origin();
-        let geometry = self.scrollbar_geometry(inner_x, inner_y);
-        let local_x = event.pointer.local_x;
-        let local_y = event.pointer.local_y;
-        if geometry
-            .vertical_thumb
-            .is_some_and(|thumb| thumb.contains(local_x, local_y))
-            || geometry
-                .horizontal_thumb
-                .is_some_and(|thumb| thumb.contains(local_x, local_y))
+        if self.point_at_scrollbar(self.scrollbar_at(event.pointer.local_x, event.pointer.local_y))
         {
-            self.note_scrollbar_interaction();
             control.request_redraw();
         }
         false
+    }
+
+    pub(crate) fn is_scrollbar_pointed_at(&self) -> bool {
+        self.scroll.pointed_scrollbar.is_some()
+    }
+
+    /// The pointer is on the scrollbar of `axis`, which holds it up, or on
+    /// none. Returns whether that is news.
+    fn point_at_scrollbar(&mut self, axis: Option<ScrollbarAxis>) -> bool {
+        let before = self.scroll.pointed_scrollbar;
+        if before == axis {
+            return false;
+        }
+        for axis in before.into_iter().chain(axis) {
+            self.note_scrollbar_use(axis);
+        }
+        set_rare!(self.scroll, pointed_scrollbar, axis);
+        true
     }
 
     fn handle_scrollbar_pointer_up(
@@ -453,16 +409,14 @@ impl Element {
         if event.pointer.button != Some(UiPointerButton::Left) {
             return false;
         }
-        if self.end_scrollbar_drag() {
+        let hit = self.scrollbar_at(event.pointer.local_x, event.pointer.local_y);
+        if let Some(axis) = self.end_scrollbar_drag() {
             control.release_pointer_capture(self_key);
-            self.note_scrollbar_interaction();
+            self.note_scrollbar_use(axis);
+            self.point_at_scrollbar(hit);
             return true;
         }
-        if self.is_scrollbar_hit(event.pointer.local_x, event.pointer.local_y) {
-            self.note_scrollbar_interaction();
-            return true;
-        }
-        false
+        hit.is_some()
     }
 
     pub fn on_pointer_down<F>(&mut self, handler: F)

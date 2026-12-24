@@ -1,5 +1,5 @@
 //! Production redraw admission, with acquisition deferred until surface execution.
-use rfgui::style::{Color, Length, Opacity, Transition, TransitionProperty};
+use rfgui::style::{Color, Length, Opacity, ScrollDirection, Transition, TransitionProperty};
 use rfgui::time::{Duration, Instant};
 use rfgui::ui::{RsxNode, rsx};
 use rfgui::view::{Element, TextArea, Viewport};
@@ -450,9 +450,14 @@ fn explicit_redraw_and_geometry_overlay_submit_once_on_a_clean_scene() -> Result
 
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn hover_without_visual_styles_or_scrollbars_does_not_submit() -> Result<(), String> {
+fn hover_without_visual_styles_does_not_submit() -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
-    let root = rsx! { <Element style={{width: Length::px(40.), height: Length::px(40.), background_color: Color::hex("#ff0000")}} /> };
+    // A scrollbar shows when scrolled, not when hovered.
+    let root = rsx! {
+        <Element style={{width: Length::px(40.), height: Length::px(40.), scroll_direction: ScrollDirection::Vertical}}>
+            <Element style={{width: Length::px(40.), height: Length::px(90.), background_color: Color::hex("#ff0000")}} />
+        </Element>
+    };
     let mut viewport = Viewport::new();
     let now = Instant::now();
     let first = redraw(&gpu, &mut viewport, &root, [64, 64], 1., now)?.unwrap();

@@ -7,8 +7,8 @@ use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 use crate::style::parsed_style::{
     Align, Animator, BackfaceVisibility, BoxShadow, CrossSize, Cursor, FontSize, Layout, Length,
-    ParsedValue, Position, PropertyId, ScrollDirection, Style, TextAlign, TextWrap, Transform,
-    TransformOrigin, Transitions, VerticalAlign,
+    ParsedValue, Position, PropertyId, ScrollDirection, ScrollbarTheme, Style, TextAlign, TextWrap,
+    Transform, TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::style::style_props::apply_inherited_properties;
 use std::cell::RefCell;
@@ -70,6 +70,7 @@ pub struct SharedStyle {
     pub padding: EdgeInsets<Length>,
     pub gap: Length,
     pub scroll_direction: ScrollDirection,
+    pub scrollbar_theme: ScrollbarTheme,
     pub cursor: Cursor,
     pub color: Color,
     /// The text selection highlight, inherited like `color`. `None` when no
@@ -308,6 +309,7 @@ impl Default for SharedStyle {
             },
             gap: Length::Px(0.0),
             scroll_direction: ScrollDirection::None,
+            scrollbar_theme: ScrollbarTheme::Auto,
             cursor: Cursor::Default,
             color: Color::rgb(0, 0, 0),
             selection_background_color: None,
@@ -482,6 +484,10 @@ pub(crate) struct InheritedElementStyle {
     pub(crate) vertical_align: Option<VerticalAlign>,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) text_wrap: Option<TextWrap>,
+    pub(crate) scrollbar_theme: Option<ScrollbarTheme>,
+    /// Whether the text color is light. An Element has no use for the color
+    /// itself, and most changes of it leave this as it was.
+    pub(crate) has_light_text: bool,
 }
 
 /// The computed style of an Element declaring `parsed`.
@@ -502,6 +508,9 @@ pub(crate) fn compute_element_style(
     }
     if let Some(text_wrap) = inherited.text_wrap {
         computed.text_wrap = text_wrap;
+    }
+    if let Some(scrollbar_theme) = inherited.scrollbar_theme {
+        computed.scrollbar_theme = scrollbar_theme;
     }
     compute_style_over(
         computed,
@@ -614,6 +623,11 @@ fn compute_style_over(
             PropertyId::ScrollDirection => {
                 if let ParsedValue::ScrollDirection(value) = &declaration.value {
                     computed.scroll_direction = *value;
+                }
+            }
+            PropertyId::ScrollbarTheme => {
+                if let ParsedValue::ScrollbarTheme(value) = &declaration.value {
+                    computed.scrollbar_theme = *value;
                 }
             }
             PropertyId::Cursor => {

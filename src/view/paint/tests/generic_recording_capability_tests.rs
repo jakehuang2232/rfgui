@@ -58,7 +58,7 @@ fn generic_recording_deferred_phase_and_scrollbar_overlay_keep_canonical_order()
         );
         if !deferred {
             let mut host = get_element_mut::<Element>(&arena, root);
-            host.set_sampled_scrollbar_alpha_for_test(1.0);
+            host.hold_vertical_scrollbar_for_test(true);
         }
         let (properties, generations) = sync_identity(&arena, &[root]);
         if !deferred {
@@ -143,7 +143,7 @@ fn generic_recording_deferred_phase_and_scrollbar_overlay_keep_canonical_order()
             );
             assert!(matches!(
                 &artifact.ops[last.op_range.start],
-                PaintOp::PreparedScrollbarOverlay(_)
+                PaintOp::DrawRect(_)
             ));
             assert_ne!(
                 last.properties.clip,

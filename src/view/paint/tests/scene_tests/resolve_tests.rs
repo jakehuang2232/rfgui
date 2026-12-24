@@ -5,8 +5,7 @@ use rustc_hash::FxHashSet;
 
 use super::*;
 use crate::view::base_component::{
-    ScrollAxisSnapshot, ScrollbarInteractionWitness, ScrollbarOverlayWitness,
-    ScrollbarPaintStateWitness, Size, snap_to_device_pixel,
+    ScrollAxisSnapshot, ScrollbarOverlayWitness, Size, snap_to_device_pixel,
 };
 use crate::view::compositor::property_tree::{
     ClipGeometry, LayoutPositionNodeId, LayoutPositionNodeSnapshot, ScrollNodeId,
@@ -474,14 +473,10 @@ fn scroll_node(id: ScrollNodeId, parent: Option<ScrollNodeId>, offset: Vec2) -> 
             vertical_thumb: None,
             horizontal_track: None,
             horizontal_thumb: None,
-            interaction: ScrollbarInteractionWitness {
-                hovered: false,
-                dragging_axis: None,
-                has_interaction_timestamp: false,
-            },
-            paint_state: ScrollbarPaintStateWitness::NotPaintable,
-            sampled_alpha: 0.0,
-            shadow_blur_radius: 0.0,
+            vertical_look: crate::view::base_component::ScrollbarLook::HIDDEN,
+            horizontal_look: crate::view::base_component::ScrollbarLook::HIDDEN,
+            is_light: false,
+            device_scale: 1.0,
         },
         generation: 1,
     }

@@ -646,6 +646,12 @@ macro_rules! forward_event_target {
         fn set_scroll_offset(&mut self, offset: (f32, f32)) {
             self.$field.set_scroll_offset(offset);
         }
+        fn leave_scrollbar(&mut self) {
+            self.$field.leave_scrollbar();
+        }
+        fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
+            self.$field.restore_scroll_offset(offset);
+        }
         fn cursor(&self) -> $crate::style::Cursor {
             self.$field.cursor()
         }

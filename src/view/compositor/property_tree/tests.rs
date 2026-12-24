@@ -10,8 +10,7 @@ use crate::view::base_component::text_area::{
 };
 
 use crate::view::base_component::{
-    DirtyFlags, DirtyPassMask, Element, ElementTrait, Image, ScrollbarPaintStateWitness, Svg, Text,
-    TextArea,
+    DirtyFlags, DirtyPassMask, Element, ElementTrait, Image, Svg, Text, TextArea,
 };
 
 use crate::view::node_arena::Node;

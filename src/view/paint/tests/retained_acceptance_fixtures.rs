@@ -560,7 +560,7 @@ pub(super) fn unlaid_out_fixture(scene: Scene) -> Fixture {
             );
             paint_owners.push(leaf);
             if matches!(scene, Scene::ScrolledClipScopeSurface) {
-                get_element_mut::<Element>(&arena, inner).set_scroll_offset((0.0, 8.0));
+                get_element_mut::<Element>(&arena, inner).restore_scroll_offset((0.0, 8.0));
                 // The retained inner scroll must not capture this overflow
                 // surface, yet the recorded placement still includes scroll.
                 // Its 8 logical px displacement becomes 10 after parent scale.

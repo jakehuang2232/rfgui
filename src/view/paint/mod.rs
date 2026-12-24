@@ -10,6 +10,7 @@ mod localization;
 mod recorder;
 mod recording_context;
 pub(crate) mod scene_recorder;
+mod scrollbar;
 
 pub(crate) use artifact::{
     DrawRectOp, PaintArtifactSpaceTransition, PaintAtomicProjectionArtifactSource, PaintChunkFrame,
@@ -17,10 +18,9 @@ pub(crate) use artifact::{
     PaintDeferredViewportSelfClipWitness, PaintNodePhase, PaintNodePlan, PaintOp,
     PaintPayloadIdentity, PaintPropertyScope, PaintTextContentSource, PaintTextPreeditWitness,
     PaintTextSelectionSource, PaintTextSelectionWitness, PreparedImageIdentity, PreparedImageOp,
-    PreparedInlineIfcDecorationDescriptor, PreparedInlineIfcDecorationOp,
-    PreparedScrollbarOverlayOp, PreparedShadowOp, PreparedSvgIdentity, PreparedSvgOp,
-    PreparedTextOp, RecordedChunk, RetainedChildMaskPlan, bounds_with_shadow_ink,
-    preedit_glyph_identity_is_exact, preedit_underline_identity_is_exact,
+    PreparedInlineIfcDecorationDescriptor, PreparedInlineIfcDecorationOp, PreparedShadowOp,
+    PreparedSvgIdentity, PreparedSvgOp, PreparedTextOp, RecordedChunk, RetainedChildMaskPlan,
+    bounds_with_shadow_ink, preedit_glyph_identity_is_exact, preedit_underline_identity_is_exact,
 };
 
 pub(crate) use localization::localize_artifact_surface_op;
@@ -32,6 +32,7 @@ pub(crate) use scene_recorder::recorded_frame::{
     PaintChunk, PaintOwnerSnapshot, RecordedFrame, record_surface_dag_frame_artifact,
     record_surface_dag_frame_artifact_cached, record_with_checked_metadata,
 };
+pub(crate) use scrollbar::scrollbar_rects;
 
 #[cfg(test)]
 pub(crate) mod tests;

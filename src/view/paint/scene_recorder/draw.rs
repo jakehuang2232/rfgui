@@ -75,9 +75,7 @@ impl SceneCommand for PaintOp {
             | Self::PreparedImage(_)
             | Self::PreparedSvg(_) => true,
             // The passes that make their textures are in the graph.
-            Self::PreparedShadow(_) | Self::PreparedScrollbarOverlay(_) | Self::PreparedGpu(_) => {
-                false
-            }
+            Self::PreparedShadow(_) | Self::PreparedGpu(_) => false,
         }
     }
 
@@ -91,17 +89,6 @@ impl SceneCommand for PaintOp {
                 }
             }
             Self::PreparedShadow(op) => brush.shadow(graph, op.shape, op.params),
-            Self::PreparedScrollbarOverlay(op) => {
-                let first = (&op.track_shadow, &op.track, &op.thumb_shadow, &op.thumb);
-                for (track_shadow, track, thumb_shadow, thumb) in
-                    std::iter::once(first).chain(op.secondary_axis())
-                {
-                    brush.shadow(graph, track_shadow.shape, track_shadow.params);
-                    brush.rect(graph, &track.params, track.mode);
-                    brush.shadow(graph, thumb_shadow.shape, thumb_shadow.params);
-                    brush.rect(graph, &thumb.params, thumb.mode);
-                }
-            }
             // Text absorbs no opacity, so a group's never gets here.
             Self::PreparedText(op) => graph.draw_text(
                 brush.target,

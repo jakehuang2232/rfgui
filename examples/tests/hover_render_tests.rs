@@ -1,9 +1,10 @@
 //! Real pointer dispatch, dirty consumption and pixel output.
 use rfgui::style::{
-    Color, Layout, Length, Position, ScrollDirection, Transition, TransitionProperty,
+    Color, Layout, Length, Position, ScrollDirection, ScrollbarTheme, Transition,
+    TransitionProperty,
 };
-use rfgui::time::Instant;
-use rfgui::ui::{PointerEnterHandlerProp, RsxNode, rsx};
+use rfgui::time::{Duration, Instant};
+use rfgui::ui::{PointerEnterHandlerProp, PointerMoveHandlerProp, RsxNode, rsx};
 use rfgui::view::{Element, Viewport};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -193,16 +194,19 @@ fn hover_transition_from_scrolling_under_a_still_pointer_does_not_flash() -> Res
     Ok(())
 }
 
-/// A hovered scroll container shows its scrollbar, also when it is nested in
-/// another element.
+/// A scroll container shows its scrollbar for a while after it is scrolled,
+/// also when it is nested in another element. Hovering it does not.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
-fn hovered_nested_scroll_container_paints_its_scrollbar() -> Result<(), String> {
+fn scrolled_nested_scroll_container_paints_its_scrollbar() -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
     let tree = rsx! {
         <Element style={{width:Length::px(240.), height:Length::px(240.), background_color:Color::hex("#1e1e1e")}}>
-            <Element style={{width:Length::px(200.), height:Length::px(200.), layout:Layout::flow().column(), scroll_direction:ScrollDirection::Vertical, background_color:Color::hex("#0a0a0a")}}>
-                <Element style={{width:Length::px(150.), height:Length::px(600.), background_color:Color::hex("#14283c")}} />
+            <Element style={{width:Length::px(200.), height:Length::px(200.), layout:Layout::flow().column(), scroll_direction:ScrollDirection::Vertical, background_color:Color::hex("#0a0a0a"), scrollbar_theme:ScrollbarTheme::Dark}}>
+                <Element
+                    style={{width:Length::px(150.), height:Length::px(600.), background_color:Color::hex("#14283c")}}
+                    on_pointer_move={PointerMoveHandlerProp::new(|event| event.meta.stop_propagation())}
+                />
             </Element>
         </Element>
     };
@@ -210,22 +214,43 @@ fn hovered_nested_scroll_container_paints_its_scrollbar() -> Result<(), String> 
         let size = [240 * dpr, 240 * dpr];
         // The scrollbar sits at the scroll container's right edge, beside
         // the content column.
-        let scrollbar_pixels = |pixels: &[u8]| {
-            (0..200 * dpr)
-                .flat_map(|y| (180 * dpr..200 * dpr).map(move |x| (x, y)))
-                .filter(|&(x, y)| {
-                    let offset = ((y * size[0] + x) * 4) as usize;
-                    pixels[offset..offset + 3].iter().any(|&c| c > 60)
-                })
+        let scrollbar_width = |pixels: &[u8]| {
+            let is_painted = |x, y| {
+                let offset = ((y * size[0] + x) * 4) as usize;
+                pixels[offset..offset + 3].iter().any(|&c| c > 60)
+            };
+            let columns = 180 * dpr..200 * dpr;
+            columns
+                .filter(|&x| (0..200 * dpr).any(|y| is_painted(x, y)))
                 .count()
         };
         let mut viewport = Viewport::new();
-        let now = Instant::now();
-        for frame in 0..2 {
-            if frame == 1 {
-                viewport.set_pointer_position_viewport(80., 80.);
-                viewport.dispatch_pointer_move_event();
+        let start = Instant::now();
+        for (what, millis, width) in [
+            ("first", 0, 0),
+            ("hovered", 0, 0),
+            // Smooth scrolling has not moved anything yet.
+            ("wheeled", 0, 0),
+            ("scrolling", 100, 6),
+            ("on the scrollbar", 300, 6),
+            ("still on it", 5000, 11),
+            // The contents keep the move from the scroll container.
+            ("off it", 5000, 11),
+            ("hidden again", 5800, 0),
+        ] {
+            match what {
+                "hovered" | "off it" => {
+                    viewport.set_pointer_position_viewport(80., 80.);
+                    viewport.dispatch_pointer_move_event();
+                }
+                "on the scrollbar" => {
+                    viewport.set_pointer_position_viewport(185., 80.);
+                    viewport.dispatch_pointer_move_event();
+                }
+                "wheeled" => assert!(viewport.dispatch_pointer_wheel_event(0., 40.)),
+                _ => {}
             }
+            let now = start + Duration::from_millis(millis);
             let output = viewport.render_rsx_offscreen_for_test(
                 &tree,
                 gpu.device.clone(),
@@ -236,9 +261,9 @@ fn hovered_nested_scroll_container_paints_its_scrollbar() -> Result<(), String> 
             )?;
             let pixels = gpu.read(&output.texture, size)?;
             assert_eq!(
-                scrollbar_pixels(&pixels) > 0,
-                frame == 1,
-                "DPR {dpr} frame {frame}: the scrollbar shows only while hovered"
+                scrollbar_width(&pixels),
+                width * dpr as usize,
+                "DPR {dpr}: {what}"
             );
         }
     }

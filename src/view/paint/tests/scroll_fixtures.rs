@@ -222,17 +222,17 @@ pub(crate) fn native_scroll_forest_plan_fixture() -> (
     crate::view::test_support::get_element_mut::<Element>(&arena, s2b)
         .apply_style(scroll_style(ScrollDirection::Both));
     crate::view::test_support::get_element_mut::<Element>(&arena, s0)
-        .set_scroll_offset((0.0, 24.0));
+        .restore_scroll_offset((0.0, 24.0));
     crate::view::test_support::get_element_mut::<Element>(&arena, s1)
-        .set_scroll_offset((40.0, 0.0));
+        .restore_scroll_offset((40.0, 0.0));
     crate::view::test_support::get_element_mut::<Element>(&arena, s2)
-        .set_scroll_offset((30.0, 50.0));
+        .restore_scroll_offset((30.0, 50.0));
     crate::view::test_support::get_element_mut::<Element>(&arena, s3)
-        .set_scroll_offset((20.0, 0.0));
+        .restore_scroll_offset((20.0, 0.0));
     crate::view::test_support::get_element_mut::<Element>(&arena, s4)
-        .set_scroll_offset((20.0, 30.0));
+        .restore_scroll_offset((20.0, 30.0));
     crate::view::test_support::get_element_mut::<Element>(&arena, s2b)
-        .set_scroll_offset((10.0, 10.0));
+        .restore_scroll_offset((10.0, 10.0));
 
     install_geometry(
         &arena,

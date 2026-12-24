@@ -35,14 +35,13 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
             &mut arena,
             Box::new(element(0xa210, [48.0, 40.0], host_style(40.0))),
         );
-        get_element_mut::<Element>(&arena, root).set_scrollbar_shadow_blur_radius_for_test(0.0);
         let mut viewport = Viewport::new();
         viewport.install_single_viewport_scene_for_test(arena, root);
         let mut child = None;
         // Ordered states. Only frames 3/11 are no-op, frame 4 is offset-only,
-        // frame 5 is hover-only. Later mutations must not be cited as
+        // frame 5 only shows the scrollbar. Later mutations must not be cited as
         // single-variable invalidation evidence.
-        for (frame, (child_height, host_height, offset, hovered)) in [
+        for (frame, (child_height, host_height, offset, shown)) in [
             (None, 40.0, 0.0, false),
             (Some(20.0), 40.0, 0.0, false),
             (Some(80.0), 40.0, 0.0, false),
@@ -80,8 +79,8 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
                     }
                 }
                 let mut host = get_element_mut::<Element>(arena, root);
-                host.set_scroll_offset((0.0, offset));
-                host.set_hovered(hovered);
+                host.restore_scroll_offset((0.0, offset));
+                host.hold_vertical_scrollbar_for_test(shown);
             });
             let label = format!("inactive scroll DPR={dpr} frame={frame}");
             (gpu.progress)(&label);
@@ -113,14 +112,16 @@ pub(super) async fn run(gpu: &Gpu) -> Result<usize, String> {
             }
             probe(&pixels, SIZE, dpr, "left exterior", [2, 8], CLEAR)?;
             probe(&pixels, SIZE, dpr, "right exterior", [56, 8], CLEAR)?;
-            // Track x=43..49, y=7..41; (46,38) is below the thumb
-            // for both offsets. Zero-blur shadow alpha .5 then fill .35
-            // gives .675 -> 172. Inactive hosts must leave no ghost overlay.
-            let alpha = pixels[((38 * dpr * SIZE[0] * dpr + 46 * dpr) * 4 + 3) as usize];
-            let expected_alpha = if active && hovered { 172_u8 } else { 0 };
+            // The track is x=43..49, y=7..41, with nothing drawn in it but
+            // the thumb, y=7..33 or 10..36. Inactive hosts must leave no
+            // ghost of it.
+            let alpha = |y: u32| pixels[((y * dpr * SIZE[0] * dpr + 46 * dpr) * 4 + 3) as usize];
+            let thumb = if active && shown { 199_u8 } else { 0 };
             assert!(
-                alpha.abs_diff(expected_alpha) <= 1,
-                "{label}: scrollbar alpha {alpha} != {expected_alpha}"
+                alpha(20).abs_diff(thumb) <= 1 && alpha(38) == 0,
+                "{label}: scrollbar alpha {} and {}, expected {thumb} and 0",
+                alpha(20),
+                alpha(38),
             );
             assert_eq!(observed.color_targets, [], "{label}");
             frames += 1;

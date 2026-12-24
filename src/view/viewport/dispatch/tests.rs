@@ -6,7 +6,7 @@ use crate::ui::{
     ClickEvent, DataTransfer, DragEffect, DragOverEvent, EventMeta, Modifiers, NodeId,
     PointerButton, PointerButtons, PointerDownEvent, PointerEventData,
 };
-use crate::view::base_component::{Element, EventTarget, LayoutConstraints, LayoutPlacement};
+use crate::view::base_component::{Element, LayoutConstraints, LayoutPlacement};
 use crate::view::test_support::{commit_child, commit_element, measure_and_place, new_test_arena};
 use crate::view::{Viewport, ViewportControl};
 use std::cell::Cell;
@@ -191,7 +191,7 @@ fn click_on_scrollbar_does_not_reach_click_handlers() {
     );
     arena.with_element_taken(root_key, |el, _a| {
         if let Some(e) = el.as_any_mut().downcast_mut::<Element>() {
-            let _ = e.set_hovered(true);
+            e.hold_vertical_scrollbar_for_test(true);
         }
     });
 
@@ -249,7 +249,7 @@ fn mouse_down_on_scrollbar_requests_focus_keep() {
     );
     arena.with_element_taken(root_key, |el, _a| {
         if let Some(e) = el.as_any_mut().downcast_mut::<Element>() {
-            let _ = e.set_hovered(true);
+            e.hold_vertical_scrollbar_for_test(true);
         }
     });
 

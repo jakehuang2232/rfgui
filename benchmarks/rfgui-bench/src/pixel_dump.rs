@@ -487,7 +487,7 @@ fn drive(viewport: &mut Viewport, scenario: &str, n: usize, frame: u64, scrolled
                 set_scroll(arena, outer, 7.3 * t + 0.25);
                 set_scroll(arena, inner, 3.7 * t + 0.5);
                 set_scroll(arena, carried, 2.9 * t + 0.75);
-                // Hovering the outer scroller shows its scrollbar.
+                // Hovering must not matter to what the scrolling shows.
                 let (x, y) = COVERAGE_HOVER;
                 viewport.set_pointer_position_viewport(x, y);
                 viewport.dispatch_pointer_move_event();

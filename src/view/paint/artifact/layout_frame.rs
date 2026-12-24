@@ -91,32 +91,6 @@ impl PreparedShadowIdentity {
     }
 }
 
-impl PreparedScrollbarAxisIdentity {
-    fn translated(&self, point: &impl PointTranslation) -> Option<Self> {
-        Some(Self {
-            track_shadow: PreparedScrollbarShadowIdentity(self.track_shadow.0.translated(point)?),
-            track: self.track.translated(point)?,
-            thumb_shadow: PreparedScrollbarShadowIdentity(self.thumb_shadow.0.translated(point)?),
-            thumb: self.thumb.translated(point)?,
-        })
-    }
-}
-
-impl PreparedScrollbarOverlayIdentity {
-    fn translated(&self, point: &impl PointTranslation) -> Option<Self> {
-        Some(Self {
-            track_shadow: PreparedScrollbarShadowIdentity(self.track_shadow.0.translated(point)?),
-            track: self.track.translated(point)?,
-            thumb_shadow: PreparedScrollbarShadowIdentity(self.thumb_shadow.0.translated(point)?),
-            thumb: self.thumb.translated(point)?,
-            secondary: match &self.secondary {
-                Some(axis) => Some(Box::new(axis.translated(point)?)),
-                None => None,
-            },
-        })
-    }
-}
-
 impl PreparedTextIdentity {
     /// Only the fragments move: glyphs are placed in them, and the identity
     /// keeps sharing those. Text that carries its own clip is not
@@ -249,9 +223,6 @@ impl PaintPayloadIdentity {
                 rects: rects(&selection.rects)?,
                 ..selection.clone()
             }),
-            Self::PreparedScrollbarOverlay(overlay) => {
-                Self::PreparedScrollbarOverlay(Arc::new(overlay.translated(point)?))
-            }
             Self::InlineIfcDecorations(outer, decorations) => Self::InlineIfcDecorations(
                 shadows(outer)?,
                 translated_all(decorations, |decoration| decoration.translated(point))?,

@@ -17,7 +17,7 @@ use rfgui::ui::{
     PointerDownHandlerProp, Rect, RsxNode, ScrollIntoViewOptions, on_pointer_down, rsx,
 };
 use rfgui::view::node_arena::{NodeArena, NodeKey};
-use rfgui::view::viewport::{PointerButton, set_scroll_offset_by_id};
+use rfgui::view::viewport::PointerButton;
 use rfgui::view::{Element, Text, TextArea, Viewport};
 
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
@@ -348,14 +348,14 @@ fn assert_presses_match(scrolled: &[Press], fresh: &[Press], context: &str) {
     }
 }
 
-/// Stable ids of the scroll containers under `key`, outer first.
-fn scroll_containers(arena: &NodeArena, key: NodeKey, out: &mut Vec<u64>) {
+/// The scroll containers under `key`, outer first.
+fn scroll_containers(arena: &NodeArena, key: NodeKey, out: &mut Vec<NodeKey>) {
     let Some(node) = arena.get(key) else {
         return;
     };
     let element = &node.element;
     if element.can_scroll_by(0., 1.) || element.can_scroll_by(0., -1.) {
-        out.push(element.stable_id());
+        out.push(key);
     }
     drop(node);
     for child in arena.children_of(key) {
@@ -363,13 +363,18 @@ fn scroll_containers(arena: &NodeArena, key: NodeKey, out: &mut Vec<u64>) {
     }
 }
 
+/// Scrolls without bringing up the scrollbars, which the content moved up
+/// instead does not have.
 fn scroll_to(viewport: &Viewport, step: Step) {
     let arena = viewport.node_arena();
     let root = arena.roots()[0];
-    let mut ids = Vec::new();
-    scroll_containers(arena, root, &mut ids);
-    for (id, offset) in ids.into_iter().zip([step.outer, step.inner]) {
-        set_scroll_offset_by_id(arena, root, id, (0., offset));
+    let mut keys = Vec::new();
+    scroll_containers(arena, root, &mut keys);
+    for (key, offset) in keys.into_iter().zip([step.outer, step.inner]) {
+        arena.mutate_element_ref_with_invalidation(key, |element, cx| {
+            element.restore_scroll_offset((0., offset));
+            cx.invalidate(element.local_dirty_flags());
+        });
     }
 }
 

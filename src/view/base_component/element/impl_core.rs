@@ -20,6 +20,7 @@ fn paints_differently_only(old: &ElementStyle, new: &ElementStyle) -> bool {
     old.border_color = new.border_color;
     old.border_colors = new.border_colors;
     old.box_shadow.clone_from(&new.box_shadow);
+    old.scrollbar_theme = new.scrollbar_theme;
     old == **new
 }
 
@@ -934,10 +935,6 @@ impl Element {
     pub fn set_size(&mut self, width: f32, height: f32) {
         self.core.set_size(width, height);
         self.mark_layout_dirty();
-    }
-
-    pub fn set_scrollbar_shadow_blur_radius(&mut self, radius: f32) {
-        set_rare!(self.scroll, scrollbar_shadow_blur, radius.max(0.0));
     }
 
     pub fn set_width(&mut self, width: f32) {

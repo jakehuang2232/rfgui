@@ -71,8 +71,6 @@ fn absorbed_effects(op: &PaintOp) -> EffectSet {
         // The border is drawn over the edge of the fill.
         PaintOp::PreparedInlineIfcDecoration(op) if op.border.is_some() => moved_and_clipped,
         PaintOp::PreparedInlineIfcDecoration(_) => moved_and_clipped | EffectSet::OPACITY,
-        // The thumb lies on the track, and each lies on its own shadow.
-        PaintOp::PreparedScrollbarOverlay(_) => moved_and_clipped,
         // Glyphs can overlap.
         PaintOp::PreparedText(op) => unless_clipped(
             op.params.scissor_rect.is_some() || op.params.stencil_clip_id.is_some(),

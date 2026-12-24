@@ -209,7 +209,7 @@ fn hit_test_prefers_scrollbar_over_children() {
     );
     arena.with_element_taken(root_key, |el, _a| {
         if let Some(e) = el.as_any_mut().downcast_mut::<Element>() {
-            let _ = e.set_hovered(true);
+            e.hold_vertical_scrollbar_for_test(true);
         }
     });
 

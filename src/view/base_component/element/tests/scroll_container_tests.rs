@@ -1,171 +1,4 @@
 use super::*;
-use crate::view::base_component::AnimationFrameRequest;
-
-#[test]
-fn scrollbar_deadlines_sleep_during_hold_and_hover_then_animate_fade() {
-    let mut element = Element::new(0.0, 0.0, 100.0, 80.0);
-    let mut style = Style::new();
-    style.insert(
-        PropertyId::ScrollDirection,
-        ParsedValue::ScrollDirection(ScrollDirection::Vertical),
-    );
-    element.apply_style(style);
-    element.layout_state.content_size = Size {
-        width: 100.0,
-        height: 300.0,
-    };
-    let now = crate::time::Instant::now();
-    element.set_hovered(true);
-    assert_eq!(
-        element.animation_frame_request(now),
-        AnimationFrameRequest::NextFrame
-    );
-    element.tick_post_layout_animation_frame(now);
-    assert_eq!(
-        element.animation_frame_request(now),
-        AnimationFrameRequest::None
-    );
-    element.set_hovered(false);
-    element.tick_post_layout_animation_frame(now);
-    assert_eq!(
-        element.animation_frame_request(now),
-        AnimationFrameRequest::At(now + SCROLLBAR_HOLD)
-    );
-    let fade = now + SCROLLBAR_HOLD;
-    element.tick_post_layout_animation_frame(fade);
-    assert_eq!(
-        element.animation_frame_request(fade),
-        AnimationFrameRequest::NextFrame
-    );
-    let halfway = fade + crate::time::Duration::from_millis(175);
-    element.tick_post_layout_animation_frame(halfway);
-    assert!((element.scrollbar_visibility_alpha() - 0.5).abs() < 0.001);
-    assert_eq!(
-        element.animation_frame_request(halfway),
-        AnimationFrameRequest::NextFrame
-    );
-    let hidden = fade + SCROLLBAR_FADE;
-    element.tick_post_layout_animation_frame(hidden);
-    assert_eq!(
-        element.animation_frame_request(hidden),
-        AnimationFrameRequest::None
-    );
-    // New input restarts the hold epoch, including after a long idle interval.
-    element.note_scrollbar_interaction();
-    element.tick_post_layout_animation_frame(hidden);
-    assert_eq!(
-        element.animation_frame_request(hidden),
-        AnimationFrameRequest::At(hidden + SCROLLBAR_HOLD)
-    );
-}
-
-#[test]
-fn scrollbar_fade_uses_one_frame_sample_and_stops_after_hidden() {
-    let mut element = Element::new(0.0, 0.0, 100.0, 80.0);
-    let mut style = Style::new();
-    style.insert(
-        PropertyId::ScrollDirection,
-        ParsedValue::ScrollDirection(ScrollDirection::Vertical),
-    );
-    element.apply_style(style);
-    element.layout_state.content_size = Size {
-        width: 100.0,
-        height: 300.0,
-    };
-
-    let frame = crate::time::Instant::now();
-    assert!(element.post_layout_animation_is_noop());
-    assert!(element.set_hovered(true));
-    assert!(!element.post_layout_animation_is_noop());
-    assert_eq!(
-        element.animation_frame_request(frame),
-        AnimationFrameRequest::NextFrame
-    );
-    assert!(
-        element
-            .tick_post_layout_animation_frame(frame)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert_eq!(
-        element.scrollbar_visibility_alpha().to_bits(),
-        1.0_f32.to_bits()
-    );
-
-    assert!(element.set_hovered(false));
-    let leave_frame = frame + crate::time::Duration::from_millis(10);
-    assert!(
-        element
-            .tick_post_layout_animation_frame(leave_frame)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert_eq!(
-        element.animation_frame_request(leave_frame),
-        AnimationFrameRequest::At(leave_frame + SCROLLBAR_HOLD)
-    );
-
-    let fade_frame = leave_frame + crate::time::Duration::from_millis(1_000);
-    assert!(!element.post_layout_animation_is_noop());
-    assert!(
-        element
-            .tick_post_layout_animation_frame(fade_frame)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert!((0.0..1.0).contains(&element.scrollbar_visibility_alpha()));
-    assert_eq!(
-        element.animation_frame_request(fade_frame),
-        AnimationFrameRequest::NextFrame
-    );
-
-    let hidden_frame = leave_frame + crate::time::Duration::from_millis(1_250);
-    assert!(
-        element
-            .tick_post_layout_animation_frame(hidden_frame)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert_eq!(
-        element.scrollbar_visibility_alpha().to_bits(),
-        0.0_f32.to_bits()
-    );
-    assert_eq!(
-        element.animation_frame_request(hidden_frame),
-        AnimationFrameRequest::None
-    );
-    assert!(element.post_layout_animation_is_noop());
-    assert!(
-        element
-            .tick_post_layout_animation_frame(
-                hidden_frame + crate::time::Duration::from_millis(16),
-            )
-            .is_empty()
-    );
-
-    element.scroll.make_mut().scrollbar_drag = Some(ScrollbarDragState {
-        axis: ScrollbarAxis::Vertical,
-        grab_offset: 0.0,
-        reanchor_on_first_move: false,
-    });
-    let drag_frame = hidden_frame + crate::time::Duration::from_millis(32);
-    assert!(!element.post_layout_animation_is_noop());
-    assert!(
-        element
-            .tick_post_layout_animation_frame(drag_frame)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert!(element.cancel_pointer_interaction());
-    assert_eq!(
-        element.animation_frame_request(drag_frame),
-        AnimationFrameRequest::NextFrame
-    );
-    assert!(
-        element
-            .tick_post_layout_animation_frame(drag_frame)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert_eq!(
-        element.scrollbar_visibility_alpha().to_bits(),
-        1.0_f32.to_bits()
-    );
-}
 
 #[test]
 fn retained_scroll_content_subtree_offset_allows_absolute_descendants_and_fails_closed() {
@@ -227,51 +60,6 @@ fn retained_scroll_content_subtree_offset_allows_absolute_descendants_and_fails_
         content
             .exact_retained_scroll_content_subtree_recording_offset([4.0, 8.0])
             .is_none()
-    );
-}
-
-#[test]
-fn scrollbar_hover_resolves_against_same_frame_final_layout_geometry() {
-    let mut element = Element::new(0.0, 0.0, 100.0, 80.0);
-    let mut style = Style::new();
-    style.insert(
-        PropertyId::ScrollDirection,
-        ParsedValue::ScrollDirection(ScrollDirection::Vertical),
-    );
-    element.apply_style(style);
-    element.layout_state.content_size = Size {
-        width: 100.0,
-        height: 80.0,
-    };
-    assert!(element.set_hovered(true));
-
-    let semantic_now = crate::time::Instant::now();
-    assert!(
-        element.tick_animation_frame(semantic_now).is_empty(),
-        "pre-layout animation must not consume scrollbar pending state"
-    );
-
-    // Simulate this frame's final layout turning the same host from
-    // non-scrollable into scrollable before property observation.
-    element.layout_state.content_size.height = 300.0;
-    assert!(
-        element
-            .tick_post_layout_animation_frame(semantic_now)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert_eq!(
-        element.scrollbar_visibility_alpha().to_bits(),
-        1.0_f32.to_bits()
-    );
-    // Enter happened before overflow existed, so it did not start a hold epoch.
-    // Final layout still makes the hovered scrollbar opaque; leave starts hold.
-    assert!(element.scroll.last_interaction.is_none());
-    element.set_hovered(false);
-    element.tick_post_layout_animation_frame(semantic_now);
-    assert_eq!(element.scroll.last_interaction, Some(semantic_now));
-    assert_eq!(
-        element.animation_frame_request(semantic_now),
-        AnimationFrameRequest::At(semantic_now + SCROLLBAR_HOLD)
     );
 }
 
@@ -497,40 +285,137 @@ fn flow_cross_size_stretch_aligns_using_current_then_final_cross_size() {
     }
 }
 
+/// The thumb starts and ends on physical pixels, inside its track, wherever
+/// the contents are scrolled to.
 #[test]
-fn hover_without_scrollbars_does_not_start_a_visibility_lifecycle() {
-    let now = crate::time::Instant::now();
-    for (direction, content) in [
-        (ScrollDirection::None, 300.),
-        (ScrollDirection::Vertical, 40.),
-    ] {
-        let mut element = Element::new(0., 0., 100., 80.);
-        element.scroll_direction = direction;
-        element.layout_state.layout_inner_size = Size {
-            width: 100.,
-            height: 80.,
-        };
-        element.layout_state.content_size = Size {
-            width: 100.,
-            height: content,
-        };
-        for hovered in [true, false, true, false] {
-            element.set_hovered(hovered);
-            assert!(!element.scroll.interaction_pending);
-            assert!(element.post_layout_animation_is_noop());
-            assert!(element.tick_post_layout_animation_frame(now).is_empty());
-            assert_eq!(
-                element.animation_frame_request(now),
-                AnimationFrameRequest::None
-            );
-            assert!(element.scroll.last_interaction.is_none());
+fn scrollbar_thumbs_stay_on_the_pixel_grid() {
+    let viewport = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 151.3,
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        for content in [160.0, 700.0, 100_000.0] {
+            let max = content - viewport.height;
+            for step in 0..=20 {
+                let offset = max * step as f32 / 20.0;
+                let (track, thumb) = canonical_vertical_scrollbar_geometry(
+                    viewport,
+                    content,
+                    offset,
+                    false,
+                    ScrollbarLook::HIDDEN,
+                    scale,
+                )
+                .expect("the contents overflow");
+                let case = format!("scale {scale}, contents {content}, offset {offset}");
+                let is_whole = |value: f32| (value * scale - (value * scale).round()).abs() < 1e-3;
+                assert!(is_whole(thumb.height), "{case}");
+                assert!(step == 20 || is_whole(thumb.y - track.y), "{case}");
+                assert!(thumb.height >= SCROLLBAR_MIN_THUMB, "{case}");
+                assert!(thumb.y >= track.y, "{case}");
+                let left = track.y + track.height - (thumb.y + thumb.height);
+                assert!(left > -1e-3, "{case}");
+                assert!(step != 20 || left * scale < 1.0, "{case}");
+            }
         }
-        // A pending interaction may predate layout removing overflow.
-        element.note_scrollbar_interaction();
-        assert!(!element.tick_scrollbar_visibility(now));
-        assert!(element.scroll.last_interaction.is_none());
-        element.scroll.make_mut().scrollbar_alpha = 1.;
-        assert!(element.tick_scrollbar_visibility(now));
-        assert_eq!(element.scroll.scrollbar_alpha, 0.);
     }
+}
+
+fn scroller(direction: ScrollDirection, content: [f32; 2]) -> Element {
+    let mut element = Element::new(0.0, 0.0, 100.0, 80.0);
+    let mut style = Style::new();
+    style.insert(
+        PropertyId::ScrollDirection,
+        ParsedValue::ScrollDirection(direction),
+    );
+    element.apply_style(style);
+    element.layout_state.layout_inner_size = Size {
+        width: 100.0,
+        height: 80.0,
+    };
+    element.layout_state.content_size = Size {
+        width: content[0],
+        height: content[1],
+    };
+    element
+}
+
+/// The opacity of the x and y scrollbar in the frame at `now`.
+fn scrollbars_at(element: &mut Element, now: Instant) -> [f32; 2] {
+    element.tick_post_layout_animation_frame(now);
+    ScrollbarAxis::BOTH.map(|axis| element.scrollbar_look(axis).opacity)
+}
+
+#[test]
+fn scrolling_shows_the_scrollbar_of_the_axis_it_moves_along() {
+    use crate::time::Duration;
+    let start = Instant::now();
+    let after = |millis| start + Duration::from_millis(millis);
+    let mut element = scroller(ScrollDirection::Both, [300.0, 400.0]);
+
+    element.set_hovered(true);
+    assert!(element.post_layout_animation_is_noop());
+    element.restore_scroll_offset((10.0, 10.0));
+    assert_eq!(scrollbars_at(&mut element, start), [0.0, 0.0]);
+
+    // The user, then the app. Each axis counts from its own latest move.
+    assert!(element.scroll_by(0.0, 20.0));
+    assert_eq!(scrollbars_at(&mut element, start), [0.0, 1.0]);
+    element.set_scroll_offset((50.0, 30.0));
+    assert_eq!(scrollbars_at(&mut element, after(400)), [1.0, 1.0]);
+    assert_eq!(scrollbars_at(&mut element, after(625)), [1.0, 0.5]);
+    assert_eq!(scrollbars_at(&mut element, after(800)), [1.0, 0.0]);
+    assert_eq!(scrollbars_at(&mut element, after(1150)), [0.0, 0.0]);
+    assert!(element.post_layout_animation_is_noop());
+
+    // At the end of the contents there is nothing to show.
+    element.restore_scroll_offset((0.0, 0.0));
+    assert!(!element.scroll_by(0.0, -5.0));
+    assert_eq!(scrollbars_at(&mut element, after(3000)), [0.0, 0.0]);
+
+    // The contents fit by the time of the frame.
+    let mut element = scroller(ScrollDirection::Vertical, [100.0, 400.0]);
+    element.scroll_by(0.0, 20.0);
+    element.layout_state.content_size.height = 40.0;
+    assert_eq!(scrollbars_at(&mut element, start), [0.0, 0.0]);
+    assert!(element.post_layout_animation_is_noop());
+}
+
+#[test]
+fn a_scrollbar_holds_while_dragged_or_pointed_at_but_not_when_hidden() {
+    use crate::time::Duration;
+    let start = Instant::now();
+    let after = |millis| start + Duration::from_millis(millis);
+    let mut element = scroller(ScrollDirection::Vertical, [100.0, 400.0]);
+    let hit = |element: &Element| element.scrollbar_at(99.0, 40.0);
+    assert_eq!(hit(&element), None);
+
+    element.scroll_by(0.0, 20.0);
+    scrollbars_at(&mut element, start);
+    assert_eq!(hit(&element), Some(ScrollbarAxis::Vertical));
+    // A thin one is as easy to reach as a wide one.
+    let thumb = |element: &Element| element.scrollbar_geometry(0.0, 0.0).vertical_thumb.unwrap();
+    assert_eq!((thumb(&element).x, thumb(&element).width), (91.0, 6.0));
+    assert!(element.scrollbar_at(83.0, 0.0).is_some());
+    assert!(element.scrollbar_at(82.0, 0.0).is_none());
+    assert!(element.point_at_scrollbar(Some(ScrollbarAxis::Vertical)));
+    scrollbars_at(&mut element, after(1000));
+    assert_eq!(scrollbars_at(&mut element, after(5000)), [0.0, 1.0]);
+    assert_eq!((thumb(&element).x, thumb(&element).width), (86.0, 11.0));
+    element.leave_scrollbar();
+    assert_eq!(scrollbars_at(&mut element, after(9000)), [0.0, 1.0]);
+    assert_eq!(scrollbars_at(&mut element, after(9750)), [0.0, 0.0]);
+    assert_eq!(hit(&element), None);
+
+    element.scroll.make_mut().scrollbar_drag = Some(ScrollbarDragState {
+        axis: ScrollbarAxis::Vertical,
+        grab_offset: 0.0,
+        reanchor_on_first_move: false,
+    });
+    assert_eq!(scrollbars_at(&mut element, after(20_000)), [0.0, 1.0]);
+    assert!(element.cancel_pointer_interaction());
+    assert_eq!(scrollbars_at(&mut element, after(30_000)), [0.0, 1.0]);
+    assert_eq!(scrollbars_at(&mut element, after(30_750)), [0.0, 0.0]);
 }

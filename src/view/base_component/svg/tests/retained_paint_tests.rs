@@ -43,7 +43,7 @@ fn svg_wrapper_forwards_scrollbar_post_layout_lifecycle() {
     };
 
     let now = crate::time::Instant::now();
-    assert!(svg.set_hovered(true));
+    assert!(svg.scroll_by(0.0, 10.0));
     assert_eq!(
         svg.animation_frame_request(now),
         AnimationFrameRequest::NextFrame
@@ -54,28 +54,15 @@ fn svg_wrapper_forwards_scrollbar_post_layout_lifecycle() {
     );
     assert_eq!(
         svg.animation_frame_request(now),
-        AnimationFrameRequest::None
+        AnimationFrameRequest::At(now + crate::time::Duration::from_millis(500))
     );
-
-    assert!(svg.set_hovered(false));
-    assert_eq!(
-        svg.animation_frame_request(now),
-        AnimationFrameRequest::NextFrame
-    );
+    let hidden = now + crate::time::Duration::from_millis(750);
     assert!(
-        svg.tick_post_layout_animation_frame(now)
+        svg.tick_post_layout_animation_frame(hidden)
             .contains(DirtyFlags::PAINT)
     );
     assert_eq!(
-        svg.animation_frame_request(now),
-        AnimationFrameRequest::At(now + crate::time::Duration::from_millis(900))
-    );
-    assert!(
-        svg.tick_post_layout_animation_frame(now + crate::time::Duration::from_millis(1_250),)
-            .contains(DirtyFlags::PAINT)
-    );
-    assert_eq!(
-        svg.animation_frame_request(now + crate::time::Duration::from_millis(1_250)),
+        svg.animation_frame_request(hidden),
         AnimationFrameRequest::None
     );
 }

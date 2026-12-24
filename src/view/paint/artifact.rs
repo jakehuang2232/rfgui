@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::view::ImageSampling;
-use crate::view::base_component::{Rect, ScrollbarOverlayWitness, ScrollbarPaintStateWitness};
+use crate::view::base_component::Rect;
 use crate::view::compositor::property_tree::PropertyTreeState;
 use crate::view::compositor::property_tree::{
     ClipBehavior, ClipNodeId, ClipNodeRole, ClipNodeSnapshot, SnapNodeId,
@@ -313,7 +313,6 @@ pub(crate) enum PaintOp {
     DrawRect(DrawRectOp),
     PreparedInlineIfcDecoration(Arc<PreparedInlineIfcDecorationOp>),
     PreparedShadow(PreparedShadowOp),
-    PreparedScrollbarOverlay(Arc<PreparedScrollbarOverlayOp>),
     PreparedText(PreparedTextOp),
     PreparedImage(PreparedImageOp),
     PreparedSvg(PreparedSvgOp),
@@ -323,9 +322,6 @@ pub(crate) enum PaintOp {
 impl PaintOp {
     pub(crate) fn inline_decoration(op: PreparedInlineIfcDecorationOp) -> Self {
         Self::PreparedInlineIfcDecoration(Arc::new(op))
-    }
-    pub(crate) fn scrollbar_overlay(op: PreparedScrollbarOverlayOp) -> Self {
-        Self::PreparedScrollbarOverlay(Arc::new(op))
     }
 }
 
@@ -582,277 +578,6 @@ pub(crate) struct PreparedShadowIdentity {
     clip_to_geometry: bool,
     /// Spread, then the caster's four corner radii.
     caster_bits: Option<[u32; 5]>,
-}
-
-/// One indivisible, fixed-order scrollbar overlay. Keeping the two shadows
-/// and two fills behind one typed op prevents generic shadow/rect grammar from
-/// being widened for the retained scroll-host canary.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PreparedScrollbarOverlayOp {
-    pub(crate) track_shadow: PreparedScrollbarShadowOp,
-    pub(crate) track: DrawRectOp,
-    pub(crate) thumb_shadow: PreparedScrollbarShadowOp,
-    pub(crate) thumb: DrawRectOp,
-    secondary: Option<Box<PreparedScrollbarAxisOp>>,
-    identity: PreparedScrollbarOverlayIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct PreparedScrollbarAxisOp {
-    track_shadow: PreparedScrollbarShadowOp,
-    track: DrawRectOp,
-    thumb_shadow: PreparedScrollbarShadowOp,
-    thumb: DrawRectOp,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PreparedScrollbarShadowOp {
-    pub(crate) shape: ShadowShape,
-    pub(crate) params: ShadowParams,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PreparedScrollbarOverlayIdentity {
-    track_shadow: PreparedScrollbarShadowIdentity,
-    track: PreparedDrawRectIdentity,
-    thumb_shadow: PreparedScrollbarShadowIdentity,
-    thumb: PreparedDrawRectIdentity,
-    secondary: Option<Box<PreparedScrollbarAxisIdentity>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PreparedScrollbarAxisIdentity {
-    track_shadow: PreparedScrollbarShadowIdentity,
-    track: PreparedDrawRectIdentity,
-    thumb_shadow: PreparedScrollbarShadowIdentity,
-    thumb: PreparedDrawRectIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PreparedScrollbarShadowIdentity(PreparedShadowIdentity);
-
-impl PreparedScrollbarOverlayOp {
-    pub(crate) fn from_witness(witness: ScrollbarOverlayWitness) -> Option<Self> {
-        let alpha = witness.sampled_alpha;
-        if !matches!(
-            witness.paint_state,
-            ScrollbarPaintStateWitness::OpaqueNow | ScrollbarPaintStateWitness::TranslucentNow
-        ) || !alpha.is_finite()
-            || alpha <= 0.0
-            || alpha > 1.0
-            || (witness.paint_state == ScrollbarPaintStateWitness::OpaqueNow
-                && alpha.to_bits() != 1.0_f32.to_bits())
-            || (witness.paint_state == ScrollbarPaintStateWitness::TranslucentNow
-                && (alpha.to_bits() == 0.0_f32.to_bits() || alpha.to_bits() == 1.0_f32.to_bits()))
-            || !witness.shadow_blur_radius.is_finite()
-            || witness.shadow_blur_radius < 0.0
-        {
-            return None;
-        }
-        let mut axes = Vec::with_capacity(2);
-        if let Some((track, thumb)) = witness.vertical_track.zip(witness.vertical_thumb) {
-            axes.push(Self::axis(track, thumb, witness.shadow_blur_radius, alpha)?);
-        } else if witness.vertical_track.is_some() || witness.vertical_thumb.is_some() {
-            return None;
-        }
-        if let Some((track, thumb)) = witness.horizontal_track.zip(witness.horizontal_thumb) {
-            axes.push(Self::axis(track, thumb, witness.shadow_blur_radius, alpha)?);
-        } else if witness.horizontal_track.is_some() || witness.horizontal_thumb.is_some() {
-            return None;
-        }
-        if axes.is_empty() {
-            return None;
-        }
-        let first = axes.remove(0);
-        let secondary = axes.pop().map(Box::new);
-        let identity = PreparedScrollbarOverlayIdentity::from_parts(
-            &first.track_shadow,
-            &first.track,
-            &first.thumb_shadow,
-            &first.thumb,
-            secondary.as_deref(),
-        )?;
-        Some(Self {
-            track_shadow: first.track_shadow,
-            track: first.track,
-            thumb_shadow: first.thumb_shadow,
-            thumb: first.thumb,
-            secondary,
-            identity,
-        })
-    }
-
-    fn axis(
-        track: Rect,
-        thumb: Rect,
-        shadow_blur_radius: f32,
-        alpha: f32,
-    ) -> Option<PreparedScrollbarAxisOp> {
-        let track_shadow = Self::shadow(track, shadow_blur_radius, 0.5 * alpha)?;
-        let track = Self::fill(track, [0.95, 0.95, 0.95, 0.35 * alpha])?;
-        let thumb_shadow = Self::shadow(thumb, shadow_blur_radius, 0.5 * alpha)?;
-        let thumb = Self::fill(thumb, [0.95, 0.95, 0.95, 0.58 * alpha])?;
-        Some(PreparedScrollbarAxisOp {
-            track_shadow,
-            track,
-            thumb_shadow,
-            thumb,
-        })
-    }
-
-    fn shadow(rect: Rect, blur_radius: f32, alpha: f32) -> Option<PreparedScrollbarShadowOp> {
-        let radius = (rect.width.min(rect.height) * 0.5).max(0.0);
-        let shadow = PreparedScrollbarShadowOp {
-            shape: ShadowShape::rounded_rect(
-                rect.x,
-                rect.y,
-                rect.width.max(0.0),
-                rect.height.max(0.0),
-                radius,
-            ),
-            params: ShadowParams {
-                offset_x: 1.0,
-                offset_y: 1.0,
-                blur_radius,
-                color: [0.0, 0.0, 0.0, alpha],
-                opacity: 1.0,
-                clip_to_geometry: true,
-                caster: None,
-            },
-        };
-        PreparedScrollbarShadowIdentity::from_parts(&shadow.shape, shadow.params)?;
-        Some(shadow)
-    }
-
-    fn fill(rect: Rect, color: [f32; 4]) -> Option<DrawRectOp> {
-        let mut params = RectPassParams {
-            position: [rect.x, rect.y],
-            size: [rect.width, rect.height],
-            fill_color: color,
-            opacity: 1.0,
-            ..Default::default()
-        };
-        params.set_border_width(0.0);
-        params.set_border_radius((rect.width.min(rect.height) * 0.5).max(0.0));
-        let op = DrawRectOp {
-            params,
-            mode: RectRenderMode::FillOnly,
-        };
-        PreparedDrawRectIdentity::from_op(&op)?;
-        Some(op)
-    }
-
-    pub(crate) fn secondary_axis(
-        &self,
-    ) -> Option<(
-        &PreparedScrollbarShadowOp,
-        &DrawRectOp,
-        &PreparedScrollbarShadowOp,
-        &DrawRectOp,
-    )> {
-        self.secondary.as_deref().map(|axis| {
-            (
-                &axis.track_shadow,
-                &axis.track,
-                &axis.thumb_shadow,
-                &axis.thumb,
-            )
-        })
-    }
-
-    pub(crate) fn frozen_identity(&self) -> PreparedScrollbarOverlayIdentity {
-        self.identity.clone()
-    }
-
-    /// Rebuilds every spatial primitive in one indivisible overlay while
-    /// retaining the axis order and semantic witness frozen by this type.
-    pub(crate) fn translated_by(&self, delta: [f32; 2]) -> Option<Self> {
-        if delta.into_iter().any(|value| !value.is_finite()) {
-            return None;
-        }
-        let mut translated = self.clone();
-        let translate_shadow = |shadow: &mut PreparedScrollbarShadowOp| -> Option<()> {
-            shadow.shape = shadow.shape.translated(delta[0], delta[1]);
-            shadow.shape.is_valid().then_some(())
-        };
-        let translate_rect = |rect: &mut DrawRectOp| -> Option<()> {
-            rect.params.position[0] += delta[0];
-            rect.params.position[1] += delta[1];
-            rect.params
-                .position
-                .iter()
-                .all(|value| value.is_finite())
-                .then_some(())
-        };
-        translate_shadow(&mut translated.track_shadow)?;
-        translate_rect(&mut translated.track)?;
-        translate_shadow(&mut translated.thumb_shadow)?;
-        translate_rect(&mut translated.thumb)?;
-        if let Some(axis) = translated.secondary.as_deref_mut() {
-            translate_shadow(&mut axis.track_shadow)?;
-            translate_rect(&mut axis.track)?;
-            translate_shadow(&mut axis.thumb_shadow)?;
-            translate_rect(&mut axis.thumb)?;
-        }
-        translated.identity = PreparedScrollbarOverlayIdentity::from_parts(
-            &translated.track_shadow,
-            &translated.track,
-            &translated.thumb_shadow,
-            &translated.thumb,
-            translated.secondary.as_deref(),
-        )?;
-        Some(translated)
-    }
-}
-
-impl PreparedScrollbarOverlayIdentity {
-    fn from_parts(
-        track_shadow: &PreparedScrollbarShadowOp,
-        track: &DrawRectOp,
-        thumb_shadow: &PreparedScrollbarShadowOp,
-        thumb: &DrawRectOp,
-        secondary: Option<&PreparedScrollbarAxisOp>,
-    ) -> Option<Self> {
-        Some(Self {
-            track_shadow: PreparedScrollbarShadowIdentity::from_parts(
-                &track_shadow.shape,
-                track_shadow.params,
-            )?,
-            track: PreparedDrawRectIdentity::from_op(track)?,
-            thumb_shadow: PreparedScrollbarShadowIdentity::from_parts(
-                &thumb_shadow.shape,
-                thumb_shadow.params,
-            )?,
-            thumb: PreparedDrawRectIdentity::from_op(thumb)?,
-            secondary: match secondary {
-                Some(axis) => Some(Box::new(PreparedScrollbarAxisIdentity::from_axis(axis)?)),
-                None => None,
-            },
-        })
-    }
-}
-
-impl PreparedScrollbarAxisIdentity {
-    fn from_axis(axis: &PreparedScrollbarAxisOp) -> Option<Self> {
-        Some(Self {
-            track_shadow: PreparedScrollbarShadowIdentity::from_parts(
-                &axis.track_shadow.shape,
-                axis.track_shadow.params,
-            )?,
-            track: PreparedDrawRectIdentity::from_op(&axis.track)?,
-            thumb_shadow: PreparedScrollbarShadowIdentity::from_parts(
-                &axis.thumb_shadow.shape,
-                axis.thumb_shadow.params,
-            )?,
-            thumb: PreparedDrawRectIdentity::from_op(&axis.thumb)?,
-        })
-    }
-}
-
-impl PreparedScrollbarShadowIdentity {
-    fn from_parts(shape: &ShadowShape, params: ShadowParams) -> Option<Self> {
-        PreparedShadowIdentity::from_parts(shape, params).map(Self)
-    }
 }
 
 impl PreparedShadowIdentity {
@@ -1262,7 +987,6 @@ pub(crate) enum PaintPayloadIdentity {
     PreparedTexts(Arc<[PreparedTextIdentity]>),
     PreparedRects(Arc<[PreparedDrawRectIdentity]>),
     TextSelection(TextSelectionPayloadIdentity),
-    PreparedScrollbarOverlay(Arc<PreparedScrollbarOverlayIdentity>),
     InlineIfcDecorations(
         Arc<[PreparedShadowIdentity]>,
         Arc<[PreparedInlineIfcDecorationIdentity]>,
@@ -1480,12 +1204,6 @@ impl PaintPayloadIdentity {
                     .collect::<Option<Vec<_>>>()?;
                 (texts.len() == expected.len()).then(|| Self::prepared_texts(texts))
             }
-            Self::PreparedScrollbarOverlay(_) => match ops {
-                [PaintOp::PreparedScrollbarOverlay(overlay)] => {
-                    Some(Self::prepared_scrollbar_overlay(overlay))
-                }
-                _ => None,
-            },
             Self::InlineIfcDecorations(expected_shadows, expected_decorations) => {
                 let (shadows, decorations) = ops.split_at(expected_shadows.len());
                 let shadows = shadows
@@ -1599,23 +1317,6 @@ impl PaintPayloadIdentity {
         rects: impl IntoIterator<Item = &'a DrawRectOp>,
     ) -> Option<Self> {
         Some(Self::PreparedRects(Self::draw_rect_identities(rects)?))
-    }
-
-    pub(crate) fn prepared_shadows<'a>(
-        shadows: impl IntoIterator<Item = &'a PreparedShadowOp>,
-    ) -> Self {
-        Self::PreparedShadows(
-            shadows
-                .into_iter()
-                .map(PreparedShadowOp::frozen_identity)
-                .collect::<Vec<_>>()
-                .into(),
-            Arc::from([]),
-        )
-    }
-
-    pub(crate) fn prepared_scrollbar_overlay(op: &PreparedScrollbarOverlayOp) -> Self {
-        Self::PreparedScrollbarOverlay(Arc::new(op.frozen_identity()))
     }
 
     pub(crate) fn prepared_shadows_with_decoration<'a, 'b>(

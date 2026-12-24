@@ -208,6 +208,9 @@ fn thumb_drag_updates_only_the_owning_viewport() {
     use rfgui::view::viewport::PointerButton::Left;
     let (mut a, log_a, _) = list(100_000);
     let (mut b, log_b, _) = list(100_000);
+    // The scrollbar can be grabbed once scrolling has brought it up.
+    scroll(&a, 1.);
+    frame(&mut a);
     log_a.take();
     log_b.take();
     a.set_pointer_position_viewport(154., 8.);

@@ -1045,6 +1045,7 @@ const TEXT_CASCADING_PROPS: &[crate::style::PropertyId] = &[
     crate::style::PropertyId::TextWrap,
     crate::style::PropertyId::LineHeight,
     crate::style::PropertyId::VerticalAlign,
+    crate::style::PropertyId::ScrollbarTheme,
 ];
 
 /// A text-cascading style change can reach a descendant only if a child exists.

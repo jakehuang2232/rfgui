@@ -36,6 +36,7 @@ pub(crate) enum PropertyId {
     PaddingLeft,
     Gap,
     ScrollDirection,
+    ScrollbarTheme,
     Cursor,
     Color,
     BackgroundColor,
@@ -781,6 +782,19 @@ pub enum ScrollDirection {
     Vertical,
     Horizontal,
     Both,
+}
+
+/// The kind of interface scrollbars are drawn for. It names the interface,
+/// not the scrollbar: over a dark one the thumb is white.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollbarTheme {
+    /// `Dark` where the text color is light, else `Light`.
+    #[default]
+    Auto,
+    /// A black thumb, for light backgrounds.
+    Light,
+    /// A white thumb, for dark backgrounds.
+    Dark,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2525,6 +2539,7 @@ pub(crate) enum ParsedValue {
     Layout(Layout),
     Flex(Flex),
     ScrollDirection(ScrollDirection),
+    ScrollbarTheme(ScrollbarTheme),
     Cursor(Cursor),
     // Rare values far larger than the rest are behind a pointer, so a
     // declaration stays small: elements keep several copies of their style.

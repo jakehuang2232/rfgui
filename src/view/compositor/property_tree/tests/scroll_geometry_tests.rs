@@ -248,23 +248,6 @@ fn scroll_snapshot_generations_track_axis_viewport_content_clip_and_overlay_fiel
             .contains(PropertyChangeFlags::SCROLL)
     );
     assert!(trees.changes_for(root).contains(PropertyChangeFlags::CLIP));
-
-    arena
-        .get_mut(root)
-        .expect("root")
-        .element
-        .as_any_mut()
-        .downcast_mut::<Element>()
-        .expect("Element")
-        .set_scrollbar_shadow_blur_radius_for_test(7.0);
-    trees.sync(&arena, &[root]);
-    assert!(trees.scrolls[&scroll_id].generation > geometry_generation);
-    assert_eq!(
-        trees.scrolls[&scroll_id]
-            .scrollbar_overlay
-            .shadow_blur_radius,
-        7.0
-    );
 }
 
 #[test]
@@ -420,20 +403,20 @@ fn scroll_generation_stays_monotonic_across_off_and_on_state() {
 }
 
 #[test]
-fn scroll_snapshot_equality_owns_exact_scrollbar_paint_state_and_sampled_alpha() {
+fn scroll_snapshot_equality_owns_the_look_of_each_scrollbar() {
     let mut arena = NodeArena::new();
     let (root, _child) = make_vertical_scroll_fixture(&mut arena, 31, 32);
     let mut trees = PropertyTrees::default();
     trees.sync(&arena, &[root]);
     let baseline = trees.scroll_snapshot_for(ScrollNodeId(root)).unwrap();
 
-    let mut changed_state = baseline;
-    changed_state.scrollbar_overlay.paint_state = ScrollbarPaintStateWitness::OpaqueNow;
-    assert_ne!(baseline, changed_state);
+    let mut changed_vertical = baseline;
+    changed_vertical.scrollbar_overlay.vertical_look.opacity = 0.5;
+    assert_ne!(baseline, changed_vertical);
 
-    let mut changed_alpha = baseline;
-    changed_alpha.scrollbar_overlay.sampled_alpha = 0.5;
-    assert_ne!(baseline, changed_alpha);
+    let mut changed_horizontal = baseline;
+    changed_horizontal.scrollbar_overlay.horizontal_look.opacity = 0.5;
+    assert_ne!(baseline, changed_horizontal);
 }
 
 #[test]

@@ -7,9 +7,9 @@ use crate::style::ColorLike;
 use crate::style::{
     Align, AnchorName, BackfaceVisibility, BoxShadow, ClipMode, Collision, CollisionBoundary,
     Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, InheritedElementStyle,
-    JustifyContent, Layout, Length, PositionMode, ScrollDirection, SharedStyle, SizeValue,
-    StoredColor, Style, TextWrap, Transform, TransformKind, TransformOrigin, TransitionProperty,
-    TransitionTiming, VerticalAlign, compute_element_style,
+    JustifyContent, Layout, Length, PositionMode, ScrollDirection, ScrollbarTheme, SharedStyle,
+    SizeValue, StoredColor, Style, TextWrap, Transform, TransformKind, TransformOrigin,
+    TransitionProperty, TransitionTiming, VerticalAlign, compute_element_style,
     interpolate_transform_with_reference_box,
 };
 use crate::transition::{
@@ -68,6 +68,8 @@ mod moved_cull;
 pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
 mod place_change;
+mod scrollbar_visibility;
+use scrollbar_visibility::ScrollbarVisibility;
 mod scrolled_children;
 pub(crate) use place_change::take_place_change;
 include!("impl_layout.rs");
@@ -81,7 +83,7 @@ mod tests;
 #[cfg(test)]
 mod paint_cull_tests;
 
-use crate::time::{Duration, Instant};
+use crate::time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 struct EdgeInsets {
@@ -206,28 +208,28 @@ pub enum ScrollAxisSnapshot {
     Both,
 }
 
-/// Scrollbar interaction state sampled without consulting wall-clock time.
+/// How far one scrollbar has come up and widened at the time of a frame.
 #[doc(hidden)]
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScrollbarInteractionWitness {
-    pub hovered: bool,
-    pub dragging_axis: Option<ScrollAxisSnapshot>,
-    pub has_interaction_timestamp: bool,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarLook {
+    /// From 0 to 1.
+    pub opacity: f32,
+    /// From 0, a thin thumb alone, to 1, a wide thumb in its track.
+    pub expansion: f32,
 }
 
-/// Exact scrollbar paint state frozen from the viewport-owned frame sample.
-#[doc(hidden)]
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollbarPaintStateWitness {
-    NotPaintable,
-    HiddenNow,
-    OpaqueNow,
-    TranslucentNow,
+impl ScrollbarLook {
+    pub(crate) const HIDDEN: Self = Self {
+        opacity: 0.0,
+        expansion: 0.0,
+    };
+
+    fn thickness(self) -> f32 {
+        SCROLLBAR_THICKNESS + (SCROLLBAR_EXPANDED_THICKNESS - SCROLLBAR_THICKNESS) * self.expansion
+    }
 }
 
-/// Deterministic scrollbar geometry plus its exact sampled paint state.
+/// What the scrollbars of a scroll container look like in one frame.
 #[doc(hidden)]
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
@@ -236,16 +238,32 @@ pub struct ScrollbarOverlayWitness {
     pub vertical_thumb: Option<Rect>,
     pub horizontal_track: Option<Rect>,
     pub horizontal_thumb: Option<Rect>,
-    pub interaction: ScrollbarInteractionWitness,
-    pub paint_state: ScrollbarPaintStateWitness,
-    /// Exact alpha frozen by the viewport-owned frame-time sample.
-    pub sampled_alpha: f32,
-    pub shadow_blur_radius: f32,
+    /// [`ScrollbarLook::HIDDEN`] without a thumb.
+    pub vertical_look: ScrollbarLook,
+    pub horizontal_look: ScrollbarLook,
+    /// The thumb is white, for a dark interface, instead of black.
+    pub is_light: bool,
+    /// The thumb starts and ends on the pixel grid of this scale.
+    pub device_scale: f32,
 }
 
 pub(crate) const SCROLLBAR_THICKNESS: f32 = 6.0;
+const SCROLLBAR_EXPANDED_THICKNESS: f32 = 11.0;
 pub(crate) const SCROLLBAR_MARGIN: f32 = 3.0;
-pub(crate) const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+/// How wide a strip along the edge takes the pointer for a scrollbar that
+/// shows, whether or not it is expanded.
+const SCROLLBAR_HIT_THICKNESS: f32 = SCROLLBAR_EXPANDED_THICKNESS + SCROLLBAR_MARGIN * 2.0;
+pub(crate) const SCROLLBAR_MIN_THUMB: f32 = 26.0;
+
+/// Where in a track the thumb starts, and its length: `visible` is the share
+/// of the contents in view, `scrolled` how far they are scrolled, from 0 to 1.
+fn thumb_span(track: f32, visible: f32, scrolled: f32, device_scale: f32) -> (f32, f32) {
+    let length = (track * visible.clamp(0.0, 1.0)).clamp(SCROLLBAR_MIN_THUMB.min(track), track);
+    let length = align_to_device_pixel(length, device_scale).min(track);
+    let travel = track - length;
+    let offset = align_to_device_pixel(scrolled.clamp(0.0, 1.0) * travel, device_scale);
+    (offset.min(travel), length)
+}
 
 /// Reconstructs the exact vertical scrollbar geometry without reading
 /// element state or wall-clock time. Recording and placing
@@ -255,6 +273,8 @@ pub(crate) fn canonical_vertical_scrollbar_geometry(
     content_height: f32,
     scroll_offset_y: f32,
     reserve_horizontal_scrollbar: bool,
+    look: ScrollbarLook,
+    device_scale: f32,
 ) -> Option<(Rect, Rect)> {
     let max_scroll_y = (content_height - viewport.height).max(0.0);
     if max_scroll_y <= 0.0 {
@@ -265,7 +285,8 @@ pub(crate) fn canonical_vertical_scrollbar_geometry(
     } else {
         0.0
     };
-    let track_x = viewport.x + viewport.width - SCROLLBAR_THICKNESS - SCROLLBAR_MARGIN;
+    let thickness = look.thickness();
+    let track_x = viewport.x + viewport.width - thickness - SCROLLBAR_MARGIN;
     let track_y = viewport.y + SCROLLBAR_MARGIN;
     let track_h = (viewport.height - SCROLLBAR_MARGIN * 2.0 - reserve_h).max(0.0);
     if track_h <= 0.0 {
@@ -274,17 +295,16 @@ pub(crate) fn canonical_vertical_scrollbar_geometry(
     let track = Rect {
         x: track_x,
         y: track_y,
-        width: SCROLLBAR_THICKNESS,
+        width: thickness,
         height: track_h,
     };
-    let ratio = (viewport.height / content_height.max(1.0)).clamp(0.0, 1.0);
-    let thumb_h = (track_h * ratio).clamp(SCROLLBAR_MIN_THUMB.min(track_h), track_h);
-    let travel = (track_h - thumb_h).max(0.0);
-    let thumb_offset = if max_scroll_y > 0.0 {
-        (scroll_offset_y / max_scroll_y).clamp(0.0, 1.0) * travel
-    } else {
-        0.0
-    };
+    let visible = viewport.height / content_height.max(1.0);
+    let (thumb_offset, thumb_h) = thumb_span(
+        track_h,
+        visible,
+        scroll_offset_y / max_scroll_y,
+        device_scale,
+    );
     Some((
         track,
         Rect {
@@ -304,6 +324,8 @@ pub(crate) fn canonical_horizontal_scrollbar_geometry(
     content_width: f32,
     scroll_offset_x: f32,
     reserve_vertical_scrollbar: bool,
+    look: ScrollbarLook,
+    device_scale: f32,
 ) -> Option<(Rect, Rect)> {
     let max_scroll_x = (content_width - viewport.width).max(0.0);
     if max_scroll_x <= 0.0 {
@@ -315,7 +337,8 @@ pub(crate) fn canonical_horizontal_scrollbar_geometry(
         0.0
     };
     let track_x = viewport.x + SCROLLBAR_MARGIN;
-    let track_y = viewport.y + viewport.height - SCROLLBAR_THICKNESS - SCROLLBAR_MARGIN;
+    let thickness = look.thickness();
+    let track_y = viewport.y + viewport.height - thickness - SCROLLBAR_MARGIN;
     let track_w = (viewport.width - SCROLLBAR_MARGIN * 2.0 - reserve_v).max(0.0);
     if track_w <= 0.0 {
         return None;
@@ -324,16 +347,15 @@ pub(crate) fn canonical_horizontal_scrollbar_geometry(
         x: track_x,
         y: track_y,
         width: track_w,
-        height: SCROLLBAR_THICKNESS,
+        height: thickness,
     };
-    let ratio = (viewport.width / content_width.max(1.0)).clamp(0.0, 1.0);
-    let thumb_w = (track_w * ratio).clamp(SCROLLBAR_MIN_THUMB.min(track_w), track_w);
-    let travel = (track_w - thumb_w).max(0.0);
-    let thumb_offset = if max_scroll_x > 0.0 {
-        (scroll_offset_x / max_scroll_x).clamp(0.0, 1.0) * travel
-    } else {
-        0.0
-    };
+    let visible = viewport.width / content_width.max(1.0);
+    let (thumb_offset, thumb_w) = thumb_span(
+        track_w,
+        visible,
+        scroll_offset_x / max_scroll_x,
+        device_scale,
+    );
     Some((
         track,
         Rect {
@@ -1021,6 +1043,11 @@ enum ScrollbarAxis {
     Vertical,
 }
 
+impl ScrollbarAxis {
+    /// In the order of [`ScrollState::scrollbars`].
+    const BOTH: [Self; 2] = [Self::Horizontal, Self::Vertical];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ScrollbarDragState {
     axis: ScrollbarAxis,
@@ -1689,6 +1716,15 @@ pub trait EventTarget {
         (0.0, 0.0)
     }
     fn set_scroll_offset(&mut self, _offset: (f32, f32)) {}
+    /// The pointer went from the host's scrollbar to something else.
+    #[doc(hidden)]
+    fn leave_scrollbar(&mut self) {}
+    /// Puts back the offset the host had before it was mounted again. Unlike
+    /// [`Self::set_scroll_offset`], this is not a scroll the user should see.
+    #[doc(hidden)]
+    fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
+        self.set_scroll_offset(offset);
+    }
     /// Geometry in layout coordinates. The viewport applies ancestor offsets.
     fn ime_cursor_rect_in(
         &self,
@@ -2256,23 +2292,11 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                 recording_context.recorded_scroll_host_snapshot_for_root(self.stable_id())
             {
                 let bounds = self.box_model_snapshot();
-                let payload_identity = match scroll.scrollbar_overlay.paint_state {
-                    ScrollbarPaintStateWitness::HiddenNow
-                    | ScrollbarPaintStateWitness::NotPaintable => {
-                        crate::view::paint::PaintPayloadIdentity::prepared_shadows(
-                            std::iter::empty(),
-                        )
-                    }
-                    ScrollbarPaintStateWitness::OpaqueNow
-                    | ScrollbarPaintStateWitness::TranslucentNow => {
-                        let overlay = crate::view::paint::PreparedScrollbarOverlayOp::from_witness(
-                            scroll.scrollbar_overlay_at([bounds.x, bounds.y]),
-                        )?;
-                        crate::view::paint::PaintPayloadIdentity::prepared_scrollbar_overlay(
-                            &overlay,
-                        )
-                    }
-                };
+                let rects = crate::view::paint::scrollbar_rects(
+                    scroll.scrollbar_overlay_at([bounds.x, bounds.y]),
+                );
+                let payload_identity =
+                    crate::view::paint::PaintPayloadIdentity::prepared_rects(&rects)?;
                 plan.after_children
                     .push(crate::view::paint::PaintChunkMetadata {
                         frame: crate::view::paint::PaintChunkFrame::Viewport,
@@ -2334,29 +2358,15 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
                 recording_context.recorded_scroll_host_snapshot_for_root(self.stable_id())
             {
                 let bounds = self.box_model_snapshot();
-                let (ops, payload_identity) = match scroll.scrollbar_overlay.paint_state {
-                    ScrollbarPaintStateWitness::HiddenNow
-                    | ScrollbarPaintStateWitness::NotPaintable => (
-                        Vec::new(),
-                        crate::view::paint::PaintPayloadIdentity::prepared_shadows(
-                            std::iter::empty(),
-                        ),
-                    ),
-                    ScrollbarPaintStateWitness::OpaqueNow
-                    | ScrollbarPaintStateWitness::TranslucentNow => {
-                        let overlay = crate::view::paint::PreparedScrollbarOverlayOp::from_witness(
-                            scroll.scrollbar_overlay_at([bounds.x, bounds.y]),
-                        )?;
-                        let identity =
-                            crate::view::paint::PaintPayloadIdentity::prepared_scrollbar_overlay(
-                                &overlay,
-                            );
-                        (
-                            vec![crate::view::paint::PaintOp::scrollbar_overlay(overlay)],
-                            identity,
-                        )
-                    }
-                };
+                let rects = crate::view::paint::scrollbar_rects(
+                    scroll.scrollbar_overlay_at([bounds.x, bounds.y]),
+                );
+                let payload_identity =
+                    crate::view::paint::PaintPayloadIdentity::prepared_rects(&rects)?;
+                let ops = rects
+                    .into_iter()
+                    .map(crate::view::paint::PaintOp::DrawRect)
+                    .collect();
                 plan.after_children.push(crate::view::paint::RecordedChunk {
                     metadata: crate::view::paint::PaintChunkMetadata {
                         frame: crate::view::paint::PaintChunkFrame::Viewport,
@@ -4813,10 +4823,10 @@ struct ScrollState {
     /// offset layout, paint and hit testing use.
     offset: Position,
     scrollbar_drag: Option<ScrollbarDragState>,
-    last_interaction: Option<Instant>,
-    interaction_pending: bool,
-    scrollbar_alpha: f32,
-    scrollbar_shadow_blur: f32,
+    /// The scrollbar the pointer is on.
+    pointed_scrollbar: Option<ScrollbarAxis>,
+    /// By axis, x first.
+    scrollbars: [ScrollbarVisibility; 2],
 }
 
 initial_value!(
@@ -4826,10 +4836,8 @@ initial_value!(
         requested_offset: Position { x: 0.0, y: 0.0 },
         offset: Position { x: 0.0, y: 0.0 },
         scrollbar_drag: None,
-        last_interaction: None,
-        interaction_pending: false,
-        scrollbar_alpha: 0.0,
-        scrollbar_shadow_blur: 3.0,
+        pointed_scrollbar: None,
+        scrollbars: [ScrollbarVisibility::HIDDEN; 2],
     }
 );
 
@@ -5930,13 +5938,24 @@ impl Element {
             ),
             (PropertyId::Cursor, old.cursor != next.cursor),
             (PropertyId::TextWrap, old.text_wrap != next.text_wrap),
+            (
+                PropertyId::ScrollbarTheme,
+                old.scrollbar_theme != next.scrollbar_theme,
+            ),
         ]
         .into_iter()
         .any(|(property, differs)| differs && self.authored_style.get(property).is_none());
         if changed {
             self.recompute_style();
         }
-        changed
+        let repaints_scrollbar = old.has_light_text != next.has_light_text
+            && self.scroll_direction != ScrollDirection::None
+            && self.computed_style.scrollbar_theme == ScrollbarTheme::Auto
+            && !self.sets_text_cascade_property(PropertyId::Color);
+        if repaints_scrollbar {
+            self.mark_paint_dirty();
+        }
+        changed || repaints_scrollbar
     }
 
     fn is_fragmentable_inline_element(&self) -> bool {
@@ -6303,25 +6322,8 @@ impl ElementTrait for Element {
         };
 
         let geometry = self.scrollbar_geometry(scrollport_rect.x, scrollport_rect.y);
-        let dragging_axis = self.scroll.scrollbar_drag.map(|drag| match drag.axis {
-            ScrollbarAxis::Horizontal => ScrollAxisSnapshot::Horizontal,
-            ScrollbarAxis::Vertical => ScrollAxisSnapshot::Vertical,
-        });
-        let interaction = ScrollbarInteractionWitness {
-            hovered: self.is_hovered,
-            dragging_axis,
-            has_interaction_timestamp: self.scroll.last_interaction.is_some(),
-        };
-        let has_geometry = geometry.vertical_track.is_some() || geometry.horizontal_track.is_some();
-        let sampled_alpha = self.scrollbar_visibility_alpha();
-        let paint_state = if !has_geometry {
-            ScrollbarPaintStateWitness::NotPaintable
-        } else if sampled_alpha.to_bits() == 1.0_f32.to_bits() {
-            ScrollbarPaintStateWitness::OpaqueNow
-        } else if sampled_alpha.to_bits() == 0.0_f32.to_bits() {
-            ScrollbarPaintStateWitness::HiddenNow
-        } else {
-            ScrollbarPaintStateWitness::TranslucentNow
+        let look = |axis, thumb: Option<Rect>| {
+            thumb.map_or(ScrollbarLook::HIDDEN, |_| self.scrollbar_look(axis))
         };
 
         ScrollGeometryObservation::Exact(ScrollGeometrySnapshot {
@@ -6335,10 +6337,10 @@ impl ElementTrait for Element {
                 vertical_thumb: geometry.vertical_thumb,
                 horizontal_track: geometry.horizontal_track,
                 horizontal_thumb: geometry.horizontal_thumb,
-                interaction,
-                paint_state,
-                sampled_alpha,
-                shadow_blur_radius: self.scroll.scrollbar_shadow_blur,
+                vertical_look: look(ScrollbarAxis::Vertical, geometry.vertical_thumb),
+                horizontal_look: look(ScrollbarAxis::Horizontal, geometry.horizontal_thumb),
+                is_light: self.has_light_scrollbar(),
+                device_scale: self.device_scale,
             },
         })
     }
@@ -6555,7 +6557,7 @@ impl ElementTrait for Element {
     fn intercepts_pointer_at(&self, viewport_x: f32, viewport_y: f32) -> bool {
         let local_x = viewport_x - self.layout_state.layout_position.x;
         let local_y = viewport_y - self.layout_state.layout_position.y;
-        self.is_scrollbar_hit(local_x, local_y)
+        self.scrollbar_at(local_x, local_y).is_some()
     }
 
     fn retained_paint_properties(&self) -> RetainedPaintProperties {
@@ -6624,9 +6626,12 @@ impl ElementTrait for Element {
             hash_f32(&mut hasher, shadow.spread);
             shadow.inset.hash(&mut hasher);
         }
-        let scrollbar_alpha =
-            (self.scrollbar_visibility_alpha().clamp(0.0, 1.0) * 255.0).round() as u16;
-        scrollbar_alpha.hash(&mut hasher);
+        for axis in ScrollbarAxis::BOTH {
+            let look = self.scrollbar_look(axis);
+            hash_f32(&mut hasher, look.opacity);
+            hash_f32(&mut hasher, look.expansion);
+        }
+        self.has_light_scrollbar().hash(&mut hasher);
         let scrollbar_geometry = self.scrollbar_geometry(0.0, 0.0);
         for rect in [
             scrollbar_geometry.vertical_track,

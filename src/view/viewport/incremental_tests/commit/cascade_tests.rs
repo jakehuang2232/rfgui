@@ -583,3 +583,50 @@ fn incremental_commit_recascades_the_hover_style_of_a_hovered_element() {
     let op = text.recorded_op_for_test().expect("placed text");
     assert_eq!(op.params.fragments[0].color, changed.to_rgba_f32());
 }
+
+/// A scroll container has no text color of its own to draw with, yet its
+/// scrollbars follow the one it would pass on, unless a theme is set.
+#[test]
+fn scrollbars_follow_the_text_color_unless_a_theme_is_set() {
+    use crate::style::{ScrollDirection, ScrollbarTheme};
+    use crate::view::base_component::{DirtyFlags, Element as ElementHost, ElementTrait};
+
+    let tree = |color: &'static str, theme: ScrollbarTheme| {
+        rsx! {
+            <HostElement style={{ color: Color::hex(color), scrollbar_theme: theme }}>
+                <HostElement style={{ scroll_direction: ScrollDirection::Vertical }} />
+                <HostElement style={{
+                    scroll_direction: ScrollDirection::Vertical,
+                    color: Color::hex("#ffffff"),
+                }} />
+            </HostElement>
+        }
+    };
+    let mut viewport = Viewport::new();
+    viewport.set_use_incremental_commit(true);
+    let mut before = None;
+    for (color, theme, is_light) in [
+        ("#111111", ScrollbarTheme::Auto, [false, true]),
+        ("#222222", ScrollbarTheme::Auto, [false, true]),
+        ("#eeeeee", ScrollbarTheme::Auto, [true, true]),
+        ("#eeeeee", ScrollbarTheme::Light, [false, false]),
+        ("#111111", ScrollbarTheme::Dark, [true, true]),
+        ("#111111", ScrollbarTheme::Auto, [false, true]),
+    ] {
+        viewport.render_rsx(&tree(color, theme)).expect("commit");
+        let arena = &viewport.scene.node_arena;
+        let children = arena.children_of(viewport.scene.ui_root_keys[0]);
+        for (index, &child) in children.iter().enumerate() {
+            let mut node = arena.get_mut(child).expect("child");
+            let element = node.element.as_any_mut();
+            let element = element.downcast_mut::<ElementHost>().expect("Element");
+            let case = format!("child {index}, text {color}, {theme:?}");
+            assert_eq!(element.has_light_scrollbar(), is_light[index], "{case}");
+            if let Some(before) = before.replace(is_light).filter(|_| index == 0) {
+                let repaints = element.local_dirty_flags().intersects(DirtyFlags::PAINT);
+                assert_eq!(repaints, before[0] != is_light[0], "{case}");
+            }
+            element.clear_local_dirty_flags(DirtyFlags::ALL);
+        }
+    }
+}
