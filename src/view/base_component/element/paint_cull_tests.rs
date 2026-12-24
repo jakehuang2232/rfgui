@@ -31,6 +31,33 @@ fn paint_interest_is_stable_in_content_space_until_grid_boundary() {
     );
 }
 
+/// A scroller that fills the window is culled by it too, and the window does
+/// not move with the contents.
+#[test]
+fn an_inherited_interest_moves_by_whole_steps_too() {
+    let mut element = host(ScrollDirection::Vertical);
+    let inherited = Rect {
+        x: 13.,
+        y: 36.,
+        width: 448.,
+        height: 448.,
+    };
+    element.inherited_paint_cull_rect = Some(inherited);
+    let mut interests = Vec::new();
+    for step in 0..32 {
+        let offset = step as f32 * 6.;
+        element.scroll.make_mut().offset = Position { x: 0., y: offset };
+        let rect = element.child_paint_cull_rect();
+        assert!(rect.y <= inherited.y + offset);
+        assert!(rect.y + rect.height >= inherited.y + inherited.height + offset);
+        assert_eq!((rect.x, rect.width), (inherited.x, inherited.width));
+        interests.push((rect.y, rect.height));
+    }
+    // Each edge crosses a line twice in the 186 pixels.
+    interests.dedup();
+    assert_eq!(interests.len(), 5);
+}
+
 #[test]
 fn paint_interest_preserves_existing_overscan_and_non_scrolling_axes() {
     for direction in [

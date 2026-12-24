@@ -1226,7 +1226,7 @@ impl Element {
         let own = self.own_child_paint_cull_rect();
         match self.inherited_paint_cull_rect {
             Some(inherited) if self.resolved_transform.is_none() => {
-                intersect_rect(own, self.to_children_space(inherited))
+                intersect_rect(own, self.inherited_cull_in_children_space(inherited))
             }
             _ => own,
         }
@@ -1236,42 +1236,66 @@ impl Element {
         let overscan = Self::SHOULD_RENDER_OVERSCAN_PX.max(0.0);
         // In the children's layout space: the viewed part of the contents
         // starts `offset` past their scroll-zero origin.
-        let axis = |origin: f32, extent: f32, offset: f32, scrolls: bool| {
+        let axis = |origin: f32, extent: f32, offset: f32| {
             let offset = if offset.is_finite() { offset } else { 0.0 };
-            let start = origin - overscan;
             let size = (extent + overscan * 2.0).max(0.0);
-            // Bound extra preparation to less than four existing overscan
-            // margins per edge; do not record the entire scrolling contents.
-            let step = overscan * 4.0;
-            if !scrolls || step <= 0.0 || !extent.is_finite() {
-                return (start + offset, size);
+            (origin - overscan + offset, size)
+        };
+        let origin = self.layout_state.layout_inner_position;
+        let extent = self.layout_state.layout_inner_size;
+        let (x, width) = axis(origin.x, extent.width, self.scroll.offset.x);
+        let (y, height) = axis(origin.y, extent.height, self.scroll.offset.y);
+        self.align_scrolling_cull(Rect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// The interest this element was culled against, in its children's layout
+    /// space. It stays where it is while they scroll under it, so it needs the
+    /// same alignment as the element's own.
+    pub(super) fn inherited_cull_in_children_space(&self, inherited: Rect) -> Rect {
+        self.align_scrolling_cull(self.to_children_space(inherited))
+    }
+
+    /// Grows `rect`, in the children's layout space, to whole steps of the
+    /// contents on the axes this element scrolls.
+    fn align_scrolling_cull(&self, rect: Rect) -> Rect {
+        // Bound extra preparation to less than four existing overscan
+        // margins per edge; do not record the entire scrolling contents.
+        let step = Self::SHOULD_RENDER_OVERSCAN_PX * 4.0;
+        let axis = |origin: f32, start: f32, size: f32, scrolls: bool| {
+            if !scrolls || step <= 0.0 || size <= 0.0 {
+                return (start, size);
             }
-            let low = ((offset - overscan) / step).floor() * step;
-            let high = ((offset + extent + overscan) / step).ceil() * step;
-            let aligned_start = origin + low;
-            let aligned_size = high - low;
+            let low = ((start - origin) / step).floor() * step;
+            let high = ((start - origin + size) / step).ceil() * step;
+            let (aligned_start, aligned_size) = (origin + low, high - low);
             if !aligned_start.is_finite()
                 || !aligned_size.is_finite()
-                || aligned_start > start + offset
-                || aligned_start + aligned_size < start + offset + size
+                || aligned_start > start
+                || aligned_start + aligned_size < start + size
             {
-                return (start + offset, size);
+                return (start, size);
             }
             (aligned_start, aligned_size)
         };
+        let origin = self.layout_state.layout_inner_position;
         let (x, width) = axis(
-            self.layout_state.layout_inner_position.x,
-            self.layout_state.layout_inner_size.width,
-            self.scroll.offset.x,
+            origin.x,
+            rect.x,
+            rect.width,
             matches!(
                 self.scroll_direction,
                 ScrollDirection::Horizontal | ScrollDirection::Both
             ),
         );
         let (y, height) = axis(
-            self.layout_state.layout_inner_position.y,
-            self.layout_state.layout_inner_size.height,
-            self.scroll.offset.y,
+            origin.y,
+            rect.y,
+            rect.height,
             matches!(
                 self.scroll_direction,
                 ScrollDirection::Vertical | ScrollDirection::Both

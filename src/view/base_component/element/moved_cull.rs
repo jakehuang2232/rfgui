@@ -30,7 +30,7 @@ impl Element {
         let around = (!self.is_transformed() && !self.has_clip_of_its_own())
             .then_some(inherited)
             .flatten()
-            .map(|rect| self.to_children_space(rect));
+            .map(|rect| self.inherited_cull_in_children_space(rect));
         let (max_x, max_y) = self.max_scroll();
         let scrolls =
             self.scroll_direction != ScrollDirection::None && (max_x > 0.0 || max_y > 0.0);
