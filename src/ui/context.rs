@@ -155,6 +155,7 @@ pub fn provide_context_node<T: Clone + 'static>(
         identity: crate::ui::RsxNodeIdentity::new("Provider", None),
         type_id: TypeId::of::<T>(),
         value: boxed,
+        scope_eq: None,
         child,
     }))
 }

@@ -174,7 +174,7 @@ impl Viewport {
             handler.call(&mut event);
         });
         let actions = meta.take_viewport_listener_actions();
-        if !actions.is_empty() || crate::ui::has_node_commands() {
+        if !actions.is_empty() || crate::ui::has_queued_commands() {
             self.apply_viewport_listener_actions(actions)
         }
         self.request_redraw();

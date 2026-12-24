@@ -297,7 +297,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
     ctx: Option<&DescriptorContext<'_>>,
     mut paths: Option<&mut ArenaPathIndex<'_>>,
     per_root_new_rsx: Option<&RsxNode>,
-    new_root_index: Option<usize>,
+    new_root: Option<&[usize]>,
 ) -> Option<FiberWork> {
     // When per-root rsx is available, map rsx paths → arena paths for
     // the `resolve_path` calls below. rsx-path is still passed to
@@ -307,7 +307,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
             // Need DescriptorContext — without it we can't build the
             // new subtree's descriptor. Callers lacking context (unit
             // tests, ad-hoc translation) fall back.
-            let descriptors = replace_root_descriptors(ctx?, new_root_index, &new_node)?;
+            let descriptors = replace_root_descriptors(ctx?, new_root, &new_node)?;
             let roots = arena.roots();
             // An empty Fragment would leave the arena root-less, which the
             // dispatch loop can't handle.
@@ -379,7 +379,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 root,
                 ctx,
                 paths.as_deref_mut(),
-                new_root_index,
+                new_root,
             )?;
             // 軌 1 #5: Fragment new-node → N descriptors at the replaced
             // slot. Unlike a root replacement, an empty Fragment here is a
@@ -461,7 +461,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 ctx,
                 paths.as_deref_mut(),
                 per_root_new_rsx,
-                new_root_index,
+                new_root,
             )?;
             let mut descriptors = parent.child_descriptors(index)?;
             let parent_key = parent.key;
@@ -530,10 +530,10 @@ fn old_rsx_arena_path<'a>(
 }
 
 /// The descriptors a `Patch::ReplaceRoot` commits for the new root at
-/// `new_root_index`: one, several for a Fragment, none for an empty one.
+/// `new_root`: one, several for a Fragment, none for an empty one.
 fn replace_root_descriptors(
     ctx: &DescriptorContext<'_>,
-    new_root_index: Option<usize>,
+    new_root: Option<&[usize]>,
     new_node: &RsxNode,
 ) -> Option<Vec<ElementDescriptor>> {
     let inherited = crate::view::renderer_adapter::StyleCascadeContext::from_viewport_style(
@@ -541,7 +541,7 @@ fn replace_root_descriptors(
         ctx.viewport_width,
         ctx.viewport_height,
     );
-    let full_path = full_new_rsx_path(Some(ctx), new_root_index, &[])?;
+    let full_path = full_new_rsx_path(Some(ctx), new_root, &[])?;
     let target = walk_rsx_by_index_path(ctx.new_rsx_root, &full_path)?;
     if target.identity() != new_node.identity() {
         return None;
@@ -564,28 +564,112 @@ fn arena_root_count(node: &RsxNode) -> usize {
     }
 }
 
-/// A per-root rsx path as a path from `ctx.new_rsx_root`, which holds every
-/// root of a fragment-at-root scene.
+/// Which arena roots each authored root commits as.
+pub(crate) struct RootRuns<'a> {
+    roots: Vec<&'a RsxNode>,
+    /// `starts[i]..starts[i + 1]` is root i's run in the arena's root list:
+    /// one for an element, none for an empty Fragment, several for a Fragment
+    /// of elements.
+    starts: Vec<usize>,
+}
+
+/// The authored node of one arena root.
+pub(crate) struct RootNode<'a> {
+    pub(crate) node: &'a RsxNode,
+    /// Its index in the arena's root list.
+    pub(crate) index: usize,
+    /// How much of the path only leads through Fragments to it.
+    pub(crate) depth: usize,
+}
+
+impl<'a> RootRuns<'a> {
+    pub(crate) fn new(roots: &[&'a RsxNode]) -> Self {
+        let mut starts = Vec::with_capacity(roots.len() + 1);
+        starts.push(0);
+        let mut next = 0;
+        for root in roots {
+            next += arena_root_count(root);
+            starts.push(next);
+        }
+        Self {
+            roots: roots.to_vec(),
+            starts,
+        }
+    }
+
+    /// How many arena roots there are in all.
+    pub(crate) fn len(&self) -> usize {
+        self.starts[self.roots.len()]
+    }
+
+    fn run(&self, root: usize) -> Option<std::ops::Range<usize>> {
+        Some(*self.starts.get(root)?..*self.starts.get(root + 1)?)
+    }
+
+    fn one_to_one(&self) -> bool {
+        self.starts.windows(2).all(|run| run[1] - run[0] == 1)
+    }
+
+    /// The arena root that holds what is at `path` in `root`. `None` when the
+    /// path ends at a Fragment, whose children are arena roots themselves.
+    pub(crate) fn at(&self, root: usize, path: &[usize]) -> Option<RootNode<'a>> {
+        let mut node = *self.roots.get(root)?;
+        let mut index = self.starts[root];
+        let mut depth = 0;
+        while let RsxNode::Fragment(fragment) = node {
+            let child = *path.get(depth)?;
+            node = fragment.children.get(child)?;
+            let before = &fragment.children[..child];
+            index += before.iter().map(arena_root_count).sum::<usize>();
+            depth += 1;
+        }
+        Some(RootNode { node, index, depth })
+    }
+}
+
+/// Where a patch applies: what it changes, or whose child list.
+fn patch_path(patch: &Patch) -> &[usize] {
+    match patch {
+        Patch::UpdateElementProps { path, .. } => path,
+        Patch::SetText { path, .. } | Patch::ReplaceNode { path, .. } => path,
+        Patch::InsertChild { parent_path, .. }
+        | Patch::RemoveChild { parent_path, .. }
+        | Patch::MoveChild { parent_path, .. } => parent_path,
+        Patch::ReplaceRoot(_) | Patch::ReplaceAllRoots(_) | Patch::ReorderRoots(_) => &[],
+    }
+}
+
+/// Makes the path of `patch` start `depth` levels further in.
+fn enter_path(patch: &mut Patch, depth: usize) {
+    match patch {
+        Patch::UpdateElementProps { path, .. } => drop(path.drain(..depth)),
+        Patch::SetText { path, .. } | Patch::ReplaceNode { path, .. } => drop(path.drain(..depth)),
+        Patch::InsertChild { parent_path, .. }
+        | Patch::RemoveChild { parent_path, .. }
+        | Patch::MoveChild { parent_path, .. } => drop(parent_path.drain(..depth)),
+        Patch::ReplaceRoot(_) | Patch::ReplaceAllRoots(_) | Patch::ReorderRoots(_) => {}
+    }
+}
+
+/// A path relative to one root as a path from `ctx.new_rsx_root`. `new_root`
+/// leads to that root: its index in the root set, then the way through the
+/// Fragments that hold it.
 fn full_new_rsx_path(
     ctx: Option<&DescriptorContext<'_>>,
-    new_root_index: Option<usize>,
+    new_root: Option<&[usize]>,
     relative_path: &[usize],
 ) -> Option<Vec<usize>> {
     let ctx = ctx?;
-    match new_root_index {
-        Some(root_index) => match ctx.new_rsx_root {
-            RsxNode::Fragment(fragment) => {
-                fragment.children.get(root_index)?;
-                let mut full_path = Vec::with_capacity(relative_path.len() + 1);
-                full_path.push(root_index);
-                full_path.extend_from_slice(relative_path);
-                Some(full_path)
-            }
-            _ if root_index == 0 => Some(relative_path.to_vec()),
-            _ => None,
-        },
-        None => Some(relative_path.to_vec()),
-    }
+    let Some(new_root) = new_root else {
+        return Some(relative_path.to_vec());
+    };
+    let root = match (ctx.new_rsx_root, new_root) {
+        (RsxNode::Fragment(fragment), [index, ..]) if *index < fragment.children.len() => new_root,
+        (RsxNode::Fragment(_), _) => return None,
+        (_, [0, root @ ..]) => root,
+        _ => return None,
+    };
+    Some([root, relative_path].concat())
 }
 
 /// Where the `InsertChild` patches of one child list put their children.
@@ -605,7 +689,7 @@ impl<'a> InsertionParent<'a> {
         ctx: Option<&DescriptorContext<'a>>,
         paths: Option<&mut ArenaPathIndex<'_>>,
         per_root_new_rsx: Option<&'a RsxNode>,
-        new_root_index: Option<usize>,
+        new_root: Option<&[usize]>,
     ) -> Option<Self> {
         // M5 #5/#6: descriptors for a freshly-inserted child come from the
         // cold-path converter. No DescriptorContext → fall back. Callers that
@@ -647,7 +731,7 @@ impl<'a> InsertionParent<'a> {
             ctx.viewport_width,
             ctx.viewport_height,
         );
-        let full_path = full_new_rsx_path(Some(ctx), new_root_index, parent_path)?;
+        let full_path = full_new_rsx_path(Some(ctx), new_root, parent_path)?;
         let identities =
             crate::ui::ChildIdentities::by_index_path(ctx.new_rsx_root, &full_path).ok()?;
         Some(Self {
@@ -685,7 +769,7 @@ fn replacement_descriptors(
     root: NodeKey,
     ctx: Option<&DescriptorContext<'_>>,
     paths: Option<&mut ArenaPathIndex<'_>>,
-    new_root_index: Option<usize>,
+    new_root: Option<&[usize]>,
 ) -> Option<(NodeKey, Vec<ElementDescriptor>)> {
     let ctx = ctx?;
     // Non-empty path: reconciler emits ReplaceRoot for path==[].
@@ -701,7 +785,7 @@ fn replacement_descriptors(
         ctx.viewport_width,
         ctx.viewport_height,
     );
-    let full_path = full_new_rsx_path(Some(ctx), new_root_index, path)?;
+    let full_path = full_new_rsx_path(Some(ctx), new_root, path)?;
     let target = walk_rsx_by_index_path(ctx.new_rsx_root, &full_path)?;
     if target.identity() != new_node.identity() {
         return None;
@@ -769,24 +853,14 @@ pub fn translate_rooted_patches_all_or_nothing(
     ctx: Option<&DescriptorContext<'_>>,
 ) -> Option<Vec<FiberWork>> {
     let mut out = Vec::with_capacity(patches.len());
-    // Each authored root commits as a run of arena roots: one for an
-    // element, none for an empty Fragment, several for a Fragment of
-    // elements. `runs[i]` is old root i's run in the arena's root list.
-    let mut runs = Vec::with_capacity(old_roots.len());
-    let mut next = 0;
-    for old_root in old_roots {
-        let count = arena_root_count(old_root);
-        runs.push(next..next + count);
-        next += count;
-    }
-    if next != roots.len() {
+    let runs = RootRuns::new(old_roots);
+    if runs.len() != roots.len() {
         return None;
     }
-    let one_to_one = runs.iter().all(|run| run.len() == 1);
     // Root replacements earlier in the batch shift the runs after them;
     // the reconciler emits them in root order.
     let mut root_count = roots.len();
-    let mut last_replaced: Option<usize> = None;
+    let mut last_replaced: Option<(usize, usize)> = None;
     // Reconciler emits patches keyed by *new* root_index. When a
     // ReorderRoots patch leads the batch, subsequent patches reference
     // post-reorder indices but the arena still holds the OLD root order
@@ -794,65 +868,77 @@ pub fn translate_rooted_patches_all_or_nothing(
     // dispatcher resolves to the right currently-live NodeKey.
     let mut permutation: Option<Vec<usize>> = None;
     let mut slots = child_slots::ChildSlotTracker::default();
-    let mut path_indices = old_roots
-        .iter()
-        .map(|&root| ArenaPathIndex::new(root))
-        .collect::<Vec<_>>();
-    for rp in patches {
+    let mut path_indices = FxHashMap::<usize, ArenaPathIndex<'_>>::default();
+    for mut rp in patches {
         let old_index = |root_index: usize| match &permutation {
             Some(perm) => perm.get(root_index).copied(),
             None => Some(root_index),
         };
+        // The way to the arena root in the new tree. The patch gives the old
+        // one, which is the same: had a Fragment on it gained, lost or moved
+        // a child, the patch for that would name no arena root, and the
+        // whole batch would be given up.
+        let mut new_root = smallvec::SmallVec::<[usize; 4]>::from_slice(&[rp.root_index]);
+        // A root that is replaced, or an arena root inside of a Fragment.
+        let replaced = match &rp.patch {
+            Patch::ReplaceRoot(node) => Some((runs.run(old_index(rp.root_index)?)?, node)),
+            Patch::ReplaceNode { path, node } => {
+                let old = runs.at(old_index(rp.root_index)?, path)?;
+                (old.depth == path.len()).then(|| {
+                    new_root.extend_from_slice(path);
+                    (old.index..old.index + 1, node)
+                })
+            }
+            _ => None,
+        };
+        if let Some((run, new_node)) = replaced {
+            let descriptors = replace_root_descriptors(ctx?, Some(&new_root), new_node)?;
+            // Runs already contain the flattened prefix. A permutation
+            // is only admitted for unit runs, in their new order.
+            let start = if permutation.is_some() {
+                rp.root_index
+            } else {
+                run.start
+            };
+            // An empty run starts where the next one does.
+            let order = (rp.root_index, start);
+            if last_replaced.is_some_and(|last| last >= order) {
+                return None;
+            }
+            last_replaced = Some(order);
+            let position = start + root_count - roots.len();
+            root_count = root_count + descriptors.len() - run.len();
+            // An empty root set leaves nothing for the dispatch loop.
+            if root_count == 0 {
+                return None;
+            }
+            out.push(FiberWork::ReplaceRoots {
+                position,
+                remove: roots[run].to_vec(),
+                descriptors,
+            });
+            continue;
+        }
         let (root, mut paths) = match &rp.patch {
             Patch::ReplaceAllRoots(_) => (roots.first().copied().unwrap_or_default(), None),
             Patch::ReorderRoots(mapping) => {
                 // The permutation moves whole roots, so every root must
                 // hold exactly one arena root.
-                if !one_to_one || mapping.iter().any(|&index| index >= runs.len()) {
+                if !runs.one_to_one() || mapping.iter().any(|&index| index >= old_roots.len()) {
                     return None;
                 }
                 permutation = Some(mapping.clone());
                 (roots.first().copied().unwrap_or_default(), None)
             }
-            Patch::ReplaceRoot(new_node) => {
-                if last_replaced.is_some_and(|last| last >= rp.root_index) {
-                    return None;
-                }
-                last_replaced = Some(rp.root_index);
-                let run = runs.get(old_index(rp.root_index)?)?.clone();
-                let descriptors = replace_root_descriptors(ctx?, Some(rp.root_index), new_node)?;
-                // Runs already contain the flattened prefix. A permutation
-                // is only admitted for unit runs, in their new order.
-                let start = if permutation.is_some() {
-                    rp.root_index
-                } else {
-                    run.start
-                };
-                let position = start + root_count - roots.len();
-                root_count = root_count + descriptors.len() - run.len();
-                // An empty root set leaves nothing for the dispatch loop.
-                if root_count == 0 {
-                    return None;
-                }
-                out.push(FiberWork::ReplaceRoots {
-                    position,
-                    remove: roots[run].to_vec(),
-                    descriptors,
-                });
-                continue;
-            }
             _ => {
-                let old_root_index = old_index(rp.root_index)?;
-                let run = runs.get(old_root_index)?;
-                // Paths inside a Fragment root are not mapped onto its
-                // run of arena roots.
-                if run.len() != 1 {
-                    return None;
-                }
-                (
-                    roots[run.start],
-                    Some(path_indices.get_mut(old_root_index)?),
-                )
+                let path = patch_path(&rp.patch);
+                let old = runs.at(old_index(rp.root_index)?, path)?;
+                new_root.extend_from_slice(&path[..old.depth]);
+                enter_path(&mut rp.patch, old.depth);
+                let paths = path_indices
+                    .entry(old.index)
+                    .or_insert_with(|| ArenaPathIndex::new(old.node));
+                (roots[old.index], Some(paths))
             }
         };
         // Rewrite patch paths from rsx-space (reconciler emits paths
@@ -867,7 +953,7 @@ pub fn translate_rooted_patches_all_or_nothing(
         // so use per-root NEW subtree, not ctx.new_rsx_root (full root).
         let per_root_new_rsx: Option<&RsxNode> = match &rp.patch {
             Patch::ReplaceAllRoots(_) | Patch::ReorderRoots(_) | Patch::ReplaceRoot(_) => None,
-            _ => new_roots.get(rp.root_index).copied(),
+            _ => walk_rsx_by_index_path(new_roots.get(rp.root_index)?, &new_root[1..]),
         };
         // Track 1 #10 fix: do NOT pre-translate paths. The dispatcher
         // (`patch_to_fiber_work_with_rsx`) needs the rsx-space path
@@ -891,7 +977,7 @@ pub fn translate_rooted_patches_all_or_nothing(
                     ctx,
                     old_paths,
                     new_rsx: per_root_new_rsx,
-                    new_root_index: Some(rp.root_index),
+                    new_root: Some(&new_root),
                 };
                 return slots.translate(patch, &mut scope);
             }
@@ -903,7 +989,7 @@ pub fn translate_rooted_patches_all_or_nothing(
                 ctx,
                 paths.as_deref_mut(),
                 per_root_new_rsx,
-                Some(rp.root_index),
+                Some(&new_root),
             )
             .map(|work| vec![work])
         };

@@ -24,7 +24,7 @@ pub(super) struct RootScope<'a, 'c, 'tree> {
     pub(super) ctx: Option<&'a DescriptorContext<'c>>,
     pub(super) old_paths: &'a mut ArenaPathIndex<'tree>,
     pub(super) new_rsx: Option<&'c RsxNode>,
-    pub(super) new_root_index: Option<usize>,
+    pub(super) new_root: Option<&'a [usize]>,
 }
 
 /// The arena children one rsx child holds.
@@ -132,7 +132,7 @@ impl<'c> ChildSlotTracker<'c> {
                             scope.ctx,
                             Some(&mut *scope.old_paths),
                             scope.new_rsx,
-                            scope.new_root_index,
+                            scope.new_root,
                         )?,
                         list: list_key.clone(),
                         counted: (0, 0),
@@ -186,7 +186,7 @@ impl<'c> ChildSlotTracker<'c> {
                     scope.root,
                     scope.ctx,
                     Some(&mut *scope.old_paths),
-                    scope.new_root_index,
+                    scope.new_root,
                 )?;
                 let base = self.offset(scope, parent_path)?;
                 let list = self.lists.get(&list_key)?;

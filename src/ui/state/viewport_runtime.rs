@@ -25,17 +25,20 @@ impl RuntimeId {
         ACTIVE.with(|slot| slot.borrow().id)
     }
 
-    pub(crate) fn push(self, action: crate::ui::ViewportAction) {
+    fn runtime(self) -> Option<Rc<RuntimeData>> {
         let current = active();
-        let target = if current.id.0 == self.0 {
-            current
+        if current.id.0 == self.0 {
+            Some(current)
         } else if self.0 == 0 {
-            STANDALONE.with(Rc::clone)
+            Some(STANDALONE.with(Rc::clone))
         } else {
-            let Some(owner) = LIVE.with(|live| live.borrow().get(&self.0)?.upgrade()) else {
-                return;
-            };
-            owner
+            LIVE.with(|live| live.borrow().get(&self.0)?.upgrade())
+        }
+    }
+
+    pub(crate) fn push(self, action: crate::ui::ViewportAction) {
+        let Some(target) = self.runtime() else {
+            return;
         };
         if !target.closed.get() {
             target.actions.borrow_mut().push(action);
@@ -76,13 +79,41 @@ pub(crate) fn defer_node_commands(mut commands: Vec<crate::ui::NodeCommand>) {
     *queue = commands;
 }
 
-pub(crate) fn has_node_commands() -> bool {
-    !active().node_commands.borrow().is_empty()
+pub(crate) type UndoRequest = (crate::ui::UndoHistory, crate::ui::UndoDirection);
+
+/// Queues an undo or redo with the viewport that carries the history, or the
+/// running one before any does.
+pub(crate) fn push_undo_request(
+    history: &crate::ui::UndoHistory,
+    direction: crate::ui::UndoDirection,
+) {
+    let owner = history.owner();
+    let runtime = if owner.0 == 0 {
+        Some(active())
+    } else {
+        owner.runtime()
+    };
+    if let Some(runtime) = runtime.filter(|runtime| runtime.id.0 != 0 && !runtime.closed.get()) {
+        let request = (history.clone(), direction);
+        runtime.undo_requests.borrow_mut().push(request);
+        let _scope = runtime.enter();
+        request_state_wakeup();
+    }
+}
+
+pub(crate) fn take_undo_requests() -> Vec<UndoRequest> {
+    active().undo_requests.take()
+}
+
+/// Whether an operation on a node, an undo or a redo waits to be carried out.
+pub(crate) fn has_queued_commands() -> bool {
+    let runtime = active();
+    !runtime.node_commands.borrow().is_empty() || !runtime.undo_requests.borrow().is_empty()
 }
 
 /// Whether anything queued needs a frame, besides changed state.
 pub(super) fn has_frame_request() -> bool {
-    has_redraw_action() || has_node_commands()
+    has_redraw_action() || has_queued_commands()
 }
 
 pub(crate) fn drain_actions() -> Vec<crate::ui::ViewportAction> {
@@ -219,6 +250,7 @@ macro_rules! runtime_fields {
             pub(super) timers: Timers,
             actions: RefCell<Vec<crate::ui::ViewportAction>>,
             node_commands: RefCell<Vec<crate::ui::NodeCommand>>,
+            undo_requests: RefCell<Vec<UndoRequest>>,
             pub(crate) providers: Rc<crate::ui::context::Providers>,
             $($(#[$attr])* $name: $ty,)*
         }
@@ -229,6 +261,7 @@ macro_rules! runtime_fields {
 runtime_fields! {
     PENDING_STATE => pending_state: RefCell<Vec<Rc<dyn PendingState>>>,
     BATCH_DEPTH => batch_depth: Cell<usize>,
+    EVENT => event: Cell<u64>,
     FRAME_DEPTH => frame_depth: Cell<usize>,
     FLUSHING_STATE => flushing_state: Cell<bool>,
     WAKE_REQUESTED => wake_requested: Cell<bool>,

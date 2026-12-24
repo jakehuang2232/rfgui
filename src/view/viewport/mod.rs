@@ -63,6 +63,8 @@ mod runtime_isolation_tests;
 mod scene_frame;
 pub(crate) mod scene_helpers;
 mod scene_targets;
+#[cfg(test)]
+mod scope_tests;
 mod scroll_transfer;
 #[cfg(test)]
 mod state_queue_tests;
@@ -71,6 +73,7 @@ mod tests;
 mod text_globals;
 mod texture_composite_draws;
 pub(crate) mod transitions_tick;
+mod undo;
 
 use crate::style::{ColorLike, Cursor, HexColor, PropertyId, Style};
 use crate::time::Instant;
@@ -161,6 +164,21 @@ impl<'a> ViewportControl<'a> {
             viewport,
             dispatch_scene: Some(scene),
         }
+    }
+
+    fn arena(&self) -> &super::node_arena::NodeArena {
+        match self.dispatch_scene {
+            Some(scene) => scene.arena(),
+            None => &self.viewport.scene.node_arena,
+        }
+    }
+
+    /// The nearest value of `T` that a [`Scope`](crate::ui::Scope) around
+    /// `node` carries.
+    pub fn scope<T: Clone + 'static>(&self, node: NodeId) -> Option<T> {
+        self.arena()
+            .scope::<T>(node)
+            .map(|(_, value)| value.clone())
     }
 
     pub fn request_redraw(&mut self) {
@@ -256,6 +274,7 @@ pub struct Viewport {
     wheel_config: crate::app::WheelConfig,
     clipboard_fallback: Option<String>,
     focus: focus::FocusManager,
+    undo: undo::UndoState,
     scene: SceneState,
     transitions: TransitionRuntime,
     cursor_override: Option<Cursor>,
@@ -797,6 +816,7 @@ impl Viewport {
             wheel_config: Default::default(),
             clipboard_fallback: None,
             focus: focus::FocusManager::default(),
+            undo: Default::default(),
             scene: SceneState::new(),
             transitions: TransitionRuntime::new(),
             cursor_override: None,

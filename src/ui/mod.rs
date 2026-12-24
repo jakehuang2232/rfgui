@@ -15,6 +15,9 @@ mod node_command;
 pub use node_command::NodeHandle;
 pub(crate) use node_command::{CommandTarget, NodeAction, NodeCommand};
 mod node_ref;
+mod scope;
+pub(crate) use scope::SCOPE_PROP;
+pub use scope::{Scope, ScopeProps, ScopeValues, scope_node};
 mod scroll_window;
 pub use scroll_window::{VerticalScrollWindow, use_fixed_rows, use_measured_rows};
 pub(crate) mod work_profile;
@@ -25,6 +28,7 @@ mod render_backend;
 mod rsx_tree;
 mod runtime;
 mod state;
+mod undo;
 mod use_viewport;
 
 pub use component::*;
@@ -45,6 +49,9 @@ pub use rsx_tree::*;
 pub use runtime::*;
 pub use state::*;
 pub(crate) use state::{
-    defer_node_commands, has_node_commands, push_node_command, take_node_commands,
+    defer_node_commands, has_queued_commands, push_node_command, take_node_commands,
+    take_undo_requests,
 };
+pub use undo::{UndoCommand, UndoContext, UndoManager, UndoManagerProps, UndoResult};
+pub(crate) use undo::{UndoDirection, UndoHistory, UndoNode, WeakUndoHistory};
 pub use use_viewport::{ViewportAction, ViewportHandle, drain_viewport_actions, use_viewport};

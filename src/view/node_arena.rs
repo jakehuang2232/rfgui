@@ -447,6 +447,8 @@ pub struct NodeArena {
     render_change_observation: RefCell<Option<render_changes::RenderChangeObservation>>,
     render_capture_serial: Cell<u64>,
     mutation_identity: Arc<()>,
+    /// A node was removed since [`Self::take_nodes_removed`] was called last.
+    nodes_removed: bool,
     /// Top-level nodes (one per RSX root). Kept here rather than on
     /// individual elements so the arena itself is enough to traverse.
     roots: Vec<NodeKey>,
@@ -656,6 +658,7 @@ impl NodeArena {
     pub fn remove(&mut self, key: NodeKey) -> Option<Node> {
         self.note_topology_change(key);
         let node = self.slots.remove(key)?;
+        self.nodes_removed = true;
         self.pending_descendants.retain(|&id| id != key);
         self.arena_sync_nodes.retain(|&candidate| candidate != key);
         let index_len = self.stable_id_index.len();
@@ -732,7 +735,12 @@ impl NodeArena {
         self.arena_sync_nodes
             .retain(|candidate| self.slots.contains_key(*candidate));
         self.prune_shadowed_ids();
+        self.nodes_removed |= removed > 0;
         removed
+    }
+
+    pub(crate) fn take_nodes_removed(&mut self) -> bool {
+        std::mem::take(&mut self.nodes_removed)
     }
 
     /// Look up a node key by its element's `stable_id()`.

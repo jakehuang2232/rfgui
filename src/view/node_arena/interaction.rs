@@ -2,12 +2,14 @@
 //! the host itself is mutably borrowed to dispatch the event.
 use super::{NodeArena, NodeKey};
 use crate::rare::initial_value;
-use crate::ui::{FocusRing, NodeState, PropValue};
+use crate::ui::{FocusRing, NodeState, PropValue, SCOPE_PROP};
 
 /// Local interaction properties before ancestor restrictions are applied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InteractionProperties {
     pub shortcuts: Option<std::rc::Rc<crate::ui::ShortcutMap>>,
+    /// What the scopes right around this node carry.
+    pub scopes: Option<std::rc::Rc<crate::ui::ScopeValues>>,
     pub semantics: Option<std::rc::Rc<crate::ui::Semantics>>,
     pub on_gesture: Option<std::rc::Rc<crate::ui::GestureHandler>>,
     pub on_pointer_cancel: Option<std::rc::Rc<crate::ui::PointerCancelHandler>>,
@@ -42,6 +44,7 @@ initial_value!(
     InteractionProperties,
     InteractionProperties {
         shortcuts: None,
+        scopes: None,
         semantics: None,
         on_gesture: None,
         on_pointer_cancel: None,
@@ -68,6 +71,7 @@ pub(crate) fn is_interaction_prop(name: &str) -> bool {
         name,
         "semantics"
             | "shortcuts"
+            | SCOPE_PROP
             | "on_gesture"
             | "on_pointer_cancel"
             | "on_contact"
@@ -100,6 +104,10 @@ impl InteractionProperties {
                 .cloned()
                 .map(crate::ui::FromPropValue::from_prop_value)
                 .transpose()?;
+            return Ok(());
+        }
+        if name == SCOPE_PROP {
+            self.scopes = value.map(crate::ui::ScopeValues::from_prop).transpose()?;
             return Ok(());
         }
         if name == "on_gesture" {
@@ -374,6 +382,15 @@ impl NodeArena {
 
     pub(crate) fn interactive(&self, key: NodeKey) -> bool {
         self.interaction_state(key).interactive()
+    }
+
+    /// The nearest value of `T` that a scope around `key` carries, and the
+    /// node it is on.
+    pub(crate) fn scope<T: 'static>(&self, key: NodeKey) -> Option<(NodeKey, &T)> {
+        std::iter::successors(Some(key), |key| self.input_parent(*key)).find_map(|key| {
+            let scopes = self.slots.get(key)?.interaction.scopes.as_ref()?;
+            Some((key, scopes.get()?))
+        })
     }
 
     pub(crate) fn text_input_host(&self, key: NodeKey) -> bool {

@@ -225,7 +225,7 @@ fn a_command_for_a_missing_node_is_given_up_after_one_layout() {
         wanted.scroll_to(0., 10.);
     }));
     press(&mut view);
-    let pending = |view: &Viewport| view.with_ui_runtime(crate::ui::has_node_commands);
+    let pending = |view: &Viewport| view.with_ui_runtime(crate::ui::has_queued_commands);
     assert!(pending(&view));
     after_layout(&mut view);
     assert!(!pending(&view));

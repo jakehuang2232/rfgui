@@ -147,11 +147,18 @@ pub fn batch_state_updates<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Tells apart the outermost batches of this viewport, one for each event.
+/// `None` outside of one.
+pub(crate) fn current_event() -> Option<u64> {
+    (BATCH_DEPTH.with(Cell::get) != 0).then(|| EVENT.get())
+}
+
 pub(crate) struct StateBatch;
 
 pub(crate) fn begin_state_batch() -> StateBatch {
     if BATCH_DEPTH.with(Cell::get) == 0 {
         flush_state_updates();
+        EVENT.set(EVENT.get() + 1);
     }
     BATCH_DEPTH.set(BATCH_DEPTH.with(Cell::get) + 1);
     StateBatch

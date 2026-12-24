@@ -755,7 +755,7 @@ impl Viewport {
             && self.frame.frame_state.is_none()
             && self.transitions.transition_claims.is_empty()
             && !crate::view::base_component::transition_requests_pending()
-            && !crate::ui::has_node_commands()
+            && !crate::ui::has_queued_commands()
         {
             return false;
         }
@@ -1267,6 +1267,7 @@ impl Viewport {
         if app_profile.is_none() {
             self.tick_gestures(semantic_now);
             self.dispatch_scroll_events();
+            self.run_undo_requests();
         }
         let _state_frame = crate::ui::begin_state_frame();
         let (mut frontend, scene_start) = if let Some((frontend, _, start)) = app_profile {
@@ -1510,6 +1511,7 @@ impl Viewport {
         // Both commit paths are done; only now can a ref carried by two
         // elements be told apart from one moving between them.
         self.scene.node_arena.report_node_ref_conflicts();
+        self.sweep_undo();
         self.fix_up_input_targets(input_targets);
         self.sync_focus_dispatch();
         let animation_changed = {
@@ -1640,6 +1642,7 @@ impl Viewport {
         let flush_start = Instant::now();
         self.tick_gestures(flush_start);
         self.dispatch_scroll_events();
+        self.run_undo_requests();
         let _state_frame = crate::ui::begin_state_frame();
         let build_start = Instant::now();
         let mut frontend = FrontendProfile {

@@ -49,9 +49,11 @@ fn aligned_delta(target: Rect, container: Rect, options: ScrollIntoViewOptions) 
 impl Viewport {
     /// Runs what an event asked for, once it has been delivered.
     pub(super) fn run_node_commands(&mut self, reason: FocusReason) {
-        if !crate::ui::has_node_commands() {
+        if !crate::ui::has_queued_commands() {
             return;
         }
+        // An undone change may ask for focus, so it comes first.
+        self.run_undo_requests();
         let mut waiting = Vec::new();
         for command in crate::ui::take_node_commands() {
             if command.action.needs_layout() {
@@ -73,7 +75,7 @@ impl Viewport {
 
     /// Runs what waited for this frame's layout.
     pub(super) fn run_node_commands_after_layout(&mut self) {
-        if !crate::ui::has_node_commands() {
+        if !crate::ui::has_queued_commands() {
             return;
         }
         let (scrolls, inputs): (Vec<_>, Vec<_>) = crate::ui::take_node_commands()

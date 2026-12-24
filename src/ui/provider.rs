@@ -32,15 +32,18 @@ pub struct ProviderProps<T> {
 
 impl<T: Clone + 'static> RsxComponent<ProviderProps<T>> for Provider<T> {
     fn render(props: &ProviderProps<T>, children: Vec<RsxNode>) -> RsxNode {
-        let child = match children.len() {
-            1 => children.into_iter().next().unwrap(),
-            _ => RsxNode::Fragment(Rc::new(RsxFragmentNode {
-                identity: RsxNodeIdentity::new("Provider::children", None),
-                children,
-            })),
-        };
-        provide_context_node(props.value.clone(), child)
+        provide_context_node(props.value.clone(), group(children))
     }
+}
+
+/// The children of a tag that adds no node, as one node. A lone child is
+/// wrapped as well: if the shape changed with the number of children, adding
+/// one would mount the others again.
+pub(super) fn group(children: Vec<RsxNode>) -> RsxNode {
+    RsxNode::Fragment(Rc::new(RsxFragmentNode {
+        identity: RsxNodeIdentity::new("Provider::children", None),
+        children,
+    }))
 }
 
 #[::rfgui_rsx::component]

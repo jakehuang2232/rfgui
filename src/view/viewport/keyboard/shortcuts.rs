@@ -2,12 +2,43 @@
 //! Maps live on committed nodes or on the app. Nothing survives an unmount.
 use super::*;
 use crate::platform::Key;
-use crate::ui::{EventPhase, FocusReason, KeyDownHandlerProp};
+use crate::ui::{EventPhase, FocusReason, KeyDownHandlerProp, UndoDirection, UndoHistory};
 
 struct Binding {
     owner: Option<NodeId>,
     repeat: bool,
-    handler: KeyDownHandlerProp,
+    command: Command,
+}
+
+enum Command {
+    Handler(KeyDownHandlerProp),
+    Undo(UndoHistory, UndoDirection),
+}
+
+/// What a chord does to an undo history. Undo is found by its letter, which
+/// moves between keyboard layouts: a German Z is where an American Y is.
+/// `characters` is empty when only the physical key is known.
+fn undo_direction(
+    key: Key,
+    modifiers: Modifiers,
+    characters: Option<&str>,
+) -> Option<UndoDirection> {
+    let letter = characters
+        .filter(|text| text.len() == 1 && text.is_ascii())
+        .and_then(|text| text.chars().next())
+        .filter(char::is_ascii_alphabetic)
+        .map(|letter| letter.to_ascii_lowercase());
+    let is = |physical, wanted| letter.map_or(key == physical, |letter| letter == wanted);
+    if is(Key::KeyZ, 'z') {
+        if modifiers.primary_only() {
+            return Some(UndoDirection::Undo);
+        }
+        let shifted = modifiers.shift() && (modifiers & !Modifiers::SHIFT).primary_only();
+        return shifted.then_some(UndoDirection::Redo);
+    }
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    (is(Key::KeyY, 'y') && !apple && modifiers.exactly(Modifiers::CTRL))
+        .then_some(UndoDirection::Redo)
 }
 
 fn reserved_for_editor(key: Key, mods: Modifiers, read_only: bool) -> bool {
@@ -95,6 +126,7 @@ impl Viewport {
         target: Option<NodeId>,
         key: Key,
         modifiers: Modifiers,
+        characters: Option<&str>,
     ) -> Option<Binding> {
         let arena = &self.scene.node_arena;
         if !self.has_host_focus()
@@ -121,6 +153,10 @@ impl Viewport {
         let capture = self
             .keyboard_capture_node_id()
             .filter(|&id| arena.interactive(id));
+        // A manager with nothing to do leaves the chord to what is around it.
+        let undo = undo_direction(key, modifiers, characters)
+            .and_then(|direction| Some((direction, self.undo_history_for(target?)?)))
+            .filter(|(direction, (_, history))| history.can(*direction));
         let mut current = target;
         while let Some(id) = current {
             let node = arena.get(id)?;
@@ -133,7 +169,14 @@ impl Viewport {
                 return Some(Binding {
                     owner: Some(id),
                     repeat,
-                    handler,
+                    command: Command::Handler(handler),
+                });
+            }
+            if let Some((direction, (_, history))) = undo.as_ref().filter(|(_, (o, _))| *o == id) {
+                return Some(Binding {
+                    owner: Some(id),
+                    repeat: true,
+                    command: Command::Undo(history.clone(), *direction),
                 });
             }
             if capture.is_some() {
@@ -148,14 +191,14 @@ impl Viewport {
         Some(Binding {
             owner: None,
             repeat,
-            handler,
+            command: Command::Handler(handler),
         })
     }
 
     /// Host preflight for synchronous browser key delivery. A listener or a
     /// native control may still claim the key before the binding is applied.
     pub fn has_shortcut(&self, key: Key, modifiers: Modifiers) -> bool {
-        self.resolve_shortcut(self.keyboard_dispatch_target(), key, modifiers)
+        self.resolve_shortcut(self.keyboard_dispatch_target(), key, modifiers, None)
             .is_some()
     }
 
@@ -166,7 +209,12 @@ impl Viewport {
         self.keyboard_dispatch_target() == *target
             && data.modifiers.exactly(*mods)
             && self
-                .resolve_shortcut(*target, data.key, data.modifiers)
+                .resolve_shortcut(
+                    *target,
+                    data.key,
+                    data.modifiers,
+                    data.characters.as_deref(),
+                )
                 .is_some_and(|binding| binding.repeat)
     }
 
@@ -183,7 +231,9 @@ impl Viewport {
         {
             return;
         }
-        let Some(binding) = self.resolve_shortcut(target, data.key, data.modifiers) else {
+        let characters = data.characters.as_deref();
+        let Some(binding) = self.resolve_shortcut(target, data.key, data.modifiers, characters)
+        else {
             return;
         };
         outcome.handled = true;
@@ -195,6 +245,15 @@ impl Viewport {
         if data.repeat && !binding.repeat {
             return;
         }
+        let handler = match binding.command {
+            Command::Handler(handler) => handler,
+            Command::Undo(history, direction) => {
+                self.run_undo(&history, direction);
+                self.run_node_commands(FocusReason::Shortcut);
+                self.sync_focus_dispatch();
+                return;
+            }
+        };
 
         let arena = &self.scene.node_arena;
         let snapshot = |id| {
@@ -228,7 +287,7 @@ impl Viewport {
                     EventPhase::Bubbling
                 });
             }
-            binding.handler.call(&mut event);
+            handler.call(&mut event);
         });
         outcome.default_prevented |= meta.default_prevented();
         outcome.propagation_stopped |= meta.propagation_stopped();

@@ -219,7 +219,7 @@ impl Viewport {
             contact.capture = Some(key);
         }
         let actions = meta.take_viewport_listener_actions();
-        if (!actions.is_empty() || crate::ui::has_node_commands())
+        if (!actions.is_empty() || crate::ui::has_queued_commands())
             && contact.sample.phase != ContactPhase::Cancel
         {
             self.apply_viewport_listener_actions(actions);

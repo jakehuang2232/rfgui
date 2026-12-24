@@ -760,6 +760,13 @@ pub fn unwrap_components(node: RsxNode) -> RsxNode {
                 Ok(inner) => inner,
                 Err(rc) => (*rc).clone(),
             };
+            // A scope is for the elements, not for the components.
+            if let Some(eq) = provider.scope_eq {
+                let mut walked_child = unwrap_components(provider.child);
+                let (type_id, value) = (provider.type_id, provider.value);
+                crate::ui::scope::mark(&mut walked_child, type_id, &value, eq);
+                return walked_child;
+            }
             let walked_child =
                 crate::ui::with_pushed_context_raw(provider.type_id, provider.value, || {
                     unwrap_components(provider.child)

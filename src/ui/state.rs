@@ -21,14 +21,15 @@ mod viewport_runtime;
 use viewport_runtime::*;
 pub(crate) use viewport_runtime::{
     RuntimeId, ViewportRuntime, current_asset_loader, defer_node_commands, drain_actions,
-    has_node_commands, providers, push_node_command, take_node_commands,
+    has_queued_commands, providers, push_node_command, push_undo_request, take_node_commands,
+    take_undo_requests,
 };
 mod dependencies;
 use dependencies::{ChangedState, StateTargetId};
 mod scheduler;
 use scheduler::{PendingState, request_state_wakeup};
 pub use scheduler::{batch_state_updates, flush_state_updates};
-pub(crate) use scheduler::{begin_state_batch, begin_state_frame};
+pub(crate) use scheduler::{begin_state_batch, begin_state_frame, current_event};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UiDirtyState(u8);
@@ -175,6 +176,27 @@ impl<T: Clone + PartialEq + 'static> BindingPropPayload<T> {
             PENDING_STATE.with(|queue| queue.borrow_mut().push(self.clone()));
         }
         request_state_wakeup();
+    }
+}
+
+/// What components see of something kept outside of any state. The owner says
+/// what it is now, and the renders that depend on it run again if it differs.
+pub(crate) struct Watched<T: 'static>(Rc<BindingPropPayload<T>>);
+
+impl<T: Clone + PartialEq + 'static> Watched<T> {
+    pub(crate) fn new(value: T) -> Self {
+        let alive = Rc::new(Cell::new(true));
+        let payload = BindingPropPayload::new(value, UiDirtyState::REBUILD, None, alive);
+        Self(Rc::new(payload))
+    }
+
+    /// Makes the running render depend on this.
+    pub(crate) fn watch(&self) {
+        self.0.track();
+    }
+
+    pub(crate) fn set(&self, value: T) {
+        self.0.enqueue(StateUpdate::Replace(value));
     }
 }
 
@@ -1470,6 +1492,14 @@ pub fn use_node_ref() -> crate::ui::NodeRef {
     // The slot is never set; it only keeps the handle alive with the
     // component. `State::get` would record a dependency, the snapshot does not.
     (*use_state(crate::ui::NodeRef::new).snapshot).clone()
+}
+
+/// An [`UndoManager`](crate::ui::UndoManager) that stays the same across
+/// renders. A component renders again when what it read from the manager, such
+/// as [`can_undo`](crate::ui::UndoManager::can_undo), changes.
+pub fn use_undo_manager() -> crate::ui::UndoManager {
+    // Like the slot of `use_node_ref`, never set.
+    (*use_state(crate::ui::UndoManager::new).snapshot).clone()
 }
 
 fn use_timer<F>(mode: TimerMode, enabled: bool, duration: Duration, callback: F)

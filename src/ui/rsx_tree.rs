@@ -124,6 +124,9 @@ pub struct RsxProviderNode {
     /// cheap and the walker can clone-push the same allocation onto
     /// `CONTEXT_STACK`.
     pub value: Rc<dyn Any>,
+    /// Set for a [`Scope`](crate::ui::Scope), whose value goes to the elements
+    /// of `child` instead of the components. Tells whether two values differ.
+    pub(crate) scope_eq: Option<SharedPropValueEq>,
     pub child: RsxNode,
 }
 
@@ -133,6 +136,7 @@ impl Clone for RsxProviderNode {
             identity: self.identity,
             type_id: self.type_id,
             value: Rc::clone(&self.value),
+            scope_eq: self.scope_eq,
             child: self.child.clone(),
         }
     }

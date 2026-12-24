@@ -314,15 +314,14 @@ impl Viewport {
         }
         let old_roots = Self::root_set(previous_root);
         let new_roots = Self::root_set(root);
-        if old_roots.len() != self.scene.ui_root_keys.len() || new_roots.len() != old_roots.len() {
+        let runs = crate::view::fiber_work::RootRuns::new(&old_roots);
+        if runs.len() != self.scene.ui_root_keys.len() || new_roots.len() != old_roots.len() {
             return Ok(false);
         }
         // Patches are already root-relative. Reuse the flattened child
-        // offsets across the batch, keeping the new tree for placement.
-        let mut paths = new_roots
-            .into_iter()
-            .map(crate::view::fiber_work::ArenaPathIndex::new)
-            .collect::<Vec<_>>();
+        // offsets across the batch. Only props changed, so both trees have
+        // the same shape.
+        let mut paths = FxHashMap::<usize, crate::view::fiber_work::ArenaPathIndex<'_>>::default();
         // Most batches fail on their first patch, so nothing is reserved.
         let mut updates = Vec::new();
         for rooted in patches {
@@ -346,12 +345,19 @@ impl Viewport {
             else {
                 return Ok(false);
             };
-            let Some(arena_path) = paths[rooted.root_index].translate(path) else {
+            let Some(arena_root) = runs.at(rooted.root_index, path) else {
+                return Ok(false);
+            };
+            let Some(arena_path) = paths
+                .entry(arena_root.index)
+                .or_insert_with(|| crate::view::fiber_work::ArenaPathIndex::new(arena_root.node))
+                .translate(&path[arena_root.depth..])
+            else {
                 return Ok(false);
             };
             let Some(target_key) = crate::view::renderer_adapter::resolve_path(
                 &self.scene.node_arena,
-                self.scene.ui_root_keys[rooted.root_index],
+                self.scene.ui_root_keys[arena_root.index],
                 arena_path,
             ) else {
                 return Ok(false);

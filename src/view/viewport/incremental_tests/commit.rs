@@ -48,6 +48,7 @@ mod event_handler_tests;
 mod text_update_tests;
 mod reorder_tests;
 mod prop_setter_tests;
+mod fragment_root_tests;
 mod fragment_tests;
 mod fallback_tests;
 mod node_ref_tests;
