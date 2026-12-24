@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::rare::Rare;
@@ -5,7 +6,7 @@ use crate::style::{
     BackfaceVisibility, ColorLike, Cursor, StoredColor, TextWrap, TransformKind, TransformStyle,
 };
 use crate::view::inline_formatting_context::{
-    InlineFormattingContext, InlineIfcAlignment, InlineIfcTextPassPaintInput,
+    InlineFormattingContext, InlineIfcAlignment, InlineIfcSourceCarets, InlineIfcTextPassPaintInput,
 };
 use glam::{Mat4, Vec3, Vec4};
 use std::hash::{Hash, Hasher};
@@ -35,19 +36,46 @@ pub(in crate::view::base_component) use self::measure::measure_text_layout;
 /// Per-visual-line geometry installed by an inline IFC root that owns this
 /// Text node's glyphs. `rect` is the full line box (layout bounds, caret
 /// height); `text_rect` is the baseline-aligned glyph box (where text
-/// paints, used for fragment-position and selection geometry). `caret_xs`
-/// holds one x per char boundary (`len == char_range.len() + 1`).
+/// paints, used for fragment-position and selection geometry).
 /// Coordinates are absolute viewport space once installed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextIfcOwnedLine {
     pub(crate) rect: crate::ui::Rect,
     pub(crate) text_rect: crate::ui::Rect,
     pub(crate) char_range: std::ops::Range<usize>,
-    pub(crate) caret_xs: Vec<f32>,
+}
+
+/// The caret stops of the lines an inline IFC root installed, one x per char
+/// boundary of a line, computed when first asked for.
+#[derive(Clone)]
+pub(crate) struct TextIfcOwnedCarets {
+    pub(crate) carets: Rc<InlineIfcSourceCarets>,
+    /// Viewport x of the content they are relative to.
+    pub(crate) origin_x: f32,
+}
+
+impl TextIfcOwnedCarets {
+    fn on_line(&self, line: usize) -> impl DoubleEndedIterator<Item = f32> + ExactSizeIterator {
+        let xs = self.carets.lines().get(line).map_or(&[][..], Vec::as_slice);
+        xs.iter().map(|x| x + self.origin_x)
+    }
+
+    fn first(&self, line: usize) -> Option<f32> {
+        self.on_line(line).next()
+    }
+
+    fn last(&self, line: usize) -> Option<f32> {
+        self.on_line(line).next_back()
+    }
+
+    fn at(&self, line: usize, boundary: usize) -> Option<f32> {
+        self.on_line(line).nth(boundary)
+    }
 }
 
 struct TextInlineIfcOwnedState {
     lines: Arc<[TextIfcOwnedLine]>,
+    carets: TextIfcOwnedCarets,
     paint_input: Arc<InlineIfcTextPassPaintInput>,
     /// Absolute glyph-derived bounds used only as the TextPass fragment.
     /// Hit testing and caret geometry continue to use `lines`.
@@ -89,9 +117,6 @@ impl TextIfcOwnedLine {
         self.rect.y += dy;
         self.text_rect.x += dx;
         self.text_rect.y += dy;
-        for x in &mut self.caret_xs {
-            *x += dx;
-        }
         self
     }
 }
@@ -379,6 +404,7 @@ impl Text {
     pub(crate) fn install_inline_ifc_owned_geometry(
         &mut self,
         lines: Vec<TextIfcOwnedLine>,
+        carets: TextIfcOwnedCarets,
         paint_input: Arc<InlineIfcTextPassPaintInput>,
         paint_bounds: crate::ui::Rect,
         change: crate::view::node_arena::NodeChange,
@@ -393,6 +419,7 @@ impl Text {
         }
         self.inline_ifc_owned = Some(Box::new(TextInlineIfcOwnedState {
             lines: lines.into(),
+            carets,
             paint_input,
             paint_bounds,
         }));
@@ -408,6 +435,12 @@ impl Text {
         self.inline_ifc_owned
             .as_deref()
             .map(|owned| owned.lines.as_ref())
+    }
+
+    /// The owned lines along with their caret stops.
+    fn inline_ifc_owned_carets(&self) -> Option<(&[TextIfcOwnedLine], &TextIfcOwnedCarets)> {
+        let owned = self.inline_ifc_owned.as_deref()?;
+        Some((owned.lines.as_ref(), &owned.carets))
     }
 
     fn inline_ifc_owned_paint_input(&self) -> Option<&InlineIfcTextPassPaintInput> {
@@ -430,6 +463,24 @@ impl Text {
         self.inline_ifc_owned.is_none()
             && self.last_layout_constraints.is_some()
             && self.shaped_context.is_none()
+    }
+
+    /// The carets of this text's own shaping, for a fixture that installs a
+    /// geometry without an inline root.
+    #[cfg(test)]
+    pub(crate) fn carets_for_test(&self) -> TextIfcOwnedCarets {
+        let context = self.shaped_context.as_ref().expect("text is measured");
+        let source = context.source_ranges()[0].source;
+        TextIfcOwnedCarets {
+            carets: Rc::new(context.carets_for_source(source)),
+            origin_x: 0.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owned_carets_are_computed_for_test(&self) -> bool {
+        let (_, carets) = self.inline_ifc_owned_carets().expect("text is owned");
+        carets.carets.is_computed_for_test()
     }
 
     #[cfg(test)]

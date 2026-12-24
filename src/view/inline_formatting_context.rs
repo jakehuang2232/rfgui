@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use parley::{
@@ -18,6 +19,10 @@ use crate::style::srgb_to_linear;
 use crate::view::font_system::with_shared_parley_context;
 
 mod caret_index;
+mod source_carets;
+
+pub(crate) use source_carets::InlineIfcSourceCarets;
+use source_carets::{InlineIfcCaretCandidate, InlineIfcCaretExtent, InlineIfcPlacedCaret};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InlineIfcSourceId(pub(crate) u64);
@@ -1326,6 +1331,7 @@ impl InlineIfcElementRootCandidateCache {
             .context;
         if duplicate {
             let replacement = context
+                .shaped_mut_for_test()
                 .inline_boxes
                 .iter_mut()
                 .find(|mapping| {
@@ -1335,6 +1341,7 @@ impl InlineIfcElementRootCandidateCache {
             replacement.source = source;
         } else {
             context
+                .shaped_mut_for_test()
                 .inline_boxes
                 .retain(|mapping| mapping.source != source);
         }
@@ -1656,6 +1663,15 @@ pub(crate) enum InlineIfcCaretAffinity {
 }
 
 impl InlineIfcCaretAffinity {
+    /// The side a caret at the start or the end of a line belongs to.
+    fn of_line_edge(is_line_head: bool) -> Self {
+        if is_line_head {
+            Self::Downstream
+        } else {
+            Self::Upstream
+        }
+    }
+
     fn to_parley(self) -> Affinity {
         match self {
             Self::Downstream => Affinity::Downstream,
@@ -1744,7 +1760,10 @@ pub(super) fn into_exact_vec<T>(items: Vec<T>) -> Vec<T> {
     exact
 }
 
-pub(crate) struct InlineFormattingContext {
+/// The shaped and line-broken text itself. It never changes, so whoever needs
+/// to derive something from it later may share it.
+#[derive(Clone)]
+pub(crate) struct InlineIfcShaped {
     backing_text: String,
     /// Shaped, line-broken text. It holds no paint: colors live in the
     /// style ranges, so a paint-only change keeps this shaping.
@@ -1757,14 +1776,20 @@ pub(crate) struct InlineFormattingContext {
     /// no backing-text byte range.
     span_inline_box_ids: HashMap<InlineIfcSourceId, Vec<u64>>,
     cache_key: InlineIfcCacheKey,
+}
+
+pub(crate) struct InlineFormattingContext {
+    shaped: Rc<InlineIfcShaped>,
     // Memoized derivations: walking the parley layout (cluster/source
     // resolution, font lookups) is the dominant per-frame cost for inline
     // roots. The context is immutable once built and cached, so the glyph
     // list and the snapshot are computed lazily once and reused.
     glyph_items_cache: std::cell::OnceCell<Vec<InlineIfcGlyphItem>>,
     snapshot_cache: std::cell::OnceCell<InlineIfcTextLayoutSnapshot>,
+    /// How far the carets reach per line and source, for layout.
+    caret_extents_cache: std::cell::OnceCell<Vec<InlineIfcCaretExtent>>,
     // Build the indexed cluster geometry and whole-layout stop set once;
-    // the geometry installer then filters the stops per text source.
+    // they are only asked for by clicks, carets and selections.
     caret_stops_cache: std::cell::OnceCell<Vec<InlineIfcCaretStop>>,
     caret_index_cache: std::cell::OnceCell<caret_index::CaretIndex>,
     // The full text-pass paint payload is memoized once. Inline-root install
@@ -1786,6 +1811,14 @@ pub(crate) struct InlineFormattingContext {
     /// Min/max content widths. They depend on the shaping only, not on the
     /// width lines were broken at.
     content_widths_cache: std::cell::OnceCell<crate::view::layout::ContentWidths>,
+}
+
+impl std::ops::Deref for InlineFormattingContext {
+    type Target = InlineIfcShaped;
+
+    fn deref(&self) -> &InlineIfcShaped {
+        &self.shaped
+    }
 }
 
 impl InlineFormattingContext {
@@ -1839,7 +1872,7 @@ impl InlineFormattingContext {
         layout: ParleyLayout<()>,
         cache_key: InlineIfcCacheKey,
     ) -> Self {
-        Self {
+        Self::from_shaped(Rc::new(InlineIfcShaped {
             backing_text: builder.backing_text,
             layout,
             source_ranges: builder.source_ranges,
@@ -1847,8 +1880,15 @@ impl InlineFormattingContext {
             inline_boxes: builder.inline_boxes,
             span_inline_box_ids: builder.span_inline_box_ids,
             cache_key,
+        }))
+    }
+
+    fn from_shaped(shaped: Rc<InlineIfcShaped>) -> Self {
+        Self {
+            shaped,
             glyph_items_cache: std::cell::OnceCell::new(),
             snapshot_cache: std::cell::OnceCell::new(),
+            caret_extents_cache: std::cell::OnceCell::new(),
             caret_stops_cache: std::cell::OnceCell::new(),
             caret_index_cache: std::cell::OnceCell::new(),
             paint_input_cache: std::cell::OnceCell::new(),
@@ -1934,6 +1974,7 @@ impl InlineFormattingContext {
     pub(crate) fn holds_derived_caches_for_test(&self) -> bool {
         self.glyph_items_cache.get().is_some()
             || self.snapshot_cache.get().is_some()
+            || self.caret_extents_cache.get().is_some()
             || self.caret_stops_cache.get().is_some()
             || self.caret_index_cache.get().is_some()
             || self.paint_input_cache.get().is_some()
@@ -1942,6 +1983,7 @@ impl InlineFormattingContext {
     fn clear_derived_caches(&mut self) {
         self.glyph_items_cache.take();
         self.snapshot_cache.take();
+        self.caret_extents_cache.take();
         self.caret_stops_cache.take();
         self.caret_index_cache.take();
         self.paint_input_cache.take();
@@ -2607,12 +2649,18 @@ impl InlineFormattingContext {
     }
 
     #[cfg(test)]
+    fn shaped_mut_for_test(&mut self) -> &mut InlineIfcShaped {
+        Rc::make_mut(&mut self.shaped)
+    }
+
+    #[cfg(test)]
     pub(crate) fn tamper_atomic_measurement_for_test(
         &mut self,
         source: InlineIfcSourceId,
         constraint: bool,
     ) {
         let mapping = self
+            .shaped_mut_for_test()
             .inline_boxes
             .iter_mut()
             .find(|mapping| {
@@ -2630,6 +2678,7 @@ impl InlineFormattingContext {
     #[cfg(test)]
     pub(crate) fn tamper_atomic_insertion_byte_for_test(&mut self, source: InlineIfcSourceId) {
         let mapping = self
+            .shaped_mut_for_test()
             .inline_boxes
             .iter_mut()
             .find(|mapping| {
@@ -2882,16 +2931,18 @@ impl InlineFormattingContext {
         })
     }
 
+    fn caret_index(&self) -> &caret_index::CaretIndex {
+        self.caret_index_cache
+            .get_or_init(|| caret_index::CaretIndex::new(&self.layout, self.backing_text.len()))
+    }
+
     pub(crate) fn caret_geometry_for_byte(
         &self,
         byte_index: usize,
         affinity: InlineIfcCaretAffinity,
     ) -> Option<InlineIfcCaretGeometry> {
         let byte_index = clamp_utf8_boundary(&self.backing_text, byte_index);
-        let rect = self
-            .caret_index_cache
-            .get_or_init(|| caret_index::CaretIndex::new(&self.layout, self.backing_text.len()))
-            .rect(byte_index, affinity);
+        let rect = self.caret_index().rect(byte_index, affinity);
         let line_index = self.line_index_for_cursor_y(rect.y)?;
         let source = self.source_for_caret_byte(byte_index)?;
         let style = self.style_for_caret_byte(byte_index).cloned();
@@ -2927,8 +2978,8 @@ impl InlineFormattingContext {
             .get_or_init(|| self.compute_visual_caret_stops())
     }
 
-    fn compute_visual_caret_stops(&self) -> Vec<InlineIfcCaretStop> {
-        let mut stops = InlineIfcCaretStopBuffer::default();
+    /// Lists every place a caret stop may be at, line by line in visual order.
+    fn visit_caret_candidates(&self, mut visit: impl FnMut(InlineIfcCaretCandidate)) {
         let glyphs = self.glyph_items_ref();
         let inline_box_placements = self
             .inline_box_placements()
@@ -2943,13 +2994,12 @@ impl InlineFormattingContext {
         for (line_index, line) in self.layout.lines().enumerate() {
             let line_range = line.text_range();
             if line_range.is_empty() {
-                self.push_empty_line_visual_caret_stops(&mut stops, line_index, line_range.start);
+                self.visit_empty_line_caret_candidates(&mut visit, line_index, line_range.start);
                 for placement in inline_box_placements
                     .iter()
                     .filter(|placement| placement.line_index == line_index)
                 {
-                    self.push_inline_box_visual_caret_stop(&mut stops, placement, true, false);
-                    self.push_inline_box_visual_caret_stop(&mut stops, placement, false, true);
+                    self.visit_inline_box_caret_candidates(&mut visit, placement);
                 }
                 continue;
             }
@@ -2962,75 +3012,80 @@ impl InlineFormattingContext {
                 .then(|| self.trailing_whitespace_start(line_range.clone()))
                 .flatten();
             let mandatory_line_break_start = self.mandatory_line_break_start(&line_range);
-            self.push_visual_caret_stop(
-                &mut stops,
+            visit(InlineIfcCaretCandidate {
                 line_index,
-                line_range.start,
-                InlineIfcCaretAffinity::Downstream,
-                true,
-                false,
-                false,
-            );
+                byte_index: line_range.start,
+                affinity: InlineIfcCaretAffinity::Downstream,
+                is_line_head: true,
+                is_line_tail: false,
+                is_soft_wrap_boundary: false,
+                placed: None,
+            });
 
             let first_glyph = glyphs.partition_point(|glyph| glyph.line_index < line_index);
             for glyph in glyphs[first_glyph..]
                 .iter()
                 .take_while(|glyph| glyph.line_index == line_index)
             {
-                self.push_visual_caret_stop(
-                    &mut stops,
+                visit(InlineIfcCaretCandidate {
                     line_index,
-                    glyph.cluster_range.start,
-                    InlineIfcCaretAffinity::Downstream,
-                    glyph.cluster_range.start == line_range.start,
-                    false,
-                    false,
-                );
-                self.push_visual_caret_stop(
-                    &mut stops,
+                    byte_index: glyph.cluster_range.start,
+                    affinity: InlineIfcCaretAffinity::Downstream,
+                    is_line_head: glyph.cluster_range.start == line_range.start,
+                    is_line_tail: false,
+                    is_soft_wrap_boundary: false,
+                    placed: None,
+                });
+                visit(InlineIfcCaretCandidate {
                     line_index,
-                    glyph.cluster_range.end,
-                    InlineIfcCaretAffinity::Upstream,
-                    false,
-                    glyph.cluster_range.end == line_range.end,
-                    false,
-                );
+                    byte_index: glyph.cluster_range.end,
+                    affinity: InlineIfcCaretAffinity::Upstream,
+                    is_line_head: false,
+                    is_line_tail: glyph.cluster_range.end == line_range.end,
+                    is_soft_wrap_boundary: false,
+                    placed: None,
+                });
             }
 
-            self.push_visual_caret_stop(
-                &mut stops,
+            visit(InlineIfcCaretCandidate {
                 line_index,
-                trailing_wrap_whitespace_start
+                byte_index: trailing_wrap_whitespace_start
                     .or(mandatory_line_break_start)
                     .unwrap_or(line_range.end),
-                InlineIfcCaretAffinity::Upstream,
-                false,
-                true,
-                trailing_wrap_whitespace_start.is_none() && is_soft_wrap,
-            );
+                affinity: InlineIfcCaretAffinity::Upstream,
+                is_line_head: false,
+                is_line_tail: true,
+                is_soft_wrap_boundary: trailing_wrap_whitespace_start.is_none() && is_soft_wrap,
+                placed: None,
+            });
             if is_soft_wrap {
-                self.push_visual_caret_stop(
-                    &mut stops,
-                    line_index + 1,
-                    line_range.end,
-                    InlineIfcCaretAffinity::Downstream,
-                    true,
-                    false,
-                    true,
-                );
+                visit(InlineIfcCaretCandidate {
+                    line_index: line_index + 1,
+                    byte_index: line_range.end,
+                    affinity: InlineIfcCaretAffinity::Downstream,
+                    is_line_head: true,
+                    is_line_tail: false,
+                    is_soft_wrap_boundary: true,
+                    placed: None,
+                });
                 if line_text_ranges
                     .get(line_index + 1)
                     .is_some_and(|next_range| next_range.is_empty())
                 {
-                    self.push_empty_line_visual_caret_stops(
-                        &mut stops,
+                    self.visit_empty_line_caret_candidates(
+                        &mut visit,
                         line_index + 1,
                         line_range.end,
                     );
                 }
             }
         }
-        let line_count = line_text_ranges.len();
+    }
+
+    fn compute_visual_caret_stops(&self) -> Vec<InlineIfcCaretStop> {
+        let mut stops = InlineIfcCaretStopBuffer::default();
+        self.visit_caret_candidates(|candidate| self.push_caret_stop(&mut stops, candidate));
+        let line_count = self.layout.len();
         let mut heads = vec![None; line_count];
         let mut has_tail = vec![false; line_count];
         for (index, stop) in stops.values.iter().enumerate() {
@@ -3196,99 +3251,101 @@ impl InlineFormattingContext {
         rects
     }
 
-    fn push_visual_caret_stop(
+    /// Adds the stop `candidate` stands for, unless the text puts it on
+    /// another line.
+    fn push_caret_stop(
         &self,
         stops: &mut InlineIfcCaretStopBuffer,
-        expected_line_index: usize,
-        byte_index: usize,
-        affinity: InlineIfcCaretAffinity,
-        is_line_head: bool,
-        is_line_tail: bool,
-        is_soft_wrap_boundary: bool,
+        candidate: InlineIfcCaretCandidate,
     ) {
-        let Some(caret) = self.caret_geometry_for_byte(byte_index, affinity) else {
-            return;
+        let InlineIfcCaretCandidate {
+            line_index,
+            byte_index,
+            affinity,
+            is_line_head,
+            is_line_tail,
+            is_soft_wrap_boundary,
+            placed,
+        } = candidate;
+        let distinguish_soft_wrap = placed.is_none();
+        let (byte_index, placed, style) = match placed {
+            Some(placed) => (
+                byte_index,
+                placed,
+                self.style_for_caret_byte(byte_index).cloned(),
+            ),
+            None => {
+                let Some(caret) = self.caret_geometry_for_byte(byte_index, affinity) else {
+                    return;
+                };
+                if !is_soft_wrap_boundary && caret.line_index != line_index {
+                    return;
+                }
+                let placed = InlineIfcPlacedCaret {
+                    source: caret.source,
+                    x: caret.x,
+                    y: caret.y,
+                    height: caret.height,
+                };
+                (caret.byte_index, placed, caret.style)
+            }
         };
-        let line_index = if is_soft_wrap_boundary {
-            expected_line_index
-        } else {
-            caret.line_index
-        };
-        if !is_soft_wrap_boundary && line_index != expected_line_index {
-            return;
-        }
         stops.push(
             InlineIfcCaretStop {
-                source: caret.source,
-                byte_index: caret.byte_index,
+                source: placed.source,
+                byte_index,
                 affinity,
                 line_index,
-                x: caret.x,
-                y: caret.y,
-                height: caret.height,
-                style: caret.style,
+                x: placed.x,
+                y: placed.y,
+                height: placed.height,
+                style,
                 is_line_head,
                 is_line_tail,
                 is_soft_wrap_boundary,
             },
-            true,
+            distinguish_soft_wrap,
         );
     }
 
-    fn push_empty_line_visual_caret_stops(
+    fn visit_empty_line_caret_candidates(
         &self,
-        stops: &mut InlineIfcCaretStopBuffer,
+        visit: &mut impl FnMut(InlineIfcCaretCandidate),
         line_index: usize,
         byte_index: usize,
     ) {
-        let source = self.source_for_caret_byte(byte_index);
-        let style = self.style_for_caret_byte(byte_index).cloned();
-        let Some(source) = source else {
+        let Some(source) = self.source_for_caret_byte(byte_index) else {
             return;
         };
-        let Some(line) = self.layout.lines().nth(line_index) else {
+        let Some(line) = self.layout.get(line_index) else {
             return;
         };
         let metrics = line.metrics();
-        for (affinity, is_line_head, is_line_tail, x) in [
-            (
-                InlineIfcCaretAffinity::Downstream,
-                true,
-                false,
-                metrics.inline_min_coord,
-            ),
-            (
-                InlineIfcCaretAffinity::Upstream,
-                false,
-                true,
-                metrics.inline_max_coord,
-            ),
+        for (is_line_head, x) in [
+            (true, metrics.inline_min_coord),
+            (false, metrics.inline_max_coord),
         ] {
-            stops.push(
-                InlineIfcCaretStop {
+            visit(InlineIfcCaretCandidate {
+                line_index,
+                byte_index,
+                affinity: InlineIfcCaretAffinity::of_line_edge(is_line_head),
+                is_line_head,
+                is_line_tail: !is_line_head,
+                is_soft_wrap_boundary: false,
+                placed: Some(InlineIfcPlacedCaret {
                     source,
-                    byte_index,
-                    affinity,
-                    line_index,
                     x,
                     y: metrics.block_min_coord,
                     height: metrics.line_height.max(1.0),
-                    style: style.clone(),
-                    is_line_head,
-                    is_line_tail,
-                    is_soft_wrap_boundary: false,
-                },
-                false,
-            );
+                }),
+            });
         }
     }
 
-    fn push_inline_box_visual_caret_stop(
+    fn visit_inline_box_caret_candidates(
         &self,
-        stops: &mut InlineIfcCaretStopBuffer,
+        visit: &mut impl FnMut(InlineIfcCaretCandidate),
         placement: &InlineIfcInlineBoxPlacement,
-        is_line_head: bool,
-        is_line_tail: bool,
     ) {
         let Some(mapping) = self
             .inline_boxes
@@ -3297,31 +3354,26 @@ impl InlineFormattingContext {
         else {
             return;
         };
-        let affinity = if is_line_head {
-            InlineIfcCaretAffinity::Downstream
-        } else {
-            InlineIfcCaretAffinity::Upstream
-        };
-        stops.push(
-            InlineIfcCaretStop {
-                source: mapping.source,
-                byte_index: mapping.insertion_byte,
-                affinity,
+        for is_line_head in [true, false] {
+            visit(InlineIfcCaretCandidate {
                 line_index: placement.line_index,
-                x: if is_line_head {
-                    placement.x
-                } else {
-                    placement.x + placement.width
-                },
-                y: placement.y,
-                height: placement.height.max(1.0),
-                style: self.style_for_caret_byte(mapping.insertion_byte).cloned(),
+                byte_index: mapping.insertion_byte,
+                affinity: InlineIfcCaretAffinity::of_line_edge(is_line_head),
                 is_line_head,
-                is_line_tail,
+                is_line_tail: !is_line_head,
                 is_soft_wrap_boundary: false,
-            },
-            false,
-        );
+                placed: Some(InlineIfcPlacedCaret {
+                    source: mapping.source,
+                    x: if is_line_head {
+                        placement.x
+                    } else {
+                        placement.x + placement.width
+                    },
+                    y: placement.y,
+                    height: placement.height.max(1.0),
+                }),
+            });
+        }
     }
 
     fn source_for_caret_byte(&self, byte_index: usize) -> Option<InlineIfcSourceId> {

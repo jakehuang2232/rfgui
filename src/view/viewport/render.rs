@@ -1459,9 +1459,8 @@ impl Viewport {
             // (the legacy boxed mirror) stays empty — arena is the source
             // of truth; render and layout below walk the arena via root keys
             // instead.
-            for old_key in std::mem::take(&mut self.scene.ui_root_keys) {
-                self.scene.node_arena.remove_subtree(old_key);
-            }
+            let old_keys = std::mem::take(&mut self.scene.ui_root_keys);
+            self.scene.node_arena.remove_subtrees(&old_keys);
             let mut new_root_keys = Vec::with_capacity(converted_descriptors.len());
             for desc in converted_descriptors {
                 let key = crate::view::renderer_adapter::commit_descriptor_tree(

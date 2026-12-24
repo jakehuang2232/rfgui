@@ -31,7 +31,7 @@ use crate::ui::{
     PointerDownEvent, PointerEnterEvent, PointerLeaveEvent, PointerMoveEvent, PointerUpEvent,
 };
 use crate::view::base_component::round_layout_value;
-use crate::view::base_component::text::TextIfcOwnedLine;
+use crate::view::base_component::text::{TextIfcOwnedCarets, TextIfcOwnedLine};
 use crate::view::debug::DebugType;
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAtomicBoxPlacement, InlineIfcAtomicBoxPlacementPackage,
@@ -42,8 +42,8 @@ use crate::view::inline_formatting_context::{
     InlineIfcElementRootCandidateCache, InlineIfcElementRootSource,
     InlineIfcElementRootSourceBuilder, InlineIfcIntrinsicSize, InlineIfcItem,
     InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcPercentBase, InlineIfcSize,
-    InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle, InlineIfcTextLayoutSnapshot,
-    InlineIfcTextPassPaintInput,
+    InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle,
+    InlineIfcTextLayoutSnapshot, InlineIfcTextPassPaintInput,
 };
 #[cfg(test)]
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
@@ -3615,6 +3615,8 @@ enum InlineIfcNodeInstallOp {
         node_key: NodeKey,
         /// Content-coord owned lines (shifted to absolute at apply time).
         lines: Arc<[TextIfcOwnedLine]>,
+        /// Content-coord caret stops of those lines.
+        carets: Rc<InlineIfcSourceCarets>,
         /// Source-filtered glyph payload rebased to this Text shell.
         paint_input: Arc<InlineIfcTextPassPaintInput>,
         /// Content-coordinate glyph bounds used only by TextPass clipping.
@@ -3874,6 +3876,7 @@ fn install_inline_ifc_text_op(
     arena: &mut NodeArena,
     node_key: NodeKey,
     lines: &[TextIfcOwnedLine],
+    carets: &Rc<InlineIfcSourceCarets>,
     paint_input: &Arc<InlineIfcTextPassPaintInput>,
     paint_bounds: &InlineIfcPaintRect,
     origin_x: f32,
@@ -3906,6 +3909,10 @@ fn install_inline_ifc_text_op(
             text.place_as_inline_ifc_owned_box(bounds);
             text.install_inline_ifc_owned_geometry(
                 absolute,
+                TextIfcOwnedCarets {
+                    carets: Rc::clone(carets),
+                    origin_x,
+                },
                 Arc::clone(paint_input),
                 absolute_paint_bounds,
                 change,
@@ -3978,6 +3985,7 @@ enum InlineIfcRootNodeGeometryKind {
     /// Text node owned by the root: per-line rects plus caret stops.
     Text {
         lines: Arc<[TextIfcOwnedLine]>,
+        carets: Rc<InlineIfcSourceCarets>,
         paint_input: Arc<InlineIfcTextPassPaintInput>,
         paint_bounds: InlineIfcPaintRect,
     },
@@ -4193,6 +4201,9 @@ fn inline_ifc_root_geometry(
                 node_key,
                 kind: InlineIfcRootNodeGeometryKind::Text {
                     lines,
+                    // Not the installed ones: they would keep the shaping
+                    // this context replaces.
+                    carets: Rc::new(context.carets_for_source(source)),
                     paint_input,
                     paint_bounds,
                 },
@@ -4288,6 +4299,7 @@ fn build_inline_ifc_install_plan(
             }
             InlineIfcRootNodeGeometryKind::Text {
                 lines,
+                carets,
                 mut paint_input,
                 paint_bounds,
             } => {
@@ -4305,6 +4317,7 @@ fn build_inline_ifc_install_plan(
                 plan.push(InlineIfcNodeInstallOp::Text {
                     node_key,
                     lines,
+                    carets,
                     paint_input,
                     paint_bounds,
                 });
@@ -4318,8 +4331,8 @@ fn build_inline_ifc_install_plan(
 }
 
 /// Per-line geometry for a Text node shaped inside an inline IFC root:
-/// line rects plus caret-stop x positions for every char boundary, all in
-/// IFC content coordinates (caller shifts to absolute).
+/// line rects and the chars on each line, in IFC content coordinates (caller
+/// shifts to absolute).
 fn text_ifc_owned_lines_for_source(
     context: &InlineFormattingContext,
     snapshot: &InlineIfcTextLayoutSnapshot,
@@ -4334,105 +4347,63 @@ fn text_ifc_owned_lines_for_source(
         return Vec::new();
     };
     let text = &context.backing_text()[byte_range.clone()];
-    // Caret stops use byte offsets. Index UTF-8 boundaries once instead of
-    // counting the entire text prefix again for every stop after reflow.
+    // Caret extents use byte offsets. Index UTF-8 boundaries once instead of
+    // counting the entire text prefix again for every line.
     let char_boundaries: Vec<usize> = text
         .char_indices()
         .map(|(byte, _)| byte)
         .chain(std::iter::once(text.len()))
         .collect();
 
-    let mut lines: Vec<(usize, Vec<(usize, f32)>, TextIfcOwnedLine)> = Vec::new();
-    for stop in context
-        .visual_caret_stops_ref()
-        .iter()
-        .filter(|stop| stop.source == source)
-    {
-        if stop.byte_index < byte_range.start || stop.byte_index > byte_range.end {
-            continue;
-        }
-        let local_char = char_boundaries
-            .binary_search(&stop.byte_index.saturating_sub(byte_range.start))
-            .expect("IFC caret stop must be on a UTF-8 boundary");
-        let line_rect = snapshot
-            .lines
-            .get(stop.line_index)
-            .map(|line| crate::ui::Rect {
-                x: line.x,
-                y: line.y,
-                width: line.width,
-                height: line.height,
-            })
-            .unwrap_or(crate::ui::Rect {
-                x: stop.x,
-                y: stop.y,
-                width: 0.0,
-                height: stop.height,
-            });
-        match lines
-            .binary_search_by_key(&stop.line_index, |(line_index, _, _)| *line_index)
-            .ok()
-            .map(|index| &mut lines[index])
-        {
-            Some((_, stops, line)) => {
-                stops.push((local_char, stop.x));
-                line.char_range.start = line.char_range.start.min(local_char);
-                line.char_range.end = line.char_range.end.max(local_char + 1);
-            }
-            _ => {
-                lines.push((
-                    stop.line_index,
-                    vec![(local_char, stop.x)],
-                    TextIfcOwnedLine {
-                        rect: line_rect,
-                        text_rect: line_rect,
-                        char_range: local_char..local_char + 1,
-                        caret_xs: Vec::new(),
-                    },
-                ));
-            }
-        }
-    }
+    let char_at = |byte: usize| {
+        char_boundaries
+            .binary_search(&(byte - byte_range.start))
+            .expect("IFC caret stop must be on a UTF-8 boundary")
+    };
 
     // Each line keeps both the line box (`rect`, used for layout bounds and
     // caret height) and the baseline-aligned text box (`text_rect`, where
     // the glyphs actually paint — used for fragment-position observation
     // and selection). A tall sibling inline box inflates the former only.
     let text_line_rects = context.source_text_line_rects(source);
-    let mut out: Vec<TextIfcOwnedLine> = Vec::with_capacity(lines.len());
-    for (line_index, mut stops, mut line) in lines {
-        stops.sort_by_key(|(local_char, _)| *local_char);
-        stops.dedup_by_key(|(local_char, _)| *local_char);
-        line.caret_xs = stops.into_iter().map(|(_, x)| x).collect();
-        if let Some((_, rect)) = text_line_rects
-            .iter()
-            .find(|(index, _)| *index == line_index)
-        {
-            line.text_rect = crate::ui::Rect {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
+    context
+        .caret_extents_for_source(source)
+        .filter_map(|extent| {
+            let line = snapshot.lines.get(extent.line_index)?;
+            let mut rect = crate::ui::Rect {
+                x: line.x,
+                y: line.y,
+                width: line.width,
+                height: line.height,
             };
-        } else {
-            line.text_rect = line.rect;
-        }
-        // Tighten x to the caret extent (covers trailing whitespace the
-        // glyph run omits); glyphless boundaries keep the line rect.
-        if let (Some(&first), Some(&last)) = (line.caret_xs.first(), line.caret_xs.last()) {
-            let left = first.min(last);
-            let right = first.max(last);
+            let mut text_rect = text_line_rects
+                .iter()
+                .find(|(index, _)| *index == extent.line_index)
+                .map_or(rect, |(_, rect)| crate::ui::Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                });
+            // Tighten x to the caret extent (covers trailing whitespace the
+            // glyph run omits); glyphless boundaries keep the line rect.
+            let left = extent.first_x.min(extent.last_x);
+            let right = extent.first_x.max(extent.last_x);
             if right > left {
-                line.rect.x = left;
-                line.rect.width = right - left;
-                line.text_rect.x = left;
-                line.text_rect.width = right - left;
+                rect.x = left;
+                rect.width = right - left;
+                text_rect.x = left;
+                text_rect.width = right - left;
             }
-        }
-        out.push(line);
-    }
-    out
+            Some(TextIfcOwnedLine {
+                rect,
+                text_rect,
+                char_range: char_at(extent.first_byte)..char_at(extent.last_byte) + 1,
+            })
+        })
+        .collect()
 }
+
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ElementInlineIfcMetadataCollector;
@@ -5559,6 +5530,7 @@ impl Element {
                 InlineIfcNodeInstallOp::Text {
                     node_key,
                     lines,
+                    carets,
                     paint_input,
                     paint_bounds,
                 } => {
@@ -5567,6 +5539,7 @@ impl Element {
                             arena,
                             *node_key,
                             lines,
+                            carets,
                             paint_input,
                             paint_bounds,
                             origin_x,
@@ -5664,12 +5637,14 @@ impl Element {
                 InlineIfcNodeInstallOp::Text {
                     node_key,
                     lines,
+                    carets,
                     paint_input,
                     paint_bounds,
                 } => install_inline_ifc_text_op(
                     arena,
                     *node_key,
                     lines,
+                    carets,
                     paint_input,
                     paint_bounds,
                     origin_x,

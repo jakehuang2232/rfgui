@@ -658,6 +658,15 @@ impl NodeArena {
     /// Recursively remove `key` and all descendants. Returns the number of
     /// nodes actually removed.
     pub fn remove_subtree(&mut self, key: NodeKey) -> usize {
+        self.remove_subtrees(&[key])
+    }
+
+    /// [`Self::remove_subtree`] for several keys. It looks through the whole
+    /// arena once, however many keys there are.
+    pub(crate) fn remove_subtrees(&mut self, keys: &[NodeKey]) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
         // `Node.children` is the active layout/render edge list, not the
         // complete ownership graph: inactive Image/Svg side slots deliberately
         // stay outside it. Build the ownership adjacency from `Node.parent`
@@ -672,18 +681,24 @@ impl NodeArena {
         // Collect keys depth-first before removing so we do not walk while
         // mutating the SlotMap.
         let mut to_remove = Vec::new();
-        Self::collect_owned_subtree_keys(key, &owned_children, &mut to_remove);
+        for &key in keys {
+            Self::collect_owned_subtree_keys(key, &owned_children, &mut to_remove);
+        }
         let removed_keys: FxHashSet<NodeKey> = to_remove.iter().copied().collect();
 
         // Keep the surviving topology coherent even when callers invoke this
         // low-level API directly rather than detaching through renderer_adapter.
         self.roots.retain(|root| !removed_keys.contains(root));
-        if let Some(parent) = self.parent_of(key)
-            && !removed_keys.contains(&parent)
-        {
-            let mut siblings = self.children_of(parent);
-            siblings.retain(|child| !removed_keys.contains(child));
-            self.set_children(parent, siblings);
+        let mut detached_parents = FxHashSet::default();
+        for &key in keys {
+            if let Some(parent) = self.parent_of(key)
+                && !removed_keys.contains(&parent)
+                && detached_parents.insert(parent)
+            {
+                let mut siblings = self.children_of(parent);
+                siblings.retain(|child| !removed_keys.contains(child));
+                self.set_children(parent, siblings);
+            }
         }
 
         let index_len = self.stable_id_index.len();

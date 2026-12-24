@@ -816,19 +816,34 @@ pub(crate) fn arena_insert_child(
 /// Remove the child of `parent` at `index` (and its whole subtree),
 /// keeping both child-list stores in sync.
 pub(crate) fn arena_remove_child(arena: &mut NodeArena, parent: NodeKey, index: usize) {
-    let mut children = arena.children_of(parent);
-    if index >= children.len() {
-        return;
+    if let Some(child) = arena.child_key_at(parent, index) {
+        arena_remove_children(arena, parent, &[child]);
     }
-    let child_key = children.remove(index);
-    arena.set_children(parent, children.clone());
-    arena.mutate_element_with_invalidation(parent, |element, cx| {
-        if let Some(el) = element.as_any_mut().downcast_mut::<Element>() {
-            let _previous = el.replace_children(cx.arena(), children);
-            cx.invalidate(crate::view::base_component::DirtyFlags::ALL);
+}
+
+/// Remove `removed` (and their whole subtrees) from `parent`, keeping both
+/// child-list stores in sync. A key that is no longer a child still has its
+/// subtree dropped, so no slot leaks.
+pub(crate) fn arena_remove_children(arena: &mut NodeArena, parent: NodeKey, removed: &[NodeKey]) {
+    let mut children = arena.children_of(parent);
+    let count = children.len();
+    match removed {
+        [key] => children.retain(|child| child != key),
+        _ => {
+            let removed: rustc_hash::FxHashSet<NodeKey> = removed.iter().copied().collect();
+            children.retain(|child| !removed.contains(child));
         }
-    });
-    arena.remove_subtree(child_key);
+    }
+    if children.len() != count {
+        arena.set_children(parent, children.clone());
+        arena.mutate_element_with_invalidation(parent, |element, cx| {
+            if let Some(el) = element.as_any_mut().downcast_mut::<Element>() {
+                let _previous = el.replace_children(cx.arena(), children);
+                cx.invalidate(crate::view::base_component::DirtyFlags::ALL);
+            }
+        });
+    }
+    arena.remove_subtrees(removed);
 }
 
 // --- RSX → ElementDescriptor conversion -------------------------------------

@@ -1488,12 +1488,11 @@ fn place_text_area_with_baked_scroll(
 
 fn prepared_inline_owned_text_tree() -> (NodeArena, Vec<NodeKey>, NodeKey) {
     let (arena, roots, text_key) = prepared_text_tree(false);
-    let paint_input = {
+    let (paint_input, carets) = {
         let node = arena.get(text_key).unwrap();
         let text = node.element.as_any().downcast_ref::<Text>().unwrap();
-        text.shaped_context_for_test()
-            .unwrap()
-            .text_pass_paint_input()
+        let context = text.shaped_context_for_test().unwrap();
+        (context.text_pass_paint_input(), text.carets_for_test())
     };
     arena
         .get_mut(text_key)
@@ -1504,6 +1503,7 @@ fn prepared_inline_owned_text_tree() -> (NodeArena, Vec<NodeKey>, NodeKey) {
         .unwrap()
         .install_inline_ifc_owned_geometry(
             Vec::new(),
+            carets,
             Arc::new(paint_input),
             crate::ui::Rect {
                 x: 3.4,

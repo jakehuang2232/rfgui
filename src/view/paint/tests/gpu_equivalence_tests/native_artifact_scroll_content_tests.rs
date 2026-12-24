@@ -150,7 +150,7 @@ fn nested_text_fixture() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationT
     }
     arena.refresh_stable_id_index();
     layout_leaf(&mut arena, leaf);
-    let (paint_input, bounds) = {
+    let (paint_input, carets, bounds) = {
         let node = arena.get(leaf).unwrap();
         let text = node.element.as_any().downcast_ref::<Text>().unwrap();
         let bounds = node.element.box_model_snapshot();
@@ -158,6 +158,7 @@ fn nested_text_fixture() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationT
             text.shaped_context_for_test()
                 .unwrap()
                 .text_pass_paint_input(),
+            text.carets_for_test(),
             bounds,
         )
     };
@@ -170,6 +171,7 @@ fn nested_text_fixture() -> (NodeArena, NodeKey, PropertyTrees, PaintGenerationT
         .unwrap()
         .install_inline_ifc_owned_geometry(
             Vec::new(),
+            carets,
             std::sync::Arc::new(paint_input),
             crate::ui::Rect {
                 x: bounds.x,

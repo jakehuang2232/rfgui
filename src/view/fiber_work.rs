@@ -30,7 +30,8 @@ use crate::style::Style;
 use crate::ui::{Patch, PropValue, RsxElementNode, RsxNode};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::renderer_adapter::{
-    ElementDescriptor, arena_insert_child, arena_remove_child, commit_descriptor_tree, resolve_path,
+    ElementDescriptor, arena_insert_child, arena_remove_child, arena_remove_children,
+    commit_descriptor_tree, resolve_path,
 };
 
 /// Context needed to translate descriptor-producing patches
@@ -1219,7 +1220,8 @@ pub fn apply_fiber_works(
     ctx: ApplyContext<'_>,
     works: Vec<FiberWork>,
 ) -> Result<(), UpdateFailure> {
-    for work in works {
+    let mut works = works.into_iter().peekable();
+    while let Some(work) = works.next() {
         match work {
             FiberWork::Create {
                 parent,
@@ -1275,9 +1277,7 @@ pub fn apply_fiber_works(
                 // case may have N>1 old roots).
                 let old_roots: Vec<NodeKey> = arena.roots().to_vec();
                 arena.clear_roots();
-                for old in old_roots {
-                    arena.remove_subtree(old);
-                }
+                arena.remove_subtrees(&old_roots);
                 for desc in descriptors {
                     let new_key = commit_descriptor_tree(arena, None, desc);
                     arena.push_root(new_key);
@@ -1303,9 +1303,7 @@ pub fn apply_fiber_works(
                     .collect();
                 roots.splice(run, new_keys);
                 arena.set_roots(roots);
-                for key in remove {
-                    arena.remove_subtree(key);
-                }
+                arena.remove_subtrees(&remove);
             }
             FiberWork::ReplaceNode {
                 parent,
@@ -1339,14 +1337,16 @@ pub fn apply_fiber_works(
             }
             FiberWork::Delete { parent, key } => match parent {
                 Some(parent_key) => {
-                    let children = arena.children_of(parent_key);
-                    if let Some(index) = children.iter().position(|&c| c == key) {
-                        arena_remove_child(arena, parent_key, index);
-                    } else {
-                        // Child already gone — drop the subtree
-                        // defensively so we don't leak slots.
-                        arena.remove_subtree(key);
+                    // The reconciler lists the removals of one parent in a
+                    // row. Taking them together rebuilds its child list and
+                    // looks through the arena once.
+                    let mut removed = vec![key];
+                    while let Some(FiberWork::Delete { key, .. }) = works.next_if(|next| {
+                        matches!(next, FiberWork::Delete { parent, .. } if *parent == Some(parent_key))
+                    }) {
+                        removed.push(key);
                     }
+                    arena_remove_children(arena, parent_key, &removed);
                 }
                 None => {
                     let mut roots = arena.roots().to_vec();

@@ -164,3 +164,47 @@ fn inline_ifc_pure_move_shift_matches_full_apply() {
         "delta-shifted owned text geometry must match a full apply at the same origin"
     );
 }
+
+#[test]
+fn inline_ifc_owned_text_computes_carets_only_when_asked() {
+    use crate::view::Text as HostText;
+    use crate::view::base_component::Text as TextHost;
+
+    let tree = rsx! {
+        <HostElement style={{
+            padding: Padding::uniform(Length::px(20.0)),
+            width: Length::px(400.0),
+        }}>
+            <HostElement style={{ layout: Layout::Inline }}>
+                <HostText>"a label"</HostText>
+            </HostElement>
+        </HostElement>
+    };
+    let mut viewport = Viewport::new();
+    viewport.set_size(400, 600);
+    viewport.render_rsx(&tree).expect("render tree");
+    run_layout_for_test(&mut viewport, 400.0, 600.0);
+
+    let arena = &viewport.scene.node_arena;
+    let inline_root = arena.children_of(viewport.scene.ui_root_keys[0])[0];
+    let node = arena.get(arena.children_of(inline_root)[0]).unwrap();
+    let text = node.element.as_any().downcast_ref::<TextHost>().unwrap();
+    assert!(!text.owned_carets_are_computed_for_test());
+
+    // The carets start at the padding, where the root placed the text.
+    let mut previous_x = 0.0;
+    for boundary in 0..="a label".len() {
+        let (x, y, height) = text.local_char_to_screen_position(boundary).unwrap();
+        assert!(if boundary == 0 {
+            x == 20.0
+        } else {
+            x > previous_x
+        });
+        assert_eq!(
+            text.screen_position_to_local_char(x, y + height / 2.0),
+            Some(boundary)
+        );
+        previous_x = x;
+    }
+    assert!(text.owned_carets_are_computed_for_test());
+}

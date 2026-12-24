@@ -1,0 +1,190 @@
+use super::*;
+use std::cell::OnceCell;
+use std::rc::Rc;
+
+/// The caret positions of one text source, computed when first asked for.
+/// Only clicks, carets and selections read them, so a text that is only
+/// shown never pays for a stop at each of its characters.
+pub(crate) struct InlineIfcSourceCarets {
+    shaped: Rc<InlineIfcShaped>,
+    source: InlineIfcSourceId,
+    lines: OnceCell<Vec<Vec<f32>>>,
+}
+
+impl InlineIfcSourceCarets {
+    /// For each visual line of the source, one x per caret stop in text
+    /// order, in the content coordinates of the formatting context.
+    pub(crate) fn lines(&self) -> &[Vec<f32>] {
+        self.lines.get_or_init(|| {
+            // A context of its own, so that what it derives on the way is
+            // dropped with it.
+            InlineFormattingContext::from_shaped(Rc::clone(&self.shaped))
+                .caret_xs_by_line(self.source)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_computed_for_test(&self) -> bool {
+        self.lines.get().is_some()
+    }
+}
+
+/// How far the caret stops of one source reach on one visual line: the stops
+/// at its lowest and at its highest byte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InlineIfcCaretExtent {
+    pub(crate) line_index: usize,
+    pub(crate) source: InlineIfcSourceId,
+    pub(crate) first_byte: usize,
+    pub(crate) first_x: f32,
+    pub(crate) last_byte: usize,
+    pub(crate) last_x: f32,
+}
+
+/// A place a caret stop may be at. Without `placed` the text decides where it
+/// is, and whether it is on this line at all.
+pub(super) struct InlineIfcCaretCandidate {
+    pub(super) line_index: usize,
+    pub(super) byte_index: usize,
+    pub(super) affinity: InlineIfcCaretAffinity,
+    pub(super) is_line_head: bool,
+    pub(super) is_line_tail: bool,
+    pub(super) is_soft_wrap_boundary: bool,
+    pub(super) placed: Option<InlineIfcPlacedCaret>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct InlineIfcPlacedCaret {
+    pub(super) source: InlineIfcSourceId,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) height: f32,
+}
+
+impl InlineFormattingContext {
+    pub(crate) fn carets_for_source(&self, source: InlineIfcSourceId) -> InlineIfcSourceCarets {
+        InlineIfcSourceCarets {
+            shaped: Rc::clone(&self.shaped),
+            source,
+            lines: OnceCell::new(),
+        }
+    }
+
+    fn caret_xs_by_line(&self, source: InlineIfcSourceId) -> Vec<Vec<f32>> {
+        let mut lines: Vec<(usize, Vec<(usize, f32)>)> = Vec::new();
+        for stop in self
+            .visual_caret_stops_ref()
+            .iter()
+            .filter(|stop| stop.source == source)
+        {
+            match lines.binary_search_by_key(&stop.line_index, |(line_index, _)| *line_index) {
+                Ok(index) => lines[index].1.push((stop.byte_index, stop.x)),
+                Err(index) => {
+                    lines.insert(index, (stop.line_index, vec![(stop.byte_index, stop.x)]));
+                }
+            }
+        }
+        lines
+            .into_iter()
+            .map(|(_, mut stops)| {
+                stops.sort_by_key(|(byte, _)| *byte);
+                stops.dedup_by_key(|(byte, _)| *byte);
+                stops.into_iter().map(|(_, x)| x).collect()
+            })
+            .collect()
+    }
+
+    /// The caret extents of `source`, by line. They equal the ends of its
+    /// caret stops, without the positions of the stops in between.
+    pub(crate) fn caret_extents_for_source(
+        &self,
+        source: InlineIfcSourceId,
+    ) -> impl Iterator<Item = &InlineIfcCaretExtent> {
+        self.caret_extents_cache
+            .get_or_init(|| self.compute_caret_extents())
+            .iter()
+            .filter(move |extent| extent.source == source)
+    }
+
+    fn compute_caret_extents(&self) -> Vec<InlineIfcCaretExtent> {
+        let mut candidates = Vec::new();
+        self.visit_caret_candidates(|candidate| {
+            let source = match candidate.placed {
+                Some(placed) => Some(placed.source),
+                None => self.source_for_caret_byte(candidate.byte_index),
+            };
+            if let Some(source) = source {
+                candidates.push((source, candidate));
+            }
+        });
+        // Stable: of the stops at one byte the first one counts.
+        candidates.sort_by_key(|(source, candidate)| {
+            (candidate.line_index, source.0, candidate.byte_index)
+        });
+
+        let mut extents = Vec::new();
+        for group in candidates.chunk_by(|(a_source, a), (b_source, b)| {
+            a.line_index == b.line_index && a_source == b_source
+        }) {
+            let Some((first_byte, first_x)) = self.first_caret_on_line(group) else {
+                continue;
+            };
+            let (last_byte, last_x) = group
+                .chunk_by(|(_, a), (_, b)| a.byte_index == b.byte_index)
+                .rev()
+                .find_map(|same_byte| self.first_caret_on_line(same_byte))
+                .unwrap_or((first_byte, first_x));
+            let (source, candidate) = &group[0];
+            extents.push(InlineIfcCaretExtent {
+                line_index: candidate.line_index,
+                source: *source,
+                first_byte,
+                first_x,
+                last_byte,
+                last_x,
+            });
+        }
+        into_exact_vec(extents)
+    }
+
+    /// The byte and x of the first candidate that is on its line. That is
+    /// nearly always the first one, which the text answers without an index
+    /// of all its clusters.
+    fn first_caret_on_line(
+        &self,
+        candidates: &[(InlineIfcSourceId, InlineIfcCaretCandidate)],
+    ) -> Option<(usize, f32)> {
+        candidates.iter().find_map(|(_, candidate)| {
+            let (byte_index, affinity) = (candidate.byte_index, candidate.affinity);
+            if let Some(placed) = candidate.placed {
+                return Some((byte_index, placed.x));
+            }
+            let (x, y) = match self.caret_index_cache.get() {
+                Some(index) => {
+                    let rect = index.rect(byte_index, affinity);
+                    (rect.x, rect.y)
+                }
+                None => {
+                    let cursor = ParleyCursor::from_byte_index(
+                        &self.layout,
+                        byte_index,
+                        affinity.to_parley(),
+                    )
+                    .geometry(&self.layout, 0.0);
+                    (cursor.x0 as f32, cursor.y0 as f32)
+                }
+            };
+            let line_index = self.line_index_for_cursor_y(y);
+            let on_line = line_index.is_some_and(|line_index| {
+                candidate.is_soft_wrap_boundary || line_index == candidate.line_index
+            });
+            if !on_line {
+                // Many may be off the line in a row, and each look into the
+                // text walks part of it.
+                self.caret_index();
+                return None;
+            }
+            Some((byte_index, x))
+        })
+    }
+}

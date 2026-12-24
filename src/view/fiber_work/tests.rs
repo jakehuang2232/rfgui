@@ -378,6 +378,46 @@ fn fiber_work_delete_removes_child_via_parent() {
 }
 
 #[test]
+fn fiber_work_deletes_in_a_row_leave_only_the_kept_children() {
+    let mut arena = NodeArena::new();
+    let mut parent_of = |id: u64, children: [u64; 3]| {
+        let parent = arena.insert(Node::new(make(id)));
+        let children = children.map(|child| arena.insert(Node::new(make(child))));
+        for &child in &children {
+            arena.set_parent(child, Some(parent));
+        }
+        arena.set_children(parent, children.to_vec());
+        (parent, children)
+    };
+    let (first, [a, b, c]) = parent_of(1, [10, 11, 12]);
+    let (second, [d, e, f]) = parent_of(2, [20, 21, 22]);
+    let grandchild = arena.insert(Node::new(make(100)));
+    arena.set_parent(grandchild, Some(a));
+    arena.set_children(a, vec![grandchild]);
+
+    let delete = |parent, key| FiberWork::Delete {
+        parent: Some(parent),
+        key,
+    };
+    apply_fiber_works(
+        &mut arena,
+        test_apply_ctx(),
+        vec![
+            delete(first, c),
+            delete(first, a),
+            delete(second, f),
+            delete(second, e),
+        ],
+    )
+    .expect("delete child works apply");
+
+    assert_eq!(arena.children_of(first), [b]);
+    assert_eq!(arena.children_of(second), [d]);
+    assert_eq!(arena.len(), 4);
+    assert_eq!(arena.find_by_stable_id(100), None);
+}
+
+#[test]
 fn fiber_work_move_reorders_children() {
     let mut arena = NodeArena::new();
     let parent = arena.insert(Node::new(make(1)));

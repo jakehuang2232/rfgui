@@ -45,7 +45,7 @@ impl Text {
 
         // Inline-IFC-owned path: the owning root installed per-line
         // boundary geometry; answer from it directly.
-        if let Some(lines) = self.inline_ifc_owned_lines() {
+        if let Some((lines, carets)) = self.inline_ifc_owned_carets() {
             let boundary = target_char;
             for (idx, line) in lines.iter().enumerate() {
                 if boundary < line.char_range.start || boundary >= line.char_range.end {
@@ -53,10 +53,8 @@ impl Text {
                 }
                 if upstream && boundary == line.char_range.start && idx > 0 {
                     let prev = &lines[idx - 1];
-                    let tail_x = prev
-                        .caret_xs
-                        .last()
-                        .copied()
+                    let tail_x = carets
+                        .last(idx - 1)
                         .unwrap_or(prev.text_rect.x + prev.text_rect.width);
                     return Some((tail_x, prev.text_rect.y, prev.text_rect.height.max(1.0)));
                 }
@@ -67,21 +65,17 @@ impl Text {
                         .is_some_and(|next| next.char_range.start == boundary)
                 {
                     let next = &lines[idx + 1];
-                    let x = next.caret_xs.first().copied().unwrap_or(next.text_rect.x);
+                    let x = carets.first(idx + 1).unwrap_or(next.text_rect.x);
                     return Some((x, next.text_rect.y, next.text_rect.height.max(1.0)));
                 }
-                let x = line
-                    .caret_xs
-                    .get(boundary - line.char_range.start)
-                    .copied()
+                let x = carets
+                    .at(idx, boundary - line.char_range.start)
                     .unwrap_or(line.text_rect.x);
                 return Some((x, line.text_rect.y, line.text_rect.height.max(1.0)));
             }
             let last = lines.last()?;
-            let tail_x = last
-                .caret_xs
-                .last()
-                .copied()
+            let tail_x = carets
+                .last(lines.len() - 1)
                 .unwrap_or(last.text_rect.x + last.text_rect.width);
             return Some((tail_x, last.text_rect.y, last.text_rect.height.max(1.0)));
         }
@@ -103,17 +97,17 @@ impl Text {
     }
 
     pub(crate) fn visual_caret_screen_lines(&self) -> Vec<TextCaretLine> {
-        if let Some(lines) = self.inline_ifc_owned_lines() {
+        if let Some((lines, carets)) = self.inline_ifc_owned_carets() {
             let mut out = lines
                 .iter()
-                .map(|line| TextCaretLine {
+                .enumerate()
+                .map(|(line_idx, line)| TextCaretLine {
                     y_top: line.text_rect.y,
                     y_bottom: line.text_rect.y + line.text_rect.height,
-                    stops: line
-                        .caret_xs
-                        .iter()
+                    stops: carets
+                        .on_line(line_idx)
                         .enumerate()
-                        .map(|(idx, &x)| TextCaretStop {
+                        .map(|(idx, x)| TextCaretStop {
                             local_char: line.char_range.start + idx,
                             x,
                             y_top: line.text_rect.y,
@@ -247,12 +241,13 @@ impl Text {
     /// `TextArea` calls this to render the lower-line head when its
     /// affinity logic decides the caret belongs to the new visual line.
     pub fn visual_line_heads(&self) -> Vec<(f32, f32, f32)> {
-        if let Some(lines) = self.inline_ifc_owned_lines() {
+        if let Some((lines, carets)) = self.inline_ifc_owned_carets() {
             return lines
                 .iter()
-                .map(|line| {
+                .enumerate()
+                .map(|(idx, line)| {
                     (
-                        line.caret_xs.first().copied().unwrap_or(line.text_rect.x),
+                        carets.first(idx).unwrap_or(line.text_rect.x),
                         line.text_rect.y,
                         line.text_rect.height.max(1.0),
                     )
@@ -287,9 +282,9 @@ impl Text {
             return Vec::new();
         }
 
-        if let Some(lines) = self.inline_ifc_owned_lines() {
+        if let Some((lines, carets)) = self.inline_ifc_owned_carets() {
             let mut out = Vec::new();
-            for line in lines {
+            for (idx, line) in lines.iter().enumerate() {
                 // Boundaries on this line span [start, end); chars span
                 // [start, end - 1) plus a trailing wrap segment when the
                 // selection continues past the line tail.
@@ -302,20 +297,16 @@ impl Text {
                 if sel_left_boundary >= bounds_end || end_char <= bounds_start {
                     continue;
                 }
-                let left = line
-                    .caret_xs
-                    .get(sel_left_boundary - bounds_start)
-                    .copied()
+                let left = carets
+                    .at(idx, sel_left_boundary - bounds_start)
                     .unwrap_or(line.text_rect.x);
                 let right = if end_char < bounds_end {
-                    line.caret_xs
-                        .get(end_char - bounds_start)
-                        .copied()
+                    carets
+                        .at(idx, end_char - bounds_start)
                         .unwrap_or(line.text_rect.x + line.text_rect.width)
                 } else {
-                    line.caret_xs
-                        .last()
-                        .copied()
+                    carets
+                        .last(idx)
                         .unwrap_or(line.text_rect.x + line.text_rect.width)
                 };
                 if right > left {
@@ -359,8 +350,8 @@ impl Text {
         // click and snap to the nearest caret boundary. Returns `None`
         // when the click misses every line (so callers don't snap a click
         // in empty space inside the outer Element to a phantom char).
-        if let Some(lines) = self.inline_ifc_owned_lines() {
-            for line in lines {
+        if let Some((lines, carets)) = self.inline_ifc_owned_carets() {
+            for (line_idx, line) in lines.iter().enumerate() {
                 let inside = x >= line.rect.x
                     && x <= line.rect.x + line.rect.width.max(0.0)
                     && y >= line.rect.y
@@ -369,7 +360,7 @@ impl Text {
                     continue;
                 }
                 let mut best: Option<(f32, usize)> = None;
-                for (idx, &caret_x) in line.caret_xs.iter().enumerate() {
+                for (idx, caret_x) in carets.on_line(line_idx).enumerate() {
                     let distance = (caret_x - x).abs();
                     if best.is_none_or(|(best_distance, _)| distance < best_distance) {
                         best = Some((distance, line.char_range.start + idx));
