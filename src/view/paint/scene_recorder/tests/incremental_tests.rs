@@ -64,6 +64,19 @@ impl World {
         arena_insert_child(&mut self.arena, parent, index, new);
     }
 
+    /// A list too long to be walked as a whole.
+    fn insert_long_list(&mut self) {
+        let mut scroller = boxed([200.0, 150.0], Color::rgb(220, 220, 220));
+        let direction = ParsedValue::ScrollDirection(ScrollDirection::Vertical);
+        scroller.insert(PropertyId::ScrollDirection, direction);
+        self.insert(self.root, 0, scroller);
+        let list = self.arena.children_of(self.root)[0];
+        for row in 0..40 {
+            let style = boxed([180.0, 12.0], Color::rgb(6 * row, 20, 30));
+            self.insert(list, usize::from(row), style);
+        }
+    }
+
     fn restyle(&mut self, key: NodeKey, style: Style) {
         get_element_mut::<Element>(&self.arena, key).apply_style(style);
     }
@@ -232,6 +245,10 @@ fn it_does_not_matter_what_was_kept() {
     for seed in 0..40 {
         let mut random = Random(seed);
         let mut world = World::new();
+        if seed % 2 == 1 {
+            world.insert_long_list();
+        }
+        let most = world.below_root().len() + 15;
         for frame in 0..40 {
             for _ in 0..random.below(4) {
                 let mut keys = world.below_root();
@@ -239,7 +256,7 @@ fn it_does_not_matter_what_was_kept() {
                 let key = keys[random.below(keys.len())];
                 let children = world.arena.children_of(key).len();
                 match random.below(8) {
-                    0 | 1 if keys.len() < 16 => {
+                    0 | 1 if keys.len() <= most => {
                         let style = random_style(&mut random);
                         world.insert(key, random.below(children + 1), style);
                     }

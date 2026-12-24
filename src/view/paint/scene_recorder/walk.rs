@@ -4,6 +4,7 @@
 use rustc_hash::FxHashSet;
 
 use super::inputs::PropertyInputs;
+use super::long_list::ListWalk;
 use super::segments::{Phase, groups_of, place, regroup};
 use super::{RecordedNode, SceneRecorder, SubtreeFlags, paints_late};
 use crate::view::base_component::{
@@ -30,6 +31,8 @@ pub(super) struct Walk<'a> {
     pub properties: &'a PropertyTrees,
     pub generations: &'a PaintGenerationTracker,
     pub touched: FxHashSet<NodeKey>,
+    /// The arena's clock of mutations as the last frame saw it.
+    pub last_mutation: Option<u64>,
     pub left_out: &'a mut FxHashSet<NodeKey>,
 }
 
@@ -70,10 +73,10 @@ impl From<SceneError> for LeftOut {
 
 /// The children to walk, in paint order.
 #[derive(Default)]
-struct Children {
-    keys: Vec<NodeKey>,
+pub(super) struct Children {
+    pub keys: Vec<NodeKey>,
     /// How many of them paint before the node's own last chunks.
-    inner: usize,
+    pub inner: usize,
 }
 
 const INCOMPLETE: SubtreeFlags = SubtreeFlags {
@@ -337,7 +340,7 @@ impl Walk<'_> {
         };
         // Those of a transparent node paint in the order they are in.
         let has_phases = draws || is_culled;
-        let children = self.children(element, mask.as_ref(), has_phases, &mut subtree);
+        let children = self.children(key, element, mask.as_ref(), has_phases, &mut subtree);
         let old = std::mem::take(&mut node.children);
         self.recorder
             .forget_missing(Some(key), &old, &children.keys);
@@ -353,21 +356,18 @@ impl Walk<'_> {
         };
         // Known before they are walked, so that they are found if this node
         // is left out after all.
-        node.children = if *old == *children.keys {
+        let last = node.long_list.take();
+        let is_same_list = *old == *children.keys;
+        node.children = if is_same_list {
             old
         } else {
             children.keys.as_slice().into()
         };
-        let mut visit = |walk: &mut Self, keys: &[NodeKey], inside: &mut Option<OrderItem>| {
-            for &child in keys {
-                let context = element
-                    .shadow_paint_recording_context_for_child(child, arena, &context)
-                    .without_owner_scope();
-                subtree.add(walk.visit(child, &below, &context, inside));
-            }
-        };
-        let (inner, outer) = children.keys.split_at(children.inner);
-        visit(self, inner, &mut inside);
+        let (inner, count) = (children.inner, children.keys.len());
+        let mut below = ListWalk::new(element, below, &context, children);
+        self.reuse_list(&mut below, last.filter(|_| is_same_list));
+        let mut list = below.new_list();
+        self.visit_children(&below, 0..inner, &mut inside, &mut list);
         let phase = Phase {
             segment,
             shares_segment: false,
@@ -375,7 +375,9 @@ impl Walk<'_> {
         };
         self.recorder
             .sync_phase(phase, after_children, &mut inside)?;
-        visit(self, outer, &mut inside);
+        self.visit_children(&below, inner..count, &mut inside, &mut list);
+        subtree.add(list.subtree);
+        node.keep_list(&below, list);
 
         subtree.is_in_viewport |= node
             .chunks()
@@ -456,6 +458,7 @@ impl Walk<'_> {
     /// last chunks.
     fn children(
         &mut self,
+        key: NodeKey,
         element: &dyn ElementTrait,
         mask: Option<&RetainedChildMaskPlan>,
         has_phases: bool,
@@ -466,7 +469,15 @@ impl Walk<'_> {
             keys: Vec::with_capacity(children.len()),
             inner: 0,
         };
-        let is_early = |child: &NodeKey| !paints_late(self.arena, *child);
+        if children.is_empty() {
+            return walked;
+        }
+        let has_late = self
+            .recorder
+            .subtrees
+            .observe(self.arena, key)
+            .has_late_below(key);
+        let is_early = |child: &NodeKey| !has_late || !paints_late(self.arena, *child);
         if let Some(mask) = mask {
             for part in [mask.in_scope_children(), mask.overflow_children()] {
                 walked.inner = walked.keys.len();
@@ -474,8 +485,9 @@ impl Walk<'_> {
                 for child in part {
                     // Each part is in the order of the children. What is not
                     // is left out.
-                    if rest.clone().any(|other| other == child) {
-                        rest.by_ref().find(|other| *other == child);
+                    let mut ahead = rest.clone();
+                    if ahead.any(|other| other == child) {
+                        rest = ahead;
                         walked.keys.extend(Some(*child).filter(is_early));
                     } else {
                         self.left_out.insert(*child);

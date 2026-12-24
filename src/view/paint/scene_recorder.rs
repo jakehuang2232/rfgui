@@ -21,6 +21,7 @@ use crate::view::frame_graph::schedule::command::ContentVersion;
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::node_map::NodeMap;
 use inputs::Inputs;
+use long_list::ChildList;
 use outer_shadows::OuterShadows;
 use subtree::Subtrees;
 use walk::{Above, Parent, Walk};
@@ -29,6 +30,7 @@ pub(crate) mod draw;
 #[cfg(test)]
 pub(crate) mod flat_scene;
 mod inputs;
+mod long_list;
 mod outer_shadows;
 #[cfg(test)]
 pub(crate) mod recorded_frame;
@@ -58,6 +60,8 @@ pub(crate) struct SceneRecorder {
 /// The stores, as the last frame saw them.
 struct LastFrame {
     arena: Arc<()>,
+    /// The arena's clock, before the walk.
+    mutation: u64,
     properties: PropertyStoreStamp,
     generations: Stamp,
 }
@@ -93,6 +97,8 @@ struct RecordedNode {
     after: Vec<RecordedPhaseChunk>,
     /// Those walked, in paint order.
     children: Box<[NodeKey]>,
+    /// What became of them, if they are many.
+    long_list: Option<Box<ChildList>>,
     has_child_clip: bool,
     inputs: Inputs,
     /// The frame in which something changed that a recording below may
@@ -166,8 +172,10 @@ impl SceneRecorder {
         self.subtrees.begin(arena, self.frame);
         let are_new = self.roots != roots;
         let touched = self.touched(arena, properties, generations, left_out);
+        let last_mutation = self.last.as_ref().map(|last| last.mutation);
         self.last = Some(LastFrame {
             arena: identity,
+            mutation: arena.mutation_clock(),
             properties: properties.property_store_stamp(),
             generations: generations.generation_store_stamp(),
         });
@@ -183,6 +191,7 @@ impl SceneRecorder {
             properties,
             generations,
             touched,
+            last_mutation,
             left_out,
         };
         let context = PaintRecordingContext::default();
