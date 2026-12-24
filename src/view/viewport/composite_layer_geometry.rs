@@ -45,11 +45,11 @@ impl Viewport {
         indices: &[u32],
     ) -> Option<CompositeLayerDraw> {
         let geometry = &mut self.frame.composite_layer_geometry;
-        let base_vertex = i32::try_from(geometry.vertices.staged.len()).ok()?;
-        let first_index = u32::try_from(geometry.indices.staged.len()).ok()?;
+        let base_vertex = i32::try_from(geometry.vertices.len()).ok()?;
+        let first_index = u32::try_from(geometry.indices.len()).ok()?;
         let end_index = first_index.checked_add(u32::try_from(indices.len()).ok()?)?;
-        geometry.vertices.staged.extend_from_slice(vertices);
-        geometry.indices.staged.extend_from_slice(indices);
+        geometry.vertices.extend(vertices.iter().copied());
+        geometry.indices.extend(indices.iter().copied());
         Some(CompositeLayerDraw {
             base_vertex,
             indices: first_index..end_index,
@@ -61,9 +61,7 @@ impl Viewport {
     pub(crate) fn flush_composite_layer_geometry_uploads(&mut self) -> bool {
         let frame_number = self.frame.frame_number;
         let geometry = &mut self.frame.composite_layer_geometry;
-        if geometry.vertices.uploaded == geometry.vertices.staged.len()
-            && geometry.indices.uploaded == geometry.indices.staged.len()
-        {
+        if geometry.vertices.is_flushed() && geometry.indices.is_flushed() {
             return true;
         }
         let Some(device) = self.gpu.device.clone() else {

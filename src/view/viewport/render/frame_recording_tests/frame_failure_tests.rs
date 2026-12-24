@@ -45,10 +45,11 @@ fn abort_frame_discards_encoder_resets_staging_and_next_frame_submits() -> Resul
     );
     assert!(viewport.flush_rect_instance_uploads());
     let (_, _, uploaded_buffer) = viewport.rect_instance_stream_for_test();
+    let epoch = viewport.rect_instance_epoch();
     // Abort must discard both recorded copies and instances still waiting for
     // a prepare flush. Neither may be replayed into the next frame.
     assert_eq!(viewport.push_rect_instance(instance), 1);
-    assert_eq!(viewport.rect_instance_stream_for_test().1, 1);
+    assert!(!viewport.rect_instance_stream_for_test().1);
     assert!(viewport.gpu.upload_staging_belt.is_some());
 
     let profile = viewport.complete_frame(FrameDisposition::Abort);
@@ -72,8 +73,9 @@ fn abort_frame_discards_encoder_resets_staging_and_next_frame_submits() -> Resul
     )?;
     // The next frame restarts instance indices and re-uploads from zero into
     // the retained buffer; nothing staged before the abort survives.
-    let (staged, uploaded, buffer) = viewport.rect_instance_stream_for_test();
-    assert_eq!((staged, uploaded), (0, 0));
+    let (len, _, buffer) = viewport.rect_instance_stream_for_test();
+    assert_eq!(len, 0);
+    assert!(!viewport.keep_rect_instance(epoch, 0));
     assert_eq!(buffer, uploaded_buffer);
     assert_eq!(viewport.push_rect_instance(instance), 0);
     assert!(viewport.gpu.upload_staging_belt.is_none());
@@ -82,7 +84,7 @@ fn abort_frame_discards_encoder_resets_staging_and_next_frame_submits() -> Resul
         "the frame after abort must lazily recreate the staging belt"
     );
     assert!(viewport.gpu.upload_staging_belt.is_some());
-    assert_eq!(viewport.rect_instance_stream_for_test().1, 1);
+    assert!(viewport.rect_instance_stream_for_test().1);
     viewport.end_offscreen_test_frame()?;
     assert!(viewport.frame.frame_state.is_none());
     assert_eq!(viewport.frame_completion_counts_for_test(), (1, 0, 1));

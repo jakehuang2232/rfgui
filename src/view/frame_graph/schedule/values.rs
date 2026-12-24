@@ -180,7 +180,8 @@ impl<'a> FrameValues<'a> {
                         values.stencil = clear.stencil.unwrap_or(EMPTY_STENCIL);
                         return values;
                     }
-                    ListEntry::Command(work) | ListEntry::Composite { work, .. } => work,
+                    ListEntry::Command(work) | ListEntry::Composite { work, .. } => work.as_ref(),
+                    ListEntry::Plain { .. } => return values,
                 }
             }
             ItemSource::Generator(position) => &self.input.generators[position],

@@ -1,7 +1,7 @@
 //! Instanced rectangle runs within one wgpu render pass.
 //!
-//! Each draw-rect logical pass contributes one instance of the frame's
-//! instance array. Consecutive logical passes whose instances are contiguous
+//! Each draw contributes instances of the frame's instance array.
+//! Consecutive draws whose instances are contiguous
 //! and share pipeline, scissor and stencil reference extend one pending run;
 //! the run is recorded as a single instanced draw before any other command
 //! reaches the render pass, and when the render pass ends. A single draw
@@ -10,13 +10,14 @@
 //!
 //! Like `GraphicsBufferBindings`, this state never survives a render pass.
 
+use std::ops::Range;
+
 struct PendingRectRun {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     scissor: [u32; 4],
     stencil_reference: Option<u32>,
-    first_instance: u32,
-    instance_count: u32,
+    instances: Range<u32>,
 }
 
 #[derive(Default)]
@@ -25,24 +26,24 @@ pub(crate) struct RectDrawBatch {
 }
 
 impl RectDrawBatch {
-    /// Appends `instance` to the pending run when it continues that run with
+    /// Appends `instances` to the pending run when they continue that run with
     /// identical recording state.
     pub(crate) fn try_extend(
         &mut self,
         pipeline: &wgpu::RenderPipeline,
         scissor: [u32; 4],
         stencil_reference: Option<u32>,
-        instance: u32,
+        instances: Range<u32>,
     ) -> bool {
         let Some(run) = self.pending.as_mut() else {
             return false;
         };
-        let continues = run.first_instance.checked_add(run.instance_count) == Some(instance)
+        let continues = run.instances.end == instances.start
             && run.scissor == scissor
             && run.stencil_reference == stencil_reference
             && run.pipeline == *pipeline;
         if continues {
-            run.instance_count += 1;
+            run.instances.end = instances.end;
         }
         continues
     }
@@ -54,7 +55,7 @@ impl RectDrawBatch {
         bind_group: wgpu::BindGroup,
         scissor: [u32; 4],
         stencil_reference: Option<u32>,
-        instance: u32,
+        instances: Range<u32>,
     ) {
         debug_assert!(self.pending.is_none(), "flush before starting a rect run");
         self.pending = Some(PendingRectRun {
@@ -62,8 +63,7 @@ impl RectDrawBatch {
             bind_group,
             scissor,
             stencil_reference,
-            first_instance: instance,
-            instance_count: 1,
+            instances,
         });
     }
 
@@ -80,15 +80,13 @@ impl RectDrawBatch {
         let [x, y, width, height] = run.scissor;
         pass.set_scissor_rect(x, y, width, height);
         // The shader emits the six quad corners procedurally per instance.
-        pass.draw(
-            0..6,
-            run.first_instance..run.first_instance + run.instance_count,
-        );
+        let count = run.instances.len();
+        pass.draw(0..6, run.instances);
         let state_changes = 3 + usize::from(run.stencil_reference.is_some());
         crate::ui::work_profile::count_render_commands(state_changes, 1);
         crate::ui::work_profile::count(|p| {
             p.rect_draw_calls += 1;
-            p.rect_instances += run.instance_count as usize;
+            p.rect_instances += count;
         });
     }
 }

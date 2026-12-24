@@ -60,12 +60,27 @@ pub(crate) fn draw_scene(
     let uses = viewport.plan_scene_targets(scene, targets, view, root_target, &mut claim, input)?;
     graph.set_reusable_gpu_paint_sources(viewport.reusable_gpu_paint_sources(&plan));
     graph.set_gpu_paint_source_plan(plan.sources, plan.transient);
-    draw::draw(graph, scene, (targets, &uses), view, root, format);
+    let drawn = viewport.drawn_lists();
+    draw::draw(graph, scene, (targets, &uses), view, root, format, drawn);
     graph.place_target(root);
     Some(uses)
 }
 
 impl SceneCommand for PaintOp {
+    fn is_self_contained(&self) -> bool {
+        match self {
+            Self::DrawRect(_)
+            | Self::PreparedInlineIfcDecoration(_)
+            | Self::PreparedText(_)
+            | Self::PreparedImage(_)
+            | Self::PreparedSvg(_) => true,
+            // The passes that make their textures are in the graph.
+            Self::PreparedShadow(_) | Self::PreparedScrollbarOverlay(_) | Self::PreparedGpu(_) => {
+                false
+            }
+        }
+    }
+
     fn draw(&self, graph: &mut FrameGraph, brush: &Brush) {
         match self {
             Self::DrawRect(op) => brush.rect(graph, &op.params, op.mode),

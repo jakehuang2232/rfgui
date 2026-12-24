@@ -209,7 +209,7 @@ impl ResolvedTextureRef {
 }
 
 /// The target a pass draws into, as preparing its draws needs it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DrawTarget {
     pub(crate) meta: ResolvedTextureRef,
     /// Physical pixels per logical pixel.

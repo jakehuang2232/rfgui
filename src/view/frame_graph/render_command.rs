@@ -10,7 +10,6 @@ mod composite_layer;
 mod held_texts;
 mod list;
 mod rect;
-mod rect_buffers;
 mod text;
 mod texture_composite;
 
@@ -29,8 +28,7 @@ use crate::view::render_pass::render_target::DrawTarget;
 use crate::view::viewport::Viewport;
 
 pub(crate) use composite_layer::DrawCompositeLayer;
-pub(crate) use list::{CommandList, PreparedRun};
-pub(crate) use rect_buffers::RectBuffers;
+pub(crate) use list::{CommandList, ListEntries, PreparedRun};
 pub(crate) use text::DrawText;
 
 /// One kind of built-in drawing.
@@ -53,6 +51,11 @@ pub(crate) trait RenderCommandKind {
 
     /// Whether the command only draws into a target with depth and stencil.
     fn needs_depth_stencil(params: &Self::Params) -> bool;
+
+    /// How the command uses depth and stencil, if the target has them.
+    fn access(_params: &Self::Params) -> (TextureAspectState, TextureAspectState) {
+        (TextureAspectState::Read, TextureAspectState::Read)
+    }
 
     /// What the scheduler gets to know. If the target attaches depth and
     /// stencil, every pipeline has to match that, so every command names them.
@@ -108,11 +111,6 @@ fn describe_drawing(
     desc.permits = Permits::MERGE | Permits::ORDER_BY_RESOURCES;
     desc.retargetable = true;
     desc
-}
-
-/// The access of a command that tests stencil at most.
-fn read_only(depth_stencil: bool) -> Option<(TextureAspectState, TextureAspectState)> {
-    depth_stencil.then_some((TextureAspectState::Read, TextureAspectState::Read))
 }
 
 /// Why `handle` cannot be sampled as a color texture.

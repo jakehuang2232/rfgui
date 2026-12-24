@@ -2,9 +2,12 @@
 //!
 //! Draw-rect preparation appends one [`RectInstance`] per rectangle, plus its
 //! gradient stops, to CPU arrays that restart every frame. After every pass
-//! has prepared, one flush uploads the new tail of each array into a storage
-//! buffer. Recording resolves the bind group, so a buffer replaced by a later
-//! flush in the same frame is picked up by every draw recorded after it.
+//! has prepared, one flush uploads what is new in each array into a storage
+//! buffer. A rectangle that is still the same keeps its instance. Recording
+//! resolves the bind group, so a buffer replaced by a later flush in the same
+//! frame is picked up by every draw recorded after it.
+
+use std::collections::VecDeque;
 
 use super::frame_streams::{FrameStream, FrameStreamUploader};
 use super::*;
@@ -12,10 +15,14 @@ use crate::view::render_pass::draw_rect_pass::{
     GRADIENT_STOPS_BUFFER_INITIAL_CAPACITY, GradientStopGpu, RECT_INSTANCE_BUFFER_INITIAL_CAPACITY,
     RectInstance,
 };
+use crate::view::render_pass::render_target::DrawTarget;
 
 pub(super) struct RectInstanceFrame {
     instances: FrameStream<RectInstance>,
     gradient_stops: FrameStream<GradientStopGpu>,
+    /// What instances were made for lately, the latest last.
+    targets: VecDeque<(DrawTarget, RectTargetId)>,
+    next_target: u32,
     /// Bind groups keyed by draw-rect pipeline layout key. They bind the
     /// current buffers, so replacing either buffer clears the map.
     bind_groups: FxHashMap<u64, wgpu::BindGroup>,
@@ -34,18 +41,60 @@ impl Default for RectInstanceFrame {
                 GRADIENT_STOPS_BUFFER_INITIAL_CAPACITY,
                 wgpu::BufferUsages::STORAGE,
             ),
+            targets: VecDeque::new(),
+            next_target: 0,
             bind_groups: FxHashMap::default(),
         }
     }
 }
 
+/// Names what a target is like. Another name does not mean another target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RectTargetId(u32);
+
 impl Viewport {
+    pub(crate) fn rect_target_id(&mut self, target: &DrawTarget) -> RectTargetId {
+        // Looking through more would take longer than it spares. A target
+        // that is forgotten gets a new name, and its instances are made anew.
+        const MAX_TARGETS: usize = 32;
+        let rect = &mut self.frame.rect_instances;
+        let mut known = rect.targets.iter().rev();
+        if let Some(&(_, id)) = known.find(|(known, _)| known == target) {
+            return id;
+        }
+        if rect.targets.len() == MAX_TARGETS {
+            rect.targets.pop_front();
+        }
+        let id = RectTargetId(rect.next_target);
+        rect.next_target = rect.next_target.wrapping_add(1);
+        rect.targets.push_back((*target, id));
+        id
+    }
+
     /// Stages one rectangle for this frame and returns its instance index.
     pub(crate) fn push_rect_instance(&mut self, instance: RectInstance) -> u32 {
-        let staged = &mut self.frame.rect_instances.instances.staged;
-        let index = u32::try_from(staged.len()).expect("rect instance index exceeds u32");
-        staged.push(instance);
+        let instances = &mut self.frame.rect_instances.instances;
+        let index = u32::try_from(instances.len()).expect("rect instance index exceeds u32");
+        instances.push(instance);
         index
+    }
+
+    /// Names this frame's instances for [`Self::keep_rect_instance`].
+    pub(crate) fn rect_instance_epoch(&self) -> u32 {
+        self.frame.rect_instances.instances.epoch()
+    }
+
+    /// Stages the instance that was `index` in the frame `epoch` once more.
+    /// Returns false, and does nothing, unless that was the last frame with
+    /// instances and the index would be the same.
+    pub(crate) fn keep_rect_instance(&mut self, epoch: u32, index: u32) -> bool {
+        let instances = &mut self.frame.rect_instances.instances;
+        instances.keep(epoch, index as usize)
+    }
+
+    /// Nothing staged so far has reached the buffers for good.
+    pub(super) fn forget_rect_instances(&mut self) {
+        self.frame.rect_instances.instances.forget();
     }
 
     /// Stages a run of gradient stops for this frame and returns the index of
@@ -54,10 +103,10 @@ impl Viewport {
         &mut self,
         stops: impl IntoIterator<Item = GradientStopGpu>,
     ) -> Option<u32> {
-        let staged = &mut self.frame.rect_instances.gradient_stops.staged;
-        let start = staged.len();
-        staged.extend(stops);
-        (staged.len() > start)
+        let gradient_stops = &mut self.frame.rect_instances.gradient_stops;
+        let start = gradient_stops.len();
+        gradient_stops.extend(stops);
+        (gradient_stops.len() > start)
             .then(|| u32::try_from(start).expect("gradient stop index exceeds u32"))
     }
 
@@ -66,9 +115,7 @@ impl Viewport {
     pub(crate) fn flush_rect_instance_uploads(&mut self) -> bool {
         let frame_number = self.frame.frame_number;
         let rect = &mut self.frame.rect_instances;
-        if rect.instances.uploaded == rect.instances.staged.len()
-            && rect.gradient_stops.uploaded == rect.gradient_stops.staged.len()
-        {
+        if rect.instances.is_flushed() && rect.gradient_stops.is_flushed() {
             return true;
         }
         let Some(device) = self.gpu.device.clone() else {
@@ -95,7 +142,7 @@ impl Viewport {
                 encoder: &mut frame.encoder,
             }
         };
-        let uploads_instances = rect.instances.uploaded < rect.instances.staged.len();
+        let uploads_instances = rect.instances.has_appended();
         let Some(instances_replaced) = rect.instances.flush(&device, &mut uploader, frame_number)
         else {
             return false;
@@ -191,13 +238,13 @@ impl Viewport {
             .map(|entry| entry.size)
     }
 
-    /// `(staged, uploaded, buffer)` for the instance stream.
+    /// `(length, flushed, buffer)` for the instance stream.
     #[cfg(test)]
-    pub(crate) fn rect_instance_stream_for_test(&self) -> (usize, usize, Option<wgpu::Buffer>) {
+    pub(crate) fn rect_instance_stream_for_test(&self) -> (usize, bool, Option<wgpu::Buffer>) {
         let instances = &self.frame.rect_instances.instances;
         (
-            instances.staged.len(),
-            instances.uploaded,
+            instances.len(),
+            instances.is_flushed(),
             instances.buffer.as_ref().map(|entry| entry.buffer.clone()),
         )
     }

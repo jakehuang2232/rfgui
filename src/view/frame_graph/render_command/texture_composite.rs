@@ -53,7 +53,7 @@ impl RenderCommandKind for TextureComposites {
         let params = &composite.params;
         let mut desc = describe_drawing(
             samples(composite).into_iter().flatten(),
-            read_only(depth_stencil),
+            depth_stencil.then(|| Self::access(composite)),
         );
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP | EffectSet::OPACITY;
         if params.nine_patch.is_none() {

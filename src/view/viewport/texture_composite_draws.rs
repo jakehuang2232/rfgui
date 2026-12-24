@@ -49,13 +49,13 @@ impl Viewport {
         uniform: TextureCompositeDrawUniform,
     ) -> Option<TextureCompositeDraw> {
         let draws = &mut self.frame.texture_composite_draws;
-        let base_vertex = i32::try_from(draws.vertices.staged.len()).ok()?;
+        let base_vertex = i32::try_from(draws.vertices.len()).ok()?;
         let uniform_offset = u32::try_from(
-            draws.uniforms.staged.len() as u64 * FrameStream::<TextureCompositeDrawUniform>::STRIDE,
+            draws.uniforms.len() as u64 * FrameStream::<TextureCompositeDrawUniform>::STRIDE,
         )
         .ok()?;
-        draws.vertices.staged.extend_from_slice(vertices);
-        draws.uniforms.staged.push(uniform);
+        draws.vertices.extend(*vertices);
+        draws.uniforms.push(uniform);
         Some(TextureCompositeDraw {
             base_vertex,
             uniform_offset,
@@ -67,9 +67,7 @@ impl Viewport {
     pub(crate) fn flush_texture_composite_uploads(&mut self) -> bool {
         let frame_number = self.frame.frame_number;
         let draws = &mut self.frame.texture_composite_draws;
-        if draws.vertices.uploaded == draws.vertices.staged.len()
-            && draws.uniforms.uploaded == draws.uniforms.staged.len()
-        {
+        if draws.vertices.is_flushed() && draws.uniforms.is_flushed() {
             return true;
         }
         let Some(device) = self.gpu.device.clone() else {

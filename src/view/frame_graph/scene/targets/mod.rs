@@ -7,6 +7,7 @@
 //! depend on it.
 
 pub(crate) mod draw;
+pub(crate) mod drawn_lists;
 mod lists;
 mod projection;
 pub(crate) mod raster;

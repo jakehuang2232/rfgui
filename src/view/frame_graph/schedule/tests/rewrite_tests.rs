@@ -26,9 +26,11 @@ pub(super) fn root_scene() -> Scene {
         Some(depth),
         vec![
             ListEntry::Clear(cleared(1.0)),
-            ListEntry::Command(draw(1, READ, READ)),
+            ListEntry::Command(Box::new(draw(1, READ, READ))),
             // A pass of its own.
-            ListEntry::Command(draw(2, READ, READ).with_permits(Permits::ORDER_BY_RESOURCES)),
+            ListEntry::Command(Box::new(
+                draw(2, READ, READ).with_permits(Permits::ORDER_BY_RESOURCES),
+            )),
         ],
     );
     scene.sequence(vec![
@@ -191,7 +193,7 @@ fn each_condition_keeps_the_copy() {
         (Refusal::WriterNotCopied, |scene| {
             let replaced = draw(3, READ, READ).requested();
             scene.change_entries(0, |entries| {
-                entries.insert(0, ListEntry::Command(replaced));
+                entries.insert(0, ListEntry::Command(Box::new(replaced)));
             });
         }),
         (Refusal::AlphaMayChange, |scene| {

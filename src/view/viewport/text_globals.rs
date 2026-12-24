@@ -52,7 +52,7 @@ impl Viewport {
     /// Stages the uniform of a text draw and returns the dynamic offset it is
     /// bound at, or `None` past the range one can name.
     pub(crate) fn push_text_draw(&mut self, uniform: TextDrawUniform) -> Option<u32> {
-        let draws = &mut self.frame.text_globals.draws.staged;
+        let draws = &mut self.frame.text_globals.draws;
         if draws.last() != Some(&uniform) {
             draws.push(uniform);
         }
@@ -65,7 +65,7 @@ impl Viewport {
         &mut self,
         fragments: impl IntoIterator<Item = FragmentUniform>,
     ) -> Option<u32> {
-        let staged = &mut self.frame.text_globals.fragments.staged;
+        let staged = &mut self.frame.text_globals.fragments;
         let first = u32::try_from(staged.len()).ok()?;
         staged.extend(fragments);
         Some(first)
@@ -76,7 +76,7 @@ impl Viewport {
         &mut self,
         glyphs: impl IntoIterator<Item = TextGlyphInstance>,
     ) -> Option<std::ops::Range<u32>> {
-        let staged = &mut self.frame.text_globals.glyphs.staged;
+        let staged = &mut self.frame.text_globals.glyphs;
         let first = u32::try_from(staged.len()).ok()?;
         staged.extend(glyphs);
         Some(first..u32::try_from(staged.len()).ok()?)
@@ -87,10 +87,7 @@ impl Viewport {
     pub(crate) fn flush_text_globals_uploads(&mut self) -> bool {
         let frame_number = self.frame.frame_number;
         let text = &mut self.frame.text_globals;
-        if text.draws.uploaded == text.draws.staged.len()
-            && text.fragments.uploaded == text.fragments.staged.len()
-            && text.glyphs.uploaded == text.glyphs.staged.len()
-        {
+        if text.draws.is_flushed() && text.fragments.is_flushed() && text.glyphs.is_flushed() {
             return true;
         }
         let Some(device) = self.gpu.device.clone() else {

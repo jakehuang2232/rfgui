@@ -169,7 +169,7 @@ impl RandomScene {
                 let child = target + 1 + self.random.below(TARGETS - target - 1);
                 return ListEntry::Composite {
                     child: TargetId(child as u32),
-                    work: self.draw(),
+                    work: Box::new(self.draw()),
                 };
             }
             3 => {
@@ -180,7 +180,7 @@ impl RandomScene {
             5 | 6 if self.root_is_read && target > 0 => self.draw().reads(self.colors[0], sampled),
             _ => self.draw(),
         };
-        ListEntry::Command(command)
+        ListEntry::Command(Box::new(command))
     }
 
     fn draw(&mut self) -> Work {

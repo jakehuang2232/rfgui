@@ -41,7 +41,9 @@ fn contents_are_stored_only_for_later_readers() {
         let mut scene = Scene::new();
         let color = scene.transient(color_desc());
         let depth = scene.transient(depth_stencil_desc());
-        let alone = |work: Work| ListEntry::Command(work.with_permits(Permits::ORDER_BY_RESOURCES));
+        let alone = |work: Work| {
+            ListEntry::Command(Box::new(work.with_permits(Permits::ORDER_BY_RESOURCES)))
+        };
         scene.target(
             ROOT,
             color,
@@ -85,7 +87,7 @@ fn a_depth_stencil_is_scratch_while_one_render_pass_of_a_target_has_it_alone() {
         let color = scene.persistent(color_desc());
         let depth = scene.transient(depth_stencil_desc());
         let commands = [draw(1, WRITE, WRITE), draw(2, READ, READ).requested()];
-        let entries = commands.map(|work| ListEntry::Command(work.with_permits(permits)));
+        let entries = commands.map(|work| ListEntry::Command(Box::new(work.with_permits(permits))));
         scene.target(ROOT, color, Some(depth), entries.into());
         let mut sequence = vec![SequenceItem::Target(ROOT)];
         sequence.extend(reader.map(|reader| SequenceItem::Pass(reader(color, depth).requested())));
@@ -116,8 +118,8 @@ fn a_target_is_cleared_at_its_first_use() {
         color,
         Some(depth),
         vec![
-            ListEntry::Command(draw(1, None, None)),
-            ListEntry::Command(draw(2, READ, READ).requested()),
+            ListEntry::Command(Box::new(draw(1, None, None))),
+            ListEntry::Command(Box::new(draw(2, READ, READ).requested())),
         ],
     );
     scene.sequence(vec![SequenceItem::Target(ROOT)]);
@@ -150,10 +152,10 @@ fn multisampled_contents_resolve_when_sampled_and_at_the_end() {
         color,
         None,
         vec![
-            ListEntry::Command(draw(1, None, None)),
-            ListEntry::Command(compute(2).reads(color, sampled).requested()),
-            ListEntry::Command(draw(3, None, None).with_permits(alone)),
-            ListEntry::Command(draw(4, None, None).with_permits(alone)),
+            ListEntry::Command(Box::new(draw(1, None, None))),
+            ListEntry::Command(Box::new(compute(2).reads(color, sampled).requested())),
+            ListEntry::Command(Box::new(draw(3, None, None).with_permits(alone))),
+            ListEntry::Command(Box::new(draw(4, None, None).with_permits(alone))),
         ],
     );
     scene.sequence(vec![

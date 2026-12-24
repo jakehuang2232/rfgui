@@ -8,16 +8,16 @@ fn shared_inputs_are_declared_once_before_their_first_reader() {
     let sampled = ResourceUsage::SampledRead;
     let composite = |id| ListEntry::Composite {
         child: CHILD,
-        work: draw(id, None, None),
+        work: Box::new(draw(id, None, None)),
     };
     scene.target(
         ROOT,
         ResourceId::SurfaceColor,
         None,
         vec![
-            ListEntry::Command(draw(1, None, None)),
+            ListEntry::Command(Box::new(draw(1, None, None))),
             composite(2),
-            ListEntry::Command(draw(3, None, None).reads(mask, sampled)),
+            ListEntry::Command(Box::new(draw(3, None, None).reads(mask, sampled))),
             composite(4),
         ],
     );
@@ -25,7 +25,9 @@ fn shared_inputs_are_declared_once_before_their_first_reader() {
         CHILD,
         layer,
         None,
-        vec![ListEntry::Command(draw(5, None, None).reads(mask, sampled))],
+        vec![ListEntry::Command(Box::new(
+            draw(5, None, None).reads(mask, sampled),
+        ))],
     );
     scene.input.generators = vec![color_pass(6, mask, clear())];
     scene.sequence(vec![SequenceItem::Target(ROOT)]);
@@ -71,8 +73,8 @@ fn permits_that_need_bounds_are_dropped_and_reported_without_them() {
         ResourceId::SurfaceColor,
         None,
         vec![
-            ListEntry::Command(draw(1, None, None).with_permits(permits)),
-            ListEntry::Command(bounded),
+            ListEntry::Command(Box::new(draw(1, None, None).with_permits(permits))),
+            ListEntry::Command(Box::new(bounded)),
         ],
     );
     scene.sequence(vec![SequenceItem::Target(ROOT)]);
@@ -183,7 +185,15 @@ fn contradictory_inputs_are_errors() {
         for (id, child) in [(ROOT, CHILD), (CHILD, ROOT)] {
             let color = scene.transient(color_desc());
             let work = draw(1, None, None);
-            scene.target(id, color, None, vec![ListEntry::Composite { child, work }]);
+            scene.target(
+                id,
+                color,
+                None,
+                vec![ListEntry::Composite {
+                    child,
+                    work: Box::new(work),
+                }],
+            );
         }
         scene.sequence(vec![SequenceItem::Target(ROOT)]);
     });

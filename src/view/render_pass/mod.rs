@@ -80,18 +80,18 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
     /// Adds one prepared rectangle to the pending instanced draw, starting a
     /// new run when it cannot extend the current one. Returns false when the
     /// frame's instance storage cannot be bound.
-    pub(crate) fn draw_rect_instance(
+    pub(crate) fn draw_rect_instances(
         &mut self,
         prepared: &draw_rect_pass::PreparedRectPipeline,
         draw: &draw_rect_pass::PreparedRectDraw,
     ) -> bool {
         // Waits here, on first use, for a pipeline still building.
-        self.queue_rect_instance(prepared.pipeline.get(), prepared, draw)
+        self.queue_rect_instances(prepared.pipeline.get(), prepared, draw)
     }
 
     /// Like [`Self::draw_rect_instance`], but also returns false when the
     /// pipeline could not be built.
-    pub(crate) fn try_draw_rect_instance(
+    pub(crate) fn try_draw_rect_instances(
         &mut self,
         prepared: &draw_rect_pass::PreparedRectPipeline,
         draw: &draw_rect_pass::PreparedRectDraw,
@@ -99,10 +99,10 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
         prepared
             .pipeline
             .try_get()
-            .is_some_and(|pipeline| self.queue_rect_instance(pipeline, prepared, draw))
+            .is_some_and(|pipeline| self.queue_rect_instances(pipeline, prepared, draw))
     }
 
-    fn queue_rect_instance(
+    fn queue_rect_instances(
         &mut self,
         pipeline: &wgpu::RenderPipeline,
         prepared: &draw_rect_pass::PreparedRectPipeline,
@@ -112,7 +112,7 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
             pipeline,
             draw.scissor,
             draw.stencil_reference,
-            draw.instance,
+            draw.instances.clone(),
         ) {
             return true;
         }
@@ -131,7 +131,7 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
             bind_group,
             draw.scissor,
             draw.stencil_reference,
-            draw.instance,
+            draw.instances.clone(),
         );
         true
     }

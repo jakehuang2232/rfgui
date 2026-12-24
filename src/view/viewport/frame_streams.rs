@@ -1,8 +1,14 @@
 //! Per-frame GPU buffers fed from CPU arrays that restart every frame.
 //!
 //! Preparation appends elements; after every pass has prepared, one flush
-//! copies the new tail of each array into its buffer, so a frame uploads
+//! copies what is new in each array into its buffer, so a frame uploads
 //! each stream with one copy however many passes fed it.
+//!
+//! An element that is the same as in the last frame, at the same index, can
+//! be kept instead of appended. Then neither the array nor the buffer is
+//! written for it.
+
+use std::ops::Range;
 
 #[cfg(not(target_arch = "wasm32"))]
 use wgpu::util::StagingBelt;
@@ -20,9 +26,16 @@ pub(super) struct FrameBufferEntry {
 
 /// One growable buffer fed from a CPU array that restarts per frame.
 pub(super) struct FrameStream<T> {
-    pub(super) staged: Vec<T>,
-    /// Leading elements of `staged` already copied into `buffer` this frame.
-    pub(super) uploaded: usize,
+    /// This frame's elements, and behind them what the last frame had there.
+    staged: Vec<T>,
+    /// How many of `staged` are this frame's.
+    len: usize,
+    /// Leading elements already in `buffer` this frame.
+    uploaded: usize,
+    /// Encloses the elements appended since the previous flush.
+    appended: Range<usize>,
+    /// Counts the frames that had elements, and whenever they are lost.
+    epoch: u32,
     pub(super) buffer: Option<FrameBufferEntry>,
     label: &'static str,
     initial_capacity: u64,
@@ -40,7 +53,10 @@ impl<T: bytemuck::Pod> FrameStream<T> {
     ) -> Self {
         Self {
             staged: Vec::new(),
+            len: 0,
             uploaded: 0,
+            appended: 0..0,
+            epoch: 0,
             buffer: None,
             label,
             initial_capacity,
@@ -49,12 +65,69 @@ impl<T: bytemuck::Pod> FrameStream<T> {
     }
 
     pub(super) fn restart(&mut self) {
-        self.staged.clear();
+        if self.len > 0 {
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+        self.len = 0;
         self.uploaded = 0;
+        self.appended = 0..0;
+    }
+
+    /// The last frame's elements cannot be kept: they are not in the buffer.
+    pub(super) fn forget(&mut self) {
+        self.restart();
+        self.staged.clear();
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Changes from one frame to the next.
+    pub(super) fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    pub(super) fn last(&self) -> Option<&T> {
+        self.staged[..self.len].last()
+    }
+
+    pub(super) fn push(&mut self, element: T) {
+        match self.staged.get_mut(self.len) {
+            Some(place) => *place = element,
+            None => self.staged.push(element),
+        }
+        if self.appended.is_empty() {
+            self.appended.start = self.len;
+        }
+        self.len += 1;
+        self.appended.end = self.len;
+    }
+
+    pub(super) fn extend(&mut self, elements: impl IntoIterator<Item = T>) {
+        elements.into_iter().for_each(|element| self.push(element));
+    }
+
+    /// Goes on with the element that had this index in the frame `epoch`, if
+    /// that was the last one and the index is next. Returns whether it is.
+    pub(super) fn keep(&mut self, epoch: u32, index: usize) -> bool {
+        let is_next =
+            index == self.len && index < self.staged.len() && epoch.wrapping_add(1) == self.epoch;
+        self.len += usize::from(is_next);
+        is_next
+    }
+
+    pub(super) fn is_flushed(&self) -> bool {
+        self.uploaded == self.len
+    }
+
+    /// Whether the next flush writes to the buffer.
+    pub(super) fn has_appended(&self) -> bool {
+        !self.appended.is_empty()
     }
 
     fn staged_bytes(&self) -> u64 {
-        self.staged.len() as u64 * Self::STRIDE
+        self.len as u64 * Self::STRIDE
     }
 
     fn create_buffer(&self, device: &wgpu::Device, size: u64, frame: u64) -> FrameBufferEntry {
@@ -79,7 +152,7 @@ impl<T: bytemuck::Pod> FrameStream<T> {
         uploader: &mut FrameStreamUploader<'_>,
         frame: u64,
     ) -> Option<bool> {
-        if self.uploaded == self.staged.len() {
+        if self.is_flushed() {
             return Some(false);
         }
         let needed = self.staged_bytes();
@@ -107,21 +180,23 @@ impl<T: bytemuck::Pod> FrameStream<T> {
             // alive; destroying it here would invalidate them. Drop the handle
             // and re-upload the whole frame into the new buffer.
             self.buffer = Some(self.create_buffer(device, size.min(max_size), frame));
-            self.uploaded = 0;
+            self.appended = 0..self.len;
             replaced = true;
         }
         let entry = self.buffer.as_mut()?;
-        let offset = self.uploaded as u64 * Self::STRIDE;
-        uploader.write(
-            &entry.buffer,
-            offset,
-            bytemuck::cast_slice(&self.staged[self.uploaded..]),
-        );
+        let appended = std::mem::replace(&mut self.appended, 0..0);
+        if !appended.is_empty() {
+            uploader.write(
+                &entry.buffer,
+                appended.start as u64 * Self::STRIDE,
+                bytemuck::cast_slice(&self.staged[appended]),
+            );
+        }
         entry.last_used_frame = frame;
         if needed.saturating_mul(2) > entry.size {
             entry.last_high_usage_frame = frame;
         }
-        self.uploaded = self.staged.len();
+        self.uploaded = self.len;
         Some(replaced)
     }
 
@@ -146,6 +221,7 @@ impl<T: bytemuck::Pod> FrameStream<T> {
             if let Some(entry) = self.buffer.take() {
                 entry.buffer.destroy();
             }
+            self.forget();
             self.staged = Vec::new();
             return true;
         }
@@ -165,6 +241,7 @@ impl<T: bytemuck::Pod> FrameStream<T> {
         if let Some(old) = self.buffer.replace(replacement) {
             old.buffer.destroy();
         }
+        self.forget();
         self.staged
             .shrink_to((new_size / Self::STRIDE).try_into().unwrap_or(usize::MAX));
         true
@@ -174,8 +251,8 @@ impl<T: bytemuck::Pod> FrameStream<T> {
         if let Some(entry) = self.buffer.take() {
             entry.buffer.destroy();
         }
+        self.forget();
         self.staged = Vec::new();
-        self.uploaded = 0;
     }
 }
 

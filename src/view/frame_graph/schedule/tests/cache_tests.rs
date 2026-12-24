@@ -118,16 +118,18 @@ fn a_reader_between_two_draws_splits_a_target_whose_list_is_unchanged() {
     let child = scene.transient(color_desc());
     let composite = ListEntry::Composite {
         child: CHILD,
-        work: draw(1, None, None),
+        work: Box::new(draw(1, None, None)),
     };
     let entries = vec![
-        ListEntry::Command(draw(0, None, None)),
+        ListEntry::Command(Box::new(draw(0, None, None))),
         composite,
-        ListEntry::Command(draw(2, None, None)),
+        ListEntry::Command(Box::new(draw(2, None, None))),
     ];
     scene.target(ROOT, root, None, entries);
-    let plain = ListEntry::Command(draw(3, None, None));
-    let reader = ListEntry::Command(draw(3, None, None).reads(root, ResourceUsage::SampledRead));
+    let plain = ListEntry::Command(Box::new(draw(3, None, None)));
+    let reader = ListEntry::Command(Box::new(
+        draw(3, None, None).reads(root, ResourceUsage::SampledRead),
+    ));
     scene.target(CHILD, child, None, vec![plain.clone()]);
     scene.sequence(vec![
         SequenceItem::Target(ROOT),
@@ -244,7 +246,7 @@ fn work_does_not_grow_with_what_is_unchanged_or_plain() {
     let mut last_id = 0;
     let mut plain = || {
         last_id += 1;
-        ListEntry::Command(draw(last_id, None, None).requested())
+        ListEntry::Command(Box::new(draw(last_id, None, None).requested()))
     };
     for target in 0..TARGETS {
         let color = scene.transient(color_desc());

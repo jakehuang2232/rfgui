@@ -82,8 +82,8 @@ fn later_flushes_upload_only_the_tail_until_growth_replaces_the_buffer() -> Resu
         );
     });
     assert_eq!(work.rect_instance_uploads, 1);
-    let (staged, uploaded, buffer) = viewport.rect_instance_stream_for_test();
-    assert_eq!((staged, uploaded), (2, 2));
+    let (len, is_flushed, buffer) = viewport.rect_instance_stream_for_test();
+    assert_eq!((len, is_flushed), (2, true));
     assert_eq!(buffer.as_ref(), Some(&first));
     assert_eq!(
         viewport.rect_bind_group(7, &layout, false).as_ref(),
@@ -99,8 +99,8 @@ fn later_flushes_upload_only_the_tail_until_growth_replaces_the_buffer() -> Resu
         assert!(viewport.flush_rect_instance_uploads());
     });
     assert_eq!(work.rect_instance_uploads, 1);
-    let (staged, uploaded, grown) = viewport.rect_instance_stream_for_test();
-    assert_eq!((staged, uploaded), (capacity * 5, capacity * 5));
+    let (len, is_flushed, grown) = viewport.rect_instance_stream_for_test();
+    assert_eq!((len, is_flushed), (capacity * 5, true));
     let grown = grown.expect("grown instance storage");
     assert_ne!(grown, first);
     assert_eq!(grown.size(), RECT_INSTANCE_BUFFER_INITIAL_CAPACITY * 8);
@@ -120,8 +120,8 @@ fn later_flushes_upload_only_the_tail_until_growth_replaces_the_buffer() -> Resu
         4,
         wgpu::TextureFormat::Rgba8Unorm,
     )?;
-    let (staged, uploaded, buffer) = viewport.rect_instance_stream_for_test();
-    assert_eq!((staged, uploaded), (0, 0));
+    let (len, _, buffer) = viewport.rect_instance_stream_for_test();
+    assert_eq!(len, 0);
     assert_eq!(buffer.as_ref(), Some(&grown));
     assert_eq!(viewport.push_rect_instance(instance), 0);
     assert!(viewport.flush_rect_instance_uploads());
@@ -137,5 +137,72 @@ fn later_flushes_upload_only_the_tail_until_growth_replaces_the_buffer() -> Resu
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|error| format!("GPU wait failed: {error:?}"))?;
+    Ok(())
+}
+
+/// The buffer is read back, since a wrong upload shows nowhere else.
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn kept_instances_stay_in_the_buffer_and_the_others_are_uploaded() -> Result<(), String> {
+    let (_instance, device, queue) = request_gpu()?;
+    let mut stream = FrameStream::<u32>::new("kept elements", 16, wgpu::BufferUsages::COPY_SRC);
+    let mut belt = wgpu::util::StagingBelt::new(device.clone(), 256);
+    let mut last: Vec<u32> = Vec::new();
+    // The third frame has more than the buffer holds, the fifth fewer.
+    let frames: [&[u32]; 5] = [
+        &[1, 2, 3, 4],
+        &[1, 9, 3, 4],
+        &[1, 9, 5, 4, 6, 7],
+        &[1, 9, 5, 4, 6, 7],
+        &[1, 8],
+    ];
+    for (frame, elements) in frames.into_iter().enumerate() {
+        let epoch = stream.epoch();
+        stream.restart();
+        for (index, &element) in elements.iter().enumerate() {
+            let is_same = last.get(index) == Some(&element);
+            assert_eq!(is_same && stream.keep(epoch, index), is_same);
+            if !is_same {
+                stream.push(element);
+            }
+        }
+        assert!(!stream.keep(epoch, 0));
+        assert!(!stream.keep(epoch.wrapping_sub(1), stream.len()));
+        assert_eq!(stream.has_appended(), last != elements);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut uploader = FrameStreamUploader {
+            staging_belt: &mut belt,
+            encoder: &mut encoder,
+        };
+        stream
+            .flush(&device, &mut uploader, frame as u64)
+            .ok_or("the elements do not fit")?;
+        let size = elements.len() as u64 * 4;
+        let copy = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let buffer = stream.ensure_buffer(&device, frame as u64);
+        encoder.copy_buffer_to_buffer(&buffer, 0, &copy, 0, size);
+        belt.finish();
+        queue.submit([encoder.finish()]);
+        belt.recall();
+        copy.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| format!("GPU wait failed: {error:?}"))?;
+        let mapped = copy
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| format!("mapping failed: {error:?}"))?;
+        assert_eq!(bytemuck::cast_slice::<_, u32>(&mapped), elements);
+        last = elements.to_vec();
+    }
+    // Those that are lost do not come back.
+    let epoch = stream.epoch();
+    stream.forget();
+    assert!(!stream.keep(epoch, 0));
     Ok(())
 }

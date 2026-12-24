@@ -11,7 +11,7 @@ use super::outline::{Outline, ResourceInfo};
 use crate::view::frame_graph::TextureDesc;
 use crate::view::frame_graph::frame_graph::{
     ColorAlphaEffect, CopyConversion, PassKind, PersistentTextureKey, ResourceKind,
-    ResourceLifetime, ResourceUsage, SurfaceDesc,
+    ResourceLifetime, ResourceUsage, SurfaceDesc, TextureAspectState,
 };
 
 /// Names a resource. The caller assigns the number of a declared resource;
@@ -97,12 +97,20 @@ pub(crate) struct TargetClear {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ListEntry {
-    Command(Work),
+    /// Drawing that uses nothing but the target, with this access to its
+    /// depth and stencil, and that is described like any built-in command
+    /// otherwise: it has the permits to merge and to be ordered by resources,
+    /// and no side effects. Most entries are, so they are kept short.
+    Plain {
+        depth: Option<TextureAspectState>,
+        stencil: Option<TextureAspectState>,
+    },
+    Command(Box<Work>),
     /// `work` draws the finished `child` target. The read of the child's
     /// color is implied. A child may be composited more than once.
     Composite {
         child: TargetId,
-        work: Work,
+        work: Box<Work>,
     },
     Clear(TargetClear),
 }

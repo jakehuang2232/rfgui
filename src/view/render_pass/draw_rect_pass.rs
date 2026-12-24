@@ -11,8 +11,11 @@ use crate::view::render_pass::render_target::{
     resolve_graphics_pass_scissor_to_target_physical,
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
+use crate::view::viewport::RectTargetId;
 use rustc_hash::FxHashSet;
+use std::cell::Cell;
 use std::num::NonZeroU64;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GradientKindGpu {
@@ -154,6 +157,18 @@ pub(crate) struct RunRect {
     pub(crate) opaque_depth_order: Option<u32>,
     /// Follows from the rest, once asked for.
     pipeline_state: std::cell::OnceCell<RectPipelineState>,
+    /// Where it was drawn from last, unless it has to be staged anew anyway.
+    staged: Cell<Option<StagedRect>>,
+}
+
+/// An instance in the viewport's array, and what it was made for.
+#[derive(Clone, Copy)]
+struct StagedRect {
+    /// Of the array.
+    epoch: u32,
+    target: RectTargetId,
+    instance: u32,
+    scissor: [u32; 4],
 }
 
 /// The shader and fixed-function state one rectangle draws with.
@@ -183,15 +198,30 @@ pub(crate) struct PreparedRectPipeline {
     pub(crate) uses_gradient_stops: bool,
 }
 
-/// What recording one rectangle needs beyond its pipeline: the dynamic state
-/// and this rectangle's index into the frame's instance array.
+/// What recording rectangles needs beyond their pipeline: the dynamic state
+/// and where they are in the frame's instance array.
 pub(crate) struct PreparedRectDraw {
     /// Index into the run's prepared pipelines.
     pub(crate) pipeline: usize,
     pub(crate) stencil_reference: Option<u32>,
     /// Target-physical scissor `[x, y, width, height]`.
     pub(crate) scissor: [u32; 4],
-    pub(crate) instance: u32,
+    pub(crate) instances: Range<u32>,
+}
+
+impl PreparedRectDraw {
+    /// Draws `next` along with this if one instanced draw can. Returns whether
+    /// it does.
+    pub(crate) fn try_extend(&mut self, next: &Self) -> bool {
+        let continues = self.instances.end == next.instances.start
+            && self.pipeline == next.pipeline
+            && self.scissor == next.scissor
+            && self.stencil_reference == next.stencil_reference;
+        if continues {
+            self.instances.end = next.instances.end;
+        }
+        continues
+    }
 }
 
 #[cfg(test)]
@@ -509,9 +539,7 @@ impl DrawRectPass {
     /// `depth_order`: a later order draws nearer.
     pub fn set_opaque_depth_order(&mut self, depth_order: u32) {
         self.opaque_depth_order = Some(depth_order);
-        let clamped_order = depth_order.min(OPAQUE_RECT_DEPTH_BUCKETS.saturating_sub(1));
-        let t = (clamped_order as f32 + 0.5) / OPAQUE_RECT_DEPTH_BUCKETS as f32;
-        self.params.depth = (1.0 - t).clamp(0.0, 1.0);
+        self.params.depth = opaque_depth(depth_order);
     }
 
     pub(crate) fn into_run_rect(self) -> RunRect {
@@ -524,8 +552,15 @@ impl DrawRectPass {
             render_mode: self.render_mode,
             opaque_depth_order: self.opaque_depth_order,
             pipeline_state: std::cell::OnceCell::new(),
+            staged: Cell::new(None),
         }
     }
+}
+
+fn opaque_depth(order: u32) -> f32 {
+    let clamped_order = order.min(OPAQUE_RECT_DEPTH_BUCKETS.saturating_sub(1));
+    let t = (clamped_order as f32 + 0.5) / OPAQUE_RECT_DEPTH_BUCKETS as f32;
+    (1.0 - t).clamp(0.0, 1.0)
 }
 
 impl RectRunPass {
@@ -566,6 +601,15 @@ impl RunRect {
         {
             self.stencil_mode = RectStencilMode::Test { clip_id };
             self.pipeline_state.take();
+        }
+    }
+
+    /// Changes the order of a rectangle that has one already.
+    pub(crate) fn set_opaque_depth_order(&mut self, depth_order: u32) {
+        if self.opaque_depth_order != Some(depth_order) {
+            self.opaque_depth_order = Some(depth_order);
+            self.params.depth = opaque_depth(depth_order);
+            self.staged.set(None);
         }
     }
 
@@ -617,6 +661,55 @@ impl RunRect {
     pub(crate) fn batch_state(&self) -> (u64, Option<u8>) {
         let state = self.pipeline_state();
         (state.layout_key, state.stencil_reference)
+    }
+
+    /// Like [`Self::prepare`], but only if the instance the last frame staged
+    /// for the same target can stay where it is.
+    pub(crate) fn prepare_again(
+        &self,
+        ctx: &mut PrepareContext<'_, '_>,
+        (target, target_id): (&DrawTarget, RectTargetId),
+        device: Option<&wgpu::Device>,
+        pipelines: &mut Vec<PreparedRectPipeline>,
+    ) -> Option<PreparedRect> {
+        let staged = self.staged.get()?;
+        let StagedRect {
+            epoch, instance, ..
+        } = staged;
+        if staged.target != target_id || !ctx.viewport.keep_rect_instance(epoch, instance) {
+            return None;
+        }
+        self.staged.set(Some(StagedRect {
+            epoch: ctx.viewport.rect_instance_epoch(),
+            ..staged
+        }));
+        let draw = PreparedRectDraw {
+            pipeline: self.pipeline_index(ctx, target, device?, pipelines),
+            stencil_reference: self.pipeline_state().stencil_reference.map(u32::from),
+            scissor: staged.scissor,
+            instances: instance..instance + 1,
+        };
+        Some(PreparedRect::Draw(draw))
+    }
+
+    /// Notes where [`Self::prepare`] staged the rectangle for `target`.
+    pub(crate) fn note_staged(
+        &self,
+        ctx: &PrepareContext<'_, '_>,
+        target: RectTargetId,
+        prepared: &PreparedRect,
+    ) {
+        // Where the stops of a gradient are is up to the frame.
+        let has_gradient = self.params.gradient.is_some() || self.params.border_gradient.is_some();
+        self.staged.set(match prepared {
+            PreparedRect::Draw(draw) if !has_gradient => Some(StagedRect {
+                epoch: ctx.viewport.rect_instance_epoch(),
+                target,
+                instance: draw.instances.start,
+                scissor: draw.scissor,
+            }),
+            PreparedRect::Draw(_) | PreparedRect::Empty => None,
+        });
     }
 
     /// Resolves this rectangle for the frame: appends its instance (and any
@@ -725,39 +818,7 @@ impl RunRect {
             }
         }
 
-        let RectPipelineState {
-            variant,
-            stencil_class,
-            stencil_reference,
-            shape,
-            layout_key,
-        } = self.pipeline_state();
-        // Format and sample count belong to the target, so within a run the
-        // key alone names the pipeline.
-        let pipeline = match pipelines
-            .iter()
-            .position(|prepared| prepared.layout_key == layout_key)
-        {
-            Some(index) => index,
-            None => {
-                let (pipeline, bind_group_layout) = self.draw_rect_resources(
-                    ctx,
-                    target,
-                    device,
-                    variant,
-                    stencil_class,
-                    shape,
-                    layout_key,
-                );
-                pipelines.push(PreparedRectPipeline {
-                    pipeline,
-                    bind_group_layout,
-                    layout_key,
-                    uses_gradient_stops: shape.has_gradient || shape.has_border_gradient,
-                });
-                pipelines.len() - 1
-            }
-        };
+        let pipeline = self.pipeline_index(ctx, target, device, pipelines);
         let scissor = resolve_graphics_pass_scissor_to_target_physical(
             scale,
             self.pass_context.scissor_rect,
@@ -769,10 +830,51 @@ impl RunRect {
         let instance = ctx.viewport.push_rect_instance(instance);
         Some(PreparedRect::Draw(PreparedRectDraw {
             pipeline,
-            stencil_reference: stencil_reference.map(u32::from),
+            stencil_reference: self.pipeline_state().stencil_reference.map(u32::from),
             scissor,
-            instance,
+            instances: instance..instance + 1,
         }))
+    }
+
+    /// Which of a run's `pipelines` draws this rectangle, after adding it if
+    /// it is not there.
+    fn pipeline_index(
+        &self,
+        ctx: &mut PrepareContext<'_, '_>,
+        target: &DrawTarget,
+        device: &wgpu::Device,
+        pipelines: &mut Vec<PreparedRectPipeline>,
+    ) -> usize {
+        let RectPipelineState {
+            variant,
+            stencil_class,
+            shape,
+            layout_key,
+            ..
+        } = self.pipeline_state();
+        // Format and sample count belong to the target, so within a run the
+        // key alone names the pipeline.
+        let known = pipelines
+            .iter()
+            .position(|prepared| prepared.layout_key == layout_key);
+        known.unwrap_or_else(|| {
+            let (pipeline, bind_group_layout) = self.draw_rect_resources(
+                ctx,
+                target,
+                device,
+                variant,
+                stencil_class,
+                shape,
+                layout_key,
+            );
+            pipelines.push(PreparedRectPipeline {
+                pipeline,
+                bind_group_layout,
+                layout_key,
+                uses_gradient_stops: shape.has_gradient || shape.has_border_gradient,
+            });
+            pipelines.len() - 1
+        })
     }
 
     /// The cached pipeline and bind group layout for `layout_key` on
@@ -947,7 +1049,7 @@ impl GraphicsPass for RectRunPass {
         for index in 0..self.rects.len() {
             match self.prepared.get(index) {
                 Some(Some(PreparedRect::Draw(draw))) => {
-                    if !ctx.draw_rect_instance(&self.pipelines[draw.pipeline], draw) {
+                    if !ctx.draw_rect_instances(&self.pipelines[draw.pipeline], draw) {
                         ctx.mark_execution_failed();
                         return;
                     }

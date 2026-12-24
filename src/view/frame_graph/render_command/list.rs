@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
@@ -12,7 +14,7 @@ use super::*;
 #[cfg(test)]
 use crate::view::frame_graph::execution_failure_test_support::{Stage, enter};
 use crate::view::frame_graph::frame_graph::panic_message;
-use crate::view::frame_graph::schedule::input::TargetId;
+use crate::view::frame_graph::schedule::input::{ListEntry, TargetClear, TargetId};
 use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RunRect};
 use crate::view::render_pass::texture_composite_pass::{PreparedComposite, TextureCompositePass};
 
@@ -32,6 +34,32 @@ pub(crate) struct CommandList {
     composites: Vec<TextureCompositePass>,
     layers: Vec<DrawCompositeLayer>,
     next_opaque_depth_order: u32,
+    /// Opaque rectangles came or went without the later ones moving up.
+    is_misnumbered: bool,
+    /// Holds every command that was drawn into it.
+    pub(crate) is_whole: bool,
+    /// Which commands may have a defect: all, or only those at `replaced`.
+    is_checked: bool,
+    replaced: Vec<usize>,
+    /// How the scheduler sees the list, as long as that stays the same.
+    pub(crate) entries: Cell<Option<ListEntries>>,
+    revision: Option<Revision>,
+}
+
+/// A list as the scheduler sees it, and what else that depends on.
+pub(crate) struct ListEntries {
+    pub(crate) clear: TargetClear,
+    /// Not about the graph the list is in.
+    pub(crate) is_lasting: bool,
+    pub(crate) entries: Rc<[ListEntry]>,
+}
+
+/// Drawing takes the place of commands, instead of adding to the list.
+struct Revision {
+    /// The commands not replaced yet.
+    left: Range<usize>,
+    /// Every command so far is of the kind of the one it replaced.
+    fits: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +75,24 @@ enum Kind {
     Text,
     TextureComposite,
     CompositeLayer,
+}
+
+/// Of parameters, in the array of their kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    End,
+    /// Of others, which they replace.
+    Of(usize),
+    /// There is no command to replace.
+    Nowhere,
+}
+
+fn put<T>(array: &mut Vec<T>, place: Place, params: T) {
+    match place {
+        Place::End => array.push(params),
+        Place::Of(index) => array[index] = params,
+        Place::Nowhere => {}
+    }
 }
 
 /// Consecutive commands of one kind that were prepared together.
@@ -93,49 +139,164 @@ macro_rules! with_kind {
 }
 
 impl CommandList {
-    /// `rects` is empty, and spares growing an array anew.
-    pub(crate) fn new(color: TextureHandle, clear: [f64; 4], rects: Vec<RunRect>) -> Self {
+    pub(crate) fn new(color: TextureHandle, clear: [f64; 4]) -> Self {
         Self {
             color,
             clear,
             depth_stencil: None,
             commands: Vec::new(),
-            rects,
+            rects: Vec::new(),
             texts: Vec::new(),
             composites: Vec::new(),
             layers: Vec::new(),
             next_opaque_depth_order: 0,
+            is_misnumbered: false,
+            is_whole: true,
+            is_checked: false,
+            replaced: Vec::new(),
+            entries: Cell::new(None),
+            revision: None,
+        }
+    }
+
+    /// Goes on with the commands `last` had when a graph took it apart. What
+    /// they name of that graph has to be revised.
+    pub(crate) fn resume(&mut self, last: Self) {
+        *self = Self {
+            color: self.color,
+            clear: self.clear,
+            depth_stencil: None,
+            ..last
+        };
+    }
+
+    /// Removes the commands. The arrays stay, which spares growing them anew.
+    pub(crate) fn clear(&mut self) {
+        self.commands.clear();
+        self.rects.clear();
+        self.texts.clear();
+        self.composites.clear();
+        self.layers.clear();
+        self.next_opaque_depth_order = 0;
+        self.is_misnumbered = false;
+        self.is_whole = true;
+        self.is_checked = false;
+        self.replaced.clear();
+        self.entries.take();
+        self.revision = None;
+    }
+
+    /// Frees what the arrays have too much of for the commands there are.
+    pub(crate) fn trim(&mut self) {
+        fn trim<T>(array: &mut Vec<T>) {
+            if array.len() < array.capacity() / 4 {
+                array.shrink_to(array.len() * 2);
+            }
+        }
+        trim(&mut self.commands);
+        trim(&mut self.rects);
+        trim(&mut self.texts);
+        trim(&mut self.composites);
+        trim(&mut self.layers);
+    }
+
+    /// Has the commands drawn from now on replace those at `positions`.
+    pub(crate) fn begin_revision(&mut self, positions: Range<usize>) {
+        self.revision = Some(Revision {
+            left: positions,
+            fits: true,
+        });
+    }
+
+    /// Returns whether as many commands of the same kinds were drawn. If not,
+    /// the list is of no use until it is cleared.
+    pub(crate) fn end_revision(&mut self) -> bool {
+        let revision = self.revision.take();
+        revision.is_some_and(|revision| revision.fits && revision.left.is_empty())
+    }
+
+    /// Numbers the opaque rectangles as drawing the list anew would. Needed
+    /// once revisions are over.
+    pub(crate) fn number_opaque_rects(&mut self) {
+        if !std::mem::take(&mut self.is_misnumbered) {
+            return;
+        }
+        self.next_opaque_depth_order = 0;
+        let rects = self.rects.iter_mut();
+        for rect in rects.filter(|rect| rect.opaque_depth_order.is_some()) {
+            rect.set_opaque_depth_order(self.next_opaque_depth_order);
+            self.next_opaque_depth_order = self.next_opaque_depth_order.saturating_add(1);
         }
     }
 
     pub(crate) fn draw_rect(&mut self, mut rect: DrawRectPass) {
+        if self.revision.is_some() {
+            return self.replace_rect(rect);
+        }
         if rect.is_opaque_candidate() {
             rect.set_opaque_depth_order(self.next_opaque_depth_order);
             self.next_opaque_depth_order = self.next_opaque_depth_order.saturating_add(1);
         }
         let mut rect = rect.into_run_rect();
         rect.inherit_stencil_clip_if_needed();
+        self.place(Kind::Rect);
         self.rects.push(rect);
-        self.push(Kind::Rect, self.rects.len() - 1);
+    }
+
+    fn replace_rect(&mut self, mut rect: DrawRectPass) {
+        let Place::Of(index) = self.place(Kind::Rect) else {
+            return;
+        };
+        let order = self.rects[index].opaque_depth_order;
+        let is_opaque = rect.is_opaque_candidate();
+        self.is_misnumbered |= order.is_some() != is_opaque;
+        if is_opaque {
+            rect.set_opaque_depth_order(order.unwrap_or_default());
+        }
+        let mut rect = rect.into_run_rect();
+        rect.inherit_stencil_clip_if_needed();
+        if Rects::access(&self.rects[index]) != Rects::access(&rect) {
+            self.entries.take();
+        }
+        self.rects[index] = rect;
     }
 
     pub(crate) fn draw_text(&mut self, text: DrawText) {
-        self.texts.push(text);
-        self.push(Kind::Text, self.texts.len() - 1);
+        let place = self.place(Kind::Text);
+        put(&mut self.texts, place, text);
     }
 
     pub(crate) fn draw_texture(&mut self, composite: TextureCompositePass) {
-        self.composites.push(composite);
-        self.push(Kind::TextureComposite, self.composites.len() - 1);
+        let place = self.place(Kind::TextureComposite);
+        put(&mut self.composites, place, composite);
     }
 
     pub(crate) fn draw_layer(&mut self, layer: DrawCompositeLayer) {
-        self.layers.push(layer);
-        self.push(Kind::CompositeLayer, self.layers.len() - 1);
+        let place = self.place(Kind::CompositeLayer);
+        put(&mut self.layers, place, layer);
     }
 
-    fn push(&mut self, kind: Kind, index: usize) {
-        self.commands.push(Command { kind, index });
+    /// Where the parameters of the next command go. Unless it replaces one, a
+    /// new command is there for them already.
+    fn place(&mut self, kind: Kind) -> Place {
+        let Some(revision) = &mut self.revision else {
+            let index = with_kind!(self, kind, |_K, params| params.len());
+            self.commands.push(Command { kind, index });
+            // Until it was checked there are no entries either.
+            if std::mem::take(&mut self.is_checked) {
+                self.entries.take();
+            }
+            return Place::End;
+        };
+        let position = revision.left.next();
+        self.replaced.extend(position);
+        match position.and_then(|position| self.commands.get(position)) {
+            Some(command) if command.kind == kind => Place::Of(command.index),
+            _ => {
+                revision.fits = false;
+                Place::Nowhere
+            }
+        }
     }
 
     /// Commands still in the list. Positions shift when one is removed.
@@ -143,8 +304,29 @@ impl CommandList {
         self.commands.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn rect(&self, position: usize) -> Option<&RunRect> {
+        let Command { kind, index } = self.commands[position];
+        (kind == Kind::Rect).then(|| &self.rects[index])
+    }
+
     pub(crate) fn name(&self, position: usize) -> &'static str {
         with_kind!(self, self.commands[position].kind, |K, _params| K::NAME)
+    }
+
+    /// For a command that uses nothing but its target, the access it needs to
+    /// depth and stencil. The scheduler can do without the rest of what
+    /// [`Self::describe`] returns.
+    pub(crate) fn plain_access(
+        &self,
+        position: usize,
+    ) -> Option<(TextureAspectState, TextureAspectState)> {
+        let Command { kind, index } = self.commands[position];
+        match kind {
+            Kind::Rect => Some(Rects::access(&self.rects[index])),
+            Kind::Text => Some(Texts::access(&self.texts[index])),
+            Kind::TextureComposite | Kind::CompositeLayer => None,
+        }
     }
 
     pub(crate) fn describe(&self, position: usize) -> RenderCommandDesc {
@@ -204,7 +386,29 @@ impl CommandList {
         let before = self.len();
         let mut reasons = reasons.into_iter();
         self.commands.retain(|_| reasons.next().flatten().is_none());
-        self.len() != before
+        let any = self.len() != before;
+        self.is_whole &= !any;
+        self.entries.take();
+        any
+    }
+
+    /// Like [`Self::leave_out`], for commands with a [defect](Self::defect).
+    pub(crate) fn leave_out_defects(
+        &mut self,
+        viewport: &mut Viewport,
+        textures: &[TextureDesc],
+        targets: &FxHashMap<TextureHandle, TargetId>,
+    ) -> bool {
+        let replaced = std::mem::take(&mut self.replaced);
+        let defect = |list: &Self, position| list.defect(position, textures, targets);
+        if std::mem::replace(&mut self.is_checked, true)
+            && replaced
+                .iter()
+                .all(|&position| defect(self, position).is_none())
+        {
+            return false;
+        }
+        self.leave_out(viewport, defect)
     }
 
     /// Why a command cannot be drawn, whatever else the graph contains.

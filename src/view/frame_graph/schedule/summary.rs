@@ -50,9 +50,8 @@ impl ListSummary {
     pub(super) fn of(entries: &[ListEntry]) -> Self {
         let mut runs: Vec<Run> = Vec::new();
         for (position, entry) in entries.iter().enumerate() {
-            if let (Some(Run::Drawing(drawing)), ListEntry::Command(work)) =
-                (runs.last_mut(), entry)
-                && drawing.extend_with(work)
+            if let Some(Run::Drawing(drawing)) = runs.last_mut()
+                && drawing.extend_with(entry)
             {
                 continue;
             }
@@ -66,6 +65,13 @@ impl Run {
     pub(super) fn starting_with(position: usize, entry: &ListEntry) -> Self {
         let (work, child) = match entry {
             ListEntry::Clear(clear) => return Self::Drawing(Drawing::clear(position, clear)),
+            &ListEntry::Plain { depth, stencil } => {
+                return Self::Drawing(Drawing {
+                    depth,
+                    stencil,
+                    ..Drawing::plain(position)
+                });
+            }
             ListEntry::Command(work) => (work, None),
             ListEntry::Composite { child, work } => (work, Some(*child)),
         };
@@ -88,19 +94,26 @@ impl Run {
 }
 
 impl Drawing {
+    fn plain(position: usize) -> Self {
+        Self {
+            entries: position..position + 1,
+            cleared: None,
+            depth: None,
+            stencil: None,
+            traits: PassTraits::PLAIN,
+            dropped_permits: Vec::new(),
+            first: None,
+        }
+    }
+
     fn clear(position: usize, clear: &TargetClear) -> Self {
         let mut cleared = Aspects::empty();
         cleared.set(Aspects::COLOR, clear.color.is_some());
         cleared.set(Aspects::DEPTH, clear.depth.is_some());
         cleared.set(Aspects::STENCIL, clear.stencil.is_some());
         Self {
-            entries: position..position + 1,
             cleared: Some(cleared),
-            depth: None,
-            stencil: None,
-            traits: PassTraits::CLEAR,
-            dropped_permits: Vec::new(),
-            first: None,
+            ..Self::plain(position)
         }
     }
 
@@ -116,15 +129,33 @@ impl Drawing {
         )
     }
 
-    /// Adds the command after the run, or returns false if it may end up in
+    /// Adds the entry after the run, or returns false if it may end up in
     /// another pass.
-    fn extend_with(&mut self, work: &Work) -> bool {
+    fn extend_with(&mut self, entry: &ListEntry) -> bool {
+        let work = match entry {
+            &ListEntry::Plain { depth, stencil } => {
+                return self.extend(depth, stencil, &PassTraits::PLAIN);
+            }
+            ListEntry::Command(work) => work,
+            ListEntry::Composite { .. } | ListEntry::Clear(_) => return false,
+        };
         let CommandTarget::Inherited { depth, stencil } = work.desc.resources.target else {
             return false;
         };
-        let traits = PassTraits::of(work);
-        if !is_plain(work)
-            || !traits.mergeable
+        if !is_plain(work) || !self.extend(depth, stencil, &PassTraits::of(work)) {
+            return false;
+        }
+        self.dropped_permits.extend(dropped_permits(work));
+        true
+    }
+
+    fn extend(
+        &mut self,
+        depth: Option<TextureAspectState>,
+        stencil: Option<TextureAspectState>,
+        traits: &PassTraits,
+    ) -> bool {
+        if !traits.mergeable
             || !self.traits.mergeable
             || self.aspects() != (depth.is_some(), stencil.is_some())
         {
@@ -136,8 +167,7 @@ impl Drawing {
                 *access = added;
             }
         }
-        self.traits.include(&traits);
-        self.dropped_permits.extend(dropped_permits(work));
+        self.traits.include(traits);
         true
     }
 }

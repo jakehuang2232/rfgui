@@ -54,6 +54,7 @@ mod lifecycle;
 #[cfg(test)]
 mod modal_tests;
 mod rect_instances;
+pub(crate) use rect_instances::RectTargetId;
 mod render;
 #[cfg(test)]
 mod runtime_isolation_tests;
@@ -410,7 +411,7 @@ struct FrameRuntime {
     drawn_persistent_textures: Vec<(crate::view::frame_graph::PersistentTextureKey, TextureDesc)>,
     /// Holds no GPU objects, so releasing the GPU caches leaves it alone.
     scheduled_cache: crate::view::frame_graph::ScheduledCache,
-    rect_buffers: crate::view::frame_graph::render_command::RectBuffers,
+    drawn_lists: crate::view::frame_graph::scene::targets::drawn_lists::DrawnLists,
     debug_overlay_vertices: Vec<super::render_pass::debug_overlay_pass::DebugOverlayVertex>,
     debug_overlay_indices: Vec<u32>,
     last_retained_auto_debug: Option<crate::view::debug::DebugRetainedAutoCaptureInput>,
@@ -479,7 +480,7 @@ impl FrameRuntime {
             #[cfg(any(test, feature = "renderer-test-support"))]
             drawn_persistent_textures: Vec::new(),
             scheduled_cache: crate::view::frame_graph::ScheduledCache::default(),
-            rect_buffers: Default::default(),
+            drawn_lists: Default::default(),
             debug_overlay_vertices: Vec::new(),
             debug_overlay_indices: Vec::new(),
             last_retained_auto_debug: None,

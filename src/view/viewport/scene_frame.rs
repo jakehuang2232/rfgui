@@ -10,6 +10,7 @@ use crate::view::frame_graph::scene::isolate::LayerGroup;
 use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::targets::Entry;
 use crate::view::frame_graph::scene::targets::draw::target_texture;
+use crate::view::frame_graph::scene::targets::drawn_lists::DrawnLists;
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::texture_resource::TextureHandle;
@@ -43,6 +44,10 @@ pub(super) struct RecordedPaint {
 }
 
 impl Viewport {
+    pub(crate) fn drawn_lists(&mut self) -> &mut DrawnLists {
+        &mut self.frame.drawn_lists
+    }
+
     fn scene_view(&self) -> View {
         View {
             scale: self.scale_factor,

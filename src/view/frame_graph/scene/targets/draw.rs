@@ -1,10 +1,13 @@
 //! Puts the planned targets into a graph, one command list for each.
 
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap;
 
+use super::drawn_lists::{DrawnLists, Source};
 use super::raster::Raster;
 use super::retain::{TargetTexture, TargetUse};
-use super::{Composite, Draw, DrawState, Entry, Layer, Mask, Targets};
+use super::{Composite, Draw, DrawState, Entry, EntryList, Layer, Mask, Targets};
 use crate::view::frame_graph::render_command::DrawCompositeLayer;
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::isolate::SectionKey;
@@ -29,6 +32,10 @@ const TRANSPARENT: [f64; 4] = [0.0; 4];
 
 /// What a scene's commands draw from.
 pub(crate) trait SceneCommand {
+    /// Whether it draws the same in every graph. If not, it has something for
+    /// its own in the graph it is drawn into.
+    fn is_self_contained(&self) -> bool;
+
     fn draw(&self, graph: &mut FrameGraph, brush: &Brush);
 }
 
@@ -65,7 +72,8 @@ pub(crate) fn target_texture(raster: &Raster, format: wgpu::TextureFormat) -> Te
 }
 
 /// Fills a list for every target that `uses`, one for each of them, has
-/// drawn, and `root` with what the root target shows.
+/// drawn, and `root` with what the root target shows. The lists go on from
+/// those of the last frame in `drawn`, as far as they are the same.
 pub(crate) fn draw<C: SceneCommand>(
     graph: &mut FrameGraph,
     scene: &Scene<C>,
@@ -73,6 +81,7 @@ pub(crate) fn draw<C: SceneCommand>(
     view: &View,
     root: TargetId,
     format: wgpu::TextureFormat,
+    drawn: &mut DrawnLists,
 ) {
     let mut drawer = Drawer {
         graph,
@@ -104,14 +113,14 @@ pub(crate) fn draw<C: SceneCommand>(
                 scale: raster.scale,
             };
             let list = drawer.graph.add_target(texture, TRANSPARENT);
-            drawer.entries(&target.entries, list, surface);
+            drawer.list(drawn, Some(target.key), &target.entries, list, surface);
         }
     }
     let surface = Surface {
         size: view.target_size,
         scale: view.scale,
     };
-    drawer.entries(&targets.root, root, surface);
+    drawer.list(drawn, None, &targets.root, root, surface);
 }
 
 struct Drawer<'a, C> {
@@ -122,8 +131,8 @@ struct Drawer<'a, C> {
     textures: FxHashMap<SectionKey, TextureHandle>,
 }
 
-#[derive(Clone, Copy)]
-struct Surface {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Surface {
     size: [u32; 2],
     scale: f32,
 }
@@ -145,25 +154,94 @@ impl From<TargetTexture> for PersistentTextureKey {
 }
 
 impl<C: SceneCommand> Drawer<'_, C> {
-    fn entries(&mut self, entries: &[Entry], target: TargetId, surface: Surface) {
-        for entry in entries {
-            match entry {
-                Entry::Draw(draw) => self.command(draw, target, surface),
-                Entry::PushMask(mask) => {
-                    self.mask(mask, target, surface, DrawRectPass::set_stencil_increment);
-                }
-                Entry::PopMask(mask) => {
-                    self.mask(mask, target, surface, DrawRectPass::set_stencil_decrement);
-                }
-                Entry::Composite(composite) => self.composite(composite, target),
-                Entry::Layer(layer) => self.layer(layer, target, surface),
+    /// Fills the list of the target `key`, or of the root target.
+    fn list(
+        &mut self,
+        drawn: &mut DrawnLists,
+        key: Option<SectionKey>,
+        entries: &EntryList,
+        target: TargetId,
+        surface: Surface,
+    ) {
+        let source = match drawn.take(key) {
+            Some((last, source)) => {
+                let Some(list) = self.graph.list_mut(target) else {
+                    return;
+                };
+                list.resume(last);
+                source.and_then(|source| self.revise(source, entries, target, surface))
             }
-        }
+            None => None,
+        };
+        let source = source.unwrap_or_else(|| self.draw_all(entries, target, surface));
+        drawn.note(target, key, source);
     }
 
-    fn command(&mut self, draw: &Draw, target: TargetId, surface: Surface) {
+    fn draw_all(&mut self, entries: &EntryList, target: TargetId, surface: Surface) -> Source {
+        if let Some(list) = self.graph.list_mut(target) {
+            list.clear();
+        }
+        let mut source = Source::new(entries, surface);
+        for (index, entry) in entries.iter().enumerate() {
+            if !self.entry(entry, target, surface) {
+                source.attached.push(index);
+            }
+            let list = self.graph.list_mut(target);
+            source.ends.push(list.map_or(0, |list| list.len()));
+        }
+        source
+    }
+
+    /// Makes the list, which was drawn from `source`, what drawing it from
+    /// `entries` would. `None` if it cannot be.
+    fn revise(
+        &mut self,
+        mut source: Source,
+        entries: &EntryList,
+        target: TargetId,
+        surface: Surface,
+    ) -> Option<Source> {
+        for index in source.outdated(entries, surface)? {
+            let entry = entries.get(index)?;
+            self.graph
+                .list_mut(target)?
+                .begin_revision(source.commands(index)?);
+            let was_attached = source.attached.binary_search(&index).is_ok();
+            let is_attached = !self.entry(entry, target, surface);
+            if !self.graph.list_mut(target)?.end_revision() || is_attached != was_attached {
+                return None;
+            }
+        }
+        self.graph.list_mut(target)?.number_opaque_rects();
+        source.entries = Rc::clone(&entries.entries);
+        Some(source)
+    }
+
+    /// Returns whether the entry draws the same in every graph.
+    fn entry(&mut self, entry: &Entry, target: TargetId, surface: Surface) -> bool {
+        match entry {
+            Entry::Draw(draw) => return self.command(draw, target, surface),
+            Entry::PushMask(mask) => {
+                self.mask(mask, target, surface, DrawRectPass::set_stencil_increment);
+            }
+            Entry::PopMask(mask) => {
+                self.mask(mask, target, surface, DrawRectPass::set_stencil_decrement);
+            }
+            Entry::Composite(composite) => {
+                self.composite(composite, target);
+                return false;
+            }
+            Entry::Layer(layer) => {
+                self.layer(layer, target, surface);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn command(&mut self, draw: &Draw, target: TargetId, surface: Surface) -> bool {
         let Some(command) = self.scene.command(draw.command) else {
-            return;
+            return true;
         };
         let brush = Brush {
             target,
@@ -171,6 +249,7 @@ impl<C: SceneCommand> Drawer<'_, C> {
             state: draw.state,
         };
         command.params.draw(self.graph, &brush);
+        command.params.is_self_contained()
     }
 
     /// `count` says what becomes of the stencil inside.
@@ -246,7 +325,9 @@ impl<C: SceneCommand> Drawer<'_, C> {
             return;
         };
         let list = self.graph.add_target(texture, TRANSPARENT);
-        self.entries(&inner.entries, list, surface);
+        for entry in &inner.entries {
+            self.entry(entry, list, surface);
+        }
         let size = surface.size.map(|size| size as f32 / surface.scale);
         let pass_context = pass_context(inner.scissor, inner.stencil);
         let layer = layer(texture, [[0.0; 2], size], [0.0; 2], 1.0, pass_context);

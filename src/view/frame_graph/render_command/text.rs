@@ -50,7 +50,7 @@ impl RenderCommandKind for Texts {
     }
 
     fn describe(text: &DrawText, depth_stencil: bool) -> RenderCommandDesc {
-        let mut desc = describe_drawing(None, read_only(depth_stencil));
+        let mut desc = describe_drawing(None, depth_stencil.then(|| Self::access(text)));
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP;
         desc.bounds = Self::bounds(text);
         desc

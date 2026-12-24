@@ -204,8 +204,9 @@ impl WorkOutline {
 }
 
 impl PassTraits {
-    /// A clear is the scheduler's own work, so it carries both permits.
-    pub(super) const CLEAR: Self = Self {
+    /// Of plain drawing. A clear is the scheduler's own work, so it carries
+    /// both permits too.
+    pub(super) const PLAIN: Self = Self {
         mergeable: true,
         barrier: false,
         side_effects: SideEffects::empty(),

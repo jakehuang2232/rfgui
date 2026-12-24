@@ -1,6 +1,7 @@
 //! Describes the graph's declared passes and command lists to the scheduler.
 
 use super::*;
+use crate::view::frame_graph::render_command::ListEntries;
 use crate::view::frame_graph::schedule::command::{
     CommandResources, CommandTarget, Permits, RenderCommandDesc, ResourceRead, ResourceWrite,
     SideEffects, WriteAccess,
@@ -93,30 +94,55 @@ impl FrameGraph {
             .zip(0..)
             .map(|(list, id)| {
                 let depth_stencil = list.depth_stencil;
-                let clear = ListEntry::Clear(TargetClear {
+                let clear = TargetClear {
                     color: Some(list.clear),
                     depth: depth_stencil.map(|_| 1.0),
                     stencil: depth_stencil.map(|_| 0),
-                });
+                };
                 let commands = (0..list.len()).map(|position| {
-                    let work = Work {
+                    if let Some((depth, stencil)) = list.plain_access(position) {
+                        return ListEntry::Plain {
+                            depth: depth_stencil.map(|_| depth),
+                            stencil: depth_stencil.map(|_| stencil),
+                        };
+                    }
+                    let work = Box::new(Work {
                         id: WorkId(COMMAND_ID | u64::from(id) << 32 | position as u64),
                         kind: PassKind::Graphics,
                         desc: list.describe(position),
                         request_pending: false,
                         alpha_effect: ColorAlphaEffect::PreservesOpaque,
                         full_target_copy: None,
-                    };
+                    });
                     match list.child(position, &lists.targets_by_color) {
                         Some(child) => ListEntry::Composite { child, work },
                         None => ListEntry::Command(work),
                     }
                 });
+                let new = || {
+                    let entries = std::iter::once(ListEntry::Clear(clear)).chain(commands);
+                    Rc::<[_]>::from_iter(entries)
+                };
+                let last = list.entries.take().filter(|last| last.clear == clear);
+                let last = last.unwrap_or_else(|| {
+                    let entries = new();
+                    // Any other entry names what only this graph has.
+                    let is_plain = |entry: &_| matches!(entry, ListEntry::Plain { .. });
+                    ListEntries {
+                        clear,
+                        is_lasting: entries[1..].iter().all(is_plain),
+                        entries,
+                    }
+                });
+                let entries = Rc::clone(&last.entries);
+                if last.is_lasting {
+                    list.entries.set(Some(last));
+                }
                 TargetList {
                     id: TargetId(id),
                     color: texture(list.color),
                     depth_stencil: depth_stencil.map(texture),
-                    entries: std::iter::once(clear).chain(commands).collect(),
+                    entries,
                 }
             })
             .collect()

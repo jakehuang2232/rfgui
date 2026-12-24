@@ -4,7 +4,7 @@ use super::*;
 use crate::view::frame_graph::schedule::command::{BatchKey, EffectSet};
 use crate::view::render_pass::RectRenderMode;
 use crate::view::render_pass::draw_rect_pass::{
-    PreparedRect, PreparedRectPipeline, RectStencilMode, RunRect,
+    PreparedRect, PreparedRectDraw, PreparedRectPipeline, RectStencilMode, RunRect,
 };
 use crate::view::render_pass::render_target::GraphicsPassScissor;
 
@@ -12,8 +12,8 @@ pub(super) struct Rects;
 
 pub(crate) struct PreparedRects {
     pipelines: Vec<PreparedRectPipeline>,
-    /// One per rectangle; `None` when it is left out.
-    draws: Vec<Option<PreparedRect>>,
+    /// Of all rectangles that are not left out.
+    draws: Vec<PreparedRectDraw>,
 }
 
 impl RenderCommandKind for Rects {
@@ -34,7 +34,7 @@ impl RenderCommandKind for Rects {
         true
     }
 
-    fn describe(rect: &RunRect, depth_stencil: bool) -> RenderCommandDesc {
+    fn access(rect: &RunRect) -> (TextureAspectState, TextureAspectState) {
         let changes_stencil = matches!(
             rect.stencil_mode,
             RectStencilMode::Increment { .. } | RectStencilMode::Decrement { .. }
@@ -49,10 +49,11 @@ impl RenderCommandKind for Rects {
                 TextureAspectState::Read
             }
         };
-        let mut desc = describe_drawing(
-            None,
-            depth_stencil.then(|| (access(writes_depth), access(changes_stencil))),
-        );
+        (access(writes_depth), access(changes_stencil))
+    }
+
+    fn describe(rect: &RunRect, depth_stencil: bool) -> RenderCommandDesc {
+        let mut desc = describe_drawing(None, depth_stencil.then(|| Self::access(rect)));
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP | EffectSet::OPACITY;
         desc.bounds = Self::bounds(rect);
         desc.opaque_region = opaque_region(rect);
@@ -68,19 +69,36 @@ impl RenderCommandKind for Rects {
         let device = ctx.viewport.device().cloned();
         let geometry_overlay = ctx.viewport.debug_options().geometry_overlay;
         let mut pipelines = Vec::new();
-        let mut draws = Vec::with_capacity(run.len());
+        let mut draws = Vec::<PreparedRectDraw>::new();
+        let target_id = ctx.viewport.rect_target_id(target);
         for rect in run {
-            let draw = rect.prepare(
-                ctx,
-                target,
-                geometry_overlay,
-                device.as_ref(),
-                &mut pipelines,
-            );
-            if draw.is_none() {
-                report_left_out(ctx.viewport, Self::NAME, "it could not be prepared");
+            // The overlay needs the geometry of every rectangle.
+            let kept = (!geometry_overlay)
+                .then(|| {
+                    let target = (target, target_id);
+                    rect.prepare_again(ctx, target, device.as_ref(), &mut pipelines)
+                })
+                .flatten();
+            let draw = kept.or_else(|| {
+                let draw = rect.prepare(
+                    ctx,
+                    target,
+                    geometry_overlay,
+                    device.as_ref(),
+                    &mut pipelines,
+                )?;
+                rect.note_staged(ctx, target_id, &draw);
+                Some(draw)
+            });
+            match draw {
+                Some(PreparedRect::Draw(draw)) => {
+                    if !draws.last_mut().is_some_and(|last| last.try_extend(&draw)) {
+                        draws.push(draw);
+                    }
+                }
+                Some(PreparedRect::Empty) => {}
+                None => report_left_out(ctx.viewport, Self::NAME, "it could not be prepared"),
             }
-            draws.push(draw);
         }
         PreparedRects { pipelines, draws }
     }
@@ -93,9 +111,7 @@ impl RenderCommandKind for Rects {
     ) -> bool {
         let mut complete = true;
         for draw in &prepared.draws {
-            if let Some(PreparedRect::Draw(draw)) = draw {
-                complete &= ctx.try_draw_rect_instance(&prepared.pipelines[draw.pipeline], draw);
-            }
+            complete &= ctx.try_draw_rect_instances(&prepared.pipelines[draw.pipeline], draw);
         }
         complete
     }

@@ -51,7 +51,10 @@ impl RenderCommandKind for CompositeLayers {
     }
 
     fn describe(layer: &DrawCompositeLayer, depth_stencil: bool) -> RenderCommandDesc {
-        let mut desc = describe_drawing(layer.input.layer.handle(), read_only(depth_stencil));
+        let mut desc = describe_drawing(
+            layer.input.layer.handle(),
+            depth_stencil.then(|| Self::access(layer)),
+        );
         desc.absorbs = EffectSet::TRANSLATE | EffectSet::RECT_CLIP | EffectSet::OPACITY;
         desc.bounds = Self::bounds(layer);
         desc

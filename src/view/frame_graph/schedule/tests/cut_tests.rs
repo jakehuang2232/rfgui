@@ -14,10 +14,10 @@ fn backdrop_scene() -> (Scene, ResourceId) {
         root,
         None,
         vec![
-            ListEntry::Command(draw(1, None, None)),
+            ListEntry::Command(Box::new(draw(1, None, None))),
             ListEntry::Composite {
                 child: CHILD,
-                work: draw(2, None, None),
+                work: Box::new(draw(2, None, None)),
             },
         ],
     );
@@ -25,9 +25,9 @@ fn backdrop_scene() -> (Scene, ResourceId) {
         CHILD,
         blur,
         None,
-        vec![ListEntry::Command(
+        vec![ListEntry::Command(Box::new(
             draw(3, None, None).reads(root, ResourceUsage::SampledRead),
-        )],
+        ))],
     );
     scene.sequence(vec![
         SequenceItem::Target(ROOT),
@@ -106,9 +106,9 @@ fn work_between_two_commands_splits_their_pass_only_on_a_conflict() {
             root,
             None,
             vec![
-                ListEntry::Command(command(1)),
-                ListEntry::Command(between),
-                ListEntry::Command(command(3)),
+                ListEntry::Command(Box::new(command(1))),
+                ListEntry::Command(Box::new(between)),
+                ListEntry::Command(Box::new(command(3))),
             ],
         );
         scene.sequence(vec![
@@ -144,8 +144,10 @@ fn a_render_pass_never_reads_what_it_wrote_to_storage() {
         ResourceId::SurfaceColor,
         None,
         vec![
-            ListEntry::Command(draw(1, None, None).writes(storage, access)),
-            ListEntry::Command(draw(2, None, None).reads(storage, ResourceUsage::VertexRead)),
+            ListEntry::Command(Box::new(draw(1, None, None).writes(storage, access))),
+            ListEntry::Command(Box::new(
+                draw(2, None, None).reads(storage, ResourceUsage::VertexRead),
+            )),
         ],
     );
     scene.sequence(vec![SequenceItem::Target(ROOT)]);
@@ -168,9 +170,9 @@ fn attachments_split_passes_and_batch_keys_do_not() {
     for (id, batch) in [(1, 7), (2, 8)] {
         let mut work = draw(id, READ, WRITE);
         work.desc.batch = Some(BatchKey(batch));
-        entries.push(ListEntry::Command(work));
+        entries.push(ListEntry::Command(Box::new(work)));
     }
-    entries.push(ListEntry::Command(draw(3, READ, None)));
+    entries.push(ListEntry::Command(Box::new(draw(3, READ, None))));
     scene.target(ROOT, root, Some(depth), entries);
     scene.sequence(vec![
         SequenceItem::Target(ROOT),
@@ -190,9 +192,9 @@ fn a_barrier_splits_targets_it_does_not_touch_until_it_is_culled() {
             ResourceId::SurfaceColor,
             None,
             vec![
-                ListEntry::Command(draw(1, None, None)),
-                ListEntry::Command(barrier.with_permits(Permits::empty())),
-                ListEntry::Command(draw(3, None, None)),
+                ListEntry::Command(Box::new(draw(1, None, None))),
+                ListEntry::Command(Box::new(barrier.with_permits(Permits::empty()))),
+                ListEntry::Command(Box::new(draw(3, None, None))),
             ],
         );
         scene.sequence(vec![SequenceItem::Target(ROOT)]);
@@ -225,8 +227,8 @@ fn work_without_permits_runs_alone_in_declaration_order() {
         ResourceId::SurfaceColor,
         None,
         vec![
-            ListEntry::Command(custom(1, 0.0)),
-            ListEntry::Command(custom(2, 50.0)),
+            ListEntry::Command(Box::new(custom(1, 0.0))),
+            ListEntry::Command(Box::new(custom(2, 50.0))),
         ],
     );
     let external = color_pass(3, ResourceId::SurfaceColor, load()).with_permits(Permits::empty());
@@ -238,4 +240,42 @@ fn work_without_permits_runs_alone_in_declaration_order() {
 
     assert_eq!(schedule.structure.constraints.barriers, [0, 1, 2]);
     assert_eq!(steps(&schedule), [[0], [1], [2]]);
+}
+
+#[test]
+fn plain_drawing_is_scheduled_like_the_command_it_stands_for() {
+    let passes = |entry: fn(u64, Option<TextureAspectState>) -> ListEntry| {
+        let mut scene = Scene::new();
+        let root = scene.transient(color_desc());
+        let depth_stencil = scene.transient(depth_stencil_desc());
+        let barrier = draw(3, READ, READ).with_permits(Permits::empty());
+        let entries = vec![
+            ListEntry::Clear(TargetClear {
+                color: Some([0.0; 4]),
+                depth: Some(1.0),
+                stencil: Some(0),
+            }),
+            entry(1, READ),
+            entry(2, WRITE),
+            ListEntry::Command(Box::new(barrier)),
+            entry(4, READ),
+            entry(5, READ),
+        ];
+        scene.target(ROOT, root, Some(depth_stencil), entries);
+        scene.sequence(vec![
+            SequenceItem::Target(ROOT),
+            SequenceItem::Pass(present(6, root)),
+        ]);
+        let plan = scene.schedule().plan;
+        let passes = plan.passes.iter();
+        let passes = passes.map(|pass| (pass.entries.clone(), pass.attachments.clone()));
+        passes.collect::<Vec<_>>()
+    };
+    let plain = passes(|_, depth| ListEntry::Plain {
+        depth,
+        stencil: READ,
+    });
+    let commands = passes(|id, depth| ListEntry::Command(Box::new(draw(id, depth, READ))));
+    assert_eq!(plain, commands);
+    assert_eq!(plain.len(), 4);
 }

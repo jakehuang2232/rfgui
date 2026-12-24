@@ -4,9 +4,7 @@
 mod tests;
 
 use super::*;
-use crate::view::frame_graph::render_command::{
-    CommandList, DrawCompositeLayer, DrawText, RectBuffers,
-};
+use crate::view::frame_graph::render_command::{CommandList, DrawCompositeLayer, DrawText};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::schedule::plan::FinalPlan;
 
@@ -35,7 +33,6 @@ pub(in crate::view::frame_graph::frame_graph) struct CommandLists {
     pub(super) incomplete: FxHashSet<usize>,
     /// Something was added to a list the graph does not have.
     lost_command: bool,
-    rect_buffers: RectBuffers,
 }
 
 impl CommandLists {
@@ -155,18 +152,9 @@ impl CommandLists {
 }
 
 impl FrameGraph {
-    /// What an earlier graph returned from [`Self::take_rect_buffers`]. Only
-    /// targets added from now on use it.
-    pub(crate) fn set_rect_buffers(&mut self, buffers: RectBuffers) {
-        self.command_lists.rect_buffers = buffers;
-    }
-
-    /// Ends drawing: the lists have no rectangles anymore.
-    pub(crate) fn take_rect_buffers(&mut self) -> RectBuffers {
-        let lists = &mut self.command_lists;
-        let mut buffers = std::mem::take(&mut lists.rect_buffers);
-        buffers.reclaim(&mut lists.targets);
-        buffers
+    /// Ends drawing. The lists are in the order of their ids.
+    pub(crate) fn take_command_lists(&mut self) -> Vec<CommandList> {
+        std::mem::take(&mut self.command_lists).targets
     }
 
     /// Starts the command list of the target `color`, which then holds
@@ -176,8 +164,7 @@ impl FrameGraph {
         let lists = &mut self.command_lists;
         *lists.targets_by_color.entry(color).or_insert_with(|| {
             let index = lists.targets.len();
-            let rects = lists.rect_buffers.take(index);
-            lists.targets.push(CommandList::new(color, clear, rects));
+            lists.targets.push(CommandList::new(color, clear));
             TargetId(index as u32)
         })
     }
@@ -249,7 +236,7 @@ impl FrameGraph {
             && !self.gpu_paint_source_is_transient(id)
     }
 
-    fn list_mut(&mut self, TargetId(id): TargetId) -> Option<&mut CommandList> {
+    pub(crate) fn list_mut(&mut self, TargetId(id): TargetId) -> Option<&mut CommandList> {
         let lists = &mut self.command_lists;
         let list = lists.targets.get_mut(id as usize);
         lists.lost_command |= list.is_none();
@@ -264,9 +251,8 @@ impl FrameGraph {
         }
         let mut lists = std::mem::take(&mut self.command_lists);
         for (index, list) in lists.targets.iter_mut().enumerate() {
-            let left_out = list.leave_out(viewport, |list, position| {
-                list.defect(position, &self.textures, &lists.targets_by_color)
-            });
+            let left_out =
+                list.leave_out_defects(viewport, &self.textures, &lists.targets_by_color);
             if left_out {
                 lists.incomplete.insert(index);
             }
