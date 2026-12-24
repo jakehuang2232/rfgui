@@ -10,10 +10,10 @@
 
 use super::*;
 use super::super::core::Position as LayoutPosition;
+use super::scrollbars::{ScrollbarAxis, ScrollbarDrag};
 use super::{
-    DirtyFlags, Element, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement,
-    Layoutable, ScrollbarAxis, ScrollbarDragState, Size,
-    expand_corner_radii_for_spread, main_axis_start_and_gap, normalize_corner_radii,
+    DirtyFlags, Element, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement, Layoutable,
+    Size, expand_corner_radii_for_spread, main_axis_start_and_gap, normalize_corner_radii,
     resolve_px_with_base, resolve_signed_px_with_base,
 };
 use crate::style::Layout;

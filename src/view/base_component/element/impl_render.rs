@@ -65,10 +65,9 @@ impl IntoIterator for SelfDecorationPaintOps {
 impl Element {
     #[cfg(test)]
     pub(crate) fn hold_vertical_scrollbar_for_test(&mut self, is_held: bool) {
-        self.point_at_scrollbar(is_held.then_some(ScrollbarAxis::Vertical));
-        if !is_held {
-            set_rare!(self.scroll, scrollbars, [ScrollbarVisibility::HIDDEN; 2]);
-        }
+        let mut scrollbars = Scrollbars::HIDDEN;
+        scrollbars.point_at(is_held.then_some(scrollbars::ScrollbarAxis::Vertical));
+        set_rare!(self.scroll, scrollbars, scrollbars);
     }
 
     #[cfg(test)]

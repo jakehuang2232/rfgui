@@ -862,6 +862,23 @@ pub struct GestureEvent<'d> {
     pub contact: crate::platform::ContactId,
 }
 
+/// The content of a node was scrolled, by the user or by the app.
+///
+/// Sent to the node itself and does not bubble. A node gets at most one a
+/// frame, with where it ended up. It comes before the app is built, so state
+/// set here is drawn together with the scrolled content. Content that grows
+/// or shrinks is only a scroll when it moves the offset.
+#[derive(Debug, Clone)]
+pub struct ScrollEvent<'d> {
+    pub meta: EventMeta<'d>,
+    /// How far the content is scrolled from its top left, in logical pixels.
+    pub offset: (f32, f32),
+    /// The largest `offset`. Zero along an axis that does not scroll.
+    pub max_offset: (f32, f32),
+    /// The size of the area the content is seen through.
+    pub view_size: (f32, f32),
+}
+
 #[derive(Debug, Clone)]
 pub struct PointerCancelEvent<'d> {
     pub meta: EventMeta<'d>,
@@ -1401,6 +1418,8 @@ impl<A: 'static, B: 'static> Handler<dyn FnMut(A, B)> {
 pub type OnPointerDown = Handler<dyn FnMut(&mut PointerDownEvent)>;
 pub type GestureHandler = Handler<dyn FnMut(&mut GestureEvent)>;
 impl Eq for GestureHandler {}
+pub type ScrollHandler = Handler<dyn FnMut(&mut ScrollEvent)>;
+impl Eq for ScrollHandler {}
 pub type PointerCancelHandler = Handler<dyn FnMut(&mut PointerCancelEvent)>;
 impl Eq for PointerCancelHandler {}
 pub type ContactHandler = Handler<dyn FnMut(&mut ContactEvent)>;
@@ -1614,6 +1633,7 @@ macro_rules! impl_into_event_handler_prop {
 
 impl_handler_prop!(GestureHandler, GestureEvent);
 impl_handler_prop!(PointerCancelHandler, PointerCancelEvent);
+impl_handler_prop!(ScrollHandler, ScrollEvent);
 impl_handler_prop!(ContactHandler, ContactEvent);
 impl_handler_prop!(PointerDownHandlerProp, PointerDownEvent);
 impl_handler_prop!(PointerUpHandlerProp, PointerUpEvent);

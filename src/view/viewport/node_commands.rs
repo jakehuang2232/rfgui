@@ -130,6 +130,8 @@ impl Viewport {
         if selected != Some(true) {
             return false;
         }
+        // The caret may have scrolled the text.
+        self.focus.reveal_scrolled = true;
         self.request_redraw();
         true
     }
@@ -141,8 +143,7 @@ impl Viewport {
                 let (from_x, from_y) = arena.scroll_extent(key).offset;
                 // An animation passing this very offset must stop here too.
                 if let Some(id) = arena.get(key).map(|node| node.element.stable_id()) {
-                    self.cancel_active_scroll_track(id, ScrollAxis::X);
-                    self.cancel_active_scroll_track(id, ScrollAxis::Y);
+                    self.stop_smooth_scroll(id);
                 }
                 self.scroll_node(key, (x - from_x, y - from_y), false);
             }

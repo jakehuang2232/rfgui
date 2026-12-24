@@ -12,6 +12,7 @@ pub struct InteractionProperties {
     pub on_gesture: Option<std::rc::Rc<crate::ui::GestureHandler>>,
     pub on_pointer_cancel: Option<std::rc::Rc<crate::ui::PointerCancelHandler>>,
     pub on_contact: Option<std::rc::Rc<crate::ui::ContactHandler>>,
+    pub on_scroll: Option<std::rc::Rc<crate::ui::ScrollHandler>>,
     pub on_adjust: Option<std::rc::Rc<crate::ui::AdjustHandler>>,
     /// A modal boundary is independent of painting and popup stacking.
     pub modal: bool,
@@ -45,6 +46,7 @@ initial_value!(
         on_gesture: None,
         on_pointer_cancel: None,
         on_contact: None,
+        on_scroll: None,
         on_adjust: None,
         modal: false,
         keyboard_activation: None,
@@ -69,6 +71,7 @@ pub(crate) fn is_interaction_prop(name: &str) -> bool {
             | "on_gesture"
             | "on_pointer_cancel"
             | "on_contact"
+            | "on_scroll"
             | "on_adjust"
             | "modal"
             | "keyboard_activation"
@@ -115,6 +118,13 @@ impl InteractionProperties {
         }
         if name == "on_contact" {
             self.on_contact = value
+                .cloned()
+                .map(crate::ui::FromPropValue::from_prop_value)
+                .transpose()?;
+            return Ok(());
+        }
+        if name == "on_scroll" {
+            self.on_scroll = value
                 .cloned()
                 .map(crate::ui::FromPropValue::from_prop_value)
                 .transpose()?;
@@ -239,6 +249,7 @@ impl NodeArena {
             .get_mut(key)
             .ok_or("missing interaction target")?;
         let mut props = InteractionProperties::clone(&node.interaction);
+        let watched_scroll = props.on_scroll.is_some();
         for (name, value) in changed.iter().filter(|(name, _)| is_interaction_prop(name)) {
             props.apply(name, Some(value))?;
         }
@@ -282,9 +293,13 @@ impl NodeArena {
         // without the reconciler replacing its arena slot. Retire queued
         // accessibility actions even if the original role returns later.
         let role = node.semantic_role();
+        let watches_scroll = props.on_scroll.is_some();
         node.interaction = props.into();
         if role != node.semantic_role() {
             node.semantic_generation += 1;
+        }
+        if watched_scroll != watches_scroll {
+            self.watch_scroll(key, watches_scroll);
         }
         changed.retain(|(name, _)| !is_interaction_prop(name));
         removed.retain(|name| !is_interaction_prop(name));

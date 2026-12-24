@@ -45,6 +45,11 @@ pub(super) struct PlainTextAreaPaintPayload {
     pub(super) selection: Option<PlainTextAreaSelectionPayload>,
     pub(super) decoration: Option<PlainTextAreaDecorationPayload>,
     pub(super) caret: Option<PlainTextAreaCaretPayload>,
+    /// With the view they lie in.
+    pub(super) scrollbars: Option<(
+        crate::view::base_component::Rect,
+        Vec<crate::view::paint::DrawRectOp>,
+    )>,
 }
 
 pub(super) struct PlainTextAreaSelectionPayload {
@@ -350,6 +355,7 @@ impl TextArea {
             selection: None,
             decoration: None,
             caret: self.caret_draw_rect_payload(arena, effective_offset),
+            scrollbars: self.scrollbar_payload(effective_offset),
         };
         let Some(package) = self.plain_unified_package(arena) else {
             return payload;

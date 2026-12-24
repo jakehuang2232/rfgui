@@ -65,9 +65,7 @@ impl EventTarget for Element {
         _self_key: crate::view::node_arena::NodeKey,
     ) {
         if !event.is_activation()
-            && self
-                .scrollbar_at(event.pointer.local_x, event.pointer.local_y)
-                .is_some()
+            && self.is_on_scrollbar(event.pointer.local_x, event.pointer.local_y)
         {
             event.meta.stop_propagation();
             return;
@@ -102,10 +100,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if self
-            .scrollbar_at(event.pointer.local_x, event.pointer.local_y)
-            .is_some()
-        {
+        if self.is_on_scrollbar(event.pointer.local_x, event.pointer.local_y) {
             event.meta.stop_propagation();
             return;
         }
@@ -343,11 +338,10 @@ impl EventTarget for Element {
     }
 
     fn cancel_pointer_interaction(&mut self) -> bool {
-        let canceled = self.end_scrollbar_drag();
-        if let Some(axis) = canceled {
-            self.note_scrollbar_use(axis);
-        }
-        canceled.is_some()
+        let mut scrollbars = self.scroll.scrollbars;
+        let canceled = scrollbars.end_drag();
+        set_rare!(self.scroll, scrollbars, scrollbars);
+        canceled
     }
 
     fn hover_update_needed(&self, hovered: bool) -> bool {
@@ -432,6 +426,11 @@ impl EventTarget for Element {
         )
     }
 
+    fn scroll_view_size(&self) -> (f32, f32) {
+        let size = self.layout_state.layout_inner_size;
+        (size.width.max(0.0), size.height.max(0.0))
+    }
+
     fn set_scroll_offset(&mut self, offset: (f32, f32)) {
         self.scroll_visibly_to(Position {
             x: offset.0,
@@ -439,8 +438,14 @@ impl EventTarget for Element {
         });
     }
 
+    fn is_scrollbar_pointed_at(&self) -> bool {
+        self.scroll.scrollbars.is_pointed_at()
+    }
+
     fn leave_scrollbar(&mut self) {
-        self.point_at_scrollbar(None);
+        let mut scrollbars = self.scroll.scrollbars;
+        scrollbars.leave();
+        set_rare!(self.scroll, scrollbars, scrollbars);
     }
 
     fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
@@ -460,12 +465,7 @@ impl EventTarget for Element {
         &self,
         now: Instant,
     ) -> crate::view::base_component::AnimationFrameRequest {
-        ScrollbarAxis::BOTH
-            .map(|axis| {
-                self.scroll.scrollbars[axis as usize].next_frame(now, self.holds_scrollbar(axis))
-            })
-            .into_iter()
-            .fold(Default::default(), AnimationFrameRequest::merge)
+        self.scroll.scrollbars.next_frame(now)
     }
 
     fn take_style_transition_requests(&mut self) -> Vec<StyleTrackRequest> {

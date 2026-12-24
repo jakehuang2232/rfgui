@@ -14,8 +14,10 @@ use rfgui::style::{
 };
 use rfgui::time::Instant;
 use rfgui::ui::{
-    PointerDownHandlerProp, Rect, RsxNode, ScrollIntoViewOptions, on_pointer_down, rsx,
+    NodeRef, PointerDownHandlerProp, Rect, RsxNode, ScrollEvent, ScrollIntoViewOptions,
+    on_pointer_down, on_text_area_render, rsx,
 };
+use rfgui::view::base_component::TextAreaRenderString;
 use rfgui::view::node_arena::{NodeArena, NodeKey};
 use rfgui::view::viewport::PointerButton;
 use rfgui::view::{Element, Text, TextArea, Viewport};
@@ -686,5 +688,230 @@ fn scroll_into_view_scrolls_the_nearest_container() -> Result<(), String> {
         matches!(hits.as_slice(), [hit] if hit.label == "inner 10" && close(hit.bounds.y, 376.)),
         "{hits:?}"
     );
+    Ok(())
+}
+
+/// A scroll that happens while a frame is laid out asks for another frame,
+/// which tells the node. Then the viewport is at rest again.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn scrolls_made_during_layout_are_told_in_the_next_frame() -> Result<(), String> {
+    let gpu = gpu::Gpu::new()?;
+    let now = Instant::now();
+    let told: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let node = NodeRef::new();
+    let scene = |height: f32| {
+        let told = told.clone();
+        rsx! {
+            <Element node_ref={node.clone()}
+                on_scroll={move |event: &mut ScrollEvent| told.borrow_mut().push(event.offset.1)}
+                style={{
+                    width: Length::px(400.),
+                    height: Length::px(400.),
+                    layout: Layout::flow().column(),
+                    scroll_direction: ScrollDirection::Vertical,
+                }}>
+                {spacer(height)}
+            </Element>
+        }
+    };
+    let mut viewport = Viewport::new();
+    render(&gpu, &mut viewport, &scene(1000.), 1, now)?;
+    viewport.with_ui_runtime(|| node.scroll_to(0., f32::INFINITY));
+    for (height, offset) in [(1000., 600.), (500., 100.)] {
+        let tree = scene(height);
+        told.borrow_mut().clear();
+        render(&gpu, &mut viewport, &tree, 1, now)?;
+        assert!(told.borrow().is_empty());
+        assert!(viewport.take_redraw_request());
+        render(&gpu, &mut viewport, &tree, 1, now)?;
+        render(&gpu, &mut viewport, &tree, 1, now)?;
+        assert_eq!(*told.borrow(), [offset]);
+    }
+    Ok(())
+}
+
+const TEXT_LINES: usize = 24;
+
+/// Text with a projection on every third line, in a 100 high box that is
+/// either filled by the text area or shows a part of it moved up by `offset`.
+fn long_text(node: &NodeRef, offset: Option<f32>) -> RsxNode {
+    let content: String = (0..TEXT_LINES).map(|i| format!("line {i:02}\n")).collect();
+    let chips = on_text_area_render(|render: &mut TextAreaRenderString| {
+        for line in (0..TEXT_LINES).step_by(3) {
+            render.range(line * 8 + 5..line * 8 + 7, |_| {
+                rsx! {
+                    <Element style={{background: Color::rgb(40,90,160)}}>
+                        <Text>"##"</Text>
+                    </Element>
+                }
+            });
+        }
+    });
+    let text = rsx! {
+        <TextArea node_ref={node.clone()} multiline={true} content={content}
+            on_render={chips} style={{font_size: 16}}/>
+    };
+    let filled = offset.is_none();
+    let text = match offset {
+        None => text,
+        Some(offset) => rsx! {
+            <Element style={{
+                position: Position::absolute().left(Length::px(0.)).top(Length::px(-offset)),
+                width: Length::px(200.),
+            }}>
+                {text}
+            </Element>
+        },
+    };
+    rsx! {
+        <Element style={{width: Length::px(400.), height: Length::px(400.), layout: Layout::flow().column()}}>
+            <Element style={{
+                width: Length::px(200.),
+                height: Length::px(100.),
+                layout: Layout::flow().column().no_wrap(),
+                background: Color::rgb(30,30,30),
+                scroll_direction: if filled { ScrollDirection::None } else { ScrollDirection::Vertical },
+            }}>
+                {text}
+            </Element>
+        </Element>
+    }
+}
+
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+/// A text area scrolls its own text, away from the caret it still shows.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn text_scrolled_inside_its_text_area() -> Result<(), String> {
+    let gpu = gpu::Gpu::new()?;
+    let now = Instant::now();
+    // One blink later the caret shows again, and scrollbars are gone.
+    let later = now + std::time::Duration::from_millis(1060);
+    // The caret is on line 6.
+    let focus = |node: &NodeRef| {
+        node.select_range(50, 50);
+        node.focus();
+    };
+    for dpr in [1, 2] {
+        for focused in [false, true] {
+            let node = NodeRef::new();
+            let mut viewport = Viewport::new();
+            let tree = long_text(&node, None);
+            render(&gpu, &mut viewport, &tree, dpr, now)?;
+            if focused {
+                viewport.with_ui_runtime(|| focus(&node));
+                render(&gpu, &mut viewport, &tree, dpr, now)?;
+            }
+            for offset in [0., 70., 85., 200., 40.] {
+                scroll_to(&viewport, step(offset, 0., 0));
+                let pixels = render(&gpu, &mut viewport, &tree, dpr, later)?;
+
+                let moved = NodeRef::new();
+                let mut fresh = Viewport::new();
+                let expected_tree = long_text(&moved, Some(offset));
+                render(&gpu, &mut fresh, &expected_tree, dpr, now)?;
+                if focused {
+                    fresh.with_ui_runtime(|| focus(&moved));
+                    let focusing = render(&gpu, &mut fresh, &expected_tree, dpr, now)?;
+                    // Focus placed the text anew after the layout of this frame.
+                    assert_eq!(
+                        differing(
+                            &focusing,
+                            &render(&gpu, &mut fresh, &expected_tree, dpr, now)?
+                        ),
+                        0,
+                        "the frame that focuses is incomplete at DPR {dpr}, offset {offset}"
+                    );
+                }
+                let expected = render(&gpu, &mut fresh, &expected_tree, dpr, later)?;
+                // The focus ring stays at the top of the box, but moves up with
+                // the whole text area.
+                let ring = 400 * dpr as usize * 4 * 2 * dpr as usize;
+                assert_eq!(
+                    differing(&pixels[ring..], &expected[ring..]),
+                    0,
+                    "pixels differ at DPR {dpr}, offset {offset}, focused {focused}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The scrollbar of a text area looks as that of a scroll container around
+/// the whole text: while it shows, held by the pointer, and as it fades.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn a_text_area_has_the_scrollbar_of_a_scroll_container() -> Result<(), String> {
+    let gpu = gpu::Gpu::new()?;
+    let start = Instant::now();
+    for color in [Color::rgb(20, 20, 20), Color::rgb(240, 240, 240)] {
+        let scene = |node: &NodeRef, outer: bool| {
+            let text = rsx! {
+                <TextArea multiline={true} content={"some text\n".repeat(40)}
+                    node_ref={(!outer).then(|| node.clone())}/>
+            };
+            rsx! {
+                <Element style={{width: Length::px(400.), height: Length::px(400.), color: color}}>
+                    <Element node_ref={outer.then(|| node.clone())} style={{
+                        width: Length::px(200.),
+                        height: Length::px(100.),
+                        layout: if outer { Layout::flow().column() } else { Layout::flow().column().no_wrap() },
+                        background: Color::rgb(120, 120, 120),
+                        scroll_direction: if outer { ScrollDirection::Vertical } else { ScrollDirection::None },
+                    }}>
+                        {text}
+                    </Element>
+                </Element>
+            }
+        };
+        for dpr in [1, 2] {
+            let shown = |outer: bool| -> Result<Vec<Vec<u8>>, String> {
+                let node = NodeRef::new();
+                let tree = scene(&node, outer);
+                let mut viewport = Viewport::new();
+                let mut frames = Vec::new();
+                let mut frame = |viewport: &mut Viewport, millis| {
+                    let at = start + std::time::Duration::from_millis(millis);
+                    frames.push(render(&gpu, viewport, &tree, dpr, at)?);
+                    Ok::<_, String>(())
+                };
+                frame(&mut viewport, 0)?;
+                viewport.with_ui_runtime(|| node.scroll_to(0., 90.));
+                frame(&mut viewport, 10)?;
+                viewport.set_pointer_position_viewport(195., 50.);
+                viewport.dispatch_pointer_move_event();
+                for millis in [20, 80, 1000] {
+                    frame(&mut viewport, millis)?;
+                }
+                viewport.set_pointer_position_viewport(300., 300.);
+                viewport.dispatch_pointer_move_event();
+                for millis in [1100, 1700, 3000] {
+                    frame(&mut viewport, millis)?;
+                }
+                Ok(frames)
+            };
+            let (area, container) = (shown(false)?, shown(true)?);
+            for (index, (area, container)) in area.iter().zip(&container).enumerate() {
+                assert_eq!(
+                    differing(area, container),
+                    0,
+                    "frame {index} at DPR {dpr}, text {color:?}"
+                );
+            }
+            // It came up, widened, narrowed out and went.
+            for pair in [[1, 7], [1, 4], [4, 6], [6, 7]] {
+                let [a, b] = pair.map(|index| &area[index]);
+                assert!(differing(a, b) > 0, "frames {pair:?} at DPR {dpr}");
+            }
+        }
+    }
     Ok(())
 }

@@ -1,8 +1,8 @@
 use super::*;
 use crate::platform::{WheelDeltaMode, WheelPhase};
-use crate::style::{Layout, Length, ScrollDirection};
+use crate::style::{Cursor, Layout, Length, ScrollDirection};
 use crate::ui::{NodeRef, WheelEvent, rsx};
-use crate::view::Element as Host;
+use crate::view::{Element as Host, TextArea};
 use std::{cell::Cell, rc::Rc};
 
 fn nested() -> (Viewport, NodeId, NodeId) {
@@ -185,5 +185,177 @@ fn wheel_steps_every_frame_keep_scrolling() {
         );
         assert!(step == 0 || next > last, "stays at {last} in frame {step}");
         last = next;
+    }
+}
+
+/// A text area of `content`, 60 high, at the top of a container that scrolls.
+fn text(content: &str, multiline: bool, auto_wrap: bool) -> (Viewport, NodeId, NodeId, NodeRef) {
+    let mut v = Viewport::new();
+    v.set_size(300, 200);
+    let node = NodeRef::new();
+    v.render_rsx(&rsx! {
+        <Host style={{width:Length::px(160.),height:Length::px(100.),layout:Layout::flow().column().no_wrap(),scroll_direction:ScrollDirection::Vertical}}>
+            <Host style={{width:Length::px(140.),height:Length::px(60.),layout:Layout::flow().column().no_wrap()}}>
+                <TextArea node_ref={node.clone()} multiline={multiline} auto_wrap={auto_wrap} content={content}/>
+            </Host>
+            <Host style={{width:Length::px(100.),height:Length::px(400.)}}/>
+        </Host>
+    })
+    .unwrap();
+    v.run_layout_pass();
+    let outer = v.node_arena().roots()[0];
+    let key = v.node_arena().resolve_node_ref(&node).unwrap();
+    (v, outer, key, node)
+}
+
+fn down(delta_y: f32, phase: WheelPhase) -> PlatformWheelEvent {
+    PlatformWheelEvent {
+        delta_x: 0.,
+        delta_y,
+        ..wheel(phase)
+    }
+}
+
+fn run_commands(v: &mut Viewport) {
+    let runtime = v.runtime.enter();
+    v.run_node_commands_after_layout();
+    v.run_layout_pass();
+    drop(runtime);
+}
+
+#[test]
+fn wheel_scrolls_text_away_from_its_caret_and_then_the_container() {
+    let (mut v, outer, area, node) = text(&"line\n".repeat(20), true, true);
+    v.with_ui_runtime(|| {
+        node.select_range(0, 0);
+        node.focus();
+    });
+    run_commands(&mut v);
+    // Slow scrolling adds up, though text is drawn on whole pixels.
+    for _ in 0..4 {
+        assert!(v.dispatch_platform_wheel_event(&down(0.25, WheelPhase::Momentum)));
+        v.run_layout_pass();
+    }
+    assert_eq!(offset(&v, area), (0., 1.));
+    assert!(v.dispatch_platform_wheel_event(&down(29., WheelPhase::Momentum)));
+    v.run_layout_pass();
+    assert_eq!(offset(&v, area), (0., 30.));
+    assert_eq!(offset(&v, outer), (0., 0.));
+
+    let max = v.node_arena().scroll_extent(area).max.1;
+    assert!(v.dispatch_platform_wheel_event(&down(max, WheelPhase::Momentum)));
+    v.run_layout_pass();
+    assert_eq!(offset(&v, area), (0., max));
+    assert_eq!(offset(&v, outer), (0., 30.));
+
+    // Typing goes back to the caret.
+    v.dispatch_text_input_event("x".into());
+    v.run_layout_pass();
+    assert_eq!(offset(&v, area), (0., 0.));
+}
+
+#[test]
+fn text_with_nothing_to_scroll_leaves_the_wheel_to_its_container() {
+    for (content, multiline) in [("one", true), ("one", false)] {
+        let (mut v, outer, area, _) = text(content, multiline, true);
+        assert!(v.dispatch_platform_wheel_event(&down(30., WheelPhase::Momentum)));
+        assert_eq!(offset(&v, area), (0., 0.));
+        assert_eq!(offset(&v, outer), (0., 30.));
+    }
+}
+
+#[test]
+fn text_scrolls_to_an_offset_and_moving_the_caret_stops_a_smooth_scroll() {
+    let (mut v, _, area, node) = text(&"line\n".repeat(20), true, true);
+    v.with_ui_runtime(|| node.scroll_to(0., f32::INFINITY));
+    run_commands(&mut v);
+    let max = v.node_arena().scroll_extent(area).max.1;
+    assert!(max > 0.);
+    assert_eq!(offset(&v, area), (0., max));
+
+    let id = v.node_arena().get(area).unwrap().element.stable_id();
+    let goal = |v: &Viewport| {
+        v.transitions
+            .scroll_transition_plugin
+            .destination(id, ScrollAxis::Y)
+    };
+    assert!(v.dispatch_platform_wheel_event(&down(-20., WheelPhase::Changed)));
+    assert_eq!(goal(&v), Some(max - 20.));
+    v.with_ui_runtime(|| node.focus());
+    run_commands(&mut v);
+    assert_eq!(goal(&v), None);
+    assert_eq!(offset(&v, area), (0., 0.));
+}
+
+#[test]
+fn dragging_the_scrollbar_of_a_text_area_scrolls_and_leaves_the_focus() {
+    let (mut v, _, area, _) = text(&"line\n".repeat(20), true, true);
+    let max = v.node_arena().scroll_extent(area).max.1;
+    let point = |v: &mut Viewport, x, y| {
+        v.set_pointer_position_viewport(x, y);
+        v.dispatch_pointer_move_event();
+    };
+    // No scrollbar shows yet, so what is there is text.
+    point(&mut v, 136., 8.);
+    assert_eq!(v.resolve_cursor(), Cursor::Text);
+    assert!(v.dispatch_platform_wheel_event(&down(10., WheelPhase::Momentum)));
+    v.run_layout_pass();
+    point(&mut v, 136., 8.);
+    assert_eq!(v.resolve_cursor(), Cursor::Default);
+
+    assert!(v.dispatch_pointer_down_event(PointerButton::Left));
+    point(&mut v, 90., 200.);
+    v.run_layout_pass();
+    assert_eq!(offset(&v, area), (0., max));
+    v.dispatch_pointer_up_event(PointerButton::Left);
+    assert_eq!(v.focused_node_id(), None);
+    point(&mut v, 20., 8.);
+    assert_eq!(v.resolve_cursor(), Cursor::Text);
+    assert_eq!(offset(&v, area), (0., max));
+
+    // The thumb comes to a press beside it.
+    point(&mut v, 136., 4.);
+    assert!(v.dispatch_pointer_down_event(PointerButton::Left));
+    let id = v.node_arena().get(area).unwrap().element.stable_id();
+    assert_eq!(
+        v.transitions
+            .scroll_transition_plugin
+            .destination(id, ScrollAxis::Y),
+        Some(0.)
+    );
+}
+
+#[test]
+fn text_has_the_scrollbars_its_lines_need() {
+    // Without `multiline`, text still wraps into lines unless told not to.
+    for (multiline, auto_wrap, down, across) in [
+        (true, true, true, false),
+        (true, false, true, true),
+        (false, true, true, false),
+        (false, false, false, false),
+    ] {
+        let line = "long ".repeat(200);
+        let content = if multiline {
+            format!("{line}\n").repeat(10)
+        } else {
+            line
+        };
+        let (v, _, area, _) = text(&content, multiline, auto_wrap);
+        let arena = v.node_arena();
+        let scrolled = arena
+            .mutate_element_ref_with_invalidation(area, |element, _| element.scroll_by(20., 20.));
+        assert_eq!(scrolled, Some(true));
+        assert_eq!(offset(&v, area).1 > 0., down);
+        // A single line makes a lower field.
+        let bottom = if down { 56. } else { 14. };
+        let element = &arena.get(area).unwrap().element;
+        assert_eq!(
+            (
+                element.intercepts_pointer_at(136., 14.),
+                element.intercepts_pointer_at(60., bottom)
+            ),
+            (down, across),
+            "multiline {multiline}, auto_wrap {auto_wrap}"
+        );
     }
 }

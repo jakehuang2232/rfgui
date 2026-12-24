@@ -92,6 +92,8 @@ pub struct ElementPropSchema {
     pub on_gesture: Option<crate::ui::GestureHandler>,
     pub on_pointer_cancel: Option<crate::ui::PointerCancelHandler>,
     pub on_wheel: Option<crate::ui::WheelHandlerProp>,
+    /// Told where the content is after it scrolled, at most once a frame.
+    pub on_scroll: Option<crate::ui::ScrollHandler>,
     pub on_adjust: Option<crate::ui::AdjustHandler>,
     /// While mounted, restrict interaction to this dialog and its owned popup roots.
     pub modal: Option<bool>,
@@ -730,6 +732,8 @@ pub struct TextAreaPropSchema {
     pub style: Option<ElementStylePropSchema>,
     /// Runs before built-in editing commands, outside IME composition.
     pub on_key_down: Option<KeyDownHandlerProp>,
+    /// Told where the text is after it scrolled, at most once a frame.
+    pub on_scroll: Option<crate::ui::ScrollHandler>,
     pub on_focus: Option<TextAreaFocusHandlerProp>,
     /// Projects content ranges as RSX built from host tags only; see
     /// `TextAreaRenderString::range`.
@@ -852,6 +856,9 @@ impl Element {
         }
         if let Some(handler) = props.on_pointer_cancel.take() {
             node = node.with_prop("on_pointer_cancel", Rc::new(handler).into_prop_value());
+        }
+        if let Some(handler) = props.on_scroll.take() {
+            node = node.with_prop("on_scroll", Rc::new(handler).into_prop_value());
         }
         if let Some(handler) = props.on_wheel.take() {
             node = node.with_prop("on_wheel", handler);
@@ -1017,6 +1024,9 @@ impl TextArea {
         );
         if let Some(adjust) = props.on_adjust {
             node = node.with_prop("on_adjust", std::rc::Rc::new(adjust).into_prop_value());
+        }
+        if let Some(handler) = props.on_scroll {
+            node = node.with_prop("on_scroll", Rc::new(handler).into_prop_value());
         }
         with_engine_props!(node, props);
         if let Some(content) = resolved_content

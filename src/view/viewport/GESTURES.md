@@ -161,3 +161,25 @@ Apple M5、Metal、Release，360 × 480 邏輯像素、縮放倍率 1、10 萬�
 | ARM Linux 觸控裝置 | 在實際顯示縮放與驅動環境操作清單、滑桿和文字選取，記錄幀時間及程序記憶體。分別測量慣性開關與平滑滾輪開關。 |
 
 手機和 ARM Linux 的交叉編譯只驗證建置，仍需部署 host 並操作實體觸控面板。離屏測試不含面板取樣、作業系統傳輸、呈現排隊與螢幕掃描時間。
+
+## 捲動事件
+
+`Element` 與 `TextArea` 的 `on_scroll` 在內容捲動後通知該元素，不冒泡。滾輪、手勢、捲軸、動畫、`scroll_to` 以及內容變短而退回位置都會觸發。`TextArea` 的文字跟著游標捲動時也會觸發。
+
+```rust
+use rfgui::{ui::{ScrollEvent, rsx, use_state}, view::Element};
+
+let at_end = use_state(|| false);
+let binding = at_end.binding();
+let list = rsx! {
+    <Element on_scroll={move |e: &mut ScrollEvent| {
+        binding.set(e.offset.1 >= e.max_offset.1 - 1.);
+    }}/>
+};
+```
+
+- `offset` 是目前位置，`max_offset` 是最大位置，`view_size` 是可見範圍的大小，皆為邏輯像素。
+- 每個元素每個 frame 最多通知一次，內容是最後的位置。通知發生在建構 App 之前，因此處理函式更新的狀態會和捲動後的內容出現在同一個畫面。動畫取樣及版面計算期間發生的捲動在下一個 frame 通知。
+- 首次掛載及重新掛載時還原位置不觸發。內容大小改變但位置不變也不觸發。
+- `TextArea` 的文字可用滾輪、`scroll_to` 與 `scroll_by` 捲動，捲到底後由外層容器接手。捲動後畫面停在該處，直到輸入文字、移動游標或取得焦點才回到游標。只排成一行的文字（`multiline={false}` 且 `auto_wrap={false}`）只能水平捲動。觸控拖曳仍是選取文字。
+- `TextArea` 的捲軸與 `Element` 相同：捲動時出現，停止後淡出，可拖曳，深淺色由 `scrollbar_theme` 或文字顏色決定。只排成一行的文字沒有捲軸，自動換行的文字沒有水平捲軸。

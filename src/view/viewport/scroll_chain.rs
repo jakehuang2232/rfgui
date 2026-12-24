@@ -80,6 +80,12 @@ impl Viewport {
         true
     }
 
+    pub(super) fn stop_smooth_scroll(&mut self, id: TrackTarget) {
+        for axis in [ScrollAxis::X, ScrollAxis::Y] {
+            self.cancel_active_scroll_track(id, axis);
+        }
+    }
+
     // Touching the surface stops both axes of the hit chain, even when
     // no movement has been sampled yet. Leave sibling animations alone.
     pub(super) fn brake_smooth_scroll(&mut self, target: NodeId) -> bool {

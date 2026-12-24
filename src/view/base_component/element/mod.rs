@@ -22,13 +22,12 @@ use crate::transition::{
     CHANNEL_STYLE_PADDING_LEFT, CHANNEL_STYLE_PADDING_RIGHT, CHANNEL_STYLE_PADDING_TOP,
     CHANNEL_STYLE_TRANSFORM, CHANNEL_STYLE_TRANSFORM_ORIGIN, CHANNEL_VISUAL_X, CHANNEL_VISUAL_Y,
     ChannelId, LayoutField, LayoutTrackRequest, LayoutTransition as RuntimeLayoutTransition,
-    ScrollAxis, StyleField, StyleTrackRequest, StyleTransition as RuntimeStyleTransition,
-    StyleValue, TimeFunction, VisualField, VisualTrackRequest,
-    VisualTransition as RuntimeVisualTransition,
+    StyleField, StyleTrackRequest, StyleTransition as RuntimeStyleTransition, StyleValue,
+    TimeFunction, VisualField, VisualTrackRequest, VisualTransition as RuntimeVisualTransition,
 };
 use crate::ui::{
-    BlurEvent, ClickEvent, FocusEvent, KeyDownEvent, KeyUpEvent, PointerButton as UiPointerButton,
-    PointerDownEvent, PointerEnterEvent, PointerLeaveEvent, PointerMoveEvent, PointerUpEvent,
+    BlurEvent, ClickEvent, FocusEvent, KeyDownEvent, KeyUpEvent, PointerDownEvent,
+    PointerEnterEvent, PointerLeaveEvent, PointerMoveEvent, PointerUpEvent,
 };
 use crate::view::base_component::round_layout_value;
 use crate::view::base_component::text::{TextIfcOwnedCarets, TextIfcOwnedLine};
@@ -69,7 +68,8 @@ pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
 mod place_change;
 mod scrollbar_visibility;
-use scrollbar_visibility::ScrollbarVisibility;
+mod scrollbars;
+pub(super) use scrollbars::{ScrollPort, Scrollbars};
 mod scrolled_children;
 pub(crate) use place_change::take_place_change;
 include!("impl_layout.rs");
@@ -1037,32 +1037,6 @@ fn record_layout_gate_child_candidates(
     dirty_children > 0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum ScrollbarAxis {
-    Horizontal,
-    Vertical,
-}
-
-impl ScrollbarAxis {
-    /// In the order of [`ScrollState::scrollbars`].
-    const BOTH: [Self; 2] = [Self::Horizontal, Self::Vertical];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ScrollbarDragState {
-    axis: ScrollbarAxis,
-    grab_offset: f32,
-    reanchor_on_first_move: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct ScrollbarGeometry {
-    vertical_track: Option<Rect>,
-    vertical_thumb: Option<Rect>,
-    horizontal_track: Option<Rect>,
-    horizontal_thumb: Option<Rect>,
-}
-
 /// Mutable build state threaded through low-level render graph construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct DeferredRenderNode {
@@ -1715,7 +1689,16 @@ pub trait EventTarget {
     fn get_scroll_offset(&self) -> (f32, f32) {
         (0.0, 0.0)
     }
+    /// The size of the area scrolled content is seen through.
+    fn scroll_view_size(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
     fn set_scroll_offset(&mut self, _offset: (f32, f32)) {}
+    /// Whether the pointer is on a scrollbar of the host.
+    #[doc(hidden)]
+    fn is_scrollbar_pointed_at(&self) -> bool {
+        false
+    }
     /// The pointer went from the host's scrollbar to something else.
     #[doc(hidden)]
     fn leave_scrollbar(&mut self) {}
@@ -4799,11 +4782,7 @@ struct ScrollState {
     /// `requested_offset` on the device pixel grid, inside the content: the
     /// offset layout, paint and hit testing use.
     offset: Position,
-    scrollbar_drag: Option<ScrollbarDragState>,
-    /// The scrollbar the pointer is on.
-    pointed_scrollbar: Option<ScrollbarAxis>,
-    /// By axis, x first.
-    scrollbars: [ScrollbarVisibility; 2],
+    scrollbars: Scrollbars,
 }
 
 initial_value!(
@@ -4812,9 +4791,7 @@ initial_value!(
         window: None,
         requested_offset: Position { x: 0.0, y: 0.0 },
         offset: Position { x: 0.0, y: 0.0 },
-        scrollbar_drag: None,
-        pointed_scrollbar: None,
-        scrollbars: [ScrollbarVisibility::HIDDEN; 2],
+        scrollbars: Scrollbars::HIDDEN,
     }
 );
 
@@ -6302,27 +6279,16 @@ impl ElementTrait for Element {
             height: content_size[1],
         };
 
-        let geometry = self.scrollbar_geometry(scrollport_rect.x, scrollport_rect.y);
-        let look = |axis, thumb: Option<Rect>| {
-            thumb.map_or(ScrollbarLook::HIDDEN, |_| self.scrollbar_look(axis))
-        };
-
         ScrollGeometryObservation::Exact(ScrollGeometrySnapshot {
             configured_axis: axis,
             offset: [self.scroll.offset.x, self.scroll.offset.y],
             scrollport_rect,
             content_size,
             layout_content_bounds_at_zero,
-            scrollbar_overlay: ScrollbarOverlayWitness {
-                vertical_track: geometry.vertical_track,
-                vertical_thumb: geometry.vertical_thumb,
-                horizontal_track: geometry.horizontal_track,
-                horizontal_thumb: geometry.horizontal_thumb,
-                vertical_look: look(ScrollbarAxis::Vertical, geometry.vertical_thumb),
-                horizontal_look: look(ScrollbarAxis::Horizontal, geometry.horizontal_thumb),
-                is_light: self.has_light_scrollbar(),
-                device_scale: self.device_scale,
-            },
+            scrollbar_overlay: self.scroll.scrollbars.overlay(
+                &self.scroll_port((scrollport_rect.x, scrollport_rect.y)),
+                self.has_light_scrollbar(),
+            ),
         })
     }
 
@@ -6538,7 +6504,7 @@ impl ElementTrait for Element {
     fn intercepts_pointer_at(&self, viewport_x: f32, viewport_y: f32) -> bool {
         let local_x = viewport_x - self.layout_state.layout_position.x;
         let local_y = viewport_y - self.layout_state.layout_position.y;
-        self.scrollbar_at(local_x, local_y).is_some()
+        self.is_on_scrollbar(local_x, local_y)
     }
 
     fn retained_paint_properties(&self) -> RetainedPaintProperties {
@@ -6607,27 +6573,11 @@ impl ElementTrait for Element {
             hash_f32(&mut hasher, shadow.spread);
             shadow.inset.hash(&mut hasher);
         }
-        for axis in ScrollbarAxis::BOTH {
-            let look = self.scrollbar_look(axis);
-            hash_f32(&mut hasher, look.opacity);
-            hash_f32(&mut hasher, look.expansion);
-        }
-        self.has_light_scrollbar().hash(&mut hasher);
-        let scrollbar_geometry = self.scrollbar_geometry(0.0, 0.0);
-        for rect in [
-            scrollbar_geometry.vertical_track,
-            scrollbar_geometry.vertical_thumb,
-            scrollbar_geometry.horizontal_track,
-            scrollbar_geometry.horizontal_thumb,
-        ] {
-            rect.is_some().hash(&mut hasher);
-            if let Some(rect) = rect {
-                hash_f32(&mut hasher, rect.width.max(0.0));
-                hash_f32(&mut hasher, rect.height.max(0.0));
-                hash_f32(&mut hasher, rect.x.max(0.0));
-                hash_f32(&mut hasher, rect.y.max(0.0));
-            }
-        }
+        self.scroll.scrollbars.hash_paint(
+            &self.scroll_port((0.0, 0.0)),
+            self.has_light_scrollbar(),
+            &mut hasher,
+        );
         hasher.finish()
     }
 

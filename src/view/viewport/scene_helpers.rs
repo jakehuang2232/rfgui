@@ -12,10 +12,9 @@ fn leave_scrollbar(
     arena: &crate::view::node_arena::NodeArena,
     key: crate::view::node_arena::NodeKey,
 ) -> bool {
-    let is_pointed_at = arena.get(key).is_some_and(|node| {
-        crate::view::base_component::host_element(node.element.as_ref())
-            .is_some_and(|element| element.is_scrollbar_pointed_at())
-    });
+    let is_pointed_at = arena
+        .get(key)
+        .is_some_and(|node| node.element.is_scrollbar_pointed_at());
     is_pointed_at
         && arena
             .mutate_element_ref_with_invalidation(key, |element, cx| {

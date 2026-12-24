@@ -345,7 +345,7 @@ fn scroller(direction: ScrollDirection, content: [f32; 2]) -> Element {
 /// The opacity of the x and y scrollbar in the frame at `now`.
 fn scrollbars_at(element: &mut Element, now: Instant) -> [f32; 2] {
     element.tick_post_layout_animation_frame(now);
-    ScrollbarAxis::BOTH.map(|axis| element.scrollbar_look(axis).opacity)
+    ScrollbarAxis::BOTH.map(|axis| element.scroll.scrollbars.look(axis).opacity)
 }
 
 #[test]
@@ -389,27 +389,36 @@ fn a_scrollbar_holds_while_dragged_or_pointed_at_but_not_when_hidden() {
     let start = Instant::now();
     let after = |millis| start + Duration::from_millis(millis);
     let mut element = scroller(ScrollDirection::Vertical, [100.0, 400.0]);
-    let hit = |element: &Element| element.scrollbar_at(99.0, 40.0);
-    assert_eq!(hit(&element), None);
+    let hit = |element: &Element| element.is_on_scrollbar(99.0, 40.0);
+    assert!(!hit(&element));
 
     element.scroll_by(0.0, 20.0);
     scrollbars_at(&mut element, start);
-    assert_eq!(hit(&element), Some(ScrollbarAxis::Vertical));
+    assert!(hit(&element));
     // A thin one is as easy to reach as a wide one.
-    let thumb = |element: &Element| element.scrollbar_geometry(0.0, 0.0).vertical_thumb.unwrap();
+    let thumb = |element: &Element| {
+        let port = element.scroll_port((0.0, 0.0));
+        element
+            .scroll
+            .scrollbars
+            .geometry(&port)
+            .vertical_thumb
+            .unwrap()
+    };
     assert_eq!((thumb(&element).x, thumb(&element).width), (91.0, 6.0));
-    assert!(element.scrollbar_at(83.0, 0.0).is_some());
-    assert!(element.scrollbar_at(82.0, 0.0).is_none());
-    assert!(element.point_at_scrollbar(Some(ScrollbarAxis::Vertical)));
+    assert!(element.is_on_scrollbar(83.0, 0.0));
+    assert!(!element.is_on_scrollbar(82.0, 0.0));
+    let scrollbars = &mut element.scroll.make_mut().scrollbars;
+    assert!(scrollbars.point_at(Some(ScrollbarAxis::Vertical)));
     scrollbars_at(&mut element, after(1000));
     assert_eq!(scrollbars_at(&mut element, after(5000)), [0.0, 1.0]);
     assert_eq!((thumb(&element).x, thumb(&element).width), (86.0, 11.0));
     element.leave_scrollbar();
     assert_eq!(scrollbars_at(&mut element, after(9000)), [0.0, 1.0]);
     assert_eq!(scrollbars_at(&mut element, after(9750)), [0.0, 0.0]);
-    assert_eq!(hit(&element), None);
+    assert!(!hit(&element));
 
-    element.scroll.make_mut().scrollbar_drag = Some(ScrollbarDragState {
+    element.scroll.make_mut().scrollbars.drag = Some(ScrollbarDrag {
         axis: ScrollbarAxis::Vertical,
         grab_offset: 0.0,
         reanchor_on_first_move: false,

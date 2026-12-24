@@ -17,7 +17,7 @@ use crate::ui::{
     ImeEnabledEvent, ImePreeditEvent, InputType, KeyDownEvent, PasteEvent, PointerButton,
     PointerDownEvent, PointerMoveEvent, PointerUpEvent, TextAreaFocusEvent, TextInputEvent,
 };
-use crate::view::base_component::EventTarget;
+use crate::view::base_component::{ElementTrait, EventTarget, approx_eq};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::viewport::ViewportControl;
 
@@ -331,9 +331,63 @@ fn set_platform_ime_cursor_rect(text_area: &TextArea, meta: &EventMeta, arena: &
 }
 
 impl EventTarget for TextArea {
+    fn get_scroll_offset(&self) -> (f32, f32) {
+        let (rest_x, rest_y) = self.scroll_rest;
+        (self.scroll_x + rest_x, self.scroll_y + rest_y)
+    }
+
+    fn scroll_destination(&self, from: (f32, f32), delta: (f32, f32)) -> Option<(f32, f32)> {
+        let (max_x, max_y) = self.max_scroll();
+        let y = if self.scrolls_over_lines() {
+            (from.1 + delta.1).clamp(0.0, max_y)
+        } else {
+            from.1
+        };
+        Some(((from.0 + delta.0).clamp(0.0, max_x), y))
+    }
+
+    fn can_scroll_by(&self, dx: f32, dy: f32) -> bool {
+        let from = self.get_scroll_offset();
+        self.scroll_destination(from, (dx, dy))
+            .is_some_and(|to| !approx_eq(to.0, from.0) || !approx_eq(to.1, from.1))
+    }
+
+    fn scroll_by(&mut self, dx: f32, dy: f32) -> bool {
+        let changed = self.can_scroll_by(dx, dy);
+        if let Some(to) = self.scroll_destination(self.get_scroll_offset(), (dx, dy)) {
+            self.set_scroll_offset(to);
+        }
+        changed
+    }
+
+    fn set_scroll_offset(&mut self, offset: (f32, f32)) {
+        self.scrollbars
+            .note_scroll(self.get_scroll_offset(), offset);
+        self.restore_scroll_offset(offset);
+    }
+
+    fn restore_scroll_offset(&mut self, offset: (f32, f32)) {
+        // This is where the text was asked to be, not where the caret is.
+        self.pending_caret_scroll = false;
+        self.scroll_text_to(offset);
+    }
+
+    fn is_scrollbar_pointed_at(&self) -> bool {
+        self.scrollbars.is_pointed_at()
+    }
+
+    fn leave_scrollbar(&mut self) {
+        self.scrollbars.leave();
+    }
+
+    fn scroll_view_size(&self) -> (f32, f32) {
+        (self.viewport_size.width, self.viewport_size.height)
+    }
+
     fn cancel_pointer_interaction(&mut self) -> bool {
+        let was_dragging = self.scrollbars.end_drag();
         if !self.pointer_selecting {
-            return false;
+            return was_dragging;
         }
         self.end_pointer_selection();
         true
@@ -352,6 +406,9 @@ impl EventTarget for TextArea {
     }
 
     fn cursor(&self) -> crate::style::Cursor {
+        if self.scrollbars.is_pointed_at() || self.scrollbars.is_dragged() {
+            return crate::style::Cursor::Default;
+        }
         self.cursor
     }
 
@@ -360,6 +417,7 @@ impl EventTarget for TextArea {
         now: crate::time::Instant,
     ) -> crate::view::base_component::AnimationFrameRequest {
         self.caret_animation_frame_request(now)
+            .merge(self.scrollbars.next_frame(now))
     }
 
     fn block_key_down_child_event(&self) -> bool {
@@ -385,6 +443,14 @@ impl EventTarget for TextArea {
         arena: &NodeArena,
         self_key: NodeKey,
     ) {
+        let (id, from) = (self.stable_id(), self.get_scroll_offset());
+        if self.with_scrollbars(|scrollbars, port| {
+            scrollbars.pointer_down(port, from, event, control, id, self_key)
+        }) {
+            event.meta.suppress_focus_change();
+            event.meta.stop_propagation();
+            return;
+        }
         if event.pointer.button != Some(PointerButton::Left) {
             return;
         }
@@ -435,7 +501,7 @@ impl EventTarget for TextArea {
             }
         }
         self.mark_caret_scroll_pending();
-        self.scroll_caret_into_view(arena);
+        self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();
         control.request_redraw();
@@ -449,6 +515,13 @@ impl EventTarget for TextArea {
         self_key: NodeKey,
     ) {
         if !self.pointer_selecting {
+            let (id, from) = (self.stable_id(), self.get_scroll_offset());
+            if let Some(to) = self.with_scrollbars(|scrollbars, port| {
+                scrollbars.pointer_move(port, from, event, control, id)
+            }) {
+                self.set_scroll_offset(to);
+                event.meta.stop_propagation();
+            }
             return;
         }
         let target = self.cursor_target_at_screen(
@@ -458,7 +531,7 @@ impl EventTarget for TextArea {
             event.pointer.viewport_y,
         );
         self.update_pointer_selection_with_affinity(target.char_index, target.affinity);
-        self.scroll_caret_into_view(arena);
+        self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();
         control.request_redraw();
@@ -471,10 +544,44 @@ impl EventTarget for TextArea {
         arena: &NodeArena,
         self_key: NodeKey,
     ) {
+        if !self.pointer_selecting
+            && self.with_scrollbars(|scrollbars, port| {
+                scrollbars.pointer_up(port, event, control, self_key)
+            })
+        {
+            event.meta.stop_propagation();
+            return;
+        }
         if event.pointer.button == Some(PointerButton::Left) {
             self.end_pointer_selection();
             control.release_pointer_capture(self_key);
             control.request_redraw();
+        }
+    }
+
+    fn dispatch_click(
+        &mut self,
+        event: &mut crate::ui::ClickEvent,
+        _control: &mut ViewportControl<'_>,
+        _arena: &NodeArena,
+        _self_key: NodeKey,
+    ) {
+        if !event.is_activation()
+            && self.is_on_scrollbar(event.pointer.local_x, event.pointer.local_y)
+        {
+            event.meta.stop_propagation();
+        }
+    }
+
+    fn dispatch_context_menu(
+        &mut self,
+        event: &mut crate::ui::ContextMenuEvent,
+        _control: &mut ViewportControl<'_>,
+        _arena: &NodeArena,
+        _self_key: NodeKey,
+    ) {
+        if self.is_on_scrollbar(event.pointer.local_x, event.pointer.local_y) {
+            event.meta.stop_propagation();
         }
     }
 
@@ -487,7 +594,7 @@ impl EventTarget for TextArea {
     ) {
         self.set_focused(true);
         self.mark_caret_scroll_pending();
-        self.scroll_caret_into_view(arena);
+        self.reveal_caret(control, arena);
         set_platform_ime(&event.meta, true);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         // Resuming the same field must not run select-all / initialization again.
@@ -707,7 +814,7 @@ impl EventTarget for TextArea {
         if handled {
             event.meta.mark_handled();
             self.mark_caret_scroll_pending();
-            self.scroll_caret_into_view(arena);
+            self.reveal_caret(control, arena);
             set_platform_ime_cursor_rect(self, &event.meta, arena);
             event.meta.stop_propagation();
             control.request_redraw();
@@ -741,7 +848,7 @@ impl EventTarget for TextArea {
             if had_preedit {
                 self.route_preedit_to_runs(arena);
             }
-            self.scroll_caret_into_view(arena);
+            self.reveal_caret(control, arena);
             set_platform_ime_cursor_rect(self, &event.meta, arena);
             event.meta.stop_propagation();
             control.request_redraw();
@@ -764,7 +871,7 @@ impl EventTarget for TextArea {
             self.set_preedit(event.text.clone(), event.cursor);
         }
         self.route_preedit_to_runs(arena);
-        self.scroll_caret_into_view(arena);
+        self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();
         control.request_redraw();
@@ -793,7 +900,7 @@ impl EventTarget for TextArea {
             self.notify_change_handlers();
         }
         self.route_preedit_to_runs(arena);
-        self.scroll_caret_into_view(arena);
+        self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();
         control.request_redraw();
@@ -885,7 +992,7 @@ impl EventTarget for TextArea {
         }
         if self.insert_text(&text) {
             self.notify_change_handlers();
-            self.scroll_caret_into_view(arena);
+            self.reveal_caret(control, arena);
             set_platform_ime_cursor_rect(self, &event.meta, arena);
             control.request_redraw();
         }

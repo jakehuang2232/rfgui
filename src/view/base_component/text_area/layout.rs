@@ -6,7 +6,8 @@
 //! source.
 
 use crate::view::base_component::{
-    DirtyFlags, LayoutConstraints, LayoutPlacement, Layoutable, Position, Size,
+    DirtyFlags, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement, Layoutable,
+    Position, Size, align_to_device_pixel,
 };
 use crate::view::layout::FlexLayoutInfo;
 
@@ -108,7 +109,6 @@ impl Layoutable for TextArea {
         self.layout_state.layout_inner_size = self.layout_state.layout_size;
         self.measured_layout_size = self.layout_state.layout_size;
         self.measured_viewport_size = self.viewport_size;
-        self.clamp_scroll_to_content();
         self.flex_info = Some(flex_info);
         self.last_measure_constraints = Some(constraints);
         self.dirty_flags = self
@@ -139,6 +139,9 @@ impl Layoutable for TextArea {
         {
             self.viewport_size.height = final_height;
         }
+        // Only now is the size final. A size tried on the way here must not
+        // scroll the text back.
+        self.device_scale = arena.device_scale();
         self.clamp_scroll_to_content();
 
         let x = placement.parent_x + placement.visual_offset_x + self.flow_offset.x;
@@ -189,7 +192,6 @@ impl Layoutable for TextArea {
             .viewport_size
             .width
             .min(self.layout_state.layout_size.width);
-        self.clamp_scroll_to_content();
     }
 
     fn set_layout_height(&mut self, height: f32) {
@@ -198,7 +200,6 @@ impl Layoutable for TextArea {
             .viewport_size
             .height
             .min(self.layout_state.layout_size.height);
-        self.clamp_scroll_to_content();
     }
 
     fn set_layout_offset(&mut self, x: f32, y: f32) {
@@ -217,7 +218,7 @@ impl Layoutable for TextArea {
 }
 
 impl TextArea {
-    fn max_scroll(&self) -> (f32, f32) {
+    pub(super) fn max_scroll(&self) -> (f32, f32) {
         (
             (self.layout_state.content_size.width - self.viewport_size.width).max(0.0),
             (self.layout_state.content_size.height - self.viewport_size.height).max(0.0),
@@ -226,8 +227,38 @@ impl TextArea {
 
     fn clamp_scroll_to_content(&mut self) {
         let (max_x, max_y) = self.max_scroll();
+        let (wanted_x, wanted_y) = self.get_scroll_offset();
         self.scroll_x = self.scroll_x.clamp(0.0, max_x);
         self.scroll_y = self.scroll_y.clamp(0.0, max_y);
+        self.scroll_rest = (
+            wanted_x.clamp(0.0, max_x) - self.scroll_x,
+            wanted_y.clamp(0.0, max_y) - self.scroll_y,
+        );
+    }
+
+    /// Scrolls the text to `offset`, drawn on whole device pixels. Placement
+    /// keeps it inside the content, whose size may not be known yet.
+    pub(super) fn scroll_text_to(&mut self, (x, y): (f32, f32)) {
+        let drawn = (
+            align_to_device_pixel(x, self.device_scale),
+            align_to_device_pixel(y, self.device_scale),
+        );
+        if drawn != (self.scroll_x, self.scroll_y) {
+            (self.scroll_x, self.scroll_y) = drawn;
+            self.dirty_flags = self.dirty_flags.union(DirtyFlags::RUNTIME);
+        }
+        self.scroll_rest = (x - drawn.0, y - drawn.1);
+    }
+
+    /// Scrolls the caret into view because of input. A wheel animation still
+    /// running would take it away again.
+    pub(super) fn reveal_caret(
+        &mut self,
+        control: &mut crate::view::viewport::ViewportControl<'_>,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> bool {
+        control.stop_smooth_scroll(self.stable_id());
+        self.scroll_caret_into_view(arena)
     }
 
     pub(super) fn scroll_caret_into_view(
@@ -275,6 +306,9 @@ impl TextArea {
         self.scroll_x = next_x;
         self.scroll_y = next_y;
         if changed {
+            self.scroll_rest = (0.0, 0.0);
+            self.scrollbars
+                .note_scroll((old_x, old_y), (next_x, next_y));
             self.dirty_flags = self
                 .dirty_flags
                 .union(crate::view::base_component::DirtyFlags::RUNTIME);

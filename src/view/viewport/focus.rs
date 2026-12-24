@@ -34,6 +34,7 @@ pub(super) struct FocusManager {
     scopes: Vec<scopes::Scope>,
     modality: InputModality,
     pending_reveal: Option<NodeId>,
+    /// Placement changed after this frame's layout and has to run again.
     pub(super) reveal_scrolled: bool,
     pub(super) text: text_input::TextInputState,
     pub(super) navigation: navigation::Navigation,
@@ -527,6 +528,8 @@ impl Viewport {
                 self.scene.node_arena.remember_roving(target);
                 self.notify_focus(Notification::Focus, target, old, next.reason, next.source);
             }
+            // The nodes told may have placed their content anew.
+            self.focus.reveal_scrolled = true;
             if let Some(pending) = self.focus.pending
                 && !redirects.insert((self.focus.notified, pending.target))
             {

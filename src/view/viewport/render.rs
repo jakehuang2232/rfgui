@@ -834,6 +834,7 @@ impl Viewport {
         // Placement may have hidden a previously focused or captured subtree.
         self.focus.reveal_scrolled = false;
         self.sync_interaction();
+        self.scene.node_arena.observe_new_scroll_watches();
         self.run_node_commands_after_layout();
         self.reveal_focus();
         self.reveal_active_descendants();
@@ -847,6 +848,9 @@ impl Viewport {
             timings.relayout_invalidate_box_models_ms += result.invalidate_box_models_ms;
             timings.relayout_ms += started.elapsed().as_secs_f64() * 1000.0;
             self.sync_ime_geometry();
+        }
+        if self.scene.node_arena.has_unreported_scroll() {
+            self.request_redraw();
         }
 
         timings.layout_total_ms = phase_clock.checkpoint_ms();
@@ -1262,6 +1266,7 @@ impl Viewport {
         let flush_start = Instant::now();
         if app_profile.is_none() {
             self.tick_gestures(semantic_now);
+            self.dispatch_scroll_events();
         }
         let _state_frame = crate::ui::begin_state_frame();
         let (mut frontend, scene_start) = if let Some((frontend, _, start)) = app_profile {
@@ -1634,6 +1639,7 @@ impl Viewport {
         let before = crate::ui::work_profile::snapshot();
         let flush_start = Instant::now();
         self.tick_gestures(flush_start);
+        self.dispatch_scroll_events();
         let _state_frame = crate::ui::begin_state_frame();
         let build_start = Instant::now();
         let mut frontend = FrontendProfile {

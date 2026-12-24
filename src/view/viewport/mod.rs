@@ -18,6 +18,7 @@ mod contacts;
 mod gestures;
 mod node_commands;
 mod scroll_chain;
+mod scroll_events;
 pub use gestures::GestureConfig;
 mod debug;
 pub(crate) mod dispatch;
@@ -164,6 +165,10 @@ impl<'a> ViewportControl<'a> {
 
     pub fn request_redraw(&mut self) {
         self.viewport.request_redraw();
+    }
+
+    pub(crate) fn stop_smooth_scroll(&mut self, id: TrackTarget) {
+        self.viewport.stop_smooth_scroll(id);
     }
 
     pub fn set_scroll_transition(&mut self, transition: ScrollTransition) {

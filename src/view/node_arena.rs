@@ -27,6 +27,7 @@ mod modal;
 mod mutation_history;
 mod roving;
 mod scroll_extent;
+mod scroll_watch;
 pub(crate) use child_watch::{ChildWatch, LONG_LIST};
 pub use interaction::InteractionProperties;
 pub(crate) use interaction::is_interaction_prop;
@@ -478,6 +479,7 @@ pub struct NodeArena {
     /// The scroll extent of the node taken last to be mutated in place, which
     /// is how handlers run.
     taken_scroll_extent: Cell<Option<(NodeKey, ScrollExtent)>>,
+    scroll_watches: Vec<scroll_watch::ScrollWatch>,
     /// Physical pixels per logical pixel of the viewport laying the nodes
     /// out; `None` until one does.
     device_scale: Option<f32>,
@@ -595,6 +597,9 @@ impl NodeArena {
         if self.slots[key].interaction.modal {
             self.modal_candidates.push(key);
         }
+        if self.slots[key].interaction.on_scroll.is_some() {
+            self.watch_scroll(key, true);
+        }
         self.render_change_observation.get_mut().take();
         if sid != 0 {
             if let Some(old) = self.stable_id_index.insert(sid, key) {
@@ -623,6 +628,9 @@ impl NodeArena {
         }
         if self.slots[key].interaction.modal {
             self.modal_candidates.push(key);
+        }
+        if self.slots[key].interaction.on_scroll.is_some() {
+            self.watch_scroll(key, true);
         }
         self.auto_focus_pending |= self.slots[key].interaction.auto_focus;
         self.render_change_observation.get_mut().take();

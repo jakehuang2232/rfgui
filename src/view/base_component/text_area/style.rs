@@ -4,6 +4,7 @@ use crate::style::{
     Color, ComputedStyle, Cursor, PropertyId, Style, StyleComputeContext,
     compute_style_with_context,
 };
+use crate::view::base_component::DirtyFlags;
 use crate::view::renderer_adapter::{StyleCascadeContext, computed_parent_from_style_cascade};
 
 use super::TextArea;
@@ -16,6 +17,7 @@ pub(crate) struct TextAreaComputedStyleBridge {
     has_font_weight: bool,
     has_color: bool,
     has_cursor: bool,
+    has_scrollbar_theme: bool,
     has_line_height: bool,
     has_vertical_align: bool,
     has_selection_background: bool,
@@ -53,6 +55,7 @@ impl TextAreaComputedStyleBridge {
             has_font_weight: style.get(PropertyId::FontWeight).is_some(),
             has_color: style.get(PropertyId::Color).is_some(),
             has_cursor: style.get(PropertyId::Cursor).is_some(),
+            has_scrollbar_theme: style.get(PropertyId::ScrollbarTheme).is_some(),
             has_line_height: style.get(PropertyId::LineHeight).is_some(),
             has_vertical_align: style.get(PropertyId::VerticalAlign).is_some(),
             has_selection_background: style
@@ -84,6 +87,7 @@ pub(crate) struct TextAreaStyledFields {
     line_height: bool,
     vertical_align: bool,
     selection_background: bool,
+    scrollbar_theme: bool,
 }
 
 impl TextArea {
@@ -137,6 +141,10 @@ impl TextArea {
         }
         if bridge.has_cursor {
             self.cursor = bridge.computed.cursor;
+        }
+        if bridge.has_scrollbar_theme {
+            self.scrollbar_theme = bridge.computed.scrollbar_theme;
+            styled.scrollbar_theme = true;
         }
         if bridge.has_line_height {
             self.line_height = bridge.computed.line_height;
@@ -203,6 +211,13 @@ impl TextArea {
         }
         if changed {
             self.mark_content_dirty();
+        }
+        if !styled.scrollbar_theme {
+            let next = inherited.inherited_scrollbar_theme().unwrap_or_default();
+            if replace(&mut self.scrollbar_theme, next) {
+                self.dirty_flags = self.dirty_flags.union(DirtyFlags::PAINT);
+                changed = true;
+            }
         }
         changed
     }

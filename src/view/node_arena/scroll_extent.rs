@@ -6,15 +6,18 @@ use crate::view::base_component::ElementTrait;
 pub(crate) struct ScrollExtent {
     pub(crate) offset: (f32, f32),
     pub(crate) max: (f32, f32),
+    /// The size of the area the content is seen through.
+    pub(crate) view: (f32, f32),
 }
 
 impl ScrollExtent {
-    pub(super) fn of(element: &dyn ElementTrait) -> Self {
+    fn of(element: &dyn ElementTrait) -> Self {
         Self {
             offset: element.get_scroll_offset(),
             max: element
                 .scroll_destination((0., 0.), (f32::INFINITY, f32::INFINITY))
                 .unwrap_or_default(),
+            view: element.scroll_view_size(),
         }
     }
 }

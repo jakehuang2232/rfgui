@@ -71,14 +71,14 @@ fn rect_to_scissor_rect(rect: Rect) -> Option<[u32; 4]> {
 /// are summed in different orders, so content that fits can end a rounding
 /// error past the edge; counting that as overflow would clip the box's
 /// children, and their shadows with them.
-const LAYOUT_FIT_TOLERANCE: f32 = 0.01;
+pub(crate) const LAYOUT_FIT_TOLERANCE: f32 = 0.01;
 
-fn approx_eq(a: f32, b: f32) -> bool {
+pub(crate) fn approx_eq(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.0001
 }
 
 /// The nearest offset that moves content by whole device pixels.
-fn align_to_device_pixel(value: f32, device_scale: f32) -> f32 {
+pub(crate) fn align_to_device_pixel(value: f32, device_scale: f32) -> f32 {
     (value * device_scale).round() / device_scale
 }
 

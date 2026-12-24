@@ -10,7 +10,7 @@ use slotmap::Key;
 
 use crate::view::base_component::{
     Rect, ScrollAxisSnapshot, ScrollGeometryObservation, ScrollGeometrySnapshot, ScrollbarLook,
-    ScrollbarOverlayWitness, Size, SpatialPositionReferenceSnapshot,
+    ScrollbarOverlayWitness, Size, SpatialPositionReferenceSnapshot, TextArea,
     canonical_horizontal_scrollbar_geometry, canonical_vertical_scrollbar_geometry,
     logical_scissor_for_clip_rect,
 };
@@ -1790,6 +1790,10 @@ impl PropertyTrees {
             .as_ref()
             .is_some_and(|node| node.element.retained_paint_properties().is_scroll_container);
         let applied_scroll = parent_node.as_ref().is_some_and(|node| {
+            // A text area places its content scrolled.
+            if node.element.as_any().is::<TextArea>() {
+                return false;
+            }
             let (x, y) = node.element.get_scroll_offset();
             x.to_bits() != 0.0_f32.to_bits() || y.to_bits() != 0.0_f32.to_bits()
         });

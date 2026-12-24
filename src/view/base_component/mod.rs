@@ -589,8 +589,14 @@ macro_rules! forward_event_target {
         fn get_scroll_offset(&self) -> (f32, f32) {
             self.$field.get_scroll_offset()
         }
+        fn scroll_view_size(&self) -> (f32, f32) {
+            self.$field.scroll_view_size()
+        }
         fn set_scroll_offset(&mut self, offset: (f32, f32)) {
             self.$field.set_scroll_offset(offset);
+        }
+        fn is_scrollbar_pointed_at(&self) -> bool {
+            self.$field.is_scrollbar_pointed_at()
         }
         fn leave_scrollbar(&mut self) {
             self.$field.leave_scrollbar();

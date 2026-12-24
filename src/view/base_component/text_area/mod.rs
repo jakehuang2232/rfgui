@@ -63,6 +63,7 @@ mod reconcile;
 mod render;
 mod render_string;
 mod run;
+mod scrollbars;
 mod segment;
 mod state;
 mod style;
@@ -882,6 +883,13 @@ pub struct TextArea {
     pub(crate) is_focused: bool,
     pub(crate) scroll_x: f32,
     pub(crate) scroll_y: f32,
+    /// What drawing on whole device pixels leaves out of the offset that was
+    /// asked for, so that slow scrolling adds up.
+    scroll_rest: (f32, f32),
+    /// Physical pixels per logical pixel where this was placed last.
+    device_scale: f32,
+    scrollbars: super::element::Scrollbars,
+    scrollbar_theme: crate::style::ScrollbarTheme,
     pub(crate) viewport_size: crate::view::base_component::Size,
     pub(crate) pending_caret_scroll: bool,
     pub(crate) ime_preedit: String,
@@ -985,6 +993,10 @@ impl Default for TextArea {
             is_focused: false,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            scroll_rest: (0.0, 0.0),
+            device_scale: 1.0,
+            scrollbars: super::element::Scrollbars::HIDDEN,
+            scrollbar_theme: Default::default(),
             viewport_size: crate::view::base_component::Size {
                 width: 0.0,
                 height: 0.0,
@@ -1079,6 +1091,18 @@ impl TextArea {
     /// route SetText to either Text or TextArea uniformly.
     pub fn set_text(&mut self, value: String) {
         self.set_content_from_external(value);
+    }
+}
+
+/// The scrollbars lie over the text and the caret, and unlike those are not
+/// contents.
+fn scrollbar_chunk_id(owner: NodeKey) -> crate::view::paint::PaintChunkId {
+    crate::view::paint::PaintChunkId {
+        owner,
+        scope: crate::view::paint::PaintPropertyScope::SelfPaint,
+        phase: crate::view::paint::PaintNodePhase::AfterChildren,
+        slot: 2,
+        role: crate::view::paint::PaintChunkRole::ScrollbarOverlay,
     }
 }
 
@@ -1184,6 +1208,19 @@ impl ElementTrait for TextArea {
         self.tick_caret_blink(now)
     }
 
+    fn tick_post_layout_animation_frame(&mut self, now: crate::time::Instant) -> DirtyFlags {
+        if self.with_scrollbars(|scrollbars, port| scrollbars.tick(port, now)) {
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
+    fn intercepts_pointer_at(&self, x: f32, y: f32) -> bool {
+        let position = self.layout_state.layout_position;
+        self.is_on_scrollbar(x - position.x, y - position.y)
+    }
+
     #[allow(private_interfaces)]
     fn contents_clip_geometry(
         &self,
@@ -1244,7 +1281,7 @@ impl ElementTrait for TextArea {
     fn record_shadow_paint_metadata_plan(
         &self,
         owner: crate::view::node_arena::NodeKey,
-        _properties: crate::view::compositor::property_tree::PropertyTreeState,
+        properties: crate::view::compositor::property_tree::PropertyTreeState,
         contents_properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
         arena: &crate::view::node_arena::NodeArena,
@@ -1288,7 +1325,7 @@ impl ElementTrait for TextArea {
                 payload_identity: crate::view::paint::PaintPayloadIdentity::prepared_texts([op]),
             });
         }
-        let mut after_children = Vec::with_capacity(2);
+        let mut after_children = Vec::with_capacity(3);
         if let Some(decoration) = payload.decoration.as_ref() {
             after_children.push(crate::view::paint::PaintChunkMetadata {
                 frame: crate::view::paint::PaintChunkFrame::Viewport,
@@ -1327,6 +1364,19 @@ impl ElementTrait for TextArea {
                 ])?,
             });
         }
+        if let Some((bounds, ops)) = payload.scrollbars.as_ref() {
+            after_children.push(crate::view::paint::PaintChunkMetadata {
+                frame: crate::view::paint::PaintChunkFrame::Viewport,
+                id: scrollbar_chunk_id(owner),
+                owner,
+                bounds: *bounds,
+                properties,
+                content_revision,
+                payload_identity: crate::view::paint::PaintPayloadIdentity::prepared_rects(
+                    ops.iter(),
+                )?,
+            });
+        }
         (!before_children.is_empty() || !after_children.is_empty()).then_some(
             crate::view::paint::PaintNodePlan {
                 before_children,
@@ -1339,7 +1389,7 @@ impl ElementTrait for TextArea {
     fn record_shadow_paint_artifact_plan(
         &self,
         owner: crate::view::node_arena::NodeKey,
-        _properties: crate::view::compositor::property_tree::PropertyTreeState,
+        properties: crate::view::compositor::property_tree::PropertyTreeState,
         contents_properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
         arena: &crate::view::node_arena::NodeArena,
@@ -1394,7 +1444,7 @@ impl ElementTrait for TextArea {
                 ops: vec![crate::view::paint::PaintOp::PreparedText(op)],
             });
         }
-        let mut after_children = Vec::with_capacity(2);
+        let mut after_children = Vec::with_capacity(3);
         if let Some(decoration) = payload.decoration {
             let payload_identity =
                 crate::view::paint::PaintPayloadIdentity::prepared_rects(decoration.ops.iter())?;
@@ -1441,6 +1491,25 @@ impl ElementTrait for TextArea {
                     payload_identity,
                 },
                 ops: vec![crate::view::paint::PaintOp::DrawRect(caret.op)],
+            });
+        }
+        if let Some((bounds, ops)) = payload.scrollbars {
+            let payload_identity =
+                crate::view::paint::PaintPayloadIdentity::prepared_rects(ops.iter())?;
+            after_children.push(crate::view::paint::RecordedChunk {
+                metadata: crate::view::paint::PaintChunkMetadata {
+                    frame: crate::view::paint::PaintChunkFrame::Viewport,
+                    id: scrollbar_chunk_id(owner),
+                    owner,
+                    bounds,
+                    properties,
+                    content_revision,
+                    payload_identity,
+                },
+                ops: ops
+                    .into_iter()
+                    .map(crate::view::paint::PaintOp::DrawRect)
+                    .collect(),
             });
         }
         if before_children.is_empty() && after_children.is_empty() {
@@ -1576,6 +1645,11 @@ impl ElementTrait for TextArea {
         self.is_focused.hash(&mut hasher);
         self.caret_visible.hash(&mut hasher);
         self.children.len().hash(&mut hasher);
+        self.scrollbars.hash_paint(
+            &self.scroll_port([0.0; 2]),
+            self.has_light_scrollbar(),
+            &mut hasher,
+        );
         hasher.finish()
     }
 
