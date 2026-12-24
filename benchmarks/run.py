@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FRAMEWORKS = ["rfgui", "slint", "iced", "gpui"]
+FRAMEWORKS = ["rfgui", "slint", "iced", "gpui", "rune"]
 
 # (scenario, n, variant); n 0 is the scenario's default.
 STARTUP = [("min", 0, ""), ("medium", 0, ""), ("text-layout", 2000, "")]

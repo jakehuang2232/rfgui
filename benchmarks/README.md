@@ -1,6 +1,6 @@
 # Framework benchmarks
 
-The same scenarios built with RFGUI, Slint, Iced and GPUI, measured the same way in a real window.
+The same scenarios built with RFGUI, Slint, Iced, GPUI and Rune, measured the same way in a real window.
 
 Each framework has its own crate with its own lockfile and target directory, so one framework's dependencies never change another's:
 
@@ -10,8 +10,9 @@ Each framework has its own crate with its own lockfile and target directory, so 
 | `slint-bench/` | `bench-slint` |
 | `iced-bench/` | `bench-iced` |
 | `gpui-bench/` | `bench-gpui` |
+| `rune-bench/` | `bench-rune` |
 
-`harness/` is the library all four link: it parses the command line, takes the measurements and holds the scenario content.
+`harness/` is the library they all link: it parses the command line, takes the measurements and holds the scenario content.
 
 ## How an app is measured
 
@@ -144,7 +145,7 @@ estimates and do not measure GPU execution or count command buffers.
 ## Rules
 
 - Release build with Cargo's default release profile. No profile overrides.
-- The newest stable release of each framework, with its default renderer and vsync left on.
+- The newest stable release of each framework, with its default renderer and vsync left on. Rune has no release yet, so a commit is pinned.
 - A 1280 by 800 logical pixel window titled `bench-<framework>`.
 - Each scenario is written the way the framework's own documentation would write it. A documented optimization that changes the structure of the app, such as a virtual list, is a separate variant and never the default.
 - Every frame's state comes from application state that changes at the tick. No framework-specific declarative animation.
@@ -290,6 +291,18 @@ The `moves` scene holds what a position change can come with: an element that le
 
 Each scene renders `--warmup` frames (default 60), then `--frames` more (default 300) at `--dpr` (default 2), and prints one line: millions of instructions and of cycles per frame for the whole process, and wall time per frame. `--n` replaces the scene's own count. Nothing is read back and nothing paces the frames, so the time is not a frame time and none of the numbers compare with the windowed runs: acquiring and presenting a surface is not in them. Compare `minstr/frame` between two builds of this tool.
 
+### Rune without a window
+
+`bench-rune-offscreen` measures the Rune scenes the same way: the same content at the same size, the same warmup, the GPU done with a frame before the next one starts, and the same counters. Its numbers do compare with those of `bench-pixel-dump --measure`. The other frameworks have no offscreen mode here.
+
+```
+cd rune-bench
+cargo build --release
+./target/release/bench-rune-offscreen --scene list:virtual --n 1000
+```
+
+`--png FILE` saves the last frame. For RFGUI name the plain variant with a trailing colon (`--scene anim:`), or it runs the others too, and its peak memory is then theirs.
+
 ## How each framework is hosted
 
 | | Version | Renderer | Where `tick()` is called |
@@ -298,6 +311,7 @@ Each scene renders `--warmup` frames (default 60), then `--frames` more (default
 | Slint | 1.19.1 | FemtoVG on OpenGL (the default for the winit backend) | The `BeforeRendering` rendering notifier |
 | Iced | 0.14.0 | wgpu on Metal | `boot` for the first frame, then `update` on each `window::frames()` message |
 | GPUI | 0.3.0 | Metal | The top of the root view's `render` |
+| Rune | commit `fe9b5cfd` (pre-release) | Metal | `AppSpec::poll`, which runs at the start of a frame, before the view. `idle` counts drawn frames in `App::on_frame_drawn` |
 
 Notes that affect how the results read:
 
@@ -305,4 +319,5 @@ Notes that affect how the results read:
 - **Slint** uses its default `fluent` widget style. FemtoVG repaints the whole window every frame. `partial` binds every cell's color to the active index, so all cells re-evaluate each frame. In `list --variant virtual` a new offset moves the rows one frame later.
 - **Iced** ships no virtual list, so `list --variant virtual` is unsupported. It has no opacity for widgets, so `anim` puts the opacity in the color's alpha. Its default text size is 16 px and is set to 14. Every message rebuilds the whole view.
 - **GPUI** core has no push button, so buttons are styled `div`s. Its default line height is 1.618, so text is taller than in the others. Every frame rebuilds the whole element tree. It needs the first-party `gpui_platform` crate with the `font-kit` feature to draw text on macOS.
+- **Rune** springs a changed position, size, color or opacity to its new value by default, so every frame asks for its change to land at once (`Tx::instant`). `list` sets the scroll offset without a new view, since no state the view reads has changed; the other scenarios build the view anew every frame. Buttons come from `rune-kit`, the component crate in the same repository. Text is Inter, which Rune embeds, and not the system font. `cargo build --release --features tooling --target-dir <dir>` makes a build that draws a scene without a window: `bench-rune anim -- --snap out.png --at 0.5`. Do not measure that build.
 - Line height is each framework's default, so wrapped text does not have the same total height everywhere.

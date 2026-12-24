@@ -1,0 +1,30 @@
+[package]
+name = "rune-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "bench-rune"
+path = "src/main.rs"
+
+# What one frame costs without a window. See `../README.md`.
+[[bin]]
+name = "bench-rune-offscreen"
+path = "src/offscreen.rs"
+
+[features]
+# Rune's headless flags, such as `-- --snap out.png`, to look at a scene without
+# a window. Build it into another target directory: it is not the build to
+# measure.
+tooling = ["rune/tooling"]
+
+[dependencies]
+bench-harness = { path = "../harness" }
+# Rune has no release yet. Its README asks for a pinned commit of `dev`, the
+# same one for every Rune crate.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }

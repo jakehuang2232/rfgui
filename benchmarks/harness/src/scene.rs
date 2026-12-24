@@ -1,4 +1,4 @@
-//! Scenario content every framework renders, so all four draw the same thing.
+//! Scenario content every framework renders, so they all draw the same thing.
 
 use crate::{WINDOW_HEIGHT, WINDOW_WIDTH};
 
