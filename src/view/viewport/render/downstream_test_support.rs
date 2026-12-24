@@ -147,6 +147,14 @@ impl Viewport {
         self.gpu.surface_alpha = SurfaceAlpha::Premultiplied;
     }
 
+    /// Render the next offscreen frame into `texture`, one that an earlier
+    /// frame returned and that is no longer needed, if it has the right size.
+    /// A window presents from a few textures in turn; a new one every frame
+    /// costs more than many frames themselves.
+    pub fn return_offscreen_texture_for_test(&mut self, texture: wgpu::Texture) {
+        self.frame.returned_offscreen_texture = Some(texture);
+    }
+
     /// Fail the next offscreen surface acquisition at the production pass boundary.
     pub fn fail_next_surface_acquisition_for_test(&mut self) {
         self.frame.fail_next_surface_acquisition = true;

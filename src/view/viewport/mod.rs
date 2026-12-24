@@ -346,6 +346,9 @@ struct FrameRuntime {
     phase_observer: Option<fn(&'static str)>,
     #[cfg(feature = "renderer-test-support")]
     offscreen_redraw_target: Option<render::downstream_test_support::OffscreenRedrawTarget>,
+    /// Given back by the caller for the next offscreen frame.
+    #[cfg(feature = "renderer-test-support")]
+    returned_offscreen_texture: Option<wgpu::Texture>,
     #[cfg(feature = "renderer-test-support")]
     fail_next_surface_acquisition: bool,
     #[cfg(feature = "renderer-test-support")]
@@ -434,6 +437,8 @@ impl FrameRuntime {
         Self {
             #[cfg(feature = "renderer-test-support")]
             offscreen_redraw_target: None,
+            #[cfg(feature = "renderer-test-support")]
+            returned_offscreen_texture: None,
             #[cfg(feature = "frame-profiling")]
             phase_observer: None,
             #[cfg(feature = "renderer-test-support")]

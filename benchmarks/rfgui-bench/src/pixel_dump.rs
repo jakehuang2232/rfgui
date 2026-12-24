@@ -342,13 +342,17 @@ fn measure(
             #[cfg(feature = "phases")]
             phases::start();
         }
-        let _ = scene_run.frame(gpu, frame);
+        let (output, _) = scene_run.frame(gpu, frame);
         #[cfg(feature = "phases")]
         phases::mark("host");
         // The frame's GPU work finishes before the next one is submitted.
         gpu.device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll frame");
+        // As a window does, and not a new texture every frame.
+        scene_run
+            .viewport
+            .return_offscreen_texture_for_test(output.texture);
         if options.jitter {
             // 0 to 2 ms, from a fixed sequence.
             jitter = jitter.wrapping_mul(6364136223846793005).wrapping_add(1);

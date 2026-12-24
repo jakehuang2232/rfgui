@@ -74,20 +74,30 @@ impl Viewport {
         let Some(device) = self.gpu.device.as_ref() else {
             return false;
         };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rfgui native pixel parity output"),
-            size: wgpu::Extent3d {
-                width: self.gpu.surface_config.width,
-                height: self.gpu.surface_config.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.gpu.surface_config.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let size = wgpu::Extent3d {
+            width: self.gpu.surface_config.width,
+            height: self.gpu.surface_config.height,
+            depth_or_array_layers: 1,
+        };
+        let format = self.gpu.surface_config.format;
+        #[cfg(feature = "renderer-test-support")]
+        let returned = self.frame.returned_offscreen_texture.take();
+        #[cfg(not(feature = "renderer-test-support"))]
+        let returned = None::<wgpu::Texture>;
+        let texture = returned
+            .filter(|texture| texture.size() == size && texture.format() == format)
+            .unwrap_or_else(|| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("rfgui native pixel parity output"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+            });
         let frame = self.frame.frame_state.as_mut().expect("active frame");
         frame.view = Some(texture.create_view(&wgpu::TextureViewDescriptor::default()));
         frame.offscreen_texture = Some(texture.clone());
