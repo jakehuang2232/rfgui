@@ -163,15 +163,11 @@ impl Element {
         // every time, also for changes without a dirty notification. Only the
         // lists of children are kept.
         let outside_inner_clip = self.child_clip_classification(arena).outside_inner_clip;
-        let children = self
-            .children
-            .iter()
-            .copied()
-            .zip(outside_inner_clip.iter().copied());
         let plan = crate::view::paint::RetainedChildMaskPlan::new(
             bounds,
             inner_radii.to_array(),
-            children,
+            &self.children,
+            &outside_inner_clip,
             self.child_mask_recording_inputs.borrow().as_deref(),
         )?;
         *self.child_mask_recording_inputs.borrow_mut() = Some(Box::new(plan.clone()));

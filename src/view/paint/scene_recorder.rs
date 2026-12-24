@@ -100,6 +100,8 @@ struct RecordedNode {
     /// What became of them, if they are many.
     long_list: Option<Box<ChildList>>,
     has_child_clip: bool,
+    /// Where the node is among the children of its parent, if they are many.
+    index: u32,
     inputs: Inputs,
     /// The frame in which something changed that a recording below may
     /// depend on.
@@ -169,10 +171,10 @@ impl SceneRecorder {
             // The same keys name other nodes.
             self.clear();
         }
-        self.subtrees.begin(arena, self.frame);
+        let last_mutation = self.last.as_ref().map(|last| last.mutation);
+        self.subtrees.begin(arena, self.frame, last_mutation);
         let are_new = self.roots != roots;
         let touched = self.touched(arena, properties, generations, left_out);
-        let last_mutation = self.last.as_ref().map(|last| last.mutation);
         self.last = Some(LastFrame {
             arena: identity,
             mutation: arena.mutation_clock(),

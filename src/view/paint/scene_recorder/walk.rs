@@ -342,8 +342,11 @@ impl Walk<'_> {
         let has_phases = draws || is_culled;
         let children = self.children(key, element, mask.as_ref(), has_phases, &mut subtree);
         let old = std::mem::take(&mut node.children);
-        self.recorder
-            .forget_missing(Some(key), &old, &children.keys);
+        let is_same_list = *old == *children.keys;
+        if !is_same_list {
+            self.recorder
+                .forget_missing(Some(key), &old, &children.keys);
+        }
         let below = Parent {
             key: Some(key),
             segment,
@@ -357,7 +360,6 @@ impl Walk<'_> {
         // Known before they are walked, so that they are found if this node
         // is left out after all.
         let last = node.long_list.take();
-        let is_same_list = *old == *children.keys;
         node.children = if is_same_list {
             old
         } else {
@@ -479,6 +481,11 @@ impl Walk<'_> {
             .has_late_below(key);
         let is_early = |child: &NodeKey| !has_late || !paints_late(self.arena, *child);
         if let Some(mask) = mask {
+            if !has_late && mask.in_scope_children() == children {
+                walked.keys.extend_from_slice(children);
+                walked.inner = children.len();
+                return walked;
+            }
             for part in [mask.in_scope_children(), mask.overflow_children()] {
                 walked.inner = walked.keys.len();
                 let mut rest = children.iter();

@@ -58,6 +58,23 @@ impl NodeArena {
             .borrow()
             .since(revision, self.mutation_clock.get(), true)
     }
+    /// For each parent of one of `nodes` or of its ancestors, those of its
+    /// children.
+    pub(crate) fn by_parent(&self, nodes: &[NodeKey]) -> FxHashMap<NodeKey, Vec<NodeKey>> {
+        let mut children = FxHashMap::<NodeKey, Vec<NodeKey>>::default();
+        let mut reached = FxHashSet::with_capacity_and_hasher(nodes.len(), Default::default());
+        for &node in nodes {
+            let mut child = node;
+            while reached.insert(child) {
+                let Some(parent) = self.parent_of(child) else {
+                    break;
+                };
+                children.entry(parent).or_default().push(child);
+                child = parent;
+            }
+        }
+        children
+    }
     pub(crate) fn move_clock(&self) -> u64 {
         self.move_clock.get()
     }

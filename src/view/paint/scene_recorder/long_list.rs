@@ -7,10 +7,17 @@ use super::{RecordedNode, SubtreeFlags};
 use crate::view::base_component::{Element, ElementTrait};
 use crate::view::frame_graph::scene::{OrderItem, SegmentId};
 use crate::view::node_arena::NodeKey;
+use crate::view::node_map::NodeMap;
 use crate::view::paint::PaintRecordingContext;
 
 /// A shorter list is always walked as a whole.
-const LONG_LIST: usize = 32;
+pub(super) const LONG_LIST: usize = 32;
+
+/// How many of `children` can be looked up one by one before it costs as much
+/// as a look at every child.
+pub(super) fn few_of(children: usize) -> usize {
+    children / 8
+}
 
 /// What became of the children of a node when they were walked.
 #[derive(Default)]
@@ -34,6 +41,9 @@ pub(super) struct ListWalk<'a> {
     /// What became of them the last time, if that still holds for all that
     /// did not change themselves.
     last: Option<Box<ChildList>>,
+    /// The indices of those that may have changed since, if they were found
+    /// without a look at every child.
+    changed: Option<Vec<usize>>,
 }
 
 impl<'a> ListWalk<'a> {
@@ -55,6 +65,7 @@ impl<'a> ListWalk<'a> {
             children,
             common: is_common.then(|| context.clone().without_owner_scope()),
             last: None,
+            changed: None,
         }
     }
 
@@ -105,7 +116,31 @@ impl Walk<'_> {
             // They all got the same one the last time, too.
             && first.is_some_and(|first| first.inputs.has_context(common))
             && last.drawn.iter().all(|(_, segment)| is_in_place(*segment));
-        walk.last = still_holds.then_some(last);
+        if still_holds {
+            walk.last = Some(last);
+            walk.changed = self.changed_indices(key, &walk.children.keys);
+        }
+    }
+
+    /// Where those of `keys`, the children of `parent`, are that
+    /// [`Self::has_changed`] holds for, if they are few.
+    fn changed_indices(&mut self, parent: NodeKey, keys: &[NodeKey]) -> Option<Vec<usize>> {
+        if self.touched.len() > few_of(keys.len()) {
+            return None;
+        }
+        let subtrees = &mut self.recorder.subtrees;
+        let mut changed = subtrees.changed_children(self.arena, parent, keys.len())?;
+        let is_child = |key: &&NodeKey| self.arena.parent_of(**key) == Some(parent);
+        changed.extend(self.touched.iter().filter(is_child));
+        let nodes = &self.recorder.nodes;
+        let index_of = |key: &NodeKey| {
+            let index = nodes.get(key)?.index as usize;
+            (keys.get(index) == Some(key)).then_some(index)
+        };
+        let mut indices: Vec<_> = changed.iter().map(index_of).collect::<Option<_>>()?;
+        indices.sort_unstable();
+        indices.dedup();
+        Some(indices)
     }
 
     /// Walks a part of the children, after those that `list` is about.
@@ -123,8 +158,17 @@ impl Walk<'_> {
             return;
         };
         let keys = &walk.children.keys;
-        let changed = part.clone().filter(|index| self.has_changed(keys[*index]));
-        let changed: Vec<_> = changed.collect();
+        let changed = match &walk.changed {
+            Some(changed) => {
+                let changed = changed.iter().copied();
+                changed.filter(|index| part.contains(index)).collect()
+            }
+            None => {
+                let changed = part.clone();
+                let changed = changed.filter(|index| self.has_changed(keys[*index]));
+                changed.collect::<Vec<_>>()
+            }
+        };
         self.recorder.stats.kept_subtrees += part.len() - changed.len();
         let drawn = last.drawn.iter().copied();
         let mut drawn = drawn.filter(|(index, _)| part.contains(index)).peekable();
@@ -161,8 +205,17 @@ impl Walk<'_> {
             &own
         };
         let before = *inside;
+        // A child that is there twice draws in the first place.
+        let frame = self.recorder.frame;
+        let is_first = |nodes: &NodeMap<NodeKey, RecordedNode>| {
+            nodes.get(&child).is_none_or(|node| node.seen != frame)
+        };
+        let is_placed = walk.is_long() && is_first(&self.recorder.nodes);
         let subtree = self.visit(child, &walk.parent, context, inside);
         list.subtree.add(subtree);
+        if is_placed && let Some(node) = self.recorder.nodes.get_mut(&child) {
+            node.index = index as u32;
+        }
         if walk.is_long()
             && *inside != before
             && let Some(OrderItem::Segment(segment)) = *inside

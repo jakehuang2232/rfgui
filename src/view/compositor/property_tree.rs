@@ -920,7 +920,7 @@ impl PropertyTrees {
                 .zip(arena.moved_nodes_since(moved_since))
                 .map(|(mut changed, moved)| {
                     changed.extend(moved);
-                    changed_children(arena, changed)
+                    arena.by_parent(&changed)
                 });
             for &root in roots {
                 self.sync_subtree(arena, root, PropertyTreeState::default(), true, None, true);
@@ -1953,23 +1953,6 @@ type MovedSubtreeWalk = (
     std::sync::Arc<[NodeKey]>,
     Option<(PropertyTreeState, Option<ScrollNodeId>)>,
 );
-
-/// For each parent of a mutated or moved node or of its ancestors, those of
-/// its children.
-fn changed_children(arena: &NodeArena, mutated: Vec<NodeKey>) -> FxHashMap<NodeKey, Vec<NodeKey>> {
-    let mut changed = FxHashMap::<NodeKey, Vec<NodeKey>>::default();
-    let mut reached = FxHashSet::with_capacity_and_hasher(mutated.len(), Default::default());
-    for mut child in mutated {
-        while reached.insert(child) {
-            let Some(parent) = arena.parent_of(child) else {
-                break;
-            };
-            changed.entry(parent).or_default().push(child);
-            child = parent;
-        }
-    }
-    changed
-}
 
 fn matrix_bits_equal(matrix: Mat4, snapshot: [f32; 16]) -> bool {
     matrix

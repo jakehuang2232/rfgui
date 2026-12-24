@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -185,13 +186,14 @@ pub(crate) struct RetainedChildMaskPlan {
 }
 
 impl RetainedChildMaskPlan {
-    /// `children` says of each child whether it is outside. What `previous`
-    /// lists is shared when it is the same. `None` when the bounds are not
-    /// those of a rectangle.
+    /// `are_outside` says of each child whether it is outside. What
+    /// `previous` lists is shared when it is the same. `None` when the bounds
+    /// are not those of a rectangle.
     pub(crate) fn new(
         bounds: Rect,
         radii: [f32; 4],
-        children: impl Iterator<Item = (NodeKey, bool)> + Clone,
+        children: &[NodeKey],
+        are_outside: &[bool],
         previous: Option<&Self>,
     ) -> Option<Self> {
         let Rect {
@@ -206,13 +208,22 @@ impl RetainedChildMaskPlan {
         if !is_finite || width <= 0.0 || height <= 0.0 {
             return None;
         }
+        // Every one of them is looked at, which takes less time than to stop
+        // at the first.
+        let is_any_outside = are_outside.iter().fold(false, |any, outside| any | outside);
         let part = |outside: bool, previous: Option<&Arc<[NodeKey]>>| {
-            let part = children
-                .clone()
-                .filter_map(move |(child, is_outside)| (is_outside == outside).then_some(child));
+            let part: Cow<'_, [NodeKey]> = match (is_any_outside, outside) {
+                (true, _) => {
+                    let part = children.iter().zip(are_outside);
+                    let part = part.filter(|(_, is_outside)| **is_outside == outside);
+                    part.map(|(child, _)| *child).collect()
+                }
+                (false, true) => Cow::default(),
+                (false, false) => children.into(),
+            };
             match previous {
-                Some(previous) if part.clone().eq(previous.iter().copied()) => previous.clone(),
-                _ => part.collect(),
+                Some(previous) if **previous == *part => previous.clone(),
+                _ => part.as_ref().into(),
             }
         };
         Some(Self {

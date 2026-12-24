@@ -1,7 +1,9 @@
 //! Frames recorded on from the one before, against frames from scratch.
 
 use super::*;
-use crate::style::{BorderRadius, BoxShadow, ClipMode, Color, Opacity, Position, ScrollDirection};
+use crate::style::{
+    BorderRadius, BoxShadow, ClipMode, Color, ColorLike, Opacity, Position, ScrollDirection,
+};
 use crate::view::ElementDescriptor;
 use crate::view::compositor::property_tree::PropertyStoreStamp;
 use crate::view::frame_graph::scene::OrderItem;
@@ -242,7 +244,7 @@ fn random_style(random: &mut Random) -> Style {
 #[test]
 fn it_does_not_matter_what_was_kept() {
     let mut kept = 0;
-    for seed in 0..40 {
+    for seed in 0..60 {
         let mut random = Random(seed);
         let mut world = World::new();
         if seed % 2 == 1 {
@@ -275,6 +277,13 @@ fn it_does_not_matter_what_was_kept() {
                         let opacity = random.below(5) as f32 * 0.25;
                         get_element_mut::<Element>(&world.arena, key).set_opacity(opacity);
                     }
+                    6 if children > 1 => {
+                        for _ in 0..3 {
+                            let style = random_style(&mut random);
+                            let child = world.arena.children_of(key)[random.below(children)];
+                            world.restyle(child, style);
+                        }
+                    }
                     _ if key != world.root => {
                         let style = random_style(&mut random);
                         world.restyle(key, style);
@@ -290,7 +299,8 @@ fn it_does_not_matter_what_was_kept() {
             let label = format!("seed {seed}, frame {frame}");
             world.frame(&left_out, &label);
             kept += world.recorder.stats.kept_subtrees;
-            if left_out.is_empty() {
+            // A frame without a change is not always between two others.
+            if left_out.is_empty() && random.one_in(2) {
                 assert_eq!(world.frame(&left_out, &label), [], "{label}");
                 assert_eq!(world.recorder.stats.walked_nodes, 0, "{label}");
             }
@@ -409,7 +419,7 @@ fn a_node_is_tracked_while_it_finds_itself_and_its_children() {
     let mut frame = 0;
     let mut is_closed = |arena: &NodeArena| {
         frame += 1;
-        subtrees.begin(arena, frame);
+        subtrees.begin(arena, frame, None);
         subtrees.observe(arena, parent).is_closed
     };
     assert!(is_closed(&arena));
@@ -422,6 +432,90 @@ fn a_node_is_tracked_while_it_finds_itself_and_its_children() {
     arena.remove_subtree(alias);
     arena.refresh_stable_id_index();
     assert!(is_closed(&arena));
+}
+
+/// May be another one every time.
+struct LiveColor;
+
+impl ColorLike for LiveColor {
+    fn box_clone(&self) -> Box<dyn ColorLike> {
+        Box::new(Self)
+    }
+
+    fn to_rgba_f32(&self) -> [f32; 4] {
+        [1.0; 4]
+    }
+}
+
+#[test]
+fn what_is_known_about_a_long_list_is_what_a_look_at_all_of_it_finds() {
+    let mut random = Random(3);
+    let mut arena = new_test_arena();
+    let element = |id| Box::new(Element::new_with_id(id, 0.0, 0.0, 10.0, 10.0));
+    let list = commit_element(&mut arena, element(0x9a_0000));
+    let rows = [(); 80].map(|_| {
+        let id = 0x9a_0001 + arena.children_of(list).len() as u64;
+        commit_child(&mut arena, list, element(id))
+    });
+    let mut known = Subtrees::default();
+    let mut last_mutation = None;
+    let mut differ = 0;
+    let mut last = None;
+    for frame in 1..3000 {
+        for _ in 0..random.below(4) {
+            let row = rows[random.below(rows.len())];
+            // Few are anything but plain, or no list would be for long.
+            let position = match random.below(24) {
+                0..=2 => Position::absolute().clip(ClipMode::Viewport),
+                3 => {
+                    get_element_mut::<Element>(&arena, row).set_background_color(LiveColor);
+                    continue;
+                }
+                4 => {
+                    arena.set_parent(row, None);
+                    continue;
+                }
+                _ => Position::static_(),
+            };
+            for row in [row, rows[random.below(rows.len())]] {
+                let mut style = Style::new();
+                style.insert(
+                    PropertyId::Position,
+                    ParsedValue::position(position.clone()),
+                );
+                get_element_mut::<Element>(&arena, row).apply_style(style);
+            }
+        }
+        if random.one_in(6) {
+            for row in rows {
+                let mut style = Style::new();
+                let position = ParsedValue::position(Position::static_());
+                style.insert(PropertyId::Position, position);
+                // Even the same parent counts as a change of the tree.
+                if arena.parent_of(row).is_none() {
+                    arena.set_parent(row, Some(list));
+                }
+                let mut row = get_element_mut::<Element>(&arena, row);
+                row.apply_style(style);
+                row.set_background_color_value(Color::rgb(1, 2, 3));
+            }
+        }
+        known.begin(&arena, frame, last_mutation);
+        last_mutation = Some(arena.mutation_clock());
+        let mut fresh = Subtrees::default();
+        fresh.begin(&arena, frame, None);
+        // It is not asked about in every frame.
+        if random.one_in(4) {
+            continue;
+        }
+        let [known, fresh] = [&mut known, &mut fresh].map(|subtrees| {
+            let subtree = subtrees.observe(&arena, list);
+            (subtree.is_closed, subtree.late.clone())
+        });
+        assert_eq!(known, fresh, "frame {frame}");
+        differ += usize::from(last.replace(known.clone()) != Some(known));
+    }
+    assert!(differ > 500, "{differ}");
 }
 
 /// What is relative to its own frame stays the same when that moves.
