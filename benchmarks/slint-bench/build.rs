@@ -19,18 +19,19 @@ fn main() {
 }
 
 fn scene_global() -> String {
-    // `BUTTON`/`BUTTON_HOVER` are not needed: the scenarios use Slint's standard
+    // `BUTTON_HOVER` is not needed: the scenarios use Slint's standard
     // `Button`. `TEXT_ALT` reaches the UI through `recolor_color` at run time.
-    let colors: [(&str, [u8; 3]); 7] = [
+    let colors: [(&str, [u8; 3]); 8] = [
         ("background", scene::BACKGROUND),
         ("text", scene::TEXT),
         ("text-dim", scene::TEXT_DIM),
         ("row-even", scene::ROW_EVEN),
         ("row-odd", scene::ROW_ODD),
+        ("button", scene::BUTTON),
         ("cell", scene::CELL),
         ("cell-active", scene::CELL_ACTIVE),
     ];
-    let lengths: [(&str, f32); 9] = [
+    let lengths: [(&str, f32); 16] = [
         ("window-width", bench_harness::WINDOW_WIDTH),
         ("window-height", bench_harness::WINDOW_HEIGHT),
         ("medium-row-height", scene::MEDIUM_ROW_HEIGHT),
@@ -40,6 +41,13 @@ fn scene_global() -> String {
         ("partial-gap", scene::PARTIAL_GAP),
         ("recolor-row-height", scene::RECOLOR_ROW_HEIGHT),
         ("anim-box", scene::ANIM_BOX),
+        ("card-width", scene::CARD_WIDTH),
+        ("card-bar-width", scene::CARD_BAR_WIDTH),
+        ("card-chart", scene::CARD_CHART),
+        ("table-row-height", scene::TABLE_ROW_HEIGHT),
+        ("feed-avatar", scene::FEED_AVATAR),
+        ("split-divider", scene::SPLIT_DIVIDER),
+        ("split-item-height", scene::SPLIT_ITEM_HEIGHT),
     ];
 
     let mut out = String::from(

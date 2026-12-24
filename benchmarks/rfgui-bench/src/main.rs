@@ -103,7 +103,8 @@ impl Host {
             "fixed" if self.config.variant != "move" => viewport.invalidate_frame_for_profiling(),
             // A state change is how an app asks for a frame. The static
             // scenarios never read it, so their frame has nothing new to show.
-            "partial" | "text-recolor" | "anim" | "min" | "medium" | "text-layout" | "fixed" => {
+            "partial" | "text-recolor" | "anim" | "pages" | "table" | "feed" | "split" | "min"
+            | "medium" | "text-layout" | "fixed" => {
                 viewport.with_ui_runtime(|| global_state(|| Frame(0)).set(Frame(tick.frame)));
             }
             "list" => {

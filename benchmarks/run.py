@@ -33,6 +33,7 @@ FRAMES = (
     [("list", n, v) for v in ("full", "virtual") for n in (1000, 10000)]
     + [("partial", 5000, ""), ("partial", 5000, "rows"), ("text-recolor", 500, "")]
     + [("anim", n, v) for v in ("", "opaque") for n in (1000, 10000)]
+    + [("pages", 60, ""), ("table", 500, ""), ("feed", 200, ""), ("split", 60, "")]
 )
 # Variants only some frameworks have; elsewhere they are skipped, not failed.
 ONLY = {("partial", "rows"): {"rfgui"}, ("anim", "opaque"): {"rfgui"}}

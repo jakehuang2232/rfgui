@@ -208,6 +208,40 @@ A vertical scroller that fills the window, holding `n` rows `RECOLOR_ROW_HEIGHT`
 
 `n` squares of `ANIM_BOX`, each placed absolutely at `anim_box(i, n, frame)` with that opacity and color.
 
+### `pages` (`--n` cards)
+
+An app that switches between pages of different complexity. Every frame shows another page, `page(frame)`: simple, medium, complex, medium, and again. Only the page on screen exists in the tree. The frames are not alike, so read the percentiles: half of them build the medium page, which p50 shows, and a quarter the complex one, which p95 shows.
+
+- Simple: 24 px of padding around a column with a 12 px gap of the text `Welcome` at 20 px, the text `Pick a page to get started` in `TEXT_DIM` and a button `Get started`.
+- Medium: the `medium` page.
+- Complex: a vertical scroller that fills the window, holding `n` cards, `CARD_COLUMNS` to a row, with 12 px between cards and between rows and 16 px of padding around them all.
+
+A card is `CARD_WIDTH` wide, `ROW_EVEN` with a 1 px border in `BUTTON` and radius 8, a column with 12 px of padding and an 8 px gap:
+
+1. a row with a 12 px gap, centered vertically: a `LIST_ICON` square in `palette(i)` with radius 4, `list_title(i)` taking the remaining width and a button `View`
+2. `card_value(i)` at 20 px
+3. a bar chart `CARD_CHART` high: `CARD_BARS` bars in `palette(i)`, each `CARD_BAR_WIDTH` wide and `card_bar(i, bar)` high, 4 px apart and aligned at the bottom
+4. the `CARD_TAGS` at 12 px, 6 px apart, each on `BUTTON` with radius 4 and padding 2 by 6
+
+### `table` (`--n` rows)
+
+A table of live figures. A vertical scroller that fills the window holds a header with the column names in `TEXT_DIM`, then `n` rows, `ROW_EVEN` or `ROW_ODD` by index. The header and the rows are `TABLE_ROW_HEIGHT` high with 12 px of horizontal padding, and `TABLE_COLUMNS` gives the width of each cell. Text is centered vertically.
+
+Row `i` shows `table_row(i, table_version(i, frame))`, its third column in `change_color`. Every frame one row in `TABLE_PERIOD` changes, spread over the whole table, on screen or not.
+
+### `feed` (`--n` messages)
+
+A list of messages, newest first, in a vertical scroller that fills the window. Every frame a new message arrives at the top and the oldest leaves, so every other message moves. A framework that can identify a row by a key uses the id of its message.
+
+The first row is message `feed_newest(frame, n)`, and ids fall by one from row to row. A row is `ROW_EVEN` or `ROW_ODD` by id, with 8 px of vertical and 12 px of horizontal padding and a 12 px gap:
+
+1. a circle `FEED_AVATAR` across in `palette(id)`
+2. a column with a 4 px gap that takes the remaining width: `feed_author(id)` and, 8 px after it at 12 px in `TEXT_DIM`, `feed_time(id)`; below them `feed_body(id)`, wrapped
+
+### `split` (`--n` paragraphs)
+
+Dragging the divider between two panes. The left pane is `split_width(frame)` wide and holds `SPLIT_ITEMS` rows `SPLIT_ITEM_HEIGHT` high, `ROW_EVEN` or `ROW_ODD` by index, each with a 16 by 16 square in `palette(i)` with radius 3 and `medium_label(i)`, a 12 px gap and 12 px of horizontal padding. A divider `SPLIT_DIVIDER` wide in `BUTTON` follows, then the `text-layout` page in the remaining width. Every frame moves the divider by 4 px, so all `n` paragraphs wrap to a new width.
+
 ## Running
 
 Build each app with `cargo build --release` inside its directory, then:
@@ -242,7 +276,7 @@ diff baseline/pixels.txt pixels.txt
 
 Always build it with `--bin bench-pixel-dump`. The feature turns on rfgui's renderer test support, and building every binary with it would replace `bench-rfgui` with one that `run.py` must not measure.
 
-Every scenario above but `idle` runs at a small `n` (`anim` 200 in all three variants, `list` 300 in both, `partial` 500 in both, `text-layout` and `text-recolor` 60), plus `coverage`, a scene that exists only here: a moving card with a gradient, border, rounded corners and outer shadow holding text, an opacity group, a rounded clip whose oversized child moves inside it, an inline run with a decorated span, a scroll container scrolled every frame and a text area; a translated, rotated and scaled element with text; a scroll container scrolled by a fractional amount every frame, holding a nested scroll container scrolled the same way and a rotated element with a shadow, with its scrollbar shown by hovering it; and an absolutely positioned badge that moves by itself inside a static panel. Things move by fractional logical pixels every frame. Each scene renders at device pixel ratios 1, 2 and 1.5, at the window size, for 12 frames in one viewport, so every frame after the first takes the retained, incremental path. Frames are driven as in the window host: the input of frame `k`, then a rebuild only when state asks for one, then the frame, at a semantic time of `k` × 16.667 ms.
+Every scenario above but `idle` runs at a small `n` (`anim` 200 in all three variants, `list` 300 in both, `partial` 500 in both, `text-layout` and `text-recolor` 60, `pages` 16, `table` 60, `feed` 40, `split` 12), plus `coverage`, a scene that exists only here: a moving card with a gradient, border, rounded corners and outer shadow holding text, an opacity group, a rounded clip whose oversized child moves inside it, an inline run with a decorated span, a scroll container scrolled every frame and a text area; a translated, rotated and scaled element with text; a scroll container scrolled by a fractional amount every frame, holding a nested scroll container scrolled the same way and a rotated element with a shadow, with its scrollbar shown by hovering it; and an absolutely positioned badge that moves by itself inside a static panel. Things move by fractional logical pixels every frame. Each scene renders at device pixel ratios 1, 2 and 1.5, at the window size, for 12 frames in one viewport, so every frame after the first takes the retained, incremental path. Frames are driven as in the window host: the input of frame `k`, then a rebuild only when state asks for one, then the frame, at a semantic time of `k` × 16.667 ms.
 
 - `--out FILE`: one line per frame, `<scenario> <variant> dpr=<dpr> frame=<k> <hash>` (`-` for no variant). The hash is 64-bit FNV-1a with fixed constants, so it is stable across builds and processes. Standard output without it.
 - `--stats FILE`: per frame, whether the frame rebuilt the tree, how many nodes were left out of paint (`left_out`, nonzero when the renderer isolated a node it could not draw), retained surfaces re-rasterized and reused, and the recording and planning cache hits. These numbers change when caching changes, so keep them out of the pixel comparison. Standard error without it.
@@ -308,7 +342,7 @@ cargo build --release
 | | Version | Renderer | Where `tick()` is called |
 |---|---|---|---|
 | RFGUI | this repository | wgpu on Metal | The host's `RedrawRequested` handler, before the frame is built |
-| Slint | 1.19.1 | FemtoVG on OpenGL (the default for the winit backend) | The `BeforeRendering` rendering notifier |
+| Slint | 1.19.1 | FemtoVG on OpenGL (the default for the winit backend) | The `BeforeRendering` rendering notifier. The state of the next frame is set in `AfterRendering`: by `BeforeRendering` the elements of the frame are already created and placed |
 | Iced | 0.14.0 | wgpu on Metal | `boot` for the first frame, then `update` on each `window::frames()` message |
 | GPUI | 0.3.0 | Metal | The top of the root view's `render` |
 | Rune | commit `fe9b5cfd` (pre-release) | Metal | `AppSpec::poll`, which runs at the start of a frame, before the view. `idle` counts drawn frames in `App::on_frame_drawn` |
@@ -316,8 +350,8 @@ cargo build --release
 Notes that affect how the results read:
 
 - **RFGUI** has no call to set a scroll offset from application code, so `list` sends a wheel event of the exact distance each frame, in the momentum phase so it applies at once. Every scenario but `idle` runs in a minimal winit host in `rfgui-bench/src/main.rs`; `idle` runs in the repository's example runner. `partial --variant rows` puts each grid row behind a component boundary, so only the rows the highlight enters or leaves render again. `anim --variant opaque` leaves the opacity out, to tell its cost from the cost of moving. `anim --variant transform` also leaves it out and moves each box with a `transform` instead of `left` and `top`; every transformed box gets a compositing layer and peaks at about 2.8 MB while the boxes are first drawn (5.7 GB at 2,000), so it is not in `run.py` and should stay at or below 2,000 boxes. A frame with nothing to change is not drawn, so the static scenarios set an unread piece of state each frame to get one.
-- **Slint** uses its default `fluent` widget style. FemtoVG repaints the whole window every frame. `partial` binds every cell's color to the active index, so all cells re-evaluate each frame. In `list --variant virtual` a new offset moves the rows one frame later.
-- **Iced** ships no virtual list, so `list --variant virtual` is unsupported. It has no opacity for widgets, so `anim` puts the opacity in the color's alpha. Its default text size is 16 px and is set to 14. Every message rebuilds the whole view.
+- **Slint** uses its default `fluent` widget style. FemtoVG repaints the whole window every frame. `partial` binds every cell's color to the active index, so all cells re-evaluate each frame.
+- **Iced** ships no virtual list, so `list --variant virtual` is unsupported. Its `keyed_column` finds rows that were added or removed by comparing the lengths, so in `feed`, where one row comes and one goes, every row takes the state of its neighbor and lays its text out again. It has no opacity for widgets, so `anim` puts the opacity in the color's alpha. Its default text size is 16 px and is set to 14. Every message rebuilds the whole view.
 - **GPUI** core has no push button, so buttons are styled `div`s. Its default line height is 1.618, so text is taller than in the others. Every frame rebuilds the whole element tree. It needs the first-party `gpui_platform` crate with the `font-kit` feature to draw text on macOS.
 - **Rune** springs a changed position, size, color or opacity to its new value by default, so every frame asks for its change to land at once (`Tx::instant`). `list` sets the scroll offset without a new view, since no state the view reads has changed; the other scenarios build the view anew every frame. Buttons come from `rune-kit`, the component crate in the same repository. Text is Inter, which Rune embeds, and not the system font. `cargo build --release --features tooling --target-dir <dir>` makes a build that draws a scene without a window: `bench-rune anim -- --snap out.png --at 0.5`. Do not measure that build.
 - Line height is each framework's default, so wrapped text does not have the same total height everywhere.

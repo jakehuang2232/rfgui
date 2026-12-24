@@ -3,6 +3,7 @@
 //! element tree from it.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 
 use bench_harness::scene::*;
 use bench_harness::Config;
@@ -30,6 +31,36 @@ enum Scene {
     TextLayout(Vec<String>),
     TextRecolor(Vec<String>),
     Anim(usize),
+    Pages {
+        settings: Vec<(String, String)>,
+        /// Title and value of each card.
+        cards: Vec<(String, String)>,
+    },
+    Table(Vec<TableRow>),
+    /// Newest first.
+    Feed(VecDeque<Post>),
+    Split {
+        items: Vec<String>,
+        paragraphs: Vec<String>,
+    },
+}
+
+struct Post {
+    id: u64,
+    author: String,
+    time: String,
+    body: String,
+}
+
+impl Post {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            author: feed_author(id),
+            time: feed_time(id),
+            body: feed_body(id),
+        }
+    }
 }
 
 pub struct State {
@@ -93,6 +124,22 @@ fn medium_row(kit: &Kit, i: usize, label: &str, description: &str) -> El {
         .child(button(kit, "Reset"))
 }
 
+fn medium_page(kit: &Kit, rows: &[(String, String)]) -> El {
+    scroller()
+        .child(
+            row()
+                .h(40.0)
+                .items_center()
+                .px(12.0)
+                .child(body("Settings").font(HEADER)),
+        )
+        .children(
+            rows.iter()
+                .enumerate()
+                .map(|(i, (label, description))| medium_row(kit, i, label, description)),
+        )
+}
+
 fn list_row(kit: &Kit, i: usize, title: &str, subtitle: &str) -> El {
     let icon = el().size(LIST_ICON, LIST_ICON).radius(4.0);
     let labels = col()
@@ -145,23 +192,152 @@ fn anim_box_view(i: usize, n: usize, frame: u64) -> El {
         .opacity(b.opacity)
 }
 
+fn text_page(paragraphs: &[String]) -> El {
+    scroller().child(
+        col()
+            .padding(16.0)
+            .gap(8.0)
+            .children(paragraphs.iter().map(|paragraph| body(paragraph).wrap())),
+    )
+}
+
+fn simple_page(kit: &Kit) -> El {
+    col()
+        .padding(24.0)
+        .gap(12.0)
+        .items_start()
+        .child(body("Welcome").font(HEADER))
+        .child(body("Pick a page to get started").color(color(TEXT_DIM)))
+        .child(button(kit, "Get started"))
+}
+
+fn card(kit: &Kit, i: usize, title: &str, value: &str) -> El {
+    let icon = el().size(LIST_ICON, LIST_ICON).radius(4.0);
+    let header = row()
+        .items_center()
+        .gap(12.0)
+        .child(icon.fill(color(palette(i))))
+        .child(body(title).grow(1.0))
+        .child(button(kit, "View"));
+    let bars = (0..CARD_BARS).map(|bar| {
+        el().size(CARD_BAR_WIDTH, card_bar(i, bar))
+            .fill(color(palette(i)))
+    });
+    let tags = CARD_TAGS.into_iter().map(|tag| {
+        el().px(6.0)
+            .py(2.0)
+            .radius(4.0)
+            .fill(color(BUTTON))
+            .child(body(tag).font(SMALL))
+    });
+    col()
+        .w(CARD_WIDTH)
+        .padding(12.0)
+        .gap(8.0)
+        .fill(color(ROW_EVEN))
+        .border(1.0, color(BUTTON))
+        .radius(8.0)
+        .child(header)
+        .child(body(value).font(HEADER))
+        .child(row().h(CARD_CHART).items_end().gap(4.0).children(bars))
+        .child(row().gap(6.0).children(tags))
+}
+
+fn complex_page(kit: &Kit, cards: &[(String, String)]) -> El {
+    let rows = cards.chunks(CARD_COLUMNS).enumerate().map(|(r, cards)| {
+        let start = r * CARD_COLUMNS;
+        row().gap(12.0).children(
+            cards
+                .iter()
+                .enumerate()
+                .map(|(c, (title, value))| card(kit, start + c, title, value)),
+        )
+    });
+    scroller().child(col().padding(16.0).gap(12.0).children(rows))
+}
+
+fn table_page(rows: &[TableRow]) -> El {
+    let line = || row().h(TABLE_ROW_HEIGHT).items_center().px(12.0);
+    let header = TABLE_COLUMNS
+        .into_iter()
+        .map(|(name, width)| body(name).color(color(TEXT_DIM)).w(width));
+    scroller()
+        .child(line().children(header))
+        .children(rows.iter().enumerate().map(|(i, figures)| {
+            let cells = TABLE_COLUMNS.iter().zip(&figures.cells).enumerate();
+            line().fill(row_background(i)).children(cells.map(
+                |(column, (&(_, width), content))| {
+                    let ink = if column == 2 {
+                        figures.change_color
+                    } else {
+                        TEXT
+                    };
+                    body(content).color(color(ink)).w(width)
+                },
+            ))
+        }))
+}
+
+fn feed_row(post: &Post) -> El {
+    let index = post.id as usize;
+    let head = row()
+        .items_center()
+        .gap(8.0)
+        .child(body(&post.author))
+        .child(text(post.time.as_str()).font(SMALL).color(color(TEXT_DIM)));
+    row()
+        .key(post.id.to_string())
+        .items_start()
+        .gap(12.0)
+        .px(12.0)
+        .py(8.0)
+        .fill(row_background(index))
+        .child(
+            el().size(FEED_AVATAR, FEED_AVATAR)
+                .radius(FEED_AVATAR / 2.0)
+                .fill(color(palette(index))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(head)
+                .child(body(&post.body).wrap()),
+        )
+}
+
+fn split_page(items: &[String], paragraphs: &[String], width: f32) -> El {
+    let items = items.iter().enumerate().map(|(i, label)| {
+        row()
+            .h(SPLIT_ITEM_HEIGHT)
+            .items_center()
+            .gap(12.0)
+            .px(12.0)
+            .fill(row_background(i))
+            .child(el().size(16.0, 16.0).radius(3.0).fill(color(palette(i))))
+            .child(body(label))
+    });
+    row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(col().w(width).children(items))
+        .child(el().w(SPLIT_DIVIDER).h_full().fill(color(BUTTON)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .child(text_page(paragraphs)),
+        )
+}
+
 pub fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = &state.kit;
     let content = match &state.scene {
         Scene::Min => el().padding(16.0).child(body("Hello")),
-        Scene::Medium(rows) => scroller()
-            .child(
-                row()
-                    .h(40.0)
-                    .items_center()
-                    .px(12.0)
-                    .child(body("Settings").font(HEADER)),
-            )
-            .children(
-                rows.iter()
-                    .enumerate()
-                    .map(|(i, (label, description))| medium_row(kit, i, label, description)),
-            ),
+        Scene::Medium(rows) => medium_page(kit, rows),
         Scene::List { rows, is_virtual } => {
             let viewport = scroller().key(LIST_KEY);
             if *is_virtual {
@@ -175,12 +351,7 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
             }
         }
         Scene::Partial(n) => partial_grid(*n, partial_active(state.frame, *n)),
-        Scene::TextLayout(paragraphs) => scroller().child(
-            col()
-                .padding(16.0)
-                .gap(8.0)
-                .children(paragraphs.iter().map(|paragraph| body(paragraph).wrap())),
-        ),
+        Scene::TextLayout(paragraphs) => text_page(paragraphs),
         Scene::TextRecolor(rows) => {
             let ink = color(recolor_color(state.frame));
             scroller().children(
@@ -192,6 +363,16 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .children((0..*n).map(|i| anim_box_view(i, *n, state.frame))),
+        Scene::Pages { settings, cards } => match page(state.frame) {
+            Page::Simple => simple_page(kit),
+            Page::Medium => medium_page(kit, settings),
+            Page::Complex => complex_page(kit, cards),
+        },
+        Scene::Table(rows) => table_page(rows),
+        Scene::Feed(posts) => scroller().children(posts.iter().map(feed_row)),
+        Scene::Split { items, paragraphs } => {
+            split_page(items, paragraphs, split_width(state.frame))
+        }
     };
     col()
         .w_full()
@@ -211,23 +392,39 @@ pub fn poll(state: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // Changes spring to their new value by default; every frame's state is
     // meant to be on screen in that frame.
     tx.instant();
-    if let Scene::List { rows, .. } = &state.scene {
-        tx.scroll_to_y(LIST_KEY, list_scroll_offset(state.frame, rows.len()));
-        // The view reads nothing that changed.
-        return false;
+    let frame = state.frame;
+    match &mut state.scene {
+        Scene::List { rows, .. } => {
+            tx.scroll_to_y(LIST_KEY, list_scroll_offset(frame, rows.len()));
+            // The view reads nothing that changed.
+            return false;
+        }
+        Scene::Table(rows) => {
+            for i in table_changes(rows.len(), frame) {
+                rows[i] = table_row(i, table_version(i, frame));
+            }
+        }
+        Scene::Feed(posts) if frame > 0 => {
+            let newest = feed_newest(frame, posts.len());
+            posts.pop_back();
+            posts.push_front(Post::new(newest));
+        }
+        _ => {}
     }
     true
+}
+
+fn settings(n: usize) -> Vec<(String, String)> {
+    (0..n)
+        .map(|i| (medium_label(i), medium_description(i)))
+        .collect()
 }
 
 fn scene_of(config: &Config) -> Scene {
     let n = config.n;
     match (config.scenario.as_str(), config.variant.as_str()) {
         ("min", "") => Scene::Min,
-        ("medium" | "idle", "") => Scene::Medium(
-            (0..n)
-                .map(|i| (medium_label(i), medium_description(i)))
-                .collect(),
-        ),
+        ("medium" | "idle", "") => Scene::Medium(settings(n)),
         ("list", variant @ ("" | "full" | "virtual")) => Scene::List {
             rows: (0..n).map(|i| (list_title(i), list_subtitle(i))).collect(),
             is_virtual: variant == "virtual",
@@ -236,6 +433,16 @@ fn scene_of(config: &Config) -> Scene {
         ("text-layout", "") => Scene::TextLayout((0..n).map(paragraph).collect()),
         ("text-recolor", "") => Scene::TextRecolor((0..n).map(recolor_text).collect()),
         ("anim", "") => Scene::Anim(n),
+        ("pages", "") => Scene::Pages {
+            settings: settings(MEDIUM_ROWS),
+            cards: (0..n).map(|i| (list_title(i), card_value(i))).collect(),
+        },
+        ("table", "") => Scene::Table((0..n).map(|i| table_row(i, table_version(i, 0))).collect()),
+        ("feed", "") => Scene::Feed((0..=feed_newest(0, n)).rev().map(Post::new).collect()),
+        ("split", "") => Scene::Split {
+            items: (0..SPLIT_ITEMS).map(medium_label).collect(),
+            paragraphs: (0..n).map(paragraph).collect(),
+        },
         (scenario, variant) => {
             eprintln!("unknown scenario `{scenario}` with variant `{variant}`");
             std::process::exit(2);

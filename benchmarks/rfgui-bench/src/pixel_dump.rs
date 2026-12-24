@@ -107,7 +107,7 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
 /// (scenario, variant, n). `coverage`, `moves`, `inside` and `turns` exist only
 /// here.
-const SCENES: [(&str, &str, usize); 15] = [
+const SCENES: [(&str, &str, usize); 19] = [
     ("anim", "", 200),
     ("anim", "opaque", 200),
     ("anim", "transform", 200),
@@ -117,6 +117,10 @@ const SCENES: [(&str, &str, usize); 15] = [
     ("partial", "rows", 500),
     ("text-layout", "", 60),
     ("text-recolor", "", 60),
+    ("pages", "", 16),
+    ("table", "", 60),
+    ("feed", "", 40),
+    ("split", "", 12),
     ("min", "", 0),
     ("medium", "", scene::MEDIUM_ROWS),
     ("coverage", "", 0),

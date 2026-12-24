@@ -43,6 +43,10 @@ pub fn default_n(scenario: &str) -> usize {
         "text-layout" => 2000,
         "text-recolor" => 500,
         "anim" => 1000,
+        "pages" => 60,
+        "table" => 500,
+        "feed" => 200,
+        "split" => 60,
         _ => 0,
     }
 }
@@ -119,9 +123,18 @@ const WORDS: [&str; 24] = [
 
 /// Paragraph `i`: about 60 Latin words followed by one CJK sentence.
 pub fn paragraph(i: usize) -> String {
-    let mut out = String::with_capacity(520);
-    let mut seed = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    for word in 0..60 {
+    let mut out = words(i as u64, 60);
+    out.push_str(&format!(
+        ". 這是第 {i} 段的中文內容，用來測試中英文混合排版時的斷行與字型回退效能。"
+    ));
+    out
+}
+
+/// `count` words that depend on `seed` only, a sentence every 12.
+fn words(seed: u64, count: usize) -> String {
+    let mut out = String::with_capacity(count * 9);
+    let mut seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    for word in 0..count {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
@@ -133,9 +146,6 @@ pub fn paragraph(i: usize) -> String {
         }
         out.push_str(WORDS[(seed % WORDS.len() as u64) as usize]);
     }
-    out.push_str(&format!(
-        ". 這是第 {i} 段的中文內容，用來測試中英文混合排版時的斷行與字型回退效能。"
-    ));
     out
 }
 
@@ -167,6 +177,134 @@ pub fn anim_box(i: usize, n: usize, frame: u64) -> AnimBox {
     }
 }
 
+// `pages`: every frame shows another page, back and forth between a simple and
+// a complex one. Half of the frames show the medium page and a quarter the
+// complex one, so the median frame is a switch to the former and the 95th
+// percentile a switch to the latter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// A title, a line of text and a button.
+    Simple,
+    /// The `medium` page.
+    Medium,
+    /// A dashboard of `n` cards.
+    Complex,
+}
+
+pub fn page(frame: u64) -> Page {
+    match frame % 4 {
+        0 => Page::Simple,
+        2 => Page::Complex,
+        _ => Page::Medium,
+    }
+}
+
+pub const CARD_COLUMNS: usize = 4;
+pub const CARD_WIDTH: f32 = 300.0;
+pub const CARD_BARS: usize = 16;
+pub const CARD_BAR_WIDTH: f32 = 10.0;
+/// Height of the bar chart of a card.
+pub const CARD_CHART: f32 = 40.0;
+pub const CARD_TAGS: [&str; 3] = ["daily", "team", "synced"];
+
+pub fn card_value(i: usize) -> String {
+    format!("{},{:03}", 10 + i * 7 % 90, i * 379 % 1000)
+}
+
+/// Height of a bar, at most `CARD_CHART`.
+pub fn card_bar(i: usize, bar: usize) -> f32 {
+    4.0 + ((i * 31 + bar * 17) % 37) as f32
+}
+
+// `table`: rows of live figures. Every frame one row in `TABLE_PERIOD` gets
+// new ones.
+pub const TABLE_ROW_HEIGHT: f32 = 24.0;
+pub const TABLE_PERIOD: u64 = 10;
+/// Header and width of each column.
+pub const TABLE_COLUMNS: [(&str, f32); 6] = [
+    ("Symbol", 160.0),
+    ("Price", 160.0),
+    ("Change", 160.0),
+    ("Volume", 200.0),
+    ("High", 160.0),
+    ("Low", 160.0),
+];
+/// Text color of a change up and of a change down.
+pub const GAIN: [u8; 3] = [152, 195, 121];
+pub const LOSS: [u8; 3] = [224, 108, 117];
+
+/// How many times row `i` has changed by `frame`. It changes in the frames
+/// where `frame % TABLE_PERIOD == i % TABLE_PERIOD`.
+pub fn table_version(i: usize, frame: u64) -> u64 {
+    (frame + TABLE_PERIOD - i as u64 % TABLE_PERIOD) / TABLE_PERIOD
+}
+
+/// The rows of `n` that change at `frame`.
+pub fn table_changes(n: usize, frame: u64) -> impl Iterator<Item = usize> {
+    ((frame % TABLE_PERIOD) as usize..n).step_by(TABLE_PERIOD as usize)
+}
+
+pub struct TableRow {
+    /// One text for each of `TABLE_COLUMNS`.
+    pub cells: [String; 6],
+    /// Color of the change column.
+    pub change_color: [u8; 3],
+}
+
+pub fn table_row(i: usize, version: u64) -> TableRow {
+    let mix = (i as u64 * 7919 + version * 104_729) % 100_003;
+    let price = 100.0 + mix as f64 / 100.0;
+    let change = (mix % 1001) as f64 / 100.0 - 5.0;
+    TableRow {
+        cells: [
+            format!("SYM{i:04}"),
+            format!("{price:.2}"),
+            format!("{change:+.2}%"),
+            format!("{}", 1_000_000 + mix * 37),
+            format!("{:.2}", price * 1.02),
+            format!("{:.2}", price * 0.98),
+        ],
+        change_color: if change < 0.0 { LOSS } else { GAIN },
+    }
+}
+
+// `feed`: messages of different heights, the newest on top. Every frame a new
+// one arrives and the oldest leaves.
+pub const FEED_AVATAR: f32 = 32.0;
+
+/// Id of the newest message at `frame`; the `n - 1` before it follow.
+pub fn feed_newest(frame: u64, n: usize) -> u64 {
+    frame + n as u64 - 1
+}
+
+pub fn feed_author(id: u64) -> String {
+    format!("User {}", id % 23)
+}
+
+pub fn feed_time(id: u64) -> String {
+    format!("{:02}:{:02}", id / 60 % 24, id % 60)
+}
+
+/// 6 to 45 words.
+pub fn feed_body(id: u64) -> String {
+    words(id, 6 + (id * 13 % 40) as usize)
+}
+
+// `split`: two panes with a divider that is dragged back and forth. The text
+// in the right one wraps to its width.
+pub const SPLIT_DIVIDER: f32 = 4.0;
+pub const SPLIT_ITEMS: usize = 24;
+pub const SPLIT_ITEM_HEIGHT: f32 = 32.0;
+const SPLIT_MIN: f32 = 240.0;
+const SPLIT_STEP: f32 = 4.0;
+const SPLIT_STEPS: u64 = 120;
+
+/// Width of the left pane.
+pub fn split_width(frame: u64) -> f32 {
+    let phase = frame % (SPLIT_STEPS * 2);
+    SPLIT_MIN + phase.min(SPLIT_STEPS * 2 - phase) as f32 * SPLIT_STEP
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +320,16 @@ mod tests {
             assert!((0.0..=max).contains(&offset));
             assert_eq!((offset - previous).abs(), LIST_SCROLL_STEP);
             previous = offset;
+        }
+    }
+
+    #[test]
+    fn a_table_row_changes_in_the_frames_that_name_it() {
+        for frame in 1..50 {
+            let changed: Vec<usize> = (0..95)
+                .filter(|&i| table_version(i, frame) != table_version(i, frame - 1))
+                .collect();
+            assert_eq!(changed, table_changes(95, frame).collect::<Vec<_>>());
         }
     }
 }

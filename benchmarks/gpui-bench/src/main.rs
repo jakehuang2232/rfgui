@@ -4,12 +4,14 @@
 //! one root view; `render` calls `bench_harness::tick()` once per frame and
 //! derives all per-frame state from the returned frame index.
 
+use std::collections::VecDeque;
+
 use bench_harness::scene::*;
 use bench_harness::{Config, WINDOW_HEIGHT, WINDOW_WIDTH};
 use gpui::{
     div, point, prelude::*, px, rgb, size, uniform_list, AnyElement, App, Bounds, Context, Div,
-    QuitMode, Rgba, ScrollHandle, Stateful, TitlebarOptions, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions,
+    QuitMode, Rgba, ScrollHandle, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +25,10 @@ enum Scenario {
     TextLayout,
     TextRecolor,
     Anim,
+    Pages,
+    Table,
+    Feed,
+    Split,
 }
 
 fn color(c: [u8; 3]) -> Rgba {
@@ -195,6 +201,249 @@ fn anim_page(n: usize, frame: u64) -> AnyElement {
         .into_any_element()
 }
 
+fn simple_page() -> AnyElement {
+    div()
+        .p(px(24.))
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(12.))
+        .child(div().text_size(px(20.)).child("Welcome"))
+        .child(
+            div()
+                .text_color(color(TEXT_DIM))
+                .child("Pick a page to get started"),
+        )
+        .child(button(("start", 0), "Get started"))
+        .into_any_element()
+}
+
+fn card(i: usize) -> Div {
+    div()
+        .flex_none()
+        .w(px(CARD_WIDTH))
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .bg(color(ROW_EVEN))
+        .border_1()
+        .border_color(color(BUTTON))
+        .rounded(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(LIST_ICON))
+                        .rounded(px(4.))
+                        .bg(color(palette(i))),
+                )
+                .child(div().flex_1().child(list_title(i)))
+                .child(button(("view", i), "View")),
+        )
+        .child(div().text_size(px(20.)).child(card_value(i)))
+        .child(
+            div()
+                .h(px(CARD_CHART))
+                .flex()
+                .items_end()
+                .gap(px(4.))
+                .children((0..CARD_BARS).map(|bar| {
+                    div()
+                        .flex_none()
+                        .w(px(CARD_BAR_WIDTH))
+                        .h(px(card_bar(i, bar)))
+                        .bg(color(palette(i)))
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .children(CARD_TAGS.map(|tag| {
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(color(BUTTON))
+                        .child(tag)
+                })),
+        )
+}
+
+fn complex_page(n: usize) -> AnyElement {
+    div()
+        .id("scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .child(div().p(px(16.)).flex().flex_col().gap(px(12.)).children(
+            (0..n).step_by(CARD_COLUMNS).map(|start| {
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .children((start..(start + CARD_COLUMNS).min(n)).map(card))
+            }),
+        ))
+        .into_any_element()
+}
+
+fn table_line() -> Div {
+    div()
+        .h(px(TABLE_ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .px(px(12.))
+}
+
+fn table_page(rows: &[Figures]) -> AnyElement {
+    div()
+        .id("scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            table_line()
+                .text_color(color(TEXT_DIM))
+                .children(TABLE_COLUMNS.map(|(name, w)| div().flex_none().w(px(w)).child(name))),
+        )
+        .children(rows.iter().enumerate().map(|(i, row)| {
+            let cells = TABLE_COLUMNS.iter().zip(&row.cells).enumerate();
+            table_line()
+                .bg(row_background(i))
+                .children(cells.map(|(column, ((_, w), content))| {
+                    div()
+                        .flex_none()
+                        .w(px(*w))
+                        .when(column == 2, |cell| cell.text_color(row.change_color))
+                        .child(content.clone())
+                }))
+        }))
+        .into_any_element()
+}
+
+fn feed_page(posts: &VecDeque<Post>) -> AnyElement {
+    div()
+        .id("scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .children(posts.iter().map(|post| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .px(px(12.))
+                .py(px(8.))
+                .bg(row_background(post.id as usize))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(FEED_AVATAR))
+                        .rounded_full()
+                        .bg(color(palette(post.id as usize))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(post.author.clone())
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color(TEXT_DIM))
+                                        .child(post.time.clone()),
+                                ),
+                        )
+                        .child(div().child(post.body.clone())),
+                )
+        }))
+        .into_any_element()
+}
+
+fn split_page(n: usize, frame: u64) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .child(
+            div()
+                .flex_none()
+                .w(px(split_width(frame)))
+                .h_full()
+                .children((0..SPLIT_ITEMS).map(|i| {
+                    div()
+                        .h(px(SPLIT_ITEM_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(12.))
+                        .bg(row_background(i))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(16.))
+                                .rounded(px(3.))
+                                .bg(color(palette(i))),
+                        )
+                        .child(medium_label(i))
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(SPLIT_DIVIDER))
+                .h_full()
+                .bg(color(BUTTON)),
+        )
+        .child(div().flex_1().min_w_0().h_full().child(text_layout_page(n)))
+        .into_any_element()
+}
+
+/// One row of `table`.
+struct Figures {
+    cells: [SharedString; 6],
+    change_color: Rgba,
+}
+
+impl Figures {
+    fn new(i: usize, frame: u64) -> Self {
+        let row = table_row(i, table_version(i, frame));
+        Self {
+            cells: row.cells.map(SharedString::from),
+            change_color: color(row.change_color),
+        }
+    }
+}
+
+/// One message of `feed`.
+struct Post {
+    id: u64,
+    author: SharedString,
+    time: SharedString,
+    body: SharedString,
+}
+
+impl Post {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            author: feed_author(id).into(),
+            time: feed_time(id).into(),
+            body: feed_body(id).into(),
+        }
+    }
+}
+
 struct Bench {
     scenario: Scenario,
     n: usize,
@@ -202,6 +451,10 @@ struct Bench {
     scroll: ScrollHandle,
     /// Scroll position of `list --variant virtual`.
     uniform_scroll: UniformListScrollHandle,
+    /// Rows of `table`.
+    figures: Vec<Figures>,
+    /// Messages of `feed`, newest first.
+    posts: VecDeque<Post>,
 }
 
 impl Render for Bench {
@@ -248,6 +501,25 @@ impl Render for Bench {
             Scenario::TextLayout => text_layout_page(n),
             Scenario::TextRecolor => text_recolor_page(n, frame),
             Scenario::Anim => anim_page(n, frame),
+            Scenario::Pages => match page(frame) {
+                Page::Simple => simple_page(),
+                Page::Medium => medium_page(MEDIUM_ROWS),
+                Page::Complex => complex_page(n),
+            },
+            Scenario::Table => {
+                for i in table_changes(n, frame) {
+                    self.figures[i] = Figures::new(i, frame);
+                }
+                table_page(&self.figures)
+            }
+            Scenario::Feed => {
+                if frame > 0 {
+                    self.posts.pop_back();
+                    self.posts.push_front(Post::new(feed_newest(frame, n)));
+                }
+                feed_page(&self.posts)
+            }
+            Scenario::Split => split_page(n, frame),
         };
 
         div()
@@ -270,6 +542,10 @@ fn scenario_of(config: &Config) -> Scenario {
         ("text-layout", _) => Scenario::TextLayout,
         ("text-recolor", _) => Scenario::TextRecolor,
         ("anim", _) => Scenario::Anim,
+        ("pages", _) => Scenario::Pages,
+        ("table", _) => Scenario::Table,
+        ("feed", _) => Scenario::Feed,
+        ("split", _) => Scenario::Split,
         (scenario, variant) => {
             eprintln!("unknown scenario `{scenario}` (variant `{variant}`)");
             std::process::exit(2);
@@ -301,6 +577,16 @@ fn main() {
                         n,
                         scroll: ScrollHandle::new(),
                         uniform_scroll: UniformListScrollHandle::new(),
+                        figures: if scenario == Scenario::Table {
+                            (0..n).map(|i| Figures::new(i, 0)).collect()
+                        } else {
+                            Vec::new()
+                        },
+                        posts: if scenario == Scenario::Feed {
+                            (0..=feed_newest(0, n)).rev().map(Post::new).collect()
+                        } else {
+                            VecDeque::new()
+                        },
                     })
                 },
             );

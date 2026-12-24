@@ -78,31 +78,37 @@ component SettingRow inherits Rectangle {
     }
 }
 
+component MediumPage inherits ScrollView {
+    in property <[SettingEntry]> rows;
+
+    VerticalLayout {
+        alignment: start;
+
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 12px;
+            padding-right: 12px;
+
+            Text {
+                text: "Settings";
+                font-size: 20px;
+                color: Scene.text;
+                vertical-alignment: center;
+            }
+        }
+
+        for entry[i] in root.rows: SettingRow {
+            index: i;
+            entry: entry;
+        }
+    }
+}
+
 export component MediumWindow inherits BenchWindow {
     in property <[SettingEntry]> rows;
 
-    ScrollView {
-        VerticalLayout {
-            alignment: start;
-
-            HorizontalLayout {
-                height: 40px;
-                padding-left: 12px;
-                padding-right: 12px;
-
-                Text {
-                    text: "Settings";
-                    font-size: 20px;
-                    color: Scene.text;
-                    vertical-alignment: center;
-                }
-            }
-
-            for entry[i] in root.rows: SettingRow {
-                index: i;
-                entry: entry;
-            }
-        }
+    MediumPage {
+        rows: root.rows;
     }
 }
 
@@ -219,21 +225,27 @@ export component PartialWindow inherits BenchWindow {
 
 // ---- text-layout -----------------------------------------------------------
 
+component TextPage inherits ScrollView {
+    in property <[string]> paragraphs;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        alignment: start;
+
+        for paragraph in root.paragraphs: Text {
+            text: paragraph;
+            wrap: word-wrap;
+            color: Scene.text;
+        }
+    }
+}
+
 export component TextLayoutWindow inherits BenchWindow {
     in property <[string]> paragraphs;
 
-    ScrollView {
-        VerticalLayout {
-            padding: 16px;
-            spacing: 8px;
-            alignment: start;
-
-            for paragraph in root.paragraphs: Text {
-                text: paragraph;
-                wrap: word-wrap;
-                color: Scene.text;
-            }
-        }
+    TextPage {
+        paragraphs: root.paragraphs;
     }
 }
 
@@ -278,5 +290,372 @@ export component AnimWindow inherits BenchWindow {
         height: Scene.anim-box;
         background: box.color;
         opacity: box.opacity;
+    }
+}
+
+// ---- pages -----------------------------------------------------------------
+
+export struct CardEntry {
+    color: color,
+    title: string,
+    value: string,
+    bars: [length],
+}
+
+component SimplePage inherits Rectangle {
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        alignment: start;
+        cross-axis-alignment: start;
+
+        Text {
+            text: "Welcome";
+            font-size: 20px;
+            color: Scene.text;
+        }
+
+        Text {
+            text: "Pick a page to get started";
+            color: Scene.text-dim;
+        }
+
+        Button {
+            text: "Get started";
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <CardEntry> entry;
+    in property <[string]> tags;
+
+    width: Scene.card-width;
+    background: Scene.row-even;
+    border-width: 1px;
+    border-color: Scene.button;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                width: Scene.list-icon;
+                height: Scene.list-icon;
+                border-radius: 4px;
+                background: root.entry.color;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.entry.title;
+                color: Scene.text;
+            }
+
+            Button {
+                text: "View";
+            }
+        }
+
+        Text {
+            text: root.entry.value;
+            font-size: 20px;
+            color: Scene.text;
+        }
+
+        HorizontalLayout {
+            height: Scene.card-chart;
+            spacing: 4px;
+            alignment: start;
+            cross-axis-alignment: end;
+
+            for bar in root.entry.bars: Rectangle {
+                width: Scene.card-bar-width;
+                height: bar;
+                background: root.entry.color;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+
+            for tag in root.tags: Rectangle {
+                background: Scene.button;
+                border-radius: 4px;
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+
+                    Text {
+                        text: tag;
+                        font-size: 12px;
+                        color: Scene.text;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ComplexPage inherits ScrollView {
+    // The cards of each row.
+    in property <[[CardEntry]]> rows;
+    in property <[string]> tags;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        alignment: start;
+
+        for cards in root.rows: HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+
+            for card in cards: Card {
+                entry: card;
+                tags: root.tags;
+            }
+        }
+    }
+}
+
+export enum Page {
+    simple,
+    medium,
+    complex,
+}
+
+export component PagesWindow inherits BenchWindow {
+    // Set from Rust every frame.
+    in property <Page> page;
+    in property <[SettingEntry]> settings;
+    in property <[[CardEntry]]> cards;
+    in property <[string]> tags;
+
+    if root.page == Page.simple: SimplePage { }
+    if root.page == Page.medium: MediumPage {
+        rows: root.settings;
+    }
+    if root.page == Page.complex: ComplexPage {
+        rows: root.cards;
+        tags: root.tags;
+    }
+}
+
+// ---- table -----------------------------------------------------------------
+
+export struct ColumnEntry {
+    name: string,
+    width: length,
+}
+
+export struct TableEntry {
+    // One text for each column.
+    cells: [string],
+    change-color: color,
+}
+
+component TableRow inherits Rectangle {
+    in property <int> index;
+    in property <[ColumnEntry]> columns;
+    in property <TableEntry> entry;
+
+    height: Scene.table-row-height;
+    background: mod(root.index, 2) == 0 ? Scene.row-even : Scene.row-odd;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: start;
+
+        for cell[i] in root.entry.cells: Text {
+            width: root.columns[i].width;
+            text: cell;
+            color: i == 2 ? root.entry.change-color : Scene.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component TableWindow inherits BenchWindow {
+    in property <[ColumnEntry]> columns;
+    // Changed rows are rewritten from Rust every frame.
+    in property <[TableEntry]> rows;
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+
+            HorizontalLayout {
+                height: Scene.table-row-height;
+                padding-left: 12px;
+                padding-right: 12px;
+                alignment: start;
+
+                for column in root.columns: Text {
+                    width: column.width;
+                    text: column.name;
+                    color: Scene.text-dim;
+                    vertical-alignment: center;
+                }
+            }
+
+            for entry[i] in root.rows: TableRow {
+                index: i;
+                columns: root.columns;
+                entry: entry;
+            }
+        }
+    }
+}
+
+// ---- feed ------------------------------------------------------------------
+
+export struct PostEntry {
+    is-even: bool,
+    color: color,
+    author: string,
+    time: string,
+    body: string,
+}
+
+component FeedRow inherits Rectangle {
+    in property <PostEntry> entry;
+
+    background: root.entry.is-even ? Scene.row-even : Scene.row-odd;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: start;
+
+            Rectangle {
+                width: Scene.feed-avatar;
+                height: Scene.feed-avatar;
+                border-radius: Scene.feed-avatar / 2;
+                background: root.entry.color;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.entry.author;
+                    color: Scene.text;
+                }
+
+                Text {
+                    text: root.entry.time;
+                    font-size: 12px;
+                    color: Scene.text-dim;
+                }
+            }
+
+            Text {
+                text: root.entry.body;
+                wrap: word-wrap;
+                color: Scene.text;
+            }
+        }
+    }
+}
+
+export component FeedWindow inherits BenchWindow {
+    // Newest first. Every frame Rust inserts one and removes the last.
+    in property <[PostEntry]> posts;
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+
+            for entry in root.posts: FeedRow {
+                entry: entry;
+            }
+        }
+    }
+}
+
+// ---- split -----------------------------------------------------------------
+
+export struct ItemEntry {
+    color: color,
+    label: string,
+}
+
+component SplitItem inherits Rectangle {
+    in property <int> index;
+    in property <ItemEntry> entry;
+
+    height: Scene.split-item-height;
+    background: mod(root.index, 2) == 0 ? Scene.row-even : Scene.row-odd;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: start;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            background: root.entry.color;
+        }
+
+        Text {
+            text: root.entry.label;
+            color: Scene.text;
+        }
+    }
+}
+
+export component SplitWindow inherits BenchWindow {
+    // Width of the left pane, set from Rust every frame.
+    in property <length> left-width;
+    in property <[ItemEntry]> items;
+    in property <[string]> paragraphs;
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: root.left-width;
+            alignment: start;
+
+            for entry[i] in root.items: SplitItem {
+                index: i;
+                entry: entry;
+            }
+        }
+
+        Rectangle {
+            width: Scene.split-divider;
+            background: Scene.button;
+        }
+
+        TextPage {
+            horizontal-stretch: 1;
+            paragraphs: root.paragraphs;
+        }
     }
 }

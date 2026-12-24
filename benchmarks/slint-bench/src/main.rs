@@ -4,11 +4,11 @@
 //! This file fills the models and drives the per-frame state.
 //!
 //! Frame hook: the window's rendering notifier, state `BeforeRendering`. The
-//! renderer calls it exactly once for every frame it draws, before it walks
-//! the item tree, so properties and model rows set there are what that frame
-//! shows. The one exception is `ListView`: Slint creates and places its rows
-//! before the notifier runs, so a scroll offset set in frame `k` moves the
-//! rows in frame `k + 1`. The work per frame is the same.
+//! renderer calls it exactly once for every frame it draws. By then Slint has
+//! created and placed the elements of that frame, so a change made there to
+//! what an `if`, a `for` or a `ListView` shows would only half arrive in it.
+//! The state of frame `k + 1` is therefore set as soon as frame `k` is drawn,
+//! in `AfterRendering`. The work between two ticks is that of one frame.
 //!
 //! Slint only draws when something asks for a frame, and a change made while
 //! a frame is being drawn does not ask for another one, so every scenario but
@@ -78,32 +78,90 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             })
         }
+        "pages" => {
+            let ui = PagesWindow::new()?;
+            ui.set_settings(settings(scene::MEDIUM_ROWS));
+            ui.set_cards(card_rows(n));
+            ui.set_tags(string_model(scene::CARD_TAGS.into_iter().map(String::from)));
+            run(ui, true, |ui, frame| {
+                ui.set_page(match scene::page(frame) {
+                    scene::Page::Simple => Page::Simple,
+                    scene::Page::Medium => Page::Medium,
+                    scene::Page::Complex => Page::Complex,
+                });
+            })
+        }
+        "table" => {
+            let ui = TableWindow::new()?;
+            ui.set_columns(model(scene::TABLE_COLUMNS.into_iter().map(
+                |(name, width)| ColumnEntry {
+                    name: name.into(),
+                    width,
+                },
+            )));
+            let rows = Rc::new((0..n).map(|i| table_entry(i, 0)).collect::<VecModel<_>>());
+            ui.set_rows(rows.clone().into());
+            run(ui, true, move |_, frame| {
+                for i in scene::table_changes(n, frame) {
+                    rows.set_row_data(i, table_entry(i, frame));
+                }
+            })
+        }
+        "feed" => {
+            let ui = FeedWindow::new()?;
+            let posts = Rc::new(
+                (0..=scene::feed_newest(0, n))
+                    .rev()
+                    .map(post_entry)
+                    .collect::<VecModel<_>>(),
+            );
+            ui.set_posts(posts.clone().into());
+            run(ui, true, move |_, frame| {
+                if frame > 0 {
+                    posts.remove(n - 1);
+                    posts.insert(0, post_entry(scene::feed_newest(frame, n)));
+                }
+            })
+        }
+        "split" => {
+            let ui = SplitWindow::new()?;
+            ui.set_items(model((0..scene::SPLIT_ITEMS).map(|i| ItemEntry {
+                color: color(scene::palette(i)),
+                label: scene::medium_label(i).into(),
+            })));
+            ui.set_paragraphs(string_model((0..n).map(scene::paragraph)));
+            run(ui, true, |ui, frame| {
+                ui.set_left_width(scene::split_width(frame));
+            })
+        }
         other => unsupported(&format!("unknown scenario `{other}`")),
     }
 }
 
 /// Shows `ui` and runs the event loop.
 ///
-/// `update` receives the index of the frame that is about to be drawn and
-/// sets the state for it. With `keep_drawing` the window asks for another
+/// `update` receives the index of the frame that is drawn next and sets the
+/// state for it. With `keep_drawing` the window asks for another
 /// frame after every frame, so ticks keep coming even when nothing changes.
 fn run<C: ComponentHandle + 'static>(
     ui: C,
     keep_drawing: bool,
     mut update: impl FnMut(&C, u64) + 'static,
 ) -> Result<(), slint::PlatformError> {
+    update(&ui, 0);
     let weak = ui.as_weak();
+    let mut frame = 0;
     ui.window()
-        .set_rendering_notifier(move |state, _| {
-            if !matches!(state, RenderingState::BeforeRendering) {
-                return;
+        .set_rendering_notifier(move |state, _| match state {
+            RenderingState::BeforeRendering => frame = bench_harness::tick().frame,
+            RenderingState::AfterRendering => {
+                let Some(ui) = weak.upgrade() else { return };
+                update(&ui, frame + 1);
+                if keep_drawing {
+                    ui.window().request_redraw();
+                }
             }
-            let tick = bench_harness::tick();
-            let Some(ui) = weak.upgrade() else { return };
-            update(&ui, tick.frame);
-            if keep_drawing {
-                ui.window().request_redraw();
-            }
+            _ => {}
         })
         .expect("the renderer supports rendering notifiers");
     ui.run()
@@ -124,17 +182,54 @@ fn string_model(strings: impl Iterator<Item = String>) -> ModelRc<SharedString> 
     ))
 }
 
+fn model<T: Clone + 'static>(entries: impl Iterator<Item = T>) -> ModelRc<T> {
+    ModelRc::new(entries.collect::<VecModel<T>>())
+}
+
 fn medium_window(n: usize) -> Result<MediumWindow, slint::PlatformError> {
     let ui = MediumWindow::new()?;
-    let rows: Vec<SettingEntry> = (0..n)
-        .map(|i| SettingEntry {
-            color: color(scene::palette(i)),
-            label: scene::medium_label(i).into(),
-            description: scene::medium_description(i).into(),
-        })
-        .collect();
-    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_rows(settings(n));
     Ok(ui)
+}
+
+fn settings(n: usize) -> ModelRc<SettingEntry> {
+    model((0..n).map(|i| SettingEntry {
+        color: color(scene::palette(i)),
+        label: scene::medium_label(i).into(),
+        description: scene::medium_description(i).into(),
+    }))
+}
+
+fn card_rows(n: usize) -> ModelRc<ModelRc<CardEntry>> {
+    let card = |i| CardEntry {
+        color: color(scene::palette(i)),
+        title: scene::list_title(i).into(),
+        value: scene::card_value(i).into(),
+        bars: model((0..scene::CARD_BARS).map(|bar| scene::card_bar(i, bar))),
+    };
+    model(
+        (0..n)
+            .step_by(scene::CARD_COLUMNS)
+            .map(|start| model((start..(start + scene::CARD_COLUMNS).min(n)).map(card))),
+    )
+}
+
+fn table_entry(i: usize, frame: u64) -> TableEntry {
+    let row = scene::table_row(i, scene::table_version(i, frame));
+    TableEntry {
+        cells: string_model(row.cells.into_iter()),
+        change_color: color(row.change_color),
+    }
+}
+
+fn post_entry(id: u64) -> PostEntry {
+    PostEntry {
+        is_even: id % 2 == 0,
+        color: color(scene::palette(id as usize)),
+        author: scene::feed_author(id).into(),
+        time: scene::feed_time(id).into(),
+        body: scene::feed_body(id).into(),
+    }
 }
 
 fn list_rows(n: usize) -> ModelRc<ListEntry> {
