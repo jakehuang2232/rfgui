@@ -1,5 +1,5 @@
 use crate::rfgui::style::{
-    Align, Border, BorderRadius, Color, Layout, Length, Padding, VerticalAlign,
+    Align, Border, BorderRadius, Color, Layout, Length, Padding, VerticalAlign, flex,
 };
 use crate::rfgui::ui::{RsxNode, component, on_text_area_render, rsx, use_state};
 use crate::rfgui::view::{Element, Text, TextArea};
@@ -156,8 +156,10 @@ pub fn TextAreaDemo() -> RsxNode {
                 auto_wrap_value,
             )}</Text>
             // TextArea styles only its text; its box (size, background,
-            // border, padding) comes from the Element around it.
+            // border, padding) comes from the Element around it, which it
+            // fills as a flex item.
             <Element style={{
+                layout: Layout::flex().column(),
                 width: fixed_width_value.then_some(textarea_width),
                 height: fixed_height_value.then_some(textarea_height),
                 background: theme.color.background.base.clone(),
@@ -170,6 +172,7 @@ pub fn TextAreaDemo() -> RsxNode {
                         color: theme.color.text.primary.clone(),
                         font_size: 14,
                         vertical_align: va,
+                        flex: flex().grow(1.0),
                     }}
                     multiline={multiline_value}
                     auto_wrap={auto_wrap_value}

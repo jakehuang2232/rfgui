@@ -380,14 +380,6 @@ fn caret_follow_scrolls_vertical_parent_to_caret() {
             .expect("TextArea child")
             .move_cursor_to(content.chars().count());
     });
-    arena.with_element_taken(root, |el, _| {
-        el.as_any_mut()
-            .downcast_mut::<crate::view::base_component::Element>()
-            .expect("parent")
-            .layout_state
-            .content_size
-            .height = 160.0;
-    });
     arena.with_element_taken(text_area_key, |el, arena| {
         el.as_any_mut()
             .downcast_mut::<TextArea>()
@@ -405,6 +397,8 @@ fn caret_follow_scrolls_vertical_parent_to_caret() {
     arena.with_element_taken_ref(text_area_key, |el, arena| {
         let text_area = el.as_any().downcast_ref::<TextArea>().unwrap();
         let (_, caret_y, caret_h) = text_area.caret_screen_position(arena).expect("caret");
+        // The scroll of an ancestor is not part of the layout position.
+        let caret_y = caret_y - parent_scroll.1;
         assert!(caret_y >= -0.5);
         assert!(caret_y + caret_h <= 35.5);
     });

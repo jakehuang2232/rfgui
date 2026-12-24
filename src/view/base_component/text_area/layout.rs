@@ -6,8 +6,8 @@
 //! source.
 
 use crate::view::base_component::{
-    DirtyFlags, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement, Layoutable,
-    Position, Size, align_to_device_pixel,
+    DirtyFlags, ElementTrait, EventTarget, FlexProps, LayoutConstraints, LayoutPlacement,
+    Layoutable, Position, Size, align_to_device_pixel,
 };
 use crate::view::layout::FlexLayoutInfo;
 
@@ -53,6 +53,13 @@ impl Layoutable for TextArea {
         );
 
         let inner_width = constraints.max_width.max(0.0);
+        if self
+            .last_measure_constraints
+            .is_none_or(|last| last.max_width != constraints.max_width)
+        {
+            // The same text may wrap elsewhere, and its boxes with it.
+            self.last_unified_apply.set(None);
+        }
         self.viewport_size.width = inner_width;
         self.measure_unified_inline_ifc_atomic_children(constraints, arena);
         self.clear_generated_text_children_layout_dirty(arena);
@@ -200,6 +207,30 @@ impl Layoutable for TextArea {
             .viewport_size
             .height
             .min(self.layout_state.layout_size.height);
+    }
+
+    /// This is as large as its text, as `Text` is, unless it grows. Then it
+    /// takes what is left and scrolls in there. Text that wraps is measured
+    /// again at the width it gets in a row.
+    fn flex_props(&self) -> FlexProps {
+        let text = self.measured_layout_size;
+        let grows = self.flex.grow > 0.0;
+        // One long line must not push its neighbors away.
+        let line_scrolls = grows && !self.auto_wrap;
+        FlexProps {
+            grow: self.flex.grow,
+            shrink: self.flex.shrink,
+            basis: self.flex.basis,
+            has_explicit_min_width: line_scrolls,
+            has_explicit_min_height: grows,
+            allows_cross_stretch_when_row: true,
+            allows_cross_stretch_when_col: true,
+            intrinsic_width: (!line_scrolls).then_some(text.width),
+            intrinsic_height: Some(text.height),
+            intrinsic_feeds_auto_min: true,
+            intrinsic_feeds_auto_base: true,
+            ..FlexProps::default()
+        }
     }
 
     fn set_layout_offset(&mut self, x: f32, y: f32) {

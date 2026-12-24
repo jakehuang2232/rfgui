@@ -729,6 +729,9 @@ pub struct TextAreaPropSchema {
     pub focus_within_ring: Option<crate::ui::FocusRing>,
     pub content: Option<String>,
     pub binding: Option<crate::ui::Binding<String>>,
+    /// The text's style, and the `flex` that says how the box shares the
+    /// space of a flex container. Anything else of the box, such as its size,
+    /// background and padding, belongs to the element around it.
     pub style: Option<ElementStylePropSchema>,
     /// Runs before built-in editing commands, outside IME composition.
     pub on_key_down: Option<KeyDownHandlerProp>,

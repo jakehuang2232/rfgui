@@ -1,7 +1,7 @@
 //! TextArea local style bridge.
 
 use crate::style::{
-    Color, ComputedStyle, Cursor, PropertyId, Style, StyleComputeContext,
+    Color, ComputedStyle, Cursor, PropertyId, SizeValue, Style, StyleComputeContext,
     compute_style_with_context,
 };
 use crate::view::base_component::DirtyFlags;
@@ -32,10 +32,9 @@ impl TextAreaComputedStyleBridge {
     /// inherited text cascade. This uses the same compute pipeline as retained
     /// style consumers, but TextArea needs authored-field masks and inherited
     /// parent context before applying fields, so it is deliberately a local
-    /// bridge instead of a `ComputedStyleConsumer` implementation. Box-model
-    /// fields may be accepted by the shared Element style schema, but this
-    /// bridge only applies the TextArea text fields that already had visual
-    /// effect.
+    /// bridge instead of a `ComputedStyleConsumer` implementation. The shared
+    /// Element style schema also accepts box-model fields; this bridge applies
+    /// only the text fields and `flex`.
     pub(crate) fn from_style(style: &Style, inherited: &StyleCascadeContext) -> Self {
         let parent = computed_parent_from_style_cascade(inherited);
         let computed = compute_style_with_context(
@@ -76,6 +75,24 @@ pub(super) const DEFAULT_LINE_HEIGHT: f32 = 1.25;
 pub(super) const DEFAULT_COLOR: Color = Color::rgb(17, 17, 17);
 pub(super) const DEFAULT_SELECTION_BACKGROUND: Color = Color::rgba(71, 133, 240, 89);
 
+/// How a TextArea shares the space of the flex container it is in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextAreaFlex {
+    pub(super) grow: f32,
+    pub(super) shrink: f32,
+    pub(super) basis: SizeValue,
+}
+
+impl Default for TextAreaFlex {
+    fn default() -> Self {
+        Self {
+            grow: 0.0,
+            shrink: 1.0,
+            basis: SizeValue::Auto,
+        }
+    }
+}
+
 /// The inherited text fields a TextArea's own style sets. The others take
 /// the ancestors' value, or else the default.
 #[derive(Clone, Copy, Debug, Default)]
@@ -114,8 +131,14 @@ impl TextArea {
     fn apply_style(&mut self, style: Option<&Style>, inherited: &StyleCascadeContext) {
         self.styled = TextAreaStyledFields::default();
         self.cursor = Cursor::Text;
+        self.flex = TextAreaFlex::default();
         if let Some(style) = style {
             let bridge = TextAreaComputedStyleBridge::from_style(style, inherited);
+            self.flex = TextAreaFlex {
+                grow: bridge.computed.flex_grow,
+                shrink: bridge.computed.flex_shrink,
+                basis: bridge.computed.flex_basis,
+            };
             self.apply_computed_style_bridge(&bridge);
         }
         self.apply_inherited(inherited);

@@ -87,7 +87,7 @@ fn assert_generic_artifact_contract(
                         | "focused-atomic-projection"
                         | "atomic-projection-selection",
                         PaintPropertyScope::Contents,
-                    ) => (69, [0.0_f32, 22.75_f32], [8.0_f32, 34.75_f32]),
+                    ) => (69, [0.0_f32, 15.0_f32], [8.0_f32, 27.0_f32]),
                     (
                         "atomic-projection"
                         | "focused-atomic-projection"
@@ -117,7 +117,7 @@ fn assert_generic_artifact_contract(
                 };
                 let (position, size) = match name {
                     "interactive" => ([60.525635_f32, 12.0_f32], [1.0_f32, 22.75_f32]),
-                    "focused-atomic-projection" => ([62.48242_f32, 12.0_f32], [1.0_f32, 30.5_f32]),
+                    "focused-atomic-projection" => ([62.48242_f32, 12.0_f32], [1.0_f32, 22.75_f32]),
                     _ => panic!("{name}: caret literal contract is not registered"),
                 };
                 assert_eq!(
@@ -159,7 +159,7 @@ fn assert_generic_artifact_contract(
                     ),
                     (
                         [8.0_f32, 12.0_f32].map(f32::to_bits),
-                        [49.62036_f32, 30.5_f32].map(f32::to_bits),
+                        [49.62036_f32, 22.75_f32].map(f32::to_bits),
                         [
                             0.06301004_f32,
                             0.23455065_f32,

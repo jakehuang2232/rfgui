@@ -94,3 +94,44 @@ fn nowrap_keeps_content_width_as_reported_layout_width() {
         );
     });
 }
+
+#[test]
+fn boxes_of_the_text_follow_a_change_of_width() {
+    let content = "one two three four five six seven";
+    let run_box = |arena: &crate::view::node_arena::NodeArena, root| {
+        let run = arena.children_of(root)[0];
+        let snapshot = arena.get(run).unwrap().element.box_model_snapshot();
+        (snapshot.width, snapshot.height)
+    };
+    let (mut arena, root) = placed_text_area(content, 0, 400.0, 200.0, true);
+    let wide = run_box(&arena, root);
+    let (narrow_arena, narrow_root) = placed_text_area(content, 0, 80.0, 200.0, true);
+    let narrow = run_box(&narrow_arena, narrow_root);
+    assert!(narrow.1 > wide.1, "wide={wide:?}, narrow={narrow:?}");
+
+    crate::view::test_support::measure_and_place(
+        &mut arena,
+        root,
+        LayoutConstraints {
+            max_width: 80.0,
+            max_height: 200.0,
+            viewport_width: 80.0,
+            viewport_height: 200.0,
+            percent_base_width: Some(80.0),
+            percent_base_height: Some(200.0),
+        },
+        LayoutPlacement {
+            parent_x: 0.0,
+            parent_y: 0.0,
+            visual_offset_x: 0.0,
+            visual_offset_y: 0.0,
+            available_width: 80.0,
+            available_height: 200.0,
+            viewport_width: 80.0,
+            viewport_height: 200.0,
+            percent_base_width: Some(80.0),
+            percent_base_height: Some(200.0),
+        },
+    );
+    assert_eq!(run_box(&arena, root), narrow);
+}

@@ -453,6 +453,7 @@ mod projection_alignment_tests;
 mod projection_line_geometry_tests;
 mod projection_newline_tests;
 mod auto_height_tests;
+mod flex_item_tests;
 mod caret_follow_tests;
 mod viewport_metrics_tests;
 mod selection_geometry_tests;

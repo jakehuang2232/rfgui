@@ -867,6 +867,7 @@ pub struct TextArea {
     pub(crate) cursor: Cursor,
     /// The text fields `style` sets; see [`style::TextAreaStyledFields`].
     pub(crate) styled: style::TextAreaStyledFields,
+    flex: style::TextAreaFlex,
 
     // cursor / selection / IME / focus
     pub(crate) cursor_char: usize,
@@ -983,6 +984,7 @@ impl Default for TextArea {
             color: style::DEFAULT_COLOR,
             cursor: Cursor::Text,
             styled: style::TextAreaStyledFields::default(),
+            flex: Default::default(),
 
             cursor_char: 0,
             cursor_affinity: caret_map::CaretAffinity::Downstream,

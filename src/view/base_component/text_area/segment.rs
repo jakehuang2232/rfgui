@@ -36,6 +36,8 @@ pub(crate) struct TextAreaProjectionSegment {
     flex_info: Option<FlexLayoutInfo>,
     vertical_align: VerticalAlign,
     owner_inline_baseline: f32,
+    /// How far the first line of text is below the top, as measured last.
+    first_baseline: Option<f32>,
     auto_wrap: bool,
     inline_full_available_width: f32,
     inline_paint_fragments: Vec<Rect>,
@@ -65,6 +67,7 @@ impl Default for TextAreaProjectionSegment {
             flex_info: None,
             vertical_align: VerticalAlign::Baseline,
             owner_inline_baseline: 0.0,
+            first_baseline: None,
             auto_wrap: true,
             inline_full_available_width: 0.0,
             inline_paint_fragments: Vec::new(),
@@ -141,6 +144,7 @@ impl TextAreaProjectionSegment {
         let inner_width = constraints.max_width.max(0.0);
         let child_max_height = constraints.max_height.max(0.0);
         self.inline_full_available_width = inner_width;
+        self.first_baseline = None;
         let mut measured_rect: Option<Rect> = None;
         for child_key in self.children.clone() {
             arena.with_element_taken(child_key, |child, arena| {
@@ -155,6 +159,7 @@ impl TextAreaProjectionSegment {
                     },
                     arena,
                 );
+                self.first_baseline = self.first_baseline.or_else(|| child.first_baseline(arena));
                 let (width, height) = child.measured_size();
                 measured_rect = Some(merge_rect(
                     measured_rect,
@@ -362,6 +367,10 @@ impl ElementTrait for TextAreaProjectionSegment {
         // proves its live TextArea ownership/scope. Glyph commands belong to
         // the TextArea's prepared Text projection, not this source wrapper.
         true
+    }
+
+    fn first_baseline(&self, _arena: &crate::view::node_arena::NodeArena) -> Option<f32> {
+        self.first_baseline
     }
 
     fn compositor_spatial_placement_snapshot(

@@ -75,7 +75,11 @@ fn plain_text_area_live_empty_ignores_stale_package() {
             .unwrap()
             .set_text(String::new());
     });
-    let (measure, place) = constraints();
+    let (_, place) = constraints();
+    // Another width would drop what the text left behind.
+    let measure = crate::view::test_support::get_element::<TextArea>(&arena, root)
+        .last_measure_constraints
+        .unwrap();
     measure_and_place(&mut arena, root, measure, place);
     settle_plain_text_area(&arena, root);
     let text_area_node = arena.get(root).unwrap();

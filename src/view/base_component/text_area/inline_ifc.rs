@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::style::VerticalAlign;
 use crate::ui::Rect;
 use crate::view::base_component::{
-    DirtyFlags, LayoutConstraints, LayoutPlacement, Position, Size, baseline_cross_offset,
+    DirtyFlags, ElementTrait, LayoutConstraints, LayoutPlacement, Position, Size,
+    baseline_cross_offset,
 };
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAtomicAlign, InlineIfcAtomicBoxPlacementPackage,
@@ -1297,7 +1298,7 @@ impl TextArea {
 
         for &child_key in &self.children {
             let child_item = arena
-                .with_element_taken_ref(child_key, |child, _| {
+                .with_element_taken_ref(child_key, |child, arena| {
                     let source = InlineIfcSourceId(child.stable_id());
                     if let Some(run) = child.as_any().downcast_ref::<TextAreaTextRun>() {
                         let start = backing_byte_cursor;
@@ -1353,7 +1354,9 @@ impl TextArea {
                             InlineIfcAtomicMeasureConstraints::new(width_constraint),
                         )
                         .with_align(match self.vertical_align {
-                            VerticalAlign::Baseline => InlineIfcAtomicAlign::Baseline(None),
+                            VerticalAlign::Baseline => {
+                                InlineIfcAtomicAlign::Baseline(child.first_baseline(arena))
+                            }
                             _ => InlineIfcAtomicAlign::Line,
                         });
                         source_segments.push(TextAreaUnifiedIfcSourceSegment {
@@ -1425,7 +1428,12 @@ impl TextArea {
                 {
                     return;
                 }
-                let before = child.box_model_snapshot();
+                let shape = |child: &dyn ElementTrait, arena: &NodeArena| {
+                    let snapshot = child.box_model_snapshot();
+                    let baseline = child.first_baseline(arena);
+                    (snapshot.width, snapshot.height, baseline)
+                };
+                let before = shape(child.as_ref(), arena);
                 child.measure(
                     LayoutConstraints {
                         max_width: constraints.max_width.max(0.0),
@@ -1437,14 +1445,11 @@ impl TextArea {
                     },
                     arena,
                 );
-                let after = child.box_model_snapshot();
-                if before.width != after.width || before.height != after.height {
-                    any_resized = true;
-                }
+                any_resized |= before != shape(child.as_ref(), arena);
             });
         }
         if any_resized {
-            // An atomic box's measurement feeds the unified IFC source;
+            // The size and baseline of an atomic box feed the unified IFC source;
             // invalidate the revision fast path so the package rebuilds.
             self.bump_unified_ifc_source_revision();
         }
