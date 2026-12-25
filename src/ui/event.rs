@@ -1331,6 +1331,38 @@ pub enum DragPayload {
     },
 }
 
+/// A form that the content of a drag or of the clipboard can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PayloadKind {
+    Files,
+    Html,
+    Text,
+    Image,
+}
+
+impl PayloadKind {
+    const ALL: [Self; 4] = [Self::Files, Self::Html, Self::Text, Self::Image];
+
+    fn fits(self, item: &DragPayload) -> bool {
+        matches!(
+            (self, item),
+            (Self::Files, DragPayload::Files(_))
+                | (Self::Html, DragPayload::Html(_))
+                | (Self::Text, DragPayload::Text(_))
+                | (Self::Image, DragPayload::Image(_))
+        )
+    }
+}
+
+/// What another app drags over a window. A host implements this, because it
+/// may take long to read, and most of it is never asked for.
+pub trait PayloadOffer {
+    /// Whether it comes in this form. Must be quick.
+    fn has(&self, kind: PayloadKind) -> bool;
+    /// `None` if the content is not there yet or makes no sense.
+    fn read(&self, kind: PayloadKind) -> Option<DragPayload>;
+}
+
 /// Operations the source allows for a drag — mirrors HTML5
 /// `DataTransfer.effectAllowed`. Target handlers set `drop_effect` on
 /// [`DragOverEvent`] to pick which one actually applies.
@@ -1358,6 +1390,9 @@ pub struct DataTransfer {
 struct DataTransferState {
     items: Vec<DragPayload>,
     effect_allowed: DragEffect,
+    offer: Option<Rc<dyn PayloadOffer>>,
+    offered: Vec<PayloadKind>,
+    unread: Vec<PayloadKind>,
 }
 
 impl fmt::Debug for DataTransfer {
@@ -1365,6 +1400,7 @@ impl fmt::Debug for DataTransfer {
         let state = self.state.borrow();
         f.debug_struct("DataTransfer")
             .field("item_count", &state.items.len())
+            .field("offered", &state.offered)
             .field("effect_allowed", &state.effect_allowed)
             .finish()
     }
@@ -1381,9 +1417,52 @@ impl DataTransfer {
         Self {
             state: Rc::new(RefCell::new(DataTransferState {
                 items,
-                effect_allowed: DragEffect::default(),
+                ..Default::default()
             })),
         }
+    }
+
+    /// Content that is only read when somebody asks for it.
+    pub fn with_offer(offer: impl PayloadOffer + 'static) -> Self {
+        let mut offered = PayloadKind::ALL.to_vec();
+        offered.retain(|&kind| offer.has(kind));
+        Self {
+            state: Rc::new(RefCell::new(DataTransferState {
+                unread: offered.clone(),
+                offered,
+                offer: Some(Rc::new(offer)),
+                ..Default::default()
+            })),
+        }
+    }
+
+    /// Whether it comes in this form. Decide by this in
+    /// [`DragOverEvent`]: the content can take long to read, and a browser
+    /// only hands it out in the [`DropEvent`].
+    pub fn has(&self, kind: PayloadKind) -> bool {
+        let state = self.state.borrow();
+        state.offered.contains(&kind) || state.items.iter().any(|item| kind.fits(item))
+    }
+
+    fn read(&self, kind: PayloadKind) {
+        let mut state = self.state.borrow_mut();
+        let Some(index) = state.unread.iter().position(|&unread| unread == kind) else {
+            return;
+        };
+        state.unread.remove(index);
+        let offer = state.offer.clone();
+        // Other events may arrive while another app looks for the content.
+        drop(state);
+        if let Some(item) = offer.and_then(|offer| offer.read(kind)) {
+            self.state.borrow_mut().items.push(item);
+        }
+    }
+
+    /// The other app takes back what nobody read.
+    pub(crate) fn withdraw_offer(&self) {
+        let mut state = self.state.borrow_mut();
+        state.offer = None;
+        state.unread.clear();
     }
 
     /// Append a payload item. Called by `dragstart` handlers to seed
@@ -1407,13 +1486,17 @@ impl DataTransfer {
         self.add(DragPayload::Image(image));
     }
 
-    /// Snapshot current items.
+    /// Snapshot current items. Reads every form that another app offers.
     pub fn items(&self) -> Vec<DragPayload> {
+        for kind in PayloadKind::ALL {
+            self.read(kind);
+        }
         self.state.borrow().items.clone()
     }
 
     /// First text item, if any.
     pub fn text(&self) -> Option<String> {
+        self.read(PayloadKind::Text);
         self.state.borrow().items.iter().find_map(|it| match it {
             DragPayload::Text(s) => Some(s.clone()),
             _ => None,
@@ -1422,6 +1505,7 @@ impl DataTransfer {
 
     /// First piece of HTML, if any.
     pub fn html(&self) -> Option<String> {
+        self.read(PayloadKind::Html);
         self.state.borrow().items.iter().find_map(|it| match it {
             DragPayload::Html(html) => Some(html.clone()),
             _ => None,
@@ -1430,6 +1514,7 @@ impl DataTransfer {
 
     /// First picture, if any. The clipboard leaves it out next to text.
     pub fn image(&self) -> Option<crate::platform::ImageData> {
+        self.read(PayloadKind::Image);
         self.state.borrow().items.iter().find_map(|it| match it {
             DragPayload::Image(image) => Some(image.clone()),
             _ => None,
@@ -1438,12 +1523,15 @@ impl DataTransfer {
 
     /// First file list, if any.
     pub fn files(&self) -> Option<Vec<crate::platform::FileHandle>> {
+        self.read(PayloadKind::Files);
         self.state.borrow().items.iter().find_map(|it| match it {
             DragPayload::Files(files) => Some(files.clone()),
             _ => None,
         })
     }
 
+    /// What the source lets others do with it. A key that the user holds to
+    /// copy, move or link narrows this down for a drag from another app.
     pub fn effect_allowed(&self) -> DragEffect {
         self.state.borrow().effect_allowed
     }
@@ -1514,8 +1602,8 @@ pub struct DragLeaveEvent<'d> {
 }
 
 /// Fired when the drag is released over a node that accepted it in
-/// `dragover`. `data` holds what was dragged; handlers should read
-/// from it before returning.
+/// `dragover`. `data` holds what was dragged. Read from it before returning:
+/// what comes from another app is gone afterwards.
 #[derive(Debug, Clone)]
 pub struct DropEvent<'d> {
     pub meta: EventMeta<'d>,

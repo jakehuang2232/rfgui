@@ -1,14 +1,15 @@
 //! Loopback browser fixture for scripts/test-browser-focus.mjs.
 //! The server supplies the same origin resources and a deliberate 404. Below
-//! them is a place for a file, which then keeps the page from closing. A click
-//! there asks for a file, and the right button saves one. A click on the row
-//! below copies in three forms, and the right button fills the screen.
+//! them is a place for a file or a text, which then keeps the page from
+//! closing. A click there asks for a file, and the right button saves one. A
+//! click on the row below copies in three forms, and the right button fills
+//! the screen.
 use rfgui::app::{App, AppContext};
 use rfgui::platform::{FileDialog, FileHandle, ImageData, WindowCommand};
 use rfgui::style::{Color, Layout, Length};
 use rfgui::ui::{
     Binding, ClickEvent, ContextMenuEvent, CopyEvent, DragEffect, DragOverEvent, DragPayload,
-    DropEvent, PasteEvent, RsxNode, rsx,
+    DropEvent, PasteEvent, PayloadKind, RsxNode, rsx,
 };
 use rfgui::view::{Element, Image, ImageSource, Svg, SvgSource, Text};
 use rfgui_platform::AppConfig;
@@ -31,10 +32,13 @@ impl App for Assets {
                 dropped.set(format!("{name}: {text}"));
             });
         };
-        let ask = show.clone();
+        let (ask, note) = (show.clone(), self.dropped.clone());
         let on_drop = move |event: &mut DropEvent| {
             if let Some(files) = event.data.files() {
                 show(&files);
+            } else if let Some(text) = event.data.text() {
+                let html = event.data.html().unwrap_or_default();
+                note.set(format!("text: {text} {html}"));
             }
         };
         let on_click = move |event: &mut ClickEvent| {
@@ -92,7 +96,12 @@ impl App for Assets {
                     loading={loading()} error={rsx!{<Text>"Missing asset"</Text>}}
                     style={{width: Length::px(180.),height: Length::px(40.)}}/>
                 <Element style={{width: Length::px(180.),height: Length::px(40.)}}
-                    on_drag_over={|event: &mut DragOverEvent| event.accept(DragEffect::Copy)}
+                    on_drag_over={|event: &mut DragOverEvent| {
+                        let kinds = [PayloadKind::Files, PayloadKind::Text];
+                        if kinds.into_iter().any(|kind| event.data.has(kind)) {
+                            event.accept(DragEffect::Copy);
+                        }
+                    }}
                     on_drop={on_drop} on_click={on_click} on_context_menu={on_context_menu}>
                     <Text>{self.dropped.snapshot().get()}</Text>
                 </Element>

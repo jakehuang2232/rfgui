@@ -92,24 +92,34 @@ export function assetFixture(directory) {
   async function checkDrop(call, evaluate, clip) {
     const path = join(directory, 'dropped file.txt');
     await writeFile(path, 'content');
-    const send = (type, y, files = [path]) => call('Input.dispatchDragEvent',
-      {type, x:clip.x+20, y:clip.y+y, data:{items:[], files, dragOperationsMask:1}});
+    const send = (type, y, data = {items:[], files:[path]}) => call('Input.dispatchDragEvent',
+      {type, x:clip.x+20, y:clip.y+y, data:{...data, dragOperationsMask:1}});
     const leaving = () => evaluate(
       `!dispatchEvent(new Event('beforeunload', {cancelable:true}))`);
     await evaluate(`globalThis.effects = [];
       for (const type of ['dragover','drop']) addEventListener(type, e =>
         effects.push([type, e.defaultPrevented, e.dataTransfer.dropEffect].join(' ')))`);
     const free = await leaving();
+    let text;
+    const shown = async part => {
+      for (let i = 0; i < 80; i++) {
+        await pause(50);
+        text = await evaluate(`document.querySelector('#app-canvas-semantics')?.textContent`);
+        if (text.includes(part)) return;
+      }
+      throw new Error(`No ${part} in ${text}`);
+    };
+    // The same from another page.
+    const items = [['text/plain', 'plain ä'], ['text/html', '<b>rich</b>']];
+    const words = {items:items.map(([mimeType, data]) => ({mimeType, data}))};
+    for (const type of ['dragEnter', 'dragOver', 'dragOver', 'drop']) await send(type, 140, words);
+    await shown('text: plain ä <b>rich</b>');
+    await evaluate('effects.length = 0');
     await send('dragEnter', 20);
     await send('dragOver', 20);
     await send('dragOver', 140);
     await send('drop', 140);
-    let text;
-    for (let i = 0; i < 80; i++) {
-      await pause(50);
-      text = await evaluate(`document.querySelector('#app-canvas-semantics')?.textContent`);
-      if (text.includes('content')) break;
-    }
+    await shown('content');
     const result = {text, effects:await evaluate('effects'), asks:[free, await leaving()],
       failure:await evaluate('globalThis.failure || globalThis.lastError')};
     const seen = result.effects;

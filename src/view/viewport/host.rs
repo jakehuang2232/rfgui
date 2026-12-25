@@ -5,7 +5,7 @@
 use super::*;
 use crate::app::{AppConfig, AppContext, AppEvent, Launch};
 use crate::platform::{
-    AccessibilityRequest, NewWindow, OpenTarget, Platform, PlatformFileDrag, PlatformInputType,
+    AccessibilityRequest, NewWindow, OpenTarget, Platform, PlatformIncomingDrag, PlatformInputType,
     WheelDeltaMode, WindowCommand,
 };
 use crate::ui::{DefaultShortcut, DispatchOutcome, DragEffect};
@@ -424,24 +424,24 @@ impl Viewport {
         outcome
     }
 
-    /// Report files dragged over the window from another app. They reach
+    /// Report something dragged over the window from another app. It reaches
     /// elements as any other drag does.
     ///
     /// Returns what a drop does here, or did, to show it at the cursor. With
-    /// `None` no element takes the files.
-    pub fn dispatch_app_file_drag(&mut self, event: &PlatformFileDrag) -> Option<DragEffect> {
+    /// `None` no element takes it, or not in a way that the source allows.
+    pub fn dispatch_app_incoming_drag(&mut self, drag: PlatformIncomingDrag) -> Option<DragEffect> {
         self.begin_host_call();
         let effect = {
             let _batch = self.runtime.begin_batch();
-            match event {
-                PlatformFileDrag::Over { position, files } => {
-                    self.drag_files(*position, files, false)
+            match drag {
+                PlatformIncomingDrag::Over { position, data } => {
+                    self.incoming_drag(position, data, false)
                 }
-                PlatformFileDrag::Drop { position, files } => {
-                    self.drag_files(*position, files, true)
+                PlatformIncomingDrag::Drop { position, data } => {
+                    self.incoming_drag(position, data, true)
                 }
-                PlatformFileDrag::Leave => {
-                    self.leave_file_drag();
+                PlatformIncomingDrag::Leave => {
+                    self.leave_incoming_drag();
                     None
                 }
             }

@@ -321,7 +321,7 @@ impl ApplicationHandler for WindowGroup {
         }
         run_due_timers(Instant::now());
         let mut leaving = Vec::new();
-        let mut files_over = false;
+        let mut look_soon = false;
         for (&id, runner) in &mut self.live {
             #[cfg(feature = "renderer-perf")]
             if runner.performance.as_ref().is_some_and(|p| p.complete()) {
@@ -329,8 +329,7 @@ impl ApplicationHandler for WindowGroup {
                 leaving.push(id);
                 continue;
             }
-            runner.update_files();
-            files_over |= runner.files.is_over();
+            look_soon |= runner.update_incoming_drag();
             runner.apply_requests();
             if runner.leave.is_some() {
                 leaving.push(id);
@@ -341,8 +340,7 @@ impl ApplicationHandler for WindowGroup {
         }
         self.open_requested(event_loop);
         self.deliver_starts();
-        // Nothing reports how files move over a window, so look again.
-        let look_again = files_over.then(|| Instant::now() + Duration::from_millis(16));
+        let look_again = look_soon.then(|| Instant::now() + Duration::from_millis(16));
         let deadline = next_timer_deadline().into_iter().chain(look_again).min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

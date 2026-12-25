@@ -160,24 +160,39 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 - `SemanticTree` 附有 `logical_size()` 和 `scale_factor()`，可換算成系統座標。
 - 視窗焦點、按鍵等系統專屬的通知不經過核心，由 host 直接交給平台型別。
 
-### 關閉、背景工作、開啟與拖放檔案
+### 關閉、背景工作、開啟檔案與接收拖放
 
 | 功能 | App 或元件的寫法 |
 | --- | --- |
 | 關閉前詢問 | 實作 `App::should_close`，回傳 `false` 就留下。詢問完再送出 `WindowCommand::Close` |
 | 背景執行緒回報 | 在事件或計時器裡呼叫 `ui_channel(\|value\| ...)`，把得到的 `UiSender` 交給背景執行緒。接收的函式留在 UI 執行緒，可以直接改 `State` |
 | 開啟網址或檔案 | `event.meta.viewport().open(OpenTarget::Url(..))`，另有 `File` 和 `Reveal`（在檔案管理程式中顯示） |
-| 接收拖來的檔案 | `on_drag_over` 裡呼叫 `accept`，`on_drop` 裡從 `event.data.files()` 取得 `FileHandle`。整個視窗都要接收時，寫在最外層元件 |
+| 接收其他 App 拖來的內容 | `on_drag_over` 裡用 `event.data.has(PayloadKind::Text)` 判斷格式，要收就呼叫 `accept`。`on_drop` 裡用 `text()`、`html()`、`image()`、`files()` 取得內容。整個視窗都要接收時，寫在最外層元件 |
 
 `FileHandle::read` 不會卡住畫面，讀完才呼叫接收的函式。`path()` 在瀏覽器回傳 `None`。視窗關閉後送來的結果會被丟棄，`UiSender::is_closed` 可以讓背景工作提早停止。
+
+平台只把內容原樣交給元件，不會自動插入文字、下載網址或轉換檔案，這些由 App 決定：
+
+- 同一份內容可以有好幾種格式。`has` 不讀內容，拖曳經過時用它判斷，內容等到放開再讀。
+- 內容只在事件期間讀得到，事件結束後還沒讀過的格式會回傳 `None`。
+- `accept` 的作用必須是來源允許的，否則視為不接受。`effect_allowed()` 是來源允許的作用，macOS 與 Windows 會依使用者按住的按鍵縮小範圍。
+- 沒有附文字的連結，`text()` 回傳它的網址。
+- 檔案附帶的圖示圖片不算 `Image`。網頁裡的圖片大多以檔案送來，加上它的網址。
+
+| 系統 | 可接收的內容 |
+| --- | --- |
+| macOS | 文字、HTML、圖片、檔案。不含照片、郵件等 App 放開後才產生的檔案 |
+| Windows | 文字、HTML、圖片、檔案。不含只存在於 App 裡的檔案，例如壓縮檔內或郵件附件 |
+| X11 | 只有檔案。winit 不送出其他格式 |
+| Wayland | 沒有。winit 不送出拖放事件 |
+| 瀏覽器 | 文字、HTML、檔案。放下之前只知道有哪些格式，讀不到內容 |
 
 各系統的差異：
 
 | 系統 | 差異 |
 | --- | --- |
 | macOS | 關閉按鈕、Cmd+Q 和登出都會詢問，拒絕的視窗會移到最前面 |
-| Windows、X11 | winit 不提供拖曳位置，所以拖曳期間約每 16 ms 查詢一次。winit 也不讓程式決定游標，不接受的位置仍顯示可放下 |
-| Wayland | winit 不送出檔案拖放事件 |
+| X11 | winit 不提供拖曳位置，所以拖曳期間約每 16 ms 查詢一次。winit 也不讓程式決定游標，不接受的位置仍顯示可放下 |
 | Linux、BSD | 使用 `xdg-open`。`Reveal` 先試 `org.freedesktop.FileManager1`，沒有時開啟所在的資料夾 |
 | 瀏覽器 | 離開時只能顯示瀏覽器自己的詢問。只能開啟網址，而且要在點擊或按鍵之後。放下之前不知道檔名。分頁隱藏時，背景結果等到重新顯示才送達 |
 
@@ -312,7 +327,7 @@ App 實作 `on_launch` 接收參數與檔案。第一次啟動有參數時、再
 | 輸入法 | `dispatch_app_ime_preedit`、`dispatch_app_ime_commit` | 沒有組字也可以送 commit，例如表情符號面板 |
 | 觸控 | `dispatch_platform_contact` | 送出每一指 |
 | 觸控板的縮放與旋轉 | `dispatch_app_gesture` | 送這次增加的比例或弧度，順時針為正，附上開始與結束 |
-| 從其他 App 拖來的檔案 | `dispatch_app_file_drag` | 進入與移動送 `Over`，離開送 `Leave`，放開送 `Drop`，都要附上全部檔案。回傳值是放開後的作用，`None` 代表沒有元件接受，用它決定游標 |
+| 從其他 App 拖來的內容 | `dispatch_app_incoming_drag` | 進入與移動送 `Over`，離開送 `Leave`，放開送 `Drop`。整段拖曳沿用同一份 `DataTransfer`，用 `with_offer` 建立就能等到元件要讀時才讀，並用 `set_effect_allowed` 填入來源允許的作用。回傳值是放開後的作用，`None` 代表沒有元件接受，用它決定游標 |
 | 平台接手的拖曳 | `dispatch_app_drag` | 經過自己的視窗時送 `Over` 與 `Leave`，放在上面送 `Drop`，最後一定送 `Ended`。要把拖曳還給視窗時改送 `Returned`，接著照常送滑鼠事件 |
 | 啟動時的參數與檔案，或稍後交給程式的檔案 | `dispatch_app_launch` | 只送給一個視窗，並把它移到最前面 |
 | 系統選單列的項目 | `dispatch_app_menu`、`dispatch_app_standard_item` | 只有自己顯示選單列的 host 需要，見[選單](#選單) |
@@ -336,7 +351,7 @@ cargo test --locked -p rfgui-platform --features accessibility
 
 ## F10.6 平台驗收
 
-使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從桌面拖入檔案、選檔與下載，確認內容讀得到，再檢查從按鈕複製、複製與貼上事件的各種格式、改標題、全螢幕，以及離開頁面時 Chrome 會先詢問。
+使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從其他頁面拖入文字與 HTML、從桌面拖入檔案、選檔與下載，確認內容讀得到，再檢查從按鈕複製、複製與貼上事件的各種格式、改標題、全螢幕，以及離開頁面時 Chrome 會先詢問。
 
 ```sh
 cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation --example browser_assets

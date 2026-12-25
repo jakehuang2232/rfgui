@@ -1,6 +1,7 @@
-//! Files dragged in from another app. winit reports each file on its own,
-//! once, and leaves out where they are.
-use rfgui::platform::{FileHandle, PlatformFileDrag};
+//! Files dragged in from another app on X11. winit reports each file on its
+//! own, once, and leaves out where they are and anything but files.
+use rfgui::platform::{FileHandle, PlatformIncomingDrag};
+use rfgui::ui::{DataTransfer, DragEffect, DragPayload};
 use std::path::PathBuf;
 use winit::event::WindowEvent;
 
@@ -36,27 +37,29 @@ impl FileDrag {
     }
 
     /// What to tell the viewport, once all files of a batch have arrived.
-    pub(crate) fn take_reports(&mut self, position: (f32, f32)) -> Vec<PlatformFileDrag> {
+    pub(crate) fn take_reports(&mut self, position: (f32, f32)) -> Vec<PlatformIncomingDrag> {
         let mut reports = Vec::new();
         if std::mem::take(&mut self.left) && self.reported.take().is_some() {
-            reports.push(PlatformFileDrag::Leave);
+            reports.push(PlatformIncomingDrag::Leave);
         }
         if !self.dropped.is_empty() {
             self.over.clear();
             self.reported = None;
-            let files = std::mem::take(&mut self.dropped);
-            reports.push(PlatformFileDrag::Drop {
-                position,
-                files: files.into_iter().map(FileHandle::from).collect(),
-            });
+            let data = transfer(&std::mem::take(&mut self.dropped));
+            reports.push(PlatformIncomingDrag::Drop { position, data });
         } else if self.is_over() && self.reported.replace(position) != Some(position) {
-            reports.push(PlatformFileDrag::Over {
-                position,
-                files: self.over.iter().cloned().map(FileHandle::from).collect(),
-            });
+            let data = transfer(&self.over);
+            reports.push(PlatformIncomingDrag::Over { position, data });
         }
         reports
     }
+}
+
+fn transfer(files: &[PathBuf]) -> DataTransfer {
+    let files = files.iter().cloned().map(FileHandle::from).collect();
+    let mut data = DataTransfer::with_items(vec![DragPayload::Files(files)]);
+    data.set_effect_allowed(DragEffect::All);
+    data
 }
 
 #[cfg(test)]

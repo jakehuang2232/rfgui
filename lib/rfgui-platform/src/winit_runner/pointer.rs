@@ -2,26 +2,8 @@
 //! another app are dragged over the window.
 use winit::window::Window;
 
-/// Physical pixels from the top left corner of the content.
-#[cfg(windows)]
-pub(super) fn position(window: &Window) -> Option<(f32, f32)> {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
-        return None;
-    };
-    let mut point = POINT { x: 0, y: 0 };
-    // SAFETY: the window is alive and belongs to this thread.
-    let known = unsafe {
-        GetCursorPos(&mut point) != 0 && ScreenToClient(handle.hwnd.get() as _, &mut point) != 0
-    };
-    known.then_some((point.x as f32, point.y as f32))
-}
-
-/// Only X11 needs this. winit reports no files on Wayland.
-#[cfg(not(windows))]
+/// Physical pixels from the top left corner of the content. Only on X11, since
+/// winit reports no files on Wayland.
 pub(super) fn position(window: &Window) -> Option<(f32, f32)> {
     use winit::raw_window_handle::{
         HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,

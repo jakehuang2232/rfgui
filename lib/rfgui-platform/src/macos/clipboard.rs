@@ -3,13 +3,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, ClassType};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardTypeHTML,
-    NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
-    NSPasteboardURLReadingFileURLsOnlyKey, NSPasteboardWriting,
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardType,
+    NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSPasteboardURLReadingFileURLsOnlyKey,
+    NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
 use rfgui::platform::{Clipboard, FileHandle, ImageData};
-use rfgui::ui::DragPayload;
+use rfgui::ui::{DragPayload, PayloadKind, PayloadOffer};
 use std::path::PathBuf;
 
 /// Tells other apps how to read the bytes. Chrome puts the same there.
@@ -51,7 +52,60 @@ pub(super) fn writers(items: &[DragPayload]) -> Vec<Writer> {
     writers
 }
 
-pub(super) fn files(pasteboard: &NSPasteboard) -> Vec<PathBuf> {
+/// What a pasteboard can have that makes one of these.
+fn types(kind: PayloadKind) -> Vec<&'static NSPasteboardType> {
+    // SAFETY: AppKit has them for as long as the app runs.
+    unsafe {
+        match kind {
+            PayloadKind::Files => vec![NSPasteboardTypeFileURL],
+            PayloadKind::Html => vec![NSPasteboardTypeHTML],
+            PayloadKind::Text => vec![NSPasteboardTypeString, NSPasteboardTypeURL],
+            PayloadKind::Image => vec![NSPasteboardTypePNG, NSPasteboardTypeTIFF],
+        }
+    }
+}
+
+/// All that a view takes.
+pub(super) fn all_types() -> Retained<NSArray<NSPasteboardType>> {
+    let kinds = [
+        PayloadKind::Files,
+        PayloadKind::Html,
+        PayloadKind::Text,
+        PayloadKind::Image,
+    ];
+    NSArray::from_slice(&kinds.map(types).concat())
+}
+
+fn has(pasteboard: &NSPasteboard, kind: PayloadKind) -> bool {
+    let available = |types: &[_]| {
+        let types = NSArray::from_slice(types);
+        pasteboard.availableTypeFromArray(&types).is_some()
+    };
+    match kind {
+        // To the system the address of a file is a link too.
+        PayloadKind::Text if has(pasteboard, PayloadKind::Files) => {
+            available(&[unsafe { NSPasteboardTypeString }])
+        }
+        _ => available(&types(kind)),
+    }
+}
+
+/// A link without words of its own reads as its address.
+fn text(pasteboard: &NSPasteboard) -> Option<String> {
+    if !has(pasteboard, PayloadKind::Text) {
+        return None;
+    }
+    let mut types = types(PayloadKind::Text).into_iter();
+    types.find_map(|kind| Some(pasteboard.stringForType(kind)?.to_string()))
+}
+
+fn html(pasteboard: &NSPasteboard) -> Option<String> {
+    let html = pasteboard.stringForType(unsafe { NSPasteboardTypeHTML })?;
+    let html = html.to_string();
+    Some(html.strip_prefix(HTML_START).unwrap_or(&html).to_owned())
+}
+
+fn files(pasteboard: &NSPasteboard) -> Vec<FileHandle> {
     let only_files = NSDictionary::<NSString, AnyObject>::from_slices(
         &[unsafe { NSPasteboardURLReadingFileURLsOnlyKey }],
         &[&*NSNumber::new_bool(true)],
@@ -62,7 +116,7 @@ pub(super) fn files(pasteboard: &NSPasteboard) -> Vec<PathBuf> {
         .iter()
         .flat_map(|objects| objects.iter())
         .filter_map(|object| object.downcast::<NSURL>().ok()?.path())
-        .map(|path| PathBuf::from(path.to_string()))
+        .map(|path| PathBuf::from(path.to_string()).into())
         .collect()
 }
 
@@ -80,6 +134,29 @@ fn image(pasteboard: &NSPasteboard) -> Option<ImageData> {
     ImageData::decode(&png?.to_vec())
 }
 
+/// Dragged here from another app.
+pub(super) struct Dragged(pub(super) Retained<NSPasteboard>);
+
+impl PayloadOffer for Dragged {
+    fn has(&self, kind: PayloadKind) -> bool {
+        // A file can come with the picture of its icon.
+        let is_icon = kind == PayloadKind::Image && has(&self.0, PayloadKind::Files);
+        !is_icon && has(&self.0, kind)
+    }
+
+    fn read(&self, kind: PayloadKind) -> Option<DragPayload> {
+        match kind {
+            PayloadKind::Files => {
+                let files = files(&self.0);
+                (!files.is_empty()).then_some(DragPayload::Files(files))
+            }
+            PayloadKind::Html => html(&self.0).map(DragPayload::Html),
+            PayloadKind::Text => text(&self.0).map(DragPayload::Text),
+            PayloadKind::Image => image(&self.0).map(DragPayload::Image),
+        }
+    }
+}
+
 pub(super) struct PasteboardClipboard(Retained<NSPasteboard>);
 
 impl PasteboardClipboard {
@@ -94,8 +171,7 @@ impl PasteboardClipboard {
 
 impl Clipboard for PasteboardClipboard {
     fn get(&mut self) -> Option<String> {
-        let text = self.0.stringForType(unsafe { NSPasteboardTypeString })?;
-        Some(text.to_string())
+        text(&self.0)
     }
 
     fn set(&mut self, text: &str) {
@@ -107,14 +183,9 @@ impl Clipboard for PasteboardClipboard {
         let files = files(&self.0);
         let has_files = !files.is_empty();
         if has_files {
-            let files = files.into_iter().map(FileHandle::from);
-            items.push(DragPayload::Files(files.collect()));
+            items.push(DragPayload::Files(files));
         }
-        if let Some(html) = self.0.stringForType(unsafe { NSPasteboardTypeHTML }) {
-            let html = html.to_string();
-            let html = html.strip_prefix(HTML_START).unwrap_or(&html);
-            items.push(DragPayload::Html(html.to_owned()));
-        }
+        items.extend(html(&self.0).map(DragPayload::Html));
         // A file comes with the picture of its icon.
         match self.get() {
             Some(text) => items.push(DragPayload::Text(text)),

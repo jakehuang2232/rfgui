@@ -1174,17 +1174,14 @@ impl Viewport {
         self.dispatch_drag_over_event(target?, pointer, data)
     }
 
-    /// Files from another app are over the window at this point, or let go
-    /// there. The system tracks them apart from the pointer.
-    pub(super) fn drag_files(
+    /// Something from another app is over the window at this point, or let go
+    /// there. The system tracks it apart from the pointer.
+    pub(super) fn incoming_drag(
         &mut self,
         (x, y): (f32, f32),
-        files: &[crate::platform::FileHandle],
+        data: crate::ui::DataTransfer,
         drop: bool,
     ) -> Option<crate::ui::DragEffect> {
-        use crate::ui::{DataTransfer, DragEffect, DragPayload};
-        let mut data = DataTransfer::with_items(vec![DragPayload::Files(files.to_vec())]);
-        data.set_effect_allowed(DragEffect::All);
         let pointer = pointer_data_for_sample(
             PointerSample::default(),
             (x, y),
@@ -1192,25 +1189,31 @@ impl Viewport {
             UiPointerButtons::default(),
         );
         let target = self.drag_target_at(x, y);
-        let previous = std::mem::replace(&mut self.input_state.file_drag_target, target);
+        let previous = (self.input_state.incoming_drag)
+            .replace((data.clone(), target))
+            .and_then(|(_, target)| target);
         let effect = self
             .drag_over(previous, target, pointer, data.clone())
-            .filter(|effect| *effect != DragEffect::None);
+            .and_then(|effect| allowed_effect(effect, data.effect_allowed()));
         if drop {
-            match (target, effect) {
-                (Some(target), Some(effect)) => {
-                    self.input_state.file_drag_target = None;
-                    self.dispatch_drop_event(target, pointer, data, effect);
-                }
-                _ => self.leave_file_drag(),
+            if let (Some(target), Some(effect)) = (target, effect) {
+                self.input_state.incoming_drag = None;
+                self.dispatch_drop_event(target, pointer, data.clone(), effect);
+                data.withdraw_offer();
+            } else {
+                self.leave_incoming_drag();
             }
         }
         self.request_redraw();
         effect
     }
 
-    pub(super) fn leave_file_drag(&mut self) {
-        if let Some(target) = self.input_state.file_drag_target.take() {
+    pub(super) fn leave_incoming_drag(&mut self) {
+        let Some((data, target)) = self.input_state.incoming_drag.take() else {
+            return;
+        };
+        data.withdraw_offer();
+        if let Some(target) = target {
             self.dispatch_drag_leave_event(target);
             self.request_redraw();
         }
@@ -1863,6 +1866,20 @@ impl Viewport {
         } else {
             false
         }
+    }
+}
+
+/// What to do with something from another app, if its source agrees.
+fn allowed_effect(
+    chosen: crate::ui::DragEffect,
+    allowed: crate::ui::DragEffect,
+) -> Option<crate::ui::DragEffect> {
+    use crate::ui::DragEffect;
+    match (chosen, allowed) {
+        (DragEffect::None, _) | (_, DragEffect::None) => None,
+        (chosen, DragEffect::All) => Some(chosen),
+        (DragEffect::All, allowed) => Some(allowed),
+        (chosen, allowed) => (chosen == allowed).then_some(chosen),
     }
 }
 

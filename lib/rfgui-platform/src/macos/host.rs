@@ -13,12 +13,10 @@ use crate::performance::WindowPerformance;
 use objc2::MainThreadMarker;
 use rfgui::app::{App, AppEvent, WindowRelation};
 use rfgui::platform::{
-    FileHandle, Key, PlatformFileDrag, PlatformKeyEvent, PlatformPointerEvent,
-    PlatformPointerEventKind, PointerType,
+    Key, PlatformKeyEvent, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
 use rfgui::view::viewport::{RenderFrameResult, Viewport};
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Run an `App` until the user closes its window. Call it on the main thread,
@@ -122,10 +120,6 @@ pub(super) fn open(
     window
 }
 
-fn handles(files: Vec<PathBuf>) -> Vec<FileHandle> {
-    files.into_iter().map(FileHandle::from).collect()
-}
-
 struct ViewportHost {
     #[cfg(feature = "renderer-perf")]
     performance: Option<WindowPerformance>,
@@ -178,11 +172,6 @@ impl ViewportHost {
         {
             self.viewport.request_retained_auto_report();
         }
-    }
-
-    fn files(&mut self, drag: PlatformFileDrag) {
-        let effect = self.viewport.dispatch_app_file_drag(&drag);
-        self.window.view().set_drop_effect(effect);
     }
 
     #[cfg(not(feature = "renderer-perf"))]
@@ -242,14 +231,9 @@ impl WindowHost for ViewportHost {
             }
             HostEvent::Occluded(occluded) => AppEvent::Occluded(occluded),
             HostEvent::ModeChanged(mode) => AppEvent::WindowModeChanged(mode),
-            HostEvent::FilesOver { position, files } => {
-                let files = handles(files);
-                return self.files(PlatformFileDrag::Over { position, files });
-            }
-            HostEvent::FilesLeft => return self.files(PlatformFileDrag::Leave),
-            HostEvent::FilesDropped { position, files } => {
-                let files = handles(files);
-                return self.files(PlatformFileDrag::Drop { position, files });
+            HostEvent::IncomingDrag(drag) => {
+                let effect = self.viewport.dispatch_app_incoming_drag(drag.0);
+                return self.window.view().set_drop_effect(effect);
             }
             HostEvent::Launched(start) => {
                 return self.viewport.dispatch_app_launch(&start.launch());

@@ -102,6 +102,8 @@ pub(super) fn extend(
             Corners::Round => CornerPreference::Round,
             Corners::RoundSmall => CornerPreference::RoundSmall,
         })
+        // `DropTarget` takes the place of winit's, which only knows files.
+        .with_drag_and_drop(false)
         .with_skip_taskbar(config.skip_taskbar)
         .with_undecorated_shadow(config.shadow);
     // Setting `None` would replace the default with no color at all.

@@ -121,12 +121,35 @@ pub(super) fn operations(allowed: DragEffect) -> NSDragOperation {
     }
 }
 
-/// What the view does with something dragged over it.
-pub(super) fn operation(effect: Option<DragEffect>) -> NSDragOperation {
-    match effect {
+/// What the view does with something dragged over it, among what its source
+/// allows.
+pub(super) fn operation(effect: Option<DragEffect>, allowed: NSDragOperation) -> NSDragOperation {
+    let operation = match effect {
         None => NSDragOperation::None,
         Some(DragEffect::All) => NSDragOperation::Copy,
         Some(effect) => operations(effect),
+    };
+    if operation == NSDragOperation::Copy && !allowed.contains(operation) {
+        return allowed & NSDragOperation::Generic;
+    }
+    allowed & operation
+}
+
+/// What a source allows. The system has applied the keys that the user holds.
+pub(super) fn allowed_effect(allowed: NSDragOperation) -> DragEffect {
+    let kinds = [
+        (
+            NSDragOperation::Copy | NSDragOperation::Generic,
+            DragEffect::Copy,
+        ),
+        (NSDragOperation::Move, DragEffect::Move),
+        (NSDragOperation::Link, DragEffect::Link),
+    ];
+    let mut kinds = (kinds.into_iter()).filter(|(operation, _)| allowed.intersects(*operation));
+    match (kinds.next(), kinds.next()) {
+        (Some((_, effect)), None) => effect,
+        (Some(_), Some(_)) => DragEffect::All,
+        (None, _) => DragEffect::None,
     }
 }
 

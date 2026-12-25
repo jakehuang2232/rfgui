@@ -2,18 +2,19 @@ use super::*;
 
 fn reports(drag: &mut FileDrag, x: f32) -> Vec<String> {
     let reports = drag.take_reports((x, 0.)).into_iter();
-    let names = |files: Vec<FileHandle>| {
+    let names = |data: DataTransfer| {
+        let files = data.files().unwrap();
         let names: Vec<_> = files.iter().map(|file| file.name().to_owned()).collect();
         names.join(" ")
     };
     reports
         .map(|report| match report {
-            PlatformFileDrag::Over { position, files } => {
-                format!("over {} {}", position.0, names(files))
+            PlatformIncomingDrag::Over { position, data } => {
+                format!("over {} {}", position.0, names(data))
             }
-            PlatformFileDrag::Leave => "leave".into(),
-            PlatformFileDrag::Drop { position, files } => {
-                format!("drop {} {}", position.0, names(files))
+            PlatformIncomingDrag::Leave => "leave".into(),
+            PlatformIncomingDrag::Drop { position, data } => {
+                format!("drop {} {}", position.0, names(data))
             }
         })
         .collect()

@@ -7,20 +7,6 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Blob, DataTransfer, Document, FileList, HtmlAnchorElement, HtmlInputElement, Url};
 
-pub(crate) fn has_files(data: &DataTransfer) -> bool {
-    data.types().includes(&"Files".into(), 0)
-}
-
-/// Before the drop a browser only tells how many there are.
-pub(crate) fn hovered(data: &DataTransfer) -> Vec<FileHandle> {
-    let unknown = || {
-        FileHandle::new("", |sender| {
-            sender.send(Err(io::Error::other("the file is not dropped yet")));
-        })
-    };
-    (0..data.items().length()).map(|_| unknown()).collect()
-}
-
 pub(crate) fn dropped(data: &DataTransfer) -> Vec<FileHandle> {
     handles(data.files())
 }

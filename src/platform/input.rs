@@ -82,20 +82,22 @@ pub struct PlatformPointerEvent {
     pub pressure: f32,
 }
 
-/// Files that the user drags over the window from another app. Positions are
-/// logical viewport coordinates.
+/// Something that the user drags over the window from another app, or from
+/// another window of this one. Positions are logical viewport coordinates.
 #[derive(Debug, Clone)]
-pub enum PlatformFileDrag {
-    /// Entered or moved. Always all files, as far as the system tells.
+pub enum PlatformIncomingDrag {
+    /// Entered or moved. Hand over the same data for as long as the content
+    /// stays the same, since it remembers what was read.
     Over {
         position: (f32, f32),
-        files: Vec<super::FileHandle>,
+        data: crate::ui::DataTransfer,
     },
     /// Left the window, or the user gave up.
     Leave,
+    /// Let go over the window. The content can be read until this returns.
     Drop {
         position: (f32, f32),
-        files: Vec<super::FileHandle>,
+        data: crate::ui::DataTransfer,
     },
 }
 

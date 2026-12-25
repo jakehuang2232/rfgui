@@ -4,8 +4,8 @@ use super::*;
 use crate::platform::{FileHandle, RecordingPlatform};
 use crate::style::{Layout, Length};
 use crate::ui::{
-    Binding, DragLeaveEvent, DragOverEvent, DropEvent, PointerDownEvent, UiSender, rsx,
-    run_due_timers, ui_channel,
+    Binding, DataTransfer, DragLeaveEvent, DragOverEvent, DragPayload, DropEvent, PayloadKind,
+    PayloadOffer, PointerDownEvent, UiSender, rsx, run_due_timers, ui_channel,
 };
 use crate::view::Element as Host;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -172,14 +172,15 @@ fn files_of_another_app_reach_the_element_under_them() {
     let path = std::env::temp_dir().join(format!("rfgui-drop-{}.txt", std::process::id()));
     std::fs::write(&path, "content").unwrap();
     let mut page = page();
-    let files = vec![FileHandle::from(path.clone())];
+    let mut data = DataTransfer::with_items(vec![DragPayload::Files(vec![path.clone().into()])]);
+    data.set_effect_allowed(DragEffect::All);
     let name = path.file_name().unwrap().to_str().unwrap();
     let mut send = |x: f32, drop: bool| {
-        let (position, files) = ((x, 10.), files.clone());
-        page.view.dispatch_app_file_drag(&if drop {
-            PlatformFileDrag::Drop { position, files }
+        let (position, data) = ((x, 10.), data.clone());
+        page.view.dispatch_app_incoming_drag(if drop {
+            PlatformIncomingDrag::Drop { position, data }
         } else {
-            PlatformFileDrag::Over { position, files }
+            PlatformIncomingDrag::Over { position, data }
         })
     };
     let over = format!("over {name}");
@@ -192,7 +193,7 @@ fn files_of_another_app_reach_the_element_under_them() {
 
     assert_eq!(send(10., true), Some(DragEffect::Copy));
     // It is over: nothing is left to leave.
-    page.view.dispatch_app_file_drag(&PlatformFileDrag::Leave);
+    (page.view).dispatch_app_incoming_drag(PlatformIncomingDrag::Leave);
     let started = Instant::now();
     while page.log.borrow().len() < 2 && started.elapsed().as_secs() < 10 {
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -200,6 +201,45 @@ fn files_of_another_app_reach_the_element_under_them() {
     }
     let _ = std::fs::remove_file(&path);
     assert_eq!(page.log.take(), [over, "read Some(\"content\")".into()]);
+}
+
+/// A file and a picture, with the forms that somebody read.
+struct Offer(Rc<RefCell<Vec<PayloadKind>>>);
+
+impl PayloadOffer for Offer {
+    fn has(&self, kind: PayloadKind) -> bool {
+        matches!(kind, PayloadKind::Files | PayloadKind::Image)
+    }
+    fn read(&self, kind: PayloadKind) -> Option<DragPayload> {
+        self.0.borrow_mut().push(kind);
+        (kind == PayloadKind::Files)
+            .then(|| DragPayload::Files(vec![std::path::PathBuf::from("/tmp/a").into()]))
+    }
+}
+
+#[test]
+fn another_app_is_only_asked_for_what_somebody_reads() {
+    let mut page = page();
+    let reads = Rc::default();
+    let mut data = DataTransfer::with_offer(Offer(Rc::clone(&reads)));
+    assert!(data.has(PayloadKind::Image) && !data.has(PayloadKind::Text));
+    let position = (10., 10.);
+    for (allowed, effect) in [
+        (DragEffect::Move, None),
+        (DragEffect::All, Some(DragEffect::Copy)),
+    ] {
+        data.set_effect_allowed(allowed);
+        let data = data.clone();
+        let over = PlatformIncomingDrag::Over { position, data };
+        assert_eq!(page.view.dispatch_app_incoming_drag(over), effect);
+    }
+    assert_eq!(reads.take(), [PayloadKind::Files]);
+
+    let kept = data.clone();
+    (page.view).dispatch_app_incoming_drag(PlatformIncomingDrag::Drop { position, data });
+    // The other app is no longer there to answer.
+    assert!(kept.image().is_none() && reads.take().is_empty());
+    assert_eq!(kept.files().map(|files| files.len()), Some(1));
 }
 
 /// Two boxes of 50 by 50 side by side: a title bar and a button.

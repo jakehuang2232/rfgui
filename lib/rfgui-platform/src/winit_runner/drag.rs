@@ -32,6 +32,15 @@ use windows_core::{BOOL, HRESULT, Result, implement, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+thread_local! {
+    static CARRYING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a window of this app waits for the end of its drag.
+pub(super) fn is_carrying() -> bool {
+    CARRYING.get()
+}
+
 /// Runs the drag to its end, or until it is back over the window.
 pub(super) fn run(window: &Window, viewport: &mut Viewport, drag: PendingDrag) {
     let handle = window.window_handle().map(|handle| handle.as_raw());
@@ -41,7 +50,9 @@ pub(super) fn run(window: &Window, viewport: &mut Viewport, drag: PendingDrag) {
     };
     let window = HWND(handle.hwnd.get() as _);
     let returned = Rc::new(Cell::new(None));
+    CARRYING.set(true);
     let result = carry(window, &drag, returned.clone());
+    CARRYING.set(false);
     let Some(back) = returned.get() else {
         let effect = result.unwrap_or_else(|error| {
             eprintln!("[warn] could not drag to another app: {error}");
@@ -74,8 +85,8 @@ fn carry(
     drag: &PendingDrag,
     returned: Rc<Cell<Option<Return>>>,
 ) -> Result<Option<DragEffect>> {
-    // SAFETY: winit has set up OLE on this thread, and the data and the source
-    // live until the call returns.
+    // SAFETY: the drop target has set up OLE on this thread, and the data and
+    // the source live until the call returns.
     unsafe {
         let data: IDataObject = SHCreateDataObject(None, None, None)?;
         for item in &drag.payload {
@@ -147,6 +158,15 @@ fn effects(allowed: DragEffect) -> DROPEFFECT {
         DragEffect::Move => DROPEFFECT_MOVE,
         DragEffect::Link => DROPEFFECT_LINK,
         DragEffect::All => DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+    }
+}
+
+pub(super) fn allowed_effect(allowed: DROPEFFECT) -> DragEffect {
+    let one = effect(allowed);
+    let rest = DROPEFFECT(allowed.0 & !one.map_or(0, |one| effects(one).0));
+    match effect(rest) {
+        Some(_) => DragEffect::All,
+        None => one.unwrap_or_default(),
     }
 }
 

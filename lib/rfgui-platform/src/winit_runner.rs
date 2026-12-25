@@ -29,8 +29,11 @@ mod config;
 mod dialog;
 #[cfg(windows)]
 mod drag;
+#[cfg(windows)]
+mod drop;
 mod open;
 mod platform;
+#[cfg(not(windows))]
 mod pointer;
 mod settings;
 mod windows;
@@ -95,6 +98,9 @@ struct Runner {
     /// The edge under the cursor, which then belongs to no element.
     edge: Option<ResizeDirection>,
     touch: crate::winit_touch::TouchDevices,
+    #[cfg(windows)]
+    drops: Option<drop::DropTarget>,
+    #[cfg(not(windows))]
     files: crate::winit_files::FileDrag,
     /// True while the window is occluded / in background.
     occluded: bool,
@@ -135,6 +141,9 @@ impl Runner {
             cursor_in_window: false,
             edge: None,
             touch: Default::default(),
+            #[cfg(windows)]
+            drops: None,
+            #[cfg(not(windows))]
             files: Default::default(),
             occluded: false,
             leave: None,
@@ -288,6 +297,10 @@ impl Runner {
         let attributes = config::attributes(&self.config, owner);
         let window = Arc::new(event_loop.create_window(attributes)?);
         self.window = Some(window.clone());
+        #[cfg(windows)]
+        {
+            self.drops = drop::DropTarget::new(&window, self.wake.clone());
+        }
         self.ensure_viewport(event_loop);
         if self.config.app.mode == WindowMode::Minimized {
             window.set_minimized(true);
@@ -554,7 +567,10 @@ impl Runner {
                     platform.theme_changed(theme);
                 }
             }
+            #[cfg(not(windows))]
             other => self.files.event(&other),
+            #[cfg(windows)]
+            _ => {}
         }
         if may_change_mode && let Some(window) = &self.window {
             let mode = crate::winit_window::mode(window);
@@ -623,21 +639,34 @@ impl Runner {
         close
     }
 
-    /// Report the files over the window, where the pointer is now.
-    fn update_files(&mut self) {
+    /// Report what another app drags over the window. Returns whether to look
+    /// again soon.
+    #[cfg(windows)]
+    fn update_incoming_drag(&mut self) -> bool {
+        if let (Some(drops), Some(viewport)) = (&self.drops, &mut self.viewport) {
+            drops.deliver(viewport);
+        }
+        false
+    }
+
+    /// Report the files over the window, where the pointer is now. Returns
+    /// whether to look again soon, because nothing reports how they move.
+    #[cfg(not(windows))]
+    fn update_incoming_drag(&mut self) -> bool {
         if !self.files.has_news() {
-            return;
+            return false;
         }
         let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
-            return;
+            return false;
         };
         let position = match pointer::position(window) {
             Some((x, y)) => viewport.physical_to_logical_point(x, y),
             None => self.last_mouse_logical.unwrap_or_default(),
         };
         for report in self.files.take_reports(position) {
-            viewport.dispatch_app_file_drag(&report);
+            viewport.dispatch_app_incoming_drag(report);
         }
+        self.files.is_over()
     }
 
     fn shutdown(&mut self) {

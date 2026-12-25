@@ -35,9 +35,9 @@ pub mod word_segmenter;
 
 pub use headless::{HeadlessBackend, NullClipboard};
 pub use input::{
-    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformDrag, PlatformFileDrag,
-    PlatformGesture, PlatformGestureEvent, PlatformImePreedit, PlatformInputType, PlatformKeyEvent,
-    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind,
+    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformDrag, PlatformGesture,
+    PlatformGestureEvent, PlatformImePreedit, PlatformIncomingDrag, PlatformInputType,
+    PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind,
     PlatformPreeditAttribute, PlatformPreeditStyle, PlatformTextInput, PlatformWheelEvent,
     PointerType, WheelDeltaMode, WheelPhase,
 };

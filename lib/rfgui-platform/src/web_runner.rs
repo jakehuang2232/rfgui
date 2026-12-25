@@ -19,16 +19,16 @@
 #![cfg(target_arch = "wasm32")]
 
 use crate::web_backend::{
-    PlatformWeb, WindowConfigWeb, clipboard, files, load_browser_fonts, load_web_font_from_url,
+    PlatformWeb, WindowConfigWeb, clipboard, drop, load_browser_fonts, load_web_font_from_url,
 };
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppEvent};
 use rfgui::platform::{
-    PlatformFileDrag, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton,
+    PlatformImePreedit, PlatformIncomingDrag, PlatformKeyEvent, PlatformPointerButton,
     PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
 use rfgui::time::{Duration, Instant};
-use rfgui::ui::{DragEffect, DragPayload, next_timer_deadline, run_due_timers};
+use rfgui::ui::{DragPayload, next_timer_deadline, run_due_timers};
 use rfgui::view::set_default_font_families;
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
 use smol_str::SmolStr;
@@ -185,42 +185,32 @@ impl Runner {
         self.install_paste_listener(canvas, &window);
         self.install_composition_listeners(canvas, &window);
         for kind in ["dragenter", "dragover", "dragleave", "drop"] {
-            self.install_file_listener(canvas, kind);
+            self.install_drag_listener(canvas, kind);
         }
         self.install_leave_listener();
     }
 
-    fn install_file_listener(&mut self, canvas: &HtmlCanvasElement, kind: &'static str) {
+    fn install_drag_listener(&mut self, canvas: &HtmlCanvasElement, kind: &'static str) {
         let viewport_slot = self.viewport.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Ok(event) = event.dyn_into::<web_sys::DragEvent>() else {
                 return;
             };
-            let Some(data) = event.data_transfer().filter(files::has_files) else {
+            let Some(native) = event.data_transfer() else {
                 return;
             };
-            // The browser would leave the page and show the file.
+            // The browser would leave the page and show a file or a link.
             event.prevent_default();
             let position = (event.offset_x() as f32, event.offset_y() as f32);
+            let data = drop::transfer(native.clone(), kind == "drop");
             let drag = match kind {
-                "dragleave" => PlatformFileDrag::Leave,
-                "drop" => PlatformFileDrag::Drop {
-                    position,
-                    files: files::dropped(&data),
-                },
-                _ => PlatformFileDrag::Over {
-                    position,
-                    files: files::hovered(&data),
-                },
+                "dragleave" => PlatformIncomingDrag::Leave,
+                "drop" => PlatformIncomingDrag::Drop { position, data },
+                _ => PlatformIncomingDrag::Over { position, data },
             };
             let effect = (viewport_slot.borrow_mut().as_mut())
-                .and_then(|viewport| viewport.dispatch_app_file_drag(&drag));
-            data.set_drop_effect(match effect {
-                None | Some(DragEffect::None) => "none",
-                Some(DragEffect::Copy | DragEffect::All) => "copy",
-                Some(DragEffect::Move) => "move",
-                Some(DragEffect::Link) => "link",
-            });
+                .and_then(|viewport| viewport.dispatch_app_incoming_drag(drag));
+            native.set_drop_effect(drop::effect_name(effect));
         })
             as Box<dyn FnMut(web_sys::Event)>);
         let _ = canvas.add_event_listener_with_callback(kind, closure.as_ref().unchecked_ref());

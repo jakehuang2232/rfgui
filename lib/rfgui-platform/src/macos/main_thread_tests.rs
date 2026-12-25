@@ -19,7 +19,8 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventType,
     NSFloatingWindowLevel, NSImage, NSMenu, NSOpenPanel, NSPasteboard, NSPasteboardTypeFileURL,
-    NSPasteboardTypeTIFF, NSTextInputClient, NSWindowButton, NSWindowStyleMask,
+    NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardTypeURL,
+    NSTextInputClient, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
 use rfgui::app::{App, AppConfig, AppContext, WindowMode, WindowRelation, WindowTheme};
@@ -30,7 +31,7 @@ use rfgui::platform::{
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
     Binding, ClickEvent, DataTransfer, DragEffect, DragLeaveEvent, DragOverEvent, DragPayload,
-    DropEvent, Menu, MenuEvent, MenuItem, RsxNode, Shortcut, StandardItem, rsx,
+    DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut, StandardItem, rsx,
 };
 use rfgui::view::{Element, TextArea};
 use std::cell::{Cell, RefCell};
@@ -187,6 +188,7 @@ pub(crate) fn run() {
         ("system_theme", system_theme),
         ("apps_in_two_windows", apps_in_two_windows),
         ("files_from_another_app", files_from_another_app),
+        ("content_from_another_app", content_from_another_app),
         ("pasteboard", pasteboard),
         ("window_options", window_options),
         ("windows_of_a_window", windows_of_a_window),
@@ -791,7 +793,7 @@ define_class!(
     /// The parts of `NSDraggingInfo` that the view asks for.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = (Retained<NSPasteboard>, Cell<NSPoint>)]
+    #[ivars = (Retained<NSPasteboard>, Cell<NSPoint>, Cell<NSDragOperation>)]
     struct Dragged;
 
     impl Dragged {
@@ -804,8 +806,92 @@ define_class!(
         fn location(&self) -> NSPoint {
             self.ivars().1.get()
         }
+
+        #[unsafe(method(draggingSourceOperationMask))]
+        fn allowed(&self) -> NSDragOperation {
+            self.ivars().2.get()
+        }
     }
 );
+
+/// Takes text and pictures as a copy, but reads them only at the drop.
+struct Taker(Rc<RefCell<Vec<DataTransfer>>>);
+
+impl App for Taker {
+    fn build(&mut self, _ctx: &mut AppContext<'_>) -> RsxNode {
+        let dropped = self.0.clone();
+        rsx! {
+            <Element
+                style={{ width: Length::px(100.), height: Length::px(40.) }}
+                on_drag_over={|event: &mut DragOverEvent| {
+                    if event.data.has(PayloadKind::Text) || event.data.has(PayloadKind::Image) {
+                        event.accept(DragEffect::Copy);
+                    }
+                }}
+                on_drop={move |event: &mut DropEvent| {
+                    event.data.items();
+                    dropped.borrow_mut().push(event.data.clone());
+                }}
+            />
+        }
+    }
+}
+
+fn content_from_another_app() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let dropped = Rc::new(RefCell::default());
+    let app = Box::new(Taker(dropped.clone()));
+    let window = host::open(mtm, app, &Default::default(), None);
+    window.queue().render();
+    let view = window.view();
+    let image = ImageData::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+    let drag = |allowed, fill: &dyn Fn(&NSPasteboard)| {
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        fill(&pasteboard);
+        let place = Cell::new(NSPoint::new(20., 780.));
+        let dragged = Dragged::alloc(mtm).set_ivars((pasteboard, place, Cell::new(allowed)));
+        let dragged: Retained<Dragged> = unsafe { msg_send![super(dragged), init] };
+        // SAFETY: the view only calls the three methods above.
+        let info = unsafe { &*(&raw const *dragged).cast::<ProtocolObject<dyn NSDraggingInfo>>() };
+        let operation = view.draggingEntered(info);
+        if operation == NSDragOperation::None {
+            view.draggingExited(Some(info));
+        } else {
+            assert!(view.performDragOperation(info));
+        }
+        operation
+    };
+    let string = |kind, text: &str| {
+        let text = NSString::from_str(text);
+        move |board: &NSPasteboard| {
+            board.setString_forType(&text, kind);
+        }
+    };
+    let (text, url) = unsafe { (NSPasteboardTypeString, NSPasteboardTypeURL) };
+
+    let every = NSDragOperation::Every;
+    assert_eq!(drag(every, &string(text, "ä 中")), NSDragOperation::Copy);
+    // A link in some browsers has no text.
+    let address = "https://example.com/";
+    let generic = NSDragOperation::Generic;
+    assert_eq!(drag(generic, &string(url, address)), generic);
+    let png = NSData::with_bytes(&image.to_png());
+    drag(every, &|board| {
+        board.setData_forType(Some(&png), unsafe { NSPasteboardTypePNG });
+    });
+    // Its source wants to get rid of it, and nobody here takes files.
+    let refused = NSDragOperation::None;
+    assert_eq!(drag(NSDragOperation::Move, &string(text, "a")), refused);
+    let file = unsafe { NSPasteboardTypeFileURL };
+    assert_eq!(drag(every, &string(file, "file:///tmp")), refused);
+
+    let dropped = dropped.take();
+    assert_eq!(dropped[0].text().as_deref(), Some("ä 中"));
+    assert_eq!(dropped[1].text().as_deref(), Some(address));
+    assert_eq!(dropped[2].image(), Some(image));
+    assert_eq!(dropped.len(), 3);
+    window.queue().shutdown();
+}
 
 fn files_from_another_app() {
     let mtm = MainThreadMarker::new().expect("runs on the main thread");
@@ -813,11 +899,12 @@ fn files_from_another_app() {
     let pasteboard = NSPasteboard::pasteboardWithUniqueName();
     let url = NSString::from_str("file:///tmp/a%20b.txt");
     pasteboard.setString_forType(&url, unsafe { NSPasteboardTypeFileURL });
-    let dragged = Dragged::alloc(mtm).set_ivars((pasteboard, Cell::new(NSPoint::ZERO)));
+    let allowed = Cell::new(NSDragOperation::Every);
+    let dragged = Dragged::alloc(mtm).set_ivars((pasteboard, Cell::new(NSPoint::ZERO), allowed));
     let dragged: Retained<Dragged> = unsafe { msg_send![super(dragged), init] };
     let at = |x, y| {
         dragged.ivars().1.set(NSPoint::new(x, y));
-        // SAFETY: the view only calls the two methods above.
+        // SAFETY: the view only calls the three methods above.
         unsafe { &*(&raw const *dragged).cast::<ProtocolObject<dyn NSDraggingInfo>>() }
     };
 

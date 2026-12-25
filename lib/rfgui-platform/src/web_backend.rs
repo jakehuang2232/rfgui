@@ -1,6 +1,7 @@
 //! Browser adapters for a canvas host.
 mod canvas;
 pub(crate) mod clipboard;
+pub(crate) mod drop;
 pub(crate) mod files;
 mod resources;
 mod semantics;

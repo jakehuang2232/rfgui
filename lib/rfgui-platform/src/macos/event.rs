@@ -2,12 +2,21 @@
 use crate::instance::Start;
 use rfgui::app::WindowMode;
 use rfgui::platform::{
-    Modifiers, PlatformDrag, PlatformGestureEvent, PlatformImePreedit, PlatformKeyEvent,
-    PlatformPointerButton, PlatformWheelEvent,
+    Modifiers, PlatformDrag, PlatformGestureEvent, PlatformImePreedit, PlatformIncomingDrag,
+    PlatformKeyEvent, PlatformPointerButton, PlatformWheelEvent,
 };
 use rfgui::ui::StandardItem;
 use smol_str::SmolStr;
-use std::path::PathBuf;
+
+/// Two of these are never the same.
+#[derive(Debug, Clone)]
+pub(crate) struct Incoming(pub(crate) PlatformIncomingDrag);
+
+impl PartialEq for Incoming {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HostEvent {
@@ -56,16 +65,8 @@ pub(crate) enum HostEvent {
     ImeDisabled,
     ImePreedit(PlatformImePreedit),
     ImeCommit(String),
-    /// Files from another app, at a logical position.
-    FilesOver {
-        position: (f32, f32),
-        files: Vec<PathBuf>,
-    },
-    FilesLeft,
+    /// Something from another app.
+    IncomingDrag(Incoming),
     /// The user handed something to the app, which this window represents.
     Launched(Start),
-    FilesDropped {
-        position: (f32, f32),
-        files: Vec<PathBuf>,
-    },
 }

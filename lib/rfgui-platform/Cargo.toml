@@ -103,6 +103,7 @@ web-sys = { version = "0.3.85", features = [
     "ClipboardEvent",
     "CompositionEvent",
     "DataTransfer",
+    "DataTransferItem",
     "DataTransferItemList",
     "Document",
     "DragEvent",
