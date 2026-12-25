@@ -43,6 +43,9 @@ pub(super) struct TextTransition {
     /// The transitions its own style declares.
     pub(super) declared: Transitions,
     pub(super) requests: Vec<StyleTrackRequest>,
+    /// Where the transitions asked for so far go, whether or not they are
+    /// over. What is drawn overwrites the style's own value.
+    targets: Vec<(StyleField, StyleValue)>,
 }
 
 initial_value!(
@@ -50,6 +53,7 @@ initial_value!(
     TextTransition {
         declared: Transitions::new(),
         requests: Vec::new(),
+        targets: Vec::new(),
     }
 );
 
@@ -65,12 +69,17 @@ impl Text {
 
     /// Queues a track for each drawn field the last style change moved and a
     /// transition of this Text covers. The last matching transition wins, as
-    /// in CSS.
+    /// in CSS. A field moved back to what is drawn asks too, so that a
+    /// transition to where it was going ends.
     pub(super) fn queue_style_transitions(&mut self, previous: &TextTransitionSnapshot) {
         let current = self.transition_snapshot();
         for field in FIELDS {
             let (from, to) = (previous.value_for(field), current.value_for(field));
-            if from == to {
+            let targets = &self.transition.targets;
+            let was_going_elsewhere = targets
+                .iter()
+                .any(|(other, target)| *other == field && *target != to);
+            if from == to && !was_going_elsewhere {
                 continue;
             }
             let Some(transition) =
@@ -93,7 +102,10 @@ impl Text {
                 timing: map_transition_timing(transition.timing),
             };
             mark_transition_requests_pending();
-            self.transition.make_mut().requests.push(StyleTrackRequest {
+            let state = self.transition.make_mut();
+            state.targets.retain(|(other, _)| *other != field);
+            state.targets.push((field, to.clone()));
+            state.requests.push(StyleTrackRequest {
                 target: self.node_id,
                 field,
                 from,
@@ -196,6 +208,11 @@ impl Text {
         } else {
             Some(NodeChange::Mutation)
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drawn_opacity(&self) -> f32 {
+        self.opacity
     }
 
     fn mark_drawn_color_dirty(&mut self) {

@@ -356,6 +356,8 @@ impl StyleTransitionPlugin {
         }
     }
 
+    /// Takes `field` from what is drawn to `to`. When those are the same, a
+    /// transition to anywhere else ends.
     pub fn start_style_track(
         &mut self,
         host: &mut dyn TransitionHost<TrackTarget>,
@@ -376,6 +378,10 @@ impl StyleTransitionPlugin {
             if existing.to == to {
                 return Ok(());
             }
+        }
+        if from == to {
+            self.cancel_track(key, host);
+            return Ok(());
         }
         if !host.is_channel_registered(key.channel) {
             return Err(StartTrackError::ChannelNotRegistered(key.channel));

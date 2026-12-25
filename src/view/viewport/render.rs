@@ -1246,7 +1246,7 @@ impl Viewport {
         self.render_rsx_at(root, crate::time::Instant::now(), None)
     }
 
-    fn render_rsx_at(
+    pub(super) fn render_rsx_at(
         &mut self,
         root: &RsxNode,
         semantic_now: crate::time::Instant,

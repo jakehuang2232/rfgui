@@ -56,7 +56,6 @@ pub struct VisualTrackRequest {
 struct VisualTrackState {
     from: f32,
     to: f32,
-    current: f32,
     started_at_seconds: Option<f64>,
     transition: VisualTransition,
 }
@@ -91,6 +90,11 @@ impl VisualTransitionPlugin {
         }
     }
 
+    /// Takes the offset from what is drawn to `to`. When those are the same,
+    /// the running transition ends.
+    ///
+    /// The offset is from where the element belongs, so `to` stays 0 when that
+    /// place moves. A request is always a new way to go.
     pub fn start_visual_track(
         &mut self,
         host: &mut dyn TransitionHost<TrackTarget>,
@@ -104,17 +108,9 @@ impl VisualTransitionPlugin {
             target,
             channel: field.channel_id(),
         };
-        let mut next_from = from;
-        if let Some(existing) = self.tracks.get(&key) {
-            let same_to = (existing.to - to).abs() <= 0.0001;
-            if same_to {
-                if (existing.current - existing.to).abs() <= 0.0001 {
-                    self.tracks.remove(&key);
-                    host.release_track_claim(self.plugin_id, key);
-                }
-                return Ok(());
-            }
-            next_from = existing.current;
+        if (from - to).abs() <= 0.0001 {
+            self.cancel_track(key, host);
+            return Ok(());
         }
         if !host.is_channel_registered(key.channel) {
             return Err(StartTrackError::ChannelNotRegistered(key.channel));
@@ -130,9 +126,8 @@ impl VisualTransitionPlugin {
         self.tracks.insert(
             key,
             VisualTrackState {
-                from: next_from,
+                from,
                 to,
-                current: next_from,
                 started_at_seconds,
                 transition,
             },
@@ -206,7 +201,6 @@ impl Transition<TrackTarget> for VisualTransitionPlugin {
             };
             let eased = state.transition.timing.sample(progress);
             let value = state.from + (state.to - state.from) * eased;
-            state.current = value;
             let field = match key.channel {
                 CHANNEL_VISUAL_X => VisualField::X,
                 CHANNEL_VISUAL_Y => VisualField::Y,
@@ -218,7 +212,6 @@ impl Transition<TrackTarget> for VisualTransitionPlugin {
                 value,
             });
             if progress >= 1.0 {
-                state.current = state.to;
                 finished.push(*key);
             }
         }

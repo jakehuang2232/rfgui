@@ -58,47 +58,21 @@ impl TransitionHost<TrackTarget> for TestHost {
     }
 }
 
+/// The offset always goes to 0, so an unchanged end does not mean that the
+/// element still goes to the same place.
 #[test]
-fn start_visual_track_keeps_existing_when_destination_unchanged() {
+fn a_request_restarts_from_the_offset_it_brings() {
     let mut plugin = VisualTransitionPlugin::new();
     let mut host = TestHost::with_channels(&[CHANNEL_VISUAL_X, CHANNEL_VISUAL_Y]);
     let target = 7_u64;
     let field = VisualField::Y;
+    let key = TrackKey {
+        target,
+        channel: field.channel_id(),
+    };
 
     plugin
         .start_visual_track(&mut host, target, field, -5.0, 0.0, transition(1_000))
-        .expect("first track should start");
-    plugin
-        .start_visual_track(&mut host, target, field, -100.0, 0.0, transition(250))
-        .expect("same destination should be ignored");
-
-    let key = TrackKey {
-        target,
-        channel: field.channel_id(),
-    };
-    let state = plugin
-        .tracks
-        .get(&key)
-        .copied()
-        .expect("track should exist");
-    assert_eq!(state.from, -5.0);
-    assert_eq!(state.to, 0.0);
-    assert_eq!(state.transition.duration_ms, 1_000);
-}
-
-#[test]
-fn start_visual_track_retarget_uses_current_value_as_from() {
-    let mut plugin = VisualTransitionPlugin::new();
-    let mut host = TestHost::with_channels(&[CHANNEL_VISUAL_X, CHANNEL_VISUAL_Y]);
-    let target = 42_u64;
-    let field = VisualField::X;
-    let key = TrackKey {
-        target,
-        channel: field.channel_id(),
-    };
-
-    plugin
-        .start_visual_track(&mut host, target, field, 0.0, 100.0, transition(1_000))
         .expect("first track should start");
     plugin.run_tracks(
         TransitionFrame {
@@ -107,25 +81,19 @@ fn start_visual_track_retarget_uses_current_value_as_from() {
         },
         &mut host,
     );
-    let current_before = plugin
-        .tracks
-        .get(&key)
-        .expect("track should exist after first frame")
-        .current;
+    plugin
+        .start_visual_track(&mut host, target, field, 40.0, 0.0, transition(250))
+        .expect("second track should start");
+    let state = plugin.tracks.get(&key).copied().expect("track");
+    assert_eq!((state.from, state.to), (40.0, 0.0));
+    assert_eq!(state.transition.duration_ms, 250);
+    assert_eq!(state.started_at_seconds, Some(1.0));
 
     plugin
-        .start_visual_track(&mut host, target, field, 10.0, 20.0, transition(500))
-        .expect("second track should retarget");
-
-    let state = plugin
-        .tracks
-        .get(&key)
-        .copied()
-        .expect("track should exist after retarget");
-    assert!((state.from - current_before).abs() <= 0.0001);
-    assert_eq!(state.to, 20.0);
-    assert_eq!(state.transition.duration_ms, 500);
-    assert_eq!(state.started_at_seconds, Some(1.0));
+        .start_visual_track(&mut host, target, field, 0.0, 0.0, transition(250))
+        .expect("an element that is already there is accepted");
+    assert!(plugin.tracks.is_empty());
+    assert!(host.claims.is_empty());
 }
 
 #[test]

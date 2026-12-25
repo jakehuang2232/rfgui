@@ -792,6 +792,9 @@ impl Element {
         {
             set_rare!(self.layout_transition, visual_offset_x, current_offset_x);
             set_rare!(self.layout_transition, target_x, None);
+            if approx_eq(current_offset_x, 0.0) {
+                self.end_visual_transition(VisualField::X);
+            }
         }
         if self
             .layout_transition
@@ -800,6 +803,9 @@ impl Element {
         {
             set_rare!(self.layout_transition, visual_offset_y, current_offset_y);
             set_rare!(self.layout_transition, target_y, None);
+            if approx_eq(current_offset_y, 0.0) {
+                self.end_visual_transition(VisualField::Y);
+            }
         }
         if self.has_layout_snapshot {
             self.collect_layout_transition_requests(
@@ -909,6 +915,36 @@ impl Element {
         self.last_parent_layout_y = parent_y;
     }
 
+    /// The element belongs where it is drawn again.
+    fn end_visual_transition(&mut self, field: VisualField) {
+        queue_transition_requests(&mut self.transition_requests)
+            .visual
+            .push(VisualTrackRequest {
+                target: self.core.id,
+                field,
+                from: 0.0,
+                to: 0.0,
+                transition: RuntimeVisualTransition {
+                    duration_ms: 0,
+                    delay_ms: 0,
+                    timing: crate::transition::TimeFunction::Linear,
+                },
+            });
+    }
+
+    /// The element is to be as large as it is drawn again.
+    fn end_layout_transition(&mut self, field: LayoutField, size: f32) {
+        queue_transition_requests(&mut self.transition_requests)
+            .layout
+            .push(LayoutTrackRequest {
+                target: self.core.id,
+                field,
+                from: size,
+                to: size,
+                transition: RuntimeLayoutTransition::new(0),
+            });
+    }
+
     fn collect_layout_transition_requests(
         &mut self,
         prev_offset_x: f32,
@@ -944,11 +980,19 @@ impl Element {
             (current_width - target_width).abs() < Self::LAYOUT_TRANSITION_FINISH_EPSILON;
         let height_is_close_enough =
             (current_height - target_height).abs() < Self::LAYOUT_TRANSITION_FINISH_EPSILON;
+        let is_elsewhere =
+            |active: Option<f32>, target| active.is_some_and(|active| !approx_eq(active, target));
         if width_is_close_enough {
+            if is_elsewhere(self.layout_transition.target_width, target_width) {
+                self.end_layout_transition(LayoutField::Width, target_width);
+            }
             set_rare!(self.layout_transition, override_width, None);
             set_rare!(self.layout_transition, target_width, None);
         }
         if height_is_close_enough {
+            if is_elsewhere(self.layout_transition.target_height, target_height) {
+                self.end_layout_transition(LayoutField::Height, target_height);
+            }
             set_rare!(self.layout_transition, override_height, None);
             set_rare!(self.layout_transition, target_height, None);
         }

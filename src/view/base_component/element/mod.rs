@@ -6118,28 +6118,27 @@ impl ElementStyleSnapshot {
         }
     }
 
-    fn diff(&self, current: &ElementStyle) -> Vec<StyleField> {
-        let mut out = Vec::new();
-        for field in StyleField::ALL {
-            let previous = self.value_for(field);
-            let next = self.current_value_for(current, field);
-            let changed = match (previous, next) {
-                (StyleValue::Scalar(lhs), StyleValue::Scalar(rhs)) => !approx_eq(lhs, rhs),
-                (StyleValue::CornerRadii(lhs), StyleValue::CornerRadii(rhs)) => {
-                    lhs.iter().zip(rhs).any(|(&lhs, rhs)| !approx_eq(lhs, rhs))
-                }
-                (StyleValue::Color(lhs), StyleValue::Color(rhs)) => lhs != rhs,
-                (StyleValue::BoxShadow(lhs), StyleValue::BoxShadow(rhs)) => lhs != rhs,
-                (StyleValue::Transform(lhs), StyleValue::Transform(rhs)) => lhs != rhs,
-                (StyleValue::TransformOrigin(lhs), StyleValue::TransformOrigin(rhs)) => lhs != rhs,
-                (StyleValue::Length(lhs), StyleValue::Length(rhs)) => lhs != rhs,
-                _ => true,
-            };
-            if changed {
-                out.push(field);
-            }
+    /// The fields that `next` has different from what is drawn, or from what
+    /// `previous` has.
+    fn diff(&self, previous: &ElementStyle, next: &ElementStyle) -> Vec<StyleField> {
+        StyleField::ALL
+            .into_iter()
+            .filter(|&field| {
+                let to = self.current_value_for(next, field);
+                !is_same_value(&self.value_for(field), &to)
+                    || !is_same_value(&self.current_value_for(previous, field), &to)
+            })
+            .collect()
+    }
+}
+
+fn is_same_value(a: &StyleValue, b: &StyleValue) -> bool {
+    match (a, b) {
+        (StyleValue::Scalar(a), StyleValue::Scalar(b)) => approx_eq(*a, *b),
+        (StyleValue::CornerRadii(a), StyleValue::CornerRadii(b)) => {
+            a.iter().zip(b).all(|(&a, &b)| approx_eq(a, b))
         }
-        out
+        _ => a == b,
     }
 }
 

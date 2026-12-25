@@ -877,6 +877,11 @@ impl Element {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn drawn_style_value(&self, field: StyleField) -> StyleValue {
+        self.capture_style_snapshot().value_for(field)
+    }
+
     /// Whether `value` is what the element draws `field` with now.
     pub(crate) fn draws_style_value(&self, field: StyleField, value: &StyleValue) -> bool {
         let is_color =
@@ -1702,8 +1707,18 @@ impl Element {
         }
     }
 
-    fn collect_style_transition_requests(&mut self, previous: &ElementStyleSnapshot) {
-        let changed_fields = previous.diff(&self.computed_style);
+    /// Asks for a transition of each field that is not drawn as the style now
+    /// has it. A field the style moves back to what is drawn asks too, so that
+    /// a transition to where it was going ends.
+    fn collect_style_transition_requests(
+        &mut self,
+        previous: &ElementStyleSnapshot,
+        previous_style: &ElementStyle,
+    ) {
+        if self.computed_style.transition.as_slice().is_empty() {
+            return;
+        }
+        let changed_fields = previous.diff(previous_style, &self.computed_style);
         if changed_fields.is_empty() {
             return;
         }
@@ -1742,9 +1757,10 @@ impl ComputedStyleConsumer for Element {
         previous_snapshot: Option<&ElementStyleSnapshot>,
     ) {
         let previous_opacity = self.opacity;
-        self.computed_style = ElementStyle::new(computed, &self.computed_style);
+        let next_style = ElementStyle::new(computed, &self.computed_style);
+        let previous_style = std::mem::replace(&mut self.computed_style, next_style);
         if let Some(previous_snapshot) = previous_snapshot {
-            self.collect_style_transition_requests(previous_snapshot);
+            self.collect_style_transition_requests(previous_snapshot, &previous_style);
         }
         self.sync_props_from_computed_style();
         if previous_opacity.to_bits() != self.opacity.to_bits() {

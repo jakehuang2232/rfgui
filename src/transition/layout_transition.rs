@@ -117,6 +117,8 @@ impl LayoutTransitionPlugin {
         }
     }
 
+    /// Takes `field` from what is drawn to `to`. When those are the same, a
+    /// transition to anywhere else ends.
     pub fn start_layout_track(
         &mut self,
         host: &mut dyn TransitionHost<TrackTarget>,
@@ -141,6 +143,10 @@ impl LayoutTransitionPlugin {
                 return Ok(());
             }
             next_from = existing.current;
+        }
+        if (from - to).abs() <= 0.0001 {
+            self.cancel_track(key, host);
+            return Ok(());
         }
         if !host.is_channel_registered(key.channel) {
             return Err(StartTrackError::ChannelNotRegistered(key.channel));
