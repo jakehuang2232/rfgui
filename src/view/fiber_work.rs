@@ -30,8 +30,8 @@ use crate::style::Style;
 use crate::ui::{Patch, PropValue, RsxElementNode, RsxNode};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::renderer_adapter::{
-    ElementDescriptor, arena_insert_children, arena_remove_child, arena_remove_children,
-    commit_descriptor_tree, resolve_path,
+    ElementDescriptor, arena_insert_children, arena_move_children, arena_remove_child,
+    arena_remove_children, commit_descriptor_tree, resolve_path,
 };
 
 /// Context needed to translate descriptor-producing patches
@@ -1384,7 +1384,16 @@ pub fn apply_fiber_works(
                 from,
                 to,
             } => {
-                arena_move_child(arena, parent, key, from, to);
+                // A reorder lists one move per child, each at the indices
+                // the earlier ones leave. Taking them together rebuilds the
+                // child list once.
+                let mut moves = vec![(key, from, to)];
+                while let Some(FiberWork::Move { key, from, to, .. }) = works.next_if(
+                    |next| matches!(next, FiberWork::Move { parent: next, .. } if *next == parent),
+                ) {
+                    moves.push((key, from, to));
+                }
+                arena_move_children(arena, parent, moves);
             }
             FiberWork::ReplaceAllRoots { descriptors } => {
                 // Drop every existing root subtree (Fragment-root
@@ -1608,44 +1617,6 @@ fn apply_set_text_work(
         cx.invalidate(element.local_dirty_flags());
     });
     result
-}
-
-/// Reorder `key` from position `from` to position `to` inside
-/// `parent.children`. Mirrors the update onto the parent element's
-/// `Element.children` list via `with_element_taken`, matching the
-/// invariant maintained by `arena_insert_child` / `arena_remove_child`.
-///
-/// Out-of-range or missing `key` is a silent no-op — consistent with
-/// the other arena_* helpers, so a stale FiberWork batch doesn't panic
-/// the host.
-fn arena_move_child(arena: &mut NodeArena, parent: NodeKey, key: NodeKey, from: usize, to: usize) {
-    let mut children = arena.children_of(parent);
-    if from >= children.len() {
-        return;
-    }
-    if children[from] != key {
-        // Positions drifted — trust `key` and look it up directly.
-        let Some(actual_from) = children.iter().position(|&c| c == key) else {
-            return;
-        };
-        let moved = children.remove(actual_from);
-        let at = to.min(children.len());
-        children.insert(at, moved);
-    } else {
-        let moved = children.remove(from);
-        let at = to.min(children.len());
-        children.insert(at, moved);
-    }
-    arena.set_children(parent, children.clone());
-    arena.mutate_element_with_invalidation(parent, |element, cx| {
-        if let Some(el) = element
-            .as_any_mut()
-            .downcast_mut::<crate::view::base_component::Element>()
-        {
-            let _previous = el.replace_children(cx.arena(), children);
-            cx.invalidate(crate::view::base_component::DirtyFlags::ALL);
-        }
-    });
 }
 
 // ---------------------------------------------------------------------------

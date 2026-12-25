@@ -78,6 +78,34 @@ fn keyed_rows_end_in_the_order_they_are_written() {
     }
 }
 
+#[test]
+fn a_reorder_rebuilds_the_child_list_once() {
+    use crate::view::Text as HostText;
+
+    const ROWS: usize = 200;
+    fn tree(rows: impl Iterator<Item = usize>) -> RsxNode {
+        rsx! {
+            <HostElement>
+                {rows
+                    .map(|row| rsx! { <HostText key={row}>{row.to_string()}</HostText> })
+                    .collect::<Vec<_>>()}
+            </HostElement>
+        }
+    }
+
+    let mut viewport = Viewport::new();
+    viewport.set_use_incremental_commit(true);
+    viewport.render_rsx(&tree(0..ROWS)).expect("render");
+    let visits = |viewport: &Viewport| viewport.scene.node_arena.dirty_repair_child_visits.get();
+    let before = visits(&viewport);
+    viewport.render_rsx(&tree((0..ROWS).rev())).expect("render");
+    let visited = visits(&viewport) - before;
+    assert!(
+        visited < 4 * ROWS,
+        "{visited} children read for {ROWS} rows"
+    );
+}
+
 /// Regression for the TreeView drag-drop "duplicate row" bug.
 ///
 /// Reconciler emits, for the same parent that's about to reorder via

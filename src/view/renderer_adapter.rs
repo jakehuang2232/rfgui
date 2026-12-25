@@ -827,6 +827,29 @@ pub(crate) fn arena_insert_children(
     arena_replace_children(arena, parent, children);
 }
 
+/// Apply `moves` of a child of `parent` from one index to another, in turn:
+/// each names the indices the earlier ones leave. A key that is not where its
+/// move says is looked up, and one that is no longer a child is left out.
+pub(crate) fn arena_move_children(
+    arena: &mut NodeArena,
+    parent: NodeKey,
+    moves: impl IntoIterator<Item = (NodeKey, usize, usize)>,
+) {
+    let mut children = arena.children_of(parent);
+    for (key, from, to) in moves {
+        let from = if children.get(from) == Some(&key) {
+            from
+        } else if let Some(from) = children.iter().position(|&child| child == key) {
+            from
+        } else {
+            continue;
+        };
+        children.remove(from);
+        children.insert(to.min(children.len()), key);
+    }
+    arena_replace_children(arena, parent, children);
+}
+
 /// Sets the child list of `parent` in both places that hold it.
 fn arena_replace_children(arena: &mut NodeArena, parent: NodeKey, children: Vec<NodeKey>) {
     arena.set_children(parent, children.clone());

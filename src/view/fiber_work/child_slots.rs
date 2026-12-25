@@ -40,6 +40,9 @@ enum Slot {
 struct ChildList {
     arena_parent: NodeKey,
     slots: Vec<Slot>,
+    /// Every slot holds exactly one arena child, so the index of a slot is
+    /// also the number of arena children before it.
+    one_each: bool,
 }
 
 /// The child list the latest insertion went into, for the ones after it.
@@ -95,10 +98,10 @@ impl<'c> ChildSlotTracker<'c> {
                 let list = self.lists.get(&list_key)?;
                 let parent = list.arena_parent;
                 let keys = self.old_keys(scope.root, list.slots.get(*from)?)?;
-                let start = base + self.leaves_of(scope.root, &list.slots[..*from]);
+                let start = base + self.leaves_before(scope.root, list, *from)?;
                 let slot = self.lists.get_mut(&list_key)?.slots.remove(*from);
                 let list = self.lists.get(&list_key)?;
-                let target = base + self.leaves_of(scope.root, list.slots.get(..*to)?);
+                let target = base + self.leaves_before(scope.root, list, *to)?;
                 self.lists.get_mut(&list_key)?.slots.insert(*to, slot);
                 // Move the run one child at a time: forward from its far
                 // end, backward from its near end, so each move finds the
@@ -151,10 +154,9 @@ impl<'c> ChildSlotTracker<'c> {
                 };
                 let before = leaves + self.leaves_of(scope.root, list.slots.get(slots..*index)?);
                 let at = base + before;
-                self.lists
-                    .get_mut(&list_key)?
-                    .slots
-                    .insert(*index, Slot::New(descriptors.len()));
+                let list = self.lists.get_mut(&list_key)?;
+                list.slots.insert(*index, Slot::New(descriptors.len()));
+                list.one_each &= descriptors.len() == 1;
                 insertions.counted = (*index + 1, before + descriptors.len());
                 self.insertions = Some(insertions);
                 Some(match descriptors.len() {
@@ -193,9 +195,11 @@ impl<'c> ChildSlotTracker<'c> {
                 if parent != list.arena_parent {
                     return None;
                 }
-                let at = base + self.leaves_of(scope.root, &list.slots[..index]);
+                let at = base + self.leaves_before(scope.root, list, index)?;
                 let old = self.old_keys(scope.root, list.slots.get(index)?)?;
-                self.lists.get_mut(&list_key)?.slots[index] = Slot::New(descriptors.len());
+                let list = self.lists.get_mut(&list_key)?;
+                list.slots[index] = Slot::New(descriptors.len());
+                list.one_each &= descriptors.len() == 1;
                 // A single old child is replaced in place; a fragment's run
                 // is deleted and the replacement created at its start.
                 if old.len() == 1 && !descriptors.is_empty() {
@@ -286,6 +290,16 @@ impl<'c> ChildSlotTracker<'c> {
         )
     }
 
+    /// The arena children in front of the slot at `index`.
+    fn leaves_before(&self, root: NodeKey, list: &ChildList, index: usize) -> Option<usize> {
+        let before = list.slots.get(..index)?;
+        Some(if list.one_each {
+            index
+        } else {
+            self.leaves_of(root, before)
+        })
+    }
+
     fn leaves_of(&self, root: NodeKey, slots: &[Slot]) -> usize {
         slots.iter().map(|slot| self.leaves(root, slot)).sum()
     }
@@ -354,6 +368,7 @@ fn read_list(
         (root, path),
         ChildList {
             arena_parent,
+            one_each: slots.iter().all(|slot| matches!(slot, Slot::Old(_))),
             slots,
         },
     );
