@@ -124,3 +124,54 @@ fn a_shadow_low_in_a_scrolled_raster_paints() {
         );
     }
 }
+
+/// A wide blur runs at a fraction of the resolution, and fades as evenly down
+/// the screen as across it.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn a_wide_blur_fades_alike_on_both_axes() {
+    let gpu = gpu::Gpu::new().unwrap();
+    for (blur, dpr) in [(14.0, 1_u32), (36.0, 1), (36.0, 2)] {
+        let scene = rsx! {
+            <Element style={{
+                width: Length::px(320.),
+                height: Length::px(320.),
+                padding: Padding::uniform(Length::px(80.)),
+                background: Color::rgb(255, 255, 255),
+            }}>
+                <Element style={{
+                    width: Length::px(160.),
+                    height: Length::px(160.),
+                    box_shadow: vec![BoxShadow::new().color(Color::rgb(0, 0, 0)).blur(blur)],
+                }} />
+            </Element>
+        };
+        let size = [320 * dpr, 320 * dpr];
+        let frame = Viewport::new()
+            .render_rsx_offscreen_for_test(
+                &scene,
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                size,
+                dpr as f32,
+                Instant::now(),
+            )
+            .unwrap();
+        let pixels = gpu.read(&frame.texture, size).unwrap();
+        let middle = 160 * dpr;
+        let fade = |at: &dyn Fn(u32) -> [u32; 2]| -> Vec<u8> {
+            let shade = |step| {
+                let [x, y] = at(step);
+                pixel(&pixels, size[0], 1, x, y)[0]
+            };
+            (0..80 * dpr).map(shade).collect()
+        };
+        let across = fade(&|x| [x, middle]);
+        let down = fade(&|y| [middle, y]);
+        let differs = std::iter::zip(&across, &down).any(|(a, b)| a.abs_diff(*b) > 1);
+        assert!(
+            !differs,
+            "blur {blur} at {dpr}:\nacross {across:?}\ndown {down:?}"
+        );
+    }
+}

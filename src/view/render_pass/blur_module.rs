@@ -353,17 +353,27 @@ pub(crate) fn add_blur_passes(
         blur_height = ds_h;
     }
 
-    let blur_h_target = graph.declare_texture(
-        TextureDesc::new(
-            blur_width,
-            blur_height,
-            params.intermediate_format,
-            wgpu::TextureDimension::D2,
+    let declare_blurred = |graph: &mut FrameGraph, label| {
+        graph.declare_texture(
+            TextureDesc::new(
+                blur_width,
+                blur_height,
+                params.intermediate_format,
+                wgpu::TextureDimension::D2,
+            )
+            .with_origin(source_origin_x, source_origin_y)
+            .with_sample_count(1)
+            .with_label(label),
         )
-        .with_origin(source_origin_x, source_origin_y)
-        .with_sample_count(1)
-        .with_label("Blur Intermediate / Horizontal"),
-    );
+    };
+    let layer_of = |target: &RenderTargetOut| {
+        target
+            .handle()
+            .map(LayerIn::with_handle)
+            .unwrap_or_default()
+    };
+
+    let blur_h_target = declare_blurred(graph, "Blur Intermediate / Horizontal");
     clear(graph, blur_h_target);
     graph.add_placed_pass(
         BlurStagePass::new(
@@ -379,6 +389,17 @@ pub(crate) fn add_blur_passes(
         ),
         placement,
     );
+
+    // The shader reads two texels with one sample, which weighs them right
+    // only from the center of a texel. So the blur ends at the resolution it
+    // runs at, and a stage of its own brings it up to the output's.
+    let blur_v_target = if downsample > 1 {
+        let target = declare_blurred(graph, "Blur Intermediate / Vertical");
+        clear(graph, target);
+        target
+    } else {
+        output.render_target
+    };
     graph.add_placed_pass(
         BlurStagePass::new(
             BlurStageParams {
@@ -387,17 +408,32 @@ pub(crate) fn add_blur_passes(
                 sigma,
             },
             BlurStageInput {
-                layer: blur_h_target
-                    .handle()
-                    .map(LayerIn::with_handle)
-                    .unwrap_or_default(),
+                layer: layer_of(&blur_h_target),
             },
             BlurStageOutput {
-                render_target: output.render_target,
+                render_target: blur_v_target,
             },
         ),
         placement,
     );
+    if downsample > 1 {
+        graph.add_placed_pass(
+            BlurStagePass::new(
+                BlurStageParams {
+                    blur_radius: 0.0,
+                    direction: [1.0, 0.0],
+                    sigma: 0.001,
+                },
+                BlurStageInput {
+                    layer: layer_of(&blur_v_target),
+                },
+                BlurStageOutput {
+                    render_target: output.render_target,
+                },
+            ),
+            placement,
+        );
+    }
     true
 }
 
