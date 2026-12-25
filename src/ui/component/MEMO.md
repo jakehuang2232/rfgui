@@ -11,6 +11,8 @@
 - children 是獨立輸入：數量相同，且每個 child 共用原本節點，或是相等的文字節點，才允許重用。不為了 memo 遞迴比較新建的 children 樹。
 - Binding／State props 的 equality 繼續比較 target 與 snapshot 身分；即使傳入舊 handle，render 中讀到的 target 仍由 C 追蹤。
 
+父層每次 render 都會產生新的閉包，`Binding`／`State` 也帶著新的快照，所以傳給子元件會讓它重新 render。由 App 決定要不要固定：在迴圈外用 `use_callback(deps, …)` 或 `use_memo(deps, …)` 保留同一個，子元件自己帶 id 回來。
+
 比較函式只借用具有相同 TypeId／vtable 的 props。cache 以 `Rc<ComponentNodeInner>` 保有 boxed props；miss 時透過既有 clone shim 產生 render 使用的所有權，hit、替換、卸載或 panic 都由 RAII 釋放。runtime、trait 與 macro 皆未引入具體 component type 分支。
 
 ## Context

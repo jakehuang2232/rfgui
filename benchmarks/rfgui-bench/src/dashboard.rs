@@ -5,7 +5,7 @@ use bench_harness::scene::{self, DashRecord};
 use rfgui::style::{
     Align, Border, ClipMode, Color, Layout, Length, Padding, Position, ScrollDirection, flex,
 };
-use rfgui::ui::{Binding, RsxNode, component, rsx, use_state};
+use rfgui::ui::{Binding, Callback, RsxNode, component, rsx, use_callback, use_state};
 use rfgui::view::{Element, Text, TextArea};
 use std::rc::Rc;
 
@@ -187,7 +187,7 @@ fn cell(column: usize, content: RsxNode) -> RsxNode {
 
 /// Renders again only when it becomes selected or stops being so.
 #[component]
-fn Row(id: usize, selected: bool, select: &Binding<Option<usize>>) -> RsxNode {
+fn Row(id: usize, selected: bool, select: &Callback<usize>) -> RsxNode {
     let DashRecord {
         name,
         status,
@@ -214,9 +214,7 @@ fn Row(id: usize, selected: bool, select: &Binding<Option<usize>>) -> RsxNode {
                 color: rgb(color),
                 hover: { background: rgb(scene::BUTTON_HOVER) },
             }}
-            on_click={move |_| select.update(move |selected| {
-                *selected = if *selected == Some(id) { None } else { Some(id) };
-            })}
+            on_click={move |_| select.call(id)}
         >
             {cell(0, rsx! { <Text>{name}</Text> })}
             {cell(1, rsx! {
@@ -255,11 +253,20 @@ fn Row(id: usize, selected: bool, select: &Binding<Option<usize>>) -> RsxNode {
 fn Rows(ids: &Rc<Vec<usize>>) -> RsxNode {
     let selected = use_state(|| None::<usize>);
     let current = selected.get();
+    let select = use_callback((), move |id| {
+        selected.update(move |selected| {
+            *selected = if *selected == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+        })
+    });
     let rows = ids
         .iter()
         .map(|&id| {
             rsx! {
-                <Row key={id} id={id} selected={current == Some(id)} select={selected.binding()} />
+                <Row key={id} id={id} selected={current == Some(id)} select={select.clone()} />
             }
         })
         .collect::<Vec<_>>();

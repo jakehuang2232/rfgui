@@ -58,6 +58,43 @@ fn danger_zone() -> RsxNode {
 }
 ```
 
+## Skipping unchanged components
+
+A component whose props and children equal those of its last render, and whose state did not change, is not rendered again. A closure made during a render is a new one each time, and a `Binding` carries the value of its render, so passing either renders the component again. Keep one instead:
+
+- `use_callback(deps, callback)` keeps a function, as a `Callback` to pass to components.
+- `use_memo(deps, compute)` keeps any other value, such as a filtered list.
+
+Both take a new one only when `deps` differ from the last render's; `()` never differs. They are hooks, so call them outside loops: a list hands one callback to all of its rows, and each row passes back its own id.
+
+```rust
+use rfgui::ui::{Callback, RsxNode, component, rsx, use_callback, use_state};
+use rfgui::view::{Element, Text};
+
+#[component]
+fn Row(id: usize, selected: bool, select: &Callback<usize>) -> RsxNode {
+    let select = select.clone();
+    rsx! {
+        <Element on_click={move |_| select.call(id)}>
+            <Text>{if selected { "Selected" } else { "Not selected" }}</Text>
+        </Element>
+    }
+}
+
+#[component]
+fn List(ids: &[usize]) -> RsxNode {
+    let selected = use_state(|| None::<usize>);
+    let current = selected.get();
+    let select = use_callback((), move |id| selected.set(Some(id)));
+    let rows = ids.iter().map(|&id| {
+        rsx! { <Row key={id} id={id} selected={current == Some(id)} select={select.clone()} /> }
+    });
+    rsx! { <Element>{rows.collect::<Vec<_>>()}</Element> }
+}
+```
+
+Selecting a row renders the list and the rows whose `selected` changed. A state read inside a kept callback still has the value of the render that made it: add that value to `deps`, or change the state with `update`, which receives the current one.
+
 ## Custom layout
 
 A component that places its children with its own algorithm, such as a grid, a masonry wall or a dock, implements `LayoutPolicy` from `rfgui::view::layout` and passes it to an `Element` through the `custom_layout` prop. `measure` sizes the content and `place` positions the children; a child carries per-child input, such as a column span, in its `layout_data` prop. The `Element` keeps handling padding, borders, scrolling, clipping, hit testing and painting.

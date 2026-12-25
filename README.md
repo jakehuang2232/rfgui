@@ -162,7 +162,7 @@ fn Settings() -> RsxNode {
 **Authoring**
 
 - RSX-style UI declaration via `rfgui-rsx`
-- `#[component]` functions with typed props, children and hooks (`use_state`, `use_context`, `use_mount`, `use_timeout`, `use_node_ref`, …), with local and global keys
+- `#[component]` functions with typed props, children and hooks (`use_state`, `use_memo`, `use_callback`, `use_context`, `use_mount`, `use_timeout`, `use_node_ref`, …), with local and global keys
 - Error boundaries that catch a panicking component (desktop)
 
 **Layout**

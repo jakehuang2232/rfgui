@@ -14,6 +14,7 @@ pub use shortcut::{DefaultShortcut, Shortcut, ShortcutMap};
 mod node_id;
 mod semantics;
 pub use semantics::{AdjustHandler, Adjustment, SemanticText, Semantics};
+mod memo;
 mod node_command;
 pub use node_command::NodeHandle;
 pub(crate) use node_command::{CommandTarget, NodeAction, NodeCommand};
@@ -42,6 +43,7 @@ pub use error_boundary::{
     catch_render_node,
 };
 pub use event::*;
+pub use memo::{Callback, use_callback, use_memo};
 pub use node_id::{AriaRole, EventTarget, NodeId, NodeState, Rect};
 pub use node_ref::NodeRef;
 pub use provider::{Provider, ProviderProps};
