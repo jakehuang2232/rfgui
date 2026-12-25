@@ -37,6 +37,44 @@ impl Element {
             .map(|v| v.max(0.0))
     }
 
+    /// What `insets` leave of a measured outer size on one axis.
+    fn inner_extent(&self, outer: f32, insets: f32, is_width: bool) -> f32 {
+        let size = if is_width {
+            self.computed_style.width
+        } else {
+            self.computed_style.height
+        };
+        if size == SizeValue::Auto {
+            crate::view::layout::content_extent(outer, insets)
+        } else {
+            (outer - insets).max(0.0)
+        }
+    }
+
+    /// The least width or height the style leaves for the content.
+    fn min_content_extent(
+        &self,
+        proposal: LayoutProposal,
+        insets: &ResolvedLayoutInsets,
+        is_width: bool,
+    ) -> f32 {
+        let (min, base, insets) = if is_width {
+            (
+                self.computed_style.min_width,
+                proposal.percent_base_width,
+                insets.horizontal(),
+            )
+        } else {
+            (
+                self.computed_style.min_height,
+                proposal.percent_base_height,
+                insets.vertical(),
+            )
+        };
+        Self::resolve_size_constraint(min, base, proposal.viewport_width, proposal.viewport_height)
+            .map_or(0.0, |min| (min - insets).max(0.0))
+    }
+
     fn apply_size_constraints(&mut self, proposal: LayoutProposal, include_auto: bool) {
         let min_width = Self::resolve_size_constraint(
             self.computed_style.min_width,
@@ -2211,6 +2249,7 @@ impl Element {
                         wrap: solver_wrap,
                         gap,
                         main_limit,
+                        main_min: 0.0,
                         child_available_width,
                         child_available_height,
                         viewport_width,

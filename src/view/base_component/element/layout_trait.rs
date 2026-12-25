@@ -293,8 +293,8 @@ impl Layoutable for Element {
             } else {
                 layout_h
             };
-            let inner_w = (measure_w - insets.horizontal()).max(0.0);
-            let inner_h = (measure_h - insets.vertical()).max(0.0);
+            let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
+            let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
 
             let (child_available_width, child_available_height) = match self.scroll_direction {
                 ScrollDirection::None => (inner_w, inner_h),

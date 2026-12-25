@@ -192,8 +192,8 @@ impl Element {
         } else {
             sizes.axis_measure_constraint.height
         };
-        let inner_w = (measure_w - insets.horizontal()).max(0.0);
-        let inner_h = (measure_h - insets.vertical()).max(0.0);
+        let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
+        let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
 
         let (child_available_width, child_available_height) = match self.scroll_direction {
             ScrollDirection::None => (inner_w, inner_h),
@@ -221,10 +221,23 @@ impl Element {
         let is_real_flex = matches!(self.computed_style.layout, Layout::Flex { .. });
         let solver_wrap =
             !is_real_flex && matches!(self.computed_style.layout_flow_wrap(), FlowWrap::Wrap);
-        let main_limit = if is_row { inner_w } else { inner_h };
+        let (main_size, mut main_limit) = if is_row {
+            (self.computed_style.width, inner_w)
+        } else {
+            (self.computed_style.height, inner_h)
+        };
+        // A percentage gap has nothing to refer to without a bound.
+        let mut gap_base = main_limit;
+        let mut main_min = 0.0;
+        if main_size == SizeValue::Auto && main_limit >= crate::view::layout::SCROLL_EXPANDED_LIMIT
+        {
+            main_limit = f32::INFINITY;
+            gap_base = 0.0;
+            main_min = self.min_content_extent(proposal, &insets, is_row);
+        }
         let solver_gap = resolve_px(
             self.box_lengths().gap,
-            if is_row { inner_w } else { inner_h },
+            gap_base,
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -238,6 +251,7 @@ impl Element {
                 solver_wrap,
                 solver_gap,
                 main_limit,
+                main_min,
                 child_available_width,
                 child_available_height,
                 child_percent_base_width,
@@ -303,8 +317,8 @@ impl Element {
         } else {
             sizes.axis_measure_constraint.height
         };
-        let inner_w = (measure_w - insets.horizontal()).max(0.0);
-        let inner_h = (measure_h - insets.vertical()).max(0.0);
+        let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
+        let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
         let (child_available_width, child_available_height) =
             self.child_layout_limits_for_inner_size(inner_w, inner_h);
         let child_percent_base_width = self.width_is_known(proposal).then_some(inner_w);

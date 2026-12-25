@@ -146,6 +146,40 @@ fn children_sit_at_content_origin_plus_policy_offsets_under_padding_and_scroll()
 }
 
 #[test]
+fn padding_inside_a_scroll_container_leaves_the_space_unbounded() {
+    #[derive(PartialEq)]
+    struct Fill;
+    impl LayoutPolicy for Fill {
+        type Cache = ();
+        fn measure(&self, _: &mut LayoutChildren<'_>, space: LayoutSpace, _: &mut ()) -> Size {
+            Size::new(
+                10.0,
+                if space.height().is_finite() {
+                    20.0
+                } else {
+                    30.0
+                },
+            )
+        }
+        fn place(&self, _: &mut LayoutChildren<'_>, _: Size, _: &mut ()) {}
+    }
+    let tree = rsx! {
+        <HostElement style={{
+            width: Length::px(200.0),
+            height: Length::px(100.0),
+            scroll_direction: ScrollDirection::Vertical,
+        }}>
+            <HostElement
+                custom_layout={CustomLayout::new(Fill)}
+                style={{ padding: Padding::uniform(Length::px(10.0)) }}
+            />
+        </HostElement>
+    };
+    let (arena, root) = commit(&tree);
+    assert_eq!(nth_child_snapshot(&arena, root, 0).height, 50.0);
+}
+
+#[test]
 fn auto_container_takes_measured_size_and_scroll_range_follows_placement() {
     let probe = Rc::new(Probe::default());
     let tree = rsx! {

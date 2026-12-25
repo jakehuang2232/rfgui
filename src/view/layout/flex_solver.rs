@@ -19,7 +19,10 @@ use crate::view::node_arena::{NodeArena, NodeKey};
 ///   children (skipped during line layout).
 /// - `is_row` / `is_real_flex` / `wrap`: derived from `layout_kind`.
 /// - `gap`: resolved px.
-/// - `main_limit`: container's main-axis inner size.
+/// - `main_limit`: container's main-axis inner size; infinite when nothing
+///   bounds it. There is no space to share out then beyond `main_min`, and
+///   percentages have nothing to refer to.
+/// - `main_min`: the least main-axis inner size, only used without a limit.
 pub(crate) struct FlexSolverInputs<'a> {
     pub layout_kind: Layout,
     pub children: &'a [NodeKey],
@@ -29,6 +32,7 @@ pub(crate) struct FlexSolverInputs<'a> {
     pub wrap: bool,
     pub gap: f32,
     pub main_limit: f32,
+    pub main_min: f32,
     pub child_available_width: f32,
     pub child_available_height: f32,
     pub viewport_width: f32,
@@ -77,6 +81,7 @@ pub(crate) fn compute_flex_info(
         wrap,
         gap,
         main_limit,
+        main_min,
         child_available_width,
         child_available_height,
         viewport_width,
@@ -97,8 +102,14 @@ pub(crate) fn compute_flex_info(
             arena,
         );
         let line = items.iter().map(|item| item.index).collect::<Vec<_>>();
-        distribute_flex_line(&mut items, gap, main_limit);
         let gap_total = gap * (items.len().saturating_sub(1) as f32);
+        let line_limit = if main_limit.is_finite() {
+            main_limit
+        } else {
+            let natural = items.iter().map(|item| item.hypothetical_main).sum::<f32>();
+            main_min.max(natural + gap_total)
+        };
+        distribute_flex_line(&mut items, gap, line_limit);
         let mut line_cross = 0.0_f32;
         let mut final_main_sum = 0.0_f32;
 
@@ -314,10 +325,11 @@ fn flex_item_main_sizes(
         viewport_width,
         viewport_height,
     );
-    let min_main = if props.has_explicit_min_main(is_row) {
+    let base = main_limit.is_finite().then_some(main_limit);
+    let mut min_main = if props.has_explicit_min_main(is_row) {
         resolve_flex_main_constraint(
             props.min_main(is_row),
-            main_limit,
+            base,
             viewport_width,
             viewport_height,
         )
@@ -325,9 +337,13 @@ fn flex_item_main_sizes(
     } else {
         props.auto_min_main(is_row).unwrap_or(0.0)
     };
+    // An item that starts small to take a share of the space gets none.
+    if base.is_none() && props.grow > 0.0 {
+        min_main = min_main.max(measured_main);
+    }
     let max_main = resolve_flex_main_constraint(
         props.max_main(is_row),
-        main_limit,
+        base,
         viewport_width,
         viewport_height,
     );
@@ -429,33 +445,30 @@ fn resolve_flex_base_main_size(
     viewport_width: f32,
     viewport_height: f32,
 ) -> f32 {
-    match props.basis {
-        SizeValue::Length(length) => {
-            resolve_px_with_base(length, Some(main_limit), viewport_width, viewport_height)
+    let base = main_limit.is_finite().then_some(main_limit);
+    match (props.basis, props.main_size(is_row)) {
+        (SizeValue::Length(length), _) | (SizeValue::Auto, SizeValue::Length(length)) => {
+            resolve_px_with_base(length, base, viewport_width, viewport_height)
                 .unwrap_or(measured_main)
         }
-        SizeValue::Auto => match props.main_size(is_row) {
-            SizeValue::Length(length) => {
-                resolve_px_with_base(length, Some(main_limit), viewport_width, viewport_height)
-                    .unwrap_or(0.0)
-            }
-            SizeValue::Auto => props.auto_base_main(is_row).unwrap_or(0.0),
-        },
+        (SizeValue::Auto, SizeValue::Auto) => props.auto_base_main(is_row).unwrap_or_else(|| {
+            // Without a limit an item is as large as its content.
+            if base.is_none() { measured_main } else { 0.0 }
+        }),
     }
     .max(0.0)
 }
 
 fn resolve_flex_main_constraint(
     value: SizeValue,
-    main_limit: f32,
+    base: Option<f32>,
     viewport_width: f32,
     viewport_height: f32,
 ) -> Option<f32> {
     let SizeValue::Length(length) = value else {
         return None;
     };
-    resolve_px_with_base(length, Some(main_limit), viewport_width, viewport_height)
-        .map(|value| value.max(0.0))
+    resolve_px_with_base(length, base, viewport_width, viewport_height).map(|value| value.max(0.0))
 }
 
 fn clamp_flex_main(main: f32, min_main: f32, max_main: Option<f32>) -> f32 {
