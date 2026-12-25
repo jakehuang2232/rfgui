@@ -164,7 +164,7 @@ impl DispatchOutcome {
 /// Commands a handler can push onto the dispatch queue to request a
 /// viewport- or host-level side effect. Applied by the viewport after the
 /// event finishes bubbling.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum EventCommand {
     SetCursor(Option<Cursor>),
     // --- Sprint 5 command additions ---
@@ -178,6 +178,12 @@ pub enum EventCommand {
     KeyboardCapture(Option<NodeId>),
     /// Host window lifecycle op.
     Window(crate::platform::WindowCommand),
+    /// Hand something to another app.
+    Open(crate::platform::OpenTarget),
+    /// Open another window of this app.
+    OpenWindow(crate::platform::NewWindow),
+    /// Use what only one platform offers.
+    Platform(crate::platform::PlatformCall),
     /// IME control op.
     Ime(crate::platform::ImeCommand),
     // --- Sprint 6 command additions ---
@@ -719,6 +725,43 @@ impl EventViewport {
         self.push_action(EventCommand::Window(command));
     }
 
+    /// Open a URL, file or folder with the app the user chose for it.
+    pub fn open(&mut self, target: crate::platform::OpenTarget) {
+        self.push_action(EventCommand::Open(target));
+    }
+
+    /// Open another window of this app, after the event. See
+    /// [`AppConfig::relation`](crate::app::AppConfig::relation) for one that
+    /// belongs to this window, and
+    /// [`PlatformInfo::opens_windows`](crate::platform::PlatformInfo::opens_windows)
+    /// for hosts that cannot.
+    pub fn open_window(
+        &mut self,
+        app: impl crate::app::App + 'static,
+        config: crate::app::AppConfig,
+    ) {
+        let app = Box::new(app);
+        self.push_action(EventCommand::OpenWindow(crate::platform::NewWindow {
+            app,
+            config,
+        }));
+    }
+
+    /// Use what only the platform `T` offers, after the event. Does nothing
+    /// on another platform.
+    pub fn with_platform<T: crate::platform::Platform>(
+        &mut self,
+        run: impl FnOnce(&mut T) + 'static,
+    ) {
+        self.push_action(EventCommand::Platform(crate::platform::PlatformCall(
+            Box::new(|platform| {
+                if let Some(platform) = platform.downcast_mut() {
+                    run(platform);
+                }
+            }),
+        )));
+    }
+
     /// Queue an IME control command (enable / disable / cursor rect).
     pub fn ime_command(&mut self, command: crate::platform::ImeCommand) {
         self.push_action(EventCommand::Ime(command));
@@ -1182,10 +1225,10 @@ pub struct BlurEvent<'d> {
 pub enum DragPayload {
     /// Plain UTF-8 text. Maps to `text/plain` on platform clipboards.
     Text(String),
-    /// File paths from the OS. Filled by the platform for inbound
-    /// drops; outgoing file drags can set this too if the platform
-    /// supports file-drag export.
-    Files(Vec<std::path::PathBuf>),
+    /// Files from the OS. Filled by the platform for inbound drops;
+    /// outgoing file drags can set this too if the platform supports
+    /// file-drag export.
+    Files(Vec<crate::platform::FileHandle>),
     /// Arbitrary mime-tagged binary blob (e.g. `image/png`,
     /// `application/json`).
     Custom { mime: SmolStr, bytes: Vec<u8> },
@@ -1271,9 +1314,9 @@ impl DataTransfer {
     }
 
     /// First file list, if any.
-    pub fn files(&self) -> Option<Vec<std::path::PathBuf>> {
+    pub fn files(&self) -> Option<Vec<crate::platform::FileHandle>> {
         self.state.borrow().items.iter().find_map(|it| match it {
-            DragPayload::Files(paths) => Some(paths.clone()),
+            DragPayload::Files(files) => Some(files.clone()),
             _ => None,
         })
     }

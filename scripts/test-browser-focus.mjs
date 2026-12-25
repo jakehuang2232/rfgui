@@ -323,6 +323,8 @@ try {
   await writeFile(join(directory,'chrome.stderr.log'),stderr);
   if (browser.exitCode === null) browser.kill('SIGTERM');
   await Promise.race([new Promise(resolve => browser.once('exit',resolve)),pause(2000)]);
+  // Chrome ignores the first signal once a file was dropped through CDP.
+  if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL');
   server.close();
   await rm(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }

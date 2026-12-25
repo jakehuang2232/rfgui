@@ -3,13 +3,18 @@
 //! for. That comes last, after the state batch, so that the platform never
 //! meets a viewport halfway through an event.
 use super::*;
-use crate::app::{AppContext, AppEvent};
-use crate::platform::{AccessibilityRequest, Platform, PlatformInputType, WheelDeltaMode};
-use crate::ui::{DefaultShortcut, DispatchOutcome};
+use crate::app::{AppConfig, AppContext, AppEvent, Launch};
+use crate::platform::{
+    AccessibilityRequest, NewWindow, OpenTarget, Platform, PlatformFileDrag, PlatformInputType,
+    WheelDeltaMode, WindowCommand,
+};
+use crate::ui::{DefaultShortcut, DispatchOutcome, DragEffect};
 use std::any::Any;
 
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod system_tests;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +30,23 @@ impl Viewport {
         &self.default_shortcut
     }
 
+    /// Open a URL, file or folder with the app the user chose for it. Refuses
+    /// a URL that may do harm, see [`OpenTarget::Url`].
+    pub fn open(&mut self, target: OpenTarget) {
+        if target.is_allowed() {
+            self.pending_platform_requests.open.push(target);
+        } else {
+            eprintln!("[warn] refused to open {target:?}");
+        }
+    }
+
+    /// Open another window of this app. Its viewport shares nothing with this
+    /// one.
+    pub fn open_window(&mut self, app: impl App + 'static, config: AppConfig) {
+        let app = Box::new(app);
+        (self.pending_platform_requests.windows).push(NewWindow { app, config });
+    }
+
     /// Pass on what the viewport asks of its platform.
     ///
     /// `render_frame`, `dispatch_app_*`, `dispatch_platform_contact`,
@@ -32,7 +54,13 @@ impl Viewport {
     /// calling anything else, such as `set_focus` or
     /// `dispatch_semantic_action`, call this once.
     pub fn flush_platform(&mut self) {
-        self.apply_platform_requests();
+        if self.apply_platform_requests() {
+            {
+                let _batch = self.runtime.begin_batch();
+                self.cancel_pointer_input();
+            }
+            self.apply_platform_requests();
+        }
         if !std::mem::take(&mut self.pending_platform_requests.request_paste) {
             return;
         }
@@ -48,7 +76,8 @@ impl Viewport {
         }
     }
 
-    fn apply_platform_requests(&mut self) {
+    /// Whether the system took the pointer over, to move the window.
+    fn apply_platform_requests(&mut self) -> bool {
         if std::mem::take(&mut self.cursor_override_changed) {
             self.notify_cursor_handler();
         }
@@ -65,15 +94,26 @@ impl Viewport {
         if requests.request_redraw {
             platform.request_redraw();
         }
+        let moves = requests.window_commands.contains(&WindowCommand::StartMove);
         for command in requests.window_commands {
             platform.apply_window(command);
         }
         for command in requests.ime_commands {
             platform.apply_ime(command);
         }
+        for target in requests.open {
+            platform.open(target);
+        }
+        for NewWindow { app, config } in requests.windows {
+            platform.open_window(app, config);
+        }
+        for call in requests.calls {
+            (call.0)(platform);
+        }
         for drag in requests.pending_drags {
             platform.start_drag(drag);
         }
+        moves
     }
 
     pub(super) fn update_platform_info(&mut self) {
@@ -363,6 +403,63 @@ impl Viewport {
         outcome
     }
 
+    /// Report files dragged over the window from another app. They reach
+    /// elements as any other drag does.
+    ///
+    /// Returns what a drop does here, or did, to show it at the cursor. With
+    /// `None` no element takes the files.
+    pub fn dispatch_app_file_drag(&mut self, event: &PlatformFileDrag) -> Option<DragEffect> {
+        self.begin_host_call();
+        let effect = {
+            let _batch = self.runtime.begin_batch();
+            match event {
+                PlatformFileDrag::Over { position, files } => {
+                    self.drag_files(*position, files, false)
+                }
+                PlatformFileDrag::Drop { position, files } => {
+                    self.drag_files(*position, files, true)
+                }
+                PlatformFileDrag::Leave => {
+                    self.leave_file_drag();
+                    None
+                }
+            }
+        };
+        self.flush_platform();
+        effect
+    }
+
+    /// Report what the user started the app with, or handed to it later. Do so
+    /// for one window only, and bring that to the front.
+    pub fn dispatch_app_launch(&mut self, launch: &Launch) {
+        self.begin_host_call();
+        if self.app.is_some() {
+            let _batch = self.runtime.begin_batch();
+            self.with_app(|app, ctx| {
+                crate::ui::run_callback("App::on_launch", || app.on_launch(launch, ctx))
+            });
+        }
+        self.flush_platform();
+    }
+
+    /// Ask the app whether the window may close, when the user wants that.
+    /// Not for [`WindowCommand::Close`], which the app sends itself. Close the
+    /// window on `true`.
+    ///
+    /// [`WindowCommand::Close`]: crate::platform::WindowCommand::Close
+    pub fn app_should_close(&mut self) -> bool {
+        self.begin_host_call();
+        let mut close = true;
+        if self.app.is_some() {
+            let _batch = self.runtime.begin_batch();
+            self.with_app(|app, ctx| {
+                crate::ui::run_callback("App::should_close", || close = app.should_close(ctx));
+            });
+        }
+        self.flush_platform();
+        close
+    }
+
     /// Call `App::on_shutdown`.
     pub fn app_on_shutdown(&mut self) {
         if self.app.is_some() {
@@ -382,6 +479,19 @@ impl ViewportControl<'_> {
 
     pub fn default_shortcut(&self) -> &DefaultShortcut {
         self.viewport.default_shortcut()
+    }
+
+    /// Open a URL, file or folder with the app the user chose for it.
+    pub fn open(&mut self, target: OpenTarget) {
+        self.viewport.open(target);
+    }
+
+    /// Open another window of this app. See [`AppConfig::relation`] for one
+    /// that belongs to this window, and
+    /// [`PlatformInfo::opens_windows`](crate::platform::PlatformInfo::opens_windows)
+    /// for hosts that cannot.
+    pub fn open_window(&mut self, app: impl App + 'static, config: AppConfig) {
+        self.viewport.open_window(app, config);
     }
 
     /// Show this cursor everywhere, until set to `None`.

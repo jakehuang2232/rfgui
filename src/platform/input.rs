@@ -82,6 +82,23 @@ pub struct PlatformPointerEvent {
     pub pressure: f32,
 }
 
+/// Files that the user drags over the window from another app. Positions are
+/// logical viewport coordinates.
+#[derive(Debug, Clone)]
+pub enum PlatformFileDrag {
+    /// Entered or moved. Always all files, as far as the system tells.
+    Over {
+        position: (f32, f32),
+        files: Vec<super::FileHandle>,
+    },
+    /// Left the window, or the user gave up.
+    Leave,
+    Drop {
+        position: (f32, f32),
+        files: Vec<super::FileHandle>,
+    },
+}
+
 /// Unit interpretation of [`PlatformWheelEvent::delta_x`] / `delta_y`.
 /// Mirrors the W3C `WheelEvent.deltaMode` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

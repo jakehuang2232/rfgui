@@ -771,6 +771,7 @@ impl Viewport {
             let waker = waker.clone();
             crate::ui::set_redraw_callback(move || waker());
         }
+        runtime.set_waker(waker.clone());
         resource_redraw.set_callback(move || waker());
         let default_shortcut = platform.default_shortcut();
         Viewport {

@@ -10,7 +10,10 @@ compile_error!("rfgui-platform has no mobile host yet");
 
 #[cfg(all(feature = "accessibility", not(target_arch = "wasm32")))]
 mod accessibility;
+#[cfg(not(target_arch = "wasm32"))]
 mod config;
+#[cfg(not(target_arch = "wasm32"))]
+mod instance;
 #[cfg(all(feature = "renderer-perf", not(target_arch = "wasm32")))]
 mod performance;
 
@@ -32,6 +35,15 @@ pub mod web_runner;
 
 // The tests of the winit input translation also run on macOS, where no window
 // uses it.
+#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod winit_edges;
+#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod winit_family;
+#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod winit_files;
 #[cfg(any(test, not(target_os = "macos")))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod winit_ime;
@@ -47,17 +59,31 @@ mod winit_wheel;
 #[cfg(not(target_os = "macos"))]
 mod winit_window;
 
-pub use config::AppConfig;
+#[cfg(not(target_arch = "wasm32"))]
+pub use config::{DockWindow, RunConfig};
+pub use rfgui::app::AppConfig;
 
 #[cfg(target_os = "macos")]
-pub use macos::{PlatformMacOS, run, run_windows};
+pub(crate) use macos::WindowConfigMacOS as NativeConfig;
+#[cfg(target_os = "macos")]
+pub use macos::{
+    PlatformMacOS, TrafficLights, Vibrancy, WindowConfigMacOS, run, run_windows, run_with,
+};
 #[cfg(target_arch = "wasm32")]
-pub use web_backend::PlatformWeb;
+pub use web_backend::{PlatformWeb, WindowConfigWeb};
 #[cfg(target_arch = "wasm32")]
 pub use web_runner::run;
+#[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
+pub(crate) use winit_runner::WindowConfigUnix as NativeConfig;
+#[cfg(target_os = "windows")]
+pub(crate) use winit_runner::WindowConfigWindows as NativeConfig;
 #[cfg(target_os = "windows")]
 pub use winit_runner::WinitPlatform as PlatformWindows;
 #[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
 pub use winit_runner::WinitPlatform as PlatformUnix;
+#[cfg(target_os = "windows")]
+pub use winit_runner::{Backdrop, Corners, WindowConfigWindows};
+#[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
+pub use winit_runner::{WindowConfigUnix, X11WindowType};
 #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-pub use winit_runner::{run, run_windows};
+pub use winit_runner::{run, run_windows, run_with};

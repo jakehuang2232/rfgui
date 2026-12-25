@@ -284,6 +284,7 @@ fn main() {
                 transparent: false,
                 clear_color: Some(background()),
                 wheel: WheelConfig::default(),
+                ..Default::default()
             },
         )]);
         return;

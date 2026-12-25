@@ -41,6 +41,22 @@ raw-window-handle = "0.6"
 accesskit_winit = { version = "0.34.3", optional = true }
 arboard = { version = "3.6.1", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11-dl = "2.21"
+
 # Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
 # then need no host-side Fontconfig installation for the target architecture.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -54,14 +70,19 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3.85", features = [
     "console",
+    "Blob",
     "CssStyleDeclaration",
     "ClipboardEvent",
     "CompositionEvent",
     "DataTransfer",
+    "DataTransferItemList",
     "Document",
+    "DragEvent",
     "Element",
     "Event",
     "EventTarget",
+    "File",
+    "FileList",
     "FocusEvent",
     "FontFace",
     "FontFaceSet",

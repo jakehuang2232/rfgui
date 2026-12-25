@@ -1650,6 +1650,7 @@ impl Viewport {
         );
         let before = crate::ui::work_profile::snapshot();
         let flush_start = Instant::now();
+        crate::ui::deliver_channel_values();
         self.tick_gestures(flush_start);
         self.dispatch_scroll_events();
         self.run_undo_requests();

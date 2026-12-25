@@ -12,8 +12,10 @@ pub(super) trait WindowHost {
     fn render(&mut self);
     /// Carry out what the viewport asked for outside of an event or a frame.
     fn flush(&mut self);
+    /// The user wants to close the window or quit.
+    fn should_close(&mut self) -> bool;
     /// The window is about to close, or the process is about to exit.
-    fn shutdown(&mut self, closing: bool);
+    fn shutdown(&mut self);
 }
 
 #[derive(Default)]
@@ -133,6 +135,22 @@ impl EventQueue {
         self.occluded.get()
     }
 
+    /// Ask the app whether the user may close the window. A host in the middle
+    /// of something cannot tell, so the window stays.
+    pub(super) fn should_close(&self) -> bool {
+        if self.closing.get() {
+            return true;
+        }
+        self.deliver();
+        let answer = match self.host.try_borrow_mut() {
+            Ok(mut slot) => (slot.as_mut())
+                .is_none_or(|host| panic::guard(|| host.should_close()).unwrap_or(true)),
+            Err(_) => false,
+        };
+        self.deliver();
+        answer
+    }
+
     pub(super) fn request_close(&self) {
         self.closing.set(true);
     }
@@ -148,7 +166,7 @@ impl EventQueue {
             return false;
         };
         if let Some(mut host) = slot.take() {
-            panic::guard(|| host.shutdown(self.closing.get()));
+            panic::guard(|| host.shutdown());
         }
         true
     }

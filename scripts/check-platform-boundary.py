@@ -12,6 +12,7 @@ backends = {
     "winit", "arboard", "web-sys", "js-sys", "wasm-bindgen", "wasm-bindgen-futures",
     "accesskit_winit", "accesskit_macos", "accesskit_windows", "accesskit_unix",
     "rfgui-platform", "objc2", "objc2-app-kit", "windows", "windows-sys", "rfd",
+    "x11-dl",
 }
 packages = {pkg["name"]: pkg for pkg in metadata["packages"]}
 violations = []

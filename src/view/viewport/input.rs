@@ -82,6 +82,8 @@ pub(super) struct InputState {
     /// pointer_up dispatch paths check this and route to drag events
     /// instead.
     pub drag_state: Option<DragState>,
+    /// The node under files dragged in from another app.
+    pub file_drag_target: Option<crate::view::node_arena::NodeKey>,
     /// Elements whose hover change moved a field their descendants inherit;
     /// [`Viewport::recascade_hover_text`](super::Viewport) recascades their
     /// text.

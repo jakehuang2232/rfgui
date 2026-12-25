@@ -2,10 +2,13 @@
 #[cfg(feature = "accessibility")]
 use super::accessibility::NativeAdapter;
 use super::clipboard::PasteboardClipboard;
+use super::config::WindowConfigMacOS;
 use super::cursor;
+use super::host;
 use super::window::MacWindow;
 use objc2_core_foundation::CFRunLoop;
-use rfgui::platform::{Clipboard, ImeCommand, Platform, PlatformInfo, WindowCommand};
+use rfgui::app::{App, AppConfig};
+use rfgui::platform::{Clipboard, ImeCommand, OpenTarget, Platform, PlatformInfo, WindowCommand};
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
 use std::rc::Rc;
@@ -37,6 +40,18 @@ impl PlatformMacOS {
         self.accessibility.focus_changed(focused);
     }
 
+    /// Open a window with the settings that only macOS has, as
+    /// [`open_window`](rfgui::view::ViewportControl::open_window) does with
+    /// the shared ones.
+    pub fn open_window(&mut self, app: impl App + 'static, config: WindowConfigMacOS) {
+        host::request_open(Box::new(app), config, Some(self.window.clone()));
+    }
+
+    /// Mark the close button, as for a document with unsaved changes.
+    pub fn set_document_edited(&mut self, edited: bool) {
+        self.window.native().setDocumentEdited(edited);
+    }
+
     /// Show or hide the native drop shadow. A transparent window usually
     /// hides it, because it follows the outline of the drawn pixels.
     pub fn set_window_shadow(&mut self, visible: bool) {
@@ -47,10 +62,9 @@ impl PlatformMacOS {
 fn waker(window: &MacWindow) -> Arc<dyn Fn() + Send + Sync> {
     let redraw = window.queue().redraw_flag();
     Arc::new(move || {
-        // The first request wakes the loop. It clears the flag to draw.
-        if !redraw.swap(true, Ordering::AcqRel)
-            && let Some(main) = CFRunLoop::main()
-        {
+        redraw.store(true, Ordering::Release);
+        // Even a hidden window, which keeps the request, has timers to run.
+        if let Some(main) = CFRunLoop::main() {
             main.wake_up();
         }
     })
@@ -99,5 +113,13 @@ impl Platform for PlatformMacOS {
 
     fn apply_window(&mut self, command: WindowCommand) {
         self.window.apply(command);
+    }
+
+    fn open_window(&mut self, app: Box<dyn App>, config: AppConfig) {
+        host::request_open(app, config.into(), Some(self.window.clone()));
+    }
+
+    fn open(&mut self, target: OpenTarget) {
+        super::open::open(&target);
     }
 }

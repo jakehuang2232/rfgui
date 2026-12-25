@@ -7,20 +7,25 @@
 #[cfg(feature = "accessibility")]
 mod accessibility;
 mod app;
+mod appearance;
 mod clipboard;
+mod config;
 mod cursor;
 mod event;
 mod host;
 mod ime;
 mod keys;
 mod menu;
+mod native;
+mod open;
 mod panic;
 mod platform;
 mod queue;
 mod view;
 mod window;
 
-pub use host::{run, run_windows};
+pub use config::{TrafficLights, Vibrancy, WindowConfigMacOS};
+pub use host::{run, run_windows, run_with};
 pub use platform::PlatformMacOS;
 
 #[cfg(test)]

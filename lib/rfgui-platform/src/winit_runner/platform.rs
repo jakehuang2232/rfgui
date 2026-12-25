@@ -1,8 +1,8 @@
 //! What one native window does for its viewport.
 use super::*;
-use rfgui::app::WindowTheme;
+use rfgui::app::{AppConfig, WindowTheme};
 use rfgui::platform::{
-    Clipboard, ImeCommand, NullClipboard, Platform, PlatformInfo, WindowCommand,
+    Clipboard, ImeCommand, NullClipboard, OpenTarget, Platform, PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
@@ -19,7 +19,30 @@ pub struct WinitPlatform {
     /// some systems, so this stays set until the window can draw.
     redraw: Arc<AtomicBool>,
     wake: EventLoopProxy<()>,
+    cursor: Cursor,
+    /// To open once the event is over.
+    pub(super) windows: Vec<(Box<dyn App>, NativeConfig)>,
     pub(super) closing: bool,
+}
+
+#[cfg(windows)]
+impl WinitPlatform {
+    /// Open a window with the settings that only Windows has, as
+    /// [`open_window`](rfgui::view::ViewportControl::open_window) does with
+    /// the shared ones.
+    pub fn open_window(&mut self, app: impl App + 'static, config: super::WindowConfigWindows) {
+        self.windows.push((Box::new(app), config));
+    }
+}
+
+#[cfg(not(windows))]
+impl WinitPlatform {
+    /// Open a window with the settings that only Linux and BSD have, as
+    /// [`open_window`](rfgui::view::ViewportControl::open_window) does with
+    /// the shared ones.
+    pub fn open_window(&mut self, app: impl App + 'static, config: super::WindowConfigUnix) {
+        self.windows.push((Box::new(app), config));
+    }
 }
 
 impl WinitPlatform {
@@ -32,6 +55,7 @@ impl WinitPlatform {
     ) -> Self {
         let mut info = PlatformInfo::default();
         info.theme = window_theme(window.theme());
+        info.opens_windows = true;
         Self {
             #[cfg(feature = "accessibility")]
             accessibility: super::accessibility::NativeAdapter::new(event_loop, &window),
@@ -40,6 +64,8 @@ impl WinitPlatform {
             clipboard: clipboard(),
             redraw: Arc::default(),
             wake,
+            cursor: Cursor::Default,
+            windows: Vec::new(),
             closing: false,
         }
     }
@@ -52,6 +78,10 @@ impl WinitPlatform {
     pub(super) fn theme_changed(&mut self, theme: winit::window::Theme) {
         self.info.theme = window_theme(Some(theme));
         self.request_redraw();
+    }
+
+    pub(super) fn restore_cursor(&self) {
+        self.window.set_cursor(winit_cursor_from(self.cursor));
     }
 
     #[cfg(feature = "renderer-perf")]
@@ -95,9 +125,9 @@ impl Platform for WinitPlatform {
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         let (redraw, wake) = (self.redraw.clone(), self.wake.clone());
         Arc::new(move || {
-            if !redraw.swap(true, Ordering::AcqRel) {
-                let _ = wake.send_event(());
-            }
+            redraw.store(true, Ordering::Release);
+            // Even a hidden window, which keeps the request, has timers to run.
+            let _ = wake.send_event(());
         })
     }
 
@@ -111,7 +141,8 @@ impl Platform for WinitPlatform {
     }
 
     fn set_cursor(&mut self, cursor: Cursor) {
-        self.window.set_cursor(winit_cursor_from(cursor));
+        self.cursor = cursor;
+        self.restore_cursor();
     }
 
     fn request_redraw(&mut self) {
@@ -133,7 +164,23 @@ impl Platform for WinitPlatform {
                 window.set_fullscreen(enable.then_some(Fullscreen::Borderless(None)));
             }
             WindowCommand::SetTitle(title) => window.set_title(&title),
+            WindowCommand::StartMove => {
+                let _ = window.drag_window();
+            }
+            WindowCommand::TitleBarDoubleClick => {
+                if window.is_resizable() {
+                    window.set_maximized(!window.is_maximized());
+                }
+            }
         }
+    }
+
+    fn open_window(&mut self, app: Box<dyn App>, config: AppConfig) {
+        self.windows.push((app, config.into()));
+    }
+
+    fn open(&mut self, target: OpenTarget) {
+        super::open::open(&target);
     }
 
     fn apply_ime(&mut self, command: ImeCommand) {

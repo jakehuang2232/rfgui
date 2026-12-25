@@ -4,12 +4,19 @@
 
 #[cfg(all(target_os = "macos", feature = "accessibility"))]
 mod accessibility;
+#[cfg(target_os = "macos")]
 mod config;
+#[cfg(target_os = "macos")]
+mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(all(target_os = "macos", feature = "renderer-perf"))]
 mod performance;
-use config::AppConfig;
+#[cfg(target_os = "macos")]
+use {
+    config::{DockWindow, RunConfig},
+    macos::WindowConfigMacOS as NativeConfig,
+};
 
 fn main() {
     #[cfg(target_os = "macos")]

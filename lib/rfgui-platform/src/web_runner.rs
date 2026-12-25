@@ -12,23 +12,24 @@
 //!    clipboard events, and anything else through text kept in memory. See
 //!    `PlatformWeb`.
 //!
-//! Existing `index.html` keeps a `<canvas id="app-canvas">` element; we
+//! The page has a canvas, see `WindowConfigWeb::canvas`; we
 //! pass it to winit via `WindowAttributesExtWebSys::with_canvas` so
 //! winit and our scene paint into the same canvas the bootstrap script
 //! sized.
 
 #![cfg(target_arch = "wasm32")]
 
-use crate::AppConfig;
-use crate::web_backend::{PlatformWeb, load_browser_fonts, load_web_font_from_url};
+use crate::web_backend::{
+    PlatformWeb, WindowConfigWeb, files, load_browser_fonts, load_web_font_from_url,
+};
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppEvent};
 use rfgui::platform::{
-    PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
-    PlatformPointerEventKind, PointerType,
+    PlatformFileDrag, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton,
+    PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
 use rfgui::time::{Duration, Instant};
-use rfgui::ui::{next_timer_deadline, run_due_timers};
+use rfgui::ui::{DragEffect, next_timer_deadline, run_due_timers};
 use rfgui::view::set_default_font_families;
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
 use smol_str::SmolStr;
@@ -49,12 +50,11 @@ use winit::window::{Window, WindowId};
 /// Non-blocking — winit's wasm backend hooks into the JS event loop
 /// rather than running its own. `console_error_panic_hook` is installed
 /// so Rust panics surface as a readable JS error.
-pub fn run<A: App + 'static>(app: A, mut config: AppConfig) {
+pub fn run<A: App + 'static>(app: A, config: impl Into<WindowConfigWeb>) {
     console_error_panic_hook::set_once();
-    let _ = &mut config; // currently no wasm-only mutation; reserved.
     let event_loop = EventLoop::new().expect("failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
-    let runner = Runner::new(Box::new(app), config);
+    let runner = Runner::new(Box::new(app), config.into());
     event_loop.spawn_app(runner);
 }
 
@@ -73,7 +73,7 @@ struct TouchStamp {
 struct Runner {
     /// Holds the App until the Viewport is created, then `None`.
     pending_app: Rc<RefCell<Option<Box<dyn App>>>>,
-    config: AppConfig,
+    config: WindowConfigWeb,
     window: Option<Arc<Window>>,
     viewport: SharedViewport,
     last_mouse_logical: Option<(f32, f32)>,
@@ -89,7 +89,7 @@ struct Runner {
 }
 
 impl Runner {
-    fn new(app: Box<dyn App>, config: AppConfig) -> Self {
+    fn new(app: Box<dyn App>, config: WindowConfigWeb) -> Self {
         Self {
             pending_app: Rc::new(RefCell::new(Some(app))),
             config,
@@ -113,10 +113,12 @@ impl Runner {
             return;
         };
         self.init_in_flight = true;
-        let (physical_size, scale) =
-            sync_canvas_size(lookup_app_canvas().as_ref(), window.scale_factor() as f32);
-        let clear_color = self.config.clear_color;
-        let wheel = self.config.wheel;
+        let (physical_size, scale) = sync_canvas_size(
+            lookup_app_canvas(&self.config.canvas).as_ref(),
+            window.scale_factor() as f32,
+        );
+        let clear_color = self.config.app.clear_color;
+        let wheel = self.config.app.wheel;
         let viewport_slot = self.viewport.clone();
         let pending_app = self.pending_app.clone();
         spawn_local(async move {
@@ -157,8 +159,9 @@ impl Runner {
             return;
         };
         let viewport_slot = self.viewport.clone();
+        let canvas_id = self.config.canvas.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
-            let canvas = lookup_app_canvas();
+            let canvas = lookup_app_canvas(&canvas_id);
             let (size, scale) = sync_canvas_size(canvas.as_ref(), window.scale_factor() as f32);
             if let Some(viewport) = viewport_slot.borrow_mut().as_mut() {
                 viewport.set_scale_factor(scale);
@@ -182,6 +185,64 @@ impl Runner {
         self.install_clipboard_listener(canvas, "cut");
         self.install_paste_listener(canvas, &window);
         self.install_composition_listeners(canvas, &window);
+        for kind in ["dragenter", "dragover", "dragleave", "drop"] {
+            self.install_file_listener(canvas, kind);
+        }
+        self.install_leave_listener();
+    }
+
+    fn install_file_listener(&mut self, canvas: &HtmlCanvasElement, kind: &'static str) {
+        let viewport_slot = self.viewport.clone();
+        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
+            let Ok(event) = event.dyn_into::<web_sys::DragEvent>() else {
+                return;
+            };
+            let Some(data) = event.data_transfer().filter(files::has_files) else {
+                return;
+            };
+            // The browser would leave the page and show the file.
+            event.prevent_default();
+            let position = (event.offset_x() as f32, event.offset_y() as f32);
+            let drag = match kind {
+                "dragleave" => PlatformFileDrag::Leave,
+                "drop" => PlatformFileDrag::Drop {
+                    position,
+                    files: files::dropped(&data),
+                },
+                _ => PlatformFileDrag::Over {
+                    position,
+                    files: files::hovered(&data),
+                },
+            };
+            let effect = (viewport_slot.borrow_mut().as_mut())
+                .and_then(|viewport| viewport.dispatch_app_file_drag(&drag));
+            data.set_drop_effect(match effect {
+                None | Some(DragEffect::None) => "none",
+                Some(DragEffect::Copy | DragEffect::All) => "copy",
+                Some(DragEffect::Move) => "move",
+                Some(DragEffect::Link) => "link",
+            });
+        })
+            as Box<dyn FnMut(web_sys::Event)>);
+        let _ = canvas.add_event_listener_with_callback(kind, closure.as_ref().unchecked_ref());
+        self.dom_input_listeners.push(closure);
+    }
+
+    /// The browser asks the user when the app wants to stay.
+    fn install_leave_listener(&mut self) {
+        let Some(page) = window() else { return };
+        let viewport_slot = self.viewport.clone();
+        let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
+            let stays = (viewport_slot.borrow_mut().as_mut())
+                .is_some_and(|viewport| !viewport.app_should_close());
+            if stays {
+                event.prevent_default();
+            }
+        })
+            as Box<dyn FnMut(web_sys::Event)>);
+        let _ =
+            page.add_event_listener_with_callback("beforeunload", closure.as_ref().unchecked_ref());
+        self.dom_input_listeners.push(closure);
     }
 
     // winit delivers each coalesced position but drops the DOM timestamp.
@@ -466,9 +527,10 @@ impl Runner {
             return;
         };
         let (window, viewport_slot) = (window.clone(), self.viewport.clone());
+        let canvas_id = self.config.canvas.clone();
         spawn_local(async move {
             viewport.attach(window.clone()).await;
-            let canvas = lookup_app_canvas();
+            let canvas = lookup_app_canvas(&canvas_id);
             let (size, scale) = sync_canvas_size(canvas.as_ref(), window.scale_factor() as f32);
             viewport.set_scale_factor(scale);
             viewport.set_size(size.0, size.1);
@@ -537,11 +599,13 @@ impl ApplicationHandler for Runner {
         if self.window.is_some() {
             return;
         }
-        let canvas = lookup_app_canvas();
+        let canvas = lookup_app_canvas(&self.config.canvas);
         let mut attrs = Window::default_attributes()
-            .with_title(&self.config.title)
-            .with_transparent(self.config.transparent);
-        attrs = attrs.with_canvas(canvas.clone());
+            .with_title(&self.config.app.title)
+            .with_transparent(self.config.app.transparent);
+        attrs = attrs
+            .with_canvas(canvas.clone())
+            .with_prevent_default(self.config.prevent_default);
         if canvas.is_none() {
             attrs = attrs.with_append(true);
         }
@@ -569,7 +633,6 @@ impl ApplicationHandler for Runner {
         }
         match event {
             WindowEvent::CloseRequested => {
-                self.app_event(AppEvent::CloseRequested);
                 if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
                     viewport.app_on_shutdown();
                 }
@@ -706,10 +769,10 @@ async fn load_declared_font_urls() -> usize {
     loaded
 }
 
-fn lookup_app_canvas() -> Option<HtmlCanvasElement> {
+fn lookup_app_canvas(id: &str) -> Option<HtmlCanvasElement> {
     use wasm_bindgen::JsCast;
     let document = window()?.document()?;
-    let element = document.get_element_by_id("app-canvas")?;
+    let element = document.get_element_by_id(id)?;
     element.dyn_into::<HtmlCanvasElement>().ok()
 }
 

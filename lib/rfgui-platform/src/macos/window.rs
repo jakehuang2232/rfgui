@@ -1,28 +1,31 @@
 //! One native window with its delegate and content view.
+use super::appearance;
+use super::config::{TrafficLights, WindowConfigMacOS};
 use super::event::HostEvent;
+use super::native::{self, dialog_over, first_to_stay};
 use super::queue::{EventQueue, WindowHost};
 use super::view::RfguiView;
-use crate::AppConfig;
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSScreen, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowStyleMask, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSFloatingWindowLevel, NSScreen, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
 };
 use raw_window_handle::{
     AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
     RawWindowHandle, WindowHandle,
 };
-use rfgui::app::WindowMode;
+use rfgui::app::{WindowMode, WindowRelation};
 use rfgui::platform::WindowCommand;
 use std::cell::Cell;
 use std::ptr::NonNull;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub(super) struct DelegateState {
     queue: Rc<EventQueue>,
@@ -30,6 +33,7 @@ pub(super) struct DelegateState {
     position: Cell<Option<(i32, i32)>>,
     fullscreen: Cell<Fullscreen>,
     mode: Cell<WindowMode>,
+    traffic_lights: TrafficLights,
 }
 
 /// AppKit ignores a toggle during the transition animation, so remember the
@@ -51,14 +55,18 @@ define_class!(
 
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowShouldClose:))]
-        fn should_close(&self, _window: &NSWindow) -> bool {
+        fn should_close(&self, window: &NSWindow) -> bool {
+            match first_to_stay(window) {
+                Some(stays) => stays.makeKeyAndOrderFront(None),
+                None => self.ivars().queue.request_close(),
+            }
             // The loop shuts the host down before it closes the window.
-            self.ivars().queue.request_close();
             false
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _notification: &NSNotification) {
+            self.place_buttons();
             self.ivars().view.focus_changed(true);
         }
 
@@ -75,6 +83,7 @@ define_class!(
 
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _notification: &NSNotification) {
+            self.place_buttons();
             // Dragging the top or left edge also moves the window.
             self.report_position();
             self.report_mode();
@@ -116,6 +125,7 @@ define_class!(
 
         #[unsafe(method(windowDidExitFullScreen:))]
         fn did_exit_fullscreen(&self, _notification: &NSNotification) {
+            self.place_buttons();
             self.fullscreen_changing(false);
         }
 
@@ -137,6 +147,12 @@ define_class!(
         }
     }
 );
+
+/// The first screen owns the global origin, at its bottom left corner.
+fn primary_height(mtm: MainThreadMarker) -> Option<f64> {
+    let primary = NSScreen::screens(mtm).firstObject()?;
+    Some(primary.frame().size.height)
+}
 
 impl Delegate {
     fn new(mtm: MainThreadMarker, state: DelegateState) -> Retained<Self> {
@@ -160,14 +176,19 @@ impl Delegate {
         self.ivars().view.window()
     }
 
+    fn place_buttons(&self) {
+        if let Some(window) = self.window() {
+            appearance::place_buttons(&window, self.ivars().traffic_lights);
+        }
+    }
+
     fn report_position(&self) {
         let Some(window) = self.window() else { return };
-        // The first screen owns the global origin, at its bottom left corner.
-        let Some(primary) = NSScreen::screens(self.mtm()).firstObject() else {
+        let Some(height) = primary_height(self.mtm()) else {
             return;
         };
         let frame = window.frame();
-        let top = primary.frame().size.height - frame.origin.y - frame.size.height;
+        let top = height - frame.origin.y - frame.size.height;
         let scale = window.backingScaleFactor();
         let position = (
             (frame.origin.x * scale).round() as i32,
@@ -239,40 +260,84 @@ pub(super) struct MacWindow {
     view: Retained<RfguiView>,
     delegate: Retained<Delegate>,
     queue: Rc<EventQueue>,
+    mode: WindowMode,
+    /// Set for a window that belongs to another one.
+    owner: Option<Weak<MacWindow>>,
+}
+
+fn size((width, height): (u32, u32)) -> NSSize {
+    NSSize::new(width.into(), height.into())
+}
+
+fn style(config: &WindowConfigMacOS) -> NSWindowStyleMask {
+    let mut style = NSWindowStyleMask::Borderless;
+    if config.app.decorations {
+        style |= NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
+    }
+    if config.app.relation == WindowRelation::Independent {
+        style |= NSWindowStyleMask::Miniaturizable;
+    }
+    if config.app.resizable {
+        style |= NSWindowStyleMask::Resizable;
+    }
+    if config.content_under_titlebar {
+        style |= NSWindowStyleMask::FullSizeContentView;
+    }
+    if config.panel {
+        style |= NSWindowStyleMask::NonactivatingPanel;
+        if config.app.decorations {
+            style |= NSWindowStyleMask::UtilityWindow;
+        }
+    }
+    style
 }
 
 impl MacWindow {
     /// The window stays hidden until `show`, so its first frame can be ready.
-    pub(super) fn new(mtm: MainThreadMarker, config: &AppConfig) -> Self {
-        let size = NSSize::new(config.initial_size.0.into(), config.initial_size.1.into());
-        let frame = NSRect::new(NSPoint::ZERO, size);
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                frame,
-                NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
+    /// It opens next to `opener`, or over it if it belongs to it.
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        config: &WindowConfigMacOS,
+        opener: Option<&Rc<MacWindow>>,
+    ) -> Self {
+        let app = &config.app;
+        let owner = opener.filter(|_| app.relation != WindowRelation::Independent);
+        let relation = owner.map_or(WindowRelation::Independent, |_| app.relation);
+        let frame = NSRect::new(NSPoint::ZERO, size(app.initial_size));
+        let queue = Rc::new(EventQueue::default());
+        let window = native::create(
+            mtm,
+            frame,
+            style(config),
+            config.panel,
+            queue.clone(),
+            relation,
+        );
         // `Retained` owns the window. AppKit must not release it as well.
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str(&config.title));
-        if config.transparent {
-            window.setOpaque(false);
-            window.setBackgroundColor(Some(&NSColor::clearColor()));
-            window.setHasShadow(false);
+        window.setTitle(&NSString::from_str(&app.title));
+        if let Some(smallest) = app.min_size {
+            window.setContentMinSize(size(smallest));
         }
-        window.center();
+        if let Some(largest) = app.max_size {
+            window.setContentMaxSize(size(largest));
+        }
+        if app.always_on_top {
+            window.setLevel(NSFloatingWindowLevel);
+        }
 
-        let queue = Rc::new(EventQueue::default());
         let view = RfguiView::new(mtm, queue.clone(), frame);
-        window.setContentView(Some(&view));
+        match config.vibrancy {
+            Some(vibrancy) => {
+                let blur = appearance::blurred(mtm, frame, vibrancy, &view);
+                window.setContentView(Some(&blur));
+            }
+            None => window.setContentView(Some(&view)),
+        }
         window.setInitialFirstResponder(Some(&view));
         window.makeFirstResponder(Some(&view));
+        appearance::apply(&window, config);
+        place(&window, app.position, opener, owner.is_some());
         let delegate = Delegate::new(
             mtm,
             DelegateState {
@@ -281,6 +346,7 @@ impl MacWindow {
                 position: Cell::new(None),
                 fullscreen: Cell::default(),
                 mode: Cell::default(),
+                traffic_lights: config.traffic_lights,
             },
         );
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -289,6 +355,8 @@ impl MacWindow {
             view,
             delegate,
             queue,
+            mode: app.mode,
+            owner: owner.map(Rc::downgrade),
         }
     }
 
@@ -304,19 +372,75 @@ impl MacWindow {
         self.queue.connect(host);
     }
 
+    /// The window that this one belongs to.
+    pub(super) fn owner(&self) -> Option<Rc<MacWindow>> {
+        self.owner.as_ref()?.upgrade()
+    }
+
+    pub(super) fn native(&self) -> &NSWindow {
+        &self.window
+    }
+
+    /// AppKit then keeps this window above its owner.
+    pub(super) fn join_owner(&self) {
+        let Some(owner) = self.owner() else { return };
+        // SAFETY: both windows outlive the link, which `close` removes.
+        unsafe { (owner.window).addChildWindow_ordered(&self.window, NSWindowOrderingMode::Above) };
+        if dialog_over(&owner.window).is_some() {
+            owner.queue.push(HostEvent::PointerCancelled);
+        }
+    }
+
     pub(super) fn show(&self) {
         self.queue.request_redraw();
+        self.join_owner();
+        match self.mode {
+            WindowMode::Minimized => return self.window.miniaturize(None::<&AnyObject>),
+            WindowMode::Maximized => self.apply(WindowCommand::Maximize),
+            WindowMode::Normal | WindowMode::Fullscreen => {}
+        }
+        self.window.makeKeyAndOrderFront(None);
+        if self.mode == WindowMode::Fullscreen {
+            self.delegate.set_fullscreen(true);
+        }
+    }
+
+    /// Show the window, because its app has something to ask.
+    pub(super) fn bring_forward(&self) {
+        if self.window.isMiniaturized() {
+            self.window.deminiaturize(None);
+        }
         self.window.makeKeyAndOrderFront(None);
     }
 
     pub(super) fn close(&self) {
         // Closing sends more delegate calls, and the host is gone by now.
         self.window.setDelegate(None);
+        let was_key = self.window.isKeyWindow();
+        let owner = self.window.parentWindow();
+        if let Some(owner) = &owner {
+            owner.removeChildWindow(&self.window);
+        }
         self.window.close();
+        if let Some(owner) = owner.filter(|_| was_key) {
+            owner.makeKeyAndOrderFront(None);
+        }
     }
 
     pub(super) fn set_shadow(&self, visible: bool) {
         self.window.setHasShadow(visible);
+    }
+
+    /// What the user chose in the settings of the system.
+    fn title_bar_double_click(&self) {
+        let action = NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+            .map(|action| action.to_string());
+        match action.as_deref() {
+            Some("None") => {}
+            Some("Minimize") => self.window.miniaturize(None::<&AnyObject>),
+            _ => self.window.zoom(None),
+        }
     }
 
     pub(super) fn apply(&self, command: WindowCommand) {
@@ -338,7 +462,16 @@ impl MacWindow {
                 }
             }
             WindowCommand::SetFullscreen(enable) => self.delegate.set_fullscreen(enable),
-            WindowCommand::SetTitle(title) => window.setTitle(&NSString::from_str(&title)),
+            WindowCommand::SetTitle(title) => {
+                window.setTitle(&NSString::from_str(&title));
+                self.delegate.place_buttons();
+            }
+            WindowCommand::StartMove => {
+                if let Some(press) = self.view.take_press() {
+                    window.performWindowDragWithEvent(&press);
+                }
+            }
+            WindowCommand::TitleBarDoubleClick => self.title_bar_double_click(),
         }
     }
 
@@ -348,6 +481,33 @@ impl MacWindow {
             _owner: MainThreadBound::new(self.view.clone(), self.view.mtm()),
         }
     }
+}
+
+fn place(
+    window: &NSWindow,
+    position: Option<(i32, i32)>,
+    opener: Option<&Rc<MacWindow>>,
+    over: bool,
+) {
+    let height = primary_height(window.mtm());
+    if let (Some((x, y)), Some(height)) = (position, height) {
+        window.setFrameTopLeftPoint(NSPoint::new(x.into(), height - f64::from(y)));
+        return;
+    }
+    let Some(opener) = opener else {
+        return window.center();
+    };
+    let (own, other) = (window.frame().size, opener.window.frame());
+    let top = other.origin.y + other.size.height;
+    window.setFrameTopLeftPoint(if over {
+        NSPoint::new(
+            other.origin.x + (other.size.width - own.width) / 2.,
+            top - (other.size.height - own.height) / 2.,
+        )
+    } else {
+        // Below the title bar of the other, as documents open.
+        NSPoint::new(other.origin.x + 22., top - 22.)
+    });
 }
 
 /// The view as a render target. The engine may drop it on any thread.

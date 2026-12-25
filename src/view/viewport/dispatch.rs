@@ -1147,13 +1147,7 @@ impl Viewport {
     /// back into the [`DragState`] so the eventual `Drop` knows which
     /// effect to carry.
     fn handle_drag_move(&mut self, x: f32, y: f32) -> bool {
-        let arena_view = std::mem::take(&mut self.scene.node_arena);
-        let root_keys = self.scene.ui_root_keys.clone();
-        let target =
-            Self::hit_test_pointer_target(&arena_view, &self.scene.popup_stack, &root_keys, x, y)
-                .map(|(_, t)| t);
-        self.scene.node_arena = arena_view;
-
+        let target = self.drag_target_at(x, y);
         let prev_target = self
             .input_state
             .drag_state
@@ -1170,24 +1164,81 @@ impl Viewport {
             self.current_ui_pointer_buttons(),
         );
 
-        // Target changed → emit DragLeave on the previous one first.
-        if prev_target != target {
-            if let Some(prev) = prev_target {
-                let _ = self.dispatch_drag_leave_event(prev);
-            }
-        }
-
-        let mut drop_effect = None;
-        if let Some(tgt) = target {
-            drop_effect = self.dispatch_drag_over_event(tgt, pointer, data);
-        }
-
+        let drop_effect = self.drag_over(prev_target, target, pointer, data);
         if let Some(state) = self.input_state.drag_state.as_mut() {
             state.last_over_target = target;
             state.last_drop_effect = drop_effect;
         }
         self.request_redraw();
         true
+    }
+
+    fn drag_target_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        Self::hit_test_pointer_target(
+            &self.scene.node_arena,
+            &self.scene.popup_stack,
+            &self.scene.ui_root_keys,
+            x,
+            y,
+        )
+        .map(|(_, target)| target)
+    }
+
+    /// Fires `DragLeave` on the previous target if it changed, then
+    /// `DragOver` on the new one, and returns the effect that chose.
+    fn drag_over(
+        &mut self,
+        previous: Option<NodeId>,
+        target: Option<NodeId>,
+        pointer: PointerEventData,
+        data: crate::ui::DataTransfer,
+    ) -> Option<crate::ui::DragEffect> {
+        if let Some(previous) = previous.filter(|_| previous != target) {
+            self.dispatch_drag_leave_event(previous);
+        }
+        self.dispatch_drag_over_event(target?, pointer, data)
+    }
+
+    /// Files from another app are over the window at this point, or let go
+    /// there. The system tracks them apart from the pointer.
+    pub(super) fn drag_files(
+        &mut self,
+        (x, y): (f32, f32),
+        files: &[crate::platform::FileHandle],
+        drop: bool,
+    ) -> Option<crate::ui::DragEffect> {
+        use crate::ui::{DataTransfer, DragEffect, DragPayload};
+        let mut data = DataTransfer::with_items(vec![DragPayload::Files(files.to_vec())]);
+        data.set_effect_allowed(DragEffect::All);
+        let pointer = pointer_data_for_sample(
+            PointerSample::default(),
+            (x, y),
+            self.current_key_modifiers(),
+            UiPointerButtons::default(),
+        );
+        let target = self.drag_target_at(x, y);
+        let previous = std::mem::replace(&mut self.input_state.file_drag_target, target);
+        let effect = self
+            .drag_over(previous, target, pointer, data.clone())
+            .filter(|effect| *effect != DragEffect::None);
+        if drop {
+            match (target, effect) {
+                (Some(target), Some(effect)) => {
+                    self.input_state.file_drag_target = None;
+                    self.dispatch_drop_event(target, pointer, data, effect);
+                }
+                _ => self.leave_file_drag(),
+            }
+        }
+        self.request_redraw();
+        effect
+    }
+
+    pub(super) fn leave_file_drag(&mut self) {
+        if let Some(target) = self.input_state.file_drag_target.take() {
+            self.dispatch_drag_leave_event(target);
+            self.request_redraw();
+        }
     }
 
     /// Handle pointer_up while a drag gesture is active. Fires `Drop`
@@ -1203,20 +1254,7 @@ impl Viewport {
             self.current_key_modifiers(),
             self.current_ui_pointer_buttons(),
         );
-        let current_target = {
-            let arena_view = std::mem::take(&mut self.scene.node_arena);
-            let root_keys = self.scene.ui_root_keys.clone();
-            let target = Self::hit_test_pointer_target(
-                &arena_view,
-                &self.scene.popup_stack,
-                &root_keys,
-                x,
-                y,
-            )
-            .map(|(_, t)| t);
-            self.scene.node_arena = arena_view;
-            target
-        };
+        let current_target = self.drag_target_at(x, y);
         let drop_target = current_target.or(state.last_over_target);
         let effect = if let Some(target) = current_target {
             self.dispatch_drag_over_event(target, pointer, state.data.clone())
@@ -1466,6 +1504,11 @@ impl Viewport {
                 EventCommand::Window(command) => {
                     self.pending_platform_requests.window_commands.push(command);
                 }
+                EventCommand::Open(target) => self.open(target),
+                EventCommand::OpenWindow(window) => {
+                    self.pending_platform_requests.windows.push(window);
+                }
+                EventCommand::Platform(call) => self.pending_platform_requests.calls.push(call),
                 EventCommand::Ime(command) => self.queue_ime_command(command),
                 EventCommand::StartDrag {
                     source_id,

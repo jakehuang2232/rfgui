@@ -26,6 +26,7 @@ fn make_config() -> AppConfig {
         transparent: false,
         clear_color: Some(Color::rgb(40, 44, 52)),
         wheel: WheelConfig::default(),
+        ..Default::default()
     }
 }
 

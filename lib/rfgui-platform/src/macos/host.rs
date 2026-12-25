@@ -1,40 +1,109 @@
 //! Runs one app: native events go into its viewport, frames come out.
 use super::app;
+use super::config::WindowConfigMacOS;
 use super::event::HostEvent;
+use super::panic;
 use super::platform::PlatformMacOS;
 use super::queue::WindowHost;
 use super::window::MacWindow;
-use crate::AppConfig;
+use crate::RunConfig;
+use crate::instance;
 #[cfg(feature = "renderer-perf")]
 use crate::performance::WindowPerformance;
 use objc2::MainThreadMarker;
-use rfgui::app::{App, AppEvent};
+use rfgui::app::{App, AppEvent, WindowRelation};
 use rfgui::platform::{
-    Key, PlatformKeyEvent, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
+    FileHandle, Key, PlatformFileDrag, PlatformKeyEvent, PlatformPointerEvent,
+    PlatformPointerEventKind, PointerType,
 };
 use rfgui::view::viewport::{RenderFrameResult, Viewport};
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Run an `App` until the user closes its window. Call it on the main thread,
 /// which it blocks.
-pub fn run<A: App + 'static>(app: A, config: AppConfig) {
+pub fn run<A: App + 'static>(app: A, config: impl Into<WindowConfigMacOS>) {
     run_windows([(Box::new(app) as Box<dyn App>, config)]);
 }
 
 /// Run every window on one event loop until the last one closes.
-pub fn run_windows(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) {
-    let apps: Vec<_> = apps.into_iter().collect();
-    app::run(Box::new(move |mtm| {
-        apps.into_iter()
-            .map(|(app, config)| open(mtm, app, &config))
-            .collect()
-    }));
+pub fn run_windows<C: Into<WindowConfigMacOS>>(
+    windows: impl IntoIterator<Item = (Box<dyn App>, C)>,
+) {
+    run_with(RunConfig::default(), windows);
+}
+
+/// Like [`run_windows`], with settings for the app as a whole.
+pub fn run_with<C: Into<WindowConfigMacOS>>(
+    config: RunConfig,
+    windows: impl IntoIterator<Item = (Box<dyn App>, C)>,
+) {
+    let Some(starts) = instance::enter(&config, app::wake) else {
+        return;
+    };
+    for (app, config) in windows {
+        request_open(app, config.into(), None);
+    }
+    app::run(config, starts);
+}
+
+/// A window that waits for the end of the event that asked for it.
+struct Request {
+    app: Box<dyn App>,
+    config: WindowConfigMacOS,
+    opener: Option<Rc<MacWindow>>,
+}
+
+thread_local! {
+    static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn request_open(
+    app: Box<dyn App>,
+    config: WindowConfigMacOS,
+    opener: Option<Rc<MacWindow>>,
+) {
+    REQUESTS.with_borrow_mut(|requests| {
+        requests.push(Request {
+            app,
+            config,
+            opener,
+        })
+    });
+}
+
+pub(super) fn has_requests() -> bool {
+    REQUESTS.with_borrow(|requests| !requests.is_empty())
+}
+
+/// Open what was asked for, still hidden.
+pub(super) fn open_requested(mtm: MainThreadMarker) -> Vec<Rc<MacWindow>> {
+    let mut windows = Vec::new();
+    for request in REQUESTS.take() {
+        let belongs = request.config.app.relation != WindowRelation::Independent;
+        let opener = request.opener.as_ref();
+        // It would close with its owner at once.
+        if belongs && opener.is_some_and(|opener| opener.queue().is_closing()) {
+            continue;
+        }
+        windows.extend(panic::guard(|| {
+            open(mtm, request.app, &request.config, opener)
+        }));
+    }
+    windows
 }
 
 /// The window stays hidden, so that everything is connected before AppKit
 /// reports focus and asks for the first frame.
-pub(super) fn open(mtm: MainThreadMarker, app: Box<dyn App>, config: &AppConfig) -> Rc<MacWindow> {
-    let window = Rc::new(MacWindow::new(mtm, config));
+pub(super) fn open(
+    mtm: MainThreadMarker,
+    app: Box<dyn App>,
+    config: &WindowConfigMacOS,
+    opener: Option<&Rc<MacWindow>>,
+) -> Rc<MacWindow> {
+    let window = Rc::new(MacWindow::new(mtm, config, opener));
+    let config = &config.app;
     let mut viewport = Viewport::with_platform(PlatformMacOS::new(window.clone()));
     viewport.set_wheel_config(config.wheel);
     viewport.set_app(app);
@@ -51,6 +120,10 @@ pub(super) fn open(mtm: MainThreadMarker, app: Box<dyn App>, config: &AppConfig)
     host.viewport.set_host_focus(false);
     window.connect(Box::new(host));
     window
+}
+
+fn handles(files: Vec<PathBuf>) -> Vec<FileHandle> {
+    files.into_iter().map(FileHandle::from).collect()
 }
 
 struct ViewportHost {
@@ -102,6 +175,11 @@ impl ViewportHost {
         {
             self.viewport.request_retained_auto_report();
         }
+    }
+
+    fn files(&mut self, drag: PlatformFileDrag) {
+        let effect = self.viewport.dispatch_app_file_drag(&drag);
+        self.window.view().set_drop_effect(effect);
     }
 
     #[cfg(not(feature = "renderer-perf"))]
@@ -161,9 +239,23 @@ impl WindowHost for ViewportHost {
             }
             HostEvent::Occluded(occluded) => AppEvent::Occluded(occluded),
             HostEvent::ModeChanged(mode) => AppEvent::WindowModeChanged(mode),
-            HostEvent::FilesHovered(paths) => AppEvent::FilesHovered(paths),
-            HostEvent::FilesHoverCancelled => AppEvent::FilesHoverCancelled,
-            HostEvent::FilesDropped(paths) => AppEvent::FilesDropped(paths),
+            HostEvent::FilesOver { position, files } => {
+                let files = handles(files);
+                return self.files(PlatformFileDrag::Over { position, files });
+            }
+            HostEvent::FilesLeft => return self.files(PlatformFileDrag::Leave),
+            HostEvent::FilesDropped { position, files } => {
+                let files = handles(files);
+                return self.files(PlatformFileDrag::Drop { position, files });
+            }
+            HostEvent::Launched(start) => {
+                return self.viewport.dispatch_app_launch(&start.launch());
+            }
+            HostEvent::PointerCancelled => {
+                self.pointer(PlatformPointerEventKind::Cancel);
+                self.viewport.pointer_left_viewport();
+                return;
+            }
             HostEvent::PointerMoved { x, y } => {
                 return self.pointer(PlatformPointerEventKind::Move { x, y });
             }
@@ -223,10 +315,11 @@ impl WindowHost for ViewportHost {
         self.viewport.flush_platform();
     }
 
-    fn shutdown(&mut self, closing: bool) {
-        if closing {
-            self.viewport.dispatch_app_event(&AppEvent::CloseRequested);
-        }
+    fn should_close(&mut self) -> bool {
+        self.viewport.app_should_close()
+    }
+
+    fn shutdown(&mut self) {
         self.viewport.app_on_shutdown();
     }
 }

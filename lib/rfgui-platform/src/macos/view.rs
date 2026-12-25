@@ -3,11 +3,13 @@
 use super::event::HostEvent;
 use super::ime::{KeyOutcome, KeyTurn, utf8_range};
 use super::keys;
+use super::native::dialog_over;
 use super::queue::EventQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send,
 };
 use objc2_app_kit::{
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSCursor, NSDragOperation,
@@ -26,6 +28,7 @@ use rfgui::platform::{
     PlatformWheelEvent, WheelDeltaMode, WheelPhase,
 };
 use rfgui::time::Instant;
+use rfgui::ui::DragEffect;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -48,6 +51,11 @@ pub(super) struct ViewState {
     input_source: RefCell<Option<Retained<NSString>>>,
     /// Set while the input method interprets a key.
     turn: RefCell<Option<KeyTurn>>,
+    /// Dragged over the view from another app.
+    files: RefCell<Vec<PathBuf>>,
+    /// The press that a move of the window starts from.
+    press: RefCell<Option<Retained<NSEvent>>>,
+    drop_effect: Cell<Option<DragEffect>>,
 }
 
 define_class!(
@@ -74,6 +82,12 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             true
+        }
+
+        // The app decides where the title bar is.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
         }
 
         // A layer update needs no backing store, unlike drawRect:.
@@ -142,11 +156,13 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            *self.ivars().press.borrow_mut() = Some(event.retain());
             self.pointer_button(event, true);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
+            self.take_press();
             self.pointer_button(event, false);
         }
 
@@ -365,27 +381,34 @@ define_class!(
     unsafe impl NSDraggingDestination for RfguiView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            let paths = dragged_files(info);
-            if paths.is_empty() {
-                return NSDragOperation::None;
+            let blocked = (self.window()).is_some_and(|window| dialog_over(&window).is_some());
+            if !blocked {
+                *self.ivars().files.borrow_mut() = dragged_files(info);
             }
-            self.push(HostEvent::FilesHovered(paths));
-            NSDragOperation::Copy
+            self.files_over(info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.files_over(info)
+        }
+
+        // Only when the pointer moves.
+        #[unsafe(method(wantsPeriodicDraggingUpdates))]
+        fn wants_periodic_dragging_updates(&self) -> bool {
+            false
         }
 
         #[unsafe(method(draggingExited:))]
         fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
-            self.push(HostEvent::FilesHoverCancelled);
+            if !self.ivars().files.take().is_empty() {
+                self.push(HostEvent::FilesLeft);
+            }
         }
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            let paths = dragged_files(info);
-            let accepted = !paths.is_empty();
-            if accepted {
-                self.push(HostEvent::FilesDropped(paths));
-            }
-            accepted
+            self.files_dropped(info)
         }
     }
 );
@@ -401,6 +424,7 @@ fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
     if is_dark {
         info.theme = WindowTheme::Dark;
     }
+    info.opens_windows = true;
     info.reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
     info
 }
@@ -426,6 +450,9 @@ impl RfguiView {
             caret: Cell::new(NSRect::ZERO),
             input_source: RefCell::new(None),
             turn: RefCell::new(None),
+            files: RefCell::default(),
+            press: RefCell::default(),
+            drop_effect: Cell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -505,6 +532,51 @@ impl RfguiView {
                 cursor.set();
             }
         }
+    }
+
+    /// The press of the left button that is still held.
+    pub(super) fn take_press(&self) -> Option<Retained<NSEvent>> {
+        self.ivars().press.take()
+    }
+
+    /// What a drop does at the place the files were last reported.
+    pub(super) fn set_drop_effect(&self, effect: Option<DragEffect>) {
+        self.ivars().drop_effect.set(effect);
+    }
+
+    fn drag_position(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> (f32, f32) {
+        let point = self.convertPoint_fromView(info.draggingLocation(), None);
+        (point.x as f32, point.y as f32)
+    }
+
+    fn files_over(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        let files = self.ivars().files.borrow().clone();
+        if files.is_empty() {
+            return NSDragOperation::None;
+        }
+        self.push(HostEvent::FilesOver {
+            position: self.drag_position(info),
+            files,
+        });
+        match self.ivars().drop_effect.get() {
+            None | Some(DragEffect::None) => NSDragOperation::None,
+            Some(DragEffect::Copy | DragEffect::All) => NSDragOperation::Copy,
+            Some(DragEffect::Move) => NSDragOperation::Move,
+            Some(DragEffect::Link) => NSDragOperation::Link,
+        }
+    }
+
+    /// Whether an element took them.
+    fn files_dropped(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        let files = self.ivars().files.take();
+        if files.is_empty() {
+            return false;
+        }
+        self.push(HostEvent::FilesDropped {
+            position: self.drag_position(info),
+            files,
+        });
+        self.ivars().drop_effect.get().is_some()
     }
 
     fn point(&self, event: &NSEvent) -> NSPoint {

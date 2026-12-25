@@ -1,12 +1,21 @@
 use super::*;
+use crate::instance::Starts;
+use crate::winit_family::Family;
+use rfgui::time::Duration;
 use std::collections::HashMap;
 
 /// Native applications sharing an event loop. Window-specific events never
 /// fall back to the focused window, even while another window is closing.
 pub struct WindowGroup {
     suspended: bool,
-    pending: Vec<Runner>,
+    /// To open, each with the window that asked for it.
+    pending: Vec<(Runner, Option<WindowId>)>,
     live: HashMap<WindowId, Runner>,
+    family: Family<WindowId>,
+    /// The last window with focus.
+    front: Option<WindowId>,
+    starts: Starts,
+    wake: EventLoopProxy<()>,
     // Raw device events carry no WindowId. Only the window that received
     // the press can continue an out-of-bounds drag.
     pointer_owner: Option<WindowId>,
@@ -15,20 +24,38 @@ pub struct WindowGroup {
 impl WindowGroup {
     /// Pass the event loop that will run this group so asynchronous resource
     /// completions can wake it even when every window is idle.
-    pub fn new(
+    pub fn new<C: Into<NativeConfig>>(
         event_loop: &EventLoop<()>,
-        apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>,
+        apps: impl IntoIterator<Item = (Box<dyn App>, C)>,
     ) -> Self {
-        let resource_wake = event_loop.create_proxy();
-        Self {
+        Self::with_starts(event_loop, apps, Starts::default())
+    }
+
+    pub(super) fn with_starts<C: Into<NativeConfig>>(
+        event_loop: &EventLoop<()>,
+        apps: impl IntoIterator<Item = (Box<dyn App>, C)>,
+        starts: Starts,
+    ) -> Self {
+        let wake = event_loop.create_proxy();
+        let mut group = Self {
             suspended: false,
-            pending: apps
-                .into_iter()
-                .map(|(app, config)| Runner::new(app, config, resource_wake.clone()))
-                .collect(),
+            pending: Vec::new(),
             live: HashMap::new(),
+            family: Family::default(),
+            front: None,
+            starts,
+            wake,
             pointer_owner: None,
+        };
+        for (app, config) in apps {
+            group.request(app, config.into(), None);
         }
+        group
+    }
+
+    fn request(&mut self, app: Box<dyn App>, config: NativeConfig, opener: Option<WindowId>) {
+        let runner = Runner::new(app, config, self.wake.clone());
+        self.pending.push((runner, opener));
     }
 
     /// Iterate over live native windows and their corresponding viewports.
@@ -38,15 +65,159 @@ impl WindowGroup {
             .filter_map(|runner| Some((runner.window.as_deref()?, runner.viewport.as_ref()?)))
     }
 
+    fn open(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        mut runner: Runner,
+        opener: Option<WindowId>,
+    ) -> Result<(), OsError> {
+        let relation = runner.config.app.relation;
+        let owner = opener.filter(|_| relation != WindowRelation::Independent);
+        // It would close with its owner at once.
+        if owner.is_some_and(|owner| !self.live.contains_key(&owner)) {
+            return Ok(());
+        }
+        let owner_window = (owner.and_then(|owner| self.live.get(&owner)))
+            .and_then(|runner| runner.window.clone());
+        let id = runner.open(event_loop, owner_window.as_deref())?;
+        self.live.insert(id, runner);
+        let dialog = relation == WindowRelation::Dialog;
+        self.family.add(id, owner, dialog);
+        if let Some(blocked) = self.family.blocked_by(id) {
+            self.set_enabled(blocked, false);
+            if self.pointer_owner == Some(blocked) {
+                self.pointer_owner = None;
+            }
+            if let Some(runner) = self.live.get_mut(&blocked) {
+                runner.lose_input();
+            }
+        }
+        Ok(())
+    }
+
+    /// Windows then keeps input from the window, title bar included. Elsewhere
+    /// `window_event` does what it can.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn set_enabled(&self, id: WindowId, enabled: bool) {
+        #[cfg(windows)]
+        if let Some(window) = (self.live.get(&id)).and_then(|runner| runner.window.as_ref()) {
+            use winit::platform::windows::WindowExtWindows;
+            window.set_enable(enabled);
+        }
+    }
+
+    fn bring_forward(&self, id: WindowId) {
+        if let Some(runner) = self.live.get(&id) {
+            runner.bring_forward();
+        }
+    }
+
+    /// The user wants to close the window. Asks the apps of all that close
+    /// with it.
+    fn close_requested(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        let stays = self.family.dialog_over(id).or_else(|| {
+            let mut asked = self.family.with_owned(id).into_iter();
+            asked.find(|id| (self.live.get_mut(id)).is_some_and(|runner| !runner.should_close()))
+        });
+        match stays {
+            Some(stays) => self.bring_forward(stays),
+            None => self.close(event_loop, id),
+        }
+    }
+
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        if let Some(mut runner) = self.live.remove(&id) {
+        for id in self.family.with_owned(id).into_iter().rev() {
+            let blocked = self.family.blocked_by(id);
+            self.family.remove(id);
+            // It can have another dialog.
+            let freed = blocked.filter(|&owner| self.family.dialog_over(owner).is_none());
+            if let Some(freed) = freed {
+                // Before the window goes, or the system activates another app.
+                self.set_enabled(freed, true);
+            }
             if self.pointer_owner == Some(id) {
                 self.pointer_owner = None;
             }
-            runner.shutdown();
+            if self.front == Some(id) {
+                self.front = blocked;
+            }
+            if let Some(mut runner) = self.live.remove(&id) {
+                runner.shutdown();
+                for (app, config) in runner.take_requests() {
+                    self.request(app, config, Some(id));
+                }
+            }
+            if let Some(freed) = freed {
+                self.bring_forward(freed);
+            }
+        }
+        if self.live.is_empty() && self.pending.is_empty() {
+            event_loop.exit();
+        }
+    }
+
+    /// Open what the apps asked for. A new window can ask for the next one.
+    fn open_requested(&mut self, event_loop: &ActiveEventLoop) {
+        loop {
+            for (&id, runner) in &mut self.live {
+                for (app, config) in runner.take_requests() {
+                    let runner = Runner::new(app, config, self.wake.clone());
+                    self.pending.push((runner, Some(id)));
+                }
+            }
+            if self.pending.is_empty() {
+                break;
+            }
+            for (runner, opener) in std::mem::take(&mut self.pending) {
+                if let Err(error) = self.open(event_loop, runner, opener) {
+                    eprintln!("[warn] could not open a window: {error}");
+                }
+            }
         }
         if self.live.is_empty() {
             event_loop.exit();
+        }
+    }
+
+    /// Tell the window in front what the user started the app with.
+    fn deliver_starts(&mut self) {
+        let starts = std::mem::take(&mut *self.starts.lock().unwrap());
+        let front = self.front.or_else(|| self.family.first());
+        let Some(front) = front.map(|id| self.family.root(id)) else {
+            return;
+        };
+        for start in starts {
+            if let Some(runner) = self.live.get_mut(&front) {
+                runner.bring_forward();
+                runner.launch(start);
+            }
+        }
+    }
+
+    /// Whether a dialog keeps the window from getting the event.
+    fn keep_from(&self, id: WindowId, event: &WindowEvent) -> bool {
+        let Some(dialog) = self.family.dialog_over(id) else {
+            return false;
+        };
+        match event {
+            WindowEvent::MouseInput { state, .. } => {
+                if *state == ElementState::Pressed {
+                    self.bring_forward(dialog);
+                }
+                true
+            }
+            WindowEvent::Focused(true) => {
+                self.bring_forward(dialog);
+                false
+            }
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Ime(_)
+            | WindowEvent::Touch(_)
+            | WindowEvent::HoveredFile(_)
+            | WindowEvent::DroppedFile(_) => true,
+            _ => false,
         }
     }
 }
@@ -71,10 +242,8 @@ impl ApplicationHandler for WindowGroup {
                 runner.resume_surface();
             }
         }
-        for mut runner in self.pending.drain(..) {
-            runner.open(event_loop);
-            let id = runner.window.as_ref().expect("window opened").id();
-            self.live.insert(id, runner);
+        for (runner, opener) in std::mem::take(&mut self.pending) {
+            (self.open(event_loop, runner, opener)).expect("failed to create winit window");
         }
         if self.live.is_empty() {
             event_loop.exit();
@@ -82,12 +251,13 @@ impl ApplicationHandler for WindowGroup {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.suspended {
-            if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed)
-                && self.live.contains_key(&id)
-            {
-                self.close(event_loop, id);
-            }
+        match event {
+            WindowEvent::CloseRequested => return self.close_requested(event_loop, id),
+            WindowEvent::Destroyed => return self.close(event_loop, id),
+            WindowEvent::Focused(true) => self.front = Some(id),
+            _ => {}
+        }
+        if self.suspended || self.keep_from(id, &event) {
             return;
         }
         let Some(runner) = self.live.get_mut(&id) else {
@@ -137,12 +307,15 @@ impl ApplicationHandler for WindowGroup {
         }
         run_due_timers(Instant::now());
         let mut closing = Vec::new();
+        let mut files_over = false;
         for (&id, runner) in &mut self.live {
             #[cfg(feature = "renderer-perf")]
             if runner.performance.as_ref().is_some_and(|p| p.complete()) {
                 closing.push(id);
                 continue;
             }
+            runner.update_files();
+            files_over |= runner.files.is_over();
             runner.apply_requests();
             if runner.closing {
                 closing.push(id);
@@ -151,9 +324,12 @@ impl ApplicationHandler for WindowGroup {
         for id in closing {
             self.close(event_loop, id);
         }
-        event_loop.set_control_flow(
-            next_timer_deadline().map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-        );
+        self.open_requested(event_loop);
+        self.deliver_starts();
+        // Nothing reports how files move over a window, so look again.
+        let look_again = files_over.then(|| Instant::now() + Duration::from_millis(16));
+        let deadline = next_timer_deadline().into_iter().chain(look_again).min();
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {

@@ -14,6 +14,8 @@ pub struct RecordingPlatform {
     pub redraws: usize,
     pub ime: Vec<ImeCommand>,
     pub window: Vec<WindowCommand>,
+    pub opened: Vec<OpenTarget>,
+    pub windows: Vec<NewWindow>,
     pub drags: Vec<PendingDrag>,
     /// What assistive technology asks for before the next frame.
     pub accessibility_requests: Vec<AccessibilityRequest>,
@@ -52,6 +54,12 @@ impl Platform for RecordingPlatform {
     }
     fn apply_window(&mut self, command: WindowCommand) {
         self.window.push(command);
+    }
+    fn open(&mut self, target: OpenTarget) {
+        self.opened.push(target);
+    }
+    fn open_window(&mut self, app: Box<dyn App>, config: AppConfig) {
+        self.windows.push(NewWindow { app, config });
     }
     fn start_drag(&mut self, drag: PendingDrag) {
         self.drags.push(drag);

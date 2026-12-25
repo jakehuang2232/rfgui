@@ -1,6 +1,6 @@
 // A companion page for test-browser-focus.mjs. Wait for the first presented
 // frame before replying, so a synchronous initial render cannot hide lost wakes.
-import {readFile} from 'node:fs/promises';
+import {readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 
@@ -56,6 +56,7 @@ export function assetFixture(directory) {
     }
     released = true;
     for (const reply of waiting) reply();
+    const drop = clip => checkDrop(call, evaluate, clip);
     const clip = await evaluate(`(() => {
       const {x,y} = document.querySelector("canvas").getBoundingClientRect();
       return {x,y,width:200,height:120,scale:1};
@@ -81,9 +82,51 @@ export function assetFixture(directory) {
       })()`);
       if (actual.failure || requested.length !== 4) break;
       if (String(actual.png) === '255,0,0,255' && String(actual.svg) === '0,0,255,255' &&
-          actual.ink && actual.text === 'Missing asset') return {requested, ...actual};
+          actual.ink && actual.text === 'Missing asset')
+        return {requested, ...actual, dropped:await drop(clip)};
     }
     throw new Error(JSON.stringify({requested, actual}));
+  }
+
+  // Chrome sends the page what a real drag from the desktop would.
+  async function checkDrop(call, evaluate, clip) {
+    const path = join(directory, 'dropped file.txt');
+    await writeFile(path, 'content');
+    const send = (type, y, files = [path]) => call('Input.dispatchDragEvent',
+      {type, x:clip.x+20, y:clip.y+y, data:{items:[], files, dragOperationsMask:1}});
+    const leaving = () => evaluate(
+      `!dispatchEvent(new Event('beforeunload', {cancelable:true}))`);
+    await evaluate(`globalThis.effects = [];
+      for (const type of ['dragover','drop']) addEventListener(type, e =>
+        effects.push([type, e.defaultPrevented, e.dataTransfer.dropEffect].join(' ')))`);
+    const free = await leaving();
+    await send('dragEnter', 20);
+    await send('dragOver', 20);
+    await send('dragOver', 140);
+    await send('drop', 140);
+    let text;
+    for (let i = 0; i < 80; i++) {
+      await pause(50);
+      text = await evaluate(`document.querySelector('#app-canvas-semantics')?.textContent`);
+      if (text.includes('content')) break;
+    }
+    const result = {text, effects:await evaluate('effects'), asks:[free, await leaving()],
+      failure:await evaluate('globalThis.failure || globalThis.lastError')};
+    const seen = result.effects;
+    if (!text.includes('dropped file.txt: content') || String(result.asks) !== 'false,true' ||
+        seen[0] !== 'dragover true none' || !seen.includes('dragover true copy') ||
+        !seen.at(-1).startsWith('drop true') || result.failure)
+      throw new Error(JSON.stringify(result));
+    // Really leave. Chrome asks first, and waits for the answer.
+    await call('Page.enable');
+    const left = call('Page.navigate', {url:'about:blank'});
+    for (let i = 0; !result.dialog && i < 40; i++) {
+      await pause(50);
+      result.dialog = await call('Page.handleJavaScriptDialog', {accept:true}).then(() => true, () => false);
+    }
+    await left;
+    if (!result.dialog) throw new Error('Chrome left without asking');
+    return result;
   }
   return {serve, check};
 }

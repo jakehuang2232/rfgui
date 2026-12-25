@@ -22,8 +22,12 @@ impl WindowHost for Host {
         self.log.borrow_mut().push("render".into());
     }
 
-    fn shutdown(&mut self, closing: bool) {
-        self.log.borrow_mut().push(format!("shutdown {closing}"));
+    fn should_close(&mut self) -> bool {
+        true
+    }
+
+    fn shutdown(&mut self) {
+        self.log.borrow_mut().push("shutdown".into());
     }
 }
 
@@ -78,5 +82,5 @@ fn closing_shuts_the_host_down_once() {
     queue.request_close();
     assert!(queue.shutdown());
     assert!(queue.shutdown());
-    assert_eq!(*log.borrow(), ["shutdown true"]);
+    assert_eq!(*log.borrow(), ["shutdown"]);
 }

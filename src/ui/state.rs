@@ -17,6 +17,9 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
+mod channel;
+pub(crate) use channel::deliver_channel_values;
+pub use channel::{UiSender, ui_channel};
 mod viewport_runtime;
 use viewport_runtime::*;
 pub(crate) use viewport_runtime::{
@@ -1954,19 +1957,25 @@ fn retire_subtree(subtree: &MemoFrame) {
 /// thread. Inside a viewport scope this only considers its own deadlines.
 pub fn next_timer_deadline() -> Option<Instant> {
     let mut earliest = None;
-    for_timer_owners(|timers| {
-        earliest = earliest.into_iter().chain(timers.next_deadline()).min();
+    for_live_runtimes(|runtime| {
+        let deadline = runtime.timers.next_deadline();
+        earliest = earliest.into_iter().chain(deadline).min();
     });
     earliest
 }
 
 /// Drive the active viewport, or all runtimes on this thread from a host loop.
-/// Timers whose owners have unmounted or been dropped are canceled.
+/// Timers whose owners have unmounted or been dropped are canceled. What other
+/// threads sent through a [`ui_channel`] arrives here as well, so call it each
+/// time the loop wakes up.
 pub fn run_due_timers(now: Instant) {
     // A host-only binding may never be mounted. Its updates still need
     // a batch boundary in the host event loop, outside any window.
     flush_host_updates();
-    for_timer_owners(|timers| timers.run_due(now));
+    for_live_runtimes(|runtime| {
+        deliver_channel_values();
+        runtime.timers.run_due(now);
+    });
 }
 
 pub(crate) fn flush_host_updates() {

@@ -1,7 +1,10 @@
 //! A platform for unit tests, offscreen rendering and any host without a
 //! window: it draws nothing by itself and keeps the clipboard in memory.
 
-use super::{AssetLoader, Clipboard, ImeCommand, Platform, PlatformInfo, WindowCommand};
+use super::{
+    AssetLoader, Clipboard, ImeCommand, OpenTarget, Platform, PlatformInfo, WindowCommand,
+};
+use crate::app::{App, AppConfig};
 use crate::style::Cursor;
 use std::sync::Arc;
 
@@ -54,6 +57,8 @@ impl Platform for HeadlessBackend {
     fn request_redraw(&mut self) {}
     fn apply_ime(&mut self, _: ImeCommand) {}
     fn apply_window(&mut self, _: WindowCommand) {}
+    fn open(&mut self, _: OpenTarget) {}
+    fn open_window(&mut self, _: Box<dyn App>, _: AppConfig) {}
 }
 
 #[cfg(test)]

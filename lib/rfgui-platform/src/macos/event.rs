@@ -1,4 +1,5 @@
 //! What one native window reports to its host, in engine types.
+use crate::instance::Start;
 use rfgui::app::WindowMode;
 use rfgui::platform::{
     Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformWheelEvent,
@@ -29,6 +30,8 @@ pub(crate) enum HostEvent {
         y: f32,
     },
     PointerLeft,
+    /// Another window takes the input from here on.
+    PointerCancelled,
     PointerButton {
         button: PlatformPointerButton,
         pressed: bool,
@@ -44,7 +47,16 @@ pub(crate) enum HostEvent {
     ImeDisabled,
     ImePreedit(PlatformImePreedit),
     ImeCommit(String),
-    FilesHovered(Vec<PathBuf>),
-    FilesHoverCancelled,
-    FilesDropped(Vec<PathBuf>),
+    /// Files from another app, at a logical position.
+    FilesOver {
+        position: (f32, f32),
+        files: Vec<PathBuf>,
+    },
+    FilesLeft,
+    /// The user handed something to the app, which this window represents.
+    Launched(Start),
+    FilesDropped {
+        position: (f32, f32),
+        files: Vec<PathBuf>,
+    },
 }

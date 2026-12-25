@@ -3,11 +3,12 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use crate::AppConfig;
+use crate::instance::{self, Start};
 #[cfg(feature = "renderer-perf")]
 use crate::performance::WindowPerformance;
 use crate::winit_key_map::winit_modifiers_to_rf;
-use rfgui::app::{App, AppEvent};
+use crate::{NativeConfig, RunConfig};
+use rfgui::app::{App, AppEvent, WindowMode, WindowRelation};
 use rfgui::platform::{
     PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
@@ -16,31 +17,51 @@ use rfgui::ui::{next_timer_deadline, run_due_timers};
 use rfgui::view::viewport::{RenderFrameResult, Viewport};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::error::OsError;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton as WinitMouseButton, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{ResizeDirection, Window, WindowId};
 #[cfg(feature = "accessibility")]
 mod accessibility;
+mod config;
+mod open;
 mod platform;
+mod pointer;
 mod windows;
+#[cfg(windows)]
+pub use config::{Backdrop, Corners, WindowConfigWindows};
+#[cfg(not(windows))]
+pub use config::{WindowConfigUnix, X11WindowType};
 pub use platform::WinitPlatform;
 pub use windows::WindowGroup;
 
 /// Run an `App` until the user closes the window.
 ///
-/// Blocks the calling thread. Returns on `WindowEvent::CloseRequested`
-/// after calling `App::on_shutdown`.
-pub fn run<A: App + 'static>(app: A, config: AppConfig) {
+/// Blocks the calling thread. Returns once the window has closed, after
+/// calling `App::on_shutdown`.
+pub fn run<A: App + 'static>(app: A, config: impl Into<NativeConfig>) {
     run_windows([(Box::new(app) as Box<dyn App>, config)]);
 }
 
 /// Run all windows on one event loop until the last one closes.
-pub fn run_windows(apps: impl IntoIterator<Item = (Box<dyn App>, AppConfig)>) {
+pub fn run_windows<C: Into<NativeConfig>>(windows: impl IntoIterator<Item = (Box<dyn App>, C)>) {
+    run_with(RunConfig::default(), windows);
+}
+
+/// Like [`run_windows`], with settings for the app as a whole.
+pub fn run_with<C: Into<NativeConfig>>(
+    config: RunConfig,
+    windows: impl IntoIterator<Item = (Box<dyn App>, C)>,
+) {
     let event_loop = EventLoop::new().expect("failed to create winit event loop");
-    let group = WindowGroup::new(&event_loop, apps);
+    let wake = event_loop.create_proxy();
+    let starts = instance::enter(&config, move || {
+        let _ = wake.send_event(());
+    });
+    let Some(starts) = starts else { return };
+    let group = WindowGroup::with_starts(&event_loop, windows, starts);
     run_group(event_loop, group);
 }
 
@@ -56,7 +77,7 @@ struct Runner {
     performance: Option<WindowPerformance>,
     /// Holds the App until the Viewport is created, then `None`.
     pending_app: Option<Box<dyn App>>,
-    config: AppConfig,
+    config: NativeConfig,
     window: Option<Arc<Window>>,
     viewport: Option<Viewport>,
     wake: EventLoopProxy<()>,
@@ -67,7 +88,10 @@ struct Runner {
     /// Whether the cursor is currently inside the window. `DeviceEvent`
     /// drag forwarding only activates when this is false.
     cursor_in_window: bool,
+    /// The edge under the cursor, which then belongs to no element.
+    edge: Option<ResizeDirection>,
     touch: crate::winit_touch::TouchDevices,
+    files: crate::winit_files::FileDrag,
     /// True while the window is occluded / in background.
     occluded: bool,
     closing: bool,
@@ -84,7 +108,7 @@ fn mouse(kind: PlatformPointerEventKind) -> PlatformPointerEvent {
 }
 
 impl Runner {
-    fn new(app: Box<dyn App>, config: AppConfig, wake: EventLoopProxy<()>) -> Self {
+    fn new(app: Box<dyn App>, config: NativeConfig, wake: EventLoopProxy<()>) -> Self {
         Self {
             #[cfg(feature = "renderer-perf")]
             performance: WindowPerformance::from_env(),
@@ -95,7 +119,9 @@ impl Runner {
             wake,
             last_mouse_logical: None,
             cursor_in_window: false,
+            edge: None,
             touch: Default::default(),
+            files: Default::default(),
             occluded: false,
             closing: false,
         }
@@ -110,14 +136,14 @@ impl Runner {
         #[cfg(feature = "accessibility")]
         window.set_visible(true);
         let mut viewport = Viewport::with_platform(platform);
-        viewport.set_wheel_config(self.config.wheel);
+        viewport.set_wheel_config(self.config.app.wheel);
         if let Some(app) = self.pending_app.take() {
             viewport.set_app(app);
         }
         viewport.set_scale_factor(window.scale_factor() as f32);
         let size = window.inner_size();
         viewport.set_size(size.width, size.height);
-        if let Some(color) = self.config.clear_color {
+        if let Some(color) = self.config.app.clear_color {
             viewport.set_clear_color(Box::new(color));
         }
         pollster::block_on(viewport.attach(window.clone()));
@@ -233,27 +259,107 @@ impl Runner {
         }
     }
 
-    fn open(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = Window::default_attributes()
-            .with_visible(!cfg!(feature = "accessibility"))
-            .with_title(&self.config.title)
-            .with_transparent(self.config.transparent)
-            .with_inner_size(LogicalSize::new(
-                self.config.initial_size.0 as f64,
-                self.config.initial_size.1 as f64,
-            ));
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .expect("failed to create winit window"),
-        );
-        self.window = Some(window);
+    fn open(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        owner: Option<&Window>,
+    ) -> Result<WindowId, OsError> {
+        let attributes = config::attributes(&self.config, owner);
+        let window = Arc::new(event_loop.create_window(attributes)?);
+        self.window = Some(window.clone());
         self.ensure_viewport(event_loop);
+        if self.config.app.mode == WindowMode::Minimized {
+            window.set_minimized(true);
+        }
+        window.request_redraw();
+        Ok(window.id())
+    }
+
+    fn bring_forward(&self) {
         if let Some(window) = &self.window {
-            window.request_redraw();
+            window.set_minimized(false);
+            window.focus_window();
+        }
+    }
+
+    fn launch(&mut self, start: Start) {
+        if let Some(viewport) = self.viewport.as_mut() {
+            viewport.dispatch_app_launch(&start.launch());
+        }
+        self.apply_requests();
+    }
+
+    /// Another window takes the input from here on.
+    fn lose_input(&mut self) {
+        self.touch = Default::default();
+        self.cursor_in_window = false;
+        if let Some(viewport) = self.viewport.as_mut() {
+            viewport.dispatch_app_pointer(&mouse(PlatformPointerEventKind::Cancel));
+            viewport.pointer_left_viewport();
+        }
+    }
+
+    /// The windows that the app asked for.
+    fn take_requests(&mut self) -> Vec<(Box<dyn App>, NativeConfig)> {
+        (self.viewport.as_mut())
+            .and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
+            .map(|platform| std::mem::take(&mut platform.windows))
+            .unwrap_or_default()
+    }
+
+    /// Resize a window without borders by its edges. Returns whether that is
+    /// what the event was for.
+    fn handle_edge(&mut self, event: &WindowEvent) -> bool {
+        if self.config.app.decorations || !self.config.app.resizable {
+            return false;
+        }
+        let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
+            return false;
+        };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let held = viewport.pressed_pointer_buttons().next().is_some();
+                let fills = window.is_maximized() || window.fullscreen().is_some();
+                let size = window.inner_size();
+                let edge = (!held && !fills)
+                    .then(|| {
+                        let size = (size.width.into(), size.height.into());
+                        crate::winit_edges::at(
+                            (position.x, position.y),
+                            size,
+                            window.scale_factor(),
+                        )
+                    })
+                    .flatten();
+                let before = std::mem::replace(&mut self.edge, edge);
+                if before == edge {
+                    return edge.is_some();
+                }
+                match edge {
+                    Some(edge) => {
+                        viewport.pointer_left_viewport();
+                        window.set_cursor(winit::window::CursorIcon::from(edge));
+                    }
+                    None => {
+                        if let Some(platform) = viewport.platform_mut::<WinitPlatform>() {
+                            platform.restore_cursor();
+                        }
+                    }
+                }
+                edge.is_some()
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let Some(edge) = self.edge else { return false };
+                if *state == ElementState::Pressed && *button == WinitMouseButton::Left {
+                    let _ = window.drag_resize_window(edge);
+                }
+                true
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.edge = None;
+                false
+            }
+            _ => false,
         }
     }
 
@@ -292,14 +398,14 @@ impl Runner {
         {
             platform.process_event(&event);
         }
+        if self.handle_edge(&event) {
+            return self.apply_requests();
+        }
         let may_change_mode = matches!(
             event,
             WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Occluded(_)
         );
         match event {
-            WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                self.closing = true;
-            }
             WindowEvent::Resized(size) => {
                 if let Some(viewport) = self.viewport.as_mut() {
                     viewport.dispatch_app_event(&AppEvent::Resized {
@@ -421,18 +527,7 @@ impl Runner {
                     platform.theme_changed(theme);
                 }
             }
-            WindowEvent::HoveredFile(path) => {
-                // winit delivers one path per event; coalesce into a single
-                // `FilesHovered` call so downstream handlers see a batch.
-                self.app_event(AppEvent::FilesHovered(vec![path]));
-            }
-            WindowEvent::HoveredFileCancelled => {
-                self.app_event(AppEvent::FilesHoverCancelled);
-            }
-            WindowEvent::DroppedFile(path) => {
-                self.app_event(AppEvent::FilesDropped(vec![path]));
-            }
-            _ => {}
+            other => self.files.event(&other),
         }
         if may_change_mode && let Some(window) = &self.window {
             let mode = crate::winit_window::mode(window);
@@ -495,11 +590,31 @@ impl Runner {
         self.apply_requests();
     }
 
+    fn should_close(&mut self) -> bool {
+        let close = (self.viewport.as_mut()).is_none_or(Viewport::app_should_close);
+        self.apply_requests();
+        close
+    }
+
+    /// Report the files over the window, where the pointer is now.
+    fn update_files(&mut self) {
+        if !self.files.has_news() {
+            return;
+        }
+        let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
+            return;
+        };
+        let position = match pointer::position(window) {
+            Some((x, y)) => viewport.physical_to_logical_point(x, y),
+            None => self.last_mouse_logical.unwrap_or_default(),
+        };
+        for report in self.files.take_reports(position) {
+            viewport.dispatch_app_file_drag(&report);
+        }
+    }
+
     fn shutdown(&mut self) {
         if let Some(viewport) = self.viewport.as_mut() {
-            if self.closing {
-                viewport.dispatch_app_event(&AppEvent::CloseRequested);
-            }
             viewport.app_on_shutdown();
         }
     }

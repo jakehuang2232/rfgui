@@ -4,6 +4,7 @@ use super::*;
 use crate::time::timers::Timers;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 thread_local! {
     // Standalone ui::render_root and hooks keep working without a host.
@@ -216,37 +217,44 @@ impl ViewportRuntime {
     pub(crate) fn timer(&self, callback: impl FnMut() + 'static) -> crate::time::timers::Timer {
         self.0.timers.register(callback)
     }
+
+    /// Lets other threads tell the host that a value waits.
+    pub(crate) fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        self.0.mailbox.set_wake(waker);
+    }
 }
 
 impl Drop for ViewportRuntime {
     fn drop(&mut self) {
         let _ = LIVE.try_with(|live| live.borrow_mut().remove(&self.0.id.0));
         self.0.closed.set(true);
+        self.0.mailbox.close();
         if ACTIVE.try_with(|_| ()).is_err() {
             return;
         }
         let _scope = self.enter();
         // Cleanup closures must observe their original globals and cannot wake another window.
         drop(self.0.redraw_callback.take());
+        drop(self.0.receivers.take());
         drop(self.0.timer_store.take());
         drop(self.0.mount_store.take());
     }
 }
 
-/// Inside a viewport, drive only its timers. Outside, keep the thread-wide host API.
+/// Inside a viewport, visit only that. Outside, keep the thread-wide host API.
 /// Snapshot weak references so a callback may destroy a later viewport.
-pub(super) fn for_timer_owners(mut visit: impl FnMut(&Timers)) {
+pub(super) fn for_live_runtimes(mut visit: impl FnMut(&RuntimeData)) {
     let current = active();
     if current.id.0 != 0 {
-        visit(&current.timers);
+        visit(&current);
         return;
     }
     let owners: Vec<_> = LIVE.with(|live| live.borrow().values().cloned().collect());
-    visit(&current.timers);
+    visit(&current);
     for owner in owners {
         if let Some(owner) = owner.upgrade().filter(|owner| !owner.closed.get()) {
             let _scope = owner.enter();
-            visit(&owner.timers);
+            visit(&owner);
         }
     }
 }
@@ -281,6 +289,9 @@ macro_rules! runtime_fields {
             asset_loader: crate::platform::AssetLoader,
             pub(super) closed: Cell<bool>,
             pub(super) timers: Timers,
+            pub(super) mailbox: Arc<super::channel::Mailbox>,
+            pub(super) receivers: super::channel::Receivers,
+            pub(super) next_channel: Cell<u64>,
             actions: RefCell<Vec<crate::ui::ViewportAction>>,
             node_commands: RefCell<Vec<crate::ui::NodeCommand>>,
             undo_requests: RefCell<Vec<UndoRequest>>,

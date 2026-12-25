@@ -7,16 +7,20 @@
 //! The core owns input and decides what a platform has to do. A host supplies
 //! a [`Platform`] for each viewport. Surface handles use wgpu's portable traits.
 
-use crate::app::WindowTheme;
+use crate::app::{App, AppConfig, WindowTheme};
 use crate::style::Cursor;
 use crate::ui::DefaultShortcut;
 use crate::view::viewport::{SemanticAction, SemanticId, SemanticNode, SemanticTree};
 use std::any::Any;
+use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
 pub(crate) mod assets;
+mod file;
 pub use assets::{AssetLoader, AssetRequest};
+pub use file::FileHandle;
 pub mod headless;
 pub mod input;
 #[cfg(any(test, feature = "renderer-test-support"))]
@@ -25,7 +29,7 @@ pub mod word_segmenter;
 
 pub use headless::{HeadlessBackend, NullClipboard};
 pub use input::{
-    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformImePreedit,
+    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformFileDrag, PlatformImePreedit,
     PlatformInputType, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
     PlatformPointerEventKind, PlatformPreeditAttribute, PlatformPreeditStyle, PlatformTextInput,
     PlatformWheelEvent, PointerType, WheelDeltaMode, WheelPhase,
@@ -115,6 +119,8 @@ pub struct PlatformInfo {
     /// The user wants less motion on the screen. The engine leaves it to the
     /// app which animations to drop.
     pub reduce_motion: bool,
+    /// Whether [`Platform::open_window`] does anything. Not in a browser.
+    pub opens_windows: bool,
 }
 
 /// What a host does for one viewport. The host hands it over with
@@ -143,12 +149,15 @@ pub trait Platform: Any {
         AssetLoader::default()
     }
 
-    /// Schedules a frame. Read once, for a new viewport.
+    /// Wakes the event loop and schedules a frame. Read once, for a new
+    /// viewport.
     ///
     /// The callback may run on any thread, also while the viewport is at
     /// work, so it must only schedule. The viewport does not repeat a call
     /// before the next frame: a window that is hidden or has no surface has
-    /// to keep the request until it can draw. Hold the window weakly.
+    /// to keep the request until it can draw. The loop wakes up even then and
+    /// calls [`run_due_timers`](crate::ui::run_due_timers), which hands over
+    /// what other threads sent. Hold the window weakly.
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync>;
 
     fn clipboard(&mut self) -> &mut dyn Clipboard;
@@ -165,6 +174,16 @@ pub trait Platform: Any {
     /// into the viewport returns.
     fn apply_window(&mut self, command: WindowCommand);
 
+    /// Hand something to another app of the system. The viewport has checked
+    /// the scheme of a URL.
+    fn open(&mut self, target: OpenTarget);
+
+    /// Remember it and open the window once the call into the viewport
+    /// returns. [`AppConfig::relation`] is to the window of this platform. A
+    /// host with a single window leaves [`PlatformInfo::opens_windows`] off
+    /// and drops the app.
+    fn open_window(&mut self, app: Box<dyn App>, config: AppConfig);
+
     fn start_drag(&mut self, _drag: PendingDrag) {}
 
     /// The way to this system's assistive technology, if it has one.
@@ -179,10 +198,42 @@ pub trait Platform: Any {
     }
 }
 
+/// Something that another app opens, the one the user chose for its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// A page, a mail address or whatever else has a scheme, such as
+    /// `https:` or `mailto:`. One that points at a file or at code of the page
+    /// is refused, as a URL may come from someone else than the user.
+    Url(String),
+    /// A file or folder, as if double-clicked. That also starts programs.
+    /// Browsers cannot do this.
+    File(PathBuf),
+    /// Show the file in its folder, in Finder, Explorer or the like.
+    /// Browsers cannot do this.
+    Reveal(PathBuf),
+}
+
+impl OpenTarget {
+    pub(crate) fn is_allowed(&self) -> bool {
+        let Self::Url(url) = self else { return true };
+        let Some((scheme, _)) = url.split_once(':') else {
+            return false;
+        };
+        // A single letter is the drive of a Windows path.
+        scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (scheme.chars()).all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && !["file", "javascript", "data", "blob", "vbscript"]
+                .iter()
+                .any(|refused| scheme.eq_ignore_ascii_case(refused))
+    }
+}
+
 /// Host window lifecycle action requested by a handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowCommand {
-    /// Close the host window.
+    /// Close the host window, without asking
+    /// [`App::should_close`](crate::app::App::should_close).
     Close,
     /// Minimize the host window.
     Minimize,
@@ -194,6 +245,33 @@ pub enum WindowCommand {
     SetFullscreen(bool),
     /// Replace the host window title.
     SetTitle(String),
+    /// Let the held button move the window, as on a title bar. The pointer
+    /// belongs to the system from then on, so elements see it cancelled.
+    StartMove,
+    /// Do what a double-click on a title bar does: usually maximize or restore
+    /// the window, though macOS lets the user choose.
+    TitleBarDoubleClick,
+}
+
+/// A window to open, as a handler asked for it.
+pub struct NewWindow {
+    pub app: Box<dyn App>,
+    pub config: AppConfig,
+}
+
+impl fmt::Debug for NewWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("NewWindow").field(&self.config).finish()
+    }
+}
+
+/// Runs with the platform of the viewport that a handler belongs to.
+pub struct PlatformCall(pub(crate) Box<dyn FnOnce(&mut dyn Any)>);
+
+impl fmt::Debug for PlatformCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PlatformCall")
+    }
 }
 
 /// IME control action.
@@ -226,9 +304,12 @@ pub(crate) struct PlatformRequests {
     pub cursor: Option<Cursor>,
     pub clipboard_write: Option<String>,
     pub request_redraw: bool,
-    /// In dispatch order, as are the two below.
+    /// In dispatch order, as are the lists below.
     pub window_commands: Vec<WindowCommand>,
     pub ime_commands: Vec<ImeCommand>,
+    pub open: Vec<OpenTarget>,
+    pub windows: Vec<NewWindow>,
+    pub calls: Vec<PlatformCall>,
     pub pending_drags: Vec<PendingDrag>,
     /// Read the clipboard and dispatch a [`crate::ui::PasteEvent`].
     pub request_paste: bool,

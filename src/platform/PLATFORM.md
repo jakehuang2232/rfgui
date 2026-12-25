@@ -63,7 +63,10 @@ Host 為每個視窗實作一個 [`Platform`](mod.rs)，建立 Viewport 時交�
 
 ```rust
 use rfgui::{
-    platform::{Clipboard, ImeCommand, NullClipboard, Platform, PlatformInfo, WindowCommand},
+    app::{App, AppConfig},
+    platform::{
+        Clipboard, ImeCommand, NullClipboard, OpenTarget, Platform, PlatformInfo, WindowCommand,
+    },
     style::Cursor,
     view::Viewport,
 };
@@ -78,7 +81,7 @@ impl Platform for MyPlatform {
         PlatformInfo::default()
     }
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
-        Arc::new(|| { /* 排一幀 */ })
+        Arc::new(|| { /* 喚醒事件迴圈並排一幀 */ })
     }
     fn clipboard(&mut self) -> &mut dyn Clipboard {
         &mut self.clipboard
@@ -87,6 +90,8 @@ impl Platform for MyPlatform {
     fn request_redraw(&mut self) { /* 排一幀 */ }
     fn apply_ime(&mut self, _: ImeCommand) {}
     fn apply_window(&mut self, _: WindowCommand) {}
+    fn open(&mut self, _: OpenTarget) {}
+    fn open_window(&mut self, _: Box<dyn App>, _: AppConfig) {}
 }
 
 let mut view = Viewport::with_platform(MyPlatform {
@@ -105,7 +110,7 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 
 | 類別 | 內容 | 平台要做的事 | 元件怎麼讀 |
 | --- | --- | --- | --- |
-| 系統設定 | 深淺色、減少動態效果 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
+| 系統設定 | 深淺色、減少動態效果、能不能開新視窗 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
 | 視窗狀態 | 大小、縮放、焦點、最小化／最大化／全螢幕 | 用 `dispatch_app_event` 依發生順序通知 | `use_viewport()` 的 `size()`、`scale_factor()`、`is_focused()`、`window_mode()` |
 
 - `info()` 每幀都會被呼叫，所以平台要先把值存好，不要每次重新查詢系統。
@@ -125,15 +130,18 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 
 - `dispatch_app_*`、`dispatch_platform_contact`、`pointer_left_viewport`、`render_frame` 和 `app_on_shutdown` 結束前會自動執行這段期間的要求。
 - 其他公開方法只記錄要求，例如 `set_focus`、`dispatch_semantic_action` 和 `finish_ime_session`。host 呼叫完要自己呼叫一次 `flush_platform()`。
-- 順序是游標、寫入剪貼簿、重繪、視窗命令、輸入法、拖曳，最後才讀取剪貼簿並送出貼上。空字串不觸發貼上。
+- 順序是游標、寫入剪貼簿、重繪、視窗命令、輸入法、開啟網址或檔案、開啟視窗、平台獨有的呼叫、拖曳，最後才讀取剪貼簿並送出貼上。空字串不觸發貼上。
 
 ### Platform 要遵守的事
 
 - 方法裡不可回頭呼叫 Viewport。系統同步回報的事件要先排隊，等 Viewport 的呼叫返回後再送。
-- `waker` 可能在任何執行緒、也可能在 Viewport 執行中被呼叫，只能排一幀。下一幀之前不會重複通知，所以視窗被遮住或沒有 surface 時要記住這次要求，恢復後補畫。
+- `waker` 可能在任何執行緒、也可能在 Viewport 執行中被呼叫，只能喚醒事件迴圈並排一幀。下一幀之前不會重複通知，所以視窗被遮住或沒有 surface 時要記住這次要求，恢復後補畫。即使還不能畫，也要喚醒迴圈並呼叫 `ui::run_due_timers(now)`，背景執行緒的結果才送得到。
 - `request_redraw` 只在 Viewport 所在的執行緒呼叫。
-- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗。
-- 計時器由 host 以 `ui::next_timer_deadline()` 和 `ui::run_due_timers(now)` 驅動，整個執行緒共用。之後對每個 Viewport 呼叫一次 `flush_platform()`。
+- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗，不要再問 App。
+- `open_window` 也一樣先記下來。設定裡的 `relation` 是相對於這個 Platform 的視窗。只有一個視窗的 host 讓 `PlatformInfo::opens_windows` 保持 `false`，直接丟掉收到的 App。
+- `StartMove` 之後由系統接手指標，Viewport 會自己取消元件的按壓，平台不必通知。
+- `open` 收到的網址已檢查過開頭。`file:`、`javascript:`、`data:` 等會讀取本機檔案或執行程式碼的網址，核心會直接拒絕。
+- 計時器由 host 以 `ui::next_timer_deadline()` 和 `ui::run_due_timers(now)` 驅動，整個執行緒共用。`run_due_timers` 也會交付 `ui_channel` 的內容，每次喚醒都要呼叫。之後對每個 Viewport 呼叫一次 `flush_platform()`。
 
 ### 無障礙
 
@@ -150,6 +158,80 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 - `SemanticTree` 附有 `logical_size()` 和 `scale_factor()`，可換算成系統座標。
 - 視窗焦點、按鍵等系統專屬的通知不經過核心，由 host 直接交給平台型別。
 
+### 關閉、背景工作、開啟與拖放檔案
+
+| 功能 | App 或元件的寫法 |
+| --- | --- |
+| 關閉前詢問 | 實作 `App::should_close`，回傳 `false` 就留下。詢問完再送出 `WindowCommand::Close` |
+| 背景執行緒回報 | 在事件或計時器裡呼叫 `ui_channel(\|value\| ...)`，把得到的 `UiSender` 交給背景執行緒。接收的函式留在 UI 執行緒，可以直接改 `State` |
+| 開啟網址或檔案 | `event.meta.viewport().open(OpenTarget::Url(..))`，另有 `File` 和 `Reveal`（在檔案管理程式中顯示） |
+| 接收拖來的檔案 | `on_drag_over` 裡呼叫 `accept`，`on_drop` 裡從 `event.data.files()` 取得 `FileHandle`。整個視窗都要接收時，寫在最外層元件 |
+
+`FileHandle::read` 不會卡住畫面，讀完才呼叫接收的函式。`path()` 在瀏覽器回傳 `None`。視窗關閉後送來的結果會被丟棄，`UiSender::is_closed` 可以讓背景工作提早停止。
+
+各系統的差異：
+
+| 系統 | 差異 |
+| --- | --- |
+| macOS | 關閉按鈕、Cmd+Q 和登出都會詢問，拒絕的視窗會移到最前面 |
+| Windows、X11 | winit 不提供拖曳位置，所以拖曳期間約每 16 ms 查詢一次。winit 也不讓程式決定游標，不接受的位置仍顯示可放下 |
+| Wayland | winit 不送出檔案拖放事件 |
+| Linux、BSD | 使用 `xdg-open`。`Reveal` 先試 `org.freedesktop.FileManager1`，沒有時開啟所在的資料夾 |
+| 瀏覽器 | 離開時只能顯示瀏覽器自己的詢問。只能開啟網址，而且要在點擊或按鍵之後。放下之前不知道檔名。分頁隱藏時，背景結果等到重新顯示才送達 |
+
+### 開啟視窗
+
+App 和元件用同一個方法開新視窗，事件處理完才真的開啟。每個視窗有自己的 App 與 Viewport，彼此不共用狀態。
+
+```rust,ignore
+// 各系統共用
+event.meta.viewport().open_window(Settings::new(), AppConfig {
+    title: "偏好設定".into(),
+    relation: WindowRelation::Dialog,
+    ..Default::default()
+});
+
+// 平台獨有。在 App 裡則用 ctx.viewport.platform_mut::<PlatformMacOS>()
+event.meta.viewport().with_platform(|mac: &mut PlatformMacOS| {
+    mac.open_window(Palette::new(), WindowConfigMacOS {
+        app: AppConfig { title: "色彩".into(), ..Default::default() },
+        panel: true,
+        ..Default::default()
+    });
+});
+```
+
+`run`、`run_windows` 和 `run_with` 的第一批視窗也接受平台獨有的設定。
+
+| 型別 | 獨有的設定 |
+| --- | --- |
+| `WindowConfigMacOS` | 標題列透明、隱藏標題、內容延伸到標題列、紅黃綠按鈕的位置與顯示、毛玻璃背景、面板、分頁、陰影、「文件已編輯」標記 |
+| `WindowConfigWindows` | Mica 與壓克力背景、圓角、邊框與標題列顏色、工作列圖示、不顯示在工作列、無邊框時的陰影 |
+| `WindowConfigUnix` | 應用程式識別名稱、X11 視窗類型 |
+| `WindowConfigWeb` | canvas 的 id、是否攔截瀏覽器預設行為。瀏覽器不能開新視窗，只在主控台顯示警告 |
+
+`AppConfig::relation` 決定新視窗和開啟它的視窗之間的關係。
+
+| 關係 | macOS | Windows | Linux、BSD |
+| --- | --- | --- | --- |
+| `Attached` | 疊在上面，跟著移動、最小化與關閉 | 疊在上面，跟著最小化與關閉 | 跟著關閉，不保證疊在上面 |
+| `Dialog` | 同上，主視窗不接受操作 | 同上，主視窗不接受操作 | 主視窗的內容不接受操作，標題列仍可使用 |
+
+使用者關閉主視窗時，也會詢問附屬視窗的 App，任何一個拒絕就全部留下。
+
+沒有邊框的視窗（`decorations: false`）仍可從邊緣調整大小。標題列用元件庫的 `TitleBar` 包住要當成標題列的內容，可以拖動視窗與雙擊縮放，裡面的按鈕照常使用。自己做時送出 `WindowCommand::StartMove` 和 `WindowCommand::TitleBarDoubleClick`。
+
+### 多開與留在 Dock
+
+`run_with` 的 `RunConfig` 決定整個程式的行為。預設每次啟動各自獨立，關閉最後一個視窗就結束。
+
+| 設定 | 作用 |
+| --- | --- |
+| `single_instance` | 給一個不會和其他 App 重複的名稱，每位使用者只保留一份。再次啟動時，把參數與檔案交給正在執行的那份，然後從 `run_with` 返回 |
+| `stay_in_dock` | 只有 macOS 使用。關閉最後一個視窗後留在 Dock，並提供點擊圖示時要開啟的視窗 |
+
+App 實作 `on_launch` 接收參數與檔案。第一次啟動有參數時、再次啟動時，以及在 macOS 上用這個 App 開啟檔案或網址時，由最前面的視窗收到。參數裡存在的檔案會一併放進 `files`。macOS 要在 `Info.plist` 登記能開啟的檔案類型或網址，系統才會送來。Wayland 不讓程式把自己的視窗移到最前面。
+
 ### 單一輸入入口
 
 每種輸入只呼叫一個方法。Viewport 會先通知 App，再執行內建行為。
@@ -161,6 +243,9 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 | 按鍵 | `dispatch_app_key` | 判斷這個按鍵會打出什麼文字。複製、剪下、貼上和文字輸入由 Viewport 處理 |
 | 輸入法 | `dispatch_app_ime_preedit`、`dispatch_app_ime_commit` | 沒有組字也可以送 commit，例如表情符號面板 |
 | 觸控 | `dispatch_platform_contact` | 送出每一指 |
+| 從其他 App 拖來的檔案 | `dispatch_app_file_drag` | 進入與移動送 `Over`，離開送 `Leave`，放開送 `Drop`，都要附上全部檔案。回傳值是放開後的作用，`None` 代表沒有元件接受，用它決定游標 |
+| 啟動時的參數與檔案，或稍後交給程式的檔案 | `dispatch_app_launch` | 只送給一個視窗，並把它移到最前面 |
+| 使用者要關閉視窗 | `app_should_close` | 回傳 `true` 才關閉，之後呼叫 `app_on_shutdown`。結束整個程式時先問完所有視窗，任何一個拒絕就全部保留 |
 | 尺寸、焦點與其他視窗事件 | `dispatch_app_event` | 尺寸、縮放、模式和焦點會先套用到 Viewport 再通知 App |
 
 滑鼠移動只保留最新一筆，在下一幀開始或下一個其他事件之前送出。修飾鍵用 `set_modifiers` 更新，要在按鍵和滾輪之前。取得焦點時先送 `HostFocus(true)` 再送修飾鍵。
@@ -180,7 +265,7 @@ cargo test --locked -p rfgui-platform --features accessibility
 
 ## F10.6 平台驗收
 
-使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字。
+使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從桌面拖入檔案，確認內容讀得到，以及離開頁面時 Chrome 會先詢問。
 
 ```sh
 cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation --example browser_assets
@@ -243,7 +328,7 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 
 ### 原生非同步資源
 
-macOS 的 `waker` 設定重繪旗標並喚醒主執行緒的 run loop。以下適用於使用 winit 的系統。自訂 host 先建立 `EventLoop<()>`，再用 `WindowGroup::new(&event_loop, apps)` 建立視窗群組，最後以同一個事件迴圈執行 `run_app`。建構時只建立一次 `EventLoopProxy`，每個視窗各持有一份副本。資源載入完成時，載入執行緒透過該視窗的 `waker` 設定重繪旗標並喚醒事件迴圈，由主執行緒呼叫 `Window::request_redraw`。使用 `run` 或 `run_windows` 時由 runner 自動處理。
+macOS 的 `waker` 設定重繪旗標並喚醒主執行緒的 run loop。以下適用於使用 winit 的系統。自訂 host 先建立 `EventLoop<()>`，再用 `WindowGroup::new(&event_loop, apps)` 建立視窗群組，最後以同一個事件迴圈執行 `run_app`。這樣建立的群組不處理 `on_launch` 與多開。建構時只建立一次 `EventLoopProxy`，每個視窗各持有一份副本。資源載入完成時，載入執行緒透過該視窗的 `waker` 設定重繪旗標並喚醒事件迴圈，由主執行緒呼叫 `Window::request_redraw`。使用 `run` 或 `run_windows` 時由 runner 自動處理。
 
 ### 輸入與生命週期
 

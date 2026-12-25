@@ -1,27 +1,32 @@
 //! The application object and the loop that drives every window.
+use super::event::HostEvent;
+use super::host;
 use super::menu;
 use super::panic;
 use super::window::MacWindow;
+use crate::instance::{Start, Starts};
+use crate::{DockWindow, RunConfig};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent,
-    NSEventModifierFlags, NSEventType, NSResponder, NSRunningApplication,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType, NSResponder,
+    NSRunningApplication,
 };
 use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver,
     CFRunLoopTimer, kCFRunLoopCommonModes,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSString, NSURL,
+    NSUserDefaults,
+};
 use rfgui::time::Instant;
 use rfgui::ui::{next_timer_deadline, run_due_timers};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
-
-/// Creates and connects the windows once AppKit has finished launching.
-type Open = Box<dyn FnOnce(MainThreadMarker) -> Vec<Rc<MacWindow>>>;
 
 /// Practically never. The timer is rescheduled instead of created again.
 const FAR_FUTURE: f64 = 1e10;
@@ -49,7 +54,8 @@ define_class!(
 );
 
 struct LoopState {
-    open: Cell<Option<Open>>,
+    dock_window: RefCell<Option<DockWindow>>,
+    starts: Starts,
     windows: RefCell<Vec<Rc<MacWindow>>>,
     timer: RefCell<Option<CFRetained<CFRunLoopTimer>>>,
     launched: Cell<bool>,
@@ -80,7 +86,48 @@ define_class!(
             self.launch();
         }
 
-        // Cmd+Q and logging out end the process without returning from `run`.
+        // A click on the Dock icon, or another start of the bundle. AppKit
+        // itself brings back a window that is minimized.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+            if self.ivars().windows.borrow().is_empty() {
+                self.open_dock_window();
+            }
+            true
+        }
+
+        // Files and URLs that the bundle says it can open.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            let mut start = Start {
+                working_dir: std::env::current_dir().unwrap_or_default(),
+                ..Default::default()
+            };
+            for url in urls {
+                if let Some(path) = url.isFileURL().then(|| url.to_file_path()).flatten() {
+                    start.files.push(path);
+                } else if let Some(url) = url.absoluteString() {
+                    start.args.push(url.to_string().into());
+                }
+            }
+            self.ivars().starts.lock().unwrap().push(start);
+            wake();
+        }
+
+        // Cmd+Q and logging out ask every window before any of them closes.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            let windows = self.ivars().windows.borrow().clone();
+            match windows.iter().find(|open| !open.queue().should_close()) {
+                Some(stays) => {
+                    stays.bring_forward();
+                    NSApplicationTerminateReply::TerminateCancel
+                }
+                None => NSApplicationTerminateReply::TerminateNow,
+            }
+        }
+
+        // It ends the process without returning from `run`.
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             self.shutdown();
@@ -94,9 +141,10 @@ define_class!(
 );
 
 impl AppDelegate {
-    fn new(mtm: MainThreadMarker, open: Open) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, config: RunConfig, starts: Starts) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(LoopState {
-            open: Cell::new(Some(open)),
+            dock_window: RefCell::new(config.stay_in_dock),
+            starts,
             windows: RefCell::default(),
             timer: RefCell::default(),
             launched: Cell::new(false),
@@ -114,18 +162,61 @@ impl AppDelegate {
         {
             app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         }
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
-        if let Some(open) = self.ivars().open.take()
-            && let Some(windows) = panic::guard(|| open(mtm))
-        {
-            for window in &windows {
-                window.show();
-            }
-            *self.ivars().windows.borrow_mut() = windows;
-        }
+        activate(&app);
         self.ivars().launched.set(true);
+        self.open_requested();
         wake();
+    }
+
+    fn open_requested(&self) {
+        for window in host::open_requested(self.mtm()) {
+            self.ivars().windows.borrow_mut().push(window.clone());
+            window.show();
+        }
+    }
+
+    fn open_dock_window(&self) {
+        let window = (self.ivars().dock_window.borrow_mut().as_mut())
+            .and_then(|window| panic::guard(|| window()));
+        if let Some((app, config)) = window {
+            host::request_open(app, config, None);
+            wake();
+        }
+    }
+
+    /// Tell the window in front what the user started the app with.
+    fn deliver_starts(&self) {
+        let state = self.ivars();
+        if state.starts.lock().unwrap().is_empty() {
+            return;
+        }
+        let Some(front) = self.front_window() else {
+            // The starts wait for the window.
+            if !host::has_requests() {
+                self.open_dock_window();
+            }
+            return;
+        };
+        let starts = std::mem::take(&mut *state.starts.lock().unwrap());
+        activate(&NSApplication::sharedApplication(self.mtm()));
+        front.bring_forward();
+        for start in starts {
+            front.queue().push(HostEvent::Launched(start));
+        }
+    }
+
+    /// The front one of those that belong to no other.
+    fn front_window(&self) -> Option<Rc<MacWindow>> {
+        let windows = self.ivars().windows.borrow();
+        let order = NSApplication::sharedApplication(self.mtm()).orderedWindows();
+        let mut front = (order.iter())
+            .find_map(|native| windows.iter().find(|window| *window.native() == *native))
+            .or(windows.first())?
+            .clone();
+        while let Some(owner) = front.owner() {
+            front = owner;
+        }
+        Some(front)
     }
 
     /// Runs each time the loop is about to sleep, including while AppKit
@@ -136,12 +227,25 @@ impl AppDelegate {
             return;
         }
         panic::guard(|| run_due_timers(Instant::now()));
+        self.deliver_starts();
         let windows = state.windows.borrow().clone();
         for window in &windows {
             window.queue().flush();
             window.queue().render_if_needed();
         }
+        // Before the check for the last window, which may have asked for another.
+        self.open_requested();
+        let windows = state.windows.borrow().clone();
+        // A window comes after its owner, so that this reaches all below it.
         for window in &windows {
+            if window
+                .owner()
+                .is_some_and(|owner| owner.queue().is_closing())
+            {
+                window.queue().request_close();
+            }
+        }
+        for window in windows.iter().rev() {
             if window.queue().is_closing() && window.queue().shutdown() {
                 state
                     .windows
@@ -150,7 +254,10 @@ impl AppDelegate {
                 window.close();
             }
         }
-        if panic::pending() || state.windows.borrow().is_empty() {
+        let over = state.windows.borrow().is_empty()
+            && state.dock_window.borrow().is_none()
+            && !host::has_requests();
+        if panic::pending() || over {
             stop(&NSApplication::sharedApplication(self.mtm()));
             return;
         }
@@ -163,7 +270,7 @@ impl AppDelegate {
             timer.set_next_fire_date(CFAbsoluteTimeGetCurrent() + delay);
         }
         // A frame can ask for the next one, as animations do.
-        if windows.iter().any(|window| window.queue().needs_frame()) {
+        if host::has_requests() || windows.iter().any(|window| window.queue().needs_frame()) {
             wake();
         }
     }
@@ -175,7 +282,13 @@ impl AppDelegate {
     }
 }
 
-fn wake() {
+fn activate(app: &NSApplication) {
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}
+
+/// Any thread may call this.
+pub(super) fn wake() {
     if let Some(main) = CFRunLoop::main() {
         main.wake_up();
     }
@@ -214,12 +327,19 @@ unsafe extern "C-unwind" fn timer_fired(_timer: *mut CFRunLoopTimer, _info: *mut
 }
 
 /// Run until every window has closed. Must be called on the main thread.
-pub(super) fn run(open: Open) {
+pub(super) fn run(config: RunConfig, starts: Starts) {
     let mtm = MainThreadMarker::new().expect("AppKit only runs on the main thread");
+    // AppKit would open arguments as files. They are among the starts already.
+    let (key, value) = ("NSTreatUnknownArgumentsAsOpen", "NO");
+    let defaults = NSDictionary::from_slices(
+        &[&*NSString::from_str(key)],
+        &[NSString::from_str(value).as_ref()],
+    );
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
     // Creates the shared application as our subclass.
     let app: Retained<NSApplication> =
         unsafe { msg_send![RfguiApplication::class(), sharedApplication] };
-    let delegate = AppDelegate::new(mtm, open);
+    let delegate = AppDelegate::new(mtm, config, starts);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     let main = CFRunLoop::main().expect("the main thread has a run loop");

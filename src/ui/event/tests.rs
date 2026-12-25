@@ -82,9 +82,9 @@ fn data_transfer_round_trips_text_and_files() {
     use std::path::PathBuf;
     let mut dt = DataTransfer::new();
     dt.set_text("hello");
-    dt.add(DragPayload::Files(vec![PathBuf::from("/tmp/a.txt")]));
+    dt.add(DragPayload::Files(vec![PathBuf::from("/tmp/a.txt").into()]));
     assert_eq!(dt.text().as_deref(), Some("hello"));
-    assert_eq!(dt.files().unwrap(), vec![PathBuf::from("/tmp/a.txt")]);
+    assert_eq!(dt.files().unwrap()[0].path(), Some("/tmp/a.txt".as_ref()));
     assert_eq!(dt.items().len(), 2);
 }
 

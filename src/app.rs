@@ -19,6 +19,9 @@ use crate::platform::{
 use crate::ui::RsxNode;
 use crate::view::viewport::ViewportControl;
 
+mod window;
+pub use window::{AppConfig, Launch, WindowIcon, WindowRelation};
+
 /// Light or dark, as the user set it for the system. Read it with
 /// [`use_platform`](crate::ui::use_platform). Apps typically use this to
 /// re-pick a colour palette.
@@ -87,19 +90,9 @@ pub enum AppEvent {
     ///
     /// [`Platform::info`]: crate::platform::Platform::info
     PlatformChanged(PlatformInfo),
-    /// File drag-and-drop hover started over the host surface. Paths
-    /// preview the payload so the app can highlight the drop target.
-    FilesHovered(Vec<std::path::PathBuf>),
-    /// Drag-hover ended without a drop.
-    FilesHoverCancelled,
-    /// Files were dropped on the host surface.
-    FilesDropped(Vec<std::path::PathBuf>),
     /// Host window or canvas gained or lost focus. The viewport suspends
     /// or restores element focus before delivering this to the app.
     HostFocus(bool),
-    /// Host is about to shut down; last chance for the `App` to persist
-    /// state.
-    CloseRequested,
 }
 
 /// View into the world that `App` methods are allowed to mutate.
@@ -111,11 +104,6 @@ pub struct AppContext<'a> {
     pub viewport: ViewportControl<'a>,
 }
 
-/// Configuration the runner uses to stand up its host window.
-///
-/// Kept small and data-only on purpose — new fields get added here rather
-/// than becoming trait methods, so existing `App` implementations stay
-/// source-compatible when a new option appears.
 /// Wheel / trackpad input normalization parameters.
 ///
 /// Host wheel events come in two shapes: discrete mouse "line" ticks and
@@ -169,8 +157,25 @@ pub trait App {
     /// preloading, …) go here.
     fn on_ready(&mut self, _ctx: &mut AppContext<'_>) {}
 
-    /// Called when the runner is about to exit. Return value is currently
-    /// unused; reserved for future "request shutdown cancellation" semantics.
+    /// The user started the app with files or arguments, opened a file with it
+    /// while it runs, or started it again where only one may run. One window
+    /// gets this, the one in front.
+    fn on_launch(&mut self, _launch: &Launch, _ctx: &mut AppContext<'_>) {}
+
+    /// The user wants to close the window or quit. Return `false` to stay,
+    /// for example after setting state that shows a question about unsaved
+    /// changes, and send
+    /// [`WindowCommand::Close`](crate::platform::WindowCommand::Close) once
+    /// that is settled, which does not ask again.
+    ///
+    /// Quitting asks the app of every window, and one that stays keeps them
+    /// all. Closing a window also asks those that belong to it. A browser only shows a question of its own.
+    fn should_close(&mut self, _ctx: &mut AppContext<'_>) -> bool {
+        true
+    }
+
+    /// The window is about to close. This is the last chance to save, and
+    /// cannot be refused.
     fn on_shutdown(&mut self, _ctx: &mut AppContext<'_>) {}
 }
 

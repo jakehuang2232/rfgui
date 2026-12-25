@@ -1,14 +1,16 @@
 //! Browser adapters for a canvas host.
 mod canvas;
+pub(crate) mod files;
 mod resources;
 mod semantics;
 mod settings;
 
 pub use canvas::WebCanvasSurfaceTarget;
 pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from_url};
+use rfgui::app::{App, AppConfig};
 use rfgui::platform::{
-    Accessibility, AssetLoader, Clipboard, ImeCommand, NullClipboard, Platform, PlatformInfo,
-    WindowCommand,
+    Accessibility, AssetLoader, Clipboard, ImeCommand, NullClipboard, OpenTarget, Platform,
+    PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
@@ -84,6 +86,36 @@ impl Clipboard for WebClipboard {
     fn set(&mut self, text: &str) {
         self.text.set(text);
         self.written = Some(text.to_owned());
+    }
+}
+
+/// The canvas that an app draws on. Any [`AppConfig`] converts into one with
+/// the defaults. Of the shared settings only the title, transparency, colors
+/// and the wheel mean something in a page.
+#[derive(Debug, Clone)]
+pub struct WindowConfigWeb {
+    pub app: AppConfig,
+    /// The `id` of the canvas element. The app adds one to the page if there
+    /// is none.
+    pub canvas: String,
+    /// Whether the browser leaves keys, the wheel and the context menu to the
+    /// app while the canvas has them.
+    pub prevent_default: bool,
+}
+
+impl Default for WindowConfigWeb {
+    fn default() -> Self {
+        AppConfig::default().into()
+    }
+}
+
+impl From<AppConfig> for WindowConfigWeb {
+    fn from(app: AppConfig) -> Self {
+        Self {
+            app,
+            canvas: String::from("app-canvas"),
+            prevent_default: true,
+        }
     }
 }
 
@@ -163,6 +195,28 @@ impl Platform for PlatformWeb {
 
     /// A page has no window of its own to change.
     fn apply_window(&mut self, _: WindowCommand) {}
+
+    /// Browsers allow this shortly after a click or key press.
+    fn open_window(&mut self, _app: Box<dyn App>, config: AppConfig) {
+        let title = config.title;
+        web_sys::console::warn_1(&format!("a page cannot open the window {title:?}").into());
+    }
+
+    fn open(&mut self, target: OpenTarget) {
+        let OpenTarget::Url(url) = &target else {
+            web_sys::console::warn_1(&format!("a page cannot open {target:?}").into());
+            return;
+        };
+        let scheme = url.split(':').next().unwrap_or_default();
+        let is_page = ["http", "https"]
+            .iter()
+            .any(|page| scheme.eq_ignore_ascii_case(page));
+        // Anything else, such as mail, starts another app and leaves the page.
+        let place = if is_page { "_blank" } else { "_self" };
+        if let Some(window) = web_sys::window() {
+            let _ = window.open_with_url_and_target_and_features(url, place, "noopener");
+        }
+    }
 
     fn sends_clipboard_events(&self) -> bool {
         self.canvas.is_some()
