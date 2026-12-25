@@ -65,6 +65,16 @@ define_class!(
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl NSApplicationDelegate for AppDelegate {
+        // AppKit gives a bundled app without a menu an empty one after this.
+        #[unsafe(method(applicationWillFinishLaunching:))]
+        fn will_finish_launching(&self, _notification: &NSNotification) {
+            let mtm = self.mtm();
+            let app = NSApplication::sharedApplication(mtm);
+            if app.mainMenu().is_none() {
+                menu::install(&app, mtm);
+            }
+        }
+
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             self.launch();
@@ -103,9 +113,6 @@ impl AppDelegate {
             .is_none()
         {
             app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        }
-        if app.mainMenu().is_none() {
-            menu::install(&app, mtm);
         }
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);

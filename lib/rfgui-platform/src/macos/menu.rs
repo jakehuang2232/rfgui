@@ -3,11 +3,16 @@
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{
+    NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSRunningApplication,
+};
 use objc2_foundation::{NSProcessInfo, NSString};
 
 pub(super) fn install(app: &NSApplication, mtm: MainThreadMarker) {
-    let name = NSProcessInfo::processInfo().processName();
+    // A bundle's name, or the name of a plain executable.
+    let name = NSRunningApplication::currentApplication()
+        .localizedName()
+        .unwrap_or_else(|| NSProcessInfo::processInfo().processName());
     let menu = NSMenu::new(mtm);
     let about = sel!(orderFrontStandardAboutPanel:);
     menu.addItem(&item(mtm, &format!("About {name}"), Some(about), ""));
