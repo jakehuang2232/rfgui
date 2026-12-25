@@ -309,3 +309,28 @@ fn a_change_beside_a_nested_list_leaves_its_rows_alone() {
     let (_, p) = profile_ui_work(|| v.run_layout_pass());
     assert!(p.measure_calls < 20, "{p:?}");
 }
+
+/// Rows and cells of a set size do not read the room they get.
+#[test]
+fn a_first_layout_measures_cells_of_a_set_size_once() {
+    let rows = 20;
+    let tree = rsx! {
+        <Element style={{layout:Layout::flex().column(),width:Length::percent(100.0),height:Length::percent(100.0)}}>
+            <Element style={{layout:Layout::flow().column().no_wrap(),width:Length::percent(100.0),flex:flex().grow(1.0)}}>
+                {(0..rows).map(|i| rsx! {
+                    <Element style={{layout:Layout::flex().row(),width:Length::percent(100.0),height:Length::px(30.0)}}>
+                        <Element style={{layout:Layout::flex().row(),width:Length::px(80.0)}}>
+                            <Text>{format!("Row {i}")}</Text>
+                        </Element>
+                    </Element>
+                }).collect::<Vec<_>>()}
+            </Element>
+        </Element>
+    };
+    let mut v = Viewport::new();
+    v.set_size(400, 300);
+    v.render_rsx(&tree).unwrap();
+    let (_, p) = profile_ui_work(|| v.run_layout_pass());
+    // A row, its cell, and its text tried and settled.
+    assert!(p.measure_calls <= rows * 4 + 6, "{p:?}");
+}

@@ -459,6 +459,7 @@ mod hover_and_style_sync_tests;
 mod layout_transition_tests;
 mod transition_measure_tests;
 mod transition_clip_tests;
+mod measure_reuse_tests;
 mod min_max_size_tests;
 mod child_clip_scope_tests;
 mod scroll_container_tests;

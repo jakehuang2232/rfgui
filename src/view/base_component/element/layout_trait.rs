@@ -170,16 +170,69 @@ impl Element {
         with_layout_place_profile(|p| p.assignment_restores += 1);
     }
 
-    /// Same early-return contract as measure, after its mandatory assignment
-    /// reset. Axis layout assigns dimensions again during placement.
+    /// Whether measuring this at `constraints` would leave everything as it
+    /// is, but for the assignment `measure` resets first. Axis layout assigns
+    /// dimensions again during placement.
+    ///
+    /// For an `Element` of the tree. One inside another host is measured
+    /// whenever its constraints differ: the host may read any of them, and
+    /// change this element by what it read.
     pub(crate) fn can_reuse_measure_output(
         &self,
         constraints: LayoutConstraints,
         arena: &NodeArena,
     ) -> bool {
         !self.measure_unsettled
-            && self.last_layout_proposal == Some(LayoutProposal::from(constraints))
+            && self
+                .last_layout_proposal
+                .is_some_and(|last| self.measures_alike(last, constraints.into()))
             && self.subtree_is_measured(arena)
+    }
+
+    /// Whether `a` and `b` differ only in what measuring this element does
+    /// not read, given its style. Children, custom layouts included, get
+    /// constraints made from what it does read, so theirs are the same too.
+    ///
+    /// Has to name everything `measure` reads of a proposal.
+    fn measures_alike(&self, a: LayoutProposal, b: LayoutProposal) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.viewport_width != b.viewport_width
+            || a.viewport_height != b.viewport_height
+            || self.has_width_layout_transition()
+            || self.has_height_layout_transition()
+            || self.active_layout_transition_runtime_state()
+        {
+            return false;
+        }
+        let style = &self.computed_style;
+        let lengths = self.box_lengths();
+        let (border, padding) = (&lengths.border_widths, &lengths.padding);
+        let is_relative = |sizes: [SizeValue; 3], edges: [Length; 4]| {
+            let size_is_relative = |size| match size {
+                SizeValue::Length(length) => length.needs_percent_base(),
+                SizeValue::Auto => false,
+            };
+            sizes.into_iter().any(size_is_relative)
+                || edges.into_iter().any(Length::needs_percent_base)
+        };
+        let auto_width = style.width == SizeValue::Auto;
+        let auto_height = style.height == SizeValue::Auto;
+        (a.width == b.width || !auto_width)
+            && (a.height == b.height || !auto_height)
+            && (a.percent_base_width == b.percent_base_width
+                || !(auto_width
+                    || is_relative(
+                        [style.width, style.min_width, style.max_width],
+                        [border.left, border.right, padding.left, padding.right],
+                    )))
+            && (a.percent_base_height == b.percent_base_height
+                || !(auto_height && self.intrinsic_size_is_percent_base
+                    || is_relative(
+                        [style.height, style.min_height, style.max_height],
+                        [border.top, border.bottom, padding.top, padding.bottom],
+                    )))
     }
 
     /// Whether nothing below changed since this was measured last. The dirty
@@ -207,13 +260,16 @@ impl Element {
             return None;
         }
         let proposal = LayoutProposal::from(constraints);
-        let size = if self.last_layout_proposal == Some(proposal) {
+        let size = if self
+            .last_layout_proposal
+            .is_some_and(|last| self.measures_alike(last, proposal))
+        {
             measured
         } else {
             std::iter::successors(self.measured_before.as_deref(), |before| {
                 before.older.as_deref()
             })
-            .find(|before| before.proposal == proposal)?
+            .find(|before| self.measures_alike(before.proposal, proposal))?
             .size
         };
         Some((size.width, size.height))
@@ -303,7 +359,10 @@ impl Layoutable for Element {
             DirtyPassMask::LAYOUT,
             LayoutGateCandidatePhase::Measure,
         );
-        if self.can_reuse_measure_output(constraints, arena) {
+        if !self.measure_unsettled
+            && self.last_layout_proposal == Some(proposal)
+            && self.subtree_is_measured(arena)
+        {
             return;
         }
         self.retire_measured_size(proposal, arena);
