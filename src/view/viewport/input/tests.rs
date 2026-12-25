@@ -80,7 +80,7 @@ fn cancel_retires_pending_drag_and_notifies_source_once() {
     assert!(send(&mut v, 1, Kind::Cancel));
     assert!(!v.is_dragging());
     assert_eq!(ends.get(), 1);
-    assert!(v.take_platform_requests().pending_drags.is_empty());
+    assert!(v.take_platform_requests().pending_drag.is_none());
     assert!(!send(&mut v, 1, Kind::Cancel));
     assert!(!send(&mut v, 1, Kind::Up(Left)));
     assert!(!send(&mut v, 1, Kind::Click(Left)));

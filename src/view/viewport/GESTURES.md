@@ -15,6 +15,7 @@
 - 每一筆 `PlatformContact` 透過 `Viewport::dispatch_platform_contact` 送入一次。它帶有邏輯座標、按鍵、壓力、`rfgui::time::Instant` 取樣時間和階段。回傳值表示序列是否被接受。不要對同一筆輸入再呼叫舊的 pointer dispatch 或自行合成點擊。
 - `ContactId` 由 host 指派的裝置編號、指標類型、指標 ID 組成，作用域限於單一 Viewport。從 Down 起到 Up 或 Cancel 為一次接觸，直到結束才可重用該 ID。壓力限制在 0 至 1，結束時歸零。重複開始、無對應開始的事件與失焦後的輸入都會被拒絕。若結束事件的座標無效，使用最後有效位置取消。
 - Web 將 winit 隨手指變化的 DeviceId 正規化為裝置 0，保留每指獨立的 pointer ID。所有接觸結束後，下一個 Down 才會成為主要觸點。若滑鼠按鍵已按住，runner 不接受一組新的直接接觸。觸控期間 `dispatch_app_pointer` 與 `dispatch_app_wheel` 不做事，避免重複派送相容事件。滑鼠多鍵、懸停及滾輪沿用舊入口。
+- 觸控板的縮放與旋轉由系統辨識，沒有接觸點。host 用 `dispatch_app_gesture` 送入，整段手勢都交給開始時指標下的元件，同樣觸發 `on_gesture` 的 `Pinch` 與 `Rotate`。目前只有 macOS 會送。瀏覽器與 Windows 把觸控板縮放當成按住 Ctrl 的滾輪。
 - 舊的 `dispatch_platform_pointer_event` 適用於單一指標來源。按下後由相同類型與 ID 的指標持有至最後一個按鍵放開或取消。使用多點輸入的 host 應直接傳入完整的 `PlatformContact`。
 
 ### 元件入口

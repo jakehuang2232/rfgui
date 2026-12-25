@@ -127,7 +127,7 @@ fn every_edit_is_undone_and_redone_with_its_caret() {
     let edits: [(&str, Edit); 9] = [
         ("type", |form| form.typed("字")),
         ("paste", |form| {
-            assert!(form.view.dispatch_paste_event("a\r\nb".into()))
+            assert!(form.view.dispatch_paste_event("a\r\nb"))
         }),
         ("cut", |form| assert!(form.view.dispatch_cut_event())),
         ("compose", |form| {

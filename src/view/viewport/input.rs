@@ -92,6 +92,17 @@ pub(super) struct InputState {
     pub hover_text_recascade: Vec<crate::view::node_arena::NodeKey>,
 }
 
+/// Who moves a drag along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DragCarrier {
+    #[default]
+    Viewport,
+    /// Outside the window, but the platform did not take it.
+    Refused,
+    /// The host reports with `dispatch_app_drag`, instead of the pointer.
+    System,
+}
+
 /// Per-drag engine state. Lives inside [`InputState`] for the lifetime
 /// of one drag gesture. Pointer_move / pointer_up paths consult this
 /// to route `DragOver` / `DragLeave` / `Drop` / `DragEnd` instead of
@@ -100,8 +111,7 @@ pub(super) struct InputState {
 pub struct DragState {
     pub source_id: crate::view::node_arena::NodeKey,
     pub data: crate::ui::DataTransfer,
-    #[allow(dead_code)]
-    pub effect_allowed: crate::ui::DragEffect,
+    pub carrier: DragCarrier,
     /// Node most recently entered by `DragOver`. Used to fire a
     /// `DragLeave` on target transitions.
     pub last_over_target: Option<crate::view::node_arena::NodeKey>,

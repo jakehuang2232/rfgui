@@ -96,7 +96,7 @@ fn host_events_release_input_once_and_block_background_redirects() {
     assert!(!view.focus_next());
     assert!(!view.dispatch_platform_key_event(&key()));
     assert!(!view.dispatch_text_input_event("x".into()));
-    assert!(!view.dispatch_paste_event("x".into()));
+    assert!(!view.dispatch_paste_event("x"));
     assert!(!view.dispatch_ime_preedit_event("中".into(), None));
     host(&mut view, true);
     host(&mut view, true);
@@ -215,7 +215,7 @@ fn keyboard_capture_cannot_steal_editing_or_candidate_geometry() {
     assert_eq!(view.keyboard_dispatch_target(), Some(sink));
     assert_eq!(view.focused_ime_cursor_rect(), Some(before));
     assert!(view.dispatch_text_input_event("a".into()));
-    assert!(view.dispatch_paste_event("b".into()));
+    assert!(view.dispatch_paste_event("b"));
     assert!(view.dispatch_ime_preedit_event("字".into(), None));
     assert!(view.dispatch_ime_preedit_event(String::new(), None));
     assert!(view.dispatch_ime_commit_event("字".into()));
@@ -224,7 +224,7 @@ fn keyboard_capture_cannot_steal_editing_or_candidate_geometry() {
     view.set_focused_node_id(None);
     assert!(!view.dispatch_text_input_event("x".into()));
     assert!(!view.dispatch_ime_commit_event("字".into()));
-    assert!(!view.dispatch_paste_event("x".into()));
+    assert!(!view.dispatch_paste_event("x"));
 }
 
 #[test]

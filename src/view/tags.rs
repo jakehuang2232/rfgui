@@ -11,12 +11,12 @@ use crate::style::{
 };
 use crate::ui::RsxNode;
 use crate::ui::{
-    BlurHandlerProp, ClickHandlerProp, ContextMenuHandlerProp, DragEndHandlerProp,
-    DragLeaveHandlerProp, DragOverHandlerProp, DragStartHandlerProp, DropHandlerProp,
-    FocusHandlerProp, FromPropValue, IntoPropValue, KeyDownHandlerProp, KeyUpHandlerProp,
-    PointerDownHandlerProp, PointerEnterHandlerProp, PointerLeaveHandlerProp,
-    PointerMoveHandlerProp, PointerUpHandlerProp, SharedPropValue, TextAreaFocusHandlerProp,
-    TextAreaRenderHandlerProp, TextChangeHandlerProp, props,
+    BlurHandlerProp, ClickHandlerProp, ContextMenuHandlerProp, CopyHandlerProp, CutHandlerProp,
+    DragEndHandlerProp, DragLeaveHandlerProp, DragOverHandlerProp, DragStartHandlerProp,
+    DropHandlerProp, FocusHandlerProp, FromPropValue, IntoPropValue, KeyDownHandlerProp,
+    KeyUpHandlerProp, PasteHandlerProp, PointerDownHandlerProp, PointerEnterHandlerProp,
+    PointerLeaveHandlerProp, PointerMoveHandlerProp, PointerUpHandlerProp, SharedPropValue,
+    TextAreaFocusHandlerProp, TextAreaRenderHandlerProp, TextChangeHandlerProp, props,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -132,6 +132,10 @@ pub struct ElementPropSchema {
     pub on_drag_leave: Option<DragLeaveHandlerProp>,
     pub on_drop: Option<DropHandlerProp>,
     pub on_drag_end: Option<DragEndHandlerProp>,
+    /// Copy, cut and paste go to the focused element and bubble up from it.
+    pub on_copy: Option<CopyHandlerProp>,
+    pub on_cut: Option<CutHandlerProp>,
+    pub on_paste: Option<PasteHandlerProp>,
     pub on_key_down: Option<KeyDownHandlerProp>,
     pub on_key_up: Option<KeyUpHandlerProp>,
     pub on_focus: Option<FocusHandlerProp>,
@@ -945,6 +949,15 @@ impl Element {
         }
         if let Some(handler) = props.on_drag_end.take() {
             node = node.with_prop("on_drag_end", handler);
+        }
+        if let Some(handler) = props.on_copy.take() {
+            node = node.with_prop("on_copy", handler);
+        }
+        if let Some(handler) = props.on_cut.take() {
+            node = node.with_prop("on_cut", handler);
+        }
+        if let Some(handler) = props.on_paste.take() {
+            node = node.with_prop("on_paste", handler);
         }
         if let Some(handler) = props.on_key_down.take() {
             node = node.with_prop("on_key_down", handler);

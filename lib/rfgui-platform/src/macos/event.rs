@@ -2,7 +2,8 @@
 use crate::instance::Start;
 use rfgui::app::WindowMode;
 use rfgui::platform::{
-    Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformWheelEvent,
+    Modifiers, PlatformDrag, PlatformGestureEvent, PlatformImePreedit, PlatformKeyEvent,
+    PlatformPointerButton, PlatformWheelEvent,
 };
 use rfgui::ui::StandardItem;
 use smol_str::SmolStr;
@@ -38,6 +39,9 @@ pub(crate) enum HostEvent {
         pressed: bool,
     },
     Wheel(PlatformWheelEvent),
+    Gesture(PlatformGestureEvent),
+    /// A drag that started in this window.
+    OwnDrag(PlatformDrag),
     Modifiers(Modifiers),
     Key {
         event: PlatformKeyEvent,

@@ -277,6 +277,14 @@ impl WindowHost for ViewportHost {
                 self.viewport.dispatch_app_wheel(&event);
                 return;
             }
+            HostEvent::Gesture(event) => {
+                self.viewport.dispatch_app_gesture(&event);
+                return;
+            }
+            HostEvent::OwnDrag(drag) => {
+                let effect = self.viewport.dispatch_app_drag(drag);
+                return self.window.view().set_drop_effect(effect);
+            }
             HostEvent::Modifiers(modifiers) => return self.viewport.set_modifiers(modifiers),
             HostEvent::Key { event, text } => return self.key(&event, text.as_deref()),
             HostEvent::MenuPicked(index) => return self.viewport.dispatch_app_menu(index),

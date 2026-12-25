@@ -6,19 +6,29 @@ use super::{
 };
 use crate::app::{App, AppConfig};
 use crate::style::Cursor;
+use crate::ui::DragPayload;
 use std::sync::Arc;
 
 #[derive(Default)]
 pub struct NullClipboard {
-    buf: Option<String>,
+    items: Vec<DragPayload>,
 }
 
 impl Clipboard for NullClipboard {
     fn get(&mut self) -> Option<String> {
-        self.buf.clone()
+        self.items.iter().find_map(|item| match item {
+            DragPayload::Text(text) => Some(text.clone()),
+            _ => None,
+        })
     }
     fn set(&mut self, text: &str) {
-        self.buf = Some(text.to_string());
+        self.items = vec![DragPayload::Text(text.to_owned())];
+    }
+    fn read(&mut self) -> Vec<DragPayload> {
+        self.items.clone()
+    }
+    fn write(&mut self, items: &[DragPayload]) {
+        self.items = items.to_vec();
     }
 }
 

@@ -23,7 +23,7 @@ Create a `Binding` inside `viewport.with_ui_runtime(...)` if updates can precede
 
 A `Platform` is what the host does for one viewport: the clipboard, the cursor, redraws, window and IME commands, and the shortcuts the user's system expects. Pass it to `Viewport::with_platform`; it stays with that viewport. `Viewport::new()` uses `HeadlessBackend`, which keeps the clipboard in memory and has no window.
 
-Report each kind of input with one call: `dispatch_app_pointer`, `dispatch_app_wheel`, `dispatch_app_key`, `dispatch_app_ime_preedit`, `dispatch_app_ime_commit`, `dispatch_platform_contact` for touches, and `dispatch_app_event` for the window itself. The viewport tells the app first, then runs its built-in behavior. Before these calls and `render_frame` return, they pass whatever was asked for on to the platform. After any other method, such as `set_focus` or `dispatch_semantic_action`, call `viewport.flush_platform()` once.
+Report each kind of input with one call: `dispatch_app_pointer`, `dispatch_app_wheel`, `dispatch_app_key`, `dispatch_app_ime_preedit`, `dispatch_app_ime_commit`, `dispatch_platform_contact` for touches, `dispatch_app_gesture` for pinches and turns on a trackpad, and `dispatch_app_event` for the window itself. The viewport tells the app first, then runs its built-in behavior. Before these calls and `render_frame` return, they pass whatever was asked for on to the platform. After any other method, such as `set_focus` or `dispatch_semantic_action`, call `viewport.flush_platform()` once.
 
 The viewport calls `Platform::waker` for state changes and finished image or SVG work, possibly from a loader thread. It must only schedule a frame, and it is not repeated before the next one, so a hidden window has to remember it. Hold the window weakly in it.
 
@@ -35,6 +35,8 @@ State flows the other way in two forms:
 A component renders again only when something it read changes.
 
 Screen readers and other assistive technology connect through `Platform::accessibility`. Return an `Accessibility` that queues what the system asks for and passes on the semantic tree; the viewport runs the requests before each frame and supplies the tree after it. The default is none.
+
+A drag that an element started can go on to other apps. `Platform::start_drag` gets it once the mouse leaves the window; return `true` to carry it, and report what becomes of it through `dispatch_app_drag`. The default keeps drags inside the window.
 
 An app reaches features only one platform has through `ctx.viewport.platform_mut::<MyPlatform>()`. With `rfgui-platform` the types are `PlatformMacOS`, `PlatformWindows`, `PlatformUnix` and `PlatformWeb`; hiding the macOS window shadow, for example, is `platform_mut::<PlatformMacOS>()` followed by `set_window_shadow(false)`.
 

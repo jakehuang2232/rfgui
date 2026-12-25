@@ -98,14 +98,7 @@ fn copy_event_with_selection_queues_clipboard_write() {
     let handled = viewport.dispatch_copy_event();
     assert!(handled, "copy should be marked handled");
 
-    assert_eq!(
-        viewport
-            .pending_platform_requests
-            .clipboard_write
-            .as_deref(),
-        Some("hello"),
-        "clipboard_write should hold the selection"
-    );
+    assert_eq!(viewport.clipboard_text().as_deref(), Some("hello"));
 }
 
 #[test]
@@ -127,13 +120,7 @@ fn cut_event_writes_clipboard_and_deletes_selection() {
 
     viewport.dispatch_cut_event();
 
-    assert_eq!(
-        viewport
-            .pending_platform_requests
-            .clipboard_write
-            .as_deref(),
-        Some("hello"),
-    );
+    assert_eq!(viewport.clipboard_text().as_deref(), Some("hello"));
     assert_eq!(read_content(&mut viewport, root), " world");
 }
 
@@ -154,13 +141,7 @@ fn cut_event_on_read_only_copies_but_does_not_delete() {
 
     viewport.dispatch_cut_event();
 
-    assert_eq!(
-        viewport
-            .pending_platform_requests
-            .clipboard_write
-            .as_deref(),
-        Some("hello"),
-    );
+    assert_eq!(viewport.clipboard_text().as_deref(), Some("hello"));
     assert_eq!(read_content(&mut viewport, root), "hello world");
 }
 
@@ -169,7 +150,7 @@ fn paste_event_inserts_clipboard_text_into_text_area() {
     let (mut viewport, root) = build_viewport("ab");
     set_selection(&mut viewport, root, 2, 2);
 
-    let handled = viewport.dispatch_paste_event("XY".to_string());
+    let handled = viewport.dispatch_paste_event("XY");
     assert!(handled);
     assert_eq!(read_content(&mut viewport, root), "abXY");
 }
@@ -179,7 +160,7 @@ fn paste_event_replaces_selection() {
     let (mut viewport, root) = build_viewport("hello world");
     set_selection(&mut viewport, root, 0, 5);
 
-    viewport.dispatch_paste_event("HEY".to_string());
+    viewport.dispatch_paste_event("HEY");
     assert_eq!(read_content(&mut viewport, root), "HEY world");
 }
 
@@ -197,6 +178,6 @@ fn paste_event_on_read_only_does_not_modify_content() {
         viewport.scene.node_arena = arena;
     }
 
-    viewport.dispatch_paste_event("XYZ".to_string());
+    viewport.dispatch_paste_event("XYZ");
     assert_eq!(read_content(&mut viewport, root), "locked");
 }

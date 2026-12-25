@@ -1,6 +1,8 @@
 //! What one native window does for its viewport.
 use super::*;
 use rfgui::app::{AppConfig, WindowTheme};
+#[cfg(windows)]
+use rfgui::platform::PendingDrag;
 use rfgui::platform::{
     Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard, OpenTarget, Platform,
     PlatformInfo, WindowCommand,
@@ -14,7 +16,7 @@ pub struct WinitPlatform {
     #[cfg(feature = "accessibility")]
     accessibility: super::accessibility::NativeAdapter,
     window: Arc<Window>,
-    info: PlatformInfo,
+    info: settings::SharedInfo,
     clipboard: Box<dyn Clipboard>,
     /// A frame is wanted. winit drops the redraw request of a hidden window on
     /// some systems, so this stays set until the window can draw.
@@ -24,6 +26,9 @@ pub struct WinitPlatform {
     /// To open once the event is over.
     pub(super) windows: Vec<(Box<dyn App>, NativeConfig)>,
     pub(super) leave: Option<super::Leave>,
+    /// To carry on once the event is over.
+    #[cfg(windows)]
+    pub(super) drag: Option<PendingDrag>,
 }
 
 #[cfg(windows)]
@@ -57,18 +62,30 @@ impl WinitPlatform {
         let mut info = PlatformInfo::default();
         info.theme = window_theme(window.theme());
         info.opens_windows = true;
-        Self {
+        let this = Self {
             #[cfg(feature = "accessibility")]
             accessibility: super::accessibility::NativeAdapter::new(event_loop, &window),
             window,
-            info,
+            info: Arc::new(info.into()),
             clipboard: clipboard(),
             redraw: Arc::default(),
             wake,
             cursor: Cursor::Default,
             windows: Vec::new(),
             leave: None,
-        }
+            #[cfg(windows)]
+            drag: None,
+        };
+        settings::refresh(&this.info, this.waker(), true);
+        this
+    }
+
+    /// The user may have come from changing them.
+    pub(super) fn focused(&mut self) {
+        settings::refresh(&self.info, self.waker(), false);
+        // The answer of Windows is there already.
+        #[cfg(windows)]
+        self.request_redraw();
     }
 
     #[cfg(feature = "accessibility")]
@@ -77,7 +94,8 @@ impl WinitPlatform {
     }
 
     pub(super) fn theme_changed(&mut self, theme: winit::window::Theme) {
-        self.info.theme = window_theme(Some(theme));
+        self.info.lock().unwrap().theme = window_theme(Some(theme));
+        settings::refresh(&self.info, self.waker(), false);
         self.request_redraw();
     }
 
@@ -113,9 +131,8 @@ fn clipboard() -> Box<dyn Clipboard> {
 }
 
 impl Platform for WinitPlatform {
-    // winit does not tell whether to reduce motion.
     fn info(&self) -> PlatformInfo {
-        self.info.clone()
+        self.info.lock().unwrap().clone()
     }
 
     fn default_shortcut(&self) -> DefaultShortcut {
@@ -188,6 +205,12 @@ impl Platform for WinitPlatform {
 
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
         super::dialog::show(&self.window, dialog, reply);
+    }
+
+    #[cfg(windows)]
+    fn start_drag(&mut self, drag: PendingDrag) -> bool {
+        self.drag = Some(drag);
+        true
     }
 
     fn apply_ime(&mut self, command: ImeCommand) {

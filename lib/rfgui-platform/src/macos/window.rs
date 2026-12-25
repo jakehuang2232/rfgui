@@ -11,12 +11,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSFloatingWindowLevel, NSScreen, NSWindow, NSWindowDelegate,
-    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSFloatingWindowLevel, NSScreen, NSSystemColorsDidChangeNotification, NSWindow,
+    NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSUserDefaults,
 };
 use raw_window_handle::{
     AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
@@ -169,7 +170,13 @@ impl Delegate {
                     sel!(displayOptionsDidChange:),
                     Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
                     None,
-                )
+                );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &this,
+                sel!(displayOptionsDidChange:),
+                Some(NSSystemColorsDidChangeNotification),
+                None,
+            );
         };
         this
     }

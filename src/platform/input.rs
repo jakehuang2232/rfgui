@@ -99,6 +99,49 @@ pub enum PlatformFileDrag {
     },
 }
 
+/// What becomes of a drag that a platform took on in
+/// [`Platform::start_drag`](super::Platform::start_drag). Positions are logical
+/// viewport coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlatformDrag {
+    /// Back over the window it came from.
+    Over { position: (f32, f32) },
+    /// Left that window again.
+    Leave,
+    /// Let go over that window. `Ended` still follows.
+    Drop { position: (f32, f32) },
+    /// The system gave it back. The button is still held, and the pointer
+    /// reports to the window as before.
+    Returned,
+    /// Over for good, with what was done, or `None` if nobody took it.
+    Ended {
+        effect: Option<crate::ui::DragEffect>,
+    },
+}
+
+/// What two fingers on a trackpad do, each value since the event before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlatformGesture {
+    /// How much larger to show things: 0.1 is ten percent.
+    Pinch(f32),
+    /// Clockwise, in radians.
+    Rotate(f32),
+}
+
+/// A gesture that the system recognized by itself. Touches on a screen go to
+/// [`dispatch_platform_contact`] instead, and the viewport recognizes those.
+///
+/// [`dispatch_platform_contact`]: crate::view::Viewport::dispatch_platform_contact
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatformGestureEvent {
+    pub gesture: PlatformGesture,
+    /// Never `Recognized`.
+    pub phase: crate::ui::GesturePhase,
+    /// Where the pointer is, in logical viewport coordinates.
+    pub position: (f32, f32),
+    pub timestamp: Instant,
+}
+
 /// Unit interpretation of [`PlatformWheelEvent::delta_x`] / `delta_y`.
 /// Mirrors the W3C `WheelEvent.deltaMode` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -17,6 +17,8 @@ pub struct RecordingPlatform {
     pub opened: Vec<OpenTarget>,
     pub windows: Vec<NewWindow>,
     pub drags: Vec<PendingDrag>,
+    /// Take on the drags that leave the window.
+    pub carries_drags: bool,
     pub file_dialogs: Vec<(FileDialog, FileDialogReply)>,
     /// Each menu bar it was told to show.
     pub menu_bars: Vec<Menu>,
@@ -64,8 +66,9 @@ impl Platform for RecordingPlatform {
     fn open_window(&mut self, app: Box<dyn App>, config: AppConfig) {
         self.windows.push(NewWindow { app, config });
     }
-    fn start_drag(&mut self, drag: PendingDrag) {
+    fn start_drag(&mut self, drag: PendingDrag) -> bool {
         self.drags.push(drag);
+        self.carries_drags
     }
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
         self.file_dialogs.push((dialog, reply));

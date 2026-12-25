@@ -8,8 +8,8 @@
 //! a [`Platform`] for each viewport. Surface handles use wgpu's portable traits.
 
 use crate::app::{App, AppConfig, WindowTheme};
-use crate::style::Cursor;
-use crate::ui::{DefaultShortcut, Menu};
+use crate::style::{Color, Cursor};
+use crate::ui::{DefaultShortcut, DragPayload, Menu};
 use crate::view::viewport::{SemanticAction, SemanticId, SemanticNode, SemanticTree};
 use std::any::Any;
 use std::fmt;
@@ -20,11 +20,13 @@ use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 pub(crate) mod assets;
 mod dialog;
 mod file;
+mod image;
 pub use assets::{AssetLoader, AssetRequest};
 pub use dialog::{
     FileDialog, FileDialogKind, FileDialogReply, FileDialogRequest, FileFilter, FilePathSender,
 };
 pub use file::FileHandle;
+pub use image::ImageData;
 pub mod headless;
 pub mod input;
 #[cfg(any(test, feature = "renderer-test-support"))]
@@ -33,10 +35,11 @@ pub mod word_segmenter;
 
 pub use headless::{HeadlessBackend, NullClipboard};
 pub use input::{
-    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformFileDrag, PlatformImePreedit,
-    PlatformInputType, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
-    PlatformPointerEventKind, PlatformPreeditAttribute, PlatformPreeditStyle, PlatformTextInput,
-    PlatformWheelEvent, PointerType, WheelDeltaMode, WheelPhase,
+    ContactId, ContactPhase, Key, Modifiers, PlatformContact, PlatformDrag, PlatformFileDrag,
+    PlatformGesture, PlatformGestureEvent, PlatformImePreedit, PlatformInputType, PlatformKeyEvent,
+    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind,
+    PlatformPreeditAttribute, PlatformPreeditStyle, PlatformTextInput, PlatformWheelEvent,
+    PointerType, WheelDeltaMode, WheelPhase,
 };
 #[cfg(any(test, feature = "renderer-test-support"))]
 pub use recording::RecordingPlatform;
@@ -58,10 +61,32 @@ impl<T> SurfaceTarget for T where T: WindowHandle + Send + Sync + ?Sized {}
 
 /// Read/write access to the host clipboard.
 ///
-/// Where there is none, `get` may return `None` and `set` drop the text.
+/// Where there is none, `get` may return `None` and `set` drop the text. The
+/// two alone make a clipboard for plain text.
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: &str);
+
+    /// Everything on the clipboard that the engine has a [`DragPayload`] for,
+    /// one of each kind. Leave out the picture when there is text as well:
+    /// spreadsheets and word processors add one that hardly anybody pastes,
+    /// and it takes time to decode.
+    fn read(&mut self) -> Vec<DragPayload> {
+        self.get().map(DragPayload::Text).into_iter().collect()
+    }
+
+    /// Replace what is on the clipboard with one thing in several forms, from
+    /// which the app that pastes picks. Where only some can go together, prefer
+    /// text over a picture over files.
+    fn write(&mut self, items: &[DragPayload]) {
+        let text = items.iter().find_map(|item| match item {
+            DragPayload::Text(text) => Some(text),
+            _ => None,
+        });
+        if let Some(text) = text {
+            self.set(text);
+        }
+    }
 }
 
 /// Connects one window to a screen reader or another assistive technology.
@@ -123,6 +148,13 @@ pub struct PlatformInfo {
     /// The user wants less motion on the screen. The engine leaves it to the
     /// app which animations to drop.
     pub reduce_motion: bool,
+    /// The user wants text and outlines to stand out more.
+    pub high_contrast: bool,
+    /// The color that the user chose for buttons, selections and the like.
+    pub accent_color: Option<Color>,
+    /// What the user reads, the preferred one first, as BCP 47 tags such as
+    /// `zh-Hant-TW` or `en`. Empty if unknown.
+    pub languages: Arc<[String]>,
     /// Whether [`Platform::open_window`] does anything. Not in a browser.
     pub opens_windows: bool,
     /// The system itself shows [`App::menu_bar`](crate::app::App::menu_bar), as macOS does at the top of
@@ -191,7 +223,18 @@ pub trait Platform: Any {
     /// and drops the app.
     fn open_window(&mut self, app: Box<dyn App>, config: AppConfig);
 
-    fn start_drag(&mut self, _drag: PendingDrag) {}
+    /// A drag that an element started is leaving the window. Return `true` to
+    /// carry it on, so that other apps can take it, and report what becomes of
+    /// it with [`dispatch_app_drag`]. Otherwise the drag goes on in here and
+    /// ends when the button is released.
+    ///
+    /// Some systems block until the drop. Remember the drag there, and begin
+    /// once the call into the viewport returns.
+    ///
+    /// [`dispatch_app_drag`]: crate::view::Viewport::dispatch_app_drag
+    fn start_drag(&mut self, _drag: PendingDrag) -> bool {
+        false
+    }
 
     /// Let the user choose, without waiting for them, and hand `reply` what
     /// they chose. A host that cannot answers with nothing.
@@ -319,13 +362,13 @@ pub enum ImeCommand {
     SetCursorRect(f32, f32, f32, f32),
 }
 
-/// Outbound drag-initiation request. Runner drives the OS drag
-/// machinery and delivers [`crate::ui::DragEndEvent`] back when the
-/// operation completes.
+/// A drag on its way out of the window.
 #[derive(Debug, Clone)]
 pub struct PendingDrag {
     pub source_id: crate::ui::NodeId,
-    pub payload: Vec<crate::ui::DragPayload>,
+    /// Forms of the same thing, at least one of them for other apps.
+    pub payload: Vec<DragPayload>,
+    /// What the app allows others to do with it.
     pub effect_allowed: crate::ui::DragEffect,
 }
 
@@ -334,7 +377,7 @@ pub struct PendingDrag {
 #[derive(Debug, Default)]
 pub(crate) struct PlatformRequests {
     pub cursor: Option<Cursor>,
-    pub clipboard_write: Option<String>,
+    pub clipboard_write: Option<Vec<DragPayload>>,
     pub request_redraw: bool,
     /// In dispatch order, as are the lists below.
     pub window_commands: Vec<WindowCommand>,
@@ -343,7 +386,7 @@ pub(crate) struct PlatformRequests {
     pub windows: Vec<NewWindow>,
     pub calls: Vec<PlatformCall>,
     pub file_dialogs: Vec<FileDialogRequest>,
-    pub pending_drags: Vec<PendingDrag>,
+    pub pending_drag: Option<PendingDrag>,
     /// Read the clipboard and dispatch a [`crate::ui::PasteEvent`].
     pub request_paste: bool,
 }

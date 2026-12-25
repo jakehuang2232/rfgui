@@ -70,6 +70,7 @@ mod scope_tests;
 mod scroll_transfer;
 #[cfg(test)]
 mod state_queue_tests;
+mod system_drag;
 #[cfg(any())]
 mod tests;
 mod text_globals;
@@ -236,6 +237,16 @@ impl<'a> ViewportControl<'a> {
 
     pub fn clipboard_text(&mut self) -> Option<String> {
         self.viewport.clipboard_text()
+    }
+
+    /// See [`Viewport::set_clipboard_items`].
+    pub fn set_clipboard_items(&mut self, items: Vec<crate::ui::DragPayload>) {
+        self.viewport.set_clipboard_items(items);
+    }
+
+    /// See [`Viewport::clipboard_items`].
+    pub fn clipboard_items(&mut self) -> Vec<crate::ui::DragPayload> {
+        self.viewport.clipboard_items()
     }
 
     pub fn set_debug_options(&mut self, options: ViewportDebugOptions) {

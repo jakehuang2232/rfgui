@@ -18,6 +18,13 @@ mod system_tests;
 #[cfg(test)]
 mod tests;
 
+/// What the system took the pointer over for.
+#[derive(Default, PartialEq)]
+struct PointerTaken {
+    for_move: bool,
+    for_drag: bool,
+}
+
 impl Viewport {
     /// The platform this viewport was created with, when it is a `T`.
     pub fn platform_mut<T: Platform>(&mut self) -> Option<&mut T> {
@@ -54,9 +61,13 @@ impl Viewport {
     /// calling anything else, such as `set_focus` or
     /// `dispatch_semantic_action`, call this once.
     pub fn flush_platform(&mut self) {
-        if self.apply_platform_requests() {
+        let taken = self.apply_platform_requests();
+        if taken != PointerTaken::default() {
             {
                 let _batch = self.runtime.begin_batch();
+                if taken.for_drag {
+                    self.system_takes_drag();
+                }
                 self.cancel_pointer_input();
             }
             self.apply_platform_requests();
@@ -64,9 +75,9 @@ impl Viewport {
         if !std::mem::take(&mut self.pending_platform_requests.request_paste) {
             return;
         }
-        let text = self.platform.clipboard().get();
-        if let Some(text) = text.filter(|text| !text.is_empty()) {
-            self.dispatch_paste_event(text);
+        let items = self.clipboard_items();
+        if !items.is_empty() {
+            self.dispatch_paste_event(items);
             self.apply_platform_requests();
             // A paste that asks for another waits for the next call, which a
             // frame makes sure of.
@@ -76,8 +87,7 @@ impl Viewport {
         }
     }
 
-    /// Whether the system took the pointer over, to move the window.
-    fn apply_platform_requests(&mut self) -> bool {
+    fn apply_platform_requests(&mut self) -> PointerTaken {
         if std::mem::take(&mut self.cursor_override_changed) {
             self.notify_cursor_handler();
         }
@@ -88,13 +98,16 @@ impl Viewport {
         if let Some(cursor) = requests.cursor {
             platform.set_cursor(cursor);
         }
-        if let Some(text) = requests.clipboard_write {
-            platform.clipboard().set(&text);
+        if let Some(items) = requests.clipboard_write {
+            platform.clipboard().write(&items);
         }
         if requests.request_redraw {
             platform.request_redraw();
         }
-        let moves = requests.window_commands.contains(&WindowCommand::StartMove);
+        let mut taken = PointerTaken {
+            for_move: requests.window_commands.contains(&WindowCommand::StartMove),
+            for_drag: false,
+        };
         for command in requests.window_commands {
             platform.apply_window(command);
         }
@@ -110,13 +123,13 @@ impl Viewport {
         for call in requests.calls {
             (call.0)(platform);
         }
-        for drag in requests.pending_drags {
-            platform.start_drag(drag);
+        if let Some(drag) = requests.pending_drag {
+            taken.for_drag = platform.start_drag(drag);
         }
         for request in requests.file_dialogs {
             self.show_file_dialog_request(request);
         }
-        moves
+        taken
     }
 
     pub(super) fn update_platform_info(&mut self) {
@@ -391,8 +404,9 @@ impl Viewport {
             } else if keys.has(&keys.cut, key, held) {
                 self.dispatch_cut_event();
             } else if keys.has(&keys.paste, key, held) {
-                if let Some(text) = self.clipboard_text().filter(|text| !text.is_empty()) {
-                    self.dispatch_paste_event(text);
+                let items = self.clipboard_items();
+                if !items.is_empty() {
+                    self.dispatch_paste_event(items);
                 }
             } else {
                 outcome.handled = false;

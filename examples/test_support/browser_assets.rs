@@ -1,12 +1,14 @@
 //! Loopback browser fixture for scripts/test-browser-focus.mjs.
 //! The server supplies the same origin resources and a deliberate 404. Below
 //! them is a place for a file, which then keeps the page from closing. A click
-//! there asks for a file, and the right button saves one.
+//! there asks for a file, and the right button saves one. A click on the row
+//! below copies in three forms, and the right button fills the screen.
 use rfgui::app::{App, AppContext};
-use rfgui::platform::{FileDialog, FileHandle};
+use rfgui::platform::{FileDialog, FileHandle, ImageData, WindowCommand};
 use rfgui::style::{Color, Layout, Length};
 use rfgui::ui::{
-    Binding, ClickEvent, ContextMenuEvent, DragEffect, DragOverEvent, DropEvent, RsxNode, rsx,
+    Binding, ClickEvent, ContextMenuEvent, CopyEvent, DragEffect, DragOverEvent, DragPayload,
+    DropEvent, PasteEvent, RsxNode, rsx,
 };
 use rfgui::view::{Element, Image, ImageSource, Svg, SvgSource, Text};
 use rfgui_platform::AppConfig;
@@ -49,10 +51,37 @@ impl App for Assets {
                 files[0].write(b"from the app".to_vec(), |done| done.expect("a download"));
             });
         };
+        let on_copy_click = |event: &mut ClickEvent| {
+            let mut viewport = event.meta.viewport();
+            viewport.window_command(WindowCommand::SetTitle("Copied".into()));
+            let image = ImageData::new(1, 1, vec![255, 0, 0, 255]).expect("one pixel");
+            viewport.write_clipboard_items(vec![
+                DragPayload::Text("plain".into()),
+                DragPayload::Html("<b>rich</b>".into()),
+                DragPayload::Image(image),
+            ]);
+        };
+        let on_fullscreen = |event: &mut ContextMenuEvent| {
+            let command = WindowCommand::SetFullscreen(true);
+            event.meta.viewport().window_command(command);
+        };
+        let on_copy = |event: &mut CopyEvent| {
+            event.data.set_text("event text");
+            event.data.set_html("<i>event</i>");
+        };
+        let pasted = self.dropped.clone();
+        let on_paste = move |event: &mut PasteEvent| {
+            let data = &event.data;
+            let picture = data.image().map(|image| (image.width(), image.height()));
+            let files = data.files().map(|files| files.len());
+            let forms = (data.text(), data.html(), picture, files);
+            pasted.set(format!("{forms:?}"));
+        };
         let failed = || rsx! {<Text>"Unexpected error"</Text>};
         rsx! {
             <Element style={{width: Length::px(320.),height: Length::px(200.),
-                background: Color::rgb(255,255,255),layout: Layout::flow().column()}}>
+                background: Color::rgb(255,255,255),layout: Layout::flow().column()}}
+                focusable auto_focus on_copy={on_copy} on_paste={on_paste}>
                 <Image source={ImageSource::Path("pixel.png".into())}
                     loading={loading()} error={failed()}
                     style={{width: Length::px(40.),height: Length::px(40.)}}/>
@@ -67,6 +96,8 @@ impl App for Assets {
                     on_drop={on_drop} on_click={on_click} on_context_menu={on_context_menu}>
                     <Text>{self.dropped.snapshot().get()}</Text>
                 </Element>
+                <Element style={{width: Length::px(180.),height: Length::px(40.)}}
+                    on_click={on_copy_click} on_context_menu={on_fullscreen}/>
             </Element>
         }
     }

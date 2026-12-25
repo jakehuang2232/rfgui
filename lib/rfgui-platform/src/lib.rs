@@ -33,8 +33,13 @@ pub mod web_backend;
 #[cfg(target_arch = "wasm32")]
 pub mod web_runner;
 
-// The tests of the winit input translation also run on macOS, where no window
-// uses it.
+// The tests of these also run on macOS, where no window uses them.
+#[cfg(any(test, windows))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod drag_formats;
+#[cfg(any(test, not(any(windows, target_os = "macos", target_arch = "wasm32"))))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+mod linux_settings;
 #[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod winit_edges;

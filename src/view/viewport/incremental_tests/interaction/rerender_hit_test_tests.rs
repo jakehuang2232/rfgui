@@ -23,7 +23,7 @@ fn drag_drop_retargets_after_drag_over_rerender() {
     viewport.input_state.drag_state = Some(super::super::super::DragState {
         source_id: old_target,
         data: crate::ui::DataTransfer::default(),
-        effect_allowed: DragEffect::Move,
+        carrier: Default::default(),
         last_over_target: Some(old_target),
         last_drop_effect: Some(DragEffect::Move),
     });

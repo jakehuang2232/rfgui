@@ -118,6 +118,7 @@ export function assetFixture(directory) {
         !seen.at(-1).startsWith('drop true') || result.failure)
       throw new Error(JSON.stringify(result));
     result.dialogs = await checkDialogs(call, evaluate, clip);
+    result.clipboard = await checkClipboard(call, evaluate, clip);
     // Really leave. Chrome asks first, and waits for the answer.
     await call('Page.enable');
     const left = call('Page.navigate', {url:'about:blank'});
@@ -172,6 +173,68 @@ export function assetFixture(directory) {
     result.failure = await evaluate('globalThis.failure || globalThis.lastError');
     if (result.asked !== 'file .txt,.md false true' || !result.chosen || !result.cancelled ||
         result.saved !== 'from the app' || result.failure)
+      throw new Error(JSON.stringify(result));
+    return result;
+  }
+  // What a click and the DOM events exchange with the clipboard, which a stand
+  // in replaces here. The real one belongs to the user.
+  async function checkClipboard(call, evaluate, clip) {
+    const press = async button => {
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await call('Input.dispatchMouseEvent',
+          {type, button, x:clip.x+20, y:clip.y+180, clickCount:1});
+    };
+    const until = async expression => {
+      for (let i = 0; i < 80; i++) {
+        const value = await evaluate(expression);
+        if (value) return value;
+        await pause(50);
+      }
+      throw new Error('never came true: ' + expression + ' ' +
+        await evaluate('globalThis.failure || globalThis.lastError || document.querySelector("#app-canvas-semantics").textContent'));
+    };
+    await evaluate(`Object.defineProperty(navigator, 'clipboard', {value: {
+      writeText: async text => { globalThis.written = {'text/plain': text}; },
+      write: async items => {
+        const forms = {allowed: navigator.userActivation.isActive};
+        for (const type of items[0].types) {
+          const blob = await items[0].getType(type);
+          forms[type] = type === 'image/png' ? (await createImageBitmap(blob)).width : await blob.text();
+        }
+        globalThis.written = forms;
+      }}})`);
+    await press('left');
+    const result = {click:await until('globalThis.written'), title:await evaluate('document.title')};
+    result.event = await evaluate(`(() => {
+      const clipboardData = new DataTransfer();
+      const event = new ClipboardEvent('copy', {clipboardData, cancelable:true});
+      document.querySelector('canvas').dispatchEvent(event);
+      return [clipboardData.getData('text/plain'), clipboardData.getData('text/html'), event.defaultPrevented].join(' ');
+    })()`);
+    const paste = async (fill, expected) => {
+      await evaluate(`(async () => {
+        const clipboardData = new DataTransfer();
+        const canvas = new OffscreenCanvas(3, 2);
+        canvas.getContext('2d').fillRect(0, 0, 3, 2);
+        const png = await canvas.convertToBlob();
+        ${fill}
+        document.querySelector('canvas').dispatchEvent(new ClipboardEvent('paste', {clipboardData, cancelable:true}));
+      })()`);
+      await until(`document.querySelector('#app-canvas-semantics')?.textContent.includes(${JSON.stringify(expected)})`);
+    };
+    const picture = "clipboardData.items.add(new File([png], 'image.png', {type:'image/png'}));";
+    await paste(`clipboardData.setData('text/plain', 'a'); clipboardData.setData('text/html', '<p>a</p>'); ${picture}`,
+      '(Some("a"), Some("<p>a</p>"), None, None)');
+    await paste(picture, '(None, None, Some((3, 2)), None)');
+    await paste("clipboardData.items.add(new File(['x'], 'x.txt'));", '(None, None, None, Some(1))');
+    await press('right');
+    result.fullscreen = await until('document.fullscreenElement?.id');
+    await evaluate('document.exitFullscreen()');
+    result.failure = await evaluate('globalThis.failure || globalThis.lastError');
+    const {click} = result;
+    if (click['text/plain'] !== 'plain' || click['text/html'] !== '<b>rich</b>' || click['image/png'] !== 1 ||
+        !click.allowed || result.title !== 'Copied' || result.event !== 'event text <i>event</i> true' ||
+        result.fullscreen !== 'app-canvas' || result.failure)
       throw new Error(JSON.stringify(result));
     return result;
   }

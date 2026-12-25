@@ -43,6 +43,8 @@ impl Viewport {
     }
 
     fn pointer_down(&mut self, button: PointerButton, sample: PointerSample) -> bool {
+        // A press while the system carries a drag means that it lost count.
+        self.system_drag(crate::platform::PlatformDrag::Ended { effect: None });
         self.input_state.pointer = sample;
         let _batch = self.runtime.begin_batch();
         let Some((x, y)) = self.pointer_position_viewport() else {
@@ -802,9 +804,8 @@ impl Viewport {
     }
 
     /// Fire a [`CopyEvent`] at the focused node. Handlers fill `data`
-    /// with the text they want on the clipboard; if nothing gets filled
-    /// and no handler calls `prevent_default`, the viewport performs
-    /// no default copy (future: copy the current text selection).
+    /// with what they want on the clipboard. If nothing gets filled, it stays
+    /// as it is.
     pub fn dispatch_copy_event(&mut self) -> bool {
         let _batch = self.runtime.begin_batch();
         let Some(target_id) = self.active_input_target() else {
@@ -835,14 +836,8 @@ impl Viewport {
         });
         let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
-        // Default action: when a handler ran and did not `prevent_default`,
-        // take the first text item from `data` and queue it to the host
-        // clipboard. Future: fall back to "copy current selection" when
-        // `data` is empty.
         if handled && !event_meta.default_prevented() {
-            if let Some(text) = data.text() {
-                self.set_clipboard_text(text);
-            }
+            self.copy_event_data(&data);
         }
         if handled {
             self.request_redraw();
@@ -850,9 +845,16 @@ impl Viewport {
         handled
     }
 
+    fn copy_event_data(&mut self, data: &crate::ui::DataTransfer) {
+        let items = data.items();
+        if !items.is_empty() {
+            self.set_clipboard_items(items);
+        }
+    }
+
     /// Fire a [`CutEvent`] at the focused node. Handlers are expected to
-    /// fill `data` with the text *and* delete the selected region. The
-    /// viewport queues the text to the clipboard just like copy.
+    /// fill `data` *and* delete the selected region. The viewport queues the
+    /// data to the clipboard just like copy.
     pub fn dispatch_cut_event(&mut self) -> bool {
         let _batch = self.runtime.begin_batch();
         let Some(target_id) = self.active_input_target() else {
@@ -884,9 +886,7 @@ impl Viewport {
         let pending_actions = event_meta.take_viewport_listener_actions();
         self.apply_viewport_listener_actions(pending_actions);
         if handled && !event_meta.default_prevented() {
-            if let Some(text) = data.text() {
-                self.set_clipboard_text(text);
-            }
+            self.copy_event_data(&data);
         }
         if handled {
             self.request_redraw();
@@ -894,19 +894,16 @@ impl Viewport {
         handled
     }
 
-    /// Fire a [`PasteEvent`] at the focused node, carrying `text` read
-    /// from the OS clipboard by the runner. Handlers call
-    /// `event.data.text()` to read.
-    pub fn dispatch_paste_event(&mut self, text: String) -> bool {
+    /// Fire a [`PasteEvent`] at the focused node, with what a host read from
+    /// the clipboard of the system.
+    pub fn dispatch_paste_event(&mut self, data: impl Into<crate::ui::DataTransfer>) -> bool {
         let _batch = self.runtime.begin_batch();
         let Some(target_id) = self.active_input_target() else {
             return false;
         };
-        let mut data = crate::ui::DataTransfer::new();
-        data.set_text(text);
         let event = crate::ui::PasteEvent {
             meta: EventMeta::new(target_id),
-            data,
+            data: data.into(),
         };
         let root_keys = self.scene.ui_root_keys.clone();
         let mut handled = false;
@@ -1011,7 +1008,7 @@ impl Viewport {
     }
 
     /// Fire [`crate::ui::DragLeaveEvent`] at `target_id`. Non-bubbling.
-    fn dispatch_drag_leave_event(&mut self, target_id: NodeId) -> bool {
+    pub(super) fn dispatch_drag_leave_event(&mut self, target_id: NodeId) -> bool {
         let _batch = self.runtime.begin_batch();
         let actions = self.dispatch_scope(|scene, control| {
             let arena = scene.arena();
@@ -1038,7 +1035,7 @@ impl Viewport {
 
     /// Fire [`crate::ui::DropEvent`] at `target_id` with the resolved
     /// `effect` from the prior DragOver.
-    fn dispatch_drop_event(
+    pub(super) fn dispatch_drop_event(
         &mut self,
         target_id: NodeId,
         pointer: PointerEventData,
@@ -1075,7 +1072,7 @@ impl Viewport {
     }
 
     /// Fire [`crate::ui::DragEndEvent`] at `source_id`.
-    fn dispatch_drag_end_event(
+    pub(super) fn dispatch_drag_end_event(
         &mut self,
         source_id: NodeId,
         pointer: PointerEventData,
@@ -1121,6 +1118,10 @@ impl Viewport {
     /// back into the [`DragState`] so the eventual `Drop` knows which
     /// effect to carry.
     fn handle_drag_move(&mut self, x: f32, y: f32) -> bool {
+        if self.system_carries_drag() {
+            return false;
+        }
+        self.offer_drag((x, y));
         let target = self.drag_target_at(x, y);
         let prev_target = self
             .input_state
@@ -1147,7 +1148,7 @@ impl Viewport {
         true
     }
 
-    fn drag_target_at(&self, x: f32, y: f32) -> Option<NodeId> {
+    pub(super) fn drag_target_at(&self, x: f32, y: f32) -> Option<NodeId> {
         Self::hit_test_pointer_target(
             &self.scene.node_arena,
             &self.scene.popup_stack,
@@ -1160,7 +1161,7 @@ impl Viewport {
 
     /// Fires `DragLeave` on the previous target if it changed, then
     /// `DragOver` on the new one, and returns the effect that chose.
-    fn drag_over(
+    pub(super) fn drag_over(
         &mut self,
         previous: Option<NodeId>,
         target: Option<NodeId>,
@@ -1219,6 +1220,9 @@ impl Viewport {
     /// on the last DragOver target (if it accepted the drop), then
     /// `DragEnd` on the source, then clears the drag state.
     fn handle_drag_up(&mut self, x: f32, y: f32) -> bool {
+        if self.system_carries_drag() {
+            return false;
+        }
         let Some(state) = self.input_state.drag_state.take() else {
             return false;
         };
@@ -1470,9 +1474,7 @@ impl Viewport {
                 EventCommand::RequestRedraw => {
                     self.request_redraw();
                 }
-                EventCommand::WriteClipboard(text) => {
-                    self.set_clipboard_text(text);
-                }
+                EventCommand::WriteClipboard(items) => self.set_clipboard_items(items),
                 EventCommand::KeyboardCapture(node_id) => {
                     self.set_keyboard_capture(node_id);
                 }
@@ -1500,24 +1502,15 @@ impl Viewport {
                     // Fill a shared DataTransfer the DragStart handler can
                     // still mutate, then latch it into `drag_state` so
                     // subsequent DragOver / Drop see the same object.
-                    let mut data = crate::ui::DataTransfer::with_items(payload.clone());
+                    let mut data = crate::ui::DataTransfer::with_items(payload);
                     data.set_effect_allowed(effect_allowed);
                     self.input_state.drag_state = Some(crate::view::viewport::DragState {
                         source_id,
                         data: data.clone(),
-                        effect_allowed,
+                        carrier: Default::default(),
                         last_over_target: None,
                         last_drop_effect: None,
                     });
-                    // Tell the runner an OS-level drag should start (no-op
-                    // on backends without a native drag bridge).
-                    self.pending_platform_requests.pending_drags.push(
-                        crate::platform::PendingDrag {
-                            source_id,
-                            payload,
-                            effect_allowed,
-                        },
-                    );
                     // Fire DragStart synchronously so the handler can
                     // veto (future: prevent_default clears drag_state).
                     let pointer = pointer_data_for_sample(
@@ -1561,9 +1554,13 @@ impl Viewport {
     }
 
     /// Discard any not-yet-delivered OS request and end a live drag
-    /// without synthesizing a Drop or a pointer release.
+    /// without synthesizing a Drop or a pointer release. Nothing takes one
+    /// back from the system, which tells when that is over.
     pub(super) fn cancel_active_drag(&mut self) {
-        self.pending_platform_requests.pending_drags.clear();
+        self.pending_platform_requests.pending_drag = None;
+        if self.system_carries_drag() {
+            return;
+        }
         let Some(drag) = self.input_state.drag_state.take() else {
             return;
         };
@@ -1791,7 +1788,11 @@ impl Viewport {
             pressure: 0.,
             ..self.input_state.pointer
         };
-        self.input_state = InputState::default();
+        // What is left of a drag then is in the hands of the system.
+        self.input_state = InputState {
+            drag_state: self.input_state.drag_state.take(),
+            ..Default::default()
+        };
         self.input_state.hovered_node_id = previous_hovered_node_id;
         let root_keys = self.scene.ui_root_keys.clone();
         let pointer_data = pointer_data_for_sample(

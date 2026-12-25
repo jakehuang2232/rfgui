@@ -12,6 +12,7 @@ mod clipboard;
 mod config;
 mod cursor;
 mod dialog;
+mod drag;
 mod event;
 mod host;
 mod ime;

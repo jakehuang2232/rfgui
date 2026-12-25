@@ -1,7 +1,9 @@
 //! Contact arbitration and timers live in the viewport, never on a device singleton.
 use super::contacts::ActiveContact;
 use super::*;
-use crate::platform::{ContactPhase, PlatformContact};
+use crate::platform::{
+    ContactId, ContactPhase, PlatformContact, PlatformGesture, PlatformGestureEvent,
+};
 use crate::ui::{Gesture, GestureEvent, GesturePhase};
 use crate::view::base_component::AnimationFrameRequest;
 use std::time::Duration;
@@ -77,6 +79,9 @@ pub(super) struct GestureState {
     velocity: velocity::PanVelocity,
     pair: Option<Pair>,
     tap: Option<(NodeId, PlatformContact)>,
+    /// What the system recognized, with the element that gets it.
+    pinch: Option<(NodeId, PlatformContact, Gesture)>,
+    rotation: Option<(NodeId, PlatformContact, Gesture)>,
     pub(super) fling: Option<Fling>,
 }
 
@@ -179,6 +184,67 @@ impl Viewport {
         }
         self.request_redraw();
         meta.default_prevented() || (gesture == Gesture::LongPress && meta.handled())
+    }
+
+    /// Report a pinch or a rotation that the system recognized, as on a
+    /// trackpad. The element under the pointer that has `on_gesture`, or its
+    /// closest ancestor that does, gets all of it.
+    ///
+    /// Returns whether there is one.
+    pub fn dispatch_app_gesture(&mut self, event: &PlatformGestureEvent) -> bool {
+        self.begin_host_call();
+        let handled = {
+            let _batch = self.runtime.begin_batch();
+            self.system_gesture(event)
+        };
+        self.flush_platform();
+        handled
+    }
+
+    fn system_gesture(&mut self, event: &PlatformGestureEvent) -> bool {
+        let sample = PlatformContact {
+            id: ContactId {
+                device: 0,
+                pointer_type: PointerType::Mouse,
+                pointer_id: 0,
+            },
+            phase: ContactPhase::Move,
+            position: event.position,
+            button: PointerButton::Left,
+            pressure: 0.,
+            timestamp: event.timestamp,
+        };
+        let starts = event.phase == GesturePhase::Started && self.input_state.contacts.is_empty();
+        let started = starts.then(|| {
+            let target = self.drag_target_at(event.position.0, event.position.1)?;
+            self.gesture_target(target, None)
+        });
+        let gestures = &mut self.input_state.gestures;
+        let (slot, neutral) = match event.gesture {
+            PlatformGesture::Pinch(_) => (&mut gestures.pinch, Gesture::Pinch { scale: 1. }),
+            PlatformGesture::Rotate(_) => (&mut gestures.rotation, Gesture::Rotate { radians: 0. }),
+        };
+        let current = match started {
+            Some(target) => target.map(|target| (target, sample, neutral)),
+            None => slot.take(),
+        };
+        let Some((target, _, before)) = current else {
+            *slot = None;
+            return false;
+        };
+        let gesture = match (before, event.gesture) {
+            (Gesture::Pinch { scale }, PlatformGesture::Pinch(change)) => Gesture::Pinch {
+                scale: scale * (1. + change).max(0.01),
+            },
+            (Gesture::Rotate { radians }, PlatformGesture::Rotate(change)) => Gesture::Rotate {
+                radians: radians + change,
+            },
+            _ => before,
+        };
+        let goes_on = matches!(event.phase, GesturePhase::Started | GesturePhase::Changed);
+        *slot = goes_on.then_some((target, sample, gesture));
+        self.emit_gesture(target, sample, gesture, event.phase);
+        true
     }
 
     fn update_pair(&mut self, mut pair: Pair, mut sample: PlatformContact) {
@@ -550,6 +616,9 @@ impl Viewport {
                 Gesture::Pan { delta: (0., 0.) },
                 GesturePhase::Cancelled,
             );
+        }
+        for (target, sample, gesture) in [state.pinch, state.rotation].into_iter().flatten() {
+            self.emit_gesture(target, sample, gesture, GesturePhase::Cancelled);
         }
         if let Some(pair) = state.pair {
             self.update_pair(

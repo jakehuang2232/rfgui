@@ -447,3 +447,35 @@ fn inertia_stops_at_inner_edge() {
         45.
     );
 }
+
+#[test]
+fn a_trackpad_pinch_belongs_to_where_it_started() {
+    let (mut v, log) = surface();
+    let mut send = |gesture, phase, position| {
+        v.dispatch_app_gesture(&PlatformGestureEvent {
+            gesture,
+            phase,
+            position,
+            timestamp: Instant::now(),
+        })
+    };
+    let (pinch, turn) = (PlatformGesture::Pinch, PlatformGesture::Rotate);
+    let (inside, outside) = ((20., 20.), (280., 180.));
+    assert!(!send(pinch(0.5), GesturePhase::Changed, inside));
+    assert!(send(pinch(0.), GesturePhase::Started, inside));
+    assert!(send(turn(0.25), GesturePhase::Started, inside));
+    assert!(send(pinch(0.5), GesturePhase::Changed, outside));
+    assert!(send(turn(0.25), GesturePhase::Ended, inside));
+    assert!(send(pinch(1.), GesturePhase::Ended, outside));
+    assert!(!send(pinch(1.), GesturePhase::Started, outside));
+    assert_eq!(
+        *log.events.borrow(),
+        [
+            (Gesture::Pinch { scale: 1. }, GesturePhase::Started),
+            (Gesture::Rotate { radians: 0.25 }, GesturePhase::Started),
+            (Gesture::Pinch { scale: 1.5 }, GesturePhase::Changed),
+            (Gesture::Rotate { radians: 0.5 }, GesturePhase::Ended),
+            (Gesture::Pinch { scale: 3. }, GesturePhase::Ended),
+        ]
+    );
+}

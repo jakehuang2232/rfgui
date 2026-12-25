@@ -27,9 +27,12 @@ use winit::window::{ResizeDirection, Window, WindowId};
 mod accessibility;
 mod config;
 mod dialog;
+#[cfg(windows)]
+mod drag;
 mod open;
 mod platform;
 mod pointer;
+mod settings;
 mod windows;
 #[cfg(windows)]
 pub use config::{Backdrop, Corners, WindowConfigWindows};
@@ -252,6 +255,13 @@ impl Runner {
         // For whatever was called besides the `dispatch_app_*` methods, and
         // for timers that ran.
         viewport.flush_platform();
+        #[cfg(windows)]
+        if let Some(window) = &self.window
+            && let Some(drag) =
+                (viewport.platform_mut::<WinitPlatform>()).and_then(|platform| platform.drag.take())
+        {
+            drag::run(window, viewport, drag);
+        }
         #[cfg(feature = "renderer-perf")]
         let animating = viewport.is_animating();
         let platform = viewport
@@ -495,6 +505,12 @@ impl Runner {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.touch = Default::default();
+                }
+                if focused
+                    && let Some(platform) = (self.viewport.as_mut())
+                        .and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
+                {
+                    platform.focused();
                 }
                 self.app_event(AppEvent::HostFocus(focused));
             }

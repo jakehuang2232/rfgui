@@ -12,25 +12,29 @@ use super::view::RfguiView;
 use super::window::MacWindow;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventType,
-    NSFloatingWindowLevel, NSMenu, NSOpenPanel, NSPasteboard, NSPasteboardTypeFileURL,
-    NSTextInputClient, NSWindowButton, NSWindowStyleMask,
+    NSFloatingWindowLevel, NSImage, NSMenu, NSOpenPanel, NSPasteboard, NSPasteboardTypeFileURL,
+    NSPasteboardTypeTIFF, NSTextInputClient, NSWindowButton, NSWindowStyleMask,
 };
-use objc2_foundation::{NSObject, NSPoint, NSRange, NSSize, NSString};
+use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
 use rfgui::app::{App, AppConfig, AppContext, WindowMode, WindowRelation, WindowTheme};
 use rfgui::platform::{
-    FileDialog, ImeCommand, Key, Modifiers, Platform, PlatformPointerButton, WindowCommand,
+    FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform, PlatformPointerButton,
+    WindowCommand,
 };
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
-    Binding, ClickEvent, DragEffect, DragLeaveEvent, DragOverEvent, DropEvent, Menu, MenuEvent,
-    MenuItem, RsxNode, Shortcut, StandardItem, rsx,
+    Binding, ClickEvent, DataTransfer, DragEffect, DragLeaveEvent, DragOverEvent, DragPayload,
+    DropEvent, Menu, MenuEvent, MenuItem, RsxNode, Shortcut, StandardItem, rsx,
 };
 use rfgui::view::{Element, TextArea};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Counts clicks on a button above a text field that starts with focus.
@@ -183,6 +187,7 @@ pub(crate) fn run() {
         ("system_theme", system_theme),
         ("apps_in_two_windows", apps_in_two_windows),
         ("files_from_another_app", files_from_another_app),
+        ("pasteboard", pasteboard),
         ("window_options", window_options),
         ("windows_of_a_window", windows_of_a_window),
         #[cfg(feature = "accessibility")]
@@ -590,7 +595,9 @@ fn system_theme() {
     let look = |name| app.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
     look(unsafe { NSAppearanceNameAqua });
     let fixture = Fixture::new();
-    assert_eq!(fixture.platform.info().theme, WindowTheme::Light);
+    let info = fixture.platform.info();
+    assert_eq!(info.theme, WindowTheme::Light);
+    assert!(info.accent_color.is_some() && !info.languages.is_empty());
     for (name, theme) in [
         (unsafe { NSAppearanceNameDarkAqua }, WindowTheme::Dark),
         (unsafe { NSAppearanceNameAqua }, WindowTheme::Light),
@@ -733,7 +740,7 @@ fn windows_of_a_window() {
             relation,
             ..Default::default()
         };
-        PlatformMacOS::new(owner.clone()).open_window(form.clone(), config.into());
+        host::request_open(Box::new(form.clone()), config.into(), Some(owner.clone()));
         let window = host::open_requested(mtm).pop().expect("a window");
         window.join_owner();
         assert!(!window.native().isVisible());
@@ -767,13 +774,14 @@ fn windows_of_a_window() {
     assert_eq!(first_to_stay(owner.native()), None);
     assert_eq!(palette.events.take(), ["should close", "should close"]);
     owner.queue().request_close();
-    PlatformMacOS::new(owner.clone()).open_window(
-        Form::default(),
-        AppConfig {
-            relation: WindowRelation::Attached,
-            ..Default::default()
-        }
-        .into(),
+    let config = AppConfig {
+        relation: WindowRelation::Attached,
+        ..Default::default()
+    };
+    host::request_open(
+        Box::new(Form::default()),
+        config.into(),
+        Some(owner.clone()),
     );
     assert!(host::open_requested(mtm).is_empty());
 }
@@ -828,6 +836,49 @@ fn files_from_another_app() {
     assert!(view.performDragOperation(at(20., 780.)));
     assert_eq!(form.events.take(), ["dropped"]);
     window.queue().shutdown();
+}
+
+fn pasteboard() {
+    use super::clipboard::PasteboardClipboard;
+    use rfgui::platform::Clipboard;
+    let own = NSPasteboard::pasteboardWithUniqueName();
+    let mut clipboard = PasteboardClipboard::new(own.clone());
+    let image = ImageData::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+    let mut round = |items: Vec<DragPayload>| {
+        clipboard.write(&items);
+        DataTransfer::from(clipboard.read())
+    };
+
+    let text = DragPayload::Text("ä 中".into());
+    let html = DragPayload::Html("<b>ä 中</b>".into());
+    let read = round(vec![text, html, DragPayload::Image(image.clone())]);
+    assert_eq!(read.text().as_deref(), Some("ä 中"));
+    assert_eq!(read.html().as_deref(), Some("<b>ä 中</b>"));
+    assert!(read.image().is_none(), "it comes with text");
+    assert_eq!(
+        round(vec![DragPayload::Image(image.clone())]).image(),
+        Some(image.clone())
+    );
+
+    let files = ["/tmp/a b.txt", "/tmp"].map(|path| FileHandle::from(PathBuf::from(path)));
+    let read = round(vec![DragPayload::Files(files.to_vec())])
+        .files()
+        .unwrap();
+    let paths: Vec<_> = read.iter().map(|file| file.path().unwrap()).collect();
+    assert_eq!(paths, ["/tmp/a b.txt", "/tmp"].map(std::path::Path::new));
+
+    // Screenshots and older apps leave a TIFF.
+    let png = NSData::with_bytes(&image.to_png());
+    let tiff = NSImage::initWithData(NSImage::alloc(), &png)
+        .unwrap()
+        .TIFFRepresentation();
+    own.clearContents();
+    own.setData_forType(tiff.as_deref(), unsafe { NSPasteboardTypeTIFF });
+    let size = DataTransfer::from(clipboard.read())
+        .image()
+        .map(|image| (image.width(), image.height()));
+    assert_eq!(size, Some((2, 1)));
+    own.clearContents();
 }
 
 /// The first question starts the exchange. The next frame has the answer.

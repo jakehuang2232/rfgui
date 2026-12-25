@@ -27,7 +27,7 @@ App 用 `ctx.viewport.platform_mut::<PlatformMacOS>()` 取得該系統獨有的�
 | `platform::web_backend::InMemoryClipboard` | `rfgui::platform::NullClipboard`，每個實例保留自己的文字 |
 | `view::{load_web_font_from_url, load_browser_fonts}` | [rfgui_platform::web_backend](../../lib/rfgui-platform/src/web_backend/resources.rs) |
 
-Web 以 DOM copy、cut 和 paste 事件取得使用者操作。同步剪貼簿只保存暫存文字。桌面 runner 無法開啟系統剪貼簿時也使用記憶體備援。游標只更新所屬視窗。詳見 [F8 焦點與輸入](../view/viewport/FOCUS.md) 和 [F9 無障礙](../view/viewport/SEMANTICS.md)。
+Web 以 DOM copy、cut 和 paste 事件取得使用者操作。其他時候寫入會交給 `navigator.clipboard`，讀取只看得到這一頁自己寫過的內容，見[剪貼簿與拖到其他 App](#剪貼簿與拖到其他-app)。桌面 runner 無法開啟系統剪貼簿時也使用記憶體備援。游標只更新所屬視窗。詳見 [F8 焦點與輸入](../view/viewport/FOCUS.md) 和 [F9 無障礙](../view/viewport/SEMANTICS.md)。
 
 ## F10.3 圖片、SVG 與字型
 
@@ -110,7 +110,7 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 
 | 類別 | 內容 | 平台要做的事 | 元件怎麼讀 |
 | --- | --- | --- | --- |
-| 系統設定 | 深淺色、減少動態效果、能不能開新視窗、系統是否顯示選單列 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
+| 系統設定 | 深淺色、強調色、高對比、減少動態效果、語言、能不能開新視窗、系統是否顯示選單列 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
 | 視窗狀態 | 大小、縮放、焦點、最小化／最大化／全螢幕 | 用 `dispatch_app_event` 依發生順序通知 | `use_viewport()` 的 `size()`、`scale_factor()`、`is_focused()`、`window_mode()` |
 
 - `info()` 每幀都會被呼叫，所以平台要先把值存好，不要每次重新查詢系統。
@@ -119,12 +119,14 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 - `WindowModeChanged` 可以重複送，Viewport 只在模式真的改變時通知 App。
 - `PlatformInfo` 以後會增加欄位。先取得 `PlatformInfo::default()` 再改個別欄位，系統無法提供的項目保留預設值。
 
-| 系統 | 深淺色 | 減少動態效果 | 視窗模式 |
-| --- | --- | --- | --- |
-| macOS | 有 | 有 | 有 |
-| Windows | 有 | 固定為 `false` | 有 |
-| Linux、BSD | 看 winit 是否提供，沒有時為淺色 | 固定為 `false` | 有。Wayland 不提供最小化狀態 |
-| 瀏覽器 | 有 | 有 | 只分一般與全螢幕 |
+| 系統 | 深淺色、高對比、減少動態效果 | 強調色 | 語言 | 視窗模式 | 設定改變時 |
+| --- | --- | --- | --- | --- | --- |
+| macOS | 有 | 有 | 有 | 有 | 立刻更新，語言除外 |
+| Windows | 有 | 有 | 有 | 有 | 深淺色立刻更新，其他等視窗再次取得焦點 |
+| Linux、BSD | 桌面的設定入口（`org.freedesktop.portal.Settings`）有提供才有，用 `dbus-send` 讀取 | 同左 | 看 `LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG` | 有。Wayland 不提供最小化狀態 | 視窗再次取得焦點時更新 |
+| 瀏覽器 | 有 | 沒有 | 有 | 只分一般與全螢幕 | 立刻更新 |
+
+語言依使用者偏好的順序排列，格式像 `zh-TW`。讀不到的項目維持預設值，強調色為 `None`。
 
 ### 何時執行
 
@@ -178,6 +180,28 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 | Wayland | winit 不送出檔案拖放事件 |
 | Linux、BSD | 使用 `xdg-open`。`Reveal` 先試 `org.freedesktop.FileManager1`，沒有時開啟所在的資料夾 |
 | 瀏覽器 | 離開時只能顯示瀏覽器自己的詢問。只能開啟網址，而且要在點擊或按鍵之後。放下之前不知道檔名。分頁隱藏時，背景結果等到重新顯示才送達 |
+
+### 剪貼簿與拖到其他 App
+
+剪貼簿與拖曳用同一種內容 `DragPayload`：`Text`、`Html`、`Image`、`Files`，以及只在視窗內有效的 `Custom`。同一份內容可以附上好幾種格式，由接收的程式挑選。
+
+| 功能 | App 或元件的寫法 |
+| --- | --- |
+| 從按鈕複製 | `event.meta.viewport().write_clipboard_items(vec![...])`，只有文字時用 `write_clipboard` |
+| 回應使用者的複製、剪下、貼上 | `<Element focusable on_copy on_cut on_paste>`。事件送給取得焦點的元件再往外傳，用 `event.data` 的 `set_html`、`set_image`、`text()`、`html()`、`image()`、`files()` 存取 |
+| 拖到其他 App | 照常在事件裡呼叫 `start_drag`。滑鼠離開視窗後由系統接手，拖回來又變成視窗內的拖曳。結束時來源元件收到 `on_drag_end`，`effect` 是對方做的事，取消時為 `None` |
+
+- 圖片用 `ImageData`，內容是 RGBA。`decode` 讀取 PNG 和 JPEG，`to_png` 輸出 PNG。
+- 貼上時若已有文字就不附圖片，因為試算表等程式會同時放一張文字的截圖。
+- 平台的 `Clipboard` 實作 `read` 與 `write`。只實作 `get` 與 `set` 時只支援文字。
+- 平台能接手拖曳時，在 `start_drag` 回傳 `true`，之後用 `dispatch_app_drag` 回報。回傳 `false` 時拖曳留在視窗內。
+
+| 系統 | 剪貼簿 | 拖到其他 App |
+| --- | --- | --- |
+| macOS | 全部格式，可同時存在 | 有 |
+| Windows | 文字加 HTML、檔案或一張圖片，三者取一 | 有。在視窗外拖曳時，自己的畫面會停住 |
+| Linux、BSD | 同 Windows | 沒有。winit 不提供這項功能 |
+| 瀏覽器 | 文字、HTML 與圖片。寫入要在點擊或按鍵之後，而且網頁要用 https。從按鈕貼上只拿得到這一頁自己寫過的內容 | 沒有 |
 
 ### 開啟視窗
 
@@ -287,7 +311,9 @@ App 實作 `on_launch` 接收參數與檔案。第一次啟動有參數時、再
 | 按鍵 | `dispatch_app_key` | 判斷這個按鍵會打出什麼文字。複製、剪下、貼上和文字輸入由 Viewport 處理 |
 | 輸入法 | `dispatch_app_ime_preedit`、`dispatch_app_ime_commit` | 沒有組字也可以送 commit，例如表情符號面板 |
 | 觸控 | `dispatch_platform_contact` | 送出每一指 |
+| 觸控板的縮放與旋轉 | `dispatch_app_gesture` | 送這次增加的比例或弧度，順時針為正，附上開始與結束 |
 | 從其他 App 拖來的檔案 | `dispatch_app_file_drag` | 進入與移動送 `Over`，離開送 `Leave`，放開送 `Drop`，都要附上全部檔案。回傳值是放開後的作用，`None` 代表沒有元件接受，用它決定游標 |
+| 平台接手的拖曳 | `dispatch_app_drag` | 經過自己的視窗時送 `Over` 與 `Leave`，放在上面送 `Drop`，最後一定送 `Ended`。要把拖曳還給視窗時改送 `Returned`，接著照常送滑鼠事件 |
 | 啟動時的參數與檔案，或稍後交給程式的檔案 | `dispatch_app_launch` | 只送給一個視窗，並把它移到最前面 |
 | 系統選單列的項目 | `dispatch_app_menu`、`dispatch_app_standard_item` | 只有自己顯示選單列的 host 需要，見[選單](#選單) |
 | 使用者要關閉視窗 | `app_should_close` | 回傳 `true` 才關閉，之後呼叫 `app_on_shutdown`。結束整個程式時先問完所有視窗，任何一個拒絕就全部保留 |
@@ -310,7 +336,7 @@ cargo test --locked -p rfgui-platform --features accessibility
 
 ## F10.6 平台驗收
 
-使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從桌面拖入檔案、選檔與下載，確認內容讀得到，以及離開頁面時 Chrome 會先詢問。
+使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從桌面拖入檔案、選檔與下載，確認內容讀得到，再檢查從按鈕複製、複製與貼上事件的各種格式、改標題、全螢幕，以及離開頁面時 Chrome 會先詢問。
 
 ```sh
 cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation --example browser_assets

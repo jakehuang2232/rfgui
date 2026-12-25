@@ -9,8 +9,7 @@
 //!    viewport behind `Rc<RefCell<...>>` so the future can write it back
 //!    after `resumed` returns.
 //! 2. There is no `arboard`; browser copy/cut/paste goes through DOM
-//!    clipboard events, and anything else through text kept in memory. See
-//!    `PlatformWeb`.
+//!    clipboard events. See `web_backend::clipboard` for anything else.
 //!
 //! The page has a canvas, see `WindowConfigWeb::canvas`; we
 //! pass it to winit via `WindowAttributesExtWebSys::with_canvas` so
@@ -20,7 +19,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use crate::web_backend::{
-    PlatformWeb, WindowConfigWeb, files, load_browser_fonts, load_web_font_from_url,
+    PlatformWeb, WindowConfigWeb, clipboard, files, load_browser_fonts, load_web_font_from_url,
 };
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppEvent};
@@ -29,7 +28,7 @@ use rfgui::platform::{
     PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
 use rfgui::time::{Duration, Instant};
-use rfgui::ui::{DragEffect, next_timer_deadline, run_due_timers};
+use rfgui::ui::{DragEffect, DragPayload, next_timer_deadline, run_due_timers};
 use rfgui::view::set_default_font_families;
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
 use smol_str::SmolStr;
@@ -404,30 +403,28 @@ impl Runner {
             let Ok(event) = event.dyn_into::<ClipboardEvent>() else {
                 return;
             };
-            let Some(clipboard) = event.clipboard_data() else {
+            let Some(data) = event.clipboard_data() else {
                 return;
             };
             let mut vp = viewport_slot.borrow_mut();
             let Some(viewport) = vp.as_mut() else {
                 return;
             };
-            fn written(viewport: &mut Viewport) -> Option<String> {
-                viewport.platform_mut::<PlatformWeb>()?.take_written()
+            fn platform(viewport: &mut Viewport) -> &mut PlatformWeb {
+                (viewport.platform_mut()).expect("the platform it was created with")
             }
             // Only what this very event writes may go into it.
             viewport.flush_platform();
-            written(viewport);
+            platform(viewport).lend_clipboard();
             let handled = match event_name {
                 "copy" => viewport.dispatch_copy_event(),
                 "cut" => viewport.dispatch_cut_event(),
                 _ => false,
             };
             viewport.flush_platform();
-            let text = written(viewport);
-            if let Some(text) = &text {
-                let _ = clipboard.set_data("text/plain", text);
-            }
-            if handled || text.is_some() {
+            let items = platform(viewport).take_back_clipboard();
+            clipboard::fill(&data, &items);
+            if handled || !items.is_empty() {
                 event.prevent_default();
             }
         })
@@ -444,24 +441,33 @@ impl Runner {
             let Ok(event) = event.dyn_into::<ClipboardEvent>() else {
                 return;
             };
-            let Some(clipboard) = event.clipboard_data() else {
+            let Some(data) = event.clipboard_data() else {
                 return;
             };
-            let Ok(text) = clipboard.get_data("text/plain") else {
-                return;
+            let (mut items, picture) = clipboard::pasted(&data);
+            let (viewport_slot, window) = (viewport_slot.clone(), window.clone());
+            let paste = move |items: Vec<DragPayload>| {
+                let mut slot = viewport_slot.borrow_mut();
+                let Some(viewport) = slot.as_mut().filter(|_| !items.is_empty()) else {
+                    return false;
+                };
+                let handled = viewport.dispatch_paste_event(items);
+                viewport.flush_platform();
+                if handled {
+                    window.request_redraw();
+                }
+                handled
             };
-            if text.is_empty() {
-                return;
-            }
-            let mut vp = viewport_slot.borrow_mut();
-            let Some(viewport) = vp.as_mut() else {
-                return;
-            };
-            if viewport.dispatch_paste_event(text) {
+            if let Some(picture) = picture {
                 event.prevent_default();
-                window.request_redraw();
+                spawn_local(async move {
+                    let picture = clipboard::read_picture(picture).await;
+                    items.extend(picture.map(DragPayload::Image));
+                    paste(items);
+                });
+            } else if paste(items) {
+                event.prevent_default();
             }
-            viewport.flush_platform();
         })
             as Box<dyn FnMut(web_sys::Event)>);
         let _ = canvas.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());

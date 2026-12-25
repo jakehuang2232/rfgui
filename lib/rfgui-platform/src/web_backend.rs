@@ -1,5 +1,6 @@
 //! Browser adapters for a canvas host.
 mod canvas;
+pub(crate) mod clipboard;
 pub(crate) mod files;
 mod resources;
 mod semantics;
@@ -9,14 +10,15 @@ pub use canvas::WebCanvasSurfaceTarget;
 pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from_url};
 use rfgui::app::{App, AppConfig};
 use rfgui::platform::{
-    Accessibility, AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard,
-    OpenTarget, Platform, PlatformInfo, WindowCommand,
+    Accessibility, AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget,
+    Platform, PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
-use rfgui::ui::DefaultShortcut;
+use rfgui::ui::{DefaultShortcut, DragPayload};
 use std::sync::Arc;
 use web_sys::HtmlCanvasElement;
-use winit::{platform::web::WindowExtWebSys, window::Window};
+use winit::platform::web::WindowExtWebSys;
+use winit::window::{Fullscreen, Window};
 
 /// Return the CSS `cursor` property value for a given `Cursor`. Keeps the
 /// mapping in one place so backends, docs, and tests agree.
@@ -65,28 +67,9 @@ pub fn cursor_to_css_name(cursor: Cursor) -> &'static str {
 pub struct PlatformWeb {
     window: Arc<Window>,
     canvas: Option<HtmlCanvasElement>,
-    clipboard: WebClipboard,
+    clipboard: clipboard::WebClipboard,
     semantics: Option<semantics::Mirror>,
     settings: settings::Settings,
-}
-
-/// The browser only lends its clipboard to the handler of a copy, cut or paste
-/// event. Outside of those, text stays in the page.
-#[derive(Default)]
-struct WebClipboard {
-    text: NullClipboard,
-    written: Option<String>,
-}
-
-impl Clipboard for WebClipboard {
-    fn get(&mut self) -> Option<String> {
-        self.text.get()
-    }
-
-    fn set(&mut self, text: &str) {
-        self.text.set(text);
-        self.written = Some(text.to_owned());
-    }
 }
 
 /// The canvas that an app draws on. Any [`AppConfig`] converts into one with
@@ -135,13 +118,17 @@ impl PlatformWeb {
             semantics,
             settings: settings::Settings::new(window.clone()),
             window,
-            clipboard: WebClipboard::default(),
+            clipboard: Default::default(),
         }
     }
 
-    /// The text written since the last call, for the DOM event that asked.
-    pub fn take_written(&mut self) -> Option<String> {
-        self.clipboard.written.take()
+    /// Keep what is written from here on for the DOM event that asks for it.
+    pub(crate) fn lend_clipboard(&mut self) {
+        self.clipboard.lend();
+    }
+
+    pub(crate) fn take_back_clipboard(&mut self) -> Vec<DragPayload> {
+        self.clipboard.take_back()
     }
 }
 
@@ -193,8 +180,22 @@ impl Platform for PlatformWeb {
         crate::winit_ime::apply(&self.window, &command);
     }
 
-    /// A page has no window of its own to change.
-    fn apply_window(&mut self, _: WindowCommand) {}
+    /// A page has no window of its own. Browsers allow full screen shortly
+    /// after a click or key press.
+    fn apply_window(&mut self, command: WindowCommand) {
+        match command {
+            WindowCommand::SetFullscreen(enable) => {
+                let fullscreen = enable.then_some(Fullscreen::Borderless(None));
+                self.window.set_fullscreen(fullscreen);
+            }
+            WindowCommand::SetTitle(title) => {
+                if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+                    document.set_title(&title);
+                }
+            }
+            _ => {}
+        }
+    }
 
     /// Browsers allow this shortly after a click or key press.
     fn open_window(&mut self, _app: Box<dyn App>, config: AppConfig) {

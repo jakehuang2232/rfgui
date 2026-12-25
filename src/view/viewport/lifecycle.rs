@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::DragPayload;
 use crate::view::render_pass::render_target::MEMORYLESS_USAGES;
 
 /// The device scale factors a viewport accepts: from a 25% browser zoom on a
@@ -89,13 +90,31 @@ impl Viewport {
 
     /// Put text on the platform's clipboard, along with its other requests.
     pub fn set_clipboard_text(&mut self, text: impl Into<String>) {
-        self.pending_platform_requests.clipboard_write = Some(text.into());
+        self.set_clipboard_items(vec![DragPayload::Text(text.into())]);
+    }
+
+    /// Put one thing in several forms on the platform's clipboard, along with
+    /// its other requests.
+    /// See [`write_clipboard_items`](crate::ui::EventViewport::write_clipboard_items).
+    pub fn set_clipboard_items(&mut self, items: Vec<DragPayload>) {
+        self.pending_platform_requests.clipboard_write = Some(items);
     }
 
     /// The text on the platform's clipboard, or what is about to be.
     pub fn clipboard_text(&mut self) -> Option<String> {
+        match &self.pending_platform_requests.clipboard_write {
+            Some(written) => crate::ui::DataTransfer::from(written.clone()).text(),
+            None => self.platform.clipboard().get(),
+        }
+    }
+
+    /// Everything on the platform's clipboard, or what is about to be. Leaves
+    /// out empty text.
+    pub fn clipboard_items(&mut self) -> Vec<DragPayload> {
         let written = self.pending_platform_requests.clipboard_write.clone();
-        written.or_else(|| self.platform.clipboard().get())
+        let mut items = written.unwrap_or_else(|| self.platform.clipboard().read());
+        items.retain(|item| !matches!(item, DragPayload::Text(text) if text.is_empty()));
+        items
     }
 
     /// Sets the device scale factor. A value outside `MIN_SCALE_FACTOR` and

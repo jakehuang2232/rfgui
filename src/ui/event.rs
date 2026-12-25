@@ -178,8 +178,8 @@ pub enum EventCommand {
     // --- Sprint 5 command additions ---
     /// Ask the runner to schedule another redraw.
     RequestRedraw,
-    /// Write text to the host clipboard.
-    WriteClipboard(String),
+    /// Replace what is on the host clipboard.
+    WriteClipboard(Vec<DragPayload>),
     /// Acquire (`Some(node_id)`) or release (`None`) the keyboard capture.
     /// While captured, all key events route to that node regardless of
     /// focus (used for modal overlays, tooltips absorbing Esc, …).
@@ -199,9 +199,8 @@ pub enum EventCommand {
     /// IME control op.
     Ime(crate::platform::ImeCommand),
     // --- Sprint 6 command additions ---
-    /// Start a drag operation originating from the current target.
-    /// Runner picks up the request via `PlatformRequests.pending_drag`
-    /// and hands it to the OS drag machinery.
+    /// Start a drag operation originating from the current target. The
+    /// platform takes it on when it leaves the window.
     StartDrag {
         source_id: NodeId,
         payload: Vec<DragPayload>,
@@ -717,7 +716,16 @@ impl EventViewport {
     /// Queue a clipboard write. The platform gets it after dispatch
     /// completes.
     pub fn write_clipboard(&mut self, text: impl Into<String>) {
-        self.push_action(EventCommand::WriteClipboard(text.into()));
+        self.write_clipboard_items(vec![DragPayload::Text(text.into())]);
+    }
+
+    /// Put one thing on the clipboard in several forms, such as a table as
+    /// HTML and as plain text. The app that pastes takes what it understands.
+    ///
+    /// Windows and Linux hold text with HTML, one picture or a list of files,
+    /// and take the first of these that is there. Browsers hold no files.
+    pub fn write_clipboard_items(&mut self, items: Vec<DragPayload>) {
+        self.push_action(EventCommand::WriteClipboard(items));
     }
 
     /// Take keyboard capture for `node_id`. All subsequent key events
@@ -814,8 +822,12 @@ impl EventViewport {
         self.push_action(EventCommand::Ime(command));
     }
 
-    /// Start a drag operation from `source_id` with the given payload.
-    /// The platform relays the request to the OS drag machinery.
+    /// Start a drag operation from `source_id` with the given payload, which
+    /// may be empty for a drag that only elements of this window know about.
+    ///
+    /// On macOS and Windows a payload with text, HTML, a picture or files can
+    /// also be dropped in other apps. `source_id` hears of the end either way,
+    /// with [`DragEndEvent`].
     pub fn start_drag(
         &mut self,
         source_id: NodeId,
@@ -930,7 +942,11 @@ pub enum GesturePhase {
 }
 
 /// Pan deltas are logical pixels since the previous sample. Pinch scale
-/// and clockwise rotation (radians) are relative to the initial pair.
+/// and clockwise rotation (radians) are relative to the start.
+///
+/// `Pinch` and `Rotate` also come from a trackpad on macOS. Each then has a
+/// start and end of its own. Browsers and Windows report a pinch there as the
+/// wheel with Ctrl held.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
     Tap,
@@ -1295,20 +1311,24 @@ pub struct BlurEvent<'d> {
 // Drag & drop
 // ---------------------------------------------------------------------
 
-/// Payload carried by a drag operation. Mirrors the HTML
+/// What a drag or the clipboard carries. Mirrors the HTML
 /// `DataTransfer.items` shape enough for text / file / custom mime
 /// round-trips without being locked into the DOM model.
 #[derive(Debug, Clone)]
 pub enum DragPayload {
     /// Plain UTF-8 text. Maps to `text/plain` on platform clipboards.
     Text(String),
-    /// Files from the OS. Filled by the platform for inbound drops;
-    /// outgoing file drags can set this too if the platform supports
-    /// file-drag export.
+    /// A piece of HTML. Add the same as text for apps without formatting.
+    Html(String),
+    Image(crate::platform::ImageData),
+    /// Files and folders. Other apps only get those with a path.
     Files(Vec<crate::platform::FileHandle>),
-    /// Arbitrary mime-tagged binary blob (e.g. `image/png`,
-    /// `application/json`).
-    Custom { mime: SmolStr, bytes: Vec<u8> },
+    /// Arbitrary mime-tagged binary blob (e.g. `application/json`). Stays
+    /// within the window: neither other apps nor the clipboard get it.
+    Custom {
+        mime: SmolStr,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Operations the source allows for a drag — mirrors HTML5
@@ -1377,6 +1397,16 @@ impl DataTransfer {
         self.add(DragPayload::Text(text.into()));
     }
 
+    /// Convenience: push a piece of HTML.
+    pub fn set_html(&mut self, html: impl Into<String>) {
+        self.add(DragPayload::Html(html.into()));
+    }
+
+    /// Convenience: push a picture.
+    pub fn set_image(&mut self, image: crate::platform::ImageData) {
+        self.add(DragPayload::Image(image));
+    }
+
     /// Snapshot current items.
     pub fn items(&self) -> Vec<DragPayload> {
         self.state.borrow().items.clone()
@@ -1386,6 +1416,22 @@ impl DataTransfer {
     pub fn text(&self) -> Option<String> {
         self.state.borrow().items.iter().find_map(|it| match it {
             DragPayload::Text(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    /// First piece of HTML, if any.
+    pub fn html(&self) -> Option<String> {
+        self.state.borrow().items.iter().find_map(|it| match it {
+            DragPayload::Html(html) => Some(html.clone()),
+            _ => None,
+        })
+    }
+
+    /// First picture, if any. The clipboard leaves it out next to text.
+    pub fn image(&self) -> Option<crate::platform::ImageData> {
+        self.state.borrow().items.iter().find_map(|it| match it {
+            DragPayload::Image(image) => Some(image.clone()),
             _ => None,
         })
     }
@@ -1410,6 +1456,18 @@ impl DataTransfer {
 impl Default for DataTransfer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl From<Vec<DragPayload>> for DataTransfer {
+    fn from(items: Vec<DragPayload>) -> Self {
+        Self::with_items(items)
+    }
+}
+
+impl From<&str> for DataTransfer {
+    fn from(text: &str) -> Self {
+        Self::with_items(vec![DragPayload::Text(text.to_owned())])
     }
 }
 
@@ -1481,9 +1539,10 @@ pub struct DragEndEvent<'d> {
 // ---------------------------------------------------------------------
 
 /// Fired on the focused node when the user triggers Copy (Ctrl/Cmd+C
-/// or context-menu Copy). Handlers fill `data` with the text/payload
-/// to place on the clipboard. Calling `meta.prevent_default()` stops
-/// the engine's default copy (selected text).
+/// or context-menu Copy). Handlers fill `data` with what to place on the
+/// clipboard, in as many forms as they like; see
+/// [`EventViewport::write_clipboard_items`]. Calling `meta.prevent_default()`
+/// keeps the clipboard as it is.
 #[derive(Debug, Clone)]
 pub struct CopyEvent<'d> {
     pub meta: EventMeta<'d>,

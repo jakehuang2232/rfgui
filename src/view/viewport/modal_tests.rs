@@ -149,7 +149,7 @@ fn empty_modal_traps_tab_and_key_bubbling_even_with_release_boundary() {
     assert!(tab(&mut v, true).handled);
     assert_eq!((page.get(), dialog.get()), (0, 2));
     assert!(!v.dispatch_text_input_event("secret".into()));
-    assert!(!v.dispatch_paste_event("secret".into()));
+    assert!(!v.dispatch_paste_event("secret"));
 }
 
 #[test]

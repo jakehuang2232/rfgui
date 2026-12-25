@@ -180,7 +180,7 @@ fn every_line_break_becomes_one_newline() {
     let mut view = plain("a\r\nb\rc");
     assert_eq!(state(&view).0, "a\nb\nc");
     select(&mut view, 0, 5);
-    view.dispatch_paste_event("1\r\n2\r3\n4".into());
+    view.dispatch_paste_event("1\r\n2\r3\n4");
     assert_eq!(state(&view), ("1\n2\n3\n4".to_string(), 7));
 }
 

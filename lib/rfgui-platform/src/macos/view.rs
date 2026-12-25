@@ -1,5 +1,7 @@
 //! The window's content view. It translates AppKit input into engine types and
 //! implements the text input protocol for input methods.
+use super::clipboard;
+use super::drag;
 use super::event::HostEvent;
 use super::ime::{KeyOutcome, KeyTurn, utf8_range};
 use super::keys;
@@ -9,28 +11,29 @@ use super::queue::{EventQueue, MenuTarget};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
-    msg_send, sel,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSCursor, NSDragOperation,
-    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventPhase,
-    NSEventType, NSMenuItem, NSPasteboardTypeFileURL, NSPasteboardURLReadingFileURLsOnlyKey,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSColorSpace, NSCursor,
+    NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingSession,
+    NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType, NSMenuItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
     NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSViewLayerContentsRedrawPolicy, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNumber,
-    NSObject, NSObjectProtocol, NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
-    NSUInteger, NSURL,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSLocale, NSNotFound, NSObject,
+    NSObjectProtocol, NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
 };
 use rfgui::app::WindowTheme;
 use rfgui::platform::{
-    Key, Modifiers, PlatformImePreedit, PlatformInfo, PlatformKeyEvent, PlatformPointerButton,
-    PlatformWheelEvent, WheelDeltaMode, WheelPhase,
+    Key, Modifiers, PendingDrag, PlatformDrag, PlatformGesture, PlatformGestureEvent,
+    PlatformImePreedit, PlatformInfo, PlatformKeyEvent, PlatformPointerButton, PlatformWheelEvent,
+    WheelDeltaMode, WheelPhase,
 };
+use rfgui::style::Color;
 use rfgui::time::Instant;
-use rfgui::ui::{DefaultShortcut, DragEffect, Menu, StandardItem};
+use rfgui::ui::{DefaultShortcut, DragEffect, GesturePhase, Menu, StandardItem};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -64,6 +67,8 @@ pub(super) struct ViewState {
     /// The press that a move of the window starts from.
     press: RefCell<Option<Retained<NSEvent>>>,
     drop_effect: Cell<Option<DragEffect>>,
+    /// The system carries a drag that started here, which allows this.
+    own_drag: Cell<Option<DragEffect>>,
 }
 
 define_class!(
@@ -233,6 +238,23 @@ define_class!(
                 phase,
                 timestamp: Instant::now(),
             }));
+        }
+    }
+
+    /// Two fingers on a trackpad.
+    impl RfguiView {
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, event: &NSEvent) {
+            self.gesture(event, PlatformGesture::Pinch(event.magnification() as f32));
+        }
+
+        #[unsafe(method(rotateWithEvent:))]
+        fn rotate(&self, event: &NSEvent) {
+            // AppKit counts degrees the other way round.
+            self.gesture(
+                event,
+                PlatformGesture::Rotate(-event.rotation().to_radians()),
+            );
         }
     }
 
@@ -456,15 +478,22 @@ define_class!(
     unsafe impl NSDraggingDestination for RfguiView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if self.is_own_drag(info) {
+                return self.own_drag_over(info);
+            }
             let blocked = (self.window()).is_some_and(|window| dialog_over(&window).is_some());
             if !blocked {
-                *self.ivars().files.borrow_mut() = dragged_files(info);
+                let files = clipboard::files(&info.draggingPasteboard());
+                *self.ivars().files.borrow_mut() = files;
             }
             self.files_over(info)
         }
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if self.is_own_drag(info) {
+                return self.own_drag_over(info);
+            }
             self.files_over(info)
         }
 
@@ -475,15 +504,47 @@ define_class!(
         }
 
         #[unsafe(method(draggingExited:))]
-        fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
-            if !self.ivars().files.take().is_empty() {
+        fn dragging_exited(&self, info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            if info.is_some_and(|info| self.is_own_drag(info)) {
+                self.push(HostEvent::OwnDrag(PlatformDrag::Leave));
+            } else if !self.ivars().files.take().is_empty() {
                 self.push(HostEvent::FilesLeft);
             }
         }
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            self.files_dropped(info)
+            if self.is_own_drag(info) {
+                let position = self.drag_position(info);
+                self.push(HostEvent::OwnDrag(PlatformDrag::Drop { position }));
+                self.ivars().drop_effect.get().is_some()
+            } else {
+                self.files_dropped(info)
+            }
+        }
+    }
+
+    unsafe impl NSDraggingSource for RfguiView {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn allowed_operations(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            let allowed = self.ivars().own_drag.get();
+            drag::operations(allowed.unwrap_or_default())
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn drag_ended(
+            &self,
+            _session: &NSDraggingSession,
+            _point: NSPoint,
+            operation: NSDragOperation,
+        ) {
+            self.ivars().own_drag.set(None);
+            let effect = drag::effect(operation);
+            self.push(HostEvent::OwnDrag(PlatformDrag::Ended { effect }));
         }
     }
 );
@@ -501,7 +562,25 @@ fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
     }
     info.opens_windows = true;
     info.shows_menu_bar = true;
-    info.reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    let workspace = NSWorkspace::sharedWorkspace();
+    info.reduce_motion = workspace.accessibilityDisplayShouldReduceMotion();
+    info.high_contrast = workspace.accessibilityDisplayShouldIncreaseContrast();
+    let accent =
+        NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace());
+    info.accent_color = accent.map(|color| {
+        let [red, green, blue] = [
+            color.redComponent(),
+            color.greenComponent(),
+            color.blueComponent(),
+        ]
+        .map(|part| (part * 255.).round() as u8);
+        Color::rgb(red, green, blue)
+    });
+    let languages = NSLocale::preferredLanguages();
+    info.languages = languages
+        .iter()
+        .map(|language| language.to_string())
+        .collect();
     info
 }
 
@@ -532,6 +611,7 @@ impl RfguiView {
             files: RefCell::default(),
             press: RefCell::default(),
             drop_effect: Cell::new(None),
+            own_drag: Cell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -551,7 +631,16 @@ impl RfguiView {
             )
         };
         this.addTrackingArea(&area);
-        this.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        // Other apps only get to drop files. The rest is for what comes back.
+        let types = unsafe {
+            [
+                NSPasteboardTypeFileURL,
+                NSPasteboardTypeString,
+                NSPasteboardTypeHTML,
+                NSPasteboardTypePNG,
+            ]
+        };
+        this.registerForDraggedTypes(&NSArray::from_slice(&types));
         this
     }
 
@@ -637,12 +726,32 @@ impl RfguiView {
             position: self.drag_position(info),
             files,
         });
-        match self.ivars().drop_effect.get() {
-            None | Some(DragEffect::None) => NSDragOperation::None,
-            Some(DragEffect::Copy | DragEffect::All) => NSDragOperation::Copy,
-            Some(DragEffect::Move) => NSDragOperation::Move,
-            Some(DragEffect::Link) => NSDragOperation::Link,
+        drag::operation(self.ivars().drop_effect.get())
+    }
+
+    /// Let the system carry a drag that started with the button still held.
+    pub(super) fn start_drag(&self, drag: &PendingDrag) -> bool {
+        let Some(press) = self.take_press() else {
+            return false;
+        };
+        self.ivars().own_drag.set(Some(drag.effect_allowed));
+        let begun = drag::begin(self, &press, drag);
+        if !begun {
+            self.ivars().own_drag.set(None);
+            *self.ivars().press.borrow_mut() = Some(press);
         }
+        begun
+    }
+
+    fn is_own_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        self.ivars().own_drag.get().is_some()
+            && (info.draggingSource()).is_some_and(|source| std::ptr::eq(&*source, &*****self))
+    }
+
+    fn own_drag_over(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        let position = self.drag_position(info);
+        self.push(HostEvent::OwnDrag(PlatformDrag::Over { position }));
+        drag::operation(self.ivars().drop_effect.get())
     }
 
     /// Whether an element took them.
@@ -660,6 +769,23 @@ impl RfguiView {
 
     fn point(&self, event: &NSEvent) -> NSPoint {
         self.convertPoint_fromView(event.locationInWindow(), None)
+    }
+
+    fn gesture(&self, event: &NSEvent, gesture: PlatformGesture) {
+        let phase = match event.phase() {
+            NSEventPhase::Began => GesturePhase::Started,
+            NSEventPhase::Changed => GesturePhase::Changed,
+            NSEventPhase::Ended => GesturePhase::Ended,
+            NSEventPhase::Cancelled => GesturePhase::Cancelled,
+            _ => return,
+        };
+        let point = self.point(event);
+        self.push(HostEvent::Gesture(PlatformGestureEvent {
+            gesture,
+            phase,
+            position: (point.x as f32, point.y as f32),
+            timestamp: Instant::now(),
+        }));
     }
 
     fn pointer_moved(&self, event: &NSEvent) {
@@ -914,22 +1040,4 @@ fn plain_text(string: &AnyObject) -> String {
     } else {
         String::new()
     }
-}
-
-fn dragged_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
-    let only_files = NSDictionary::<NSString, AnyObject>::from_slices(
-        &[unsafe { NSPasteboardURLReadingFileURLsOnlyKey }],
-        &[&*NSNumber::new_bool(true)],
-    );
-    let classes = NSArray::from_slice(&[NSURL::class()]);
-    let objects = unsafe {
-        info.draggingPasteboard()
-            .readObjectsForClasses_options(&classes, Some(&only_files))
-    };
-    objects
-        .iter()
-        .flat_map(|objects| objects.iter())
-        .filter_map(|object| object.downcast::<NSURL>().ok()?.path())
-        .map(|path| PathBuf::from(path.to_string()))
-        .collect()
 }
