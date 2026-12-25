@@ -4,7 +4,7 @@ use super::config::WindowConfigMacOS;
 use super::event::HostEvent;
 use super::panic;
 use super::platform::PlatformMacOS;
-use super::queue::WindowHost;
+use super::queue::{MenuTarget, WindowHost};
 use super::window::MacWindow;
 use crate::RunConfig;
 use crate::instance;
@@ -164,6 +164,9 @@ impl ViewportHost {
 
     fn key(&mut self, event: &PlatformKeyEvent, text: Option<&str>) {
         let outcome = self.viewport.dispatch_app_key(event, text);
+        if outcome.allows_default() {
+            self.window.queue().key_unused();
+        }
         // Leave the diagnostic key available to application shortcuts first.
         if outcome.allows_default()
             && self.viewport.has_host_focus()
@@ -276,6 +279,10 @@ impl WindowHost for ViewportHost {
             }
             HostEvent::Modifiers(modifiers) => return self.viewport.set_modifiers(modifiers),
             HostEvent::Key { event, text } => return self.key(&event, text.as_deref()),
+            HostEvent::MenuPicked(index) => return self.viewport.dispatch_app_menu(index),
+            HostEvent::StandardItem(item) => {
+                return self.viewport.dispatch_app_standard_item(item);
+            }
             HostEvent::ImeEnabled => {
                 self.viewport.dispatch_ime_enabled_event();
                 return self.flush();
@@ -313,6 +320,13 @@ impl WindowHost for ViewportHost {
 
     fn flush(&mut self) {
         self.viewport.flush_platform();
+    }
+
+    fn menu_item_enabled(&self, item: MenuTarget) -> bool {
+        match item {
+            MenuTarget::Item(index) => self.viewport.menu_item_enabled(index),
+            MenuTarget::Standard(item) => self.viewport.standard_item_enabled(item),
+        }
     }
 
     fn should_close(&mut self) -> bool {

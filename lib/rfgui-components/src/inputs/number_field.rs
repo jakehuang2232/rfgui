@@ -1,6 +1,6 @@
 use crate::keyboard::control_key;
 use crate::material_symbol::{AddIcon, RemoveIcon};
-use crate::{Button, use_theme};
+use crate::{Button, ContextMenu, use_theme};
 use rfgui::platform::Key;
 use rfgui::style::flex;
 use rfgui::style::{Align, Layout, Length, Padding, TextWrap};
@@ -176,23 +176,25 @@ where
                         background: theme.color.text.primary_selection_background.clone(),
                     }
                 }}>
-                    <TextArea
-                        on_adjust={adjust}
-                        semantics={Semantics {
-                            label: label.clone(),
-                            min_value: min.as_ref().map(T::format_value),
-                            max_value: max.as_ref().map(T::format_value),
-                            ..Semantics::new(AriaRole::SpinButton)
-                        }}
-                        style={{width: Length::percent(100.0)}}
-                        multiline={false}
-                        read_only={disabled}
-                        binding={number_string.binding()}
-                        on_key_down={key_down}
-                        on_change={text_change}
-                        on_blur={blur}
-                        on_focus={|event| event.meta.target().select_all()}
-                    />
+                    <ContextMenu style={{ width: Length::percent(100.0) }}>
+                        <TextArea
+                            on_adjust={adjust}
+                            semantics={Semantics {
+                                label: label.clone(),
+                                min_value: min.as_ref().map(T::format_value),
+                                max_value: max.as_ref().map(T::format_value),
+                                ..Semantics::new(AriaRole::SpinButton)
+                            }}
+                            style={{width: Length::percent(100.0)}}
+                            multiline={false}
+                            read_only={disabled}
+                            binding={number_string.binding()}
+                            on_key_down={key_down}
+                            on_change={text_change}
+                            on_blur={blur}
+                            on_focus={|event| event.meta.target().select_all()}
+                        />
+                    </ContextMenu>
                 </Element>
                 <Button
                     size="small"

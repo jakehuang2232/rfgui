@@ -29,6 +29,8 @@ impl From<NodeId> for NodeHandle {
 pub(crate) enum NodeAction {
     Focus,
     Blur,
+    CaptureKeyboard,
+    ReleaseKeyboard,
     ScrollTo { x: f32, y: f32 },
     ScrollBy { dx: f32, dy: f32 },
     ScrollIntoView(ScrollIntoViewOptions),
@@ -75,6 +77,19 @@ macro_rules! node_operations {
         /// Gives up the keyboard focus. Does nothing when another node has it.
         pub fn blur(&self) {
             self.send($crate::ui::node_command::NodeAction::Blur);
+        }
+
+        /// Sends every key here, while the focus stays where it is. An open
+        /// menu does this. It ends with [`Self::release_keyboard`], and when
+        /// the node goes away or the window loses the focus.
+        pub fn capture_keyboard(&self) {
+            self.send($crate::ui::node_command::NodeAction::CaptureKeyboard);
+        }
+
+        /// Ends [`Self::capture_keyboard`]. Does nothing when another node
+        /// gets the keys.
+        pub fn release_keyboard(&self) {
+            self.send($crate::ui::node_command::NodeAction::ReleaseKeyboard);
         }
 
         /// Scrolls the content of this node to an offset from its top left,

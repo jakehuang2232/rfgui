@@ -3,10 +3,10 @@
 use super::queue::EventQueue;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBeep, NSEvent, NSEventType, NSPanel, NSResponder, NSWindow,
-    NSWindowStyleMask,
+    NSBackingStoreType, NSBeep, NSEvent, NSEventType, NSMenuItem, NSPanel, NSResponder, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSRect};
 use rfgui::app::WindowRelation;
@@ -35,6 +35,50 @@ macro_rules! window_class {
                 #[unsafe(method(canBecomeMainWindow))]
                 fn can_become_main(&self) -> bool {
                     self.parentWindow().is_none() && !self.isFloatingPanel()
+                }
+
+                // AppKit only does these for a window with the button.
+                #[unsafe(method(performClose:))]
+                fn perform_close(&self, sender: Option<&AnyObject>) {
+                    if self.styleMask().contains(NSWindowStyleMask::Closable) {
+                        let _: () = unsafe { msg_send![super(self), performClose: sender] };
+                    } else if let Some(delegate) = self.delegate() {
+                        delegate.windowShouldClose(self);
+                    }
+                }
+
+                #[unsafe(method(performMiniaturize:))]
+                fn perform_miniaturize(&self, sender: Option<&AnyObject>) {
+                    if self.styleMask().contains(NSWindowStyleMask::Titled) {
+                        let _: () = unsafe { msg_send![super(self), performMiniaturize: sender] };
+                    } else {
+                        self.miniaturize(sender);
+                    }
+                }
+
+                #[unsafe(method(performZoom:))]
+                fn perform_zoom(&self, sender: Option<&AnyObject>) {
+                    if self.styleMask().contains(NSWindowStyleMask::Titled) {
+                        let _: () = unsafe { msg_send![super(self), performZoom: sender] };
+                    } else {
+                        self.zoom(sender);
+                    }
+                }
+
+                #[unsafe(method(validateMenuItem:))]
+                fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+                    let style = self.styleMask();
+                    match item.action() {
+                        _ if dialog_over(self).is_some() => false,
+                        Some(action) if action == sel!(performClose:) => true,
+                        Some(action) if action == sel!(performMiniaturize:) => {
+                            style.contains(NSWindowStyleMask::Miniaturizable)
+                        }
+                        Some(action) if action == sel!(performZoom:) => {
+                            style.contains(NSWindowStyleMask::Resizable)
+                        }
+                        _ => unsafe { msg_send![super(self), validateMenuItem: item] },
+                    }
                 }
 
                 #[unsafe(method(sendEvent:))]

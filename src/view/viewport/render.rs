@@ -1672,8 +1672,15 @@ impl Viewport {
         let mut scene_start = build_start;
         if self.needs_rebuild || self.cached_rsx.is_none() {
             phase!(self.frame.phase_observer, "build");
-            let rsx = self.with_app(|app, ctx| crate::ui::render_root(|| app.build(ctx)));
+            let mut menu = None;
+            let rsx = self.with_app(|app, ctx| {
+                crate::ui::render_root(|| {
+                    menu = app.menu_bar(ctx);
+                    app.build(ctx)
+                })
+            });
             self.cached_rsx = Some(rsx);
+            self.set_menu_bar(menu.unwrap_or_default());
             self.needs_rebuild = false;
             scene_start = Instant::now();
             frontend.rsx_build_ms = (scene_start - build_start).as_secs_f64() * 1000.0;

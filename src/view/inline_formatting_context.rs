@@ -4204,28 +4204,29 @@ fn to_parley_alignment(align: InlineIfcAlignment) -> ParleyAlignment {
 }
 
 fn parley_font_family(font_families: &[String]) -> FontFamily<'_> {
-    if font_families.is_empty() {
-        return FontFamily::from("sans-serif");
-    }
-
-    let names = font_families
+    let mut names = font_families
         .iter()
         .map(|family| {
             FontFamilyName::parse(family.as_str())
                 .unwrap_or_else(|| FontFamilyName::named(family.as_str()))
         })
         .collect::<Vec<_>>();
+    let sans_serif = FontFamilyName::Generic(parley::fontique::GenericFamily::SansSerif);
+    if names.is_empty() {
+        names.push(sans_serif.clone());
+    }
+    // The fonts of the script are all that parley falls back to, and Helvetica
+    // has none of the symbols macOS writes shortcuts with, such as ⌘.
+    #[cfg(all(feature = "system-fonts", target_vendor = "apple"))]
+    names.push(FontFamilyName::Generic(
+        parley::fontique::GenericFamily::SystemUi,
+    ));
     // With no system collection, an unavailable named font otherwise yields
     // an empty run even when the host registered a default sans-serif face.
     #[cfg(not(feature = "system-fonts"))]
-    let names = {
-        let mut names = names;
-        let fallback = FontFamilyName::Generic(parley::fontique::GenericFamily::SansSerif);
-        if !names.contains(&fallback) {
-            names.push(fallback);
-        }
-        names
-    };
+    if !names.contains(&sans_serif) {
+        names.push(sans_serif);
+    }
     FontFamily::List(Cow::Owned(names))
 }
 

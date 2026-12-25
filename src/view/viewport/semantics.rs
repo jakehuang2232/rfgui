@@ -162,7 +162,11 @@ impl Viewport {
             actions.push(SemanticAction::Focus);
         }
         let arena = &self.scene.node_arena;
-        if self.keyboard_capture_node_id().is_none()
+        // An open menu captures the keyboard, and only its own items work then.
+        let captured = (self.keyboard_capture_node_id()).is_none_or(|owner| {
+            std::iter::successors(Some(key), |key| arena.input_parent(*key)).any(|key| key == owner)
+        });
+        if captured
             && self.input_state.pressed_pointer_buttons.is_empty()
             && self.input_state.keyboard_press.is_none()
             && !self.is_ime_composing()
@@ -206,6 +210,9 @@ impl Viewport {
             scale_factor: self.scale_factor(),
             ..Default::default()
         };
+        let menu = (self.keyboard_capture_node_id())
+            .filter(|&key| arena.get(key).is_some_and(|n| n.semantic_role().is_some()));
+        let focus = menu.or(self.focused_node_id());
         let mut stack: Vec<_> = arena.roots().iter().rev().copied().collect();
         let mut edges = Vec::new();
         let mut names = FxHashMap::<NodeId, String>::default();
@@ -284,7 +291,7 @@ impl Viewport {
                 key,
                 generation: node.semantic_generation,
             };
-            let focused = self.focused_node_id() == Some(key);
+            let focused = focus == Some(key);
             if focused {
                 tree.focused = Some(id.clone());
             }
@@ -311,7 +318,7 @@ impl Viewport {
             } else {
                 tree.roots.push(id.clone());
             }
-            if active && let Some(focus) = self.focused_node_id() {
+            if active && let Some(focus) = focus {
                 let mut cursor = parent;
                 while let Some(key) = cursor {
                     if key == focus {

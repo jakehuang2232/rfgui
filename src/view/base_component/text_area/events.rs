@@ -444,7 +444,9 @@ impl EventTarget for TextArea {
             event.meta.stop_propagation();
             return;
         }
-        if event.pointer.button != Some(PointerButton::Left) {
+        // The right button puts the caret where its menu will act.
+        let secondary = event.pointer.button == Some(PointerButton::Right);
+        if !secondary && event.pointer.button != Some(PointerButton::Left) {
             return;
         }
         if !arena.interaction_state(self_key).focusable || event.meta.focus_change_suppressed() {
@@ -466,7 +468,14 @@ impl EventTarget for TextArea {
             event.pointer.viewport_x,
             event.pointer.viewport_y,
         );
-        if event.pointer.modifiers.shift() {
+        if secondary {
+            let inside = (self.selection_range_chars())
+                .is_some_and(|(start, end)| (start..=end).contains(&target.char_index));
+            if !inside {
+                self.start_pointer_selection_with_affinity(target.char_index, target.affinity);
+                self.end_pointer_selection();
+            }
+        } else if event.pointer.modifiers.shift() {
             self.extend_selection_to(target.char_index);
             self.cursor_affinity = target.affinity;
             self.pointer_selecting = !had_preedit;
@@ -507,7 +516,9 @@ impl EventTarget for TextArea {
         self.mark_caret_scroll_pending();
         self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
-        event.meta.stop_propagation();
+        if !secondary {
+            event.meta.stop_propagation();
+        }
         control.request_redraw();
     }
 

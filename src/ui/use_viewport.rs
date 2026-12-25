@@ -17,6 +17,7 @@
 //! window. It does not keep the viewport alive.
 
 use super::state::RuntimeId;
+use super::{DefaultShortcut, Menu};
 use crate::app::WindowMode;
 use crate::style::{Color, Cursor};
 
@@ -77,6 +78,21 @@ impl ViewportHandle {
 
     pub fn window_mode(&self) -> WindowMode {
         self.owner.host_state(|host| host.window_mode.get())
+    }
+
+    /// The keys that built-in behavior uses here, to show them with
+    /// [`Shortcut::label`](super::Shortcut::label).
+    pub fn default_shortcut(&self) -> DefaultShortcut {
+        self.owner.host_state(|host| host.keys.get())
+    }
+
+    /// What [`App::menu_bar`](crate::app::App::menu_bar) returned last, for a
+    /// component that draws it. Handlers may be older than the app's latest, so
+    /// pick an item with [`EventViewport::select_menu_bar_item`].
+    ///
+    /// [`EventViewport::select_menu_bar_item`]: super::EventViewport::select_menu_bar_item
+    pub fn menu_bar(&self) -> Menu {
+        self.owner.host_state(|host| host.menu_bar.get()).0
     }
 
     pub fn set_debug_trace_fps(&self, enabled: bool) {

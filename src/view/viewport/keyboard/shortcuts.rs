@@ -13,6 +13,8 @@ struct Binding {
 enum Command {
     Handler(KeyDownHandlerProp),
     Undo(UndoHistory, UndoDirection),
+    /// An item of the menu bar.
+    Menu(usize),
 }
 
 fn types_text(key: Key, mods: Modifiers, read_only: bool) -> bool {
@@ -167,12 +169,18 @@ impl Viewport {
         if capture.is_some() || self.active_modal_node_id().is_some() {
             return None;
         }
-        let app = self.app.as_ref()?.shortcuts()?;
-        let (repeat, handler) = app.resolve(key, modifiers, primary)?;
+        let app = (self.app.as_ref())
+            .and_then(|app| app.shortcuts()?.resolve(key, modifiers, primary))
+            .map(|(repeat, handler)| (repeat, Command::Handler(handler)));
+        let menu = || {
+            let (index, repeat) = self.menu_shortcut(key, modifiers)?;
+            Some((repeat, Command::Menu(index)))
+        };
+        let (repeat, command) = app.or_else(menu)?;
         Some(Binding {
             owner: None,
             repeat,
-            command: Command::Handler(handler),
+            command,
         })
     }
 
@@ -233,6 +241,9 @@ impl Viewport {
                 self.run_node_commands(FocusReason::Shortcut);
                 self.sync_focus_dispatch();
                 return;
+            }
+            Command::Menu(index) => {
+                return self.pick_menu_item(crate::ui::MenuPick::Bar(index));
             }
         };
 

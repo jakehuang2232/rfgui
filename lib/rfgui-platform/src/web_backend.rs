@@ -9,8 +9,8 @@ pub use canvas::WebCanvasSurfaceTarget;
 pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from_url};
 use rfgui::app::{App, AppConfig};
 use rfgui::platform::{
-    Accessibility, AssetLoader, Clipboard, ImeCommand, NullClipboard, OpenTarget, Platform,
-    PlatformInfo, WindowCommand,
+    Accessibility, AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard,
+    OpenTarget, Platform, PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
@@ -200,6 +200,13 @@ impl Platform for PlatformWeb {
     fn open_window(&mut self, _app: Box<dyn App>, config: AppConfig) {
         let title = config.title;
         web_sys::console::warn_1(&format!("a page cannot open the window {title:?}").into());
+    }
+
+    fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
+        match web_sys::window().and_then(|window| window.document()) {
+            Some(document) => files::show_dialog(&document, dialog, reply),
+            None => reply.send(Vec::new()),
+        }
     }
 
     fn open(&mut self, target: OpenTarget) {

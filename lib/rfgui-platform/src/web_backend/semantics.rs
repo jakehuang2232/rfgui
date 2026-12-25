@@ -286,6 +286,7 @@ fn role(role: AriaRole) -> Option<&'static str> {
         Slider => "slider",
         Switch => "switch",
         Menu => "menu",
+        MenuBar => "menubar",
         MenuItem => "menuitem",
         Tab => "tab",
         TabList => "tablist",

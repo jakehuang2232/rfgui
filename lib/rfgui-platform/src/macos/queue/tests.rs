@@ -22,6 +22,10 @@ impl WindowHost for Host {
         self.log.borrow_mut().push("render".into());
     }
 
+    fn menu_item_enabled(&self, _: MenuTarget) -> bool {
+        true
+    }
+
     fn should_close(&mut self) -> bool {
         true
     }

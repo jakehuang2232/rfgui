@@ -33,6 +33,10 @@ impl Viewport {
     pub fn layout_for_test(&mut self) {
         let _runtime = self.runtime.enter();
         let _ = self.run_layout_pass_with_registered_sync(true);
+        // The rest of a real frame that events depend on.
+        self.run_node_commands_after_layout();
+        let scene = &mut self.scene;
+        scene.node_arena.sync_popup_stack(&mut scene.popup_stack);
     }
 
     /// Demand-driven offscreen target: allocation happens at the first surface pass,

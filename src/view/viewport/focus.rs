@@ -222,7 +222,9 @@ impl Viewport {
     /// Scroll a newly highlighted item without moving focus off its owner.
     pub(super) fn reveal_active_descendants(&mut self) {
         let pending = std::mem::take(&mut self.scene.node_arena.pending_descendants);
-        let Some(focused) = self.focused_node_id() else {
+        // An open menu highlights items without having focus.
+        let owner = self.keyboard_capture_node_id().or(self.focused_node_id());
+        let Some(focused) = owner else {
             return;
         };
         let arena = &self.scene.node_arena;

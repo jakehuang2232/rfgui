@@ -70,6 +70,7 @@ impl Viewport {
             return false;
         }
         self.input_state.keyboard_press = None;
+        self.input_state.menu_key = false;
         self.set_input_modality(crate::ui::InputModality::Pointer);
         let hit_target = hit_target.map(|target| (target.root_key, target.target_key));
         // `click_count` only tracks the left-button primary click stream.
@@ -145,6 +146,7 @@ impl Viewport {
             meta: event_meta.snapshot(),
             pointer: dispatched_pointer,
         });
+        self.run_node_commands(crate::ui::FocusReason::Programmatic);
         if !self.has_focus_request()
             && !event_meta.focus_change_suppressed()
             && !event_meta.default_prevented()
@@ -402,52 +404,24 @@ impl Viewport {
         // Right-button clicks surface as `ContextMenuEvent` (matching DOM
         // `contextmenu`) rather than a plain click. Left/middle/back/forward
         // keep firing `ClickEvent`.
-        let is_context_menu = matches!(button, PointerButton::Right);
-        let mut handled = false;
-        let pending_actions = if is_context_menu {
-            let event = crate::ui::ContextMenuEvent {
-                meta: EventMeta::new(NodeId::default()),
-                pointer,
-            };
-            let mut event_meta = event.meta.clone();
-            self.dispatch_scope(|scene, control| {
-                let arena = scene.arena();
-                let mut event = crate::ui::ContextMenuEvent {
-                    meta: event.meta.in_scene(scene),
-                    ..event
-                };
-                for &root_key in root_keys.iter().rev() {
-                    if crate::view::viewport::dispatch::dispatch_context_menu_to_target(
-                        arena,
-                        root_key,
-                        pending_click.target_id,
-                        &mut event,
-                        control,
-                    ) {
-                        handled = true;
-                        break;
-                    }
-                }
-            });
-            event_meta.take_viewport_listener_actions()
-        } else {
-            let event = ClickEvent {
-                meta: EventMeta::new(NodeId::default()),
-                pointer,
-                click_count,
-            };
-            return self.dispatch_target_click(
-                pending_click.target_id,
-                event,
-                crate::ui::FocusReason::Programmatic,
-            );
-        };
-        self.queue_listener_actions(pending_actions, crate::ui::FocusReason::Programmatic);
-        self.sync_focus_dispatch();
-        if handled {
-            self.request_redraw();
+        if button == PointerButton::Right {
+            let target = pending_click.target_id;
+            if !self.scene.node_arena.contains_key(target) {
+                return false;
+            }
+            self.send_context_menu(target, pointer);
+            return true;
         }
-        handled
+        let event = ClickEvent {
+            meta: EventMeta::new(NodeId::default()),
+            pointer,
+            click_count,
+        };
+        self.dispatch_target_click(
+            pending_click.target_id,
+            event,
+            crate::ui::FocusReason::Programmatic,
+        )
     }
 
     pub(super) fn dispatch_target_click(
@@ -1423,7 +1397,7 @@ impl Viewport {
         }
     }
 
-    fn current_key_modifiers(&self) -> Modifiers {
+    pub(super) fn current_key_modifiers(&self) -> Modifiers {
         self.input_state.modifiers
     }
 
@@ -1487,6 +1461,7 @@ impl Viewport {
         actions: Vec<EventCommand>,
         reason: crate::ui::FocusReason,
     ) {
+        let mut picks = Vec::new();
         for action in actions {
             match action {
                 EventCommand::SetCursor(cursor) => {
@@ -1509,6 +1484,10 @@ impl Viewport {
                     self.pending_platform_requests.windows.push(window);
                 }
                 EventCommand::Platform(call) => self.pending_platform_requests.calls.push(call),
+                EventCommand::FileDialog(request) => {
+                    self.pending_platform_requests.file_dialogs.push(request);
+                }
+                EventCommand::Menu(pick) => picks.push(pick),
                 EventCommand::Ime(command) => self.queue_ime_command(command),
                 EventCommand::StartDrag {
                     source_id,
@@ -1557,6 +1536,13 @@ impl Viewport {
             }
         }
         self.run_node_commands(reason);
+        // An item acts on what has focus once the event is over.
+        if !picks.is_empty() {
+            self.sync_focus_dispatch();
+        }
+        for pick in picks {
+            self.pick_menu_item(pick);
+        }
     }
 
     pub fn set_selects(&mut self, selects: Vec<u64>) {
@@ -1791,6 +1777,7 @@ impl Viewport {
     }
 
     pub(super) fn release_transient_input(&mut self) {
+        self.input_state.menu_key = false;
         self.notify_pointer_cancel();
         self.cancel_all_contacts();
         self.cancel_active_drag();

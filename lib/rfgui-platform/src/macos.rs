@@ -11,6 +11,7 @@ mod appearance;
 mod clipboard;
 mod config;
 mod cursor;
+mod dialog;
 mod event;
 mod host;
 mod ime;

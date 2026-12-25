@@ -2,7 +2,8 @@
 use super::*;
 use rfgui::app::{AppConfig, WindowTheme};
 use rfgui::platform::{
-    Clipboard, ImeCommand, NullClipboard, OpenTarget, Platform, PlatformInfo, WindowCommand,
+    Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard, OpenTarget, Platform,
+    PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
@@ -22,7 +23,7 @@ pub struct WinitPlatform {
     cursor: Cursor,
     /// To open once the event is over.
     pub(super) windows: Vec<(Box<dyn App>, NativeConfig)>,
-    pub(super) closing: bool,
+    pub(super) leave: Option<super::Leave>,
 }
 
 #[cfg(windows)]
@@ -66,7 +67,7 @@ impl WinitPlatform {
             wake,
             cursor: Cursor::Default,
             windows: Vec::new(),
-            closing: false,
+            leave: None,
         }
     }
 
@@ -152,7 +153,9 @@ impl Platform for WinitPlatform {
     fn apply_window(&mut self, command: WindowCommand) {
         let window = &self.window;
         match command {
-            WindowCommand::Close => self.closing = true,
+            WindowCommand::Close => self.leave = Some(super::Leave::Close),
+            WindowCommand::RequestClose => self.leave = Some(super::Leave::Ask),
+            WindowCommand::Quit => self.leave = Some(super::Leave::Quit),
             WindowCommand::Minimize => window.set_minimized(true),
             WindowCommand::Maximize => window.set_maximized(true),
             WindowCommand::Restore => {
@@ -181,6 +184,10 @@ impl Platform for WinitPlatform {
 
     fn open(&mut self, target: OpenTarget) {
         super::open::open(&target);
+    }
+
+    fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
+        super::dialog::show(&self.window, dialog, reply);
     }
 
     fn apply_ime(&mut self, command: ImeCommand) {

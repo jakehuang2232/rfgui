@@ -50,15 +50,83 @@ impl Shortcut {
         self.repeat
     }
 
+    pub fn key(self) -> Key {
+        self.key
+    }
+
+    /// What has to be held, where commands use `primary`.
+    pub fn modifiers(self, primary: Modifiers) -> Modifiers {
+        if self.primary {
+            self.modifiers | primary
+        } else {
+            self.modifiers
+        }
+    }
+
+    /// The keys as this system writes them, such as `Ctrl+Shift+S` or `⇧⌘S`.
+    pub fn label(self, keys: &DefaultShortcut) -> String {
+        let held = self.modifiers(keys.primary);
+        let apple = keys.primary == Modifiers::META;
+        let names = if apple {
+            ["⌃", "⌥", "⇧", "⌘"]
+        } else {
+            ["Ctrl+", "Alt+", "Shift+", "Win+"]
+        };
+        let held = [held.ctrl(), held.alt(), held.shift(), held.meta()];
+        let mut label: String = (names.into_iter().zip(held))
+            .filter_map(|(name, held)| held.then_some(name))
+            .collect();
+        label.push_str(&key_label(self.key, apple));
+        label
+    }
+
     /// `primary` is [`DefaultShortcut::primary`] of the viewport.
     pub fn matches(self, key: Key, modifiers: Modifiers, primary: Modifiers) -> bool {
-        let command = if self.primary {
-            primary
-        } else {
-            Modifiers::empty()
-        };
-        self.key == key && (self.modifiers | command).exactly(modifiers)
+        self.key == key && self.modifiers(primary).exactly(modifiers)
     }
+}
+
+/// What is written on the key of an American keyboard.
+fn key_label(key: Key, apple: bool) -> String {
+    let label = match key {
+        Key::Enter | Key::NumberPadEnter if apple => "↩",
+        Key::Tab if apple => "⇥",
+        Key::Backspace if apple => "⌫",
+        Key::Delete if apple => "⌦",
+        Key::Escape if apple => "⎋",
+        Key::Escape => "Esc",
+        Key::Delete => "Del",
+        Key::NumberPadEnter => "Enter",
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::PageUp => "Page Up",
+        Key::PageDown => "Page Down",
+        Key::Backquote => "`",
+        Key::Minus | Key::NumberPadSubtract => "-",
+        Key::Equal | Key::NumberPadEqual => "=",
+        Key::NumberPadAdd => "+",
+        Key::NumberPadMultiply => "*",
+        Key::NumberPadDivide => "/",
+        Key::NumberPadDecimal => ".",
+        Key::BracketLeft => "[",
+        Key::BracketRight => "]",
+        Key::Backslash => "\\",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        _ => {
+            let name = format!("{key:?}");
+            let short = ["Key", "Digit", "NumberPad"]
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix));
+            return short.unwrap_or(&name).to_owned();
+        }
+    };
+    label.to_owned()
 }
 
 /// The keys built-in behavior uses in a viewport. Its platform picks them,
@@ -72,6 +140,12 @@ pub struct DefaultShortcut {
     pub paste: Vec<Shortcut>,
     pub select_all: Vec<Shortcut>,
     pub undo: UndoKeys,
+    /// These and the next three only work where the menu bar has the
+    /// [`StandardItem`](super::StandardItem).
+    pub close: Vec<Shortcut>,
+    pub minimize: Vec<Shortcut>,
+    pub fullscreen: Vec<Shortcut>,
+    pub quit: Vec<Shortcut>,
     /// Holding any of these moves and deletes by words.
     pub word_modifiers: Modifiers,
     /// Holding any of these moves to the ends of lines and of the text.
@@ -97,6 +171,11 @@ impl DefaultShortcut {
             paste: vec![Shortcut::primary(Key::KeyV)],
             select_all: vec![Shortcut::primary(Key::KeyA)],
             undo,
+            // The system itself closes a window with Alt+F4.
+            close: Vec::new(),
+            minimize: Vec::new(),
+            fullscreen: vec![Shortcut::plain(Key::F11)],
+            quit: Vec::new(),
             word_modifiers: Modifiers::ALT | Modifiers::CTRL,
             line_modifiers: Modifiers::empty(),
         }
@@ -107,6 +186,10 @@ impl DefaultShortcut {
         Self {
             primary: Modifiers::META,
             undo: UndoKeys::default(),
+            close: vec![Shortcut::primary(Key::KeyW)],
+            minimize: vec![Shortcut::primary(Key::KeyM)],
+            fullscreen: vec![Shortcut::new(Key::KeyF, Modifiers::CTRL | Modifiers::META)],
+            quit: vec![Shortcut::primary(Key::KeyQ)],
             word_modifiers: Modifiers::ALT,
             line_modifiers: Modifiers::META,
             ..Self::standard()

@@ -26,6 +26,7 @@ use winit::window::{ResizeDirection, Window, WindowId};
 #[cfg(feature = "accessibility")]
 mod accessibility;
 mod config;
+mod dialog;
 mod open;
 mod platform;
 mod pointer;
@@ -94,7 +95,17 @@ struct Runner {
     files: crate::winit_files::FileDrag,
     /// True while the window is occluded / in background.
     occluded: bool,
-    closing: bool,
+    leave: Option<Leave>,
+}
+
+/// Something the app asked for that takes its window away.
+#[derive(Clone, Copy)]
+enum Leave {
+    Close,
+    /// Close if no app speaks against it.
+    Ask,
+    /// Close every window, or none.
+    Quit,
 }
 
 fn mouse(kind: PlatformPointerEventKind) -> PlatformPointerEvent {
@@ -123,7 +134,7 @@ impl Runner {
             touch: Default::default(),
             files: Default::default(),
             occluded: false,
-            closing: false,
+            leave: None,
         }
     }
 
@@ -250,7 +261,7 @@ impl Runner {
         if let Some(performance) = self.performance.as_mut() {
             performance.note_redraw(platform.redraw_wanted(), animating);
         }
-        self.closing |= platform.closing;
+        self.leave = platform.leave.take().or(self.leave);
         if !self.occluded
             && let Some(window) = &self.window
             && platform.take_redraw()

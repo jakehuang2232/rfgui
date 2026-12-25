@@ -1,4 +1,4 @@
-//! A file the user handed to the app.
+//! A file the user handed to the app, or let it write.
 use super::assets::spawn_loader;
 use crate::ui::{UiSender, ui_channel};
 use std::fmt;
@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 type Bytes = io::Result<Vec<u8>>;
 
-/// A file the user dropped on the app. A browser tells its name and content,
-/// but not where it is.
+/// A file the user dropped on the app or chose in a dialog. A browser tells its
+/// name and content, but not where it is.
 #[derive(Clone)]
 pub struct FileHandle {
     name: Rc<str>,
@@ -20,6 +20,8 @@ pub struct FileHandle {
 enum Source {
     Path(Rc<Path>),
     Host(Rc<dyn Fn(UiSender<Bytes>)>),
+    /// A new file without a path, which takes content but has none.
+    New(Rc<dyn Fn(Vec<u8>) -> io::Result<()>>),
 }
 
 impl FileHandle {
@@ -29,6 +31,18 @@ impl FileHandle {
         Self {
             name: name.into().into(),
             source: Source::Host(Rc::new(read)),
+        }
+    }
+
+    /// For a host that lets the user save, but without a path. `write` gets the
+    /// whole content.
+    pub fn new_file(
+        name: impl Into<String>,
+        write: impl Fn(Vec<u8>) -> io::Result<()> + 'static,
+    ) -> Self {
+        Self {
+            name: name.into().into(),
+            source: Source::New(Rc::new(write)),
         }
     }
 
@@ -42,7 +56,7 @@ impl FileHandle {
     pub fn path(&self) -> Option<&Path> {
         match &self.source {
             Source::Path(path) => Some(path),
-            Source::Host(_) => None,
+            Source::Host(_) | Source::New(_) => None,
         }
     }
 
@@ -61,6 +75,29 @@ impl FileHandle {
                 let path = path.to_path_buf();
                 spawn_loader(move || sender.send(std::fs::read(path)));
             }
+            Source::New(_) => sender.send(Err(io::ErrorKind::NotFound.into())),
+        }
+    }
+
+    /// Replaces the content of the file, or creates it, without holding up the
+    /// UI. `done` runs on the UI thread, unless the viewport is gone by then.
+    ///
+    /// A browser downloads the content as a new file, and only lets the user
+    /// do so for what [`FileDialog::save`](super::FileDialog::save) gave.
+    pub fn write(&self, content: Vec<u8>, done: impl FnOnce(io::Result<()>) + 'static) {
+        let mut done = Some(done);
+        let sender = ui_channel(move |result| {
+            if let Some(done) = done.take() {
+                done(result);
+            }
+        });
+        match &self.source {
+            Source::New(write) => sender.send(write(content)),
+            Source::Path(path) => {
+                let path = path.to_path_buf();
+                spawn_loader(move || sender.send(std::fs::write(path, content)));
+            }
+            Source::Host(_) => sender.send(Err(io::ErrorKind::PermissionDenied.into())),
         }
     }
 }

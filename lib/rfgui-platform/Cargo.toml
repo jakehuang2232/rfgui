@@ -7,10 +7,13 @@ license = "MIT"
 repository = "https://github.com/jakehuang2232/rfgui"
 
 [features]
-default = ["system-fonts", "desktop-clipboard"]
+default = ["system-fonts", "desktop-clipboard", "file-dialogs"]
 system-fonts = ["rfgui/system-fonts", "dep:fontique"]
 # The system clipboard on Windows, Linux and BSD. macOS always has it.
 desktop-clipboard = ["dep:arboard"]
+# Open and save dialogs on Windows, Linux and BSD. macOS and browsers always
+# have them.
+file-dialogs = ["dep:rfd"]
 # Screen reader support in native windows.
 accessibility = ["dep:accesskit", "dep:accesskit_macos", "dep:accesskit_winit"]
 # Frame measurements controlled by RFGUI_WINDOW_PERF_* variables.
@@ -30,6 +33,7 @@ winit = "0.30.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 accesskit_macos = { version = "0.27.3", optional = true }
+block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
@@ -40,6 +44,7 @@ raw-window-handle = "0.6"
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
 accesskit_winit = { version = "0.34.3", optional = true }
 arboard = { version = "3.6.1", optional = true }
+rfd = { version = "0.17", optional = true, default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -86,14 +91,17 @@ web-sys = { version = "0.3.85", features = [
     "FocusEvent",
     "FontFace",
     "FontFaceSet",
+    "HtmlAnchorElement",
     "HtmlCanvasElement",
     "HtmlElement",
+    "HtmlInputElement",
     "Response",
     "KeyboardEvent",
     "MediaQueryList",
     "MouseEvent",
     "Performance",
     "PointerEvent",
+    "Url",
     "WheelEvent",
     "Window",
 ] }

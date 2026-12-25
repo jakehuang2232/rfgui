@@ -41,7 +41,12 @@ let form = rsx! {
 2. 焦點控制項的 Enter、Space 啟動和 Tab、Shift+Tab 導覽先處理，含多行文字區的縮排設定。快捷鍵不會再次啟動按鈕。
 3. 從鍵盤目標開始，尋找最近的 `shortcuts`。鍵盤擷取期間只查擷取節點。分離的 Popup 經 `scope_owner` 回到自己的對話框。Modal 阻擋背景和 App 命令。
 4. 一般視窗沒有符合的區域命令時，使用目前 `App::shortcuts()` 回傳的表。預設是 `None`。App 可持有 `ShortcutMap` 並在此方法回傳借用，詳見 [focus_navigation](../../../examples/examples/focus_navigation.rs)。此方法也用於瀏覽器預查，應保持唯讀。即使沒有節點，App 仍能接收命令，此時 `DispatchOutcome.handled` 可以是 true 而 `dispatched` 為 false。
-5. 命令自動標記為已處理。命令內的焦點要求依目前視窗解析 `NodeRef`，新目標收到 `FocusReason::Shortcut`。同一筆按鍵不會再送到新目標。
+5. `App::shortcuts()` 也沒有時，使用 [`App::menu_bar`](../../app.rs) 選單上顯示的按鍵。變灰的項目不使用按鍵，Modal 期間只有標準項目有效。
+6. 命令自動標記為已處理。命令內的焦點要求依目前視窗解析 `NodeRef`，新目標收到 `FocusReason::Shortcut`。同一筆按鍵不會再送到新目標。
+
+複製、剪下、貼上的按鍵只要由 Viewport 執行，也回報為已處理，host 不會再交給系統選單。
+
+選單開啟時用 `NodeRef::capture_keyboard()` 接收全部按鍵，焦點留在原處。`release_keyboard()`、節點移除或視窗失焦時結束。單獨按放 Alt、或按 F10，會送給視窗裡角色為 `AriaRole::MenuBar` 的節點。選單鍵與 Shift+F10 沒有被使用時，對焦點元件送出 `on_context_menu`。
 
 `App::on_event(AppEvent::Key)` 仍能觀察原始輸入。若既有程式已在該處執行命令，改用快捷鍵表時需移除重複處理。它能觀察 Modal 期間的原始事件。
 

@@ -65,6 +65,8 @@ pub(super) struct InputState {
     pub click_moved: bool,
     pub pending_click: Option<PendingClick>,
     pub keyboard_press: Option<super::activation::KeyboardPress>,
+    /// Alt went down, and nothing else since.
+    pub menu_key: bool,
     /// Last fired click, kept to compute `click_count` for consecutive
     /// clicks. Reset once the double-click window closes or the pointer
     /// drifts beyond the slop radius.

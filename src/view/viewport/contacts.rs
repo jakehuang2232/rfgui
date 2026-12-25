@@ -109,11 +109,7 @@ impl Viewport {
             contact.compatibility = false;
         }
         if let Some(press) = self.gesture_contact(&mut contact, suppressed) {
-            self.forward_primary_contact(PlatformContact {
-                phase: Cancel,
-                pressure: 0.,
-                ..press
-            });
+            self.cancel_primary_contact(press);
         }
         let compatibility = contact.compatibility;
         if !terminal {
@@ -221,6 +217,14 @@ impl Viewport {
             self.apply_viewport_listener_actions(actions);
         }
         meta.default_prevented()
+    }
+
+    pub(super) fn cancel_primary_contact(&mut self, press: PlatformContact) {
+        self.forward_primary_contact(PlatformContact {
+            phase: ContactPhase::Cancel,
+            pressure: 0.,
+            ..press
+        });
     }
 
     fn forward_primary_contact(&mut self, sample: PlatformContact) {

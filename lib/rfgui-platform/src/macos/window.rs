@@ -2,16 +2,17 @@
 use super::appearance;
 use super::config::{TrafficLights, WindowConfigMacOS};
 use super::event::HostEvent;
+use super::menu;
 use super::native::{self, dialog_over, first_to_stay};
 use super::queue::{EventQueue, WindowHost};
 use super::view::RfguiView;
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSFloatingWindowLevel, NSScreen, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSFloatingWindowLevel, NSScreen, NSWindow, NSWindowDelegate,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -67,6 +68,7 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _notification: &NSNotification) {
             self.place_buttons();
+            menu::show(&self.ivars().view);
             self.ivars().view.focus_changed(true);
         }
 
@@ -417,6 +419,7 @@ impl MacWindow {
         // Closing sends more delegate calls, and the host is gone by now.
         self.window.setDelegate(None);
         let was_key = self.window.isKeyWindow();
+        menu::forget(&self.view);
         let owner = self.window.parentWindow();
         if let Some(owner) = &owner {
             owner.removeChildWindow(&self.window);
@@ -447,6 +450,12 @@ impl MacWindow {
         let window = &self.window;
         match command {
             WindowCommand::Close => self.queue.request_close(),
+            // Both ask the app, which is still busy with this event.
+            WindowCommand::RequestClose => later(window, sel!(performClose:)),
+            WindowCommand::Quit => later(
+                &NSApplication::sharedApplication(window.mtm()),
+                sel!(terminate:),
+            ),
             WindowCommand::Minimize => window.miniaturize(None::<&AnyObject>),
             WindowCommand::Maximize => {
                 if !window.isZoomed() {
@@ -481,6 +490,18 @@ impl MacWindow {
             _owner: MainThreadBound::new(self.view.clone(), self.view.mtm()),
         }
     }
+}
+
+/// Call the method once AppKit is back in its loop.
+fn later(object: &NSObject, method: Sel) {
+    let _: () = unsafe {
+        msg_send![
+            object,
+            performSelector: method,
+            withObject: None::<&AnyObject>,
+            afterDelay: 0f64,
+        ]
+    };
 }
 
 fn place(

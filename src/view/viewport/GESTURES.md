@@ -69,7 +69,7 @@ cargo test --locked -p rfgui-platform --lib -- winit_touch::tests:: --test-threa
 | 手勢 | 觸發與資料 |
 | --- | --- |
 | Tap、DoubleTap | 第一指放開時立即發出 Tap。同裝置、同一原始節點、350 ms 內且間距不超過 12 邏輯像素的下一次點按發出 DoubleTap。兩者階段為 Recognized。 |
-| LongPress | 有接收者且未達移動門檻時，透過既有動畫排程在 500 ms 喚醒一次。呼叫 `mark_handled()` 或 `prevent_default()` 接受長按後不再點擊。若只觀察事件，仍可點按或轉為平移。 |
+| LongPress | 有接收者且未達移動門檻時，透過既有動畫排程在 500 ms 喚醒一次。呼叫 `mark_handled()` 或 `prevent_default()` 接受長按後不再點擊。沒有接收者接受時，對按住的元件送出 `on_context_menu`，選單開啟後取消這次按壓，不再點擊。若只觀察事件且沒有選單，仍可點按或轉為平移。 |
 | Pan | 預設移動 6 邏輯像素開始。Started 帶第一段完整位移，Changed 帶後續增量，Ended 或 Cancelled 結束。位移方向跟隨手指。若主軸位移超過副軸兩倍，就鎖定主軸。 |
 | Pinch、Rotate | 同一個共同祖先接收這兩種手勢。兩點相對向量的變化達到移動門檻後，同時送出縮放比與順時針弧度。兩者相對起始向量計算，角度落在 ±π，位置是兩點中點。任一指結束即終止這一對。 |
 

@@ -110,7 +110,7 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 
 | 類別 | 內容 | 平台要做的事 | 元件怎麼讀 |
 | --- | --- | --- | --- |
-| 系統設定 | 深淺色、減少動態效果、能不能開新視窗 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
+| 系統設定 | 深淺色、減少動態效果、能不能開新視窗、系統是否顯示選單列 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
 | 視窗狀態 | 大小、縮放、焦點、最小化／最大化／全螢幕 | 用 `dispatch_app_event` 依發生順序通知 | `use_viewport()` 的 `size()`、`scale_factor()`、`is_focused()`、`window_mode()` |
 
 - `info()` 每幀都會被呼叫，所以平台要先把值存好，不要每次重新查詢系統。
@@ -130,14 +130,14 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 
 - `dispatch_app_*`、`dispatch_platform_contact`、`pointer_left_viewport`、`render_frame` 和 `app_on_shutdown` 結束前會自動執行這段期間的要求。
 - 其他公開方法只記錄要求，例如 `set_focus`、`dispatch_semantic_action` 和 `finish_ime_session`。host 呼叫完要自己呼叫一次 `flush_platform()`。
-- 順序是游標、寫入剪貼簿、重繪、視窗命令、輸入法、開啟網址或檔案、開啟視窗、平台獨有的呼叫、拖曳，最後才讀取剪貼簿並送出貼上。空字串不觸發貼上。
+- 順序是游標、寫入剪貼簿、重繪、視窗命令、輸入法、開啟網址或檔案、檔案對話框、開啟視窗、平台獨有的呼叫、拖曳，最後才讀取剪貼簿並送出貼上。空字串不觸發貼上。
 
 ### Platform 要遵守的事
 
 - 方法裡不可回頭呼叫 Viewport。系統同步回報的事件要先排隊，等 Viewport 的呼叫返回後再送。
 - `waker` 可能在任何執行緒、也可能在 Viewport 執行中被呼叫，只能喚醒事件迴圈並排一幀。下一幀之前不會重複通知，所以視窗被遮住或沒有 surface 時要記住這次要求，恢復後補畫。即使還不能畫，也要喚醒迴圈並呼叫 `ui::run_due_timers(now)`，背景執行緒的結果才送得到。
 - `request_redraw` 只在 Viewport 所在的執行緒呼叫。
-- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗，不要再問 App。
+- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗，不要再問 App。`RequestClose` 和 `Quit` 也先記下來，之後像使用者按下關閉按鈕一樣先詢問。`Quit` 要問完所有視窗，任何一個拒絕就全部保留。
 - `open_window` 也一樣先記下來。設定裡的 `relation` 是相對於這個 Platform 的視窗。只有一個視窗的 host 讓 `PlatformInfo::opens_windows` 保持 `false`，直接丟掉收到的 App。
 - `StartMove` 之後由系統接手指標，Viewport 會自己取消元件的按壓，平台不必通知。
 - `open` 收到的網址已檢查過開頭。`file:`、`javascript:`、`data:` 等會讀取本機檔案或執行程式碼的網址，核心會直接拒絕。
@@ -221,6 +221,50 @@ event.meta.viewport().with_platform(|mac: &mut PlatformMacOS| {
 
 沒有邊框的視窗（`decorations: false`）仍可從邊緣調整大小。標題列用元件庫的 `TitleBar` 包住要當成標題列的內容，可以拖動視窗與雙擊縮放，裡面的按鈕照常使用。自己做時送出 `WindowCommand::StartMove` 和 `WindowCommand::TitleBarDoubleClick`。
 
+### 選單
+
+App 用 `App::menu_bar` 描述視窗的選單列，右鍵選單用同一個 `Menu` 型別。
+
+```rust,ignore
+fn menu_bar(&mut self, _: &mut AppContext<'_>) -> Option<Menu> {
+    let file = Menu::new()
+        .item(MenuItem::new("開啟…").shortcut(Shortcut::primary(Key::KeyO)).on_select(open))
+        .separator()
+        .item(MenuItem::standard(StandardItem::Close));
+    Some(Menu::new().submenu("檔案", file))
+}
+```
+
+- 每次 `build` 之前呼叫一次。讀過的 `State` 改變時，選單跟著更新。
+- 選單上的快捷鍵直接生效，不要在 `App::shortcuts` 再綁一次。焦點元件與 `App::shortcuts` 有相同按鍵時由它們優先，選單項目不會再執行。
+- 標準項目（復原、剪下、複製、貼上、全選、關閉、最小化、縮放、全螢幕、結束）由引擎執行，不能用時自動變灰。顯示的文字是英文，用 `with_label` 換成其他語言。
+
+| 系統 | 選單列在哪裡 |
+| --- | --- |
+| macOS | 畫面最上方，跟著目前的視窗切換。App 選單固定存在。選單裡沒有「複製」時補上 Edit，沒有「最小化」時補上 Window |
+| 其他 | 在標題列放元件庫的 `MenuBar`。按 Alt 或 F10 開啟，方向鍵移動，Esc 關閉。在 macOS 上這個元件不顯示內容，同一份畫面可以共用 |
+
+右鍵選單用元件庫的 `ContextMenu` 包住內容，把選單交給 `menu`。不給 `menu` 時，在文字欄位上提供剪下、複製、貼上、全選。想自己處理時用元件的 `on_context_menu`。右鍵、選單鍵、Shift+F10、觸控長按都會觸發，macOS 還有 Ctrl+點擊。選單目前畫在視窗裡，靠近邊緣時換方向。完整寫法見 [menus](../../examples/examples/menus.rs)。
+
+host 自己顯示選單列時：讓 `PlatformInfo::shows_menu_bar` 為 `true`，在 `set_menu_bar` 收下選單。按鍵先交給 `dispatch_app_key`，沒有被使用才交給系統選單。使用者選了項目就呼叫 `dispatch_app_menu`，host 自己加的標準項目則呼叫 `dispatch_app_standard_item`。開啟選單時用 `menu_item_enabled` 和 `standard_item_enabled` 決定是否變灰。
+
+### 檔案對話框
+
+```rust,ignore
+let dialog = FileDialog::open().filter("圖片", ["png", "jpg"]);
+event.meta.viewport().show_file_dialog(dialog, move |files| {
+    // 取消時 files 是空的。用 FileHandle::read 讀內容
+});
+```
+
+`FileDialog` 有 `open`、`open_many`、`folder` 和 `save`，可再設定標題、檔案類型與開始的資料夾。畫面不會停住，選完才在 UI 執行緒呼叫接收的函式。儲存時用 `FileHandle::write` 寫入得到的檔案。App 裡用 `ctx.viewport.show_file_dialog`。
+
+| 系統 | 差異 |
+| --- | --- |
+| macOS | 系統面板，從視窗滑出。沒有切換檔案類型的清單，全部類型一起顯示 |
+| Windows、Linux、BSD | 使用 `rfd` 套件，由 `file-dialogs` 選項控制，預設開啟。關閉後直接回覆沒有檔案。Linux 需要 XDG Desktop Portal，沒有時改用 `zenity` |
+| 瀏覽器 | 只能在點擊或按鍵之後開啟，拿不到路徑，不能選資料夾。`save` 不詢問位置，寫入的內容直接下載成檔案 |
+
 ### 多開與留在 Dock
 
 `run_with` 的 `RunConfig` 決定整個程式的行為。預設每次啟動各自獨立，關閉最後一個視窗就結束。
@@ -245,6 +289,7 @@ App 實作 `on_launch` 接收參數與檔案。第一次啟動有參數時、再
 | 觸控 | `dispatch_platform_contact` | 送出每一指 |
 | 從其他 App 拖來的檔案 | `dispatch_app_file_drag` | 進入與移動送 `Over`，離開送 `Leave`，放開送 `Drop`，都要附上全部檔案。回傳值是放開後的作用，`None` 代表沒有元件接受，用它決定游標 |
 | 啟動時的參數與檔案，或稍後交給程式的檔案 | `dispatch_app_launch` | 只送給一個視窗，並把它移到最前面 |
+| 系統選單列的項目 | `dispatch_app_menu`、`dispatch_app_standard_item` | 只有自己顯示選單列的 host 需要，見[選單](#選單) |
 | 使用者要關閉視窗 | `app_should_close` | 回傳 `true` 才關閉，之後呼叫 `app_on_shutdown`。結束整個程式時先問完所有視窗，任何一個拒絕就全部保留 |
 | 尺寸、焦點與其他視窗事件 | `dispatch_app_event` | 尺寸、縮放、模式和焦點會先套用到 Viewport 再通知 App |
 
@@ -265,7 +310,7 @@ cargo test --locked -p rfgui-platform --features accessibility
 
 ## F10.6 平台驗收
 
-使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從桌面拖入檔案，確認內容讀得到，以及離開頁面時 Chrome 會先詢問。
+使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從桌面拖入檔案、選檔與下載，確認內容讀得到，以及離開頁面時 Chrome 會先詢問。
 
 ```sh
 cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation --example browser_assets
@@ -324,7 +369,7 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 | `background-workers` | 核心的檔案載入、SVG 及矩形管線工作改為同步。大型資源可由 host 非同步取得。此選項不限制 GPU 驅動或其他套件開執行緒。 |
 | `extended-image-formats` | 圖片解碼只保留 PNG 和 JPEG，排除 AVIF 編碼器和 Rayon。SVG 另由 resvg 處理。 |
 
-`desktop-clipboard` 是 `rfgui-platform` 的選項，作用於 Windows、Linux 與 BSD。預設嘗試使用 arboard，初始化失敗或關閉選項時改用每個視窗獨立的記憶體剪貼簿。macOS 固定使用系統剪貼簿。
+`desktop-clipboard` 是 `rfgui-platform` 的選項，作用於 Windows、Linux 與 BSD。預設嘗試使用 arboard，初始化失敗或關閉選項時改用每個視窗獨立的記憶體剪貼簿。macOS 固定使用系統剪貼簿。`file-dialogs` 控制同樣這些系統的檔案對話框，見[檔案對話框](#檔案對話框)。
 
 ### 原生非同步資源
 

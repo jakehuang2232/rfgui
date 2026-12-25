@@ -4,13 +4,18 @@ use super::accessibility::NativeAdapter;
 use super::clipboard::PasteboardClipboard;
 use super::config::WindowConfigMacOS;
 use super::cursor;
+use super::dialog;
 use super::host;
+use super::menu;
 use super::window::MacWindow;
 use objc2_core_foundation::CFRunLoop;
 use rfgui::app::{App, AppConfig};
-use rfgui::platform::{Clipboard, ImeCommand, OpenTarget, Platform, PlatformInfo, WindowCommand};
+use rfgui::platform::{
+    Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget, Platform, PlatformInfo,
+    WindowCommand,
+};
 use rfgui::style::Cursor;
-use rfgui::ui::DefaultShortcut;
+use rfgui::ui::{DefaultShortcut, Menu};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -117,6 +122,14 @@ impl Platform for PlatformMacOS {
 
     fn open_window(&mut self, app: Box<dyn App>, config: AppConfig) {
         host::request_open(app, config.into(), Some(self.window.clone()));
+    }
+
+    fn set_menu_bar(&mut self, menu: &Menu, keys: &DefaultShortcut) {
+        menu::set(self.window.view(), menu, keys);
+    }
+
+    fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
+        dialog::show(self.window.native(), dialog, reply);
     }
 
     fn open(&mut self, target: OpenTarget) {

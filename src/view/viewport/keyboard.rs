@@ -41,7 +41,16 @@ impl Viewport {
         self.dispatch_key(data, false).dispatched
     }
 
-    fn dispatch_key(&mut self, mut data: KeyEventData, pressed: bool) -> DispatchOutcome {
+    fn dispatch_key(&mut self, data: KeyEventData, pressed: bool) -> DispatchOutcome {
+        let free = self.keyboard_capture_node_id().is_none();
+        let mut outcome = self.send_key(data.clone(), pressed);
+        if free && self.menu_bar_key(data, pressed, outcome) {
+            outcome.handled = true;
+        }
+        outcome
+    }
+
+    fn send_key(&mut self, mut data: KeyEventData, pressed: bool) -> DispatchOutcome {
         if !self.has_host_focus() {
             return DispatchOutcome::default();
         }
@@ -139,7 +148,10 @@ impl Viewport {
                 || self.active_modal_node_id().is_some();
         }
         if pressed && !tab && !requested {
-            self.dispatch_shortcut(Some(target), data, &mut outcome);
+            self.dispatch_shortcut(Some(target), data.clone(), &mut outcome);
+            if outcome.allows_default() && self.context_menu_key(&data) {
+                outcome.handled = true;
+            }
         }
         if dispatched {
             self.request_redraw();

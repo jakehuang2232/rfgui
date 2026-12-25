@@ -113,6 +113,9 @@ impl Viewport {
         for drag in requests.pending_drags {
             platform.start_drag(drag);
         }
+        for request in requests.file_dialogs {
+            self.show_file_dialog_request(request);
+        }
         moves
     }
 
@@ -370,7 +373,7 @@ impl Viewport {
             return DispatchOutcome::default();
         }
         self.notify_app(&AppEvent::Key(event.clone()));
-        let outcome = self.dispatch_platform_key_event_outcome(event);
+        let mut outcome = self.dispatch_platform_key_event_outcome(event);
         if !outcome.allows_default()
             || !event.pressed
             || !self.has_host_focus()
@@ -381,14 +384,18 @@ impl Viewport {
         }
         if !event.repeat && !self.platform.sends_clipboard_events() {
             let (key, held, keys) = (event.key, event.modifiers, &self.default_shortcut);
+            // Handled even if nobody listens, so that no menu does it again.
+            outcome.handled = true;
             if keys.has(&keys.copy, key, held) {
                 self.dispatch_copy_event();
             } else if keys.has(&keys.cut, key, held) {
                 self.dispatch_cut_event();
-            } else if keys.has(&keys.paste, key, held)
-                && let Some(text) = self.clipboard_text().filter(|text| !text.is_empty())
-            {
-                self.dispatch_paste_event(text);
+            } else if keys.has(&keys.paste, key, held) {
+                if let Some(text) = self.clipboard_text().filter(|text| !text.is_empty()) {
+                    self.dispatch_paste_event(text);
+                }
+            } else {
+                outcome.handled = false;
             }
         }
         if let Some(text) = text.filter(|text| !text.is_empty()) {

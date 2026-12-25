@@ -327,7 +327,7 @@ fn a_node_without_a_manager_has_its_own() {
     assert_eq!(area, Some((Some(0), Some(4))));
     drop(selected);
     commit(&mut view, rsx! { <Host/> });
-    assert!(view.undo.own.is_empty());
+    assert!(view.undo.own.borrow().is_empty());
 }
 
 #[test]

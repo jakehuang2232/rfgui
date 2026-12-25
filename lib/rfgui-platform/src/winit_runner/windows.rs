@@ -112,16 +112,34 @@ impl WindowGroup {
         }
     }
 
-    /// The user wants to close the window. Asks the apps of all that close
-    /// with it.
-    fn close_requested(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        let stays = self.family.dialog_over(id).or_else(|| {
+    /// Asks the apps of all windows that close with this one. Returns the first
+    /// that stays.
+    fn first_to_stay(&mut self, id: WindowId) -> Option<WindowId> {
+        self.family.dialog_over(id).or_else(|| {
             let mut asked = self.family.with_owned(id).into_iter();
             asked.find(|id| (self.live.get_mut(id)).is_some_and(|runner| !runner.should_close()))
-        });
-        match stays {
-            Some(stays) => self.bring_forward(stays),
-            None => self.close(event_loop, id),
+        })
+    }
+
+    /// Close the windows, each with those that belong to it, or none if an app
+    /// speaks against it.
+    fn ask_to_close(&mut self, event_loop: &ActiveEventLoop, ids: Vec<WindowId>) {
+        if let Some(stays) = ids.iter().find_map(|&id| self.first_to_stay(id)) {
+            return self.bring_forward(stays);
+        }
+        for id in ids {
+            self.close(event_loop, id);
+        }
+    }
+
+    /// Do what the app of this window asked for.
+    fn leave(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        let runner = self.live.get_mut(&id);
+        match runner.and_then(|runner| runner.leave.take()) {
+            Some(Leave::Close) => self.close(event_loop, id),
+            Some(Leave::Ask) => self.ask_to_close(event_loop, vec![id]),
+            Some(Leave::Quit) => self.ask_to_close(event_loop, self.family.roots()),
+            None => {}
         }
     }
 
@@ -252,7 +270,7 @@ impl ApplicationHandler for WindowGroup {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => return self.close_requested(event_loop, id),
+            WindowEvent::CloseRequested => return self.ask_to_close(event_loop, vec![id]),
             WindowEvent::Destroyed => return self.close(event_loop, id),
             WindowEvent::Focused(true) => self.front = Some(id),
             _ => {}
@@ -282,9 +300,7 @@ impl ApplicationHandler for WindowGroup {
         if self.pointer_owner == Some(id) && !runner.has_pressed_button() {
             self.pointer_owner = None;
         }
-        if runner.closing {
-            self.close(event_loop, id);
-        }
+        self.leave(event_loop, id);
     }
 
     fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -296,9 +312,7 @@ impl ApplicationHandler for WindowGroup {
         if !runner.has_pressed_button() {
             self.pointer_owner = None;
         }
-        if runner.closing {
-            self.close(event_loop, id);
-        }
+        self.leave(event_loop, id);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -306,23 +320,24 @@ impl ApplicationHandler for WindowGroup {
             return;
         }
         run_due_timers(Instant::now());
-        let mut closing = Vec::new();
+        let mut leaving = Vec::new();
         let mut files_over = false;
         for (&id, runner) in &mut self.live {
             #[cfg(feature = "renderer-perf")]
             if runner.performance.as_ref().is_some_and(|p| p.complete()) {
-                closing.push(id);
+                runner.leave = Some(Leave::Close);
+                leaving.push(id);
                 continue;
             }
             runner.update_files();
             files_over |= runner.files.is_over();
             runner.apply_requests();
-            if runner.closing {
-                closing.push(id);
+            if runner.leave.is_some() {
+                leaving.push(id);
             }
         }
-        for id in closing {
-            self.close(event_loop, id);
+        for id in leaving {
+            self.leave(event_loop, id);
         }
         self.open_requested(event_loop);
         self.deliver_starts();

@@ -54,6 +54,7 @@ mod input;
 #[cfg(test)]
 mod interaction_tests;
 mod lifecycle;
+mod menu;
 #[cfg(test)]
 mod modal_tests;
 mod rect_instances;
@@ -280,6 +281,7 @@ pub struct Viewport {
     pending_pointer_move: Option<PlatformPointerEvent>,
     focus: focus::FocusManager,
     undo: undo::UndoState,
+    menu_bar: crate::ui::Menu,
     scene: SceneState,
     transitions: TransitionRuntime,
     cursor_override: Option<Cursor>,
@@ -774,11 +776,13 @@ impl Viewport {
         runtime.set_waker(waker.clone());
         resource_redraw.set_callback(move || waker());
         let default_shortcut = platform.default_shortcut();
+        runtime.host_state().keys.set(default_shortcut.clone());
         Viewport {
             runtime,
             resource_redraw,
             platform: Box::new(platform),
             undo: undo::UndoState::with_keys(default_shortcut.undo.clone()),
+            menu_bar: Default::default(),
             default_shortcut,
             style: Style::new(),
             clear_color: Box::new(HexColor::new("#000000")),

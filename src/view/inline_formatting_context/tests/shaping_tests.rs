@@ -215,3 +215,24 @@ fn shaping_survives_overlong_combining_cluster() {
     );
     assert!(!ifc.text_layout_snapshot().lines.is_empty());
 }
+
+#[test]
+#[cfg(all(feature = "system-fonts", target_vendor = "apple"))]
+fn the_symbols_of_a_shortcut_have_glyphs() {
+    for font_families in [vec![], vec!["Helvetica".to_string()]] {
+        let mut input = InlineIfcInput::new(vec![InlineIfcItem::TextSpan {
+            source: InlineIfcSourceId(1),
+            text: "⌃⌥⇧⌘S 文⌘".to_string(),
+            style: None,
+        }]);
+        input.default_style.font_families = font_families.into();
+        let ifc = InlineFormattingContext::build(input);
+        let glyphs = ifc
+            .text_layout_snapshot_ref()
+            .lines
+            .iter()
+            .flat_map(|line| &line.glyphs);
+        assert!(glyphs.clone().count() >= 7);
+        assert!(glyphs.clone().all(|glyph| glyph.glyph_id != 0));
+    }
+}

@@ -1,10 +1,19 @@
 //! Ordered delivery from native callbacks to one window's host.
 use super::event::HostEvent;
 use super::panic;
+use rfgui::ui::StandardItem;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Something the user could pick in the menu bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MenuTarget {
+    /// The place of an item in the menu of the app.
+    Item(usize),
+    Standard(StandardItem),
+}
 
 /// Owns the viewport of one window.
 pub(super) trait WindowHost {
@@ -12,6 +21,7 @@ pub(super) trait WindowHost {
     fn render(&mut self);
     /// Carry out what the viewport asked for outside of an event or a frame.
     fn flush(&mut self);
+    fn menu_item_enabled(&self, item: MenuTarget) -> bool;
     /// The user wants to close the window or quit.
     fn should_close(&mut self) -> bool;
     /// The window is about to close, or the process is about to exit.
@@ -25,6 +35,7 @@ pub(super) struct EventQueue {
     holds: Cell<u32>,
     occluded: Cell<bool>,
     closing: Cell<bool>,
+    key_unused: Cell<bool>,
     // Shared with the waker, which any thread may call.
     redraw: Arc<AtomicBool>,
 }
@@ -149,6 +160,24 @@ impl EventQueue {
         };
         self.deliver();
         answer
+    }
+
+    /// Report a key, and tell whether something in the window used it. Unknown
+    /// while the host is busy, and then it counts as used.
+    pub(super) fn offer_key(&self, deliver: impl FnOnce()) -> bool {
+        self.key_unused.set(false);
+        deliver();
+        !self.key_unused.get()
+    }
+
+    /// Nothing used the key that was reported last.
+    pub(super) fn key_unused(&self) {
+        self.key_unused.set(true);
+    }
+
+    pub(super) fn menu_item_enabled(&self, item: MenuTarget) -> bool {
+        let host = self.host.try_borrow();
+        host.is_ok_and(|host| (host.as_ref()).is_some_and(|host| host.menu_item_enabled(item)))
     }
 
     pub(super) fn request_close(&self) {

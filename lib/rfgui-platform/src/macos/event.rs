@@ -4,6 +4,7 @@ use rfgui::app::WindowMode;
 use rfgui::platform::{
     Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformWheelEvent,
 };
+use rfgui::ui::StandardItem;
 use smol_str::SmolStr;
 use std::path::PathBuf;
 
@@ -43,6 +44,10 @@ pub(crate) enum HostEvent {
         /// Text to insert when nothing else handles the key.
         text: Option<SmolStr>,
     },
+    /// An item of the app's menu bar, by its place in the menu.
+    MenuPicked(usize),
+    /// An item that every app has.
+    StandardItem(StandardItem),
     ImeEnabled,
     ImeDisabled,
     ImePreedit(PlatformImePreedit),

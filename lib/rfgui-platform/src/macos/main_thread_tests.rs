@@ -1,11 +1,13 @@
 //! Real AppKit events sent to a real view. The window is never shown.
 #![allow(dead_code)]
 use super::config::{TrafficLights, Vibrancy, WindowConfigMacOS};
+use super::dialog;
 use super::event::HostEvent;
 use super::host;
+use super::menu;
 use super::native::first_to_stay;
 use super::platform::PlatformMacOS;
-use super::queue::WindowHost;
+use super::queue::{MenuTarget, WindowHost};
 use super::view::RfguiView;
 use super::window::MacWindow;
 use objc2::rc::Retained;
@@ -14,15 +16,18 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventType,
-    NSFloatingWindowLevel, NSPasteboard, NSPasteboardTypeFileURL, NSTextInputClient,
-    NSWindowButton, NSWindowStyleMask,
+    NSFloatingWindowLevel, NSMenu, NSOpenPanel, NSPasteboard, NSPasteboardTypeFileURL,
+    NSTextInputClient, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSPoint, NSRange, NSSize, NSString};
 use rfgui::app::{App, AppConfig, AppContext, WindowMode, WindowRelation, WindowTheme};
-use rfgui::platform::{ImeCommand, Key, Modifiers, Platform, PlatformPointerButton, WindowCommand};
+use rfgui::platform::{
+    FileDialog, ImeCommand, Key, Modifiers, Platform, PlatformPointerButton, WindowCommand,
+};
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
-    Binding, ClickEvent, DragEffect, DragLeaveEvent, DragOverEvent, DropEvent, RsxNode, rsx,
+    Binding, ClickEvent, DragEffect, DragLeaveEvent, DragOverEvent, DropEvent, Menu, MenuEvent,
+    MenuItem, RsxNode, Shortcut, StandardItem, rsx,
 };
 use rfgui::view::{Element, TextArea};
 use std::cell::{Cell, RefCell};
@@ -82,6 +87,9 @@ impl WindowHost for Recorder {
     }
     fn render(&mut self) {}
     fn flush(&mut self) {}
+    fn menu_item_enabled(&self, _: MenuTarget) -> bool {
+        true
+    }
     fn should_close(&mut self) -> bool {
         true
     }
@@ -167,6 +175,11 @@ pub(crate) fn run() {
         ("leaving_a_text_field", leaving_a_text_field),
         ("window_size_and_close", window_size_and_close),
         ("window_mode", window_mode),
+        ("ctrl_click", ctrl_click),
+        ("menu_bar", menu_bar),
+        ("keys_before_the_menu_bar", keys_before_the_menu_bar),
+        ("file_panels", file_panels),
+        ("closing_without_a_title_bar", closing_without_a_title_bar),
         ("system_theme", system_theme),
         ("apps_in_two_windows", apps_in_two_windows),
         ("files_from_another_app", files_from_another_app),
@@ -332,6 +345,227 @@ fn window_size_and_close() {
     assert!(fixture.take().is_empty());
     fixture.platform.apply_window(WindowCommand::Close);
     assert!(fixture.window.queue().is_closing());
+}
+
+fn ctrl_click() {
+    let fixture = Fixture::new();
+    let view = fixture.window.view();
+    let mouse = |kind, flags| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, NSPoint::new(20., 780.), flags, 0., 0, None, 0, 1, 0.,
+        )
+        .expect("a mouse event")
+    };
+    // Ctrl is up again before the button is.
+    let none = NSEventModifierFlags::empty();
+    view.mouseDown(&mouse(
+        NSEventType::LeftMouseDown,
+        NSEventModifierFlags::Control,
+    ));
+    view.mouseUp(&mouse(NSEventType::LeftMouseUp, none));
+    view.mouseDown(&mouse(NSEventType::LeftMouseDown, none));
+    view.mouseUp(&mouse(NSEventType::LeftMouseUp, none));
+    let events = fixture.take().into_iter();
+    let buttons: Vec<_> = events
+        .filter_map(|event| match event {
+            HostEvent::PointerButton { button, pressed } => Some((button, pressed)),
+            _ => None,
+        })
+        .collect();
+    use PlatformPointerButton::{Left, Right};
+    assert_eq!(
+        buttons,
+        [(Right, true), (Right, false), (Left, true), (Left, false)]
+    );
+}
+
+/// An app with a menu of its own and a text field that starts with focus.
+struct WithMenu {
+    log: Rc<RefCell<Vec<&'static str>>>,
+    text: Binding<String>,
+}
+
+impl App for WithMenu {
+    fn build(&mut self, _ctx: &mut AppContext<'_>) -> RsxNode {
+        rsx! { <TextArea auto_focus binding={self.text.clone()}/> }
+    }
+
+    fn menu_bar(&mut self, _ctx: &mut AppContext<'_>) -> Option<Menu> {
+        let item = |label, name: &'static str| {
+            let log = self.log.clone();
+            MenuItem::new(label).on_select(move |_: &mut MenuEvent| log.borrow_mut().push(name))
+        };
+        let recent = Menu::new()
+            .item(item("a.txt", "a.txt"))
+            .item(item("b.txt", "b.txt"));
+        let file = Menu::new()
+            .item(item("Open", "open").shortcut(Shortcut::primary(Key::KeyO)))
+            .submenu("Recent", recent)
+            .item(item("Word Wrap", "wrap").checked(true))
+            .item(item("Print", "print").enabled(false))
+            .separator()
+            .item(MenuItem::standard(StandardItem::Quit));
+        Some(Menu::new().submenu("File", file))
+    }
+}
+
+fn titles(menu: &NSMenu) -> Vec<String> {
+    (menu.itemArray().iter())
+        .map(|item| match item.submenu() {
+            Some(menu) => menu.title().to_string(),
+            None if item.isSeparatorItem() => "-".into(),
+            None => item.title().to_string(),
+        })
+        .collect()
+}
+
+fn submenu(menu: &NSMenu, title: &str) -> Retained<NSMenu> {
+    let items = menu.itemArray();
+    let found = items
+        .iter()
+        .find_map(|item| (item.submenu()).filter(|menu| menu.title().to_string() == title));
+    found.expect(title)
+}
+
+fn menu_bar() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    menu::install(&app, mtm, None);
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let text = Binding::new("abc".to_string());
+    let own = WithMenu {
+        log: log.clone(),
+        text: text.clone(),
+    };
+    let window = host::open(mtm, Box::new(own), &Default::default(), None);
+    let view = window.view();
+    view.focus_changed(true);
+    window.queue().render();
+    // As when the window gets the keyboard.
+    menu::show(view);
+
+    let bar = app.mainMenu().expect("a menu bar");
+    // The first one has no title: the system shows the name of the app.
+    assert_eq!(titles(&bar), ["", "File", "Edit", "Window"]);
+    let file = submenu(&bar, "File");
+    assert_eq!(titles(&file), ["Open", "Recent", "Word Wrap", "Print"]);
+    let open = file.itemAtIndex(0).expect("Open");
+    assert_eq!(open.keyEquivalent().to_string(), "o");
+    assert_eq!(
+        open.keyEquivalentModifierMask(),
+        NSEventModifierFlags::Command
+    );
+    assert_eq!(file.itemAtIndex(2).expect("Word Wrap").state(), 1);
+    let states = |menu: &NSMenu| -> Vec<bool> {
+        menu.update();
+        let items = menu.itemArray();
+        items.iter().map(|item| item.isEnabled()).collect()
+    };
+    assert_eq!(states(&file), [true, true, true, false]);
+
+    file.performActionForItemAtIndex(0);
+    submenu(&file, "Recent").performActionForItemAtIndex(1);
+    file.performActionForItemAtIndex(3);
+    assert_eq!(log.take(), ["open", "b.txt"]);
+
+    // AppKit asks the first responder of the key window, which a hidden window
+    // is not.
+    let edit = submenu(&bar, "Edit");
+    let names = ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"];
+    assert_eq!(titles(&edit), names);
+    let enabled = || -> Vec<bool> {
+        let items = edit.itemArray();
+        let items = items.iter().filter(|item| !item.isSeparatorItem());
+        items
+            .map(|item| unsafe { msg_send![view, validateMenuItem: &*item] })
+            .collect()
+    };
+    assert_eq!(enabled(), [false, false, false, false, true, true]);
+    let _: () = unsafe { msg_send![view, selectAll: None::<&NSObject>] };
+    window.queue().render();
+    assert_eq!(enabled(), [false, false, true, true, true, true]);
+
+    // Another window without a menu, and then none.
+    let plain = Fixture::new();
+    menu::show(plain.window.view());
+    let main = || titles(&app.mainMenu().expect("a menu bar"));
+    assert_eq!(main(), ["", "Edit", "Window"]);
+    menu::show(view);
+    assert_eq!(main(), ["", "File", "Edit", "Window"]);
+    window.close();
+    assert_eq!(main(), ["", "Edit", "Window"]);
+}
+
+fn keys_before_the_menu_bar() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let text = Binding::new(String::new());
+    let own = WithMenu {
+        log: log.clone(),
+        text: text.clone(),
+    };
+    let window = host::open(mtm, Box::new(own), &Default::default(), None);
+    let view = window.view();
+    view.window()
+        .expect("a window")
+        .makeFirstResponder(Some(view));
+    view.focus_changed(true);
+    window.queue().render();
+    let command = NSEventModifierFlags::Command;
+    let press = |text, code| key(NSEventType::KeyDown, command, text, text, code);
+    let offer =
+        |event: &NSEvent| -> bool { unsafe { msg_send![view, performKeyEquivalent: event] } };
+    // The app has it, so the menu bar must not run it again.
+    assert!(offer(&press("o", 0x1f)));
+    assert_eq!(log.take(), ["open"]);
+    // Nothing in the window wants this one. AppKit then offers it to the menu
+    // bar, and sends it back as a key when that does not either.
+    let unused = press("m", 0x2e);
+    assert!(!offer(&unused));
+    view.keyDown(&unused);
+    let quit = press("q", 0x0c);
+    assert!(offer(&quit));
+    // That asked the app to quit, once this test is over.
+    let app = NSApplication::sharedApplication(mtm);
+    let _: () = unsafe {
+        msg_send![objc2::class!(NSObject), cancelPreviousPerformRequestsWithTarget: &*app]
+    };
+    window.close();
+}
+
+fn file_panels() {
+    let fixture = Fixture::new();
+    let window = fixture.window.native();
+    let many = FileDialog::open_many()
+        .title("Pick some")
+        .filter("Images", ["png", "jpg"])
+        .directory("/tmp");
+    let panel = dialog::panel(window, &many);
+    let open = panel.downcast_ref::<NSOpenPanel>().expect("an open panel");
+    assert!(open.canChooseFiles() && !open.canChooseDirectories());
+    assert!(open.allowsMultipleSelection());
+    assert_eq!(open.message().to_string(), "Pick some");
+    let panel = dialog::panel(window, &FileDialog::folder());
+    let open = panel.downcast_ref::<NSOpenPanel>().expect("an open panel");
+    assert!(!open.canChooseFiles() && open.canChooseDirectories());
+    let panel = dialog::panel(window, &FileDialog::save("a.txt"));
+    assert!(panel.downcast_ref::<NSOpenPanel>().is_none());
+    assert_eq!(panel.nameFieldStringValue().to_string(), "a.txt");
+}
+
+/// The menu bar and a shortcut close it all the same.
+fn closing_without_a_title_bar() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let form = Form::default();
+    let config = AppConfig {
+        decorations: false,
+        ..Default::default()
+    };
+    let window = host::open(mtm, Box::new(form.clone()), &config.into(), None);
+    window.view().window().expect("a window").performClose(None);
+    assert_eq!(*form.events.borrow(), ["should close"]);
+    assert!(!window.queue().is_closing());
+    window.close();
 }
 
 /// Only the ways that need no visible window.

@@ -1,6 +1,6 @@
 // A companion page for test-browser-focus.mjs. Wait for the first presented
 // frame before replying, so a synchronous initial render cannot hide lost wakes.
-import {readFile, writeFile} from 'node:fs/promises';
+import {readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 
@@ -117,6 +117,7 @@ export function assetFixture(directory) {
         seen[0] !== 'dragover true none' || !seen.includes('dragover true copy') ||
         !seen.at(-1).startsWith('drop true') || result.failure)
       throw new Error(JSON.stringify(result));
+    result.dialogs = await checkDialogs(call, evaluate, clip);
     // Really leave. Chrome asks first, and waits for the answer.
     await call('Page.enable');
     const left = call('Page.navigate', {url:'about:blank'});
@@ -126,6 +127,52 @@ export function assetFixture(directory) {
     }
     await left;
     if (!result.dialog) throw new Error('Chrome left without asking');
+    return result;
+  }
+  // A click asks for a file, and the right button saves one.
+  async function checkDialogs(call, evaluate, clip) {
+    const press = async button => {
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await call('Input.dispatchMouseEvent',
+          {type, button, x:clip.x+20, y:clip.y+140, clickCount:1});
+    };
+    const until = async read => {
+      for (let i = 0; i < 80; i++) {
+        const value = await read();
+        if (value) return value;
+        await pause(50);
+      }
+    };
+    const shows = text => until(() => evaluate(
+      `document.querySelector('#app-canvas-semantics')?.textContent.includes(${JSON.stringify(text)})`));
+    // Headless Chrome has no dialog, so stand in for it and keep the input.
+    await evaluate(`HTMLInputElement.prototype.click = function () {
+      globalThis.asked = this; globalThis.allowed = navigator.userActivation.isActive; }`);
+    const asked = async () => {
+      await evaluate('globalThis.asked = null');
+      await press('left');
+      return until(() => evaluate(
+        `asked && [asked.type, asked.accept, asked.multiple, allowed].join(' ')`));
+    };
+    const result = {asked:await asked()};
+    const path = join(directory, 'chosen.txt');
+    await writeFile(path, 'picked');
+    const {result:input} = await call('Runtime.evaluate', {expression:'asked'});
+    await call('DOM.setFileInputFiles', {files:[path], objectId:input.objectId});
+    result.chosen = await shows('chosen.txt: picked');
+    await asked();
+    await evaluate(`asked.dispatchEvent(new Event('cancel'))`);
+    result.cancelled = await shows('nothing');
+
+    const saved = join(directory, 'saved.txt');
+    await rm(saved, {force:true});
+    await call('Page.setDownloadBehavior', {behavior:'allow', downloadPath:directory});
+    await press('right');
+    result.saved = await until(() => readFile(saved, 'utf8').catch(() => ''));
+    result.failure = await evaluate('globalThis.failure || globalThis.lastError');
+    if (result.asked !== 'file .txt,.md false true' || !result.chosen || !result.cancelled ||
+        result.saved !== 'from the app' || result.failure)
+      throw new Error(JSON.stringify(result));
     return result;
   }
   return {serve, check};

@@ -3,6 +3,7 @@
 use super::state::{RuntimeId, Watched, current_build_depth};
 use crate::app::WindowMode;
 use crate::platform::PlatformInfo;
+use crate::ui::{DefaultShortcut, Menu};
 use std::cell::{Cell, RefCell};
 
 /// A value the viewport keeps. Renders that read it run again once it changes.
@@ -55,6 +56,19 @@ pub(crate) struct HostState {
     pub scale_factor: Observed<f32>,
     pub focused: Observed<bool>,
     pub window_mode: Observed<WindowMode>,
+    /// The keys to show for commands.
+    pub keys: Observed<DefaultShortcut>,
+    pub menu_bar: Observed<ShownMenu>,
+}
+
+/// Handlers are new in each build, and do not make it another menu.
+#[derive(Clone, Default)]
+pub(crate) struct ShownMenu(pub Menu);
+
+impl PartialEq for ShownMenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.looks_like(&other.0)
+    }
 }
 
 impl Default for HostState {
@@ -66,6 +80,8 @@ impl Default for HostState {
             scale_factor: Observed::new(1.),
             focused: Observed::new(true),
             window_mode: Observed::new(WindowMode::default()),
+            keys: Observed::new(DefaultShortcut::default()),
+            menu_bar: Observed::new(ShownMenu::default()),
         }
     }
 }

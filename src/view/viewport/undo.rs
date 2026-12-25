@@ -2,17 +2,36 @@
 //! `crate::ui::undo` keeps the steps.
 use super::*;
 use crate::ui::{
-    UndoCommand, UndoDirection, UndoHistory, UndoKeys, UndoNode, UndoSource, WeakUndoHistory,
+    DefaultShortcut, UndoCommand, UndoDirection, UndoHistory, UndoKeys, UndoNode, UndoSource,
+    WeakUndoHistory,
 };
+use crate::view::node_arena::NodeArena;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[cfg(test)]
 mod tests;
 
+/// The histories of nodes that recorded a change outside of any manager. An
+/// event handler gets to see them too.
+pub(super) type OwnHistories = Rc<RefCell<FxHashMap<NodeId, UndoHistory>>>;
+
+/// The history that `key` uses, and the node that has it.
+pub(super) fn history_for(
+    arena: &NodeArena,
+    own: &OwnHistories,
+    key: NodeId,
+) -> Option<(NodeId, UndoHistory)> {
+    let given = arena.scope::<UndoHistory>(key);
+    given
+        .map(|(owner, history)| (owner, history.clone()))
+        .or_else(|| Some((key, own.borrow().get(&key)?.clone())))
+}
+
 #[derive(Default)]
 pub(super) struct UndoState {
     pub(super) keys: UndoKeys,
-    /// The histories of nodes that recorded a change outside of any manager.
-    own: FxHashMap<NodeId, UndoHistory>,
+    pub(super) own: OwnHistories,
     /// The histories that hold commands of nodes.
     recorded: Vec<WeakUndoHistory>,
 }
@@ -34,7 +53,14 @@ impl Viewport {
     /// Sets the keys that undo and redo here, for every
     /// [`UndoManager`](crate::ui::UndoManager) and every node without one.
     pub fn set_undo_keys(&mut self, keys: UndoKeys) {
-        self.undo.keys = keys;
+        self.undo.keys = keys.clone();
+        let shown = self.default_shortcut.clone();
+        let shown = DefaultShortcut {
+            undo: keys,
+            ..shown
+        };
+        self.runtime.host_state().keys.set(shown);
+        self.show_menu_bar();
     }
 }
 
@@ -58,7 +84,8 @@ impl ViewportControl<'_> {
             .map(|(_, history)| history.clone());
         let state = &mut self.viewport.undo;
         let history = given.unwrap_or_else(|| {
-            let own = state.own.entry(node).or_default();
+            let mut own = state.own.borrow_mut();
+            let own = own.entry(node).or_default();
             own.bind();
             own.clone()
         });
@@ -73,10 +100,7 @@ impl Viewport {
     /// The history Cmd+Z uses while the keyboard target is `key`, and the
     /// node that has it.
     pub(super) fn undo_history_for(&self, key: NodeId) -> Option<(NodeId, UndoHistory)> {
-        let given = self.scene.node_arena.scope::<UndoHistory>(key);
-        given
-            .or_else(|| Some((key, self.undo.own.get(&key)?)))
-            .map(|(owner, history)| (owner, history.clone()))
+        history_for(&self.scene.node_arena, &self.undo.own, key)
     }
 
     pub(super) fn run_undo(&mut self, history: &UndoHistory, direction: UndoDirection) {
@@ -107,7 +131,7 @@ impl Viewport {
             return;
         }
         let arena = &self.scene.node_arena;
-        self.undo.own.retain(|&node, _| arena.contains_key(node));
+        (self.undo.own.borrow_mut()).retain(|&node, _| arena.contains_key(node));
         self.undo.recorded.retain(|history| {
             let history = history.upgrade();
             if let Some(history) = &history {

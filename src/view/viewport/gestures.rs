@@ -260,9 +260,8 @@ impl Viewport {
                     braking,
                     hold_sent: false,
                 });
-                if handler.is_some() {
-                    self.request_redraw();
-                }
+                // A frame has to come when the press becomes a long one.
+                self.request_redraw();
                 return None;
             }
             let first = self.input_state.gestures.single?;
@@ -299,18 +298,31 @@ impl Viewport {
         if one.braking {
             self.input_state.click_moved = true;
         }
+        let distance = sub(s.position, one.down.position);
         if matches!(one.winner, Winner::Pending)
             && (self.pointer_capture_node_id().is_some()
                 || c.capture.is_some()
                 || self.input_state.drag_state.is_some())
         {
+            // A text field captures each press, and one that stays in place
+            // can still ask for its menu.
+            let still = s.phase == Move && length(distance) < self.gesture_config.touch_slop;
+            if still && !one.hold_sent && self.input_state.drag_state.is_none() {
+                let menu = self.hold_due(&one, s.timestamp)
+                    && self.recognize_hold(&mut one, s.timestamp, true);
+                one.last = s;
+                self.input_state.gestures.single = Some(one);
+                if menu {
+                    c.compatibility = false;
+                    return Some(s);
+                }
+            }
             return None;
         }
         if s.phase == Cancel {
             self.input_state.gestures.tap = None;
         }
         let mut cancel = None;
-        let distance = sub(s.position, one.down.position);
         if matches!(one.winner, Winner::Pending) && s.phase != Cancel {
             if length(distance) >= self.gesture_config.touch_slop {
                 self.input_state.gestures.tap = None;
@@ -342,8 +354,10 @@ impl Viewport {
                 }
                 one.last = one.down;
                 cancel = Some(s);
-            } else if self.hold_due(&one, s.timestamp) {
-                self.recognize_hold(&mut one, s.timestamp);
+            } else if self.hold_due(&one, s.timestamp)
+                && self.recognize_hold(&mut one, s.timestamp, false)
+            {
+                cancel = Some(s);
             }
         }
         let terminal = matches!(s.phase, Up | Cancel);
@@ -438,26 +452,33 @@ impl Viewport {
     fn hold_due(&self, one: &Single, now: Instant) -> bool {
         !one.hold_sent
             && !one.braking
-            && one.handler.is_some()
             && matches!(one.winner, Winner::Pending)
             && now.saturating_duration_since(one.down.timestamp) >= self.gesture_config.long_press
     }
 
-    fn recognize_hold(&mut self, one: &mut Single, now: Instant) {
+    /// Returns whether a context menu opened, which ends the press.
+    fn recognize_hold(&mut self, one: &mut Single, now: Instant, captured: bool) -> bool {
         one.hold_sent = true;
-        if self.emit_gesture(
-            one.handler.unwrap(),
-            PlatformContact {
-                timestamp: now,
-                ..one.last
-            },
-            Gesture::LongPress,
-            GesturePhase::Recognized,
-        ) {
+        let sample = PlatformContact {
+            timestamp: now,
+            ..one.last
+        };
+        let taken = !captured
+            && one.handler.is_some_and(|handler| {
+                self.emit_gesture(
+                    handler,
+                    sample,
+                    Gesture::LongPress,
+                    GesturePhase::Recognized,
+                )
+            });
+        let menu = !taken && self.context_menu_touch(one.target, sample);
+        if taken || menu {
             one.winner = Winner::Hold;
             self.input_state.click_moved = true;
             self.input_state.gestures.tap = None;
         }
+        menu
     }
 
     pub(super) fn gesture_frame_request(&self) -> AnimationFrameRequest {
@@ -467,9 +488,7 @@ impl Viewport {
         if let Some(one) = self.input_state.gestures.single
             && !one.braking
             && !one.hold_sent
-            && one.handler.is_some()
             && matches!(one.winner, Winner::Pending)
-            && self.pointer_capture_node_id().is_none()
             && self.input_state.drag_state.is_none()
             && let Some(at) = one
                 .down
@@ -484,11 +503,21 @@ impl Viewport {
     pub(super) fn tick_gestures(&mut self, now: Instant) {
         if let Some(mut one) = self.input_state.gestures.single
             && self.hold_due(&one, now)
-            && self.pointer_capture_node_id().is_none()
             && self.input_state.drag_state.is_none()
         {
-            self.recognize_hold(&mut one, now);
+            let captured = self.pointer_capture_node_id().is_some();
+            let menu = self.recognize_hold(&mut one, now, captured);
             self.input_state.gestures.single = Some(one);
+            let mut contacts = self.input_state.contacts.iter_mut();
+            if menu
+                && let Some(contact) = contacts.find(|c| c.sample.id == one.down.id)
+                && std::mem::take(&mut contact.compatibility)
+            {
+                self.cancel_primary_contact(PlatformContact {
+                    timestamp: now,
+                    ..one.last
+                });
+            }
         }
         if let Some(mut f) = self.input_state.gestures.fling.take() {
             let dt = now.saturating_duration_since(f.last).as_secs_f32();

@@ -17,6 +17,9 @@ pub struct RecordingPlatform {
     pub opened: Vec<OpenTarget>,
     pub windows: Vec<NewWindow>,
     pub drags: Vec<PendingDrag>,
+    pub file_dialogs: Vec<(FileDialog, FileDialogReply)>,
+    /// Each menu bar it was told to show.
+    pub menu_bars: Vec<Menu>,
     /// What assistive technology asks for before the next frame.
     pub accessibility_requests: Vec<AccessibilityRequest>,
     /// The tree after the last frame. Stays `None` without a listener.
@@ -63,6 +66,12 @@ impl Platform for RecordingPlatform {
     }
     fn start_drag(&mut self, drag: PendingDrag) {
         self.drags.push(drag);
+    }
+    fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
+        self.file_dialogs.push((dialog, reply));
+    }
+    fn set_menu_bar(&mut self, menu: &Menu, _keys: &DefaultShortcut) {
+        self.menu_bars.push(menu.clone());
     }
     fn accessibility(&mut self) -> Option<&mut dyn Accessibility> {
         Some(self)

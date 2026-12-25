@@ -77,7 +77,7 @@ define_class!(
             let mtm = self.mtm();
             let app = NSApplication::sharedApplication(mtm);
             if app.mainMenu().is_none() {
-                menu::install(&app, mtm);
+                menu::install(&app, mtm, None);
             }
         }
 

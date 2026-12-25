@@ -154,6 +154,14 @@ pub struct DispatchOutcome {
     pub propagation_stopped: bool,
 }
 
+/// The item a user picked in a menu that components draw.
+#[derive(Debug, Clone)]
+pub enum MenuPick {
+    Item(super::MenuItem),
+    /// A place in [`Menu::items`](super::Menu::items) of the app's menu bar.
+    Bar(usize),
+}
+
 impl DispatchOutcome {
     /// Whether the host may derive another action from this input.
     pub fn allows_default(self) -> bool {
@@ -184,6 +192,10 @@ pub enum EventCommand {
     OpenWindow(crate::platform::NewWindow),
     /// Use what only one platform offers.
     Platform(crate::platform::PlatformCall),
+    /// Let the user pick a file or folder.
+    FileDialog(crate::platform::FileDialogRequest),
+    /// Carry out a menu item.
+    Menu(MenuPick),
     /// IME control op.
     Ime(crate::platform::ImeCommand),
     // --- Sprint 6 command additions ---
@@ -308,7 +320,7 @@ fn next_event_id() -> u64 {
 #[derive(Clone)]
 pub struct EventMeta<'d> {
     state: Rc<RefCell<EventMetaState>>,
-    scene: Option<&'d crate::view::viewport::DispatchScene>,
+    pub(crate) scene: Option<&'d crate::view::viewport::DispatchScene>,
 }
 
 impl fmt::Debug for EventMeta<'_> {
@@ -762,6 +774,41 @@ impl EventViewport {
         )));
     }
 
+    /// Let the user choose files, a folder or a place to save. `done` runs on
+    /// the UI thread later, with nothing if the user cancels:
+    ///
+    /// ```ignore
+    /// let dialog = FileDialog::open().filter("Images", ["png", "jpg"]);
+    /// event.viewport.show_file_dialog(dialog, move |files| {
+    ///     let Some(file) = files.first() else { return };
+    ///     let content = content.clone();
+    ///     file.read(move |bytes| content.set(bytes.ok()));
+    /// });
+    /// ```
+    ///
+    /// A browser only shows it in answer to a press or a key.
+    pub fn show_file_dialog(
+        &mut self,
+        dialog: crate::platform::FileDialog,
+        done: impl FnOnce(Vec<crate::platform::FileHandle>) + 'static,
+    ) {
+        self.push_action(EventCommand::FileDialog(
+            crate::platform::FileDialogRequest::new(dialog, done),
+        ));
+    }
+
+    /// Carry out an item of a menu that a component draws, after the event.
+    /// Does nothing for a disabled one.
+    pub fn select_menu_item(&mut self, item: &super::MenuItem) {
+        self.push_action(EventCommand::Menu(MenuPick::Item(item.clone())));
+    }
+
+    /// Carry out an item of the app's menu bar, named by its place in
+    /// [`Menu::items`](super::Menu::items).
+    pub fn select_menu_bar_item(&mut self, index: usize) {
+        self.push_action(EventCommand::Menu(MenuPick::Bar(index)));
+    }
+
     /// Queue an IME control command (enable / disable / cursor rect).
     pub fn ime_command(&mut self, command: crate::platform::ImeCommand) {
         self.push_action(EventCommand::Ime(command));
@@ -1029,14 +1076,44 @@ pub struct WheelEvent<'d> {
     pub timestamp: crate::time::Instant,
 }
 
-/// Fires when the user invokes the context-menu gesture — right pointer
-/// click on desktop, long-press on touch, or the `ContextMenu` key on
-/// keyboards that expose one. Bubbles. Cancel via `meta.prevent_default()`
-/// to suppress the platform's native menu and show a custom one instead.
+/// Fires when the user asks for a context menu: with the right button, Ctrl
+/// and a click on macOS, a long touch, the menu key or Shift+F10. Bubbles.
+///
+/// Mark it [`handled`](EventMeta::mark_handled) when a menu opens. That ends a
+/// touch, which would otherwise go on and click when it lifts.
 #[derive(Debug, Clone)]
 pub struct ContextMenuEvent<'d> {
     pub meta: EventMeta<'d>,
+    /// Where the menu belongs. For a key that is below the caret, or below the
+    /// element with focus, and `button` is `None`, as it is for a touch.
     pub pointer: PointerEventData,
+}
+
+impl ContextMenuEvent<'_> {
+    /// Cut, copy, paste and select all for the text field the event happened
+    /// in. `None` elsewhere.
+    pub fn text_menu(&self) -> Option<super::Menu> {
+        use super::{Menu, MenuItem, StandardItem::*};
+        let scene = self.meta.scene?;
+        let field = self.meta.target().closest(|node| {
+            let element = node.element();
+            element.is_some_and(|element| {
+                matches!(
+                    element.semantic_text(),
+                    Some(super::SemanticText::Editor { .. })
+                )
+            })
+        })?;
+        let item = |item| {
+            let enabled = scene.can_edit(field.id, item);
+            MenuItem::standard(item).enabled(enabled)
+        };
+        let menu = Menu::new()
+            .item(item(Cut))
+            .item(item(Copy))
+            .item(item(Paste));
+        Some(menu.separator().item(item(SelectAll)))
+    }
 }
 
 #[derive(Debug, Clone)]

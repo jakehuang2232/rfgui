@@ -17,6 +17,7 @@
 
 use std::cell::Cell;
 
+use super::undo::OwnHistories;
 use super::{Viewport, ViewportControl};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
@@ -33,11 +34,18 @@ pub(crate) struct DispatchScene {
     pressed: Cell<Option<NodeKey>>,
     focused: Cell<Option<NodeKey>>,
     keyboard_modality: bool,
+    undo: OwnHistories,
 }
 
 impl DispatchScene {
     pub(crate) fn arena(&self) -> &NodeArena {
         &self.arena
+    }
+
+    /// Whether a standard item that edits has something to do
+    /// for this node.
+    pub(crate) fn can_edit(&self, key: NodeKey, item: crate::ui::StandardItem) -> bool {
+        super::menu::edits_node(&self.arena, &self.undo, key, item)
     }
 
     pub(crate) fn hovered_node_id(&self) -> Option<NodeKey> {
@@ -95,6 +103,7 @@ impl Viewport {
             focused: Cell::new(self.focused_node_id()),
             keyboard_modality: self.input_modality() == crate::ui::InputModality::Keyboard,
             pressed: Cell::new(self.pressed_target()),
+            undo: self.undo.own.clone(),
         };
         let mut restore = ArenaRestore {
             viewport: self,

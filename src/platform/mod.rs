@@ -9,7 +9,7 @@
 
 use crate::app::{App, AppConfig, WindowTheme};
 use crate::style::Cursor;
-use crate::ui::DefaultShortcut;
+use crate::ui::{DefaultShortcut, Menu};
 use crate::view::viewport::{SemanticAction, SemanticId, SemanticNode, SemanticTree};
 use std::any::Any;
 use std::fmt;
@@ -18,8 +18,12 @@ use std::sync::Arc;
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
 pub(crate) mod assets;
+mod dialog;
 mod file;
 pub use assets::{AssetLoader, AssetRequest};
+pub use dialog::{
+    FileDialog, FileDialogKind, FileDialogReply, FileDialogRequest, FileFilter, FilePathSender,
+};
 pub use file::FileHandle;
 pub mod headless;
 pub mod input;
@@ -121,6 +125,9 @@ pub struct PlatformInfo {
     pub reduce_motion: bool,
     /// Whether [`Platform::open_window`] does anything. Not in a browser.
     pub opens_windows: bool,
+    /// The system itself shows [`App::menu_bar`](crate::app::App::menu_bar), as macOS does at the top of
+    /// the screen. Elsewhere it is up to a component in the window.
+    pub shows_menu_bar: bool,
 }
 
 /// What a host does for one viewport. The host hands it over with
@@ -186,6 +193,25 @@ pub trait Platform: Any {
 
     fn start_drag(&mut self, _drag: PendingDrag) {}
 
+    /// Let the user choose, without waiting for them, and hand `reply` what
+    /// they chose. A host that cannot answers with nothing.
+    fn show_file_dialog(&mut self, _dialog: FileDialog, reply: FileDialogReply) {
+        reply.send(Vec::new());
+    }
+
+    /// Take on what [`App::menu_bar`](App::menu_bar) returned, or an empty menu without one.
+    /// The viewport calls this each time the look of it changes, and needs
+    /// [`PlatformInfo::shows_menu_bar`] for it.
+    ///
+    /// Show the keys of `keys` for a standard item, but leave it to the
+    /// viewport to act on any: pass a key on first, and let the menu have it
+    /// only when [`dispatch_app_key`] did not handle it. Report the item the
+    /// user picks with [`dispatch_app_menu`].
+    ///
+    /// [`dispatch_app_key`]: crate::view::Viewport::dispatch_app_key
+    /// [`dispatch_app_menu`]: crate::view::Viewport::dispatch_app_menu
+    fn set_menu_bar(&mut self, _menu: &Menu, _keys: &DefaultShortcut) {}
+
     /// The way to this system's assistive technology, if it has one.
     fn accessibility(&mut self) -> Option<&mut dyn Accessibility> {
         None
@@ -235,6 +261,12 @@ pub enum WindowCommand {
     /// Close the host window, without asking
     /// [`App::should_close`](crate::app::App::should_close).
     Close,
+    /// Do what the close button of the system does: ask first, and close the
+    /// window if nothing speaks against it. A browser keeps its page.
+    RequestClose,
+    /// Close every window of the app, after asking each. One that stays keeps
+    /// them all. A browser keeps its page.
+    Quit,
     /// Minimize the host window.
     Minimize,
     /// Maximize the host window.
@@ -310,6 +342,7 @@ pub(crate) struct PlatformRequests {
     pub open: Vec<OpenTarget>,
     pub windows: Vec<NewWindow>,
     pub calls: Vec<PlatformCall>,
+    pub file_dialogs: Vec<FileDialogRequest>,
     pub pending_drags: Vec<PendingDrag>,
     /// Read the clipboard and dispatch a [`crate::ui::PasteEvent`].
     pub request_paste: bool,

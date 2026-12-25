@@ -16,7 +16,7 @@ use crate::platform::{
     PlatformImePreedit, PlatformInfo, PlatformKeyEvent, PlatformPointerEvent, PlatformTextInput,
     PlatformWheelEvent,
 };
-use crate::ui::RsxNode;
+use crate::ui::{Menu, RsxNode};
 use crate::view::viewport::ViewportControl;
 
 mod window;
@@ -149,6 +149,18 @@ pub trait App {
     /// Fallback commands for this window when no local binding matched.
     /// Never queried through a modal or exclusive keyboard capture.
     fn shortcuts(&self) -> Option<&crate::ui::ShortcutMap> {
+        None
+    }
+
+    /// The menu bar of this window. The system shows it where it has a place
+    /// for one, and a component of the window does elsewhere, see
+    /// [`PlatformInfo::shows_menu_bar`]. The engine calls this right before
+    /// each `build` and in the same way, so state read here brings a new menu
+    /// once it changes.
+    ///
+    /// macOS always has a menu for the app itself, and adds "Edit" and
+    /// "Window" when there is nothing to copy and to minimize with.
+    fn menu_bar(&mut self, _ctx: &mut AppContext<'_>) -> Option<Menu> {
         None
     }
 

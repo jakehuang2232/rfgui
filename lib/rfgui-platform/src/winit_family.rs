@@ -29,6 +29,11 @@ impl<Id: Copy + Eq> Family<Id> {
         self.0.first().map(|member| member.id)
     }
 
+    pub(crate) fn roots(&self) -> Vec<Id> {
+        let roots = self.0.iter().filter(|member| member.owner.is_none());
+        roots.map(|member| member.id).collect()
+    }
+
     fn owner(&self, id: Id) -> Option<Id> {
         self.0.iter().find(|member| member.id == id)?.owner
     }

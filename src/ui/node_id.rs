@@ -108,6 +108,8 @@ pub enum AriaRole {
     Slider,
     Switch,
     Menu,
+    MenuBar,
+    /// [`checked`](super::Semantics::checked) tells one that is on or off.
     MenuItem,
     Tab,
     TabList,

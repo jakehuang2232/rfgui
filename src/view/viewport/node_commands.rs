@@ -103,6 +103,12 @@ impl Viewport {
                     self.queue_focus(None, reason);
                 }
             }
+            NodeAction::CaptureKeyboard => self.set_keyboard_capture(Some(key)),
+            NodeAction::ReleaseKeyboard => {
+                if self.keyboard_capture_node_id() == Some(key) {
+                    self.set_keyboard_capture(None);
+                }
+            }
             NodeAction::SelectAll => {
                 self.select_text(key, TextArea::select_all);
             }

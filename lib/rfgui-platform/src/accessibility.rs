@@ -236,6 +236,7 @@ impl Projection {
             AriaRole::Slider => Role::Slider,
             AriaRole::Switch => Role::Switch,
             AriaRole::Menu => Role::Menu,
+            AriaRole::MenuBar => Role::MenuBar,
             AriaRole::MenuItem => Role::MenuItem,
             AriaRole::Tab => Role::Tab,
             AriaRole::TabList => Role::TabList,

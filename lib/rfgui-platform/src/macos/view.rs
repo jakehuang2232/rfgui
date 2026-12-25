@@ -3,19 +3,21 @@
 use super::event::HostEvent;
 use super::ime::{KeyOutcome, KeyTurn, utf8_range};
 use super::keys;
+use super::menu;
 use super::native::dialog_over;
-use super::queue::EventQueue;
+use super::queue::{EventQueue, MenuTarget};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
-    msg_send,
+    msg_send, sel,
 };
 use objc2_app_kit::{
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSCursor, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventPhase,
-    NSPasteboardTypeFileURL, NSPasteboardURLReadingFileURLsOnlyKey, NSResponder, NSTextInputClient,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSWorkspace,
+    NSEventType, NSMenuItem, NSPasteboardTypeFileURL, NSPasteboardURLReadingFileURLsOnlyKey,
+    NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSViewLayerContentsRedrawPolicy, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNumber,
@@ -28,7 +30,7 @@ use rfgui::platform::{
     PlatformWheelEvent, WheelDeltaMode, WheelPhase,
 };
 use rfgui::time::Instant;
-use rfgui::ui::DragEffect;
+use rfgui::ui::{DefaultShortcut, DragEffect, Menu, StandardItem};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -51,6 +53,12 @@ pub(super) struct ViewState {
     input_source: RefCell<Option<Retained<NSString>>>,
     /// Set while the input method interprets a key.
     turn: RefCell<Option<KeyTurn>>,
+    /// The press the host got last, and whether something used it. AppKit
+    /// offers a press as a shortcut first, and then again as a key.
+    offered: RefCell<Option<(Retained<NSEvent>, bool)>>,
+    menu: RefCell<Option<(Menu, DefaultShortcut)>>,
+    /// The left button went down with Ctrl, which makes it the right one.
+    ctrl_click: Cell<bool>,
     /// Dragged over the view from another app.
     files: RefCell<Vec<PathBuf>>,
     /// The press that a move of the window starts from.
@@ -230,9 +238,21 @@ define_class!(
 
     /// Keyboard.
     impl RfguiView {
+        // The window comes before the menu bar, so what an element or the app
+        // does with a key counts.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            let ours = event.r#type() == NSEventType::KeyDown
+                && (self.window()).is_some_and(|window| {
+                    let first = window.firstResponder();
+                    first.is_some_and(|first| std::ptr::eq(&*first, &***self))
+                });
+            ours && self.offer_key(event)
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            self.press_key(event);
+            self.offer_key(event);
         }
 
         #[unsafe(method(keyUp:))]
@@ -264,9 +284,9 @@ define_class!(
         #[unsafe(method(cancelOperation:))]
         fn cancel_operation(&self, _sender: Option<&AnyObject>) {
             if let Some(event) = NSApplication::sharedApplication(self.mtm()).currentEvent()
-                && event.r#type() == objc2_app_kit::NSEventType::KeyDown
+                && event.r#type() == NSEventType::KeyDown
             {
-                self.press_key(&event);
+                self.offer_key(&event);
             }
         }
 
@@ -274,6 +294,61 @@ define_class!(
         #[unsafe(method(_wantsKeyDownForEvent:))]
         fn wants_key_down(&self, _event: &NSEvent) -> bool {
             true
+        }
+    }
+
+    /// The menu bar.
+    impl RfguiView {
+        #[unsafe(method(pickMenuItem:))]
+        fn pick_menu_item(&self, item: &NSMenuItem) {
+            self.push(HostEvent::MenuPicked(item.tag() as usize));
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            self.push(HostEvent::StandardItem(StandardItem::Undo));
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            self.push(HostEvent::StandardItem(StandardItem::Redo));
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            self.push(HostEvent::StandardItem(StandardItem::Cut));
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            self.push(HostEvent::StandardItem(StandardItem::Copy));
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            self.push(HostEvent::StandardItem(StandardItem::Paste));
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            self.push(HostEvent::StandardItem(StandardItem::SelectAll));
+        }
+
+        // AppKit asks each time it opens a menu or matches a key.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            let edit = menu::edit_actions();
+            let target = match item.action() {
+                Some(action) if action == sel!(pickMenuItem:) => {
+                    Some(MenuTarget::Item(item.tag() as usize))
+                }
+                action => (edit.into_iter())
+                    .find(|(_, edit)| Some(*edit) == action)
+                    .map(|(item, _)| MenuTarget::Standard(item)),
+            };
+            let blocked = (self.window()).is_some_and(|window| dialog_over(&window).is_some());
+            let queue = &self.ivars().queue;
+            target.is_none_or(|target| !blocked && queue.menu_item_enabled(target))
         }
     }
 
@@ -425,6 +500,7 @@ fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
         info.theme = WindowTheme::Dark;
     }
     info.opens_windows = true;
+    info.shows_menu_bar = true;
     info.reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
     info
 }
@@ -450,6 +526,9 @@ impl RfguiView {
             caret: Cell::new(NSRect::ZERO),
             input_source: RefCell::new(None),
             turn: RefCell::new(None),
+            offered: RefCell::default(),
+            menu: RefCell::default(),
+            ctrl_click: Cell::new(false),
             files: RefCell::default(),
             press: RefCell::default(),
             drop_effect: Cell::new(None),
@@ -608,6 +687,17 @@ impl RfguiView {
         // A drag can end outside the window, after the last button is up.
         self.report_point(event);
         let button = match event.buttonNumber() {
+            0 if pressed => {
+                let ctrl = event
+                    .modifierFlags()
+                    .contains(NSEventModifierFlags::Control);
+                self.ivars().ctrl_click.set(ctrl);
+                match ctrl {
+                    true => PlatformPointerButton::Right,
+                    false => PlatformPointerButton::Left,
+                }
+            }
+            0 if self.ivars().ctrl_click.take() => PlatformPointerButton::Right,
             0 => PlatformPointerButton::Left,
             1 => PlatformPointerButton::Right,
             2 => PlatformPointerButton::Middle,
@@ -638,6 +728,33 @@ impl RfguiView {
             self.sync_modifiers(NSEventModifierFlags::empty());
             self.push(HostEvent::Focused(false));
         }
+    }
+
+    /// The menu bar of the app, for while this window has the keyboard.
+    pub(super) fn menu(&self) -> (Menu, DefaultShortcut) {
+        let menu = self.ivars().menu.borrow().clone();
+        menu.unwrap_or_else(|| (Menu::new(), DefaultShortcut::apple()))
+    }
+
+    pub(super) fn set_menu(&self, menu: Menu, keys: DefaultShortcut) {
+        *self.ivars().menu.borrow_mut() = Some((menu, keys));
+    }
+
+    /// Report a press once, and tell whether something used it.
+    fn offer_key(&self, event: &NSEvent) -> bool {
+        let state = self.ivars();
+        if let Some((last, used)) = &*state.offered.borrow()
+            && (std::ptr::eq(&**last, event)
+                // Something on the way may hand on a copy.
+                || (event.timestamp() > 0.
+                    && event.timestamp() == last.timestamp()
+                    && event.keyCode() == last.keyCode()))
+        {
+            return *used;
+        }
+        let used = state.queue.offer_key(|| self.press_key(event));
+        *state.offered.borrow_mut() = Some((event.retain(), used));
+        used
     }
 
     fn press_key(&self, event: &NSEvent) {

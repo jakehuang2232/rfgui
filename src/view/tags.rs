@@ -11,12 +11,12 @@ use crate::style::{
 };
 use crate::ui::RsxNode;
 use crate::ui::{
-    BlurHandlerProp, ClickHandlerProp, DragEndHandlerProp, DragLeaveHandlerProp,
-    DragOverHandlerProp, DragStartHandlerProp, DropHandlerProp, FocusHandlerProp, FromPropValue,
-    IntoPropValue, KeyDownHandlerProp, KeyUpHandlerProp, PointerDownHandlerProp,
-    PointerEnterHandlerProp, PointerLeaveHandlerProp, PointerMoveHandlerProp, PointerUpHandlerProp,
-    SharedPropValue, TextAreaFocusHandlerProp, TextAreaRenderHandlerProp, TextChangeHandlerProp,
-    props,
+    BlurHandlerProp, ClickHandlerProp, ContextMenuHandlerProp, DragEndHandlerProp,
+    DragLeaveHandlerProp, DragOverHandlerProp, DragStartHandlerProp, DropHandlerProp,
+    FocusHandlerProp, FromPropValue, IntoPropValue, KeyDownHandlerProp, KeyUpHandlerProp,
+    PointerDownHandlerProp, PointerEnterHandlerProp, PointerLeaveHandlerProp,
+    PointerMoveHandlerProp, PointerUpHandlerProp, SharedPropValue, TextAreaFocusHandlerProp,
+    TextAreaRenderHandlerProp, TextChangeHandlerProp, props,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -126,6 +126,7 @@ pub struct ElementPropSchema {
     pub on_pointer_enter: Option<PointerEnterHandlerProp>,
     pub on_pointer_leave: Option<PointerLeaveHandlerProp>,
     pub on_click: Option<ClickHandlerProp>,
+    pub on_context_menu: Option<ContextMenuHandlerProp>,
     pub on_drag_start: Option<DragStartHandlerProp>,
     pub on_drag_over: Option<DragOverHandlerProp>,
     pub on_drag_leave: Option<DragLeaveHandlerProp>,
@@ -926,6 +927,9 @@ impl Element {
         }
         if let Some(handler) = props.on_click.take() {
             node = node.with_prop("on_click", handler);
+        }
+        if let Some(handler) = props.on_context_menu.take() {
+            node = node.with_prop("on_context_menu", handler);
         }
         if let Some(handler) = props.on_drag_start.take() {
             node = node.with_prop("on_drag_start", handler);
