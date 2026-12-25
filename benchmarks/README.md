@@ -325,6 +325,40 @@ The `moves` scene holds what a position change can come with: an element that le
 
 Each scene renders `--warmup` frames (default 60), then `--frames` more (default 300) at `--dpr` (default 2), and prints one line: millions of instructions and of cycles per frame for the whole process, and wall time per frame. `--n` replaces the scene's own count. Nothing is read back and nothing paces the frames, so the time is not a frame time and none of the numbers compare with the windowed runs: acquiring and presenting a surface is not in them. Compare `minstr/frame` between two builds of this tool.
 
+### Latency of single operations
+
+The scenarios above change on every frame. `bench-latency` measures the opposite: a page at rest, one input event, and the time until the GPU has finished the frame that shows its result. RFGUI only, offscreen, so a window, a compositor and vsync are not in it. A display at 120 Hz leaves 8.3 ms.
+
+```
+cd rfgui-bench
+cargo build --release --features pixel-dump --bin bench-latency
+./target/release/bench-latency --json ../results/latency.jsonl
+./target/release/bench-latency --rows 3000 --op type --op menu
+```
+
+The page is a dashboard: a sidebar, a toolbar and `--rows` records, 30, 300, 1000 and 3000 by default, about 13 elements each. All of them are in the tree. A list this long should be a virtual one in an app; here it shows which operations pay for what they do not touch.
+
+| Operation | Ways | What changes |
+|---|---|---|
+| `hover-row`, `hover-nav` | `down`, `up` | the highlight moves to the next row or sidebar item |
+| `type` | `insert`, `delete` | one character of a field nothing else reads |
+| `select` | `on`, `off` | one row |
+| `menu` | `open`, `close` | a menu of 8 items over the page |
+| `scroll` | `down`, `up` | the list, by one wheel event of 120 px |
+| `sort` | `sort`, `restore` | the order of every row |
+| `filter` | `on`, `off` | a quarter of the rows stay; the others return |
+| `search` | `hide-all`, `restore` | every row goes; every row returns |
+| `page` | `away`, `back` | the records page is replaced and built again |
+| `resize` | `narrow`, `widen` | the window's width, by 100 px |
+
+The two ways of an operation are never mixed: removing rows and building them cost very different amounts, and a median over both describes neither. Moving the pointer to a button and pressing it come before the clock starts; the release that makes the click starts it.
+
+Per way it prints the median and 95th percentile of the latency, the median until the frame was submitted (`cpu p50`) and the median of the instructions, which vary least between runs. `frames` is how many frames it took until the pixels changed.
+
+Before measuring, and again after, it reads the pixels back. An operation that changes nothing on screen stops the run. Two messages on standard error mean that something is wrong: the page went on changing after the measured frame, or the same operation no longer gives the pixels it gave the first time.
+
+`--samples K` sets the round trips (40), `--dpr D` the device pixel ratio (2) and `--png-dir DIR` saves the page after each way.
+
 ### Rune without a window
 
 `bench-rune-offscreen` measures the Rune scenes the same way: the same content at the same size, the same warmup, the GPU done with a frame before the next one starts, and the same counters. Its numbers do compare with those of `bench-pixel-dump --measure`. The other frameworks have no offscreen mode here.

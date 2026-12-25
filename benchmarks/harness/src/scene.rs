@@ -305,6 +305,76 @@ pub fn split_width(frame: u64) -> f32 {
     SPLIT_MIN + phase.min(SPLIT_STEPS * 2 - phase) as f32 * SPLIT_STEP
 }
 
+// `dashboard`: a page of records to operate, for the latency of single
+// operations rather than the cost of frames that never stop changing.
+pub const DASH_SIDEBAR: f32 = 200.0;
+pub const DASH_NAV: [&str; 8] = [
+    "Records",
+    "Overview",
+    "Reports",
+    "Alerts",
+    "Members",
+    "Billing",
+    "Audit log",
+    "Settings",
+];
+pub const DASH_NAV_HEIGHT: f32 = 36.0;
+pub const DASH_TOOLBAR: f32 = 56.0;
+pub const DASH_FIELD: (f32, f32) = (240.0, 32.0);
+pub const DASH_BUTTON: (f32, f32) = (110.0, 32.0);
+pub const DASH_MENU: [&str; 8] = [
+    "Export as CSV",
+    "Export as JSON",
+    "Print",
+    "Duplicate",
+    "Archive",
+    "Share",
+    "Rename",
+    "Delete",
+];
+pub const DASH_MENU_ITEM: f32 = 28.0;
+pub const DASH_HEADER_HEIGHT: f32 = 28.0;
+pub const DASH_ROW_HEIGHT: f32 = 36.0;
+/// Header and width of each column.
+pub const DASH_COLUMNS: [(&str, f32); 5] = [
+    ("Name", 260.0),
+    ("Status", 140.0),
+    ("Owner", 160.0),
+    ("Amount", 140.0),
+    ("Progress", 200.0),
+];
+/// Length of a full progress bar.
+pub const DASH_PROGRESS: f32 = 160.0;
+pub const DASH_STATUSES: [(&str, [u8; 3]); 4] = [
+    ("Active", GAIN),
+    ("Paused", CELL_ACTIVE),
+    ("Failed", LOSS),
+    ("Archived", TEXT_DIM),
+];
+pub const DASH_OVERVIEW_CARDS: usize = 12;
+
+pub struct DashRecord {
+    pub name: String,
+    /// Index into `DASH_STATUSES`.
+    pub status: usize,
+    pub owner: &'static str,
+    pub amount: u64,
+    /// 0 to 1.
+    pub progress: f32,
+}
+
+pub fn dash_record(i: usize) -> DashRecord {
+    const OWNERS: [&str; 5] = ["Ada", "Grace", "Linus", "Margaret", "Dennis"];
+    DashRecord {
+        name: format!("Record {i}"),
+        status: i % DASH_STATUSES.len(),
+        owner: OWNERS[i * 7 % OWNERS.len()],
+        // Neighbors are far apart, so that sorting moves every row.
+        amount: (i as u64 * 7919 + 13) % 100_003,
+        progress: (i * 37 % 101) as f32 / 100.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,9 +16,15 @@ name = "bench-pixel-dump"
 path = "src/pixel_dump.rs"
 required-features = ["pixel-dump"]
 
+# Offscreen latency of single operations on a dashboard. See `../README.md`.
+[[bin]]
+name = "bench-latency"
+path = "src/latency.rs"
+required-features = ["pixel-dump"]
+
 [features]
 fixed-cost = ["rfgui/frame-profiling"]
-# Build only with `--bin bench-pixel-dump`: the feature turns on renderer
+# Build only with `--bin bench-pixel-dump` or `--bin bench-latency`: the feature turns on renderer
 # test support in rfgui, which `bench-rfgui` must not measure.
 pixel-dump = ["rfgui/renderer-test-support", "dep:wgpu", "dep:image"]
 # `bench-pixel-dump --measure` also reports instructions per frame phase.
