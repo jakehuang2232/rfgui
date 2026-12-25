@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 /// Opens pages from anywhere inside one.
 #[derive(Clone)]
-pub struct Navigator(pub Binding<Page>);
+pub struct Navigator(pub Callback<Page>);
 
 /// Where the sections of a page are, so its outline can find them.
 #[derive(Clone, PartialEq)]
@@ -144,6 +144,31 @@ pub fn Settings(children: Vec<RsxNode>) -> RsxNode {
     }
 }
 
+/// The container that an example is about, to see how it treats its children.
+#[component]
+pub fn Container(
+    layout: Layout,
+    width: Option<Length>,
+    gap: Option<Length>,
+    children: Vec<RsxNode>,
+) -> RsxNode {
+    let (theme, _) = use_theme();
+    rsx! {
+        <Element style={{
+            width: width.unwrap_or(Length::percent(100.0)),
+            max_width: Length::percent(100.0),
+            layout: layout,
+            gap: gap.unwrap_or(theme.spacing.sm),
+            padding: Padding::uniform(theme.spacing.md),
+            background: theme.color.layer.raised.clone(),
+            border: Border::uniform(Length::px(1.0), theme.color.divider.as_ref()),
+            border_radius: theme.radius.md,
+        }}>
+            {children}
+        </Element>
+    }
+}
+
 /// Sets `state` to what is picked in a `Choice`.
 pub fn pick(state: &State<usize>) -> Callback<usize> {
     let state = state.clone();
@@ -216,7 +241,7 @@ fn Setting(name: &str, children: Vec<RsxNode>) -> RsxNode {
 #[component]
 pub fn PageLink(page: Page) -> RsxNode {
     let (theme, _) = use_theme();
-    let Navigator(target) = use_context_expect::<Navigator>();
+    let Navigator(open) = use_context_expect::<Navigator>();
     rsx! {
         <Element
             focusable
@@ -227,7 +252,7 @@ pub fn PageLink(page: Page) -> RsxNode {
                 border_radius: theme.radius.sm,
                 hover: { background: theme.color.state.hover.clone() },
             }}
-            on_click={move |_| target.set(page)}
+            on_click={move |_| open.call(page)}
         >
             <Text>{page.title()}</Text>
         </Element>
@@ -258,7 +283,7 @@ pub fn Pager(page: Page) -> RsxNode {
 #[component]
 fn PagerCard(label: &str, page: Option<Page>) -> RsxNode {
     let (theme, _) = use_theme();
-    let Navigator(target) = use_context_expect::<Navigator>();
+    let Navigator(open) = use_context_expect::<Navigator>();
     let Some(page) = page else {
         // Keeps the other card on its own side.
         return rsx! { <Element style={{ flex: flex().grow(1.0).basis(Length::Zero) }} /> };
@@ -279,7 +304,7 @@ fn PagerCard(label: &str, page: Option<Page>) -> RsxNode {
                     border: Border::uniform(Length::px(1.0), theme.color.primary.base.as_ref()),
                 },
             }}
-            on_click={move |_| target.set(page)}
+            on_click={move |_| open.call(page)}
         >
             <Text style={{
                 color: theme.color.text.secondary.clone(),

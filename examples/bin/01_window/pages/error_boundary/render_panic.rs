@@ -1,11 +1,11 @@
-use crate::rfgui::style::{Border, Layout, Length, Padding};
+use crate::doc::Example;
+use crate::rfgui::style::{Align, Border, Layout, Length, Padding};
 use crate::rfgui::ui::{
     ClickEvent, ErrorBoundary, ErrorBoundaryHandle, RenderError, RsxNode, component, rsx,
     use_context, use_state,
 };
 use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::{Button, ButtonColor, ButtonSize, use_theme};
-use crate::showcase::Demo;
 use std::rc::Rc;
 
 /// A widget that cannot render its data once it is broken.
@@ -81,13 +81,10 @@ pub fn RenderPanic() -> RsxNode {
             as Rc<dyn Fn(&RenderError)>
     };
     rsx! {
-        <Demo
-            title="A panic while rendering"
-            description="Break the forecast: its render panics, the ErrorBoundary around it unmounts it and shows its fallback, and everything outside the boundary keeps working. The fallback reads the error through context and resets the boundary to try again."
-        >
+        <Example>
             <Element style={{
                 width: Length::percent(100.0),
-                layout: Layout::flow().row().wrap(),
+                layout: Layout::flow().row().wrap().align(Align::Center),
                 gap: theme.spacing.md,
             }}>
                 <Button color={Some(ButtonColor::Error)} on_click={break_it}>Break the forecast</Button>
@@ -101,6 +98,6 @@ pub fn RenderPanic() -> RsxNode {
             >
                 <Forecast broken={broken.get()} />
             </ErrorBoundary>
-        </Demo>
+        </Example>
     }
 }

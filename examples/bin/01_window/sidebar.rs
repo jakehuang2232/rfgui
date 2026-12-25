@@ -1,47 +1,82 @@
 use crate::page::{PAGE_GROUPS, Page};
 use crate::rfgui::style::{
-    Align, Border, Color, ColorLike, Cursor, Layout, Length, Padding, ScrollDirection, flex,
+    Align, Border, Color, ColorLike, Cursor, JustifyContent, Layout, Length, Padding,
+    ScrollDirection, flex,
 };
-use crate::rfgui::ui::{Binding, RsxNode, component, rsx};
+use crate::rfgui::ui::{
+    Binding, Callback, ClickEvent, KeyboardActivation, RsxNode, component, rsx,
+};
 use crate::rfgui::view::{Element, Image, ImageFit, ImageSampling, Text};
+use crate::rfgui_components::material_symbol::{ChevronRightIcon, ExpandMoreIcon};
 use crate::rfgui_components::{Switch, Theme, use_theme};
 use crate::utils::output_image_source;
 use std::rc::Rc;
 
 const WIDTH: f32 = 232.0;
 
-/// The table of contents, with the theme and Inspector switches below it.
+/// The table of contents, whose chapters fold, with the theme and Inspector switches below it.
 #[component]
 pub fn Sidebar(
-    page: &Binding<Page>,
+    page: Page,
+    open: &Callback<Page>,
+    unfolded: &Binding<Vec<usize>>,
     dark_mode: &Binding<bool>,
     on_dark_mode: &Rc<dyn Fn(bool)>,
     inspector_open: &Binding<bool>,
 ) -> RsxNode {
     let (theme, _) = use_theme();
-    let current = page.get();
     let groups = PAGE_GROUPS
         .iter()
         .enumerate()
         .map(|(index, group)| {
-            let items = group
-                .pages
+            let is_unfolded = unfolded.get().contains(&index);
+            let pages = if is_unfolded { group.pages } else { &[] };
+            let items = pages
                 .iter()
-                .map(|&target| nav_item(&theme, target, current, page.clone()))
+                .map(|&target| nav_item(&theme, target, page, open.clone()))
                 .collect::<Vec<_>>();
+            let unfolded = unfolded.clone();
+            let fold = move |_: &mut ClickEvent| {
+                unfolded.update(move |unfolded| {
+                    if is_unfolded {
+                        unfolded.retain(|&it| it != index);
+                    } else {
+                        unfolded.push(index);
+                    }
+                });
+            };
+            let arrow = if is_unfolded {
+                rsx! { <ExpandMoreIcon /> }
+            } else {
+                rsx! { <ChevronRightIcon /> }
+            };
             rsx! {
                 <Element key={index} style={{
                     width: Length::percent(100.0),
                     layout: Layout::flow().column().no_wrap(),
                     gap: Length::px(1.0),
                 }}>
-                    <Element style={{
-                        padding: Padding::uniform(Length::Zero).x(theme.spacing.md).top(theme.spacing.xs),
-                        color: theme.color.text.secondary.clone(),
-                        font_size: theme.typography.size.xs,
-                        font_weight: theme.typography.weight.medium,
-                    }}>
+                    <Element
+                        focusable
+                        keyboard_activation={KeyboardActivation::Button}
+                        style={{
+                            width: Length::percent(100.0),
+                            layout: Layout::flex()
+                                .row()
+                                .justify_content(JustifyContent::SpaceBetween)
+                                .align(Align::Center),
+                            padding: Padding::uniform(theme.spacing.xs).x(theme.spacing.md),
+                            border_radius: theme.radius.md,
+                            color: theme.color.text.secondary.clone(),
+                            font_size: theme.typography.size.sm,
+                            font_weight: theme.typography.weight.medium,
+                            cursor: Cursor::Pointer,
+                            hover: { background: theme.color.state.hover.clone() },
+                        }}
+                        on_click={fold}
+                    >
                         <Text>{group.title}</Text>
+                        {arrow}
                     </Element>
                     {items}
                 </Element>
@@ -95,7 +130,7 @@ pub fn Sidebar(
                 border: Border::uniform(Length::Zero, theme.color.divider.as_ref())
                     .top(Some(Length::px(1.0)), None),
             }}>
-                {nav_item(&theme, Page::Licenses, current, page.clone())}
+                {nav_item(&theme, Page::Licenses, page, open.clone())}
                 <Element style={{
                     layout: Layout::flow().column().no_wrap(),
                     gap: theme.spacing.sm,
@@ -109,7 +144,7 @@ pub fn Sidebar(
     }
 }
 
-fn nav_item(theme: &Theme, target: Page, current: Page, page: Binding<Page>) -> RsxNode {
+fn nav_item(theme: &Theme, target: Page, current: Page, open: Callback<Page>) -> RsxNode {
     let selected = target == current;
     let background: Box<dyn ColorLike> = if selected {
         theme.color.state.active.clone()
@@ -128,7 +163,7 @@ fn nav_item(theme: &Theme, target: Page, current: Page, page: Binding<Page>) -> 
                 width: Length::percent(100.0),
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.sm,
-                padding: Padding::uniform(Length::px(2.0)).x(theme.spacing.md),
+                padding: Padding::uniform(Length::px(3.0)).x(theme.spacing.md),
                 border_radius: theme.radius.md,
                 background: background,
                 color: color,
@@ -137,7 +172,7 @@ fn nav_item(theme: &Theme, target: Page, current: Page, page: Binding<Page>) -> 
                     background: theme.color.state.hover.clone(),
                 },
             }}
-            on_click={move |_| page.set(target)}
+            on_click={move |_| open.call(target)}
         >
             <Element style={{ font_size: theme.typography.size.lg }}>
                 {target.icon()}

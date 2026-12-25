@@ -131,6 +131,15 @@ fn native_showcase_page_frames() -> Result<(), String> {
                 viewport.dispatch_pointer_move_event();
                 viewport.dispatch_pointer_wheel_event(0.0, 80.0);
             }
+            // The entry to switch to may be in a folded chapter.
+            if frame == 1
+                && let Interaction::Switch(to, _) = interaction
+                && text_center(&viewport, to).is_none()
+            {
+                let chapter = text_center(&viewport, "Component Library")
+                    .ok_or("the chapter is not in the sidebar")?;
+                click(&mut viewport, chapter);
+            }
             // Open the select early enough for its menu to settle.
             if frame == WARM - 10
                 && let Interaction::SelectScroll = interaction

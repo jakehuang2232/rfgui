@@ -79,7 +79,9 @@ pub fn FlexPage() -> RsxNode {
             </Note>
             <Note title="Flex never wraps">
                 <Paragraph>
-                    "All children stay on one line. For cards or tags that continue on the next line, use a flow layout with "
+                    "All children stay on one line. For cards or tags that continue on the next line, use "
+                    <PageLink page={Page::Flow} />
+                    " with "
                     <Code text="wrap" />
                     "."
                 </Paragraph>
@@ -93,7 +95,7 @@ pub fn FlexPage() -> RsxNode {
         <Section title="Related pages">
             <Paragraph>
                 <PageLink page={Page::Layout} />
-                " shows flow, inline text, grids and positioning. "
+                " compares flex with the other modes. "
                 <PageLink page={Page::Text} />
                 " shows how text wraps in the room it gets."
             </Paragraph>

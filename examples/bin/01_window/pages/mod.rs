@@ -7,11 +7,21 @@ pub mod custom_gpu;
 pub mod error_boundary;
 pub mod feedback;
 pub mod flex;
+pub mod flow;
+pub mod grid;
+pub mod inline;
 pub mod inputs;
 pub mod introduction;
+pub mod keys;
 pub mod layout;
 pub mod licenses;
+pub mod lifecycle;
 pub mod media;
+pub mod memo;
+pub mod positioning;
+pub mod scrolling;
+pub mod sharing;
+pub mod sizing;
 pub mod state;
 pub mod surfaces;
 pub mod text;
@@ -34,11 +44,21 @@ use custom_gpu::CustomGpuPage;
 use error_boundary::ErrorBoundaryPage;
 use feedback::FeedbackPage;
 use flex::FlexPage;
+use flow::FlowPage;
+use grid::GridPage;
+use inline::InlinePage;
 use inputs::InputsPage;
 use introduction::IntroductionPage;
+use keys::KeysPage;
 use layout::LayoutPage;
 use licenses::LicensesPage;
+use lifecycle::LifecyclePage;
 use media::MediaPage;
+use memo::MemoPage;
+use positioning::PositioningPage;
+use scrolling::ScrollingPage;
+use sharing::SharingPage;
+use sizing::SizingPage;
 use state::StatePage;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -60,6 +80,19 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
         Page::Welcome => &introduction::OUTLINE,
         Page::Flex => &flex::OUTLINE,
         Page::Surfaces => &surfaces::OUTLINE,
+        Page::State => &state::OUTLINE,
+        Page::Layout => &layout::OUTLINE,
+        Page::ErrorBoundary => &error_boundary::OUTLINE,
+        Page::Flow => &flow::OUTLINE,
+        Page::Grid => &grid::OUTLINE,
+        Page::Inline => &inline::OUTLINE,
+        Page::Keys => &keys::OUTLINE,
+        Page::Lifecycle => &lifecycle::OUTLINE,
+        Page::Memo => &memo::OUTLINE,
+        Page::Positioning => &positioning::OUTLINE,
+        Page::Scrolling => &scrolling::OUTLINE,
+        Page::Sharing => &sharing::OUTLINE,
+        Page::Sizing => &sizing::OUTLINE,
         _ => &[],
     }
 }
@@ -156,6 +189,16 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Welcome => rsx! { <IntroductionPage /> },
         Page::Layout => rsx! { <LayoutPage /> },
         Page::Flex => rsx! { <FlexPage /> },
+        Page::Flow => rsx! { <FlowPage /> },
+        Page::Grid => rsx! { <GridPage /> },
+        Page::Inline => rsx! { <InlinePage /> },
+        Page::Keys => rsx! { <KeysPage /> },
+        Page::Lifecycle => rsx! { <LifecyclePage /> },
+        Page::Memo => rsx! { <MemoPage /> },
+        Page::Positioning => rsx! { <PositioningPage /> },
+        Page::Scrolling => rsx! { <ScrollingPage /> },
+        Page::Sharing => rsx! { <SharingPage /> },
+        Page::Sizing => rsx! { <SizingPage /> },
         Page::Appearance => rsx! { <AppearancePage /> },
         Page::Text => rsx! { <TextPage /> },
         Page::Media => rsx! { <MediaPage animation_on={animations} /> },

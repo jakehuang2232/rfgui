@@ -3,7 +3,9 @@ use crate::inspector_panel::InspectorPanel;
 use crate::page::Page;
 use crate::pages::PageView;
 use crate::rfgui::style::{Color, ColorLike, Layout, Length};
-use crate::rfgui::ui::{Provider, RsxNode, component, rsx, use_mount, use_state, use_viewport};
+use crate::rfgui::ui::{
+    Provider, RsxNode, component, rsx, use_callback, use_mount, use_state, use_viewport,
+};
 use crate::rfgui::view::Element;
 use crate::rfgui_components::{Theme, use_theme};
 use crate::sidebar::Sidebar;
@@ -14,6 +16,21 @@ use std::rc::Rc;
 #[component]
 pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
     let page = use_state(|| initial_page.unwrap_or(Page::Welcome));
+    // The chapters unfolded in the sidebar. Opening a page unfolds its own.
+    let unfolded = use_state(|| page.get().group().into_iter().collect::<Vec<_>>());
+    let open = {
+        let (page, unfolded) = (page.clone(), unfolded.clone());
+        use_callback((), move |target: Page| {
+            page.set(target);
+            unfolded.update(move |unfolded| {
+                if let Some(group) = target.group()
+                    && !unfolded.contains(&group)
+                {
+                    unfolded.push(group);
+                }
+            });
+        })
+    };
     let dark_mode = use_state(|| true);
     let animation_on = use_state(|| true);
     let inspector_open = use_state(|| false);
@@ -56,13 +73,15 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
             font_size: theme.typography.size.sm,
         }}>
             <Sidebar
-                page={page.binding()}
+                page={current}
+                open={open.clone()}
+                unfolded={unfolded.binding()}
                 dark_mode={dark_mode.binding()}
                 on_dark_mode={on_dark_mode.clone()}
                 inspector_open={inspector_open.binding()}
             />
             // Keyed by page, so each page opens scrolled to its top.
-            <Provider::<Navigator> value={Navigator(page.binding())}>
+            <Provider::<Navigator> value={Navigator(open)}>
                 <PageView
                     key={current.key()}
                     page={current}

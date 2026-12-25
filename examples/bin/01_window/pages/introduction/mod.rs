@@ -31,9 +31,9 @@ pub fn IntroductionPage() -> RsxNode {
                 "."
             </Paragraph>
             <Paragraph>
-                "Elements are placed by a layout mode, such as "
-                <PageLink page={Page::Flex} />
-                ", and styled with typed properties. A property can change at once, over time, or while the pointer is over the element. See "
+                "Elements are arranged by "
+                <PageLink page={Page::Layout} />
+                " and styled with typed properties. A property can change at once, over time, or while the pointer is over the element. See "
                 <PageLink page={Page::Animation} />
                 "."
             </Paragraph>
@@ -45,11 +45,9 @@ pub fn IntroductionPage() -> RsxNode {
         </Section>
         <Section title="Where to go next">
             <Paragraph>
-                "Read the chapters in order with the links at the end of each page, or jump to a subject on the left. "
-                <PageLink page={Page::Flex} />
-                " and "
+                "Read the chapters in order with the links at the end of each page, or jump to a subject on the left. The chapters on components and on layout are written up, and so is "
                 <PageLink page={Page::Surfaces} />
-                " are written up so far. The other pages are collections of demos."
+                ". The other pages are collections of demos."
             </Paragraph>
         </Section>
         <Section title="Use it in a project">
