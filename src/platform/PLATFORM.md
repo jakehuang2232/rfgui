@@ -59,11 +59,11 @@ let right = Viewport::with_platform(HeadlessBackend::with_asset_loader(loader));
 
 ## F10.4 Platform
 
-Host 為每個視窗實作一個 [`Platform`](mod.rs)，建立 Viewport 時交給它，之後不能更換。`default_shortcut`、`asset_loader` 和 `waker` 只在建立時各讀一次，其餘方法由 Viewport 在需要時呼叫。事件迴圈、視窗和 surface 不在介面裡，仍由 host 管理。
+Host 為每個視窗實作一個 [`Platform`](mod.rs)，建立 Viewport 時交給它，之後不能更換。`default_shortcut`、`asset_loader` 和 `waker` 只在建立時各讀一次，`info` 在建立時和每一幀開始前讀取，其餘方法由 Viewport 在需要時呼叫。事件迴圈、視窗和 surface 不在介面裡，仍由 host 管理。
 
 ```rust
 use rfgui::{
-    platform::{Clipboard, ImeCommand, NullClipboard, Platform, WindowCommand},
+    platform::{Clipboard, ImeCommand, NullClipboard, Platform, PlatformInfo, WindowCommand},
     style::Cursor,
     view::Viewport,
 };
@@ -74,6 +74,9 @@ struct MyPlatform {
 }
 
 impl Platform for MyPlatform {
+    fn info(&self) -> PlatformInfo {
+        PlatformInfo::default()
+    }
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         Arc::new(|| { /* 排一幀 */ })
     }
@@ -95,6 +98,28 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 ```
 
 `Viewport::new()` 使用 `HeadlessBackend`，剪貼簿存在記憶體，不處理視窗。App 可用 `ctx.viewport.platform_mut::<MyPlatform>()` 取得原本的型別，使用只有該平台才有的功能。
+
+### 系統設定與視窗狀態
+
+平台要告訴引擎的狀態分成兩類。元件只能讀取，拿不到 `Platform` 本身。
+
+| 類別 | 內容 | 平台要做的事 | 元件怎麼讀 |
+| --- | --- | --- | --- |
+| 系統設定 | 深淺色、減少動態效果 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
+| 視窗狀態 | 大小、縮放、焦點、最小化／最大化／全螢幕 | 用 `dispatch_app_event` 依發生順序通知 | `use_viewport()` 的 `size()`、`scale_factor()`、`is_focused()`、`window_mode()` |
+
+- `info()` 每幀都會被呼叫，所以平台要先把值存好，不要每次重新查詢系統。
+- 內容和上一幀不同時，Viewport 送出 `AppEvent::PlatformChanged`，並重新 render 讀過 `use_platform()` 的元件。host 不要自己送這個事件。
+- 視窗狀態只重新 render 讀過該項目的元件。沒有元件讀取時，改變大小不會重新建立描述。
+- `WindowModeChanged` 可以重複送，Viewport 只在模式真的改變時通知 App。
+- `PlatformInfo` 以後會增加欄位。先取得 `PlatformInfo::default()` 再改個別欄位，系統無法提供的項目保留預設值。
+
+| 系統 | 深淺色 | 減少動態效果 | 視窗模式 |
+| --- | --- | --- | --- |
+| macOS | 有 | 有 | 有 |
+| Windows | 有 | 固定為 `false` | 有 |
+| Linux、BSD | 看 winit 是否提供，沒有時為淺色 | 固定為 `false` | 有。Wayland 不提供最小化狀態 |
+| 瀏覽器 | 有 | 有 | 只分一般與全螢幕 |
 
 ### 何時執行
 
@@ -136,7 +161,7 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 | 按鍵 | `dispatch_app_key` | 判斷這個按鍵會打出什麼文字。複製、剪下、貼上和文字輸入由 Viewport 處理 |
 | 輸入法 | `dispatch_app_ime_preedit`、`dispatch_app_ime_commit` | 沒有組字也可以送 commit，例如表情符號面板 |
 | 觸控 | `dispatch_platform_contact` | 送出每一指 |
-| 尺寸、焦點與其他視窗事件 | `dispatch_app_event` | 尺寸、縮放和焦點會先套用到 Viewport 再通知 App |
+| 尺寸、焦點與其他視窗事件 | `dispatch_app_event` | 尺寸、縮放、模式和焦點會先套用到 Viewport 再通知 App |
 
 滑鼠移動只保留最新一筆，在下一幀開始或下一個其他事件之前送出。修飾鍵用 `set_modifiers` 更新，要在按鍵和滾輪之前。取得焦點時先送 `HostFocus(true)` 再送修飾鍵。
 

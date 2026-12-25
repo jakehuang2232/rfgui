@@ -2,11 +2,13 @@
 mod canvas;
 mod resources;
 mod semantics;
+mod settings;
 
 pub use canvas::WebCanvasSurfaceTarget;
 pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from_url};
 use rfgui::platform::{
-    Accessibility, AssetLoader, Clipboard, ImeCommand, NullClipboard, Platform, WindowCommand,
+    Accessibility, AssetLoader, Clipboard, ImeCommand, NullClipboard, Platform, PlatformInfo,
+    WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
@@ -63,6 +65,7 @@ pub struct PlatformWeb {
     canvas: Option<HtmlCanvasElement>,
     clipboard: WebClipboard,
     semantics: Option<semantics::Mirror>,
+    settings: settings::Settings,
 }
 
 /// The browser only lends its clipboard to the handler of a copy, cut or paste
@@ -98,6 +101,7 @@ impl PlatformWeb {
         Self {
             canvas,
             semantics,
+            settings: settings::Settings::new(window.clone()),
             window,
             clipboard: WebClipboard::default(),
         }
@@ -110,6 +114,10 @@ impl PlatformWeb {
 }
 
 impl Platform for PlatformWeb {
+    fn info(&self) -> PlatformInfo {
+        self.settings.info()
+    }
+
     fn default_shortcut(&self) -> DefaultShortcut {
         crate::winit_keyboard::default_shortcut()
     }

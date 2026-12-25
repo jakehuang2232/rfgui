@@ -6,10 +6,10 @@ use crate::AppConfig;
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSScreen, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowStyleMask,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -18,6 +18,7 @@ use raw_window_handle::{
     AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
     RawWindowHandle, WindowHandle,
 };
+use rfgui::app::WindowMode;
 use rfgui::platform::WindowCommand;
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -28,6 +29,7 @@ pub(super) struct DelegateState {
     view: Retained<RfguiView>,
     position: Cell<Option<(i32, i32)>>,
     fullscreen: Cell<Fullscreen>,
+    mode: Cell<WindowMode>,
 }
 
 /// AppKit ignores a toggle during the transition animation, so remember the
@@ -68,12 +70,24 @@ define_class!(
         #[unsafe(method(windowDidMove:))]
         fn did_move(&self, _notification: &NSNotification) {
             self.report_position();
+            self.report_mode();
         }
 
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _notification: &NSNotification) {
             // Dragging the top or left edge also moves the window.
             self.report_position();
+            self.report_mode();
+        }
+
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn did_miniaturize(&self, _notification: &NSNotification) {
+            self.report_mode();
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn did_deminiaturize(&self, _notification: &NSNotification) {
+            self.report_mode();
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
@@ -115,12 +129,31 @@ define_class!(
             self.fullscreen_failed();
         }
     }
+
+    impl Delegate {
+        #[unsafe(method(displayOptionsDidChange:))]
+        fn display_options_did_change(&self, _notification: &NSNotification) {
+            self.ivars().view.update_info();
+        }
+    }
 );
 
 impl Delegate {
     fn new(mtm: MainThreadMarker, state: DelegateState) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(state);
-        unsafe { msg_send![super(this), init] }
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        // The center forgets an observer that is gone.
+        unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .addObserver_selector_name_object(
+                    &this,
+                    sel!(displayOptionsDidChange:),
+                    Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                    None,
+                )
+        };
+        this
     }
 
     fn window(&self) -> Option<Retained<NSWindow>> {
@@ -148,6 +181,26 @@ impl Delegate {
         }
     }
 
+    fn report_mode(&self) {
+        // On its way into or out of fullscreen a window is neither.
+        if self.ivars().fullscreen.get().changing {
+            return;
+        }
+        let Some(window) = self.window() else { return };
+        let mode = if window.isMiniaturized() {
+            WindowMode::Minimized
+        } else if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            WindowMode::Fullscreen
+        } else if window.isZoomed() {
+            WindowMode::Maximized
+        } else {
+            WindowMode::Normal
+        };
+        if self.ivars().mode.replace(mode) != mode {
+            self.ivars().queue.push(HostEvent::ModeChanged(mode));
+        }
+    }
+
     fn set_fullscreen(&self, enable: bool) {
         let state = &self.ivars().fullscreen;
         let Some(window) = self.window() else { return };
@@ -171,11 +224,13 @@ impl Delegate {
         if let Some(enable) = wanted.filter(|_| !changing) {
             self.set_fullscreen(enable);
         }
+        self.report_mode();
     }
 
     fn fullscreen_failed(&self) {
         // Do not retry, because the same failure could repeat forever.
         self.ivars().fullscreen.set(Fullscreen::default());
+        self.report_mode();
     }
 }
 
@@ -225,6 +280,7 @@ impl MacWindow {
                 view: view.clone(),
                 position: Cell::new(None),
                 fullscreen: Cell::default(),
+                mode: Cell::default(),
             },
         );
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

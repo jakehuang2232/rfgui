@@ -13,18 +13,32 @@
 //!      redraw and window requests on to the platform.
 
 use crate::platform::{
-    PlatformImePreedit, PlatformKeyEvent, PlatformPointerEvent, PlatformTextInput,
+    PlatformImePreedit, PlatformInfo, PlatformKeyEvent, PlatformPointerEvent, PlatformTextInput,
     PlatformWheelEvent,
 };
 use crate::ui::RsxNode;
 use crate::view::viewport::ViewportControl;
 
-/// Host window theme. Pushed via [`AppEvent::ThemeChanged`] when the OS
-/// setting flips. Apps typically use this to re-pick a colour palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Light or dark, as the user set it for the system. Read it with
+/// [`use_platform`](crate::ui::use_platform). Apps typically use this to
+/// re-pick a colour palette.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum WindowTheme {
+    /// Also where the system does not tell.
+    #[default]
     Light,
     Dark,
+}
+
+/// How a window takes up the screen. Read it with
+/// [`ViewportHandle::window_mode`](crate::ui::ViewportHandle::window_mode).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMode {
+    #[default]
+    Normal,
+    Minimized,
+    Maximized,
+    Fullscreen,
 }
 
 /// Platform-neutral application event. Wraps the `Platform*Event` types
@@ -60,18 +74,19 @@ pub enum AppEvent {
         x: i32,
         y: i32,
     },
-    /// Host window minimized.
-    Minimized,
-    /// Host window maximized.
-    Maximized,
-    /// Host window restored (unmaximized or de-minimized).
-    Restored,
+    /// Host window was minimized, maximized, put into fullscreen or back.
+    /// A host may report the mode at any time: the viewport takes it on and
+    /// only passes on a new one.
+    WindowModeChanged(WindowMode),
     /// Host surface occluded / unoccluded. When `true`, the app should
     /// skip rendering to save work; unchanged state still gets a single
     /// event.
     Occluded(bool),
-    /// System / app theme changed (Light ↔ Dark).
-    ThemeChanged(WindowTheme),
+    /// A setting of the system changed, such as light to dark. The viewport
+    /// sends this by itself after asking [`Platform::info`]; a host does not.
+    ///
+    /// [`Platform::info`]: crate::platform::Platform::info
+    PlatformChanged(PlatformInfo),
     /// File drag-and-drop hover started over the host surface. Paths
     /// preview the payload so the app can highlight the drop target.
     FilesHovered(Vec<std::path::PathBuf>),

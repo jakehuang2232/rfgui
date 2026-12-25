@@ -10,11 +10,10 @@ use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 };
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
-    NSEventModifierFlags, NSEventPhase, NSPasteboardTypeFileURL,
-    NSPasteboardURLReadingFileURLsOnlyKey, NSResponder, NSTextInputClient, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSCursor, NSDragOperation,
+    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventPhase,
+    NSPasteboardTypeFileURL, NSPasteboardURLReadingFileURLsOnlyKey, NSResponder, NSTextInputClient,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNumber,
@@ -23,7 +22,7 @@ use objc2_foundation::{
 };
 use rfgui::app::WindowTheme;
 use rfgui::platform::{
-    Key, Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton,
+    Key, Modifiers, PlatformImePreedit, PlatformInfo, PlatformKeyEvent, PlatformPointerButton,
     PlatformWheelEvent, WheelDeltaMode, WheelPhase,
 };
 use rfgui::time::Instant;
@@ -40,7 +39,7 @@ pub(super) struct ViewState {
     keys_down: RefCell<Vec<u16>>,
     size: Cell<(u32, u32)>,
     scale: Cell<f64>,
-    dark: Cell<bool>,
+    info: RefCell<PlatformInfo>,
     ime_allowed: Cell<bool>,
     /// The host was told that an input method is in use.
     ime_active: Cell<bool>,
@@ -110,14 +109,7 @@ define_class!(
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn did_change_effective_appearance(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
-            let dark = self.is_dark();
-            if self.ivars().dark.replace(dark) != dark {
-                self.push(HostEvent::ThemeChanged(if dark {
-                    WindowTheme::Dark
-                } else {
-                    WindowTheme::Light
-                }));
-            }
+            self.update_info();
         }
 
         #[unsafe(method(resetCursorRects))]
@@ -398,6 +390,21 @@ define_class!(
     }
 );
 
+/// The application follows the system, while a window may look different.
+fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let is_dark = NSApplication::sharedApplication(mtm)
+        .effectiveAppearance()
+        .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]))
+        .is_some_and(|name| &*name == dark);
+    let mut info = PlatformInfo::default();
+    if is_dark {
+        info.theme = WindowTheme::Dark;
+    }
+    info.reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    info
+}
+
 impl RfguiView {
     pub(super) fn new(
         mtm: MainThreadMarker,
@@ -412,7 +419,7 @@ impl RfguiView {
             keys_down: RefCell::default(),
             size: Cell::new((0, 0)),
             scale: Cell::new(1.),
-            dark: Cell::new(false),
+            info: RefCell::new(system_info(mtm)),
             ime_allowed: Cell::new(false),
             ime_active: Cell::new(false),
             marked: RefCell::default(),
@@ -423,7 +430,6 @@ impl RfguiView {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
         this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
-        this.ivars().dark.set(this.is_dark());
         // The area follows the visible part of the view. It stays active in a
         // background window, so hover keeps working there.
         let area = unsafe {
@@ -471,11 +477,17 @@ impl RfguiView {
         }
     }
 
-    fn is_dark(&self) -> bool {
-        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
-        self.effectiveAppearance()
-            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]))
-            .is_some_and(|name| &*name == dark)
+    pub(super) fn info(&self) -> PlatformInfo {
+        self.ivars().info.borrow().clone()
+    }
+
+    /// Ask the system again. The next frame passes on what changed.
+    pub(super) fn update_info(&self) {
+        let info = system_info(self.mtm());
+        if self.info() != info {
+            self.ivars().info.replace(info);
+            self.ivars().queue.request_redraw();
+        }
     }
 
     pub(super) fn set_cursor(&self, cursor: Retained<NSCursor>) {

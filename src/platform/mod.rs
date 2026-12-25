@@ -7,6 +7,7 @@
 //! The core owns input and decides what a platform has to do. A host supplies
 //! a [`Platform`] for each viewport. Surface handles use wgpu's portable traits.
 
+use crate::app::WindowTheme;
 use crate::style::Cursor;
 use crate::ui::DefaultShortcut;
 use crate::view::viewport::{SemanticAction, SemanticId, SemanticNode, SemanticTree};
@@ -94,6 +95,28 @@ pub enum AccessibilityRequest {
     },
 }
 
+/// Settings of the system that apps follow. A platform starts from the default,
+/// which also stands for what the system does not tell:
+///
+/// ```
+/// use rfgui::{app::WindowTheme, platform::PlatformInfo};
+///
+/// let mut info = PlatformInfo::default();
+/// info.theme = WindowTheme::Dark;
+/// ```
+///
+/// The state of the window is not in here. The host reports that in order with
+/// the input, through
+/// [`Viewport::dispatch_app_event`](crate::view::Viewport::dispatch_app_event).
+#[derive(Debug, Default, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PlatformInfo {
+    pub theme: WindowTheme,
+    /// The user wants less motion on the screen. The engine leaves it to the
+    /// app which animations to drop.
+    pub reduce_motion: bool,
+}
+
 /// What a host does for one viewport. The host hands it over with
 /// [`Viewport::with_platform`](crate::view::Viewport::with_platform), and the
 /// viewport calls it once the event or frame that asked is over.
@@ -105,6 +128,11 @@ pub enum AccessibilityRequest {
 /// Features only one system has belong on the type itself. Apps reach them
 /// through [`ViewportControl::platform_mut`](crate::view::ViewportControl::platform_mut).
 pub trait Platform: Any {
+    /// The settings of this system as they are now. The viewport asks when it
+    /// is created and before each frame, so keep them at hand, and schedule a
+    /// frame when one changes. There is no need to report it otherwise.
+    fn info(&self) -> PlatformInfo;
+
     /// Keys the user of this system expects. Read once, for a new viewport.
     fn default_shortcut(&self) -> DefaultShortcut {
         DefaultShortcut::standard()

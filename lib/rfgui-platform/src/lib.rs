@@ -44,6 +44,8 @@ mod winit_keyboard;
 mod winit_touch;
 #[cfg(any(test, not(target_os = "macos")))]
 mod winit_wheel;
+#[cfg(not(target_os = "macos"))]
+mod winit_window;
 
 pub use config::AppConfig;
 

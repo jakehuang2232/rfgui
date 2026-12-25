@@ -1,4 +1,5 @@
-//! `use_viewport` hook and deferred viewport action queue.
+//! `use_viewport` hook: the state of the window, and a deferred viewport
+//! action queue.
 //!
 //! Lets component event handlers mutate viewport state (primarily debug
 //! toggles) without either (a) threading `event.viewport` through every
@@ -16,6 +17,7 @@
 //! window. It does not keep the viewport alive.
 
 use super::state::RuntimeId;
+use crate::app::WindowMode;
 use crate::style::{Color, Cursor};
 
 /// Queued mutation to be applied to the live `Viewport` on the next
@@ -38,9 +40,14 @@ pub enum ViewportAction {
     RequestRedraw,
 }
 
-/// Handle returned by [`use_viewport`]. Methods do not touch the live
-/// viewport directly — they push an action onto the owning runtime queue
-/// which the engine drains before the next render.
+/// Handle returned by [`use_viewport`].
+///
+/// The readers tell what the window is like now. A component that calls one
+/// renders again when that value changes.
+///
+/// The setters do not touch the live viewport directly — they push an action
+/// onto the owning runtime queue which the engine drains before the next
+/// render.
 #[derive(Debug, Clone, Copy)]
 pub struct ViewportHandle {
     owner: RuntimeId,
@@ -53,6 +60,25 @@ impl Default for ViewportHandle {
 }
 
 impl ViewportHandle {
+    /// Width and height in logical pixels, at least one each.
+    pub fn size(&self) -> (f32, f32) {
+        self.owner.host_state(|host| host.size.get())
+    }
+
+    /// Physical pixels per logical pixel.
+    pub fn scale_factor(&self) -> f32 {
+        self.owner.host_state(|host| host.scale_factor.get())
+    }
+
+    /// Whether the window has the focus of the system.
+    pub fn is_focused(&self) -> bool {
+        self.owner.host_state(|host| host.focused.get())
+    }
+
+    pub fn window_mode(&self) -> WindowMode {
+        self.owner.host_state(|host| host.window_mode.get())
+    }
+
     pub fn set_debug_trace_fps(&self, enabled: bool) {
         self.owner.push(ViewportAction::SetDebugTraceFps(enabled));
     }
@@ -121,8 +147,8 @@ impl ViewportHandle {
 }
 
 /// Component-side hook returning a [`ViewportHandle`]. Call inside a
-/// `#[component]` render function or any callback that needs to mutate
-/// the viewport without owning a reference to it.
+/// `#[component]` render function or any callback that needs to read or
+/// mutate the viewport without owning a reference to it.
 pub fn use_viewport() -> ViewportHandle {
     ViewportHandle {
         owner: RuntimeId::current(),

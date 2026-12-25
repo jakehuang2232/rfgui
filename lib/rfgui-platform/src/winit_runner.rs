@@ -292,6 +292,10 @@ impl Runner {
         {
             platform.process_event(&event);
         }
+        let may_change_mode = matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Occluded(_)
+        );
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                 self.closing = true;
@@ -411,11 +415,11 @@ impl Runner {
                 }
             }
             WindowEvent::ThemeChanged(theme) => {
-                let mapped = match theme {
-                    winit::window::Theme::Light => rfgui::app::WindowTheme::Light,
-                    winit::window::Theme::Dark => rfgui::app::WindowTheme::Dark,
-                };
-                self.app_event(AppEvent::ThemeChanged(mapped));
+                if let Some(platform) = (self.viewport.as_mut())
+                    .and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
+                {
+                    platform.theme_changed(theme);
+                }
             }
             WindowEvent::HoveredFile(path) => {
                 // winit delivers one path per event; coalesce into a single
@@ -429,6 +433,10 @@ impl Runner {
                 self.app_event(AppEvent::FilesDropped(vec![path]));
             }
             _ => {}
+        }
+        if may_change_mode && let Some(window) = &self.window {
+            let mode = crate::winit_window::mode(window);
+            self.app_event(AppEvent::WindowModeChanged(mode));
         }
         self.apply_requests();
     }

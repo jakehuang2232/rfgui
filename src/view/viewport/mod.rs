@@ -763,6 +763,7 @@ impl Viewport {
     pub fn with_platform(platform: impl Platform) -> Self {
         let debug_options = ViewportDebugOptions::from_env();
         let runtime = crate::ui::ViewportRuntime::new(platform.asset_loader());
+        runtime.host_state().platform.set(platform.info());
         let resource_redraw = super::resource_redraw::ResourceRedraw::default();
         let waker = platform.waker();
         {
@@ -1037,6 +1038,9 @@ impl Viewport {
         self.frame.render_required |= (width, height) != self.logical_size();
         self.logical_width = width;
         self.logical_height = height;
+        let host = self.runtime.host_state();
+        host.size.set((width, height));
+        host.scale_factor.set(self.scale_factor);
     }
 
     pub fn frame_box_models(&self) -> &[super::base_component::BoxModelSnapshot] {

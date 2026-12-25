@@ -1630,6 +1630,7 @@ impl Viewport {
     /// rebuild is needed, then delegates to `render_rsx` for the GPU work.
     pub fn render_frame(&mut self) -> super::RenderFrameResult {
         self.begin_host_call();
+        self.update_platform_info();
         self.run_accessibility_requests();
         let result = self.render_app_frame();
         self.update_accessibility();

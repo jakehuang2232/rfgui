@@ -4,6 +4,7 @@ use super::*;
 /// Take what was recorded out of the fields, which only grow otherwise.
 #[derive(Default)]
 pub struct RecordingPlatform {
+    pub info: PlatformInfo,
     pub shortcut: Option<DefaultShortcut>,
     pub assets: AssetLoader,
     pub clipboard: NullClipboard,
@@ -25,6 +26,9 @@ pub struct RecordingPlatform {
 }
 
 impl Platform for RecordingPlatform {
+    fn info(&self) -> PlatformInfo {
+        self.info.clone()
+    }
     fn default_shortcut(&self) -> DefaultShortcut {
         self.shortcut.clone().unwrap_or_default()
     }

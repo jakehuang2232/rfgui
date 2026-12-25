@@ -1,6 +1,9 @@
 //! What one native window does for its viewport.
 use super::*;
-use rfgui::platform::{Clipboard, ImeCommand, NullClipboard, Platform, WindowCommand};
+use rfgui::app::WindowTheme;
+use rfgui::platform::{
+    Clipboard, ImeCommand, NullClipboard, Platform, PlatformInfo, WindowCommand,
+};
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +13,7 @@ pub struct WinitPlatform {
     #[cfg(feature = "accessibility")]
     accessibility: super::accessibility::NativeAdapter,
     window: Arc<Window>,
+    info: PlatformInfo,
     clipboard: Box<dyn Clipboard>,
     /// A frame is wanted. winit drops the redraw request of a hidden window on
     /// some systems, so this stays set until the window can draw.
@@ -26,10 +30,13 @@ impl WinitPlatform {
         window: Arc<Window>,
         wake: EventLoopProxy<()>,
     ) -> Self {
+        let mut info = PlatformInfo::default();
+        info.theme = window_theme(window.theme());
         Self {
             #[cfg(feature = "accessibility")]
             accessibility: super::accessibility::NativeAdapter::new(event_loop, &window),
             window,
+            info,
             clipboard: clipboard(),
             redraw: Arc::default(),
             wake,
@@ -42,6 +49,11 @@ impl WinitPlatform {
         self.accessibility.process_event(&self.window, event);
     }
 
+    pub(super) fn theme_changed(&mut self, theme: winit::window::Theme) {
+        self.info.theme = window_theme(Some(theme));
+        self.request_redraw();
+    }
+
     #[cfg(feature = "renderer-perf")]
     pub(super) fn redraw_wanted(&self) -> bool {
         self.redraw.load(Ordering::Acquire)
@@ -49,6 +61,14 @@ impl WinitPlatform {
 
     pub(super) fn take_redraw(&self) -> bool {
         self.redraw.swap(false, Ordering::AcqRel)
+    }
+}
+
+fn window_theme(theme: Option<winit::window::Theme>) -> WindowTheme {
+    use winit::window::Theme;
+    match theme {
+        Some(Theme::Dark) => WindowTheme::Dark,
+        Some(Theme::Light) | None => WindowTheme::Light,
     }
 }
 
@@ -62,6 +82,11 @@ fn clipboard() -> Box<dyn Clipboard> {
 }
 
 impl Platform for WinitPlatform {
+    // winit does not tell whether to reduce motion.
+    fn info(&self) -> PlatformInfo {
+        self.info.clone()
+    }
+
     fn default_shortcut(&self) -> DefaultShortcut {
         crate::winit_keyboard::default_shortcut()
     }

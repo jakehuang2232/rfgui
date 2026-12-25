@@ -9,6 +9,8 @@ use crate::ui::{DefaultShortcut, DispatchOutcome};
 use std::any::Any;
 
 #[cfg(test)]
+mod state_tests;
+#[cfg(test)]
 mod tests;
 
 impl Viewport {
@@ -72,6 +74,16 @@ impl Viewport {
         for drag in requests.pending_drags {
             platform.start_drag(drag);
         }
+    }
+
+    pub(super) fn update_platform_info(&mut self) {
+        let info = self.platform.info();
+        if self.runtime.host_state().platform.get() == info {
+            return;
+        }
+        let _batch = self.runtime.begin_batch();
+        self.runtime.host_state().platform.set(info.clone());
+        self.notify_app(&AppEvent::PlatformChanged(info));
     }
 
     pub(super) fn run_accessibility_requests(&mut self) {
@@ -165,14 +177,18 @@ impl Viewport {
     }
 
     /// Report an event of the window itself. The viewport takes on a new
-    /// size, scale or focus first. Pointer, wheel, key and text input have
+    /// size, scale, mode or focus first. Pointer, wheel, key and text input have
     /// methods of their own; here they would only reach the app.
     pub fn dispatch_app_event(&mut self, event: &AppEvent) {
         self.begin_host_call();
         {
             let _batch = self.runtime.begin_batch();
+            let mut news = true;
             match *event {
                 AppEvent::HostFocus(active) => self.set_host_focus(active),
+                AppEvent::WindowModeChanged(mode) => {
+                    news = self.runtime.host_state().window_mode.set(mode);
+                }
                 AppEvent::Resized {
                     width,
                     height,
@@ -194,7 +210,9 @@ impl Viewport {
                 }
                 _ => {}
             }
-            self.notify_app(event);
+            if news {
+                self.notify_app(event);
+            }
         }
         self.flush_platform();
     }

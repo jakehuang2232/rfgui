@@ -8,9 +8,12 @@ use super::view::RfguiView;
 use super::window::MacWindow;
 use crate::AppConfig;
 use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSEvent,
+    NSEventModifierFlags, NSEventType, NSTextInputClient,
+};
 use objc2_foundation::{NSPoint, NSRange, NSSize, NSString};
-use rfgui::app::{App, AppContext, AppEvent};
+use rfgui::app::{App, AppContext, AppEvent, WindowMode, WindowTheme};
 use rfgui::platform::{ImeCommand, Key, Modifiers, Platform, PlatformPointerButton, WindowCommand};
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{Binding, ClickEvent, RsxNode, rsx};
@@ -145,6 +148,8 @@ pub(crate) fn run() {
         ),
         ("leaving_a_text_field", leaving_a_text_field),
         ("window_size_and_close", window_size_and_close),
+        ("window_mode", window_mode),
+        ("system_theme", system_theme),
         ("apps_in_two_windows", apps_in_two_windows),
         #[cfg(feature = "accessibility")]
         ("assistive_app_reads_the_view", assistive_app_reads_the_view),
@@ -306,6 +311,41 @@ fn window_size_and_close() {
     assert!(fixture.take().is_empty());
     fixture.platform.apply_window(WindowCommand::Close);
     assert!(fixture.window.queue().is_closing());
+}
+
+/// Only the ways that need no visible window.
+fn window_mode() {
+    let mut fixture = Fixture::new();
+    let mut modes = |command| {
+        fixture.platform.apply_window(command);
+        let events = fixture.take().into_iter();
+        let modes = events.filter_map(|event| match event {
+            HostEvent::ModeChanged(mode) => Some(mode),
+            _ => None,
+        });
+        modes.collect::<Vec<_>>()
+    };
+    assert_eq!(modes(WindowCommand::Maximize), [WindowMode::Maximized]);
+    assert_eq!(modes(WindowCommand::Restore), [WindowMode::Normal]);
+}
+
+fn system_theme() {
+    // Stands in for the system, which a test must not change.
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().expect("the main thread"));
+    let look = |name| app.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    look(unsafe { NSAppearanceNameAqua });
+    let fixture = Fixture::new();
+    assert_eq!(fixture.platform.info().theme, WindowTheme::Light);
+    for (name, theme) in [
+        (unsafe { NSAppearanceNameDarkAqua }, WindowTheme::Dark),
+        (unsafe { NSAppearanceNameAqua }, WindowTheme::Light),
+    ] {
+        look(name);
+        assert_eq!(fixture.platform.info().theme, theme);
+        assert!(fixture.window.queue().needs_frame());
+        fixture.window.queue().render();
+    }
+    app.setAppearance(None);
 }
 
 /// The real path from a native event to the app. Each window keeps to itself.

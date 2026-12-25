@@ -5,7 +5,7 @@ use super::clipboard::PasteboardClipboard;
 use super::cursor;
 use super::window::MacWindow;
 use objc2_core_foundation::CFRunLoop;
-use rfgui::platform::{Clipboard, ImeCommand, Platform, WindowCommand};
+use rfgui::platform::{Clipboard, ImeCommand, Platform, PlatformInfo, WindowCommand};
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
 use std::rc::Rc;
@@ -57,6 +57,10 @@ fn waker(window: &MacWindow) -> Arc<dyn Fn() + Send + Sync> {
 }
 
 impl Platform for PlatformMacOS {
+    fn info(&self) -> PlatformInfo {
+        self.window.view().info()
+    }
+
     fn default_shortcut(&self) -> DefaultShortcut {
         DefaultShortcut::apple()
     }

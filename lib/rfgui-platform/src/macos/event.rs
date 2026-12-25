@@ -1,5 +1,5 @@
 //! What one native window reports to its host, in engine types.
-use rfgui::app::WindowTheme;
+use rfgui::app::WindowMode;
 use rfgui::platform::{
     Modifiers, PlatformImePreedit, PlatformKeyEvent, PlatformPointerButton, PlatformWheelEvent,
 };
@@ -21,7 +21,7 @@ pub(crate) enum HostEvent {
     },
     Focused(bool),
     Occluded(bool),
-    ThemeChanged(WindowTheme),
+    ModeChanged(WindowMode),
     /// Logical position. AppKit keeps reporting it outside the window while a
     /// button is held.
     PointerMoved {

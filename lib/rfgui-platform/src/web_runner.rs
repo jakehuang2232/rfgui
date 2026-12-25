@@ -583,6 +583,10 @@ impl ApplicationHandler for Runner {
                         scale: viewport.scale_factor(),
                     });
                 }
+                if let Some(window) = &self.window {
+                    let mode = crate::winit_window::mode(window);
+                    self.app_event(AppEvent::WindowModeChanged(mode));
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.app_event(AppEvent::ScaleFactorChanged {

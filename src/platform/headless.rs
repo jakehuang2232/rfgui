@@ -1,7 +1,7 @@
 //! A platform for unit tests, offscreen rendering and any host without a
 //! window: it draws nothing by itself and keeps the clipboard in memory.
 
-use super::{AssetLoader, Clipboard, ImeCommand, Platform, WindowCommand};
+use super::{AssetLoader, Clipboard, ImeCommand, Platform, PlatformInfo, WindowCommand};
 use crate::style::Cursor;
 use std::sync::Arc;
 
@@ -22,6 +22,8 @@ impl Clipboard for NullClipboard {
 #[derive(Default)]
 pub struct HeadlessBackend {
     pub clipboard: NullClipboard,
+    /// The settings to draw with.
+    pub info: PlatformInfo,
     assets: AssetLoader,
 }
 
@@ -36,6 +38,9 @@ impl HeadlessBackend {
 }
 
 impl Platform for HeadlessBackend {
+    fn info(&self) -> PlatformInfo {
+        self.info.clone()
+    }
     fn asset_loader(&self) -> AssetLoader {
         self.assets.clone()
     }

@@ -27,6 +27,13 @@ Report each kind of input with one call: `dispatch_app_pointer`, `dispatch_app_w
 
 The viewport calls `Platform::waker` for state changes and finished image or SVG work, possibly from a loader thread. It must only schedule a frame, and it is not repeated before the next one, so a hidden window has to remember it. Hold the window weakly in it.
 
+State flows the other way in two forms:
+
+- **System settings**: `Platform::info` answers with the current `PlatformInfo`, such as light or dark and whether to reduce motion. The viewport asks before each frame, so keep the value at hand and schedule a frame when it changes. Components read it with `use_platform()`, and the app gets `AppEvent::PlatformChanged`.
+- **Window state**: report size, scale, focus and `WindowModeChanged` through `dispatch_app_event`, in order with the input. Components read them with `use_viewport()`: `size()`, `scale_factor()`, `is_focused()` and `window_mode()`.
+
+A component renders again only when something it read changes.
+
 Screen readers and other assistive technology connect through `Platform::accessibility`. Return an `Accessibility` that queues what the system asks for and passes on the semantic tree; the viewport runs the requests before each frame and supplies the tree after it. The default is none.
 
 An app reaches features only one platform has through `ctx.viewport.platform_mut::<MyPlatform>()`. With `rfgui-platform` the types are `PlatformMacOS`, `PlatformWindows`, `PlatformUnix` and `PlatformWeb`; hiding the macOS window shadow, for example, is `platform_mut::<PlatformMacOS>()` followed by `set_window_shadow(false)`.

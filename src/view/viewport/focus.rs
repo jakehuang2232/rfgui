@@ -340,6 +340,7 @@ impl Viewport {
             return;
         }
         let _batch = self.runtime.begin_batch();
+        self.runtime.host_state().focused.set(active);
         if active {
             let saved = self.logical_focus_node_id();
             self.focus.host = HostFocus::Active;

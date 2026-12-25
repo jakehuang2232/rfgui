@@ -36,6 +36,15 @@ impl RuntimeId {
         }
     }
 
+    /// What the window and system of this viewport are like. Once it is gone,
+    /// as for a new one.
+    pub(crate) fn host_state<R>(self, read: impl FnOnce(&crate::ui::HostState) -> R) -> R {
+        match self.runtime() {
+            Some(runtime) => read(runtime.host_state()),
+            None => read(&crate::ui::HostState::default()),
+        }
+    }
+
     pub(crate) fn push(self, action: crate::ui::ViewportAction) {
         let Some(target) = self.runtime() else {
             return;
@@ -148,6 +157,14 @@ impl Drop for RuntimeScope {
 }
 
 impl RuntimeData {
+    fn host_state(self: &Rc<Self>) -> &crate::ui::HostState {
+        // It belongs to the runtime that is active when it is made.
+        self.host.get_or_init(|| {
+            let _scope = self.enter();
+            crate::ui::HostState::default()
+        })
+    }
+
     pub(super) fn enter(self: &Rc<Self>) -> RuntimeScope {
         ACTIVE.with(|slot| {
             if Rc::ptr_eq(&slot.borrow(), self) {
@@ -184,6 +201,10 @@ impl ViewportRuntime {
 
     pub(crate) fn enter(&self) -> RuntimeScope {
         self.0.enter()
+    }
+
+    pub(crate) fn host_state(&self) -> &crate::ui::HostState {
+        self.0.host_state()
     }
 
     pub(crate) fn begin_batch(&self) -> (scheduler::StateBatch, RuntimeScope) {
@@ -264,6 +285,7 @@ macro_rules! runtime_fields {
             node_commands: RefCell<Vec<crate::ui::NodeCommand>>,
             undo_requests: RefCell<Vec<UndoRequest>>,
             pub(crate) providers: Rc<crate::ui::context::Providers>,
+            host: OnceCell<crate::ui::HostState>,
             $($(#[$attr])* $name: $ty,)*
         }
         $(pub(super) const $key: Field<$ty> = Field(|data| &data.$name);)*

@@ -160,7 +160,7 @@ impl WindowHost for ViewportHost {
                 AppEvent::HostFocus(focused)
             }
             HostEvent::Occluded(occluded) => AppEvent::Occluded(occluded),
-            HostEvent::ThemeChanged(theme) => AppEvent::ThemeChanged(theme),
+            HostEvent::ModeChanged(mode) => AppEvent::WindowModeChanged(mode),
             HostEvent::FilesHovered(paths) => AppEvent::FilesHovered(paths),
             HostEvent::FilesHoverCancelled => AppEvent::FilesHoverCancelled,
             HostEvent::FilesDropped(paths) => AppEvent::FilesDropped(paths),
