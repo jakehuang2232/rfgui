@@ -5,7 +5,9 @@ extern crate rfgui_components;
 #[global_allocator]
 static ALLOCATOR: rlsf::SmallGlobalTlsf = rlsf::SmallGlobalTlsf::new();
 
+mod doc;
 mod inspector_panel;
+mod outline;
 mod page;
 mod pages;
 mod scene;

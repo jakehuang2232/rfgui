@@ -19,6 +19,7 @@ pub fn InspectorPanel(
     dark_mode: &Binding<bool>,
     on_dark_mode: &Rc<dyn Fn(bool)>,
     animation_on: &Binding<bool>,
+    show_surfaces: &Binding<bool>,
 ) -> RsxNode {
     let position = use_state(|| INITIAL_POSITION);
     let debug_geometry_overlay = use_state(|| false);
@@ -26,13 +27,12 @@ pub fn InspectorPanel(
     let detail_layout = use_state(|| false);
     let detail_compile = use_state(|| false);
     let detail_execute = use_state(|| false);
-    let debug_retained_auto = use_state(|| false);
     let show_reuse = use_state(|| true);
     let show_reraster = use_state(|| true);
     let show_transient = use_state(|| true);
 
     let show_render_detail = debug_render_time.get();
-    let show_retained_auto_detail = debug_retained_auto.get();
+    let show_retained_auto_detail = show_surfaces.get();
 
     // One viewport handle captured up front; cloned into every callback.
     let viewport = use_viewport();
@@ -57,10 +57,6 @@ pub fn InspectorPanel(
     let on_detail_execute = {
         let vp = viewport;
         Rc::new(move |on: bool| vp.set_debug_trace_execute_detail(on)) as Rc<dyn Fn(bool)>
-    };
-    let on_retained_auto = {
-        let vp = viewport;
-        Rc::new(move |on: bool| vp.set_debug_retained_auto_overlay(on)) as Rc<dyn Fn(bool)>
     };
     let on_show_reuse = {
         let vp = viewport;
@@ -159,8 +155,7 @@ pub fn InspectorPanel(
                 <Element style={{ layout: Layout::flow().column().no_wrap() }}>
                     <Switch
                         label="Debug RetainedAuto"
-                        binding={debug_retained_auto.binding()}
-                        on_change={on_retained_auto}
+                        binding={show_surfaces.clone()}
                     />
                     <Element style={{
                         layout: Layout::flow().column().no_wrap(),

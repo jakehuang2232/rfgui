@@ -87,7 +87,7 @@ fn native_showcase_page_frames() -> Result<(), String> {
         (
             "inputs-switch",
             Page::Welcome,
-            Interaction::Switch("Inputs", "Welcome"),
+            Interaction::Switch("Inputs", "Introduction"),
         ),
         (
             "inputs-from-feedback",

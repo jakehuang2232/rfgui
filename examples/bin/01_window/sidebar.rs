@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 const WIDTH: f32 = 232.0;
 
-/// The page navigation, with the theme and Inspector switches below it.
+/// The table of contents, with the theme and Inspector switches below it.
 #[component]
 pub fn Sidebar(
     page: &Binding<Page>,
@@ -33,10 +33,10 @@ pub fn Sidebar(
                 <Element key={index} style={{
                     width: Length::percent(100.0),
                     layout: Layout::flow().column().no_wrap(),
-                    gap: Length::px(2.0),
+                    gap: Length::px(1.0),
                 }}>
                     <Element style={{
-                        padding: Padding::uniform(Length::Zero).x(theme.spacing.md).y(theme.spacing.xs),
+                        padding: Padding::uniform(Length::Zero).x(theme.spacing.md).top(theme.spacing.xs),
                         color: theme.color.text.secondary.clone(),
                         font_size: theme.typography.size.xs,
                         font_weight: theme.typography.weight.medium,
@@ -81,7 +81,7 @@ pub fn Sidebar(
                 flex: flex().grow(1.0).shrink(1.0),
                 min_height: Length::Zero,
                 layout: Layout::flow().column().no_wrap(),
-                gap: theme.spacing.sm,
+                gap: theme.spacing.xs,
                 padding: Padding::uniform(Length::Zero).x(theme.spacing.sm),
                 scroll_direction: ScrollDirection::Vertical,
             }}>
@@ -128,7 +128,7 @@ fn nav_item(theme: &Theme, target: Page, current: Page, page: Binding<Page>) -> 
                 width: Length::percent(100.0),
                 layout: Layout::flex().row().align(Align::Center),
                 gap: theme.spacing.sm,
-                padding: Padding::uniform(Length::px(5.0)).x(theme.spacing.md),
+                padding: Padding::uniform(Length::px(2.0)).x(theme.spacing.md),
                 border_radius: theme.radius.md,
                 background: background,
                 color: color,

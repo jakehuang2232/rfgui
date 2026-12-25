@@ -1,14 +1,16 @@
+use crate::doc::Navigator;
 use crate::inspector_panel::InspectorPanel;
 use crate::page::Page;
 use crate::pages::PageView;
-use crate::rfgui::style::{Color, ColorLike, Layout, Length, ScrollDirection, flex};
-use crate::rfgui::ui::{RsxNode, component, rsx, use_mount, use_state, use_viewport};
+use crate::rfgui::style::{Color, ColorLike, Layout, Length};
+use crate::rfgui::ui::{Provider, RsxNode, component, rsx, use_mount, use_state, use_viewport};
 use crate::rfgui::view::Element;
 use crate::rfgui_components::{Theme, use_theme};
 use crate::sidebar::Sidebar;
+use std::cell::Cell;
 use std::rc::Rc;
 
-/// The sidebar and the selected page, with the Inspector floating above.
+/// The table of contents and the open page, with the Inspector floating above.
 #[component]
 pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
     let page = use_state(|| initial_page.unwrap_or(Page::Welcome));
@@ -33,6 +35,16 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
     }) as Rc<dyn Fn(bool)>;
 
     let current = page.get();
+    // The page about surfaces outlines them, while it is open.
+    let page_shows_surfaces = use_state(|| true);
+    let inspector_shows_surfaces = use_state(|| false);
+    let outlined = use_state(|| Rc::new(Cell::new(false))).get();
+    let outline =
+        inspector_shows_surfaces.get() || (current == Page::Surfaces && page_shows_surfaces.get());
+    if outlined.replace(outline) != outline {
+        viewport.set_debug_retained_auto_overlay(outline);
+    }
+
     let shell = rsx! {
         <Element style={{
             width: Length::percent(100.0),
@@ -50,19 +62,14 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
                 inspector_open={inspector_open.binding()}
             />
             // Keyed by page, so each page opens scrolled to its top.
-            <Element key={current.key()} style={{
-                flex: flex().grow(1.0).shrink(1.0),
-                min_width: Length::Zero,
-                height: Length::percent(100.0),
-                layout: Layout::flow().column().no_wrap(),
-                scroll_direction: ScrollDirection::Vertical,
-            }}>
+            <Provider::<Navigator> value={Navigator(page.binding())}>
                 <PageView
+                    key={current.key()}
                     page={current}
-                    navigate={page.binding()}
                     animation_on={animation_on.binding()}
+                    show_surfaces={page_shows_surfaces.binding()}
                 />
-            </Element>
+            </Provider>
         </Element>
     };
     RsxNode::fragment(vec![
@@ -73,6 +80,7 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
                 dark_mode={dark_mode.binding()}
                 on_dark_mode={on_dark_mode}
                 animation_on={animation_on.binding()}
+                show_surfaces={inspector_shows_surfaces.binding()}
             />
         },
     ])

@@ -8,8 +8,12 @@ use rfgui::view::{NodeArena, NodeKey, Viewport};
 
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
 mod gpu;
+#[path = "../bin/01_window/doc.rs"]
+mod doc;
 #[path = "../bin/01_window/inspector_panel.rs"]
 mod inspector_panel;
+#[path = "../bin/01_window/outline.rs"]
+mod outline;
 #[path = "../bin/01_window/page.rs"]
 mod page;
 #[path = "../bin/01_window/pages/mod.rs"]

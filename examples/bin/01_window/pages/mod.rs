@@ -6,19 +6,25 @@ pub mod containers;
 pub mod custom_gpu;
 pub mod error_boundary;
 pub mod feedback;
+pub mod flex;
 pub mod inputs;
+pub mod introduction;
 pub mod layout;
 pub mod licenses;
 pub mod media;
 pub mod state;
+pub mod surfaces;
 pub mod text;
 pub mod transform;
 pub mod undo;
-pub mod welcome;
 
+use crate::doc::{Pager, Sections};
+use crate::outline::{Outline, section_in_view};
 use crate::page::Page;
-use crate::rfgui::style::{Layout, Length, Padding};
-use crate::rfgui::ui::{Binding, RsxNode, component, rsx};
+use crate::rfgui::style::{Layout, Length, Padding, ScrollDirection};
+use crate::rfgui::ui::{
+    Binding, Provider, RsxNode, ScrollEvent, component, rsx, use_node_ref, use_state, use_viewport,
+};
 use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::use_theme;
 use animation::AnimationPage;
@@ -27,24 +33,129 @@ use containers::ContainersPage;
 use custom_gpu::CustomGpuPage;
 use error_boundary::ErrorBoundaryPage;
 use feedback::FeedbackPage;
+use flex::FlexPage;
 use inputs::InputsPage;
+use introduction::IntroductionPage;
 use layout::LayoutPage;
 use licenses::LicensesPage;
 use media::MediaPage;
 use state::StatePage;
+use std::cell::Cell;
+use std::rc::Rc;
+use surfaces::SurfacesPage;
 use text::TextPage;
 use transform::TransformPage;
 use undo::UndoPage;
-use welcome::WelcomePage;
 
-/// A page's title and summary above its demos.
+/// Below this width of the window, a page has no room for its outline.
+const OUTLINE_MIN_WINDOW: f32 = 1100.0;
+
+/// Lines of text get hard to follow when they are longer.
+const PROSE_WIDTH: f32 = 760.0;
+
+/// The titles of a page's sections, in order. The pages without any are
+/// collections of demos that have not been written up yet.
+pub fn outline_of(page: Page) -> &'static [&'static str] {
+    match page {
+        Page::Welcome => &introduction::OUTLINE,
+        Page::Flex => &flex::OUTLINE,
+        Page::Surfaces => &surfaces::OUTLINE,
+        _ => &[],
+    }
+}
+
+/// A page with its outline beside it. Key it by page, so that each page opens
+/// scrolled to its top.
 #[component]
-pub fn PageView(page: Page, navigate: &Binding<Page>, animation_on: &Binding<bool>) -> RsxNode {
+pub fn PageView(
+    page: Page,
+    animation_on: &Binding<bool>,
+    show_surfaces: &Binding<bool>,
+) -> RsxNode {
     let (theme, _) = use_theme();
+    let sections = use_state(|| Sections::new(outline_of(page))).get();
+    let scroller = use_node_ref();
+    let current = use_state(|| 0_usize);
+    let jumped = use_state(|| Rc::new(Cell::new(false))).get();
+    let is_document = !sections.0.is_empty();
+    let shows_outline = is_document && use_viewport().size().0 >= OUTLINE_MIN_WINDOW;
+
+    let follow = {
+        let (sections, scroller) = (sections.clone(), scroller.clone());
+        let (current, jumped) = (current.binding(), jumped.clone());
+        move |event: &mut ScrollEvent<'_>| {
+            if jumped.take() {
+                return;
+            }
+            if let Some(section) = section_in_view(event, &scroller, &sections)
+                && section != current.get()
+            {
+                current.set(section);
+            }
+        }
+    };
+    let outline = shows_outline.then(|| {
+        rsx! { <Outline sections={sections.clone()} current={current.binding()} jumped={jumped} /> }
+    });
+
+    rsx! {
+        <Element style={{
+            flex: crate::rfgui::style::flex().grow(1.0).shrink(1.0),
+            min_width: Length::Zero,
+            height: Length::percent(100.0),
+            layout: Layout::flex().row(),
+        }}>
+            <Element
+                node_ref={scroller}
+                on_scroll={follow}
+                style={{
+                    flex: crate::rfgui::style::flex().grow(1.0).shrink(1.0),
+                    min_width: Length::Zero,
+                    height: Length::percent(100.0),
+                    layout: Layout::flow().column().no_wrap(),
+                    scroll_direction: ScrollDirection::Vertical,
+                }}
+            >
+                <Element style={{
+                    width: Length::percent(100.0),
+                    max_width: is_document.then_some(Length::px(PROSE_WIDTH + 48.0)),
+                    layout: Layout::flow().column().no_wrap(),
+                    gap: theme.spacing.lg,
+                    padding: Padding::uniform(theme.spacing.xl),
+                }}>
+                    <Element style={{
+                        width: Length::percent(100.0),
+                        layout: Layout::flow().column().no_wrap(),
+                        gap: theme.spacing.xs,
+                    }}>
+                        <Text style={{
+                            font_size: theme.typography.size.xl,
+                            font_weight: theme.typography.weight.bold,
+                        }}>{page.title()}</Text>
+                        <Text style={{ color: theme.color.text.secondary.clone() }}>{page.summary()}</Text>
+                    </Element>
+                    <Provider::<Sections> value={sections}>
+                        <PageContent
+                            page={page}
+                            animation_on={animation_on.clone()}
+                            show_surfaces={show_surfaces.clone()}
+                        />
+                    </Provider>
+                    <Pager page={page} />
+                </Element>
+            </Element>
+            {outline}
+        </Element>
+    }
+}
+
+#[component]
+fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding<bool>) -> RsxNode {
     let animations = animation_on.get();
-    let content = match page {
-        Page::Welcome => rsx! { <WelcomePage navigate={navigate.clone()} /> },
+    match page {
+        Page::Welcome => rsx! { <IntroductionPage /> },
         Page::Layout => rsx! { <LayoutPage /> },
+        Page::Flex => rsx! { <FlexPage /> },
         Page::Appearance => rsx! { <AppearancePage /> },
         Page::Text => rsx! { <TextPage /> },
         Page::Media => rsx! { <MediaPage animation_on={animations} /> },
@@ -55,29 +166,9 @@ pub fn PageView(page: Page, navigate: &Binding<Page>, animation_on: &Binding<boo
         Page::Animation => rsx! { <AnimationPage animation_on={animations} /> },
         Page::State => rsx! { <StatePage /> },
         Page::Undo => rsx! { <UndoPage /> },
+        Page::Surfaces => rsx! { <SurfacesPage show_surfaces={show_surfaces.clone()} /> },
         Page::CustomGpu => rsx! { <CustomGpuPage animation_on={animation_on.clone()} /> },
         Page::ErrorBoundary => rsx! { <ErrorBoundaryPage /> },
         Page::Licenses => rsx! { <LicensesPage /> },
-    };
-    rsx! {
-        <Element style={{
-            width: Length::percent(100.0),
-            layout: Layout::flow().column().no_wrap(),
-            gap: theme.spacing.lg,
-            padding: Padding::uniform(theme.spacing.xl),
-        }}>
-            <Element style={{
-                width: Length::percent(100.0),
-                layout: Layout::flow().column().no_wrap(),
-                gap: theme.spacing.xs,
-            }}>
-                <Text style={{
-                    font_size: theme.typography.size.xl,
-                    font_weight: theme.typography.weight.bold,
-                }}>{page.title()}</Text>
-                <Text style={{ color: theme.color.text.secondary.clone() }}>{page.summary()}</Text>
-            </Element>
-            {content}
-        </Element>
     }
 }
