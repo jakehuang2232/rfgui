@@ -195,7 +195,7 @@ fn hard_newline_tail_preedit_wraps_when_space_is_insufficient() {
 
     let content = "abcdefgh\nz";
     // Tight enough that the first preedit glyph cannot fit on the
-    // prefix line even with the wrap epsilon slack.
+    // prefix line.
     let width = 66.0;
     let cursor = 8;
     let (arena, root) = plain_preedit_fixture_with_options(

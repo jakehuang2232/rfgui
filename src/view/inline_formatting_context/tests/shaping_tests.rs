@@ -105,8 +105,8 @@ fn span_edge_insets_reserve_line_advance() {
 }
 
 #[test]
-fn wrap_epsilon_keeps_snug_content_on_one_line() {
-    let text = "epsilon slack";
+fn text_wraps_only_where_it_does_not_fit() {
+    let text = "snug fit";
     let unconstrained = InlineFormattingContext::build_with_options(
         plain_text_input(text),
         InlineIfcLayoutOptions::new(None, false),
@@ -128,15 +128,9 @@ fn wrap_epsilon_keeps_snug_content_on_one_line() {
         .len()
     };
 
-    assert_eq!(
-        line_count(intrinsic_width - 1.0),
-        1,
-        "content within the 2px slack must not wrap"
-    );
-    assert!(
-        line_count(intrinsic_width - 3.0) > 1,
-        "content beyond the slack must wrap"
-    );
+    assert_eq!(line_count(intrinsic_width), 1);
+    // What sticks out would be cut off.
+    assert_eq!(line_count(intrinsic_width - 0.5), 2);
 }
 
 #[test]
@@ -169,7 +163,7 @@ fn layout_align_shifts_lines_within_the_constraint() {
         "center should sit halfway between left and right"
     );
     assert!(
-        right_r <= max_width + INLINE_IFC_WRAP_EPSILON + 0.01,
+        right_r <= max_width + LAYOUT_FIT_TOLERANCE + 0.01,
         "right-aligned glyphs must stay inside the constraint, right={right_r}"
     );
 }

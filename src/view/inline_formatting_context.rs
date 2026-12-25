@@ -16,6 +16,7 @@ use parley::{
 };
 
 use crate::style::srgb_to_linear;
+use crate::view::base_component::LAYOUT_FIT_TOLERANCE;
 use crate::view::font_system::with_shared_parley_context;
 
 mod caret_index;
@@ -3891,19 +3892,14 @@ fn lay_out_lines(
     options: InlineIfcLayoutOptions,
     inline_boxes: &[InlineIfcBoxMapping],
 ) {
-    // Legacy-compatible slack: measured content that fits within a
-    // couple of float-error pixels of the constraint must not wrap.
-    let max_width = options
-        .max_width
-        .map(|width| width + INLINE_IFC_WRAP_EPSILON);
+    // A box as wide as its text was measured must not wrap it.
+    let max_width = options.max_width.map(|width| width + LAYOUT_FIT_TOLERANCE);
     break_lines_keeping_span_edges(layout, max_width, inline_boxes);
     layout.align(
         to_parley_alignment(options.align),
         AlignmentOptions::default(),
     );
 }
-
-const INLINE_IFC_WRAP_EPSILON: f32 = 2.0;
 
 /// Breaks lines like `break_all_lines`, but never between a span's edge
 /// spacer and the content it borders. CSS has no soft wrap opportunity

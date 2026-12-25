@@ -225,9 +225,9 @@ fn text_reflows_when_parent_width_changes() {
 }
 
 #[test]
-fn text_wrap_epsilon_keeps_snug_content_on_one_line() {
+fn text_stays_on_one_line_in_a_box_of_its_measured_width() {
     let mut a = arena();
-    let content = "epsilon slack fit";
+    let content = "a snug fit";
     let (intrinsic_width, single_line_height) = measure_text_size(
         content,
         None,
@@ -238,7 +238,7 @@ fn text_wrap_epsilon_keeps_snug_content_on_one_line() {
         InlineIfcAlignment::Left,
         &[],
     );
-    let snug_width = intrinsic_width - 1.0;
+    let snug_width = intrinsic_width;
     let mut text = Text::from_content(content);
     text.measure(
         LayoutConstraints {
@@ -254,6 +254,6 @@ fn text_wrap_epsilon_keeps_snug_content_on_one_line() {
     let (_, measured_height) = text.measured_size();
     assert!(
         (measured_height - single_line_height).abs() < 0.5,
-        "content within the 2px wrap slack must stay on one line, height={measured_height}, single={single_line_height}"
+        "height={measured_height}, single={single_line_height}"
     );
 }
