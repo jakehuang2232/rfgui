@@ -1,3 +1,4 @@
+use crate::doc::Example;
 use crate::rfgui::style::{
     Align, Angle, BackfaceVisibility, Cursor, JustifyContent, Layout, Length, Perspective,
     Position, Rotate, Transform, TransformOrigin, Transition, TransitionProperty,
@@ -5,7 +6,6 @@ use crate::rfgui::style::{
 use crate::rfgui::ui::{RsxNode, component, rsx, use_state};
 use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::{Theme, use_theme};
-use crate::showcase::Demo;
 
 const WIDTH: f32 = 220.0;
 const HEIGHT: f32 = 132.0;
@@ -56,10 +56,7 @@ pub fn FlipCard() -> RsxNode {
         move |_: &mut crate::rfgui::ui::ClickEvent| flipped.update(|value| *value = !*value)
     };
     rsx! {
-        <Demo
-            title="Back faces"
-            description="With backface_visibility: Hidden, a face disappears while it is turned away from the viewer. Two faces back to back make a card: click it to flip."
-        >
+        <Example>
             <Element
                 style={{
                     width: Length::px(WIDTH),
@@ -71,6 +68,6 @@ pub fn FlipCard() -> RsxNode {
                 {face(&theme, "Front", turn, true)}
                 {face(&theme, "Back", turn - 180.0, false)}
             </Element>
-        </Demo>
+        </Example>
     }
 }

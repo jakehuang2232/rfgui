@@ -2,10 +2,11 @@
 
 use crate::rfgui::ui::{RsxNode, rsx};
 use crate::rfgui_components::material_symbol::{
-    AccountTreeIcon, AnimationIcon, AspectRatioIcon, BugReportIcon, DashboardIcon, GavelIcon,
-    GridOnIcon, HomeIcon, ImageIcon, KeyIcon, LayersIcon, MemoryIcon, NotesIcon, NotificationsIcon,
-    PaletteIcon, PushPinIcon, ShareIcon, SkipNextIcon, SwapVertIcon, TextFieldsIcon, TimerIcon,
-    ToggleOnIcon, UndoIcon, ViewAgendaIcon, ViewColumnIcon, ViewInArIcon, WrapTextIcon,
+    AccountTreeIcon, AnimationIcon, AspectRatioIcon, BrushIcon, BugReportIcon, DashboardIcon,
+    EditNoteIcon, GavelIcon, GridOnIcon, HomeIcon, ImageIcon, InterestsIcon, KeyIcon, KeyboardIcon,
+    LayersIcon, MemoryIcon, MouseIcon, NotesIcon, NotificationsIcon, PaletteIcon, PushPinIcon,
+    ShareIcon, SkipNextIcon, SwapVertIcon, TextFieldsIcon, TimerIcon, ToggleOnIcon,
+    TransitionFadeIcon, UndoIcon, ViewAgendaIcon, ViewColumnIcon, ViewInArIcon, WrapTextIcon,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,13 +20,19 @@ pub enum Page {
     Sizing,
     Positioning,
     Scrolling,
+    Styling,
     Appearance,
     Text,
     Media,
+    Icons,
+    Pointer,
+    Keyboard,
+    TextEditing,
     Inputs,
     Feedback,
     Containers,
     Transform,
+    Transitions,
     Animation,
     State,
     Keys,
@@ -46,7 +53,7 @@ pub struct PageGroup {
 
 /// The chapters of the sidebar, in reading order. Licenses sits apart, in its
 /// footer.
-pub const PAGE_GROUPS: [PageGroup; 7] = [
+pub const PAGE_GROUPS: [PageGroup; 8] = [
     PageGroup {
         title: "Getting Started",
         pages: &[Page::Welcome],
@@ -77,11 +84,21 @@ pub const PAGE_GROUPS: [PageGroup; 7] = [
     },
     PageGroup {
         title: "Style",
-        pages: &[Page::Appearance, Page::Text, Page::Media],
+        pages: &[
+            Page::Styling,
+            Page::Appearance,
+            Page::Text,
+            Page::Media,
+            Page::Icons,
+        ],
     },
     PageGroup {
-        title: "Interaction & Motion",
-        pages: &[Page::Undo, Page::Transform, Page::Animation],
+        title: "Interaction",
+        pages: &[Page::Pointer, Page::Keyboard, Page::TextEditing, Page::Undo],
+    },
+    PageGroup {
+        title: "Motion",
+        pages: &[Page::Transitions, Page::Animation, Page::Transform],
     },
     PageGroup {
         title: "Rendering",
@@ -119,13 +136,19 @@ impl Page {
             Self::Sizing => "Sizing",
             Self::Positioning => "Positioning",
             Self::Scrolling => "Scrolling",
+            Self::Styling => "Styling",
             Self::Appearance => "Appearance",
             Self::Text => "Text",
             Self::Media => "Images & SVG",
+            Self::Icons => "Icons",
+            Self::Pointer => "Pointer Events",
+            Self::Keyboard => "Keyboard & Focus",
+            Self::TextEditing => "Text Editing",
             Self::Inputs => "Inputs",
             Self::Feedback => "Feedback",
             Self::Containers => "Containers",
             Self::Transform => "Transform & 3D",
+            Self::Transitions => "Transitions",
             Self::Animation => "Animation",
             Self::State => "Components & State",
             Self::Keys => "Keys",
@@ -153,20 +176,22 @@ impl Page {
             Self::Scrolling => {
                 "Content larger than its container, from ten rows to a hundred thousand."
             }
-            Self::Appearance => "Backgrounds, borders, corner radii, shadows and opacity.",
-            Self::Text => "Text that wraps across scripts, and editable text areas.",
-            Self::Media => "Raster images, SVG documents and Material Symbols icons.",
+            Self::Styling => "What a style sets, what children take over, and hover.",
+            Self::Appearance => "Backgrounds, borders, corners, shadows and opacity.",
+            Self::Text => "Size, weight, line breaks and alignment of what there is to read.",
+            Self::Media => "Pictures made of pixels, and drawings that stay sharp.",
+            Self::Icons => "Every Material Symbol, as a component that behaves like text.",
+            Self::Pointer => "Clicks, presses and moves, and the way they take through the tree.",
+            Self::Keyboard => "Which element gets the keys, and how the user gets there.",
+            Self::TextEditing => "Fields to type in, from one line to a whole document.",
             Self::Inputs => {
                 "Buttons, toggles, checkboxes, switches, selects, sliders and number fields."
             }
             Self::Feedback => "Tooltips, alerts and snackbars.",
             Self::Containers => "Accordions, tree views and windows.",
-            Self::Transform => {
-                "2D and 3D transforms that hit-test, animate and can hide their back faces."
-            }
-            Self::Animation => {
-                "Keyframe animations, and transitions on style, transform, layout and position."
-            }
+            Self::Transform => "Elements moved, turned and scaled as they are drawn.",
+            Self::Transitions => "A change of style that takes its time.",
+            Self::Animation => "Motion that runs by itself, through any number of steps.",
             Self::State => "Functions that describe a part of the window, and what they remember.",
             Self::Keys => "How the engine knows which component is which.",
             Self::Sharing => "One value that several components show and change.",
@@ -194,13 +219,19 @@ impl Page {
             Self::Sizing => rsx! { <AspectRatioIcon /> },
             Self::Positioning => rsx! { <PushPinIcon /> },
             Self::Scrolling => rsx! { <SwapVertIcon /> },
+            Self::Styling => rsx! { <BrushIcon /> },
             Self::Appearance => rsx! { <PaletteIcon /> },
             Self::Text => rsx! { <TextFieldsIcon /> },
             Self::Media => rsx! { <ImageIcon /> },
+            Self::Icons => rsx! { <InterestsIcon /> },
+            Self::Pointer => rsx! { <MouseIcon /> },
+            Self::Keyboard => rsx! { <KeyboardIcon /> },
+            Self::TextEditing => rsx! { <EditNoteIcon /> },
             Self::Inputs => rsx! { <ToggleOnIcon /> },
             Self::Feedback => rsx! { <NotificationsIcon /> },
             Self::Containers => rsx! { <ViewAgendaIcon /> },
             Self::Transform => rsx! { <ViewInArIcon /> },
+            Self::Transitions => rsx! { <TransitionFadeIcon /> },
             Self::Animation => rsx! { <AnimationIcon /> },
             Self::State => rsx! { <AccountTreeIcon /> },
             Self::Keys => rsx! { <KeyIcon /> },

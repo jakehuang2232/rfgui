@@ -88,8 +88,8 @@ pub fn PositioningPage() -> RsxNode {
             <Paragraph>
                 <PageLink page={Page::Containers} />
                 " has windows that are moved by their position. "
-                <PageLink page={Page::Animation} />
-                " shows how to animate one."
+                <PageLink page={Page::Transitions} />
+                " shows how to let an element glide to its new place."
             </Paragraph>
         </Section>
     }

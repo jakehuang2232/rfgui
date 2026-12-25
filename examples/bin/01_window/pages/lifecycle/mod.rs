@@ -63,8 +63,10 @@ pub fn LifecyclePage() -> RsxNode {
         </Section>
         <Section title="Related pages">
             <Paragraph>
+                <PageLink page={Page::Transitions} />
+                " and "
                 <PageLink page={Page::Animation} />
-                " shows how to move things over time. "
+                " show how to move things over time. "
                 <PageLink page={Page::Keys} />
                 " explains when a component counts as a new one."
             </Paragraph>

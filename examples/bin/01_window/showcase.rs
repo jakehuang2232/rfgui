@@ -50,43 +50,6 @@ pub fn Demo(title: &str, description: &str, children: Vec<RsxNode>) -> RsxNode {
     }
 }
 
-/// One sample inside a demo, captioned with what it shows.
-#[component]
-pub fn Sample(label: &str, children: Vec<RsxNode>) -> RsxNode {
-    let (theme, _) = use_theme();
-    rsx! {
-        <Element style={{
-            layout: Layout::flow().column().no_wrap(),
-            gap: theme.spacing.sm,
-            padding: Padding::uniform(theme.spacing.md),
-            background: theme.color.layer.raised.clone(),
-            border: Border::uniform(Length::px(1.0), theme.color.divider.as_ref()),
-            border_radius: theme.radius.md,
-        }}>
-            <Text style={{
-                color: theme.color.text.secondary.clone(),
-                font_size: theme.typography.size.xs,
-            }}>{label}</Text>
-            {children}
-        </Element>
-    }
-}
-
-/// Samples side by side, wrapping onto new lines.
-#[component]
-pub fn SampleRow(children: Vec<RsxNode>) -> RsxNode {
-    let (theme, _) = use_theme();
-    rsx! {
-        <Element style={{
-            width: Length::percent(100.0),
-            layout: Layout::flow().row().wrap(),
-            gap: theme.spacing.md,
-        }}>
-            {children}
-        </Element>
-    }
-}
-
 /// A secondary heading inside a demo.
 #[component]
 pub fn Caption(text: &str) -> RsxNode {

@@ -34,6 +34,8 @@ pub fn IntroductionPage() -> RsxNode {
                 "Elements are arranged by "
                 <PageLink page={Page::Layout} />
                 " and styled with typed properties. A property can change at once, over time, or while the pointer is over the element. See "
+                <PageLink page={Page::Styling} />
+                " and "
                 <PageLink page={Page::Animation} />
                 "."
             </Paragraph>

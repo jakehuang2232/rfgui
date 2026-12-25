@@ -9,23 +9,29 @@ pub mod feedback;
 pub mod flex;
 pub mod flow;
 pub mod grid;
+pub mod icons;
 pub mod inline;
 pub mod inputs;
 pub mod introduction;
+pub mod keyboard;
 pub mod keys;
 pub mod layout;
 pub mod licenses;
 pub mod lifecycle;
 pub mod media;
 pub mod memo;
+pub mod pointer;
 pub mod positioning;
 pub mod scrolling;
 pub mod sharing;
 pub mod sizing;
 pub mod state;
+pub mod styling;
 pub mod surfaces;
 pub mod text;
+pub mod text_editing;
 pub mod transform;
+pub mod transitions;
 pub mod undo;
 
 use crate::doc::{Pager, Sections};
@@ -46,15 +52,18 @@ use feedback::FeedbackPage;
 use flex::FlexPage;
 use flow::FlowPage;
 use grid::GridPage;
+use icons::IconsPage;
 use inline::InlinePage;
 use inputs::InputsPage;
 use introduction::IntroductionPage;
+use keyboard::KeyboardPage;
 use keys::KeysPage;
 use layout::LayoutPage;
 use licenses::LicensesPage;
 use lifecycle::LifecyclePage;
 use media::MediaPage;
 use memo::MemoPage;
+use pointer::PointerPage;
 use positioning::PositioningPage;
 use scrolling::ScrollingPage;
 use sharing::SharingPage;
@@ -62,9 +71,12 @@ use sizing::SizingPage;
 use state::StatePage;
 use std::cell::Cell;
 use std::rc::Rc;
+use styling::StylingPage;
 use surfaces::SurfacesPage;
 use text::TextPage;
+use text_editing::TextEditingPage;
 use transform::TransformPage;
+use transitions::TransitionsPage;
 use undo::UndoPage;
 
 /// Below this width of the window, a page has no room for its outline.
@@ -93,6 +105,18 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
         Page::Scrolling => &scrolling::OUTLINE,
         Page::Sharing => &sharing::OUTLINE,
         Page::Sizing => &sizing::OUTLINE,
+        Page::Styling => &styling::OUTLINE,
+        Page::Appearance => &appearance::OUTLINE,
+        Page::Text => &text::OUTLINE,
+        Page::Media => &media::OUTLINE,
+        Page::Icons => &icons::OUTLINE,
+        Page::Pointer => &pointer::OUTLINE,
+        Page::Keyboard => &keyboard::OUTLINE,
+        Page::TextEditing => &text_editing::OUTLINE,
+        Page::Undo => &undo::OUTLINE,
+        Page::Transitions => &transitions::OUTLINE,
+        Page::Animation => &animation::OUTLINE,
+        Page::Transform => &transform::OUTLINE,
         _ => &[],
     }
 }
@@ -199,13 +223,19 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Scrolling => rsx! { <ScrollingPage /> },
         Page::Sharing => rsx! { <SharingPage /> },
         Page::Sizing => rsx! { <SizingPage /> },
+        Page::Styling => rsx! { <StylingPage /> },
         Page::Appearance => rsx! { <AppearancePage /> },
         Page::Text => rsx! { <TextPage /> },
-        Page::Media => rsx! { <MediaPage animation_on={animations} /> },
+        Page::Media => rsx! { <MediaPage /> },
+        Page::Icons => rsx! { <IconsPage animation_on={animations} /> },
+        Page::Pointer => rsx! { <PointerPage /> },
+        Page::Keyboard => rsx! { <KeyboardPage /> },
+        Page::TextEditing => rsx! { <TextEditingPage /> },
         Page::Inputs => rsx! { <InputsPage /> },
         Page::Feedback => rsx! { <FeedbackPage /> },
         Page::Containers => rsx! { <ContainersPage /> },
         Page::Transform => rsx! { <TransformPage /> },
+        Page::Transitions => rsx! { <TransitionsPage /> },
         Page::Animation => rsx! { <AnimationPage animation_on={animations} /> },
         Page::State => rsx! { <StatePage /> },
         Page::Undo => rsx! { <UndoPage /> },

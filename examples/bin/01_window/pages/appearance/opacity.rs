@@ -1,54 +1,56 @@
-use crate::rfgui::style::{Border, Layout, Length};
-use crate::rfgui::ui::{RsxNode, component, rsx};
+use crate::doc::{Amount, Container, Example, Settings};
+use crate::rfgui::style::{ColorLike, Layout, Length, Opacity, Position};
+use crate::rfgui::ui::{RsxNode, component, rsx, use_state};
 use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::use_theme;
-use crate::showcase::{Demo, Sample, SampleRow};
 
+/// Two overlapping squares, faded as a group and one by one.
 #[component]
-pub fn OpacityNesting() -> RsxNode {
+pub fn OpacityDemo() -> RsxNode {
     let (theme, _) = use_theme();
+    let amount = use_state(|| 50.0_f64);
+    let faded = Opacity::new(amount.get() as f32 / 100.0);
+    let square = |color: &Box<dyn ColorLike>, at: f32, opacity: Opacity| {
+        rsx! {
+            <Element style={{
+                position: Position::absolute().top(Length::px(at)).left(Length::px(at)),
+                width: Length::px(80.0),
+                height: Length::px(80.0),
+                background: color.clone(),
+                border_radius: theme.radius.md,
+                opacity: opacity,
+            }} />
+        }
+    };
+    let squares = |label: &str, group: Opacity, each: Opacity| {
+        rsx! {
+            <Element style={{
+                width: Length::px(200.0),
+                layout: Layout::flow().column().no_wrap(),
+                gap: theme.spacing.sm,
+            }}>
+                <Text>{label.to_string()}</Text>
+                <Element style={{
+                    width: Length::px(120.0),
+                    height: Length::px(120.0),
+                    opacity: group,
+                }}>
+                    {square(&theme.color.primary.base, 0.0, each)}
+                    {square(&theme.color.warning.base, 40.0, each)}
+                </Element>
+            </Element>
+        }
+    };
+    let opaque = Opacity::new(1.0);
     rsx! {
-        <Demo
-            title="Opacity"
-            description="Opacity applies to an element and everything inside it as one group, so nested opacities multiply instead of showing through each other."
-        >
-            <SampleRow>
-                <Sample label="0.5 around 0.6 around 0.5">
-                    <Element style={{
-                        width: Length::px(150.0),
-                        height: Length::px(130.0),
-                        background: theme.color.primary.base.clone(),
-                        border: Border::uniform(Length::px(3.0), theme.color.border.as_ref()),
-                        border_radius: theme.radius.lg,
-                        opacity: 0.5,
-                        layout: Layout::flow().column(),
-                        color: theme.color.primary.on.clone(),
-                    }}>
-                        <Element style={{ width: Length::px(110.0), height: Length::px(86.0), background: "#e06c75", border: Border::uniform(Length::px(2.0), theme.color.border.as_ref()), border_radius: theme.radius.lg, opacity: 0.6 }}>
-                            <Element style={{ width: Length::px(72.0), height: Length::px(52.0), background: "#61afef", border: Border::uniform(Length::px(2.0), theme.color.border.as_ref()), border_radius: theme.radius.md, opacity: 0.5 }}>
-                                <Text style={{ opacity: 0.9 }}>Alpha</Text>
-                            </Element>
-                        </Element>
-                    </Element>
-                </Sample>
-                <Sample label="Only the inner box at 0.5">
-                    <Element style={{
-                        width: Length::px(150.0),
-                        height: Length::px(130.0),
-                        background: theme.color.primary.base.clone(),
-                        border: Border::uniform(Length::px(3.0), theme.color.border.as_ref()),
-                        border_radius: theme.radius.lg,
-                        layout: Layout::flow().column(),
-                        color: theme.color.primary.on.clone(),
-                    }}>
-                        <Element style={{ width: Length::px(110.0), height: Length::px(86.0), background: "#e06c75", border: Border::uniform(Length::px(2.0), theme.color.border.as_ref()), border_radius: theme.radius.lg, opacity: 1 }}>
-                            <Element style={{ width: Length::px(72.0), height: Length::px(52.0), background: "#61afef", border: Border::uniform(Length::px(2.0), theme.color.border.as_ref()), border_radius: theme.radius.md, opacity: 0.5 }}>
-                                <Text style={{ opacity: 0.9 }}>Alpha</Text>
-                            </Element>
-                        </Element>
-                    </Element>
-                </Sample>
-            </SampleRow>
-        </Demo>
+        <Example>
+            <Settings>
+                <Amount property="opacity" unit="%" min={0.0} max={100.0} binding={amount.binding()} />
+            </Settings>
+            <Container layout={Layout::flow().row().wrap()}>
+                {squares("On the parent", faded, opaque)}
+                {squares("On each child", opaque, faded)}
+            </Container>
+        </Example>
     }
 }

@@ -1,3 +1,4 @@
+use crate::doc::Example;
 use crate::rfgui::style::{Align, Border, Color, Layout, Length, Padding, flex};
 use crate::rfgui::ui::{
     Binding, ClickEvent, RsxNode, UndoManager, component, rsx, use_context_expect, use_state,
@@ -6,7 +7,6 @@ use crate::rfgui::ui::{
 use crate::rfgui::view::{Element, TextArea};
 use crate::rfgui_components::material_symbol::{RedoIcon, UndoIcon};
 use crate::rfgui_components::{Button, ButtonSize, ButtonVariant, use_theme};
-use crate::showcase::Demo;
 
 const COLORS: [(&str, Color); 3] = [
     ("Amber", Color::rgb(229, 192, 123)),
@@ -101,10 +101,7 @@ pub fn SharedHistory() -> RsxNode {
     let accent = COLORS[color.get()].1;
 
     rsx! {
-        <Demo
-            title="One history for a card"
-            description="Everything inside an UndoManager shares one history: typing in either field, and the commands of the buttons. Clear changes both fields and is still one step. Press Cmd+Z or Ctrl+Z with the focus in the card."
-        >
+        <Example>
             <UndoManager manager={undo.clone()}>
                 <UndoButtons />
                 <Element style={{
@@ -152,6 +149,6 @@ pub fn SharedHistory() -> RsxNode {
                     </Element>
                 </Element>
             </UndoManager>
-        </Demo>
+        </Example>
     }
 }

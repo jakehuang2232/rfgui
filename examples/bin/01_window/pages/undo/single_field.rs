@@ -1,10 +1,10 @@
+use crate::doc::Example;
 use crate::rfgui::style::{Border, Layout, Length, Padding, flex};
 use crate::rfgui::ui::{
     ClickEvent, RsxNode, TextChangeCause, TextChangeEvent, component, rsx, use_node_ref, use_state,
 };
 use crate::rfgui::view::{Element, Text, TextArea};
 use crate::rfgui_components::{Button, ButtonSize, ButtonVariant, use_theme};
-use crate::showcase::Demo;
 
 #[component]
 pub fn SingleField() -> RsxNode {
@@ -24,10 +24,7 @@ pub fn SingleField() -> RsxNode {
     let (undo, redo) = (field.clone(), field.clone());
 
     rsx! {
-        <Demo
-            title="A field on its own"
-            description="A text area outside of any UndoManager keeps its own history. The buttons undo in this field through its NodeRef. A run of typing is one step, until it pauses for a second or the caret moves."
-        >
+        <Example>
             <Element style={{
                 layout: Layout::flow().row().wrap(),
                 gap: theme.spacing.sm,
@@ -66,6 +63,6 @@ pub fn SingleField() -> RsxNode {
             <Text style={{ color: theme.color.text.secondary.clone() }}>
                 {format!("Last change: {}", last_change.get())}
             </Text>
-        </Demo>
+        </Example>
     }
 }

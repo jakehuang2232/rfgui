@@ -21,14 +21,14 @@ fn animation_state(viewport: &Viewport) -> (usize, Option<GpuPaintSource>) {
     (animators, particle)
 }
 
-/// The keyframe demo's animator on the Animation page, and the particles
+/// The keyframes and the three loading dots on the Animation page, and the particles
 /// on the Custom GPU Paint page.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn inspector_animation_switch_stops_and_restarts_demo_styles_and_particle_updates()
 -> Result<(), String> {
     let gpu = gpu::Gpu::new()?;
-    for (page, animators_on, particles) in [(Page::Animation, 1, false), (Page::CustomGpu, 0, true)]
+    for (page, animators_on, particles) in [(Page::Animation, 4, false), (Page::CustomGpu, 0, true)]
     {
         for dpr in [1_u32, 2] {
             let case = 110 + dpr + 10 * page as u32;

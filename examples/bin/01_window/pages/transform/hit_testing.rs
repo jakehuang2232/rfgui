@@ -1,81 +1,69 @@
+use crate::doc::{Container, Example};
 use crate::rfgui::style::{
-    Angle, Border, Length, Perspective, Rotate, Scale, Transform, TransformOrigin, Transition,
-    TransitionProperty, Translate,
+    Align, Angle, BorderRadius, Cursor, JustifyContent, Layout, Length, Origin, Perspective,
+    Position, Rotate, Transform,
 };
-use crate::rfgui::ui::{RsxNode, component, rsx, use_state};
+use crate::rfgui::ui::{PointerMoveEvent, RsxNode, component, rsx, use_state};
 use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::use_theme;
-use crate::showcase::{Caption, Demo};
 
+/// A tilted card with a dot where it says the pointer is.
 #[component]
-pub fn TransformHitTesting() -> RsxNode {
+pub fn HitTesting() -> RsxNode {
     let (theme, _) = use_theme();
-    let status = use_state(|| String::from("Move the pointer over the card"));
-    let enter = status.binding();
-    let leave = status.binding();
-    let moved = status.binding();
-    let down = status.binding();
-    let up = status.binding();
-    let click = status.binding();
+    let pointer = use_state(|| None::<(f32, f32)>);
+    let (follow, leave) = (pointer.clone(), pointer.clone());
+    let says = match pointer.get() {
+        Some((x, y)) => format!("The pointer is at {x:.0}, {y:.0}"),
+        None => String::from("The pointer is not over the card"),
+    };
+    let dot = pointer.get().map(|(x, y)| {
+        rsx! {
+            <Element style={{
+                position: Position::absolute()
+                    .left(Length::px(x))
+                    .top(Length::px(y))
+                    .origin(Origin::center()),
+                width: Length::px(14.0),
+                height: Length::px(14.0),
+                background: theme.color.warning.base.clone(),
+                border_radius: BorderRadius::uniform(Length::px(7.0)),
+            }} />
+        }
+    });
     rsx! {
-        <Demo
-            title="Pointer events through transforms"
-            description="Hit testing follows the transform, so a tilted card receives exactly the pointer events over its visible shape, with positions in its own coordinates."
-        >
-            <Caption text={status.get()} />
-            <Element style={{ width: Length::px(240.0), height: Length::px(150.0) }}>
-                <Element
-                    style={{
-                        width: Length::px(160.0),
-                        height: Length::px(110.0),
-                        background: "#dc2626",
-                        color: theme.color.background.base.clone(),
-                        border_radius: theme.radius.md,
-                        transform: Transform::new([
-                            Perspective::px(720.0),
-                            Translate::x(Length::px(20.0)).with_y(Length::px(16.0)),
-                            Rotate::x(Angle::deg(18.0)).y(Angle::deg(18.0)).z(Angle::deg(-10.0)),
-                            Scale::xy(1.04, 1.04),
-                        ]),
-                        transform_origin: TransformOrigin::percent(50.0, 50.0).with_z(18.0),
-                        hover: {
-                            background: "#f97316",
-                            border: Border::uniform(Length::px(2.0), theme.color.background.base.as_ref()),
-                        },
-                        transition: [
-                            Transition::new(TransitionProperty::All, theme.motion.duration.fast).ease_in_out(),
-                        ],
-                    }}
-                    on_pointer_enter={move |_| enter.set("pointer enter".to_string())}
-                    on_pointer_leave={move |_| leave.set("pointer leave".to_string())}
-                    on_pointer_move={move |event| {
-                        moved.set(format!(
-                            "pointer move at ({:.1}, {:.1})",
-                            event.pointer.local_x, event.pointer.local_y
-                        ))
-                    }}
-                    on_pointer_down={move |event| {
-                        down.set(format!(
-                            "pointer down at ({:.1}, {:.1})",
-                            event.pointer.local_x, event.pointer.local_y
-                        ))
-                    }}
-                    on_pointer_up={move |event| {
-                        up.set(format!(
-                            "pointer up at ({:.1}, {:.1})",
-                            event.pointer.local_x, event.pointer.local_y
-                        ))
-                    }}
-                    on_click={move |event| {
-                        click.set(format!(
-                            "click at ({:.1}, {:.1})",
-                            event.pointer.local_x, event.pointer.local_y
-                        ))
-                    }}
-                >
-                    <Text>hover, move, click</Text>
+        <Example>
+            <Container layout={Layout::flow().row()}>
+                <Element style={{
+                    width: Length::percent(100.0),
+                    height: Length::px(230.0),
+                    layout: Layout::flex()
+                        .row()
+                        .justify_content(JustifyContent::Center)
+                        .align(Align::Center),
+                }}>
+                    <Element
+                        style={{
+                            width: Length::px(240.0),
+                            height: Length::px(140.0),
+                            background: theme.color.primary.base.clone(),
+                            border_radius: theme.radius.md,
+                            cursor: Cursor::Crosshair,
+                            transform: Transform::new([
+                                Perspective::px(600.0),
+                                Rotate::x(Angle::deg(30.0)).y(Angle::deg(30.0)).z(Angle::deg(-12.0)),
+                            ]),
+                        }}
+                        on_pointer_move={move |event: &mut PointerMoveEvent| {
+                            follow.set(Some((event.pointer.local_x, event.pointer.local_y)));
+                        }}
+                        on_pointer_leave={move |_| leave.set(None)}
+                    >
+                        {dot}
+                    </Element>
                 </Element>
-            </Element>
-        </Demo>
+            </Container>
+            <Text>{says}</Text>
+        </Example>
     }
 }
