@@ -89,9 +89,11 @@ define_class!(
         // A click on the Dock icon, or another start of the bundle. AppKit
         // itself brings back a window that is minimized.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
-        fn should_handle_reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+        fn should_handle_reopen(&self, _app: &NSApplication, visible: bool) -> bool {
             if self.ivars().windows.borrow().is_empty() {
                 self.open_dock_window();
+            } else if !visible {
+                self.show_hidden();
             }
             true
         }
@@ -172,6 +174,16 @@ impl AppDelegate {
         for window in host::open_requested(self.mtm()) {
             self.ivars().windows.borrow_mut().push(window.clone());
             window.show();
+        }
+    }
+
+    /// Otherwise the user could not get back to an app that hid its windows.
+    fn show_hidden(&self) {
+        let windows = self.ivars().windows.borrow().clone();
+        if !windows.iter().any(|open| open.native().isMiniaturized())
+            && let Some(front) = self.front_window()
+        {
+            front.bring_forward();
         }
     }
 
@@ -282,7 +294,7 @@ impl AppDelegate {
     }
 }
 
-fn activate(app: &NSApplication) {
+pub(super) fn activate(app: &NSApplication) {
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
 }

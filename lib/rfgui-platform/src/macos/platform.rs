@@ -9,7 +9,7 @@ use super::host;
 use super::menu;
 use super::window::MacWindow;
 use objc2_core_foundation::CFRunLoop;
-use rfgui::app::{App, AppConfig};
+use rfgui::app::{App, AppConfig, WindowRef};
 use rfgui::platform::{
     Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget, PendingDrag, Platform,
     PlatformInfo, WindowCommand,
@@ -48,8 +48,10 @@ impl PlatformMacOS {
     /// Open a window with the settings that only macOS has, as
     /// [`open_window`](rfgui::view::ViewportControl::open_window) does with
     /// the shared ones.
-    pub fn open_window(&mut self, app: impl App + 'static, config: WindowConfigMacOS) {
+    pub fn open_window(&mut self, app: impl App + 'static, config: WindowConfigMacOS) -> WindowRef {
+        let (window, app) = WindowRef::link(app);
         host::request_open(Box::new(app), config, Some(self.window.clone()));
+        window
     }
 
     /// Mark the close button, as for a document with unsaved changes.

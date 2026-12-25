@@ -57,6 +57,9 @@ pub mod winit_key_map;
 #[cfg(any(test, not(target_os = "macos")))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod winit_keyboard;
+#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod winit_screens;
 #[cfg(any(test, not(target_os = "macos")))]
 mod winit_touch;
 #[cfg(any(test, not(target_os = "macos")))]

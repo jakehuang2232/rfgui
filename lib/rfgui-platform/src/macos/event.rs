@@ -26,7 +26,7 @@ pub(crate) enum HostEvent {
         height: u32,
     },
     ScaleFactorChanged(f32),
-    /// Top-left corner in physical pixels, measured from the primary screen.
+    /// Top-left corner, measured from that of the main screen.
     Moved {
         x: i32,
         y: i32,

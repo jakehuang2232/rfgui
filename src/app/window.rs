@@ -19,8 +19,9 @@ pub struct AppConfig {
     /// Smallest and largest content size the user can choose.
     pub min_size: Option<(u32, u32)>,
     pub max_size: Option<(u32, u32)>,
-    /// Top-left corner, measured from that of the main screen. `None` leaves
-    /// it to the system, which is the only way on Wayland.
+    /// Top-left corner, measured from that of the main screen, as
+    /// [`Screen::frame`](crate::platform::Screen::frame) is. `None` leaves it
+    /// to the system, which is the only way on Wayland.
     pub position: Option<(i32, i32)>,
     /// Whether the user can change the size.
     pub resizable: bool,

@@ -18,9 +18,9 @@ use objc2::{
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventType,
-    NSFloatingWindowLevel, NSImage, NSMenu, NSOpenPanel, NSPasteboard, NSPasteboardTypeFileURL,
-    NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardTypeURL,
-    NSTextInputClient, NSWindowButton, NSWindowStyleMask,
+    NSFloatingWindowLevel, NSImage, NSMenu, NSNormalWindowLevel, NSOpenPanel, NSPasteboard,
+    NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
+    NSPasteboardTypeURL, NSTextInputClient, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
 use rfgui::app::{App, AppConfig, AppContext, WindowMode, WindowRelation, WindowTheme};
@@ -191,6 +191,8 @@ pub(crate) fn run() {
         ("content_from_another_app", content_from_another_app),
         ("pasteboard", pasteboard),
         ("window_options", window_options),
+        ("controlling_a_window", controlling_a_window),
+        ("screens", screens),
         ("windows_of_a_window", windows_of_a_window),
         #[cfg(feature = "accessibility")]
         ("assistive_app_reads_the_view", assistive_app_reads_the_view),
@@ -700,9 +702,7 @@ fn window_options() {
     let events = Rc::new(RefCell::default());
     bare.connect(Box::new(Recorder(events.clone())));
     native.setFrameOrigin(NSPoint::new(31., native.frame().origin.y));
-    let (x, y) = (31. * bare.view().scale(), 40. * bare.view().scale());
-    let (x, y) = (x as i32, y as i32);
-    assert_eq!(events.take(), [HostEvent::Moved { x, y }]);
+    assert_eq!(events.take(), [HostEvent::Moved { x: 31, y: 40 }]);
 
     let styled = open(WindowConfigMacOS {
         content_under_titlebar: true,
@@ -730,6 +730,55 @@ fn window_options() {
         ..Default::default()
     });
     assert!(panel.native().canBecomeKeyWindow() && !panel.native().canBecomeMainWindow());
+}
+
+/// Only what needs no visible window.
+fn controlling_a_window() {
+    let mut fixture = Fixture::new();
+    let native = fixture.window.view().window().expect("a window");
+    let mut apply = |command| {
+        fixture.platform.apply_window(command);
+        fixture.take()
+    };
+    apply(WindowCommand::SetPosition(60, 90));
+    let moves = |event: &HostEvent| matches!(event, HostEvent::Moved { .. });
+    // The corner that the user sees stays, although AppKit counts from below.
+    let events = apply(WindowCommand::SetSize(300, 200));
+    assert!(!events.is_empty() && !events.iter().any(moves));
+    let content = native.contentRectForFrameRect(native.frame()).size;
+    assert_eq!(content, NSSize::new(300., 200.));
+    assert_eq!(
+        apply(WindowCommand::SetPosition(61, 90)),
+        [HostEvent::Moved { x: 61, y: 90 }]
+    );
+
+    let (min, max) = (Some((100, 50)), Some((800, 600)));
+    apply(WindowCommand::SetSizeLimits { min, max });
+    assert_eq!(native.contentMinSize(), NSSize::new(100., 50.));
+    assert_eq!(native.contentMaxSize(), NSSize::new(800., 600.));
+    let (min, max) = (None, None);
+    apply(WindowCommand::SetSizeLimits { min, max });
+    assert_eq!(native.contentMinSize(), NSSize::ZERO);
+    assert!(native.contentMaxSize().width > 1e6);
+
+    apply(WindowCommand::SetResizable(false));
+    assert!(!native.styleMask().contains(NSWindowStyleMask::Resizable));
+    // What has the keyboard keeps it.
+    let first = native.firstResponder().expect("a responder");
+    assert!(first.downcast_ref::<RfguiView>().is_some());
+    apply(WindowCommand::SetAlwaysOnTop(true));
+    assert_eq!(native.level(), NSFloatingWindowLevel);
+    apply(WindowCommand::SetAlwaysOnTop(false));
+    assert_eq!(native.level(), NSNormalWindowLevel);
+}
+
+fn screens() {
+    let info = Fixture::new().platform.info();
+    let main = info.screens.first().expect("a screen");
+    assert_eq!((main.frame.x, main.frame.y), (0., 0.));
+    // The menu bar is at the top.
+    assert!(main.work_area.y > 0. && main.work_area.height < main.frame.height);
+    assert!(main.scale_factor >= 1.);
 }
 
 /// Attached windows close with their owner, and a dialog takes its input.
@@ -773,6 +822,8 @@ fn windows_of_a_window() {
         first_to_stay(owner.native()).as_deref(),
         Some(attached.native())
     );
+    // Hiding it does not take it away from its owner.
+    attached.apply(WindowCommand::SetVisible(false));
     assert_eq!(first_to_stay(owner.native()), None);
     assert_eq!(palette.events.take(), ["should close", "should close"]);
     owner.queue().request_close();

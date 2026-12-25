@@ -106,8 +106,8 @@ impl WindowGroup {
         }
     }
 
-    fn bring_forward(&self, id: WindowId) {
-        if let Some(runner) = self.live.get(&id) {
+    fn bring_forward(&mut self, id: WindowId) {
+        if let Some(runner) = self.live.get_mut(&id) {
             runner.bring_forward();
         }
     }
@@ -213,7 +213,7 @@ impl WindowGroup {
     }
 
     /// Whether a dialog keeps the window from getting the event.
-    fn keep_from(&self, id: WindowId, event: &WindowEvent) -> bool {
+    fn keep_from(&mut self, id: WindowId, event: &WindowEvent) -> bool {
         let Some(dialog) = self.family.dialog_over(id) else {
             return false;
         };

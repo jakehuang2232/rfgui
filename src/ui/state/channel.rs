@@ -59,6 +59,13 @@ impl Mailbox {
         let _ = self.wake.set(wake);
     }
 
+    /// Have the host look after this viewport, and draw a frame.
+    pub(super) fn wake(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
     pub(super) fn close(&self) {
         self.waiting().closed = true;
         drop(self.take());

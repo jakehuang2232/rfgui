@@ -58,6 +58,18 @@ impl RuntimeId {
             }
         }
     }
+
+    /// Ask something of the window, also from another one.
+    pub(crate) fn push_window_command(self, command: crate::platform::WindowCommand) {
+        let Some(target) = self.runtime() else {
+            return;
+        };
+        if self.0 != 0 && !target.closed.get() {
+            target.window_commands.borrow_mut().push(command);
+            // Its host may just have looked, so that this always has to wake it.
+            target.mailbox.wake();
+        }
+    }
 }
 
 pub(super) fn has_redraw_action() -> bool {
@@ -218,6 +230,10 @@ impl ViewportRuntime {
         self.0.timers.register(callback)
     }
 
+    pub(crate) fn take_window_commands(&self) -> Vec<crate::platform::WindowCommand> {
+        self.0.window_commands.take()
+    }
+
     /// Lets other threads tell the host that a value waits.
     pub(crate) fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
         self.0.mailbox.set_wake(waker);
@@ -293,6 +309,7 @@ macro_rules! runtime_fields {
             pub(super) receivers: super::channel::Receivers,
             pub(super) next_channel: Cell<u64>,
             actions: RefCell<Vec<crate::ui::ViewportAction>>,
+            window_commands: RefCell<Vec<crate::platform::WindowCommand>>,
             node_commands: RefCell<Vec<crate::ui::NodeCommand>>,
             undo_requests: RefCell<Vec<UndoRequest>>,
             pub(crate) providers: Rc<crate::ui::context::Providers>,

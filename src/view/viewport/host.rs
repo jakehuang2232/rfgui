@@ -3,7 +3,7 @@
 //! for. That comes last, after the state batch, so that the platform never
 //! meets a viewport halfway through an event.
 use super::*;
-use crate::app::{AppConfig, AppContext, AppEvent, Launch};
+use crate::app::{AppConfig, AppContext, AppEvent, Launch, WindowRef};
 use crate::platform::{
     AccessibilityRequest, NewWindow, OpenTarget, Platform, PlatformIncomingDrag, PlatformInputType,
     WheelDeltaMode, WindowCommand,
@@ -49,9 +49,11 @@ impl Viewport {
 
     /// Open another window of this app. Its viewport shares nothing with this
     /// one.
-    pub fn open_window(&mut self, app: impl App + 'static, config: AppConfig) {
+    pub fn open_window(&mut self, app: impl App + 'static, config: AppConfig) -> WindowRef {
+        let (window, app) = WindowRef::link(app);
         let app = Box::new(app);
         (self.pending_platform_requests.windows).push(NewWindow { app, config });
+        window
     }
 
     /// Pass on what the viewport asks of its platform.
@@ -175,6 +177,8 @@ impl Viewport {
 
     pub(super) fn take_platform_requests(&mut self) -> PlatformRequests {
         self.pending_platform_requests.request_redraw |= self.take_redraw_request();
+        (self.pending_platform_requests.window_commands)
+            .append(&mut self.runtime.take_window_commands());
         std::mem::take(&mut self.pending_platform_requests)
     }
 
@@ -511,8 +515,13 @@ impl ViewportControl<'_> {
     /// that belongs to this window, and
     /// [`PlatformInfo::opens_windows`](crate::platform::PlatformInfo::opens_windows)
     /// for hosts that cannot.
-    pub fn open_window(&mut self, app: impl App + 'static, config: AppConfig) {
-        self.viewport.open_window(app, config);
+    pub fn open_window(&mut self, app: impl App + 'static, config: AppConfig) -> WindowRef {
+        self.viewport.open_window(app, config)
+    }
+
+    /// Ask something of the window, once this call into the app is over.
+    pub fn window_command(&mut self, command: WindowCommand) {
+        (self.viewport.pending_platform_requests.window_commands).push(command);
     }
 
     /// Show this cursor everywhere, until set to `None`.

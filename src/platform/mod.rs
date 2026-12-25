@@ -9,7 +9,7 @@
 
 use crate::app::{App, AppConfig, WindowTheme};
 use crate::style::{Color, Cursor};
-use crate::ui::{DefaultShortcut, DragPayload, Menu};
+use crate::ui::{DefaultShortcut, DragPayload, Menu, Rect};
 use crate::view::viewport::{SemanticAction, SemanticId, SemanticNode, SemanticTree};
 use std::any::Any;
 use std::fmt;
@@ -160,6 +160,29 @@ pub struct PlatformInfo {
     /// The system itself shows [`App::menu_bar`](crate::app::App::menu_bar), as macOS does at the top of
     /// the screen. Elsewhere it is up to a component in the window.
     pub shows_menu_bar: bool,
+    /// The main one first. Empty where the system does not tell, as in a
+    /// browser.
+    pub screens: Arc<[Screen]>,
+}
+
+/// A screen that windows can be on.
+///
+/// All screens lie in one plane, in logical pixels, with the top-left corner
+/// of the main one at zero. [`AppConfig::position`],
+/// [`WindowCommand::SetPosition`] and [`AppEvent::Moved`] are places in it.
+///
+/// [`AppEvent::Moved`]: crate::app::AppEvent::Moved
+#[derive(Debug, Default, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Screen {
+    /// What the system calls it. Not unique, and may be empty.
+    pub name: String,
+    pub frame: Rect,
+    /// `frame` without what the system keeps for itself, such as the menu bar
+    /// and the task bar. The same as `frame` on Linux and BSD.
+    pub work_area: Rect,
+    /// Physical pixels per logical pixel.
+    pub scale_factor: f32,
 }
 
 /// What a host does for one viewport. The host hands it over with
@@ -298,7 +321,12 @@ impl OpenTarget {
     }
 }
 
-/// Host window lifecycle action requested by a handler.
+/// What a window is asked to do. Send it to the window of an element with
+/// [`EventViewport::window_command`], or to another one through its
+/// [`WindowRef`]. A page in a browser only takes the title and full screen.
+///
+/// [`EventViewport::window_command`]: crate::ui::EventViewport::window_command
+/// [`WindowRef`]: crate::app::WindowRef
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowCommand {
     /// Close the host window, without asking
@@ -320,6 +348,31 @@ pub enum WindowCommand {
     SetFullscreen(bool),
     /// Replace the host window title.
     SetTitle(String),
+    /// Change the content size, in logical pixels. The top-left corner stays.
+    /// Like the other places and sizes below, not in full screen.
+    SetSize(u32, u32),
+    /// The smallest and largest content size the user can choose. `None` lifts
+    /// the limit.
+    SetSizeLimits {
+        min: Option<(u32, u32)>,
+        max: Option<(u32, u32)>,
+    },
+    /// Whether the user can change the size.
+    SetResizable(bool),
+    /// Move the top-left corner to a place among the [`Screen`]s. Wayland does
+    /// not let an app do this.
+    SetPosition(i32, i32),
+    /// Move to the middle of the screen the window is on. Not on Wayland.
+    Center,
+    /// Show the window above the others and give it the keyboard, also when it
+    /// was hidden or minimized. Some systems only point the user to it while
+    /// they work in another app.
+    BringToFront,
+    /// Hide the window without closing it, or show it again. Its app keeps
+    /// running, and draws nothing meanwhile. Not on Wayland.
+    SetVisible(bool),
+    /// Stay above the windows of other apps. Not on Wayland.
+    SetAlwaysOnTop(bool),
     /// Let the held button move the window, as on a title bar. The pointer
     /// belongs to the system from then on, so elements see it cancelled.
     StartMove,

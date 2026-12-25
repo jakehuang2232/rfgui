@@ -1,6 +1,7 @@
 //! What a window can be told before it opens.
 use rfgui::app::{AppConfig, WindowIcon, WindowMode, WindowRelation};
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowButtons, WindowLevel};
 
 #[cfg(windows)]
@@ -14,7 +15,11 @@ pub use system::{Backdrop, Corners, WindowConfigWindows};
 #[cfg(not(windows))]
 pub use system::{WindowConfigUnix, X11WindowType};
 
-pub(super) fn attributes(config: &crate::NativeConfig, owner: Option<&Window>) -> WindowAttributes {
+pub(super) fn attributes(
+    event_loop: &ActiveEventLoop,
+    config: &crate::NativeConfig,
+    owner: Option<&Window>,
+) -> WindowAttributes {
     let app = &config.app;
     let size = |(width, height): (u32, u32)| LogicalSize::new(width, height);
     let mut attributes = Window::default_attributes()
@@ -41,8 +46,9 @@ pub(super) fn attributes(config: &crate::NativeConfig, owner: Option<&Window>) -
     if app.relation != WindowRelation::Independent {
         attributes = attributes.with_enabled_buttons(!WindowButtons::MINIMIZE);
     }
-    if let Some((x, y)) = app.position {
-        attributes = attributes.with_position(LogicalPosition::new(x, y));
+    if let Some(position) = app.position {
+        let (x, y) = super::screens::plane_of(event_loop).to_physical(position);
+        attributes = attributes.with_position(PhysicalPosition::new(x, y));
     } else if let Some(place) = owner.and_then(|owner| centered(app, owner)) {
         attributes = attributes.with_position(place);
     }
@@ -55,11 +61,14 @@ fn centered(app: &AppConfig, owner: &Window) -> Option<PhysicalPosition<i32>> {
     let outer = owner.outer_size();
     let (width, height) = app.initial_size;
     let own = LogicalSize::new(width, height).to_physical::<u32>(owner.scale_factor());
-    let middle = |start: i32, length: u32, own: u32| start + (length as i32 - own as i32) / 2;
-    Some(PhysicalPosition::new(
-        middle(corner.x, outer.width, own.width),
-        middle(corner.y, outer.height, own.height),
-    ))
+    let area = crate::winit_screens::Area {
+        x: corner.x,
+        y: corner.y,
+        width: outer.width,
+        height: outer.height,
+    };
+    let (x, y) = area.centered((own.width, own.height));
+    Some(PhysicalPosition::new(x, y))
 }
 
 fn icon(icon: &WindowIcon) -> Option<Icon> {

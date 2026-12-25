@@ -8,6 +8,7 @@ use super::keys;
 use super::menu;
 use super::native::dialog_over;
 use super::queue::{EventQueue, MenuTarget};
+use super::screens;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
@@ -558,6 +559,7 @@ fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
         info.theme = WindowTheme::Dark;
     }
     info.opens_windows = true;
+    info.screens = screens::all(mtm).into();
     info.shows_menu_bar = true;
     let workspace = NSWorkspace::sharedWorkspace();
     info.reduce_motion = workspace.accessibilityDisplayShouldReduceMotion();

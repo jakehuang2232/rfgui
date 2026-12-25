@@ -35,6 +35,7 @@ mod open;
 mod platform;
 #[cfg(not(windows))]
 mod pointer;
+mod screens;
 mod settings;
 mod windows;
 #[cfg(windows)]
@@ -104,6 +105,8 @@ struct Runner {
     files: crate::winit_files::FileDrag,
     /// True while the window is occluded / in background.
     occluded: bool,
+    /// The app was told that nobody sees the window.
+    covered: bool,
     leave: Option<Leave>,
 }
 
@@ -146,6 +149,7 @@ impl Runner {
             #[cfg(not(windows))]
             files: Default::default(),
             occluded: false,
+            covered: false,
             leave: None,
         }
     }
@@ -264,6 +268,19 @@ impl Runner {
         // For whatever was called besides the `dispatch_app_*` methods, and
         // for timers that ran.
         viewport.flush_platform();
+        let resized =
+            (viewport.platform_mut::<WinitPlatform>()).and_then(|platform| platform.resized.take());
+        if let Some(size) = resized {
+            viewport.dispatch_app_event(&AppEvent::Resized {
+                width: size.width,
+                height: size.height,
+                scale: viewport.scale_factor(),
+            });
+        }
+        self.update_covered();
+        let Some(viewport) = self.viewport.as_mut() else {
+            return;
+        };
         #[cfg(windows)]
         if let Some(window) = &self.window
             && let Some(drag) =
@@ -281,7 +298,7 @@ impl Runner {
             performance.note_redraw(platform.redraw_wanted(), animating);
         }
         self.leave = platform.leave.take().or(self.leave);
-        if !self.occluded
+        if !self.covered
             && let Some(window) = &self.window
             && platform.take_redraw()
         {
@@ -294,7 +311,7 @@ impl Runner {
         event_loop: &ActiveEventLoop,
         owner: Option<&Window>,
     ) -> Result<WindowId, OsError> {
-        let attributes = config::attributes(&self.config, owner);
+        let attributes = config::attributes(event_loop, &self.config, owner);
         let window = Arc::new(event_loop.create_window(attributes)?);
         self.window = Some(window.clone());
         #[cfg(windows)]
@@ -309,10 +326,28 @@ impl Runner {
         Ok(window.id())
     }
 
-    fn bring_forward(&self) {
-        if let Some(window) = &self.window {
-            window.set_minimized(false);
-            window.focus_window();
+    fn bring_forward(&mut self) {
+        if let Some(platform) = self.platform() {
+            platform.bring_forward();
+        }
+        self.apply_requests();
+    }
+
+    fn platform(&mut self) -> Option<&mut WinitPlatform> {
+        self.viewport.as_mut()?.platform_mut()
+    }
+
+    /// Tell the app when the window goes out of sight or comes back.
+    fn update_covered(&mut self) {
+        let hidden = self.platform().is_some_and(|platform| platform.hidden);
+        let covered = self.occluded || hidden;
+        if std::mem::replace(&mut self.covered, covered) == covered {
+            return;
+        }
+        self.app_event(AppEvent::Occluded(covered));
+        // The system drops a redraw request while the window is hidden.
+        if !covered && let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 
@@ -344,12 +379,16 @@ impl Runner {
     /// Resize a window without borders by its edges. Returns whether that is
     /// what the event was for.
     fn handle_edge(&mut self, event: &WindowEvent) -> bool {
-        if self.config.app.decorations || !self.config.app.resizable {
+        if self.config.app.decorations {
             return false;
         }
         let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
             return false;
         };
+        if !window.is_resizable() {
+            self.edge = None;
+            return false;
+        }
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let held = viewport.pressed_pointer_buttons().next().is_some();
@@ -450,6 +489,9 @@ impl Runner {
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(platform) = self.platform() {
+                    platform.look_at_screens();
+                }
                 self.app_event(AppEvent::ScaleFactorChanged {
                     scale: scale_factor as f32,
                     suggested_size: None,
@@ -546,19 +588,12 @@ impl Runner {
                 self.render_once();
             }
             WindowEvent::Moved(pos) => {
-                self.app_event(AppEvent::Moved { x: pos.x, y: pos.y });
+                if let Some((x, y)) = self.platform().map(|platform| platform.moved(pos)) {
+                    self.app_event(AppEvent::Moved { x, y });
+                }
             }
             WindowEvent::Occluded(occluded) => {
-                let was_occluded = self.occluded;
                 self.occluded = occluded;
-                self.app_event(AppEvent::Occluded(occluded));
-                // Returning to foreground: any redraw the app requested
-                // while hidden was swallowed by the OS. Force one now.
-                if was_occluded && !occluded {
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
-                }
             }
             WindowEvent::ThemeChanged(theme) => {
                 if let Some(platform) = (self.viewport.as_mut())

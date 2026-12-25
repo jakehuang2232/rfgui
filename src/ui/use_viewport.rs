@@ -19,6 +19,7 @@
 use super::state::RuntimeId;
 use super::{DefaultShortcut, Menu};
 use crate::app::WindowMode;
+use crate::platform::WindowCommand;
 use crate::style::{Color, Cursor};
 
 /// Queued mutation to be applied to the live `Viewport` on the next
@@ -150,6 +151,12 @@ impl ViewportHandle {
 
     pub fn set_cursor(&self, cursor: Option<Cursor>) {
         self.owner.push(ViewportAction::SetCursor(cursor));
+    }
+
+    /// Ask something of the window, from a timer, a finished dialog or another
+    /// window. The host carries it out after the current event.
+    pub fn window_command(&self, command: WindowCommand) {
+        self.owner.push_window_command(command);
     }
 
     /// Wake the owning viewport and request a redraw. With an attached

@@ -740,7 +740,8 @@ impl EventViewport {
         self.push_action(EventCommand::KeyboardCapture(None));
     }
 
-    /// Queue a host-window lifecycle command (close / minimize / title…).
+    /// Ask something of the window of this element, such as to close, to move or
+    /// to change its size.
     pub fn window_command(&mut self, command: crate::platform::WindowCommand) {
         self.push_action(EventCommand::Window(command));
     }
@@ -759,12 +760,14 @@ impl EventViewport {
         &mut self,
         app: impl crate::app::App + 'static,
         config: crate::app::AppConfig,
-    ) {
+    ) -> crate::app::WindowRef {
+        let (window, app) = crate::app::WindowRef::link(app);
         let app = Box::new(app);
         self.push_action(EventCommand::OpenWindow(crate::platform::NewWindow {
             app,
             config,
         }));
+        window
     }
 
     /// Use what only the platform `T` offers, after the event. Does nothing

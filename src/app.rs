@@ -20,7 +20,9 @@ use crate::ui::{Menu, RsxNode};
 use crate::view::viewport::ViewportControl;
 
 mod window;
+mod window_ref;
 pub use window::{AppConfig, Launch, WindowIcon, WindowRelation};
+pub use window_ref::WindowRef;
 
 /// Light or dark, as the user set it for the system. Read it with
 /// [`use_platform`](crate::ui::use_platform). Apps typically use this to
@@ -72,7 +74,7 @@ pub enum AppEvent {
         scale: f32,
         suggested_size: Option<(u32, u32)>,
     },
-    /// Host window moved (top-left corner, physical pixels).
+    /// Host window moved. The top-left corner, as in [`AppConfig::position`].
     Moved {
         x: i32,
         y: i32,

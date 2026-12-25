@@ -1,18 +1,21 @@
 //! One native window with its delegate and content view.
+use super::app::activate;
 use super::appearance;
 use super::config::{TrafficLights, WindowConfigMacOS};
 use super::event::HostEvent;
 use super::menu;
 use super::native::{self, dialog_over, first_to_stay};
 use super::queue::{EventQueue, WindowHost};
+use super::screens::primary_height;
 use super::view::RfguiView;
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSFloatingWindowLevel, NSScreen, NSSystemColorsDidChangeNotification, NSWindow,
-    NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSFloatingWindowLevel,
+    NSNormalWindowLevel, NSSystemColorsDidChangeNotification, NSWindow, NSWindowDelegate,
+    NSWindowOcclusionState, NSWindowStyleMask, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -59,7 +62,7 @@ define_class!(
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, window: &NSWindow) -> bool {
             match first_to_stay(window) {
-                Some(stays) => stays.makeKeyAndOrderFront(None),
+                Some(stays) => native::show(&stays, true),
                 None => self.ivars().queue.request_close(),
             }
             // The loop shuts the host down before it closes the window.
@@ -151,12 +154,6 @@ define_class!(
     }
 );
 
-/// The first screen owns the global origin, at its bottom left corner.
-fn primary_height(mtm: MainThreadMarker) -> Option<f64> {
-    let primary = NSScreen::screens(mtm).firstObject()?;
-    Some(primary.frame().size.height)
-}
-
 impl Delegate {
     fn new(mtm: MainThreadMarker, state: DelegateState) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(state);
@@ -175,6 +172,12 @@ impl Delegate {
                 &this,
                 sel!(displayOptionsDidChange:),
                 Some(NSSystemColorsDidChangeNotification),
+                None,
+            );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &this,
+                sel!(displayOptionsDidChange:),
+                Some(NSApplicationDidChangeScreenParametersNotification),
                 None,
             );
         };
@@ -198,11 +201,7 @@ impl Delegate {
         };
         let frame = window.frame();
         let top = height - frame.origin.y - frame.size.height;
-        let scale = window.backingScaleFactor();
-        let position = (
-            (frame.origin.x * scale).round() as i32,
-            (top * scale).round() as i32,
-        );
+        let position = (frame.origin.x.round() as i32, top.round() as i32);
         if self.ivars().position.replace(Some(position)) != Some(position) {
             self.ivars().queue.push(HostEvent::Moved {
                 x: position.0,
@@ -325,12 +324,7 @@ impl MacWindow {
         // `Retained` owns the window. AppKit must not release it as well.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(&app.title));
-        if let Some(smallest) = app.min_size {
-            window.setContentMinSize(size(smallest));
-        }
-        if let Some(largest) = app.max_size {
-            window.setContentMaxSize(size(largest));
-        }
+        set_size_limits(&window, app.min_size, app.max_size);
         if app.always_on_top {
             window.setLevel(NSFloatingWindowLevel);
         }
@@ -393,8 +387,7 @@ impl MacWindow {
     /// AppKit then keeps this window above its owner.
     pub(super) fn join_owner(&self) {
         let Some(owner) = self.owner() else { return };
-        // SAFETY: both windows outlive the link, which `close` removes.
-        unsafe { (owner.window).addChildWindow_ordered(&self.window, NSWindowOrderingMode::Above) };
+        native::join(&self.window, &owner.window);
         if dialog_over(&owner.window).is_some() {
             owner.queue.push(HostEvent::PointerCancelled);
         }
@@ -414,12 +407,9 @@ impl MacWindow {
         }
     }
 
-    /// Show the window, because its app has something to ask.
+    /// Show the window, because its app has something to ask or wants it.
     pub(super) fn bring_forward(&self) {
-        if self.window.isMiniaturized() {
-            self.window.deminiaturize(None);
-        }
-        self.window.makeKeyAndOrderFront(None);
+        native::show(&self.window, true);
     }
 
     pub(super) fn close(&self) {
@@ -427,10 +417,7 @@ impl MacWindow {
         self.window.setDelegate(None);
         let was_key = self.window.isKeyWindow();
         menu::forget(&self.view);
-        let owner = self.window.parentWindow();
-        if let Some(owner) = &owner {
-            owner.removeChildWindow(&self.window);
-        }
+        let owner = native::leave(&self.window);
         self.window.close();
         if let Some(owner) = owner.filter(|_| was_key) {
             owner.makeKeyAndOrderFront(None);
@@ -482,6 +469,37 @@ impl MacWindow {
                 window.setTitle(&NSString::from_str(&title));
                 self.delegate.place_buttons();
             }
+            WindowCommand::SetSize(..) | WindowCommand::SetPosition(..) | WindowCommand::Center
+                if window.styleMask().contains(NSWindowStyleMask::FullScreen) => {}
+            WindowCommand::SetSize(width, height) => {
+                // AppKit itself would keep the bottom left corner in place.
+                let content = NSRect::new(NSPoint::ZERO, size((width, height)));
+                let size = window.frameRectForContentRect(content).size;
+                let before = window.frame();
+                let top = before.origin.y + before.size.height;
+                let corner = NSPoint::new(before.origin.x, top - size.height);
+                window.setFrame_display(NSRect::new(corner, size), true);
+            }
+            WindowCommand::SetSizeLimits { min, max } => set_size_limits(window, min, max),
+            WindowCommand::SetResizable(resizable) => {
+                let mut style = window.styleMask();
+                style.set(NSWindowStyleMask::Resizable, resizable);
+                window.setStyleMask(style);
+                self.delegate.place_buttons();
+            }
+            WindowCommand::SetPosition(x, y) => move_to(window, (x, y)),
+            WindowCommand::Center => window.center(),
+            WindowCommand::BringToFront => {
+                activate(&NSApplication::sharedApplication(window.mtm()));
+                self.bring_forward();
+            }
+            WindowCommand::SetVisible(true) => native::show(window, false),
+            WindowCommand::SetVisible(false) => native::hide(window),
+            WindowCommand::SetAlwaysOnTop(above) => window.setLevel(if above {
+                NSFloatingWindowLevel
+            } else {
+                NSNormalWindowLevel
+            }),
             WindowCommand::StartMove => {
                 if let Some(press) = self.view.take_press() {
                     window.performWindowDragWithEvent(&press);
@@ -511,16 +529,25 @@ fn later(object: &NSObject, method: Sel) {
     };
 }
 
+fn set_size_limits(window: &NSWindow, min: Option<(u32, u32)>, max: Option<(u32, u32)>) {
+    window.setContentMinSize(min.map_or(NSSize::ZERO, size));
+    window.setContentMaxSize(max.map_or(NSSize::new(f64::MAX, f64::MAX), size));
+}
+
+fn move_to(window: &NSWindow, (x, y): (i32, i32)) {
+    if let Some(height) = primary_height(window.mtm()) {
+        window.setFrameTopLeftPoint(NSPoint::new(x.into(), height - f64::from(y)));
+    }
+}
+
 fn place(
     window: &NSWindow,
     position: Option<(i32, i32)>,
     opener: Option<&Rc<MacWindow>>,
     over: bool,
 ) {
-    let height = primary_height(window.mtm());
-    if let (Some((x, y)), Some(height)) = (position, height) {
-        window.setFrameTopLeftPoint(NSPoint::new(x.into(), height - f64::from(y)));
-        return;
+    if let Some(position) = position {
+        return move_to(window, position);
     }
     let Some(opener) = opener else {
         return window.center();

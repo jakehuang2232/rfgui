@@ -110,7 +110,7 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 
 | 類別 | 內容 | 平台要做的事 | 元件怎麼讀 |
 | --- | --- | --- | --- |
-| 系統設定 | 深淺色、強調色、高對比、減少動態效果、語言、能不能開新視窗、系統是否顯示選單列 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
+| 系統設定 | 深淺色、強調色、高對比、減少動態效果、語言、螢幕清單、能不能開新視窗、系統是否顯示選單列 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
 | 視窗狀態 | 大小、縮放、焦點、最小化／最大化／全螢幕 | 用 `dispatch_app_event` 依發生順序通知 | `use_viewport()` 的 `size()`、`scale_factor()`、`is_focused()`、`window_mode()` |
 
 - `info()` 每幀都會被呼叫，所以平台要先把值存好，不要每次重新查詢系統。
@@ -125,6 +125,15 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 | Windows | 有 | 有 | 有 | 有 | 深淺色立刻更新，其他等視窗再次取得焦點 |
 | Linux、BSD | 桌面的設定入口（`org.freedesktop.portal.Settings`）有提供才有，用 `dbus-send` 讀取 | 同左 | 看 `LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG` | 有。Wayland 不提供最小化狀態 | 視窗再次取得焦點時更新 |
 | 瀏覽器 | 有 | 沒有 | 有 | 只分一般與全螢幕 | 立刻更新 |
+
+螢幕清單 `screens` 是 [`Screen`](mod.rs) 的列表，主螢幕排第一，內容是名稱、範圍、扣掉選單列與工作列的可用範圍、縮放比例。
+
+| 系統 | 螢幕清單 | 可用範圍 | 何時更新 |
+| --- | --- | --- | --- |
+| macOS | 有 | 有 | 立刻 |
+| Windows | 有 | 有 | 視窗取得焦點、移動或改變縮放時。winit 不通知螢幕變更 |
+| Linux、BSD | 有 | 沒有，與整個螢幕相同 | 同 Windows |
+| 瀏覽器 | 空的 | | |
 
 語言依使用者偏好的順序排列，格式像 `zh-TW`。讀不到的項目維持預設值，強調色為 `None`。
 
@@ -257,6 +266,41 @@ event.meta.viewport().with_platform(|mac: &mut PlatformMacOS| {
 | `Dialog` | 同上，主視窗不接受操作 | 同上，主視窗不接受操作 | 主視窗的內容不接受操作，標題列仍可使用 |
 
 使用者關閉主視窗時，也會詢問附屬視窗的 App，任何一個拒絕就全部留下。
+
+### 控制視窗
+
+對視窗的要求都是 `WindowCommand`，事件處理完才執行。
+
+| 對象 | 寫法 |
+| --- | --- |
+| 元件所在的視窗，在事件裡 | `event.meta.viewport().window_command(..)` |
+| 同一個視窗，在計時器或非同步結果裡 | 先取得 `use_viewport()`，再呼叫它的 `window_command(..)` |
+| `App` 的視窗 | `ctx.viewport.window_command(..)` |
+| 自己開的另一個視窗 | `open_window` 回傳的 `WindowRef`，呼叫 `command(..)` |
+| 開啟自己的那個視窗 | 開啟時把 `use_viewport()` 的結果交給新的 App |
+
+```rust,ignore
+let palette = use_state(|| None::<WindowRef>);
+let toggle = move |event: &mut ClickEvent| match palette.get().filter(WindowRef::is_open) {
+    Some(window) => window.command(WindowCommand::BringToFront),
+    None => palette.set(Some(event.meta.viewport().open_window(Palette, config()))),
+};
+```
+
+- `WindowRef` 不會讓視窗一直開著。視窗關閉後 `is_open()` 回傳 `false`，再送指令不會有作用。
+- 程式啟動時的視窗用 `WindowRef::link(app)` 取得，再把回傳的 App 交給 `run_windows`。
+- 位置和大小都是邏輯像素。所有螢幕在同一個平面上，主螢幕的左上角是原點。`AppConfig::position`、`SetPosition`、`AppEvent::Moved` 和 `Screen` 使用相同座標，可以直接存下來還原。
+- Windows 與 X11 的系統座標是實體像素。平台依每個螢幕的縮放換算，讓相鄰的螢幕仍然相鄰、不重疊。
+
+| 指令 | 差異 |
+| --- | --- |
+| `SetSize`、`SetPosition`、`Center` | 全螢幕時沒有作用。改變大小時左上角不動 |
+| `SetPosition`、`Center`、`SetVisible`、`SetAlwaysOnTop` | Wayland 不允許 |
+| `BringToFront` | 也會顯示隱藏或最小化的視窗。使用者正在用其他程式時，有些系統只會在工作列提示 |
+| `SetVisible(false)` | App 繼續執行，不再繪製，收到 `AppEvent::Occluded(true)`。macOS 上所有視窗都隱藏時，點 Dock 圖示會重新顯示最前面的視窗 |
+| 瀏覽器 | 只有 `SetTitle` 和 `SetFullscreen` 有作用 |
+
+完整寫法見 [window_control](../../examples/examples/window_control.rs)。
 
 沒有邊框的視窗（`decorations: false`）仍可從邊緣調整大小。標題列用元件庫的 `TitleBar` 包住要當成標題列的內容，可以拖動視窗與雙擊縮放，裡面的按鈕照常使用。自己做時送出 `WindowCommand::StartMove` 和 `WindowCommand::TitleBarDoubleClick`。
 

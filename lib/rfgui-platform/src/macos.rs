@@ -23,6 +23,7 @@ mod open;
 mod panic;
 mod platform;
 mod queue;
+mod screens;
 mod view;
 mod window;
 
