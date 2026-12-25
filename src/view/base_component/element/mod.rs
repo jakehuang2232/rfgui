@@ -37,8 +37,8 @@ use crate::view::inline_formatting_context::{
     InlineIfcAtomicMeasureConstraints, InlineIfcAtomicSizingRules, InlineIfcCacheKey,
     InlineIfcDecorationBoxInsets, InlineIfcDistributedElementPackages,
     InlineIfcElementDecorationDrawRectPackage, InlineIfcElementDecorationDrawRectStyle,
-    InlineIfcElementDecorationPackageSource, InlineIfcElementRootCandidate,
-    InlineIfcElementRootCandidateCache, InlineIfcElementRootSource,
+    InlineIfcElementDecorationPackageSource, InlineIfcElementPackageDistributionInput,
+    InlineIfcElementRootCandidate, InlineIfcElementRootCandidateCache, InlineIfcElementRootSource,
     InlineIfcElementRootSourceBuilder, InlineIfcIntrinsicSize, InlineIfcItem,
     InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcPercentBase, InlineIfcSize,
     InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle,
@@ -3554,6 +3554,10 @@ struct ElementInlineIfcPendingPlan {
     /// different final place-time inner width, so the consumer must not
     /// substitute that later value.
     inner_width: f32,
+    /// See `InlineFormattingContext::line_stays_from_width`.
+    line_stays_from_width: Option<f32>,
+    /// What the plan was built from besides `cache_key`.
+    package_distribution: InlineIfcElementPackageDistributionInput,
     plan: Vec<InlineIfcNodeInstallOp>,
 }
 
@@ -3569,6 +3573,8 @@ struct ElementInlineIfcRootInstall {
     content_size: (f32, f32),
     /// Inner width that produced `cache_key` and the install plan.
     build_inner_width: f32,
+    /// See `InlineFormattingContext::line_stays_from_width`.
+    line_stays_from_width: Option<f32>,
     /// Place-time inner width to which this plan was last applied. Auto roots
     /// can settle to a different width than their shaping constraint.
     applied_inner_width: f32,
@@ -5157,91 +5163,103 @@ impl Element {
         //    changed. This is what makes dragging a window cheap.
         // 3. Otherwise (first install, or structural/paint change without a
         //    measure): shape from scratch.
-        let (cache_key, children_snapshot, content_size, plan_inner_width, plan) =
-            if let Some(pending) = self.take_inline_ifc_pending() {
-                // Measure may run several times before place; only the plan
-                // place installs is final.
-                self.inline_ifc_site_mut()
-                    .cache
-                    .release_derived_caches(&pending.cache_key);
-                (
-                    pending.cache_key,
-                    pending.children_snapshot,
-                    pending.content_size,
-                    pending.inner_width,
-                    pending.plan,
-                )
-            } else if let Some(install) = self.take_inline_ifc_install() {
-                let viewport_unchanged = install.viewport_width == placement.viewport_width
-                    && install.viewport_height == placement.viewport_height;
-                let applied_width_unchanged =
-                    install.applied_inner_width.to_bits() == inner_width.to_bits();
-                with_layout_place_profile(|p| {
-                    p.ifc_rebuild_paint_dirty += usize::from(!paint_clean);
-                    p.ifc_rebuild_children_changed +=
-                        usize::from(install.children_snapshot != self.children);
-                    p.ifc_rebuild_viewport_changed += usize::from(!viewport_unchanged);
-                    p.ifc_rebuild_width_changed += usize::from(!applied_width_unchanged);
+        let (
+            cache_key,
+            children_snapshot,
+            content_size,
+            plan_inner_width,
+            line_stays_from_width,
+            plan,
+        ) = if let Some(pending) = self.take_inline_ifc_pending() {
+            // Measure may run several times before place; only the plan
+            // place installs is final.
+            self.inline_ifc_site_mut()
+                .cache
+                .release_derived_caches(&pending.cache_key);
+            (
+                pending.cache_key,
+                pending.children_snapshot,
+                pending.content_size,
+                pending.inner_width,
+                pending.line_stays_from_width,
+                pending.plan,
+            )
+        } else if let Some(install) = self.take_inline_ifc_install() {
+            let viewport_unchanged = install.viewport_width == placement.viewport_width
+                && install.viewport_height == placement.viewport_height;
+            let applied_width_unchanged =
+                install.applied_inner_width.to_bits() == inner_width.to_bits();
+            with_layout_place_profile(|p| {
+                p.ifc_rebuild_paint_dirty += usize::from(!paint_clean);
+                p.ifc_rebuild_children_changed +=
+                    usize::from(install.children_snapshot != self.children);
+                p.ifc_rebuild_viewport_changed += usize::from(!viewport_unchanged);
+                p.ifc_rebuild_width_changed += usize::from(!applied_width_unchanged);
+            });
+            if install.children_snapshot == self.children
+                && viewport_unchanged
+                && applied_width_unchanged
+                && paint_clean
+            {
+                with_layout_place_profile(|profile| {
+                    profile.inline_ifc_root_install_reuse_calls += 1;
                 });
-                if install.children_snapshot == self.children
-                    && viewport_unchanged
-                    && applied_width_unchanged
-                    && paint_clean
-                {
-                    with_layout_place_profile(|profile| {
-                        profile.inline_ifc_root_install_reuse_calls += 1;
-                    });
-                    self.reapply_inline_ifc_install(arena, install, placement);
+                self.reapply_inline_ifc_install(arena, install, placement);
+                return;
+            }
+            // A paint-only wake-up must rebuild packages against the
+            // exact width that produced the live shaping/cache key.
+            // Auto roots can settle to a different final place-time
+            // width; adopting that width here would silently re-shape
+            // and then make each paint-only frame the next authority.
+            let rebuild_inner_width = if install.children_snapshot == self.children
+                && viewport_unchanged
+                && applied_width_unchanged
+            {
+                install.build_inner_width
+            } else {
+                inner_width
+            };
+            // Children or paint inputs changed without a measure pass:
+            // fall through to a full reshape, clearing the stale install
+            // first.
+            for &node_key in &install.installed_nodes {
+                clear_inline_ifc_node_install(arena, node_key);
+            }
+            match self.compute_inline_ifc_plan(
+                arena,
+                rebuild_inner_width,
+                placement.viewport_width,
+                placement.viewport_height,
+                Some(&install),
+            ) {
+                Some((cache_key, children, content_size, stays, plan)) => (
+                    cache_key,
+                    children,
+                    content_size,
+                    rebuild_inner_width,
+                    stays,
+                    plan,
+                ),
+                None => {
+                    self.dirty_flags = self.dirty_flags.union(DirtyPassMask::PAINT);
                     return;
                 }
-                // A paint-only wake-up must rebuild packages against the
-                // exact width that produced the live shaping/cache key.
-                // Auto roots can settle to a different final place-time
-                // width; adopting that width here would silently re-shape
-                // and then make each paint-only frame the next authority.
-                let rebuild_inner_width = if install.children_snapshot == self.children
-                    && viewport_unchanged
-                    && applied_width_unchanged
-                {
-                    install.build_inner_width
-                } else {
-                    inner_width
-                };
-                // Children or paint inputs changed without a measure pass:
-                // fall through to a full reshape, clearing the stale install
-                // first.
-                for &node_key in &install.installed_nodes {
-                    clear_inline_ifc_node_install(arena, node_key);
+            }
+        } else {
+            match self.compute_inline_ifc_plan(
+                arena,
+                inner_width,
+                placement.viewport_width,
+                placement.viewport_height,
+                None,
+            ) {
+                Some((cache_key, children, content_size, stays, plan)) => {
+                    (cache_key, children, content_size, inner_width, stays, plan)
                 }
-                match self.compute_inline_ifc_plan(
-                    arena,
-                    rebuild_inner_width,
-                    placement.viewport_width,
-                    placement.viewport_height,
-                    Some(&install),
-                ) {
-                    Some((cache_key, children, content_size, plan)) => {
-                        (cache_key, children, content_size, rebuild_inner_width, plan)
-                    }
-                    None => {
-                        self.dirty_flags = self.dirty_flags.union(DirtyPassMask::PAINT);
-                        return;
-                    }
-                }
-            } else {
-                match self.compute_inline_ifc_plan(
-                    arena,
-                    inner_width,
-                    placement.viewport_width,
-                    placement.viewport_height,
-                    None,
-                ) {
-                    Some((cache_key, children, content_size, plan)) => {
-                        (cache_key, children, content_size, inner_width, plan)
-                    }
-                    None => return,
-                }
-            };
+                None => return,
+            }
+        };
 
         let previously_installed: Vec<NodeKey> = self
             .take_inline_ifc_install()
@@ -5262,6 +5280,7 @@ impl Element {
             children_snapshot,
             content_size,
             build_inner_width: plan_inner_width,
+            line_stays_from_width,
             applied_inner_width: inner_width,
             viewport_width: placement.viewport_width,
             viewport_height: placement.viewport_height,
@@ -5365,6 +5384,7 @@ impl Element {
         InlineIfcCacheKey,
         Vec<NodeKey>,
         (f32, f32),
+        Option<f32>,
         Vec<InlineIfcNodeInstallOp>,
     )> {
         let root_key = arena.find_by_stable_id(self.stable_id())?;
@@ -5387,6 +5407,7 @@ impl Element {
                     cache_key,
                     self.children.clone(),
                     installed.content_size,
+                    installed.line_stays_from_width,
                     plan,
                 ));
             }
@@ -5410,6 +5431,9 @@ impl Element {
         )?;
         let content_size = geometry.content_size;
         let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
+        let line_stays_from_width = self
+            .inline_ifc_context(&candidate.cache_key)?
+            .line_stays_from_width();
         self.inline_ifc_site_mut()
             .cache
             .release_derived_caches(&candidate.cache_key);
@@ -5417,6 +5441,7 @@ impl Element {
             candidate.cache_key,
             self.children.clone(),
             content_size,
+            line_stays_from_width,
             plan,
         ))
     }
@@ -5746,6 +5771,32 @@ impl Element {
             self.drop_inline_ifc_pending();
             return None;
         };
+        // A flex container tries an auto root and settles it at another
+        // width. Mostly it is one line that fits both.
+        let line_stays = |from: Option<f32>, cache_key: &InlineIfcCacheKey| {
+            from.is_some_and(|from| from <= inner_width)
+                && collected.root_source.matches_but_for_width(cache_key)
+        };
+        let pending =
+            (self.inline_ifc_layout_call_site.as_ref()).and_then(|site| site.pending.as_deref());
+        if let Some(pending) = pending
+            && line_stays(pending.line_stays_from_width, &pending.cache_key)
+            && pending.children_snapshot == self.children
+            && pending.package_distribution == collected.root_source.package_distribution
+        {
+            with_layout_place_profile(|p| p.ifc_measure_shortcircuit += 1);
+            return Some(pending.content_size);
+        }
+        if let Some(install) = self.inline_ifc_install()
+            && !paint_dirty
+            && line_stays(install.line_stays_from_width, &install.cache_key)
+            && install.children_snapshot == self.children
+        {
+            let content_size = install.content_size;
+            self.drop_inline_ifc_pending();
+            with_layout_place_profile(|p| p.ifc_measure_shortcircuit += 1);
+            return Some(content_size);
+        }
         let candidate = profile_layout_place_time(LayoutPlaceTiming::InlineIfcCandidate, || {
             self.inline_ifc_site_mut()
                 .cache
@@ -5786,11 +5837,16 @@ impl Element {
         // reuses this shaping instead of redoing collect + geometry.
         let content_size = geometry.content_size;
         let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
+        let line_stays_from_width = self
+            .inline_ifc_context(&candidate.cache_key)
+            .and_then(InlineFormattingContext::line_stays_from_width);
         self.inline_ifc_site_mut().pending = Some(Box::new(ElementInlineIfcPendingPlan {
             cache_key: candidate.cache_key,
             children_snapshot: self.children.clone(),
             content_size,
             inner_width,
+            line_stays_from_width,
+            package_distribution: collected.root_source.package_distribution,
             plan,
         }));
         Some(content_size)

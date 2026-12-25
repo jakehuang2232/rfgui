@@ -31,4 +31,4 @@ pub use policy::{
 };
 
 pub use types::ContentWidths;
-pub(crate) use types::{FlexLayoutInfo, LayoutState};
+pub(crate) use types::{FlexLayoutInfo, LayoutState, LineSizes};

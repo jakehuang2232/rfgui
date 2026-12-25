@@ -79,8 +79,8 @@ impl Layoutable for TextArea {
                     [0.0; 2],
                     FlexLayoutInfo {
                         lines: Vec::new(),
-                        line_main_sum: Vec::new(),
-                        line_cross_max: Vec::new(),
+                        line_main_sum: Default::default(),
+                        line_cross_max: Default::default(),
                         total_main: 0.0,
                         total_cross: 0.0,
                     },

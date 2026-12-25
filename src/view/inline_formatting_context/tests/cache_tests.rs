@@ -21,7 +21,7 @@ fn cache_evicts_coldest_entries_beyond_capacity() {
     let mut cache = InlineIfcCache::new();
     for width in [100.0_f32, 120.0, 140.0, 160.0, 180.0, 200.0] {
         let update = cache.update_with_options(
-            plain_text_input("evict me"),
+            &plain_text_input("evict me"),
             InlineIfcLayoutOptions::new(Some(width), true),
         );
         assert!(update.rebuilt, "distinct widths must reshape");
@@ -49,23 +49,19 @@ fn cache_drops_derived_data_from_cold_entries() {
     let first_options = InlineIfcLayoutOptions::new(Some(100.0), true);
     let first_key =
         plain_text_input("cold derived data").cache_key_with_layout_options(first_options);
-    let _ = cache.update_with_options(plain_text_input("cold derived data"), first_options);
-    let first_shape_key = InlineIfcShapeCacheKey::from_cache_key(&first_key);
-    let first = cache.entries.get(&first_shape_key).expect("first shape");
+    let _ = cache.update_with_options(&plain_text_input("cold derived data"), first_options);
+    let first = &cache.entries[cache.position(&first_key).expect("first shape")];
     let _ = first.context.glyph_items_ref();
     let _ = first.context.caret_geometry_for_byte(1, InlineIfcCaretAffinity::Downstream);
     assert!(first.context.glyph_items_cache.get().is_some());
     assert!(first.context.caret_index_cache.get().is_some());
 
     let _ = cache.update_with_options(
-        plain_text_input("cold derived data"),
+        &plain_text_input("cold derived data"),
         InlineIfcLayoutOptions::new(Some(200.0), true),
     );
 
-    let first = cache
-        .entries
-        .get(&first_shape_key)
-        .expect("retained cold shape");
+    let first = &cache.entries[cache.position(&first_key).expect("retained cold shape")];
     assert!(first.context.glyph_items_cache.get().is_none());
     assert!(first.context.caret_index_cache.get().is_none());
 }
@@ -239,7 +235,7 @@ fn cache_lookup_treats_brush_only_change_as_repaint_only() {
     let InlineIfcCacheLookup::RepaintOnly(entry) = cache.lookup_input(&next) else {
         panic!("brush-only change should keep shape cache reusable");
     };
-    let entry_shape_key = InlineIfcShapeCacheKey::from_cache_key(entry.cache_key());
+    let entry_shape_key = entry.cache_key();
     assert_eq!(entry_shape_key.content, next_key.content);
     assert_eq!(entry_shape_key.layout, next_key.layout);
     assert_eq!(entry.cache_key(), &previous_key);
@@ -353,7 +349,7 @@ fn cache_update_repaints_brush_only_change_and_refreshes_entry_key() {
         let update = cache.update(next.clone());
         assert_eq!(update.invalidation, InlineIfcInvalidation::RepaintOnly);
         assert!(update.rebuilt);
-        let entry_shape_key = InlineIfcShapeCacheKey::from_cache_key(update.entry.cache_key());
+        let entry_shape_key = update.entry.cache_key();
         assert_eq!(entry_shape_key.content, next_key.content);
         assert_eq!(entry_shape_key.layout, next_key.layout);
         assert_eq!(update.entry.cache_key(), &next_key);

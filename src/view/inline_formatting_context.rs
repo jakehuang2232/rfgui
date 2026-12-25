@@ -538,21 +538,6 @@ impl InlineIfcCacheKey {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct InlineIfcShapeCacheKey {
-    pub(crate) content: InlineIfcContentKey,
-    pub(crate) layout: InlineIfcLayoutKey,
-}
-
-impl InlineIfcShapeCacheKey {
-    fn from_cache_key(cache_key: &InlineIfcCacheKey) -> Self {
-        Self {
-            content: cache_key.content.clone(),
-            layout: cache_key.layout,
-        }
-    }
-}
-
 pub(crate) enum InlineIfcCacheLookup<'a> {
     Reuse(&'a InlineIfcCachedEntry),
     RepaintOnly(&'a InlineIfcCachedEntry),
@@ -569,10 +554,9 @@ impl<'a> InlineIfcCacheLookup<'a> {
 }
 
 pub(crate) struct InlineIfcCachedEntry {
-    /// Boxed: a hash table keeps several empty slots per entry, and a
-    /// context is close to a kilobyte.
+    /// Boxed: a context is close to a kilobyte, and the list of them may
+    /// have room to spare.
     context: Box<InlineFormattingContext>,
-    access_generation: u64,
 }
 
 impl InlineIfcCachedEntry {
@@ -593,16 +577,13 @@ pub(crate) struct InlineIfcCacheUpdate<'a> {
 
 #[derive(Default)]
 pub(crate) struct InlineIfcCache {
-    entries: HashMap<InlineIfcShapeCacheKey, InlineIfcCachedEntry>,
-    // Access-generation LRU bookkeeping: shaped contexts are heavy
-    // (parley layout + memoized glyph/snapshot vectors), and resize drags
-    // mint a new shape key per width — without eviction the map grows
-    // without bound for the lifetime of the owning element.
-    access_generation: u64,
+    /// The one used last is at the end. One per content and layout.
+    entries: Vec<InlineIfcCachedEntry>,
 }
 
-/// Retained shaped contexts per cache. Two would cover current+pending;
-/// a little headroom keeps width jitter (resize back-and-forth) warm.
+/// Retained shaped contexts per cache. They are heavy (parley layout and
+/// memoized glyph and snapshot vectors), and a resize drag shapes for a new
+/// width each frame. Two would cover current+pending; a little headroom keeps width jitter (resize back-and-forth) warm.
 const INLINE_IFC_CACHE_MAX_ENTRIES: usize = 4;
 
 impl InlineIfcCache {
@@ -610,44 +591,55 @@ impl InlineIfcCache {
         Self::default()
     }
 
-    fn touch(&mut self, shape_key: &InlineIfcShapeCacheKey) {
-        self.access_generation += 1;
-        if let Some(entry) = self.entries.get_mut(shape_key) {
-            entry.access_generation = self.access_generation;
+    /// Few entries: comparing them borrows the key, which hashing it as the
+    /// key of a map would copy with all of its text.
+    fn position(&self, cache_key: &InlineIfcCacheKey) -> Option<usize> {
+        (self.entries.iter()).position(|entry| {
+            let shaped = entry.cache_key();
+            shaped.layout == cache_key.layout && shaped.content == cache_key.content
+        })
+    }
+
+    /// Makes the entry at `index` the one used last, and the only one with
+    /// derived data.
+    fn use_entry(&mut self, index: usize) {
+        self.entries[index..].rotate_left(1);
+        if let Some((_, cold)) = self.entries.split_last_mut() {
+            for entry in cold {
+                entry.context.clear_derived_caches();
+            }
         }
     }
 
-    fn evict_to_capacity(&mut self, keep: &InlineIfcShapeCacheKey) {
-        while self.entries.len() > INLINE_IFC_CACHE_MAX_ENTRIES {
-            let Some(coldest) = self
-                .entries
-                .iter()
-                .filter(|(key, _)| *key != keep)
-                .min_by_key(|(_, entry)| entry.access_generation)
-                .map(|(key, _)| key.clone())
-            else {
-                return;
-            };
-            self.entries.remove(&coldest);
+    /// Adds `context` as the entry used last. Replaces the one of the same
+    /// content and layout.
+    fn insert(&mut self, context: InlineFormattingContext) -> &InlineIfcCachedEntry {
+        let context = Box::new(context);
+        match self.position(context.cache_key()) {
+            Some(index) => {
+                self.entries[index].context = context;
+                self.use_entry(index);
+            }
+            None => {
+                if self.entries.len() == INLINE_IFC_CACHE_MAX_ENTRIES {
+                    self.entries.remove(0);
+                }
+                // Most roots only ever have one.
+                if self.entries.is_empty() {
+                    self.entries.reserve_exact(1);
+                }
+                self.entries.push(InlineIfcCachedEntry { context });
+                self.use_entry(self.entries.len() - 1);
+            }
         }
+        &self.entries[self.entries.len() - 1]
     }
 
     /// Drops the memoized derivations of the context `cache_key` names.
     /// The context rebuilds them if it is asked again.
     pub(crate) fn release_derived_caches(&mut self, cache_key: &InlineIfcCacheKey) {
-        if let Some(entry) = self.entries.iter_mut().find_map(|(shape, entry)| {
-            (shape.layout == cache_key.layout && shape.content == cache_key.content)
-                .then_some(entry)
-        }) {
-            entry.context.clear_derived_caches();
-        }
-    }
-
-    fn slim_cold_entries(&mut self, keep: &InlineIfcShapeCacheKey) {
-        for (key, entry) in &mut self.entries {
-            if key != keep {
-                entry.context.clear_derived_caches();
-            }
+        if let Some(index) = self.position(cache_key) {
+            self.entries[index].context.clear_derived_caches();
         }
     }
 
@@ -657,19 +649,12 @@ impl InlineIfcCache {
     }
 
     pub(crate) fn lookup_key(&self, cache_key: &InlineIfcCacheKey) -> InlineIfcCacheLookup<'_> {
-        // At most four resident shapes: compare borrowed exact keys instead
-        // of allocating/cloning the complete content and hashing it for every
-        // paint witness. Eviction still owns the entries; no stale handle or
-        // extra strong reference can keep an evicted context alive.
-        let Some(entry) = self.entries.iter().find_map(|(shape, entry)| {
-            (shape.layout == cache_key.layout && shape.content == cache_key.content)
-                .then_some(entry)
-        }) else {
+        let Some(index) = self.position(cache_key) else {
             return InlineIfcCacheLookup::Miss {
                 invalidation: InlineIfcInvalidation::Reshape,
             };
         };
-
+        let entry = &self.entries[index];
         match cache_key.invalidation_from(entry.cache_key()) {
             InlineIfcInvalidation::Reuse => InlineIfcCacheLookup::Reuse(entry),
             InlineIfcInvalidation::RepaintOnly => InlineIfcCacheLookup::RepaintOnly(entry),
@@ -680,88 +665,51 @@ impl InlineIfcCache {
     }
 
     pub(crate) fn put(&mut self, input: InlineIfcInput) -> &InlineIfcCachedEntry {
-        let context = InlineFormattingContext::build(input);
-        let shape_key = InlineIfcShapeCacheKey::from_cache_key(context.cache_key());
-        self.entries.insert(
-            shape_key.clone(),
-            InlineIfcCachedEntry {
-                context: Box::new(context),
-                access_generation: 0,
-            },
-        );
-        self.touch(&shape_key);
-        self.evict_to_capacity(&shape_key);
-        self.slim_cold_entries(&shape_key);
-        self.entries
-            .get(&shape_key)
-            .expect("inserted IFC cache entry should be available")
+        self.insert(InlineFormattingContext::build(input))
     }
 
     pub(crate) fn update(&mut self, input: InlineIfcInput) -> InlineIfcCacheUpdate<'_> {
         let layout_options = InlineIfcLayoutOptions::from_input(&input);
-        self.update_with_options(input, layout_options)
+        self.update_with_options(&input, layout_options)
     }
 
     pub(crate) fn update_with_options(
         &mut self,
-        input: InlineIfcInput,
+        input: &InlineIfcInput,
         layout_options: InlineIfcLayoutOptions,
     ) -> InlineIfcCacheUpdate<'_> {
         let cache_key = input.cache_key_with_layout_options(layout_options);
-        let shape_key = InlineIfcShapeCacheKey::from_cache_key(&cache_key);
-        let invalidation = self
-            .entries
-            .get(&shape_key)
-            .map(|entry| cache_key.invalidation_from(entry.cache_key()))
-            .unwrap_or(InlineIfcInvalidation::Reshape);
+        let same_shape = self.position(&cache_key);
+        let invalidation = same_shape.map_or(InlineIfcInvalidation::Reshape, |index| {
+            cache_key.invalidation_from(self.entries[index].cache_key())
+        });
 
-        if invalidation == InlineIfcInvalidation::Reuse {
-            self.touch(&shape_key);
-            self.slim_cold_entries(&shape_key);
-            let entry = self
-                .entries
-                .get(&shape_key)
-                .expect("reused IFC cache entry should be available");
+        if let Some(index) = same_shape
+            && invalidation == InlineIfcInvalidation::Reuse
+        {
+            self.use_entry(index);
             return InlineIfcCacheUpdate {
                 invalidation,
-                entry,
+                entry: &self.entries[self.entries.len() - 1],
                 rebuilt: false,
             };
         }
 
         // Width, alignment and paint changes need no new font matching and
         // shaping. A paint-only change reuses its own entry's line breaks.
-        let context = self
-            .entries
-            .get(&shape_key)
-            .or_else(|| {
-                self.entries
-                    .values()
-                    .find(|entry| entry.context.can_reflow(&cache_key))
-            })
-            .map(|entry| entry.context.reflow(&input, cache_key, layout_options))
-            .unwrap_or_else(|| InlineFormattingContext::build_with_options(input, layout_options));
-        let shape_key = InlineIfcShapeCacheKey::from_cache_key(context.cache_key());
-        self.entries.insert(
-            shape_key.clone(),
-            InlineIfcCachedEntry {
-                context: Box::new(context),
-                access_generation: 0,
-            },
-        );
-        self.touch(&shape_key);
-        self.evict_to_capacity(&shape_key);
-        self.slim_cold_entries(&shape_key);
-        let entry = self
-            .entries
-            .get(&shape_key)
-            .expect("updated IFC cache entry should be available");
+        let shaped = same_shape
+            .map(|index| &self.entries[index])
+            .or_else(|| (self.entries.iter()).find(|entry| entry.context.can_reflow(&cache_key)));
+        let context = match shaped {
+            Some(entry) => entry.context.reflow(input, cache_key, layout_options),
+            None => InlineFormattingContext::build_for_key(input, cache_key, layout_options),
+        };
 
         // RepaintOnly keeps the shaping but still yields a new context: its
         // derived glyph and paint data carry colors.
         InlineIfcCacheUpdate {
             invalidation,
-            entry,
+            entry: self.insert(context),
             rebuilt: true,
         }
     }
@@ -1208,11 +1156,16 @@ impl InlineIfcElementRootSource {
             .cache_key_with_layout_options(self.layout_options)
     }
 
-    /// Compare the live collector input without constructing a second owned
-    /// content/paint tree. Scalar normalization is shared with key creation;
-    /// sources, item order, inherited styles and every child remain observable.
-    pub(crate) fn matches_cache_key(&self, key: &InlineIfcCacheKey) -> bool {
-        InlineIfcLayoutKey::from_options(self.layout_options) == key.layout
+    /// Whether `key` is that of this source but for its width. Compares the
+    /// live collector input without constructing a second owned content/paint
+    /// tree. Scalar normalization is shared with key creation; sources, item
+    /// order, inherited styles and every child remain observable.
+    pub(crate) fn matches_but_for_width(&self, key: &InlineIfcCacheKey) -> bool {
+        let layout = InlineIfcLayoutKey {
+            max_width_bits: key.layout.max_width_bits,
+            ..InlineIfcLayoutKey::from_options(self.layout_options)
+        };
+        layout == key.layout
             && cache_key_matches::items_match(
                 &self.input.items,
                 &self.input.default_style,
@@ -1337,7 +1290,7 @@ impl InlineIfcElementRootCandidateCache {
     ) -> InlineIfcElementRootCandidate {
         let update = self
             .cache
-            .update_with_options(source.input.clone(), source.layout_options);
+            .update_with_options(&source.input, source.layout_options);
         let cache_key = update.entry.cache_key().clone();
         let package_distributor = update
             .entry
@@ -1383,13 +1336,9 @@ impl InlineIfcElementRootCandidateCache {
         source: InlineIfcSourceId,
         duplicate: bool,
     ) {
-        let shape_key = InlineIfcShapeCacheKey::from_cache_key(cache_key);
-        let context = &mut self
-            .cache
-            .entries
-            .get_mut(&shape_key)
-            .expect("test fixture must retain the current IFC context")
-            .context;
+        let index = (self.cache.position(cache_key))
+            .expect("test fixture must retain the current IFC context");
+        let context = &mut self.cache.entries[index].context;
         if duplicate {
             let replacement = context
                 .shaped_mut_for_test()
@@ -1905,6 +1854,19 @@ impl InlineFormattingContext {
         self.layout.len() == 1
     }
 
+    /// The width from which on laying this out again changes nothing that an
+    /// inline root reads: it holds one left-aligned line, which that much
+    /// room fits. `None` if another width may change more.
+    pub(crate) fn line_stays_from_width(&self) -> Option<f32> {
+        if !self.has_one_line() || self.cache_key.layout.align != InlineIfcAlignment::Left {
+            return None;
+        }
+        // A text without an extent is as wide as the room of its line.
+        let has_extent = |extent: &InlineIfcCaretExtent| extent.first_x != extent.last_x;
+        self.caret_extents().iter().all(has_extent).then_some(())?;
+        Some(self.layout.get(0)?.metrics().advance)
+    }
+
     /// This context, one left-aligned line laid out without a width, as the
     /// one laid out for `options`, whose width it fits: the line stays. Only
     /// its reported width is that of its content instead of the room it has,
@@ -2069,6 +2031,15 @@ impl InlineFormattingContext {
         layout_options: InlineIfcLayoutOptions,
     ) -> Self {
         let cache_key = input.cache_key_with_layout_options(layout_options);
+        Self::build_for_key(&input, cache_key, layout_options)
+    }
+
+    /// `cache_key` is that of `input` with these options.
+    fn build_for_key(
+        input: &InlineIfcInput,
+        cache_key: InlineIfcCacheKey,
+        layout_options: InlineIfcLayoutOptions,
+    ) -> Self {
         let mut builder = InlineIfcBuilder::new();
         builder.push_items(&input.items, &input.default_style, 0);
 
@@ -3873,14 +3844,21 @@ fn build_parley_layout(
                 )),
                 range.clone(),
             );
-            builder.push(
-                StyleProperty::FontWeight(FontWeight::new(style_range.style.font_weight as f32)),
-                range.clone(),
-            );
-            builder.push(
-                StyleProperty::FontFamily(parley_font_family(&style_range.style.font_families)),
-                range,
-            );
+            if style_range.style.font_weight != default_style.font_weight {
+                builder.push(
+                    StyleProperty::FontWeight(FontWeight::new(
+                        style_range.style.font_weight as f32,
+                    )),
+                    range.clone(),
+                );
+            }
+            // Parsing the names and looking them up is most of the work.
+            if style_range.style.font_families != default_style.font_families {
+                builder.push(
+                    StyleProperty::FontFamily(parley_font_family(&style_range.style.font_families)),
+                    range,
+                );
+            }
         }
 
         for inline_box in inline_boxes {

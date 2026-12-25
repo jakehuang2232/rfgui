@@ -209,9 +209,11 @@ fn native_noop_tick_children(
     noop.then(|| TickChildren::of(node.element.as_ref()))
 }
 
+type NodeKeys = smallvec::SmallVec<[crate::view::node_arena::NodeKey; 4]>;
+
 /// The children a tick goes on to.
 enum TickChildren {
-    Named(Vec<crate::view::node_arena::NodeKey>),
+    Named(NodeKeys),
     /// Many, and the same as in the arena, which knows those to look at.
     LongList,
 }
@@ -222,7 +224,7 @@ impl TickChildren {
         if children.len() > crate::view::node_arena::LONG_LIST && host.as_any().is::<Element>() {
             Self::LongList
         } else {
-            Self::Named(children.to_vec())
+            Self::Named(NodeKeys::from_slice(children))
         }
     }
 
@@ -230,10 +232,10 @@ impl TickChildren {
         self,
         arena: &crate::view::node_arena::NodeArena,
         key: crate::view::node_arena::NodeKey,
-    ) -> Vec<crate::view::node_arena::NodeKey> {
+    ) -> NodeKeys {
         match self {
             Self::Named(children) => children,
-            Self::LongList => arena.children_to_animate(key),
+            Self::LongList => arena.children_to_animate(key).into(),
         }
     }
 }

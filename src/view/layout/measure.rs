@@ -272,7 +272,7 @@ pub(crate) fn measure_axis(
         percent_base_width: inputs.child_percent_base_width,
         percent_base_height: inputs.child_percent_base_height,
     };
-    let mut sizes = Vec::with_capacity(inputs.children.len());
+    let mut sizes = smallvec::SmallVec::<[(f32, f32); 8]>::with_capacity(inputs.children.len());
     for (index, &key) in inputs.children.iter().enumerate() {
         // The solver settles the children in the flow and no others.
         let solved =

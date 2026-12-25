@@ -100,6 +100,10 @@ impl ContentWidths {
     }
 }
 
+/// One size per line. Most containers have a single line, and it takes no
+/// more room than a `Vec`.
+pub(crate) type LineSizes = smallvec::SmallVec<[f32; 2]>;
+
 /// Output of the axis-layout solver (`flex_solver::compute_flex_info`).
 ///
 /// One `FlexLayoutInfo` per axis-layout container (Inline / Flex / Flow).
@@ -109,9 +113,9 @@ impl ContentWidths {
 #[derive(Clone, Debug)]
 pub(crate) struct FlexLayoutInfo {
     pub lines: Vec<Vec<FlexLineItem>>,
-    pub line_main_sum: Vec<f32>,
+    pub line_main_sum: LineSizes,
     /// Per-line cross-axis max item size.
-    pub line_cross_max: Vec<f32>,
+    pub line_cross_max: LineSizes,
     pub total_main: f32,
     pub total_cross: f32,
 }

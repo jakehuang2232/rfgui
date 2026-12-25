@@ -25,7 +25,7 @@ fn resized_cached_runs_match_fresh_shaping_after_eviction() {
                 for width in [160.0, 240.0, 164.0, 168.0, 172.0, 176.0, 160.0] {
                     let options = InlineIfcLayoutOptions::new(Some(width), wrap).with_align(align);
                     let fresh = InlineFormattingContext::build_with_options(input.clone(), options);
-                    let update = cache.update_with_options(input.clone(), options);
+                    let update = cache.update_with_options(&input, options);
                     let cached = update.entry.context();
                     assert_eq!(
                         cached.text_layout_snapshot_ref(),

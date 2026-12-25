@@ -477,6 +477,21 @@ impl Text {
         }
     }
 
+    /// The lines, glyphs and caret stops an inline root gave this text.
+    #[cfg(test)]
+    pub(crate) fn inline_ifc_owned_geometry_for_test(&self) -> String {
+        let owned = self.inline_ifc_owned.as_deref();
+        format!(
+            "{:?}",
+            owned.map(|owned| (
+                &owned.lines,
+                owned.carets.carets.lines(),
+                &owned.paint_input.glyphs,
+                owned.paint_bounds,
+            ))
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn owned_carets_are_computed_for_test(&self) -> bool {
         let (_, carets) = self.inline_ifc_owned_carets().expect("text is owned");

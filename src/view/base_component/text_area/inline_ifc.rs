@@ -16,7 +16,7 @@ use crate::view::inline_formatting_context::{
     InlineIfcStyle,
 };
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
-use crate::view::layout::{FlexLayoutInfo, LayoutState};
+use crate::view::layout::{FlexLayoutInfo, LayoutState, LineSizes};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::render_pass::text_pass::TextPassPreparedStagingInput;
 
@@ -426,8 +426,8 @@ impl TextAreaUnifiedIfcRootPackage {
     pub(crate) fn flex_info_for_children(&self, _children: &[NodeKey]) -> FlexLayoutInfo {
         let rects = self.visual_line_rects();
         let mut lines = Vec::new();
-        let mut line_main_sum = Vec::new();
-        let mut line_cross_max = Vec::new();
+        let mut line_main_sum = LineSizes::new();
+        let mut line_cross_max = LineSizes::new();
         for rect in rects {
             let height = rect.height.max(1.0);
             lines.push(Vec::new());

@@ -84,10 +84,8 @@ fn indexed_carets_preserve_styled_runs_and_inline_box_gaps_after_reflow() {
         });
         let mut cache = InlineIfcCache::new();
         for width in [width, width + 4.0, width + 40.0, width] {
-            let update = cache.update_with_options(
-                input.clone(),
-                InlineIfcLayoutOptions::new(Some(width), true),
-            );
+            let update =
+                cache.update_with_options(&input, InlineIfcLayoutOptions::new(Some(width), true));
             assert_parley_cursor_equivalence(update.entry.context());
         }
         let only_boxes = InlineFormattingContext::build(

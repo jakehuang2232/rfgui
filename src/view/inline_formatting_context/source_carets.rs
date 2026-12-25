@@ -100,10 +100,14 @@ impl InlineFormattingContext {
         &self,
         source: InlineIfcSourceId,
     ) -> impl Iterator<Item = &InlineIfcCaretExtent> {
-        self.caret_extents_cache
-            .get_or_init(|| self.compute_caret_extents())
+        self.caret_extents()
             .iter()
             .filter(move |extent| extent.source == source)
+    }
+
+    pub(super) fn caret_extents(&self) -> &[InlineIfcCaretExtent] {
+        self.caret_extents_cache
+            .get_or_init(|| self.compute_caret_extents())
     }
 
     fn compute_caret_extents(&self) -> Vec<InlineIfcCaretExtent> {

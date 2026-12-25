@@ -72,8 +72,11 @@ fn live_input_comparison_matches_owned_keys_for_nested_and_normalized_inputs() {
     // acceptance and refusal, including inherited paint and shape differences.
     for live in &variants {
         for stored in &variants {
-            let key = stored.cache_key();
-            assert_eq!(live.matches_cache_key(&key), live.cache_key() == key);
+            let mut key = stored.cache_key();
+            let same = live.cache_key() == key;
+            assert_eq!(live.matches_but_for_width(&key), same);
+            key.layout.max_width_bits = Some(1234.0_f32.to_bits());
+            assert_eq!(live.matches_but_for_width(&key), same);
         }
     }
 }

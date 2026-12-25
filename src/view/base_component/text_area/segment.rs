@@ -195,14 +195,14 @@ impl TextAreaProjectionSegment {
                 Vec::new()
             },
             line_main_sum: if content_size.width > 0.0 || content_size.height > 0.0 {
-                vec![reported_width]
+                smallvec::smallvec![reported_width]
             } else {
-                Vec::new()
+                Default::default()
             },
             line_cross_max: if content_size.width > 0.0 || content_size.height > 0.0 {
-                vec![content_size.height]
+                smallvec::smallvec![content_size.height]
             } else {
-                Vec::new()
+                Default::default()
             },
             total_main: reported_width,
             total_cross: content_size.height,

@@ -1679,8 +1679,8 @@ impl Element {
     pub(crate) fn compute_children_absolute_mask(
         &self,
         arena: &crate::view::node_arena::NodeArena,
-    ) -> Vec<bool> {
-        let mut mask = Vec::with_capacity(self.children.len());
+    ) -> smallvec::SmallVec<[bool; 16]> {
+        let mut mask = smallvec::SmallVec::with_capacity(self.children.len());
         for child_key in &self.children {
             let is_abs = arena
                 .get(*child_key)

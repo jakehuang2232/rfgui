@@ -10,8 +10,9 @@
 use crate::style::{Layout, SizeValue};
 use crate::view::base_component::{FlexProps, LayoutConstraints, resolve_px_with_base};
 use crate::view::layout::measure::{flex_child_props, settle_child};
-use crate::view::layout::types::{FlexLayoutInfo, FlexLineItem};
+use crate::view::layout::types::{FlexLayoutInfo, FlexLineItem, LineSizes};
 use crate::view::node_arena::{NodeArena, NodeKey};
+use smallvec::{SmallVec, smallvec};
 
 /// Inputs to `compute_flex_info`.
 ///
@@ -95,7 +96,6 @@ pub(crate) fn compute_flex_info(
         child_percent_base_height,
     } = inputs;
 
-    let mut child_sizes = vec![(0.0_f32, 0.0_f32); children.len()];
     if is_real_flex {
         let mut items = build_flex_item_plans(
             children,
@@ -107,7 +107,6 @@ pub(crate) fn compute_flex_info(
             viewport_height,
             arena,
         );
-        let line = items.iter().map(|item| item.index).collect::<Vec<_>>();
         let gap_total = gap * (items.len().saturating_sub(1) as f32);
         let line_limit = if main_limit.is_finite() {
             main_limit
@@ -141,23 +140,21 @@ pub(crate) fn compute_flex_info(
                 },
             );
             item.cross = if is_row { measured_h } else { measured_w };
-            child_sizes[item.index] = (item.used_main, item.cross);
             final_main_sum += item.used_main;
             line_cross = line_cross.max(item.cross);
         }
 
-        let total_main = if line.is_empty() {
+        let total_main = if items.is_empty() {
             0.0
         } else {
             final_main_sum + gap_total
         };
-        let line_items = line
+        let line_items = items
             .iter()
-            .copied()
-            .map(|child_index| FlexLineItem {
-                child_index,
-                main: child_sizes[child_index].0,
-                cross: child_sizes[child_index].1,
+            .map(|item| FlexLineItem {
+                child_index: item.index,
+                main: item.used_main,
+                cross: item.cross,
             })
             .collect::<Vec<_>>();
         let line_present = total_main > 0.0 || line_cross > 0.0;
@@ -168,45 +165,42 @@ pub(crate) fn compute_flex_info(
                 vec![line_items]
             },
             line_main_sum: if line_present {
-                vec![total_main]
+                smallvec![total_main]
             } else {
-                Vec::new()
+                LineSizes::new()
             },
             line_cross_max: if line_present {
-                vec![line_cross]
+                smallvec![line_cross]
             } else {
-                Vec::new()
+                LineSizes::new()
             },
             total_main,
             total_cross: line_cross,
         };
     }
 
-    let mut inline_nodes: Vec<FlexLineItem> = Vec::new();
-    for (child_index, child_key) in children.iter().enumerate() {
+    let items = (children.iter().enumerate()).filter_map(|(child_index, child_key)| {
         if absolute_mask.get(child_index).copied().unwrap_or(false) {
-            continue;
+            return None;
         }
-        let Some(child_node) = arena.get(*child_key) else {
-            continue;
-        };
+        let child_node = arena.get(*child_key)?;
         let size = sizes.get(child_index).copied();
         let (w, h) = size.unwrap_or_else(|| child_node.element.measured_size());
-        inline_nodes.push(FlexLineItem {
+        Some(FlexLineItem {
             child_index,
             main: if is_row { w.max(0.0) } else { h.max(0.0) },
             cross: if is_row { h.max(0.0) } else { w.max(0.0) },
-        });
-    }
+        })
+    });
 
     let mut lines: Vec<Vec<FlexLineItem>> = Vec::new();
-    let mut line_main_sum: Vec<f32> = Vec::new();
-    let mut line_cross_max: Vec<f32> = Vec::new();
+    let mut line_main_sum = LineSizes::new();
+    let mut line_cross_max = LineSizes::new();
     let mut current = Vec::new();
     let mut current_main = 0.0;
     let mut current_cross = 0.0;
 
-    for item in inline_nodes {
+    for item in items {
         let item_main = item.main;
         let item_cross = item.cross;
         let inserts_gap = current
@@ -272,8 +266,8 @@ fn build_flex_item_plans(
     viewport_width: f32,
     viewport_height: f32,
     arena: &NodeArena,
-) -> Vec<FlexItemPlan> {
-    let mut items = Vec::new();
+) -> SmallVec<[FlexItemPlan; 8]> {
+    let mut items = SmallVec::new();
     for (idx, child_key) in children.iter().enumerate() {
         if absolute_mask.get(idx).copied().unwrap_or(false) {
             continue;

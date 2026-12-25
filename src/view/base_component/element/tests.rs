@@ -467,6 +467,7 @@ mod render_state_tests;
 mod dirty_flag_tests;
 mod style_sample_tests;
 mod inline_layout_tests;
+mod inline_line_reuse_tests;
 mod inline_ifc_package_tests;
 mod vertical_align_tests;
 mod translation_sync_tests;
