@@ -81,6 +81,19 @@ pub fn set_default_font_families(sans_serif: &str, serif: &str, monospace: &str)
     });
 }
 
+/// Sets the font family that draws emoji the fonts of a text do not have.
+///
+/// The system's fonts bring one. Without them, call this after registering a
+/// font with emoji. It does nothing when no such family is registered.
+pub fn set_emoji_font_family(family: &str) {
+    with_shared_parley_context(|ctx| {
+        let fonts = &mut ctx.font.collection;
+        if let Some(id) = fonts.family_id(family) {
+            fonts.set_generic_families(GenericFamily::Emoji, std::iter::once(id));
+        }
+    });
+}
+
 fn set_parley_default_font_families(
     ctx: &mut ParleyTextContext,
     sans_serif: &str,

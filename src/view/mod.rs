@@ -37,6 +37,7 @@ pub(crate) mod test_support;
 pub use debug::DebugType;
 pub use font_system::register_font_bytes;
 pub use font_system::set_default_font_families;
+pub use font_system::set_emoji_font_family;
 pub use host_element::{
     BuildCtx, HostBuilder, HostElementDescBox, erased_host_builder, host_builder_descriptor,
     host_builder_node, host_builder_of,

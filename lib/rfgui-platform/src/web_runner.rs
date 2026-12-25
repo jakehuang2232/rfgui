@@ -29,8 +29,8 @@ use rfgui::platform::{
 };
 use rfgui::time::{Duration, Instant};
 use rfgui::ui::{DragPayload, next_timer_deadline, run_due_timers};
-use rfgui::view::set_default_font_families;
 use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
+use rfgui::view::{set_default_font_families, set_emoji_font_family};
 use smol_str::SmolStr;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -125,6 +125,7 @@ impl Runner {
             let loaded_from_browser = load_browser_fonts().await.unwrap_or(0);
             if loaded_from_manifest + loaded_from_browser > 0 {
                 set_default_font_families("Noto Sans", "Noto Sans", "Noto Sans");
+                set_emoji_font_family("Noto Color Emoji");
             }
 
             let mut viewport = Viewport::with_platform(PlatformWeb::new(window.clone()));

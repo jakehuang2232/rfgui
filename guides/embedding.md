@@ -46,7 +46,7 @@ All of these are on by default except `renderer-test-support`. Depend on `rfgui`
 
 | Feature | With it | Without it |
 | --- | --- | --- |
-| `system-fonts` | Installed fonts are discovered | The host calls `register_font_bytes` and `set_default_font_families` before the first layout |
+| `system-fonts` | Installed fonts are discovered | The host calls `register_font_bytes` and `set_default_font_families` before the first layout, and `set_emoji_font_family` for a font with emoji |
 | `filesystem-assets` | Image and SVG paths load from disk | Paths resolve through the viewport's `AssetLoader`; inline images and SVG still work |
 | `background-workers` | File loading, SVG work and pipeline compilation run on worker threads | The same work runs synchronously |
 | `extended-image-formats` | Every format the `image` crate decodes by default | PNG and JPEG only |
