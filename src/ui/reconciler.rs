@@ -85,10 +85,9 @@ struct ChildrenScratch {
     matches: Vec<Option<usize>>,
     matched_old: Vec<bool>,
     current_order: Vec<usize>,
-    /// Maps old-child-index → its current position in `current_order`.
-    /// Updated incrementally as virtual moves/inserts are simulated, giving
-    /// O(1) lookup instead of the previous O(n) linear scan.
-    pos_lookup: FxHashMap<usize, usize>,
+    /// The position in `current_order` of each old child, by its old index.
+    /// Follows the moves as they are emitted.
+    positions: Vec<usize>,
     /// Sequence of matched old-child indices in new order, used for LIS.
     target_seq: Vec<usize>,
 }
@@ -101,7 +100,7 @@ impl ChildrenScratch {
             matches: Vec::new(),
             matched_old: Vec::new(),
             current_order: Vec::new(),
-            pos_lookup: FxHashMap::default(),
+            positions: Vec::new(),
             target_seq: Vec::new(),
         }
     }
@@ -118,7 +117,7 @@ impl ChildrenScratch {
         self.matches.clear();
         self.matched_old.clear();
         self.current_order.clear();
-        self.pos_lookup.clear();
+        self.positions.clear();
         self.target_seq.clear();
 
         // Reclaim bloated capacity so a one-time spike doesn't hold memory
@@ -129,8 +128,8 @@ impl ChildrenScratch {
         if self.old_unkeyed.capacity() > Self::SHRINK_HASHMAP_TO {
             self.old_unkeyed.shrink_to(Self::SHRINK_HASHMAP_TO);
         }
-        if self.pos_lookup.capacity() > Self::SHRINK_HASHMAP_TO {
-            self.pos_lookup.shrink_to(Self::SHRINK_HASHMAP_TO);
+        if self.positions.capacity() > Self::SHRINK_VEC_TO {
+            self.positions.shrink_to(Self::SHRINK_VEC_TO);
         }
         if self.matches.capacity() > Self::SHRINK_VEC_TO {
             self.matches.shrink_to(Self::SHRINK_VEC_TO);
@@ -547,81 +546,55 @@ fn reconcile_children(
         }
     }
 
-    // Build the current logical order of surviving old children.
-    s.current_order.extend(
-        s.matched_old
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &matched)| matched.then_some(i)),
-    );
-
     // Collect the matched old-child indices in new order and find which
     // positions are already in the Longest Increasing Subsequence.
     // LIS-stable nodes are already in the correct relative order and need not
     // be moved; only the remaining n − |LIS| nodes require a MoveChild patch.
-    // This reduces worst-case patch count while the O(n log n) LIS algorithm
-    // keeps the total work sub-quadratic.
     s.target_seq.extend(s.matches.iter().filter_map(|m| *m));
     let stable_mask = lis_stable_mask(&s.target_seq);
 
-    // Build an O(1) position lookup so we can find each node's current index
-    // without an O(n) linear scan. Only moves ask for it.
-    let has_moves = stable_mask.contains(&false);
-    if has_moves {
-        for (pos, &old_idx) in s.current_order.iter().enumerate() {
-            s.pos_lookup.insert(old_idx, pos);
+    // Put the surviving children in their new order before anything is
+    // inserted. A child goes right behind the one before it in that order, not
+    // to its final index: children still waiting to move may stand in between.
+    if stable_mask.contains(&false) {
+        s.positions.resize(old_children.len(), 0);
+        for (old_index, _) in s.matched_old.iter().enumerate().filter(|(_, kept)| **kept) {
+            s.positions[old_index] = s.current_order.len();
+            s.current_order.push(old_index);
+        }
+        let mut previous = None;
+        for (&old_index, &stable) in s.target_seq.iter().zip(&stable_mask) {
+            let from = s.positions[old_index];
+            // Counted without the child itself.
+            let to = previous.map_or(0, |previous: usize| {
+                let position = s.positions[previous];
+                position + usize::from(position < from)
+            });
+            previous = Some(old_index);
+            if stable || from == to {
+                continue;
+            }
+            patches.push(Patch::MoveChild {
+                parent_path: parent_path.to_vec(),
+                from,
+                to,
+            });
+            s.current_order.remove(from);
+            s.current_order.insert(to, old_index);
+            for position in from.min(to)..=from.max(to) {
+                s.positions[s.current_order[position]] = position;
+            }
         }
     }
 
-    // Emit MoveChild / InsertChild patches.
-    // `matched_seq_pos` tracks our position within `target_seq`/`stable_mask`
-    // (which only advances for matched, not inserted, children).
-    let mut matched_seq_pos = 0usize;
-
-    for (new_index, maybe_old_index) in s.matches.iter().enumerate() {
-        match maybe_old_index {
-            Some(old_index) => {
-                let is_stable = stable_mask[matched_seq_pos];
-                matched_seq_pos += 1;
-
-                if !is_stable {
-                    let current_pos = s.pos_lookup[old_index];
-                    if current_pos != new_index {
-                        patches.push(Patch::MoveChild {
-                            parent_path: parent_path.to_vec(),
-                            from: current_pos,
-                            to: new_index,
-                        });
-                        // Simulate the move and keep pos_lookup coherent for
-                        // all elements whose position shifts in the process.
-                        s.current_order.remove(current_pos);
-                        s.current_order.insert(new_index, *old_index);
-                        let lo = current_pos.min(new_index);
-                        let hi = current_pos.max(new_index);
-                        for pos in lo..=hi {
-                            s.pos_lookup.insert(s.current_order[pos], pos);
-                        }
-                    }
-                }
-            }
-            None => {
-                patches.push(Patch::InsertChild {
-                    parent_path: parent_path.to_vec(),
-                    index: new_index,
-                    node: new_children[new_index].clone(),
-                });
-                if !has_moves {
-                    continue;
-                }
-                // Insert a sentinel so positions of existing nodes stay correct.
-                s.current_order.insert(new_index, usize::MAX);
-                for pos in new_index..s.current_order.len() {
-                    let idx = s.current_order[pos];
-                    if idx != usize::MAX {
-                        s.pos_lookup.insert(idx, pos);
-                    }
-                }
-            }
+    // Insert in ascending order, so each index is the final one.
+    for (new_index, matched) in s.matches.iter().enumerate() {
+        if matched.is_none() {
+            patches.push(Patch::InsertChild {
+                parent_path: parent_path.to_vec(),
+                index: new_index,
+                node: new_children[new_index].clone(),
+            });
         }
     }
 

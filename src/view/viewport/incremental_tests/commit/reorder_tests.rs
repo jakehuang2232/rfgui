@@ -35,6 +35,49 @@ fn incremental_commit_reorders_unkeyed_text_rows_without_duplicate_content() {
     assert_eq!(labels, vec!["accordion.rs", "window.rs", "tree_view.rs"]);
 }
 
+/// Every way four keyed rows can move, leave and make room for a fifth.
+#[test]
+fn keyed_rows_end_in_the_order_they_are_written() {
+    use crate::view::Text as HostText;
+
+    fn tree(rows: &[&'static str]) -> RsxNode {
+        rsx! {
+            <HostElement>
+                {rows
+                    .iter()
+                    .map(|row| rsx! { <HostText key={*row}>{(*row).to_string()}</HostText> })
+                    .collect::<Vec<_>>()}
+            </HostElement>
+        }
+    }
+
+    fn arrangements(rest: &[&'static str], chosen: &[&'static str]) -> Vec<Vec<&'static str>> {
+        let mut all = vec![chosen.to_vec()];
+        for (index, row) in rest.iter().enumerate() {
+            let mut rest = rest.to_vec();
+            rest.remove(index);
+            all.extend(arrangements(&rest, &[chosen, &[row]].concat()));
+        }
+        all
+    }
+
+    let start = ["A", "B", "C", "D"];
+    let mut viewport = Viewport::new();
+    viewport.set_use_incremental_commit(true);
+    for order in arrangements(&["A", "B", "C", "D", "E"], &[]) {
+        for rows in [start.as_slice(), &order] {
+            viewport.render_rsx(&tree(rows)).expect("render");
+            let mut shown = Vec::new();
+            collect_text_contents(
+                &viewport.scene.node_arena,
+                viewport.scene.ui_root_keys[0],
+                &mut shown,
+            );
+            assert_eq!(shown, rows, "between {start:?} and {order:?}");
+        }
+    }
+}
+
 /// Regression for the TreeView drag-drop "duplicate row" bug.
 ///
 /// Reconciler emits, for the same parent that's about to reorder via
