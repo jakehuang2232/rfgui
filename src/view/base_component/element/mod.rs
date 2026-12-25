@@ -4809,6 +4809,9 @@ struct ElementFeatures {
     /// Of a long child list, the indices of the children a hit can land in, in
     /// order, as of the last place; `None` means all of them.
     hit_test_children: Option<Box<[u32]>>,
+    /// The width and height between insets on opposite sides, which this was
+    /// measured in; `None` where the insets do not decide it.
+    inset_size: [Option<f32>; 2],
 }
 
 initial_value!(
@@ -4821,6 +4824,7 @@ initial_value!(
         custom_layout_cache: None,
         layout_data: None,
         hit_test_children: None,
+        inset_size: [None; 2],
     }
 );
 

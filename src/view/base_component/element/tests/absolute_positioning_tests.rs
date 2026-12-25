@@ -542,3 +542,125 @@ fn absolute_collision_fit_viewport_clamps_into_view() {
     assert_eq!(snapshot.x, 350.0);
     assert_eq!(snapshot.y, 270.0);
 }
+
+/// The boxes of an element between insets of 10 on every side of `parent`, and
+/// of its child, which is as wide and half as high as that.
+fn place_between_insets(
+    parent: Style,
+    position: Position,
+    heights: &[f32],
+) -> Vec<[crate::view::base_component::BoxModelSnapshot; 2]> {
+    let ten = Length::px(10.0);
+    let mut between = Style::new();
+    between.insert(
+        PropertyId::Position,
+        ParsedValue::position(position.left(ten).right(ten).top(ten).bottom(ten)),
+    );
+    let mut half = Style::new();
+    let percent = |value| ParsedValue::Length(Length::percent(value));
+    half.insert(PropertyId::Width, percent(100.0));
+    half.insert(PropertyId::Height, percent(50.0));
+
+    let styled = |style| {
+        let mut element = Element::new(0.0, 0.0, 0.0, 0.0);
+        element.apply_style(style);
+        Box::new(element)
+    };
+    let mut arena = new_test_arena();
+    let parent = commit_element(&mut arena, styled(parent));
+    let between = commit_child(&mut arena, parent, styled(between));
+    commit_child(&mut arena, between, styled(half));
+    // Gives a parent without a height of its own one.
+    let content = commit_child(
+        &mut arena,
+        parent,
+        Box::new(Element::new(0.0, 0.0, 20.0, 1.0)),
+    );
+
+    let mut boxes = Vec::new();
+    for &height in heights {
+        arena
+            .get_mut(content)
+            .unwrap()
+            .element
+            .as_any_mut()
+            .downcast_mut::<Element>()
+            .unwrap()
+            .apply_style(px_size(20.0, Some(height)));
+        arena.refresh_subtree_dirty_cache(parent);
+        measure_and_place(
+            &mut arena,
+            parent,
+            LayoutConstraints {
+                max_width: 400.0,
+                max_height: 300.0,
+                viewport_width: 400.0,
+                viewport_height: 300.0,
+                percent_base_width: Some(400.0),
+                percent_base_height: Some(300.0),
+            },
+            LayoutPlacement {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                visual_offset_x: 0.0,
+                visual_offset_y: 0.0,
+                available_width: 400.0,
+                available_height: 300.0,
+                viewport_width: 400.0,
+                viewport_height: 300.0,
+                percent_base_width: Some(400.0),
+                percent_base_height: Some(300.0),
+            },
+        );
+        boxes.push([
+            nth_child_snapshot(&arena, parent, 0),
+            nth_child_snapshot(&arena, between, 0),
+        ]);
+    }
+    boxes
+}
+
+fn assert_filled(
+    [between, half]: &[crate::view::base_component::BoxModelSnapshot; 2],
+    width: f32,
+    height: f32,
+) {
+    assert_eq!((between.width, between.height), (width, height));
+    assert_eq!((half.width, half.height), (width, height / 2.0));
+}
+
+fn px_size(width: f32, height: Option<f32>) -> Style {
+    let mut style = Style::new();
+    let px = |value| ParsedValue::Length(Length::px(value));
+    style.insert(PropertyId::Width, px(width));
+    if let Some(height) = height {
+        style.insert(PropertyId::Height, px(height));
+    }
+    style
+}
+
+#[test]
+fn percentages_follow_the_size_between_opposite_insets() {
+    let boxes = place_between_insets(px_size(200.0, Some(100.0)), Position::absolute(), &[40.0]);
+    assert_filled(&boxes[0], 180.0, 80.0);
+
+    // Known only once the parent took the height of its content.
+    let boxes = place_between_insets(px_size(200.0, None), Position::absolute(), &[80.0, 120.0]);
+    assert_filled(&boxes[0], 180.0, 60.0);
+    assert_filled(&boxes[1], 180.0, 100.0);
+
+    let of_viewport = Position::absolute().anchor(crate::style::Anchor::Viewport);
+    let boxes = place_between_insets(px_size(200.0, Some(100.0)), of_viewport, &[40.0]);
+    assert_filled(&boxes[0], 380.0, 280.0);
+}
+
+#[test]
+fn opposite_insets_in_a_scroll_container_leave_what_shows_of_it() {
+    let mut parent = px_size(200.0, Some(100.0));
+    parent.insert(
+        PropertyId::ScrollDirection,
+        ParsedValue::ScrollDirection(ScrollDirection::Vertical),
+    );
+    let boxes = place_between_insets(parent, Position::absolute(), &[500.0]);
+    assert_filled(&boxes[0], 180.0, 80.0);
+}

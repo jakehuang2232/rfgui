@@ -2,7 +2,7 @@ impl Element {
     const LAYOUT_TRANSITION_FINISH_EPSILON: f32 = 0.05;
 
     fn measure_self(&mut self, proposal: LayoutProposal) {
-        if let SizeValue::Length(width) = self.computed_style.width {
+        if let SizeValue::Length(width) = self.layout_width() {
             if let Some(resolved) = resolve_px_with_base(
                 width,
                 proposal.percent_base_width,
@@ -12,7 +12,7 @@ impl Element {
                 self.core.set_width(resolved);
             }
         }
-        if let SizeValue::Length(height) = self.computed_style.height {
+        if let SizeValue::Length(height) = self.layout_height() {
             if let Some(resolved) = resolve_px_with_base(
                 height,
                 proposal.percent_base_height,
@@ -40,9 +40,9 @@ impl Element {
     /// What `insets` leave of a measured outer size on one axis.
     fn inner_extent(&self, outer: f32, insets: f32, is_width: bool) -> f32 {
         let size = if is_width {
-            self.computed_style.width
+            self.layout_width()
         } else {
-            self.computed_style.height
+            self.layout_height()
         };
         if size == SizeValue::Auto {
             crate::view::layout::content_extent(outer, insets)
@@ -111,7 +111,9 @@ impl Element {
             max_height = Some(value.max(min_height));
         }
 
-        if include_auto || self.computed_style.width != SizeValue::Auto {
+        // Insets on opposite sides decide the size alone.
+        let [inset_width, inset_height] = self.features.inset_size;
+        if inset_width.is_none() && (include_auto || self.layout_width() != SizeValue::Auto) {
             let mut width = self.core.size.width.max(0.0).max(min_width);
             if let Some(max_width) = max_width {
                 width = width.min(max_width);
@@ -119,7 +121,7 @@ impl Element {
             self.core.set_width(width);
         }
 
-        if include_auto || self.computed_style.height != SizeValue::Auto {
+        if inset_height.is_none() && (include_auto || self.layout_height() != SizeValue::Auto) {
             let mut height = self.core.size.height.max(0.0).max(min_height);
             if let Some(max_height) = max_height {
                 height = height.min(max_height);
@@ -129,7 +131,7 @@ impl Element {
     }
 
     fn width_is_known(&self, proposal: LayoutProposal) -> bool {
-        match self.computed_style.width {
+        match self.layout_width() {
             SizeValue::Length(length) if length.needs_percent_base() => {
                 proposal.percent_base_width.is_some()
             }
@@ -141,7 +143,7 @@ impl Element {
     }
 
     fn height_is_known(&self, proposal: LayoutProposal) -> bool {
-        match self.computed_style.height {
+        match self.layout_height() {
             SizeValue::Length(length) if length.needs_percent_base() => {
                 proposal.percent_base_height.is_some()
             }
@@ -422,12 +424,99 @@ impl Element {
             proposal.viewport_height,
         );
 
-        if self.computed_style.width == SizeValue::Auto {
+        if self.layout_width() == SizeValue::Auto {
             self.core.set_width(max_w + insets.horizontal());
         }
-        if self.computed_style.height == SizeValue::Auto {
+        if self.layout_height() == SizeValue::Auto {
             self.core.set_height(max_h + insets.vertical());
         }
+    }
+
+    /// The width layout goes by: the one between insets on both sides, or
+    /// else that of the style.
+    fn layout_width(&self) -> SizeValue {
+        let inset = self.features.inset_size[0];
+        inset.map_or(self.computed_style.width, |width| {
+            SizeValue::Length(Length::px(width))
+        })
+    }
+
+    /// Like [`Self::layout_width`].
+    fn layout_height(&self) -> SizeValue {
+        let inset = self.features.inset_size[1];
+        inset.map_or(self.computed_style.height, |height| {
+            SizeValue::Length(Length::px(height))
+        })
+    }
+
+    /// Whether insets on opposite sides decide the width or the height.
+    fn has_inset_size(&self) -> bool {
+        let position = &self.computed_style.position;
+        position.mode() == PositionMode::Absolute
+            && (position.left_inset().is_some() && position.right_inset().is_some()
+                || position.top_inset().is_some() && position.bottom_inset().is_some())
+    }
+
+    /// The width and height that insets on opposite sides leave of an anchor
+    /// of the size `anchor`. An axis `None` there keeps the last answer.
+    fn inset_size(&self, anchor: [Option<f32>; 2], proposal: LayoutProposal) -> [Option<f32>; 2] {
+        if !self.has_inset_size() {
+            return [None; 2];
+        }
+        let position = &self.computed_style.position;
+        let [kept_width, kept_height] = self.features.inset_size;
+        let between = |start: Option<Length>, end: Option<Length>, whole, kept| {
+            let (start, end) = start.zip(end)?;
+            let Some(whole) = whole else { return kept };
+            let resolve = |inset| {
+                resolve_signed_px_with_base(
+                    inset,
+                    Some(whole),
+                    proposal.viewport_width,
+                    proposal.viewport_height,
+                )
+            };
+            Some((whole - resolve(start)? - resolve(end)?).max(0.0))
+        };
+        [
+            between(
+                position.left_inset(),
+                position.right_inset(),
+                anchor[0],
+                kept_width,
+            ),
+            between(
+                position.top_inset(),
+                position.bottom_inset(),
+                anchor[1],
+                kept_height,
+            ),
+        ]
+    }
+
+    /// What this absolutely positioned element is placed against: its anchor,
+    /// or else the content box of its parent. Of a parent that scrolls that is
+    /// what shows at a time, not the room its content may take.
+    fn positioning_anchor(
+        &self,
+        proposal: LayoutProposal,
+        [x, y]: [f32; 2],
+        parent_clip_rect: Rect,
+    ) -> AnchorSnapshot {
+        self.resolve_anchor_snapshot(AnchorSnapshot {
+            stable_id: self.core.parent_id,
+            x,
+            y,
+            width: proposal
+                .percent_base_width
+                .unwrap_or(proposal.width)
+                .max(0.0),
+            height: proposal
+                .percent_base_height
+                .unwrap_or(proposal.height)
+                .max(0.0),
+            parent_clip_rect,
+        })
     }
 
     fn place_self(
@@ -473,15 +562,7 @@ impl Element {
         if is_absolute {
             // The viewport, in this element's layout space.
             let scroll_chain = self.current_scroll_chain();
-            let fallback_anchor = AnchorSnapshot {
-                stable_id: self.core.parent_id,
-                x: parent_x,
-                y: parent_y,
-                width: proposal.width.max(0.0),
-                height: proposal.height.max(0.0),
-                parent_clip_rect,
-            };
-            let anchor = self.resolve_anchor_snapshot(fallback_anchor);
+            let anchor = self.positioning_anchor(proposal, [parent_x, parent_y], parent_clip_rect);
             if let Some(anchor_ref) = self.computed_style.position.anchor_ref() {
                 match anchor_ref {
                     crate::style::Anchor::Viewport => {
@@ -537,12 +618,9 @@ impl Element {
                 )
             });
 
-            if let (Some(l), Some(r)) = (left, right) {
-                target_width = (anchor.width - l - r).max(0.0);
-            }
-            if let (Some(t), Some(b)) = (top, bottom) {
-                target_height = (anchor.height - t - b).max(0.0);
-            }
+            let [inset_width, inset_height] = self.features.inset_size;
+            target_width = inset_width.unwrap_or(target_width);
+            target_height = inset_height.unwrap_or(target_height);
 
             target_rel_x = if let Some(l) = left {
                 (anchor.x - parent_x) + l
@@ -2417,8 +2495,8 @@ impl Element {
             ScrollDirection::Vertical | ScrollDirection::Both
         );
         (
-            !scrolls_x && self.computed_style.width != SizeValue::Auto,
-            !scrolls_y && self.computed_style.height != SizeValue::Auto,
+            !scrolls_x && self.layout_width() != SizeValue::Auto,
+            !scrolls_y && self.layout_height() != SizeValue::Auto,
         )
     }
 }

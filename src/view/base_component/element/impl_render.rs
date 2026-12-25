@@ -180,14 +180,13 @@ impl Element {
         );
 
         let sizes = self.resolve_layout_sizes(proposal);
-        let measure_w = if self.computed_style.width == SizeValue::Auto
-            && proposal.percent_base_width.is_some()
-        {
-            proposal.width.max(0.0)
-        } else {
-            sizes.axis_measure_constraint.width
-        };
-        let measure_h = if self.computed_style.height == SizeValue::Auto {
+        let measure_w =
+            if self.layout_width() == SizeValue::Auto && proposal.percent_base_width.is_some() {
+                proposal.width.max(0.0)
+            } else {
+                sizes.axis_measure_constraint.width
+            };
+        let measure_h = if self.layout_height() == SizeValue::Auto {
             proposal.height.max(0.0)
         } else {
             sizes.axis_measure_constraint.height
@@ -222,9 +221,9 @@ impl Element {
         let solver_wrap =
             !is_real_flex && matches!(self.computed_style.layout_flow_wrap(), FlowWrap::Wrap);
         let (main_size, mut main_limit) = if is_row {
-            (self.computed_style.width, inner_w)
+            (self.layout_width(), inner_w)
         } else {
-            (self.computed_style.height, inner_h)
+            (self.layout_height(), inner_h)
         };
         // A percentage gap has nothing to refer to without a bound.
         let mut gap_base = main_limit;
@@ -262,7 +261,7 @@ impl Element {
             arena,
         );
 
-        if self.computed_style.width == SizeValue::Auto {
+        if self.layout_width() == SizeValue::Auto {
             let auto_width = if is_row {
                 outputs.flex_info.total_main
             } else {
@@ -270,7 +269,7 @@ impl Element {
             };
             self.core.set_width(auto_width + insets.horizontal());
         }
-        if self.computed_style.height == SizeValue::Auto {
+        if self.layout_height() == SizeValue::Auto {
             let auto_height = if is_row {
                 outputs.flex_info.total_cross
             } else {
@@ -305,14 +304,13 @@ impl Element {
         );
 
         let sizes = self.resolve_layout_sizes(proposal);
-        let measure_w = if self.computed_style.width == SizeValue::Auto
-            && proposal.percent_base_width.is_some()
-        {
-            proposal.width.max(0.0)
-        } else {
-            sizes.axis_measure_constraint.width
-        };
-        let measure_h = if self.computed_style.height == SizeValue::Auto {
+        let measure_w =
+            if self.layout_width() == SizeValue::Auto && proposal.percent_base_width.is_some() {
+                proposal.width.max(0.0)
+            } else {
+                sizes.axis_measure_constraint.width
+            };
+        let measure_h = if self.layout_height() == SizeValue::Auto {
             proposal.height.max(0.0)
         } else {
             sizes.axis_measure_constraint.height
@@ -368,10 +366,10 @@ impl Element {
         );
         self.features.make_mut().custom_layout_cache = cache;
 
-        if self.computed_style.width == SizeValue::Auto {
+        if self.layout_width() == SizeValue::Auto {
             self.core.set_width(content.width + insets.horizontal());
         }
-        if self.computed_style.height == SizeValue::Auto {
+        if self.layout_height() == SizeValue::Auto {
             self.core.set_height(content.height + insets.vertical());
         }
         self.layout_state.content_size = Size {

@@ -7,14 +7,12 @@ use crate::utils::output_image_source;
 
 const FILES: [&str; 2] = ["rfgui-logo.png", "no-such-file.png"];
 
-const SIZE: (f32, f32) = (240.0, 140.0);
-
 /// What fills the image while there is no picture.
 fn stand_in(theme: &Theme, text: &str) -> RsxNode {
     rsx! {
         <Element style={{
-            width: Length::px(SIZE.0),
-            height: Length::px(SIZE.1),
+            width: Length::percent(100.0),
+            height: Length::percent(100.0),
             layout: Layout::flex()
                 .row()
                 .justify_content(JustifyContent::Center)
@@ -41,8 +39,8 @@ pub fn Failing() -> RsxNode {
                     source={output_image_source(FILES[file.get()])}
                     fit={ImageFit::Contain}
                     style={{
-                        width: Length::px(SIZE.0),
-                        height: Length::px(SIZE.1),
+                        width: Length::px(240.0),
+                        height: Length::px(140.0),
                         border_radius: theme.radius.md,
                     }}
                     loading={stand_in(&theme, "Loading")}

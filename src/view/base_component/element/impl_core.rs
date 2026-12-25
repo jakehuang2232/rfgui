@@ -583,7 +583,7 @@ impl Element {
         let target = self.resolved_layout_target_size();
         let transition = self.resolve_layout_transition_state(target);
         let axis_measure_constraint = Size {
-            width: if (self.computed_style.width == SizeValue::Auto
+            width: if (self.layout_width() == SizeValue::Auto
                 && proposal.percent_base_width.is_some())
                 || (approx_eq(target.width, 0.0) && transition.width_keeps_content_constraint)
             {
@@ -591,7 +591,7 @@ impl Element {
             } else {
                 target.width
             },
-            height: if self.computed_style.height == SizeValue::Auto
+            height: if self.layout_height() == SizeValue::Auto
                 || (approx_eq(target.height, 0.0) && transition.height_keeps_content_constraint)
             {
                 proposal.height.max(0.0)

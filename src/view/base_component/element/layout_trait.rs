@@ -336,18 +336,65 @@ impl Element {
                 || (self.child_clip_matches_last_place()
                     && self.child_paint_cull_matches_last_place()))
     }
-}
 
-impl Layoutable for Element {
-    fn measure(
+    /// Whether that is a new size, which the children have to be measured in.
+    fn adopt_inset_size(&mut self, size: [Option<f32>; 2]) -> bool {
+        if self.features.inset_size == size {
+            return false;
+        }
+        self.features.make_mut().inset_size = size;
+        self.layout_dirty = true;
+        true
+    }
+
+    /// Takes the size between opposite insets while measuring, where the
+    /// anchor is the parent and its size is known. Otherwise placing finds
+    /// it, see [`Self::settle_inset_size`].
+    fn expect_inset_size(&mut self, proposal: LayoutProposal) {
+        let anchor = if self.computed_style.position.anchor_ref().is_none() {
+            [proposal.percent_base_width, proposal.percent_base_height]
+        } else {
+            [None; 2]
+        };
+        self.adopt_inset_size(self.inset_size(anchor, proposal));
+    }
+
+    /// Takes the size between opposite insets now that the anchor is placed,
+    /// and measures again if it was measured in another.
+    fn settle_inset_size(
         &mut self,
-        constraints: LayoutConstraints,
+        proposal: LayoutProposal,
+        parent_origin: [f32; 2],
+        arena: &mut crate::view::node_arena::NodeArena,
+    ) {
+        if !self.has_inset_size() && self.features.inset_size == [None; 2] {
+            return;
+        }
+        // Only its size counts here, not what it clips to.
+        let clip = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        let anchor = self.positioning_anchor(proposal, parent_origin, clip);
+        let size = self.inset_size([Some(anchor.width), Some(anchor.height)], proposal);
+        if self.adopt_inset_size(size)
+            && let Some(measured) = self.last_layout_proposal
+        {
+            self.measure_in(measured, arena);
+        }
+    }
+
+    /// Measures this at `proposal`, in the size its insets are known to leave.
+    fn measure_in(
+        &mut self,
+        proposal: LayoutProposal,
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
         let _profile = layout_profile_scope(LayoutPlaceTiming::MeasureBody);
         crate::ui::work_profile::count(|p| p.measure_calls += 1);
         self.clear_measure_assignment();
-        let proposal = LayoutProposal::from(constraints);
 
         // Read the pre-computed per-frame cache instead of walking the
         // entire subtree per child. The cache is refreshed by
@@ -426,20 +473,19 @@ impl Layoutable for Element {
             let sizes = self.resolve_layout_sizes(proposal);
             let layout_w = sizes.target.width;
             let layout_h = sizes.target.height;
-            let measure_w = if self.computed_style.width == SizeValue::Auto
+            let measure_w = if self.layout_width() == SizeValue::Auto
                 && proposal.percent_base_width.is_some()
             {
                 proposal.width.max(0.0)
             } else {
                 layout_w
             };
-            let measure_h = if self.computed_style.height == SizeValue::Auto
-                && self.height_is_known(proposal)
-            {
-                proposal.height.max(0.0)
-            } else {
-                layout_h
-            };
+            let measure_h =
+                if self.layout_height() == SizeValue::Auto && self.height_is_known(proposal) {
+                    proposal.height.max(0.0)
+                } else {
+                    layout_h
+                };
             let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
             let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
 
@@ -488,9 +534,7 @@ impl Layoutable for Element {
                 }
             }
 
-            if self.computed_style.width == SizeValue::Auto
-                || self.computed_style.height == SizeValue::Auto
-            {
+            if self.layout_width() == SizeValue::Auto || self.layout_height() == SizeValue::Auto {
                 let mask = self.compute_children_absolute_mask(arena);
                 self.update_size_from_measured_children(arena, &mask);
             }
@@ -510,10 +554,10 @@ impl Layoutable for Element {
                         width: content_w,
                         height: content_h,
                     };
-                    if self.computed_style.width == SizeValue::Auto {
+                    if self.layout_width() == SizeValue::Auto {
                         self.core.set_width(content_w + insets.horizontal());
                     }
-                    if self.computed_style.height == SizeValue::Auto {
+                    if self.layout_height() == SizeValue::Auto {
                         self.core.set_height(content_h + insets.vertical());
                     }
                 }
@@ -528,6 +572,18 @@ impl Layoutable for Element {
         self.note_measured_size(arena.measure_run.number());
         arena.measure_run = outer_run;
         arena.measure_run.unsettled |= self.measure_unsettled;
+    }
+}
+
+impl Layoutable for Element {
+    fn measure(
+        &mut self,
+        constraints: LayoutConstraints,
+        arena: &mut crate::view::node_arena::NodeArena,
+    ) {
+        let proposal = LayoutProposal::from(constraints);
+        self.expect_inset_size(proposal);
+        self.measure_in(proposal, arena);
     }
 
     fn place(
@@ -635,6 +691,7 @@ impl Layoutable for Element {
             percent_base_width: context.percent_base_width,
             percent_base_height: context.percent_base_height,
         };
+        self.settle_inset_size(proposal, [placement.parent_x, placement.parent_y], arena);
         self.resolve_lengths_from_parent_inner(proposal);
         profile_layout_place_time(LayoutPlaceTiming::PlaceSelf, || {
             self.place_self(

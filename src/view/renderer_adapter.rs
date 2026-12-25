@@ -450,10 +450,9 @@ pub(crate) fn convert_image_slot_desc(
         stable_node_id_from_parts(slot_name, path, global_path.as_ref()),
         0.0,
         0.0,
-        10_000.0,
-        10_000.0,
+        0.0,
+        0.0,
     );
-    wrapper.set_intrinsic_size_as_percent_base(false);
     let mut wrapper_style = Style::new();
     wrapper_style.insert(
         PropertyId::Position,
