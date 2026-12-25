@@ -29,7 +29,7 @@ impl Sections {
         )
     }
 
-    fn find(&self, title: &str) -> Option<NodeRef> {
+    pub fn find(&self, title: &str) -> Option<NodeRef> {
         let section = self.0.iter().find(|(name, _)| *name == title)?;
         Some(section.1.clone())
     }

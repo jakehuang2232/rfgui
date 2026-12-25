@@ -20,6 +20,8 @@ mod page;
 mod pages;
 #[path = "../bin/01_window/scene.rs"]
 mod scene;
+#[path = "../bin/01_window/search.rs"]
+mod search;
 #[path = "../bin/01_window/showcase.rs"]
 mod showcase;
 #[path = "../bin/01_window/sidebar.rs"]

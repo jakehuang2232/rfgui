@@ -211,11 +211,11 @@ cd rfgui
 cargo run -r -p examples --bin 01_window
 ```
 
-The showcase has a page for each area: layout, appearance, text, images and SVG, inputs, feedback, containers, transforms and 3D, animation, component state, custom GPU paint and error boundaries. The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
+The showcase is a guide to the framework that is itself an RFGUI app. Its pages explain components and state, layout, style, interaction, motion and rendering, each with an example to try and the mistakes to avoid. Search finds a page by its topic or by the name of a property, such as `box_shadow`. The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
 
 | Command | Shows |
 | --- | --- |
-| `cargo run -r -p examples --bin 01_window` | The feature showcase |
+| `cargo run -r -p examples --bin 01_window` | The guide to the framework, with live examples |
 | `cargo run -r -p examples --example multi_window` | Two windows with independent state on one event loop |
 | `cargo run -r -p examples --example focus_navigation` | Tab traversal between fields; add `--features accessibility` for the AccessKit adapter |
 | `cargo run -r -p examples --example virtual_list` | A list of 100,000 rows; append `-- --dynamic` for measured row heights |

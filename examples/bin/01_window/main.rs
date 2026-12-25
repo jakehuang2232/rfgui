@@ -11,6 +11,7 @@ mod outline;
 mod page;
 mod pages;
 mod scene;
+mod search;
 mod showcase;
 mod sidebar;
 mod utils;

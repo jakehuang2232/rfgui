@@ -4,27 +4,42 @@ use crate::rfgui::style::{
     ScrollDirection, flex,
 };
 use crate::rfgui::ui::{
-    Binding, Callback, ClickEvent, KeyboardActivation, RsxNode, component, rsx,
+    Binding, Callback, ClickEvent, KeyboardActivation, NodeRef, RsxNode, component, rsx, use_state,
 };
 use crate::rfgui::view::{Element, Image, ImageFit, ImageSampling, Text};
 use crate::rfgui_components::material_symbol::{ChevronRightIcon, ExpandMoreIcon};
 use crate::rfgui_components::{Switch, Theme, use_theme};
+use crate::search::{Hit, SearchField, SearchResults, find};
 use crate::utils::output_image_source;
 use std::rc::Rc;
 
 const WIDTH: f32 = 232.0;
 
-/// The table of contents, whose chapters fold, with the theme and Inspector switches below it.
+/// The table of contents, whose chapters fold, with the search above it and the
+/// theme and Inspector switches below.
 #[component]
 pub fn Sidebar(
     page: Page,
     open: &Callback<Page>,
+    search_field: &NodeRef,
+    open_hit: &Callback<Hit>,
     unfolded: &Binding<Vec<usize>>,
     dark_mode: &Binding<bool>,
     on_dark_mode: &Rc<dyn Fn(bool)>,
     inspector_open: &Binding<bool>,
 ) -> RsxNode {
     let (theme, _) = use_theme();
+    let query = use_state(String::new);
+    let chosen = use_state(|| 0_usize);
+    let is_searching = !query.get().trim().is_empty();
+    let hits = find(&query.get());
+    let open_hit = {
+        let (query, open_hit) = (query.clone(), open_hit.clone());
+        Callback::new(move |hit| {
+            query.set(String::new());
+            open_hit.call(hit);
+        })
+    };
     let groups = PAGE_GROUPS
         .iter()
         .enumerate()
@@ -83,6 +98,13 @@ pub fn Sidebar(
             }
         })
         .collect::<Vec<_>>();
+    let contents = if is_searching {
+        vec![
+            rsx! { <SearchResults hits={hits.clone()} chosen={chosen.get()} open={open_hit.clone()} /> },
+        ]
+    } else {
+        groups
+    };
 
     rsx! {
         <Element style={{
@@ -113,6 +135,18 @@ pub fn Sidebar(
             </Element>
             <Element style={{
                 width: Length::percent(100.0),
+                padding: Padding::uniform(theme.spacing.sm).top(Length::Zero),
+            }}>
+                <SearchField
+                    field={search_field.clone()}
+                    query={query.binding()}
+                    chosen={chosen.binding()}
+                    open={open_hit.clone()}
+                />
+            </Element>
+            // Keyed, so that both lists start at their top.
+            <Element key={is_searching} style={{
+                width: Length::percent(100.0),
                 flex: flex().grow(1.0).shrink(1.0),
                 min_height: Length::Zero,
                 layout: Layout::flow().column().no_wrap(),
@@ -120,7 +154,7 @@ pub fn Sidebar(
                 padding: Padding::uniform(Length::Zero).x(theme.spacing.sm),
                 scroll_direction: ScrollDirection::Vertical,
             }}>
-                {groups}
+                {contents}
             </Element>
             <Element style={{
                 width: Length::percent(100.0),

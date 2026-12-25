@@ -1,13 +1,15 @@
 use crate::doc::Navigator;
 use crate::inspector_panel::InspectorPanel;
 use crate::page::Page;
-use crate::pages::PageView;
+use crate::pages::{AllSections, PageView};
 use crate::rfgui::style::{Color, ColorLike, Layout, Length};
 use crate::rfgui::ui::{
-    Provider, RsxNode, component, rsx, use_callback, use_mount, use_state, use_viewport,
+    Provider, RsxNode, ScrollAlignment, ScrollIntoViewOptions, Shortcut, ShortcutMap, component,
+    rsx, use_callback, use_mount, use_node_ref, use_state, use_viewport,
 };
 use crate::rfgui::view::Element;
 use crate::rfgui_components::{Theme, use_theme};
+use crate::search::{self, Hit};
 use crate::sidebar::Sidebar;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +31,30 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
                     unfolded.push(group);
                 }
             });
+        })
+    };
+    let sections = use_state(AllSections::new).get();
+    let open_hit = {
+        let (open, sections) = (open.clone(), sections.clone());
+        use_callback((), move |hit: Hit| {
+            open.call(hit.page);
+            let section = hit
+                .section
+                .and_then(|title| sections.of(hit.page).find(title));
+            if let Some(section) = section {
+                section.scroll_into_view(ScrollIntoViewOptions {
+                    block: ScrollAlignment::Start,
+                    ..Default::default()
+                });
+            }
+        })
+    };
+    let search_field = use_node_ref();
+    let shortcuts = {
+        let field = search_field.clone();
+        ShortcutMap::new().bind(Shortcut::primary(search::KEY), move |_| {
+            field.focus();
+            field.select_all();
         })
     };
     let dark_mode = use_state(|| true);
@@ -63,7 +89,7 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
     }
 
     let shell = rsx! {
-        <Element style={{
+        <Element shortcuts={shortcuts} style={{
             width: Length::percent(100.0),
             height: Length::percent(100.0),
             layout: Layout::flex().row(),
@@ -75,6 +101,8 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
             <Sidebar
                 page={current}
                 open={open.clone()}
+                search_field={search_field}
+                open_hit={open_hit}
                 unfolded={unfolded.binding()}
                 dark_mode={dark_mode.binding()}
                 on_dark_mode={on_dark_mode.clone()}
@@ -85,6 +113,7 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
                 <PageView
                     key={current.key()}
                     page={current}
+                    sections={sections.of(current).clone()}
                     animation_on={animation_on.binding()}
                     show_surfaces={page_shows_surfaces.binding()}
                 />

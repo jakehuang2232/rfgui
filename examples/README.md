@@ -4,7 +4,7 @@ Runnable demos of RFGUI. [`rfgui-platform`](../lib/rfgui-platform/src/lib.rs) op
 
 | Command | Shows |
 | --- | --- |
-| `cargo run -r -p examples --bin 01_window` | The feature showcase |
+| `cargo run -r -p examples --bin 01_window` | The guide to the framework, with live examples |
 | `cargo run -r -p examples --bin 00_hello_world` | A minimal app |
 | `cargo run -r -p examples --example multi_window` | Two windows on one event loop |
 | `cargo run -r -p examples --example focus_navigation` | Tab traversal between fields |
@@ -12,7 +12,11 @@ Runnable demos of RFGUI. [`rfgui-platform`](../lib/rfgui-platform/src/lib.rs) op
 
 ## 01_window
 
-The feature showcase: a sidebar of pages for layout, appearance, text, images and SVG, inputs, feedback, containers, transforms and 3D, animation, component state, custom GPU paint and error boundaries. The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
+A guide to the framework with live examples. The sidebar has a chapter each for components, layout, style, interaction, motion, rendering and the component library. A page says what a feature is for, lets you change its properties, and ends with what to watch for.
+
+Search with Cmd+K or Ctrl+K. It finds pages and sections by topic or by the name of a property, such as `box_shadow` or `use_timeout`. The arrow keys choose a result and Enter opens it.
+
+The floating Inspector toggles dark mode, animations, render-time tracing and the debug overlays.
 
 To run it in a browser, install [Trunk](https://trunkrs.dev/) and serve it:
 

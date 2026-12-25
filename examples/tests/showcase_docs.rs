@@ -2,7 +2,8 @@
 extern crate rfgui;
 extern crate rfgui_components;
 
-use rfgui::ui::{PointerButton, RsxNode, rsx};
+use rfgui::platform::{Key, Modifiers};
+use rfgui::ui::{KeyEventData, KeyLocation, PointerButton, RsxNode, rsx};
 use rfgui::view::base_component::{BoxModelSnapshot, Text};
 use rfgui::view::{NodeArena, NodeKey, Viewport};
 
@@ -21,6 +22,8 @@ mod page;
 mod pages;
 #[path = "../bin/01_window/scene.rs"]
 mod scene;
+#[path = "../bin/01_window/search.rs"]
+mod search;
 #[path = "../bin/01_window/showcase.rs"]
 mod showcase;
 #[path = "../bin/01_window/sidebar.rs"]
@@ -125,6 +128,19 @@ impl Demo {
         assert!(viewport.dispatch_click_event(PointerButton::Left));
         self.settle()
     }
+
+    fn press(&mut self, key: Key, modifiers: Modifiers) -> Result<(), String> {
+        self.viewport.dispatch_key_down_event(KeyEventData {
+            key,
+            characters: None,
+            modifiers,
+            repeat: false,
+            is_composing: false,
+            location: KeyLocation::from_key(key),
+            timestamp: rfgui::time::Instant::now(),
+        });
+        self.settle()
+    }
 }
 
 #[test]
@@ -169,5 +185,24 @@ fn the_next_links_lead_through_every_page() -> Result<(), String> {
             "{next:?} did not open"
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn a_search_leads_to_a_section() -> Result<(), String> {
+    let mut demo = Demo::open(Page::Welcome)?;
+    let primary = demo.viewport.default_shortcut().primary;
+    demo.press(search::KEY, primary)?;
+    demo.viewport
+        .dispatch_text_input_event(String::from("from code"));
+    demo.settle()?;
+    // The page comes first, then its section.
+    demo.press(Key::ArrowDown, Modifiers::empty())?;
+    demo.press(Key::Enter, Modifiers::empty())?;
+    assert_eq!(demo.labels(Page::Scrolling.summary()).len(), 1);
+    let heading = demo.labels("Scrolling from code")[0];
+    assert!((0.0..100.0).contains(&heading.y), "it is at {}", heading.y);
+    assert_eq!(demo.labels("Getting Started").len(), 1, "the chapters");
     Ok(())
 }

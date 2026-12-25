@@ -131,16 +131,37 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
     }
 }
 
+/// The sections of every page. They are there before their page is open, so
+/// that a search can lead to one.
+#[derive(Clone, PartialEq)]
+pub struct AllSections(Rc<[(Page, Sections)]>);
+
+impl AllSections {
+    pub fn new() -> Self {
+        let pages = Page::in_order().chain([Page::Licenses]);
+        Self(
+            pages
+                .map(|page| (page, Sections::new(outline_of(page))))
+                .collect(),
+        )
+    }
+
+    pub fn of(&self, page: Page) -> &Sections {
+        let found = self.0.iter().find(|(it, _)| *it == page);
+        &found.expect("every page is in order or Licenses").1
+    }
+}
+
 /// A page with its outline beside it. Key it by page, so that each page opens
 /// scrolled to its top.
 #[component]
 pub fn PageView(
     page: Page,
+    sections: &Sections,
     animation_on: &Binding<bool>,
     show_surfaces: &Binding<bool>,
 ) -> RsxNode {
     let (theme, _) = use_theme();
-    let sections = use_state(|| Sections::new(outline_of(page))).get();
     let scroller = use_node_ref();
     let current = use_state(|| 0_usize);
     let jumped = use_state(|| Rc::new(Cell::new(false))).get();
@@ -201,7 +222,7 @@ pub fn PageView(
                         }}>{page.title()}</Text>
                         <Text style={{ color: theme.color.text.secondary.clone() }}>{page.summary()}</Text>
                     </Element>
-                    <Provider::<Sections> value={sections}>
+                    <Provider::<Sections> value={sections.clone()}>
                         <PageContent
                             page={page}
                             animation_on={animation_on.clone()}
