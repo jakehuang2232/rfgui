@@ -107,9 +107,11 @@ pub(crate) fn measure_and_place(
             .is_some_and(|element| element.measure_is_noop(constraints, arena))
     });
     if !measure_is_noop {
+        arena.measure_run.begin();
         arena.with_element_taken(root, |el, a| {
             el.measure(constraints, a);
         });
+        arena.measure_run.end();
     }
     if was_layout_dirty {
         arena.clear_cached_arena_dirty_subtree(root, DirtyFlags::LAYOUT);

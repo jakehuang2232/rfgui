@@ -485,6 +485,7 @@ pub struct NodeArena {
     /// Physical pixels per logical pixel of the viewport laying the nodes
     /// out; `None` until one does.
     device_scale: Option<f32>,
+    pub(crate) measure_run: crate::view::layout::measure::MeasureRun,
     /// Refs rebound away from a node during the current commit batch, checked
     /// by [`Self::report_node_ref_conflicts`] once the batch is applied.
     pending_node_ref_moves: Vec<(crate::ui::NodeRef, NodeKey)>,

@@ -1,5 +1,5 @@
 use super::super::Viewport;
-use crate::style::{Color, Layout, Length};
+use crate::style::{Color, Layout, Length, flex};
 use crate::ui::{RsxNode, profile_ui_work, rsx};
 use crate::view::{Element, Text};
 
@@ -241,4 +241,71 @@ fn new_text_color_places_nothing_and_survives_a_new_width() {
     v.render_rsx(&tree(blue, 80.)).unwrap();
     v.run_layout_pass();
     assert_eq!(painted(&v), painted(&fresh(blue, 80.)));
+}
+
+/// Two flex containers and an inline box around a list, beside content that
+/// decides how much room the list gets.
+fn nested_flex_scene(title: &str, side: f32, rows: usize, first: &str) -> RsxNode {
+    rsx! {
+        <Element style={{layout:Layout::flex().column(),width:Length::percent(100.0),height:Length::percent(100.0)}}>
+            <Text style={{font_size:16.0}}>{title.to_owned()}</Text>
+            <Element style={{width:Length::percent(100.0)}}>
+                <Element style={{layout:Layout::flex().row(),width:Length::percent(100.0),height:Length::px(300.0)}}>
+                    <Element style={{width:Length::px(side)}} />
+                    <Element style={{layout:Layout::flex().column(),flex:flex().grow(1.0)}}>
+                        {(0..rows).map(|i| rsx! {
+                            <Element style={{layout:Layout::flex().row(),width:Length::percent(100.0)}}>
+                                <Element><Text>{if i == 0 {first.to_owned()} else {format!("Row {i} with some words")}}</Text></Element>
+                                <Element style={{height:Length::percent(50.0),flex:flex().grow(1.0)}}>
+                                    <Text>{"a longer text that wraps when it gets little room"}</Text>
+                                </Element>
+                            </Element>
+                        }).collect::<Vec<_>>()}
+                    </Element>
+                </Element>
+            </Element>
+        </Element>
+    }
+}
+
+fn boxes(v: &mut Viewport) -> Vec<[f32; 4]> {
+    let boxes = v.frame_box_models();
+    boxes
+        .iter()
+        .map(|b| [b.x, b.y, b.width, b.height])
+        .collect()
+}
+
+#[test]
+fn nested_flex_updates_lay_out_like_a_first_layout() {
+    let mut updated = Viewport::new();
+    warm(&mut updated, &nested_flex_scene("a", 100., 8, "x"));
+    for (title, side, rows, first) in [
+        ("b", 100., 8, "x"),
+        ("b", 100., 8, "a first row that has grown a lot of words"),
+        ("b", 320., 8, "a first row that has grown a lot of words"),
+        ("b\nc", 320., 3, "x"),
+        ("b", 100., 8, "x"),
+    ] {
+        let tree = nested_flex_scene(title, side, rows, first);
+        updated.render_rsx(&tree).unwrap();
+        updated.run_layout_pass();
+        let mut fresh = Viewport::new();
+        warm(&mut fresh, &tree);
+        assert_eq!(
+            boxes(&mut updated),
+            boxes(&mut fresh),
+            "{title:?} {side} {rows}"
+        );
+    }
+}
+
+#[test]
+fn a_change_beside_a_nested_list_leaves_its_rows_alone() {
+    let mut v = Viewport::new();
+    warm(&mut v, &nested_flex_scene("a", 100., 40, "x"));
+    v.render_rsx(&nested_flex_scene("b", 100., 40, "x"))
+        .unwrap();
+    let (_, p) = profile_ui_work(|| v.run_layout_pass());
+    assert!(p.measure_calls < 20, "{p:?}");
 }

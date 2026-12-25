@@ -2244,6 +2244,7 @@ impl Element {
                         layout_kind: self.computed_style.layout,
                         children: &self.children,
                         absolute_mask: &absolute_mask,
+                        sizes: &[],
                         is_row,
                         is_real_flex,
                         wrap: solver_wrap,

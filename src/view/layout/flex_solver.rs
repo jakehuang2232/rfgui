@@ -9,6 +9,7 @@
 
 use crate::style::{Layout, SizeValue};
 use crate::view::base_component::{FlexProps, LayoutConstraints, resolve_px_with_base};
+use crate::view::layout::measure::{flex_child_props, settle_child};
 use crate::view::layout::types::{FlexLayoutInfo, FlexLineItem};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
@@ -17,6 +18,8 @@ use crate::view::node_arena::{NodeArena, NodeKey};
 /// Caller pre-computes:
 /// - `absolute_mask`: parallel to `children`, true for absolute-positioned
 ///   children (skipped during line layout).
+/// - `sizes`: what each child measured to, parallel to `children`, or empty
+///   to read it from the child.
 /// - `is_row` / `is_real_flex` / `wrap`: derived from `layout_kind`.
 /// - `gap`: resolved px.
 /// - `main_limit`: container's main-axis inner size; infinite when nothing
@@ -27,6 +30,7 @@ pub(crate) struct FlexSolverInputs<'a> {
     pub layout_kind: Layout,
     pub children: &'a [NodeKey],
     pub absolute_mask: &'a [bool],
+    pub sizes: &'a [(f32, f32)],
     pub is_row: bool,
     pub is_real_flex: bool,
     pub wrap: bool,
@@ -76,6 +80,7 @@ pub(crate) fn compute_flex_info(
         layout_kind: _layout_kind,
         children,
         absolute_mask,
+        sizes,
         is_row,
         is_real_flex,
         wrap,
@@ -95,6 +100,7 @@ pub(crate) fn compute_flex_info(
         let mut items = build_flex_item_plans(
             children,
             absolute_mask,
+            sizes,
             is_row,
             main_limit,
             viewport_width,
@@ -114,32 +120,26 @@ pub(crate) fn compute_flex_info(
         let mut final_main_sum = 0.0_f32;
 
         for item in &mut items {
-            let child_key = children[item.index];
-            let measured = arena
-                .with_element_taken(child_key, |child, arena| {
-                    child.measure(
-                        LayoutConstraints {
-                            max_width: if is_row {
-                                item.used_main
-                            } else {
-                                child_available_width
-                            },
-                            max_height: if is_row {
-                                child_available_height
-                            } else {
-                                item.used_main
-                            },
-                            viewport_width,
-                            viewport_height,
-                            percent_base_width: child_percent_base_width,
-                            percent_base_height: child_percent_base_height,
-                        },
-                        arena,
-                    );
-                    child.measured_size()
-                })
-                .unwrap_or((0.0, 0.0));
-            let (measured_w, measured_h) = measured;
+            let (measured_w, measured_h) = settle_child(
+                arena,
+                children[item.index],
+                LayoutConstraints {
+                    max_width: if is_row {
+                        item.used_main
+                    } else {
+                        child_available_width
+                    },
+                    max_height: if is_row {
+                        child_available_height
+                    } else {
+                        item.used_main
+                    },
+                    viewport_width,
+                    viewport_height,
+                    percent_base_width: child_percent_base_width,
+                    percent_base_height: child_percent_base_height,
+                },
+            );
             item.cross = if is_row { measured_h } else { measured_w };
             child_sizes[item.index] = (item.used_main, item.cross);
             final_main_sum += item.used_main;
@@ -190,7 +190,8 @@ pub(crate) fn compute_flex_info(
         let Some(child_node) = arena.get(*child_key) else {
             continue;
         };
-        let (w, h) = child_node.element.measured_size();
+        let size = sizes.get(child_index).copied();
+        let (w, h) = size.unwrap_or_else(|| child_node.element.measured_size());
         inline_nodes.push(FlexLineItem {
             child_index,
             main: if is_row { w.max(0.0) } else { h.max(0.0) },
@@ -265,6 +266,7 @@ pub(crate) fn compute_flex_info(
 fn build_flex_item_plans(
     children: &[NodeKey],
     absolute_mask: &[bool],
+    sizes: &[(f32, f32)],
     is_row: bool,
     main_limit: f32,
     viewport_width: f32,
@@ -279,8 +281,9 @@ fn build_flex_item_plans(
         let Some(child_node) = arena.get(*child_key) else {
             continue;
         };
-        let props = child_node.element.flex_props();
-        let (measured_w, measured_h) = child_node.element.measured_size();
+        let size = sizes.get(idx).copied();
+        let (measured_w, measured_h) = size.unwrap_or_else(|| child_node.element.measured_size());
+        let props = flex_child_props(child_node.element.as_ref(), (measured_w, measured_h));
         drop(child_node);
         let measured_main = if is_row { measured_w } else { measured_h };
         let (flex_base_main, min_main, max_main) = flex_item_main_sizes(

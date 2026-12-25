@@ -103,6 +103,23 @@ struct LayoutProposal {
     percent_base_height: Option<f32>,
 }
 
+/// The size an element took, and the layout pass that measured it.
+#[derive(Clone, Copy, Debug)]
+struct MeasuredSize {
+    width: f32,
+    height: f32,
+    pass: u32,
+}
+
+/// The size an element took under an earlier proposal, and the one before it.
+/// Linked, since most elements have none and few have two.
+#[derive(Debug)]
+struct MeasuredBefore {
+    proposal: LayoutProposal,
+    size: MeasuredSize,
+    older: Option<Box<MeasuredBefore>>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct LayoutFrame {
     x: f32,
@@ -1166,19 +1183,6 @@ impl DirtyPassMask {
 
 #[cfg(test)]
 mod dirty_pass_mask_tests;
-
-impl LayoutConstraints {
-    fn context(self) -> LayoutContext {
-        LayoutContext {
-            width: self.max_width,
-            height: self.max_height,
-            viewport_width: self.viewport_width,
-            viewport_height: self.viewport_height,
-            percent_base_width: self.percent_base_width,
-            percent_base_height: self.percent_base_height,
-        }
-    }
-}
 
 impl LayoutPlacement {
     fn context(self) -> LayoutContext {
@@ -4930,6 +4934,13 @@ pub struct Element {
     place_dirty_by_scroll_only: bool,
     child_order: scrolled_children::ChildOrder,
     last_layout_proposal: Option<LayoutProposal>,
+    /// The size `last_layout_proposal` gave, while constraints alone decide it.
+    measured: Option<MeasuredSize>,
+    /// What other proposals gave. Dropped when the subtree changes.
+    measured_before: Option<Box<MeasuredBefore>>,
+    /// Some child was left at other constraints than `last_layout_proposal`
+    /// gives it, so this has to be measured again before it is placed.
+    measure_unsettled: bool,
     flex_info: Option<Box<crate::view::layout::FlexLayoutInfo>>,
     has_absolute_descendant_for_hit_test: bool,
     /// Whether an `AnchorParent` clip lets a descendant out of this element,

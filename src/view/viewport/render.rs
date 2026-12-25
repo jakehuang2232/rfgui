@@ -214,6 +214,7 @@ impl Viewport {
             .as_secs_f64()
             * 1000.0;
         let measure_roots_started_at = Instant::now();
+        arena.measure_run.begin();
         for &root_key in &root_keys {
             if arena.get(root_key).is_some_and(|node| {
                 node.element
@@ -227,6 +228,7 @@ impl Viewport {
                 root.measure(constraints, arena);
             });
         }
+        arena.measure_run.end();
         for (&root_key, was_layout_dirty) in root_keys.iter().zip(measure_dirty_roots) {
             if was_layout_dirty {
                 arena.clear_cached_arena_dirty_subtree(

@@ -47,6 +47,19 @@ fn measure_inline_ifc_root_children(
     }
 }
 
+impl From<LayoutConstraints> for LayoutProposal {
+    fn from(constraints: LayoutConstraints) -> Self {
+        Self {
+            width: constraints.max_width,
+            height: constraints.max_height,
+            viewport_width: constraints.viewport_width,
+            viewport_height: constraints.viewport_height,
+            percent_base_width: constraints.percent_base_width,
+            percent_base_height: constraints.percent_base_height,
+        }
+    }
+}
+
 impl Element {
     /// The viewport has refreshed subtree dirty aggregates before this read.
     /// This is the native early-return contract, before taking mutable access.
@@ -164,18 +177,95 @@ impl Element {
         constraints: LayoutConstraints,
         arena: &NodeArena,
     ) -> bool {
-        let context = constraints.context();
-        let proposal = LayoutProposal {
-            width: context.width,
-            height: context.height,
-            viewport_width: context.viewport_width,
-            viewport_height: context.viewport_height,
-            percent_base_width: context.percent_base_width,
-            percent_base_height: context.percent_base_height,
-        };
+        !self.measure_unsettled
+            && self.last_layout_proposal == Some(LayoutProposal::from(constraints))
+            && self.subtree_is_measured(arena)
+    }
+
+    /// Whether nothing below changed since this was measured last. The dirty
+    /// aggregates are those of the start of the pass, so they still name what
+    /// this pass has measured since.
+    fn subtree_is_measured(&self, arena: &NodeArena) -> bool {
         !self.layout_dirty
-            && self.last_layout_proposal == Some(proposal)
-            && !arena.any_dirty(&self.children, DirtyPassMask::LAYOUT)
+            && (self.was_measured_in(arena.measure_run.pass())
+                || !arena.any_dirty(&self.children, DirtyPassMask::LAYOUT))
+    }
+
+    fn was_measured_in(&self, pass: Option<u32>) -> bool {
+        pass.is_some() && self.measured.map(|measured| measured.pass) == pass
+    }
+
+    /// The size this takes at `constraints`, if it was measured there before
+    /// and nothing changed since.
+    pub(crate) fn remembered_measured_size(
+        &self,
+        constraints: LayoutConstraints,
+        arena: &NodeArena,
+    ) -> Option<(f32, f32)> {
+        let measured = self.measured?;
+        if !self.subtree_is_measured(arena) || self.active_layout_transition_runtime_state() {
+            return None;
+        }
+        let proposal = LayoutProposal::from(constraints);
+        let size = if self.last_layout_proposal == Some(proposal) {
+            measured
+        } else {
+            std::iter::successors(self.measured_before.as_deref(), |before| {
+                before.older.as_deref()
+            })
+            .find(|before| before.proposal == proposal)?
+            .size
+        };
+        Some((size.width, size.height))
+    }
+
+    /// Makes room for a new measurement: the last one joins the earlier ones,
+    /// unless the subtree changed since it was made.
+    fn retire_measured_size(&mut self, proposal: LayoutProposal, arena: &NodeArena) {
+        if !self.subtree_is_measured(arena) {
+            self.measured_before = None;
+            return;
+        }
+        let Some((last, size)) = self.last_layout_proposal.zip(self.measured) else {
+            return;
+        };
+        if last == proposal {
+            return;
+        }
+        // With the last one, enough for two flex containers around this: each
+        // measures at two sizes for every one it is measured at.
+        const KEPT: usize = 3;
+        let mut kept = 0;
+        let mut link = &mut self.measured_before;
+        while let Some(mut before) = link.take() {
+            if before.proposal == proposal || kept + 1 == KEPT {
+                *link = before.older.take();
+            } else {
+                kept += 1;
+                link = &mut link.insert(before).older;
+            }
+        }
+        self.measured_before = Some(Box::new(MeasuredBefore {
+            proposal: last,
+            size,
+            older: self.measured_before.take(),
+        }));
+    }
+
+    /// A size that moves over time is not one the constraints decide.
+    fn note_measured_size(&mut self, pass: u32) {
+        let (width, height) = self.measured_size();
+        self.measured = (!self.has_width_layout_transition()
+            && !self.has_height_layout_transition()
+            && !self.active_layout_transition_runtime_state())
+        .then_some(MeasuredSize {
+            width,
+            height,
+            pass,
+        });
+        if self.measured.is_none() {
+            self.measured_before = None;
+        }
     }
 
     pub(crate) fn place_is_noop(&self, placement: LayoutPlacement, arena: &NodeArena) -> bool {
@@ -201,15 +291,7 @@ impl Layoutable for Element {
         let _profile = layout_profile_scope(LayoutPlaceTiming::MeasureBody);
         crate::ui::work_profile::count(|p| p.measure_calls += 1);
         self.clear_measure_assignment();
-        let context = constraints.context();
-        let proposal = LayoutProposal {
-            width: context.width,
-            height: context.height,
-            viewport_width: context.viewport_width,
-            viewport_height: context.viewport_height,
-            percent_base_width: context.percent_base_width,
-            percent_base_height: context.percent_base_height,
-        };
+        let proposal = LayoutProposal::from(constraints);
 
         // Read the pre-computed per-frame cache instead of walking the
         // entire subtree per child. The cache is refreshed by
@@ -221,10 +303,10 @@ impl Layoutable for Element {
             DirtyPassMask::LAYOUT,
             LayoutGateCandidatePhase::Measure,
         );
-        if !self.layout_dirty && !child_layout_dirty && self.last_layout_proposal == Some(proposal)
-        {
+        if self.can_reuse_measure_output(constraints, arena) {
             return;
         }
+        self.retire_measured_size(proposal, arena);
 
         with_layout_place_profile(|p| {
             if self.layout_dirty {
@@ -252,6 +334,12 @@ impl Layoutable for Element {
                 }
             }
         });
+
+        let outer_run = arena.measure_run;
+        // A policy may read more of a child than its size, a baseline for
+        // one, and that takes settled geometry.
+        arena.measure_run.trying &= self.features.custom_layout.is_none();
+        arena.measure_run.unsettled = false;
 
         self.measure_self(proposal);
         self.apply_size_constraints(proposal, false);
@@ -377,6 +465,10 @@ impl Layoutable for Element {
         self.last_layout_proposal = Some(proposal);
         self.layout_dirty = false;
         self.dirty_flags = self.dirty_flags.without(DirtyPassMask::LAYOUT);
+        self.measure_unsettled = arena.measure_run.unsettled;
+        self.note_measured_size(arena.measure_run.number());
+        arena.measure_run = outer_run;
+        arena.measure_run.unsettled |= self.measure_unsettled;
     }
 
     fn place(
