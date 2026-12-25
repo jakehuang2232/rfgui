@@ -107,3 +107,36 @@ fn release_drops_the_tokenized_string() {
     release_cached_text();
     assert_eq!(retains(), before);
 }
+
+#[test]
+fn plain_ascii_boundaries_are_those_of_the_tokenizer() {
+    const WORDS: [&str; 10] = [
+        "", "a", "I", "Record", "12", "0", "x1", "3rd", "iPhone15", "USA",
+    ];
+    const SPACES: [&str; 3] = [" ", "  ", "   "];
+    for unit in [
+        kCFStringTokenizerUnitWordBoundary,
+        kCFStringTokenizerUnitLineBreak,
+    ] {
+        for first in WORDS {
+            for second in WORDS {
+                for space in SPACES {
+                    let text = format!("{first}{space}{second}");
+                    let map = build_utf16_to_byte_map(&text);
+                    assert_eq!(
+                        plain_ascii_boundaries(&text, unit),
+                        Some(cf_token_boundaries(&text, unit, &map, text.len())),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+    }
+    for text in ["", "a.b", "a-b", "a\tb", "a\nb", "café", "hello 世界"] {
+        assert_eq!(
+            plain_ascii_boundaries(text, kCFStringTokenizerUnitWordBoundary),
+            None,
+            "{text:?}"
+        );
+    }
+}

@@ -118,7 +118,38 @@ impl GraphemeSegmenter for CfStringTokenizerSegmenter {
     }
 }
 
+/// The boundaries of a text of ASCII letters, digits and spaces, which are
+/// those the tokenizer finds: words and runs of spaces, or a line break after
+/// each run of spaces. `None` for any other text. This spares short labels
+/// the language detection the tokenizer runs on every text. Char and byte
+/// indices are the same here.
+fn plain_ascii_boundaries(text: &str, unit: CFOptionFlags) -> Option<Vec<usize>> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty()
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
+    {
+        return None;
+    }
+    let mut out = vec![0];
+    out.extend((1..bytes.len()).filter(|&index| {
+        let after_space = bytes[index - 1] == b' ';
+        let at_space = bytes[index] == b' ';
+        if unit == kCFStringTokenizerUnitLineBreak {
+            after_space && !at_space
+        } else {
+            after_space != at_space
+        }
+    }));
+    out.push(bytes.len());
+    Some(out)
+}
+
 fn cf_token_boundaries_char_indices(text: &str, unit: CFOptionFlags) -> Vec<usize> {
+    if let Some(boundaries) = plain_ascii_boundaries(text, unit) {
+        return boundaries;
+    }
     cf_token_boundaries(
         text,
         unit,
@@ -128,6 +159,9 @@ fn cf_token_boundaries_char_indices(text: &str, unit: CFOptionFlags) -> Vec<usiz
 }
 
 fn cf_token_boundaries_byte_indices(text: &str, unit: CFOptionFlags) -> Vec<usize> {
+    if let Some(boundaries) = plain_ascii_boundaries(text, unit) {
+        return boundaries;
+    }
     cf_token_boundaries(text, unit, &build_utf16_to_byte_map(text), text.len())
 }
 

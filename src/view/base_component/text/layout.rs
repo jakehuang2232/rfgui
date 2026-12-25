@@ -123,11 +123,11 @@ impl Text {
             return;
         }
         let mut intrinsic_layout = None;
-        let mut shaped = None;
+        let mut natural = None;
         if self.auto_width {
             let intrinsic_width = if allow_wrap {
-                let (width, shaping) = self.measure_natural_width();
-                shaped = shaping;
+                let (width, shaped) = self.measure_natural_width();
+                natural = shaped;
                 width
             } else {
                 let next_intrinsic_layout = self.relayout_from_base(None, false);
@@ -155,8 +155,7 @@ impl Text {
                 self.size.height = layout.height.max(1.0);
                 self.shaped_context = Some(layout.context.clone());
             } else {
-                let layout =
-                    self.relayout_from_shaping(Some(effective_width), allow_wrap, shaped.as_ref());
+                let layout = self.relayout_from_natural(Some(effective_width), allow_wrap, natural);
                 let measured_height = layout.height;
                 self.size.height = measured_height.max(1.0);
                 self.shaped_context = Some(layout.context);
@@ -172,8 +171,7 @@ impl Text {
             {
                 self.shaped_context = Some(layout.context);
             } else {
-                let layout =
-                    self.relayout_from_shaping(Some(final_width), allow_wrap, shaped.as_ref());
+                let layout = self.relayout_from_natural(Some(final_width), allow_wrap, natural);
                 self.shaped_context = Some(layout.context);
             }
         }

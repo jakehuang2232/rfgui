@@ -53,22 +53,55 @@ fn shape_text_context(
     InlineFormattingContext::build_with_options(input, options)
 }
 
+/// A text shaped without a width to wrap at.
+pub(super) struct NaturalText {
+    context: InlineFormattingContext,
+    width: f32,
+    height: f32,
+}
+
+impl NaturalText {
+    /// The same text laid out for `options`, without shaping it again.
+    fn laid_out_for(self, options: InlineIfcLayoutOptions) -> MeasuredTextIfc {
+        let fits = options.max_width.is_none_or(|width| self.width <= width);
+        if fits && options.align == InlineIfcAlignment::Left && self.context.has_one_line() {
+            return MeasuredTextIfc {
+                context: Arc::new(self.context.into_fitting_line_for(options)),
+                width: self.width,
+                height: self.height,
+            };
+        }
+        MeasuredTextIfc::of(self.context.with_lines_for(options))
+    }
+}
+
+impl MeasuredTextIfc {
+    fn of(context: InlineFormattingContext) -> Self {
+        let (width, height) = context.measure_content_size();
+        Self {
+            context: Arc::new(context),
+            width,
+            height,
+        }
+    }
+}
+
 impl Text {
     pub(super) fn relayout_from_base(
         &mut self,
         width: Option<f32>,
         allow_wrap: bool,
     ) -> MeasuredTextIfc {
-        self.relayout_from_shaping(width, allow_wrap, None)
+        self.relayout_from_natural(width, allow_wrap, None)
     }
 
-    /// `shaped` is this text shaped with the same wrapping policy, if the
+    /// `natural` is this text shaped with the same wrapping policy, if the
     /// caller has it.
-    pub(super) fn relayout_from_shaping(
+    pub(super) fn relayout_from_natural(
         &mut self,
         width: Option<f32>,
         allow_wrap: bool,
-        shaped: Option<&InlineFormattingContext>,
+        natural: Option<NaturalText>,
     ) -> MeasuredTextIfc {
         let started_at = text_measure_profile_enabled().then(Instant::now);
         let cache_key = TextLayoutCacheKey {
@@ -96,11 +129,16 @@ impl Text {
             self.font_weight,
             self.align,
             self.font_families.as_slice(),
-            // Another width breaks the lines of the same shaping.
-            shaped.or_else(|| {
-                let measured = self.layout_cache.peek_shaped(allow_wrap)?;
-                Some(&*measured.context)
-            }),
+            |options| match natural {
+                Some(natural) => Some(natural.laid_out_for(options)),
+                // Another width breaks the lines of the same shaping.
+                None => {
+                    let measured = self.layout_cache.peek_shaped(allow_wrap)?;
+                    Some(MeasuredTextIfc::of(
+                        measured.context.with_lines_for(options),
+                    ))
+                }
+            },
         );
         self.layout_cache.insert(cache_key, measured.clone());
         if let Some(started_at) = started_at {
@@ -115,7 +153,7 @@ impl Text {
 
     /// The width of this text without soft wraps, though it allows them, and
     /// its shaping unless the width was remembered.
-    pub(super) fn measure_natural_width(&mut self) -> (f32, Option<InlineFormattingContext>) {
+    pub(super) fn measure_natural_width(&mut self) -> (f32, Option<NaturalText>) {
         if let Some(width) = self.natural_width {
             return (width, None);
         }
@@ -130,10 +168,10 @@ impl Text {
             self.font_families.as_slice(),
         );
         let cached = NATURAL_WIDTH_CACHE.with(|cache| cache.borrow_mut().get_cloned(&lookup));
-        let (width, shaped) = match cached {
+        let (width, natural) = match cached {
             Some(width) => (width, None),
             None => {
-                let shaped = shape_text_context(
+                let context = shape_text_context(
                     self.content.as_str(),
                     None,
                     true,
@@ -143,17 +181,22 @@ impl Text {
                     InlineIfcAlignment::Left,
                     self.font_families.as_slice(),
                 );
-                let (width, _) = shaped.measure_content_size();
+                let (width, height) = context.measure_content_size();
                 let bytes = std::mem::size_of::<f32>() + self.content.len();
                 NATURAL_WIDTH_CACHE.with(|cache| {
                     let mut cache = cache.borrow_mut();
                     cache.insert(lookup.to_owned_key(), width, bytes);
                 });
-                (width, Some(shaped))
+                let natural = NaturalText {
+                    context,
+                    width,
+                    height,
+                };
+                (width, Some(natural))
             }
         };
         self.natural_width = Some(width);
-        (width, shaped)
+        (width, natural)
     }
 
     /// Border-box content widths from the latest measurement. Reads only:
@@ -199,7 +242,7 @@ impl Text {
             self.font_weight,
             self.align,
             self.font_families.as_slice(),
-            None,
+            |_| None,
         )
     }
 
@@ -215,8 +258,9 @@ impl Text {
     }
 }
 
-/// `shaped` is the same text shaped with the same wrapping policy, whatever
-/// its lines, and saves shaping it again.
+/// `laid_out` may give the same text laid out for these options from a shaping
+/// with the same wrapping policy, which saves shaping it again. It is asked
+/// only if the text is not remembered.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::view::base_component) fn measure_text_layout(
     content: &str,
@@ -227,7 +271,7 @@ pub(in crate::view::base_component) fn measure_text_layout(
     font_weight: u16,
     align: InlineIfcAlignment,
     font_families: &[String],
-    shaped: Option<&InlineFormattingContext>,
+    laid_out: impl FnOnce(InlineIfcLayoutOptions) -> Option<MeasuredTextIfc>,
 ) -> MeasuredTextIfc {
     let started_at = text_measure_profile_enabled().then(Instant::now);
     // Alignment needs a width constraint to have any effect (parley aligns
@@ -262,10 +306,9 @@ pub(in crate::view::base_component) fn measure_text_layout(
         return cached;
     }
 
-    let context = Arc::new(match shaped {
-        Some(shaped) => shaped
-            .with_lines_for(InlineIfcLayoutOptions::new(max_width, allow_wrap).with_align(align)),
-        None => shape_text_context(
+    let options = InlineIfcLayoutOptions::new(max_width, allow_wrap).with_align(align);
+    let measured = laid_out(options).unwrap_or_else(|| {
+        MeasuredTextIfc::of(shape_text_context(
             content,
             max_width,
             allow_wrap,
@@ -274,14 +317,8 @@ pub(in crate::view::base_component) fn measure_text_layout(
             font_weight,
             align,
             font_families,
-        ),
+        ))
     });
-    let (width, height) = context.measure_content_size();
-    let measured = MeasuredTextIfc {
-        context,
-        width,
-        height,
-    };
     let cache_key = cache_lookup.to_owned_key();
     let estimated_bytes = cache_lookup.estimated_entry_bytes();
     MEASURE_TEXT_CACHE.with(|cache| {
@@ -319,7 +356,7 @@ pub(crate) fn measure_text_size(
         font_weight,
         align,
         font_families,
-        None,
+        |_| None,
     );
     (measured.width, measured.height)
 }

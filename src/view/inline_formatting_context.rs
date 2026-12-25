@@ -1901,6 +1901,28 @@ impl InlineFormattingContext {
         Self::from_parts(builder, layout, cache_key)
     }
 
+    pub(crate) fn has_one_line(&self) -> bool {
+        self.layout.len() == 1
+    }
+
+    /// This context, one left-aligned line laid out without a width, as the
+    /// one laid out for `options`, whose width it fits: the line stays. Only
+    /// its reported width is that of its content instead of the room it has,
+    /// which nothing but another alignment or an empty line's end reads.
+    pub(crate) fn into_fitting_line_for(mut self, options: InlineIfcLayoutOptions) -> Self {
+        debug_assert!(self.has_one_line());
+        debug_assert_eq!(options.allow_wrap, self.allows_wrap());
+        debug_assert_eq!(options.align, InlineIfcAlignment::Left);
+        debug_assert_eq!(self.cache_key.layout.max_width_bits, None);
+        match Rc::get_mut(&mut self.shaped) {
+            Some(shaped) => {
+                shaped.cache_key.layout = InlineIfcLayoutKey::from_options(options);
+                self
+            }
+            None => self.with_lines_for(options),
+        }
+    }
+
     fn from_parts(
         builder: InlineIfcBuilder,
         layout: ParleyLayout<()>,

@@ -135,11 +135,33 @@ fn lines_laid_out_again_are_those_of_a_text_shaped_at_that_width() {
         "first line \nsecond\n\n  fourth line\n",
         "中文會在每個字之間換行，標點不會在行首。mixed words",
         "עברית and english in one line",
+        "שתי מילים  ",
     ] {
         let natural = shape(content, None, true, InlineIfcAlignment::Left);
         let one_line = shape(content, None, false, InlineIfcAlignment::Left);
         let width = |context: &InlineFormattingContext| context.measure_content_size().0;
         assert_eq!(width(&natural), width(&one_line), "{content:?}");
+        // One line that fits stays, at exactly its width and with room to
+        // spare.
+        for room in [0.0, 100.0] {
+            if !natural.has_one_line() {
+                break;
+            }
+            let options = InlineIfcLayoutOptions::new(Some(width(&natural) + room), true);
+            let kept =
+                shape(content, None, true, InlineIfcAlignment::Left).into_fitting_line_for(options);
+            let fresh = shape(content, options.max_width, true, options.align);
+            assert_eq!(kept.cache_key(), fresh.cache_key());
+            assert_eq!(kept.measure_content_size(), fresh.measure_content_size());
+            let mut lines = kept.text_layout_snapshot();
+            lines.lines[0].width = fresh.text_layout_snapshot_ref().lines[0].width;
+            assert_eq!(
+                &lines,
+                fresh.text_layout_snapshot_ref(),
+                "{content:?} with {room} to spare"
+            );
+            assert_eq!(kept.visual_caret_stops_ref(), fresh.visual_caret_stops_ref());
+        }
         let mut previous = natural;
         for (width, align) in [
             (90.0, InlineIfcAlignment::Left),
