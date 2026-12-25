@@ -81,7 +81,7 @@ pub fn MemoPage() -> RsxNode {
         <Section title="Related pages">
             <Paragraph>
                 <PageLink page={Page::Surfaces} />
-                " is about the next step: what is drawn again after a render. "
+                " is about a later step: what is drawn again after a render. "
                 <PageLink page={Page::Scrolling} />
                 " has a list that only renders the rows in view."
             </Paragraph>

@@ -80,7 +80,9 @@ pub fn PointerPage() -> RsxNode {
                 <PageLink page={Page::Keyboard} />
                 " is about everything without a pointer. "
                 <PageLink page={Page::Transform} />
-                " shows that events follow an element that is turned."
+                " shows that events follow an element that is turned. "
+                <PageLink page={Page::DragDrop} />
+                " is for putting one thing on another."
             </Paragraph>
         </Section>
     }

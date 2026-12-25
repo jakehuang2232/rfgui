@@ -4,10 +4,12 @@ pub mod animation;
 pub mod appearance;
 pub mod containers;
 pub mod custom_gpu;
+pub mod drag_drop;
 pub mod error_boundary;
 pub mod feedback;
 pub mod flex;
 pub mod flow;
+pub mod frame;
 pub mod grid;
 pub mod icons;
 pub mod inline;
@@ -20,6 +22,7 @@ pub mod licenses;
 pub mod lifecycle;
 pub mod media;
 pub mod memo;
+pub mod performance;
 pub mod pointer;
 pub mod positioning;
 pub mod scrolling;
@@ -47,10 +50,12 @@ use animation::AnimationPage;
 use appearance::AppearancePage;
 use containers::ContainersPage;
 use custom_gpu::CustomGpuPage;
+use drag_drop::DragDropPage;
 use error_boundary::ErrorBoundaryPage;
 use feedback::FeedbackPage;
 use flex::FlexPage;
 use flow::FlowPage;
+use frame::FramePage;
 use grid::GridPage;
 use icons::IconsPage;
 use inline::InlinePage;
@@ -63,6 +68,7 @@ use licenses::LicensesPage;
 use lifecycle::LifecyclePage;
 use media::MediaPage;
 use memo::MemoPage;
+use performance::PerformancePage;
 use pointer::PointerPage;
 use positioning::PositioningPage;
 use scrolling::ScrollingPage;
@@ -91,7 +97,10 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
     match page {
         Page::Welcome => &introduction::OUTLINE,
         Page::Flex => &flex::OUTLINE,
+        Page::Frame => &frame::OUTLINE,
         Page::Surfaces => &surfaces::OUTLINE,
+        Page::CustomGpu => &custom_gpu::OUTLINE,
+        Page::Performance => &performance::OUTLINE,
         Page::State => &state::OUTLINE,
         Page::Layout => &layout::OUTLINE,
         Page::ErrorBoundary => &error_boundary::OUTLINE,
@@ -111,6 +120,7 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
         Page::Media => &media::OUTLINE,
         Page::Icons => &icons::OUTLINE,
         Page::Pointer => &pointer::OUTLINE,
+        Page::DragDrop => &drag_drop::OUTLINE,
         Page::Keyboard => &keyboard::OUTLINE,
         Page::TextEditing => &text_editing::OUTLINE,
         Page::Undo => &undo::OUTLINE,
@@ -229,6 +239,7 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Media => rsx! { <MediaPage /> },
         Page::Icons => rsx! { <IconsPage animation_on={animations} /> },
         Page::Pointer => rsx! { <PointerPage /> },
+        Page::DragDrop => rsx! { <DragDropPage /> },
         Page::Keyboard => rsx! { <KeyboardPage /> },
         Page::TextEditing => rsx! { <TextEditingPage /> },
         Page::Inputs => rsx! { <InputsPage /> },
@@ -239,6 +250,8 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Animation => rsx! { <AnimationPage animation_on={animations} /> },
         Page::State => rsx! { <StatePage /> },
         Page::Undo => rsx! { <UndoPage /> },
+        Page::Frame => rsx! { <FramePage animation_on={animations} /> },
+        Page::Performance => rsx! { <PerformancePage /> },
         Page::Surfaces => rsx! { <SurfacesPage show_surfaces={show_surfaces.clone()} /> },
         Page::CustomGpu => rsx! { <CustomGpuPage animation_on={animation_on.clone()} /> },
         Page::ErrorBoundary => rsx! { <ErrorBoundaryPage /> },

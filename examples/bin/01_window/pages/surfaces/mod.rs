@@ -73,7 +73,9 @@ pub fn SurfacesPage(show_surfaces: &Binding<bool>) -> RsxNode {
                 <PageLink page={Page::Animation} />
                 " show what can move without being drawn again. "
                 <PageLink page={Page::CustomGpu} />
-                " shows how to draw a surface with your own shader."
+                " shows how to draw a surface with your own shader, and "
+                <PageLink page={Page::Performance} />
+                " what else keeps a window fast."
             </Paragraph>
         </Section>
     }

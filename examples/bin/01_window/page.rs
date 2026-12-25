@@ -3,10 +3,11 @@
 use crate::rfgui::ui::{RsxNode, rsx};
 use crate::rfgui_components::material_symbol::{
     AccountTreeIcon, AnimationIcon, AspectRatioIcon, BrushIcon, BugReportIcon, DashboardIcon,
-    EditNoteIcon, GavelIcon, GridOnIcon, HomeIcon, ImageIcon, InterestsIcon, KeyIcon, KeyboardIcon,
-    LayersIcon, MemoryIcon, MouseIcon, NotesIcon, NotificationsIcon, PaletteIcon, PushPinIcon,
-    ShareIcon, SkipNextIcon, SwapVertIcon, TextFieldsIcon, TimerIcon, ToggleOnIcon,
-    TransitionFadeIcon, UndoIcon, ViewAgendaIcon, ViewColumnIcon, ViewInArIcon, WrapTextIcon,
+    DragPanIcon, EditNoteIcon, GavelIcon, GridOnIcon, HomeIcon, ImageIcon, InterestsIcon, KeyIcon,
+    KeyboardIcon, LayersIcon, MemoryIcon, MouseIcon, NotesIcon, NotificationsIcon, PaletteIcon,
+    PushPinIcon, ShareIcon, SkipNextIcon, SpeedIcon, SwapVertIcon, TextFieldsIcon, TimelineIcon,
+    TimerIcon, ToggleOnIcon, TransitionFadeIcon, UndoIcon, ViewAgendaIcon, ViewColumnIcon,
+    ViewInArIcon, WrapTextIcon,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +41,11 @@ pub enum Page {
     Memo,
     Lifecycle,
     Undo,
+    DragDrop,
+    Frame,
     Surfaces,
     CustomGpu,
+    Performance,
     ErrorBoundary,
     Licenses,
 }
@@ -94,7 +98,13 @@ pub const PAGE_GROUPS: [PageGroup; 8] = [
     },
     PageGroup {
         title: "Interaction",
-        pages: &[Page::Pointer, Page::Keyboard, Page::TextEditing, Page::Undo],
+        pages: &[
+            Page::Pointer,
+            Page::DragDrop,
+            Page::Keyboard,
+            Page::TextEditing,
+            Page::Undo,
+        ],
     },
     PageGroup {
         title: "Motion",
@@ -102,7 +112,12 @@ pub const PAGE_GROUPS: [PageGroup; 8] = [
     },
     PageGroup {
         title: "Rendering",
-        pages: &[Page::Surfaces, Page::CustomGpu],
+        pages: &[
+            Page::Frame,
+            Page::Surfaces,
+            Page::CustomGpu,
+            Page::Performance,
+        ],
     },
     PageGroup {
         title: "Component Library",
@@ -156,8 +171,11 @@ impl Page {
             Self::Memo => "Skipping Renders",
             Self::Lifecycle => "Timers & Mounting",
             Self::Undo => "Undo & Redo",
+            Self::DragDrop => "Drag & Drop",
+            Self::Frame => "How a Frame Is Made",
             Self::Surfaces => "What Gets Redrawn",
             Self::CustomGpu => "Custom GPU Paint",
+            Self::Performance => "Performance",
             Self::ErrorBoundary => "Error Boundary",
             Self::Licenses => "Licenses",
         }
@@ -198,8 +216,11 @@ impl Page {
             Self::Memo => "Which components render again, and how to leave some out.",
             Self::Lifecycle => "Things that happen later, or when a component comes and goes.",
             Self::Undo => "Histories that text areas and app commands share.",
+            Self::DragDrop => "Things the user picks up and puts down, here or in another app.",
+            Self::Frame => "From changed state to new pixels, in four steps.",
             Self::Surfaces => "Which parts of a frame are drawn again, and which are kept.",
-            Self::CustomGpu => "A host element that draws itself with its own WGSL shader.",
+            Self::CustomGpu => "An element that draws itself with its own WGSL shader.",
+            Self::Performance => "What keeps a window fast, and how to find what does not.",
             Self::ErrorBoundary => {
                 "A component that panics while rendering gives way to a fallback; the rest of \
                  the app carries on."
@@ -239,8 +260,11 @@ impl Page {
             Self::Memo => rsx! { <SkipNextIcon /> },
             Self::Lifecycle => rsx! { <TimerIcon /> },
             Self::Undo => rsx! { <UndoIcon /> },
+            Self::DragDrop => rsx! { <DragPanIcon /> },
+            Self::Frame => rsx! { <TimelineIcon /> },
             Self::Surfaces => rsx! { <LayersIcon /> },
             Self::CustomGpu => rsx! { <MemoryIcon /> },
+            Self::Performance => rsx! { <SpeedIcon /> },
             Self::ErrorBoundary => rsx! { <BugReportIcon /> },
             Self::Licenses => rsx! { <GavelIcon /> },
         }
