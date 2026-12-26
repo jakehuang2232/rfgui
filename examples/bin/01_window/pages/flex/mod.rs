@@ -28,7 +28,9 @@ pub fn FlexPage() -> RsxNode {
         </Paragraph>
         <Section title="Try it">
             <Paragraph>
-                "Pick a box, then change what it does with the room. The properties of the container move all three."
+                "Pick a box, then change what it does with the room. The properties of the container move all three. Once a box grows, it takes the leftover room, and "
+                <Code text="justify_content" />
+                " has none to place."
             </Paragraph>
             <Playground />
         </Section>

@@ -36,8 +36,9 @@ pub fn Playground() -> RsxNode {
     let gap = use_state(|| 8.0_f64);
     let width = use_state(|| 100.0_f64);
     let selected = use_state(|| 1_usize);
-    // Per box, an index into the options above.
-    let grow = use_state(|| [0_usize, 1, 0]);
+    // Per box, an index into the options above. None grows at first: that
+    // would leave `justify_content` no room to place.
+    let grow = use_state(|| [0_usize; 3]);
     let shrink = use_state(|| [1_usize; 3]);
     let basis = use_state(|| [0_usize; 3]);
 
