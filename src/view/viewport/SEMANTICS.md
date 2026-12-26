@@ -1,109 +1,109 @@
-# F9 語意樹與無障礙
+# F9 Semantic tree and accessibility
 
-[焦點系統](FOCUS.md) 負責決定誰可以接收輸入。語意樹向 host 描述使用者可以閱讀與操作的內容。平台套件留在 examples，核心沒有新增依賴。
+The [focus system](FOCUS.md) decides who can receive input. The semantic tree tells the host what the user can read and operate. The platform adapters are in `lib/rfgui-platform`, and the core has no new dependencies.
 
-## F9.1 宣告元件語意
+## F9.1 Declaring semantics
 
 ```rust
 use rfgui::ui::{AriaRole, ClickEvent, KeyboardActivation, Semantics, rsx};
 use rfgui::view::{Element, TextArea};
 
 let form = rsx! {
-    <Element semantics={Semantics::new(AriaRole::Group).label("個人資料")}>
+    <Element semantics={Semantics::new(AriaRole::Group).label("Personal details")}>
         <TextArea multiline={false} semantics={Semantics::new(AriaRole::TextBox)
-            .label("姓名").description("請輸入證件上的姓名")}/>
+            .label("Name").description("Enter your name as shown on your ID")}/>
         <Element focusable keyboard_activation={KeyboardActivation::Button}
-            semantics={Semantics::new(AriaRole::Button).label("儲存")}
+            semantics={Semantics::new(AriaRole::Button).label("Save")}
             on_click={|event: &mut ClickEvent| println!("{:?}", event.meta.source())}>
-            "儲存"
+            "Save"
         </Element>
     </Element>
 };
 ```
 
-- `Element`、`Text`、`TextArea`、`Image` 和 `Svg` 都接受 `semantics`。明確設定的名稱優先。自訂 host 可實作 `ElementTrait::default_role`、`semantic_text` 與 `supports_activation`。事件回呼能以 `event.meta.target().role()` 查詢角色。
-- 只負責排版的節點會攤平。未標註的圖片預設省略。要提供替代文字可用 `Semantics::new(AriaRole::Image).label("…")`。裝飾字形用 `AriaRole::Presentation`。可聚焦的節點仍保有語意位置。
-- 按鈕、核取方塊和樹列等控制項會合併子孫的靜態文字。圖示按鈕請明確指定 `accessible_name`。一般 TextArea 可從 placeholder 取得備用名稱，建議提供固定名稱，欄位內容單獨作為值。
-- `checked`、`selected`、`expanded` 可區分未指定和 false。選單使用 `active_descendant` 表示預覽項目，鍵盤焦點仍在觸發器。
+- `Element`, `Text`, `TextArea`, `Image` and `Svg` all accept `semantics`. A name you set explicitly takes priority. A custom host element can implement `ElementTrait::default_role`, `semantic_text` and `supports_activation`. An event callback can look up the role with `event.meta.target().role()`.
+- Nodes that are only for layout are flattened. Images without semantics are left out by default. To give one alternative text, use `Semantics::new(AriaRole::Image).label("…")`. Use `AriaRole::Presentation` for decorative glyphs. A focusable node still keeps its place in the semantic tree.
+- Controls such as buttons, checkboxes and tree rows merge the static text of their descendants. Give icon buttons an explicit `accessible_name`. A plain TextArea can fall back to its placeholder for a name, but a fixed name is better. The content of the field is exposed separately as its value.
+- `checked`, `selected` and `expanded` distinguish between not set and false. Menus use `active_descendant` for the previewed item, while keyboard focus stays on the trigger.
 
-### F11 虛擬集合
+### F11 Virtual collections
 
-- 容器以 `Semantics::collection(count)` 指定總筆數，列以 `Semantics::item(index, count)` 傳入從 0 起算的資料索引。語意快照中的 `position_in_set` 和 `level` 從 1 起算，`set_size` 包含未掛載的項目。樹列回報同一父節點下的位置、兄弟節點總數及深度。
-- Web 在項目上設定位置與總數。AccessKit 使用從 0 起算的位置與層級，集合大小放在容器。虛擬樹的原生容器報告目前展開後的列數。
-- 清單與虛擬樹將焦點留在捲動容器。作用中的列卸載時不再引用其語意 ID。再次導覽會先掛載目標，再指向新的 ID。
-- 直接以結構字面值初始化的程式須補上新增欄位，或使用 `..Semantics::new(role)`。
+- The container gives the total number of items with `Semantics::collection(count)`. Each row passes its zero-based data index with `Semantics::item(index, count)`. In the semantic snapshot, `position_in_set` and `level` start at 1, and `set_size` includes items that are not mounted. A tree row reports its position under its parent, the number of siblings and its depth.
+- The Web sets the position and the total on each item. AccessKit uses zero-based positions and levels, and puts the size of the set on the container. The native container of a virtual tree reports the number of rows currently expanded.
+- Lists and virtual trees keep focus on the scroll container. When the active row unmounts, its semantic ID is no longer referenced. Navigating again mounts the target first, then points to the new ID.
+- Code that initializes the struct with a literal must add the new fields, or use `..Semantics::new(role)`.
 
-## F9.2 身分與樹結構
+## F9.2 Identity and tree structure
 
-平台會在每一幀之後收到語意樹。其他用途可在排版後以 `viewport.semantic_tree()` 取得一份擁有資料的快照。從 `roots()` 和各節點的 `children` 依序走訪，使用 `get(&id)` 取得節點。`nodes()` 可用於整批列舉。跨 root 的 Popup 可能先於其擁有者列出。
+The platform receives the semantic tree after each frame. For other uses, call `viewport.semantic_tree()` after layout to get a snapshot that owns its data. Walk it in order from `roots()` and each node's `children`, and use `get(&id)` to get a node. `nodes()` lists all of them at once. A Popup under another root may be listed before its owner.
 
-- `SemanticId` 包含 arena 所有權、節點世代與角色世代。修改名稱、值、焦點或同一節點的順序可以沿用 ID。角色變更會使舊動作失效，即使稍後切回原角色。只在目前 Viewport 內使用 `by_node_id` 對照本地節點。
-- 停用控制項仍可被讀取。inert、未啟用資源分支、隱藏背面、Modal 背景會被排除。跨 root Popup 接在最上層 Modal。視窗暫停時不公開作用中焦點。
-- 邊界採用事件系統的邏輯像素座標，包含祖先捲動偏移。離開捲動可見區的節點仍在樹中。旋轉、透視和裁切後的精確可見輪廓不在此座標契約內。
+- A `SemanticId` includes the ownership of the arena, the generation of the node and the generation of the role. The ID stays the same when a node's name, value, focus or order changes. When the role changes, old actions become invalid, even if the role later changes back. Use `by_node_id` to look up local nodes only within the current Viewport.
+- Disabled controls can still be read. Inert content, inactive resource branches, hidden backfaces and the background of a Modal are excluded. A Popup under another root is attached to the topmost Modal. While the window is suspended, the active focus is not exposed.
+- Bounds use the logical pixel coordinates of the event system and include the scroll offsets of ancestors. A node scrolled out of view stays in the tree. The exact visible outline after rotation, perspective and clipping is not part of this coordinate contract.
 
-## F9.3 動作與編輯器
+## F9.3 Actions and editors
 
-平台把快照中列出的動作放進 `AccessibilityRequest`，由 Viewport 執行。也可以直接呼叫 `viewport.dispatch_semantic_action(&node.id, action)`。引擎以當下狀態重驗資格，拒絕跨視窗、已移除、角色已替換或不再可用的目標。
+The platform puts an action listed in the snapshot into an `AccessibilityRequest`, and the Viewport carries it out. You can also call `viewport.dispatch_semantic_action(&node.id, action)` directly. The engine checks eligibility again against the current state. It rejects targets that belong to another window, have been removed, have had their role replaced or are no longer available.
 
-| 動作 | 行為 |
+| Action | Behavior |
 | --- | --- |
-| Focus | 沿用 F8 焦點交易。焦點通知帶有 `EventSource::Accessibility`。 |
-| Activate | 沿用 Click 冒泡，事件來源為 Accessibility。沒有實體按鍵、指標按鈕或連點次數。 |
-| Increment、Decrement | 呼叫控制項的 `on_adjust`。Slider 沿用鍵盤刻度，NumberField 沿用原有步進與範圍。 |
+| Focus | Uses the F8 focus transaction. Focus notifications carry `EventSource::Accessibility`. |
+| Activate | Bubbles like a Click, with Accessibility as the event source. There is no physical key, pointer button or click count. |
+| Increment, Decrement | Calls the control's `on_adjust`. Slider uses its keyboard step, and NumberField uses its existing step and range. |
 
-TextArea 的值是已提交文字。選取端點以 Unicode scalar 計數，保留 anchor 和 focus 的方向。對作用中編輯器呼叫 `set_semantic_selection(&node, anchor, focus)` 可設定範圍。組字中、鍵盤擷取中、內容已變更或索引超界時拒絕。平台不會取得文字編輯器內部排版節點。
+The value of a TextArea is its committed text. Selection endpoints are counted in Unicode scalars and keep the direction of anchor and focus. Call `set_semantic_selection(&node, anchor, focus)` on the active editor to set the range. The call is rejected during composition, while the keyboard is captured, if the content has changed or if an index is out of bounds. The platform does not get the layout nodes inside the text editor.
 
-## F9.4 快照與差異
+## F9.4 Snapshots and changes
 
-Host 保留上一份快照，第一次使用 `SemanticTree::default()`。透過 `current.changes_since(&previous)` 取得新增或變更節點、移除的 ID、根順序與焦點變化。父節點變更時帶完整子節點順序。焦點欄位的 None 表示維持原狀，Some(None) 表示清除。套用完一批變更後才替換上一份快照。
+The host keeps the previous snapshot, and uses `SemanticTree::default()` the first time. `current.changes_since(&previous)` returns the nodes that were added or changed, the IDs that were removed, the order of the roots and the change of focus. A changed parent carries the full order of its children. In the focus field, None means no change and Some(None) means focus was cleared. Replace the previous snapshot only after you have applied the whole batch of changes.
 
-一般建樹與焦點移動不會自動產生語意快照，可用 `UiWorkProfile::semantic_observations` 檢查走訪數。啟用觀察時，每次取樣會讀取整棵樹。對平台只傳送差異。大量資料或深層樹需另量測取樣成本。
+Building the tree and moving focus do not produce a semantic snapshot by themselves. Use `UiWorkProfile::semantic_observations` to check how many nodes were visited. Once observation is on, every sample reads the whole tree, and only the changes are sent to the platform. For large data sets or deep trees, measure the cost of sampling separately.
 
-## F9.5 原生與 Web
+## F9.5 Native and Web
 
-核心透過 [`Platform::accessibility()`](../../platform/PLATFORM.md#無障礙) 與系統溝通：每一幀開始前執行系統要求的動作，之後把語意樹交給正在聽取的平台。
+The core talks to the system through [`Platform::accessibility()`](../../platform/PLATFORM.md#accessibility). Before each frame starts, it carries out the actions the system asked for. Afterwards, it gives the semantic tree to a platform that is listening.
 
-`rfgui-platform` 的 `accessibility` feature 在原生視窗啟用 AccessKit。每個視窗持有各自的 ID 對照、事件佇列與前次快照。作業系統要求啟用時才投影。平台回呼只排入請求並喚醒所屬視窗。下一次重繪由 UI 執行緒處理，停用後清除對照。AccessKit 的文字位置用邏輯行與行內字元索引，換行、最後空行和多位元組文字都需保留。尚未提供軟換行的逐字幾何。
+The `accessibility` feature of `rfgui-platform` turns on AccessKit in native windows. Each window has its own ID mapping, event queue and previous snapshot. The tree is projected only after the operating system asks for it. A platform callback only queues a request and wakes its window. The UI thread handles the request in the next redraw. The mapping is cleared when accessibility is turned off. AccessKit describes text positions with logical lines and character indices within a line, so line breaks, an empty last line and multi-byte text all have to be kept. Per-character geometry for soft wraps is not provided yet.
 
-Web runner 可在原有的 Canvas 上加上 `data-rfgui-semantics`。啟用後建立平行的 DOM 樹，Canvas 維持唯一的頁面 Tab 停靠點。DOM 的 focusin 和 click 會轉交引擎。文字輸入與組字仍透過 Canvas。鏡像不提供原生 HTML 編輯器的文字範圍操作。啟用時欄位值會出現在 DOM，請勿把它當成密碼遮罩。
+The Web runner lets you add `data-rfgui-semantics` to the existing Canvas. It then builds a parallel DOM tree, and the Canvas stays the only Tab stop on the page. focusin and click events in the DOM are passed on to the engine. Text input and composition still go through the Canvas. The mirror does not offer the text range operations of a native HTML editor. While it is on, field values appear in the DOM, so do not treat it as password masking.
 
 ```html
 <canvas id="app-canvas" tabindex="0" data-rfgui-semantics></canvas>
 ```
 
-## F9.6 驗收
+## F9.6 Acceptance
 
 ```sh
 cargo test --locked -p rfgui --lib viewport::semantics -- --test-threads=1
 cargo test --locked -p rfgui-components --test semantics -- --test-threads=1
 cargo test --locked -p rfgui-platform --features accessibility
 cargo run --locked -p examples --features accessibility --example focus_navigation
-# Windows 或 Linux
+# Windows or Linux
 cargo run --locked -p examples --features accessibility,renderer-perf --example multi_window -- --verify-routing
 cargo test --locked --release -p rfgui --lib semantic_tree_scale -- --ignored --nocapture --test-threads=1
 ```
 
-依 [F3](FOCUS.md#f3-鍵盤導覽) 的 WASM 建置步驟執行 `node scripts/test-browser-focus.mjs`。腳本檢查 Chrome 計算出的無障礙樹、Modal 前後的中日文值、停用狀態、數值更新、DOM 啟動及焦點返回。
+Follow the WASM build steps in [F3](FOCUS.md#f3-keyboard-navigation), then run `node scripts/test-browser-focus.mjs`. The script checks the accessibility tree computed by Chrome, Chinese and Japanese values before and after a Modal, disabled state, value updates, activation from the DOM and the return of focus.
 
-雙視窗可見呈現、實體鍵盤和系統輸入法的實機結果見 [F8 分項驗收](FOCUS.md#分項驗收)。另用 VoiceOver、NVDA 或 Orca 驗證各平台的名稱、焦點播報、選取、數值調整、Modal 隔離與關窗後的操作。AccessKit consumer 測試與 Chrome 自動化各自驗證資料和動作，不涵蓋實際語音播報。
+For results on a real machine with two visible windows, a physical keyboard and a system input method, see [F8 acceptance by item](FOCUS.md#acceptance-by-item). Separately, use VoiceOver, NVDA or Orca to verify names, focus announcements, selection, value adjustment, Modal isolation and operation after a window closes on each platform. The AccessKit consumer tests verify data and actions, and so does the Chrome automation. Neither covers actual speech output.
 
-### 自動化驗收紀錄
+### Automated acceptance record
 
-- Workspace 的 lib 與 bin 測試共 1,799 項通過，109 項標記為 ignored。另跑元件與焦點整合測試 21 項、AccessKit consumer 與轉接測試 4 項、Apple M5 上的 Metal 測試 26 項，全部通過。Workspace 的 all-features、all-targets 和 WASM examples 編譯檢查也通過。
-- Chrome 152 完成 38 個操作步驟、9 項組字檢查與 8 個無障礙樹檢查階段。雙視窗 `--verify-routing` 通過四個階段，驗證注入事件的路由與關窗後剩餘視窗的操作，未驗證畫面呈現。
+- The lib and bin tests of the workspace had 1,799 passed and 109 marked ignored. In addition, 21 component and focus integration tests, 4 AccessKit consumer and adapter tests and 26 Metal tests on Apple M5 were run, and all passed. Compilation checks of the workspace with all-features and all-targets, and of the WASM examples, also passed.
+- Chrome 152 completed 38 operation steps, 9 composition checks and 8 accessibility tree stages. The two-window `--verify-routing` run passed its four stages. It verifies the routing of injected events and the operation of the remaining window after one closes. It does not verify what is presented on screen.
 
-### 快照與差異計算成本
+### Cost of snapshots and changes
 
-Apple M5 上以 release 執行 `semantic_tree_scale` 三輪。每種規模每輪移動焦點 50 次，對各輪的 p50、p95 分別取中位數。使用同層、有名稱且可聚焦的節點，只計入 `semantic_tree()` 和 `changes_since()`，不含焦點移動、平台轉換及繪製。
+`semantic_tree_scale` was run three times in release on Apple M5. Each run moves focus 50 times at each size, and the table shows the median of the p50 and p95 of the runs. The nodes are all on one level, named and focusable. Only `semantic_tree()` and `changes_since()` are timed, not the focus move, platform conversion or painting.
 
-| 節點數 | p50 | p95 | 每次變更節點數 |
+| Nodes | p50 | p95 | Changed nodes each time |
 | ---: | ---: | ---: | ---: |
 | 100 | 8.29 µs | 10.17 µs | 2 |
 | 1,000 | 71.04 µs | 72.63 µs | 2 |
 | 10,000 | 1.020 ms | 1.113 ms | 2 |
 
-每次只有新舊焦點節點變更，沒有移除節點或重排根節點。內容不變時差異為空。這組數據反映完整取樣後計算差異的成本，深層樹和長文字需獨立量測。
+Only the old and new focus nodes change each time. No nodes are removed and no roots are reordered. When nothing changes, the set of changes is empty. These numbers show the cost of taking a full sample and then computing the changes. Deep trees and long text need their own measurements.
 
-### 相容性
+### Compatibility
 
-RSX 可省略新屬性。直接使用 Rust struct literal 建構 host props、`InteractionProperties`、`UiWorkProfile` 或 Button、IconButton、ToggleButton、Select 的 props 時需補齊新增欄位。完整比對 `AriaRole` 的下游程式需要處理新增的角色。
+RSX can leave out the new properties. Code that uses Rust struct literals to build host props, `InteractionProperties`, `UiWorkProfile`, or the props of Button, IconButton, ToggleButton or Select has to add the new fields. Downstream code that matches `AriaRole` exhaustively has to handle the new roles.

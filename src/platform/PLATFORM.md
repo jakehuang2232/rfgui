@@ -1,41 +1,41 @@
-# F10 平台解耦
+# F10 Platform decoupling
 
-## F10.1 核心與 host 的分工
+## F10.1 What the core does and what the host does
 
-`rfgui` 定義輸入事件、視窗命令、資源載入介面和渲染流程。`rfgui-components` 只依賴核心。原生視窗、系統剪貼簿、瀏覽器 DOM、網路請求和輔助技術轉接由 host 管理。現成的 host 在 [`rfgui-platform`](../../lib/rfgui-platform/src/lib.rs)，各系統用同一個 `rfgui_platform::run(app, config)` 啟動。
+`rfgui` defines the input events, the window commands, the asset loading interface and the rendering process. `rfgui-components` depends only on the core. The host manages native windows, the system clipboard, the browser DOM, network requests and the bridge to assistive technology. Ready-made hosts are in [`rfgui-platform`](../../lib/rfgui-platform/src/lib.rs), and every system starts with the same `rfgui_platform::run(app, config)`.
 
-| 系統 | 型別 | 實作 |
+| System | Type | Implementation |
 | --- | --- | --- |
-| macOS | `PlatformMacOS` | [AppKit](../../lib/rfgui-platform/src/macos.rs)，不經過 winit |
+| macOS | `PlatformMacOS` | [AppKit](../../lib/rfgui-platform/src/macos.rs), without winit |
 | Windows | `PlatformWindows` | [winit](../../lib/rfgui-platform/src/winit_runner.rs) |
-| Linux、BSD | `PlatformUnix` | [winit](../../lib/rfgui-platform/src/winit_runner.rs) |
-| 瀏覽器 | `PlatformWeb` | [winit 與 DOM 事件](../../lib/rfgui-platform/src/web_runner.rs) |
+| Linux, BSD | `PlatformUnix` | [winit](../../lib/rfgui-platform/src/winit_runner.rs) |
+| Browsers | `PlatformWeb` | [winit and DOM events](../../lib/rfgui-platform/src/web_runner.rs) |
 
-App 用 `ctx.viewport.platform_mut::<PlatformMacOS>()` 取得該系統獨有的功能。目前沒有手機 host，核心與元件庫仍可在 iOS 和 Android 編譯。
+An app reaches features that only one system has through `ctx.viewport.platform_mut::<PlatformMacOS>()`. There is no mobile host yet, but the core and the component library still compile for iOS and Android.
 
-核心仍使用 wgpu 處理 GPU 裝置、表面與呈現，並透過 `crate::time` 在 WASM 使用 web-time。這些套件在特定目標上仍會間接使用平台 API。依賴檢查針對 Cargo 直接宣告的套件，涵蓋別名、選配功能和目標條件。
+The core still uses wgpu for the GPU device, surfaces and presentation, and uses web-time on WASM through `crate::time`. On some targets these packages still use platform APIs indirectly. The dependency check looks at the packages that Cargo manifests declare directly, including aliases, optional features and target conditions.
 
-## F10.2 原生與 Web 轉接
+## F10.2 Native and web adapters
 
-`Viewport::attach` 接受實作 `platform::SurfaceTarget` 的目標。兩個 runner 都交給它一份擁有視窗的 handle。既有 `view::WindowHandle` 透過重新匯出保留。自行嵌入的應用程式可以直接使用下表的模組。
+`Viewport::attach` takes a target that implements `platform::SurfaceTarget`. Both runners give it a handle that owns the window. The existing `view::WindowHandle` is still available as a re-export. An app that embeds RFGUI itself can use the modules in this table directly.
 
-| 原本的入口 | 新位置 |
+| Old entry point | New location |
 | --- | --- |
-| `platform::desktop_backend::ArboardClipboard` | [rfgui_platform::desktop_backend](../../lib/rfgui-platform/src/desktop_backend.rs)，用於 Windows、Linux 與 BSD。macOS 直接使用 NSPasteboard |
+| `platform::desktop_backend::ArboardClipboard` | [rfgui_platform::desktop_backend](../../lib/rfgui-platform/src/desktop_backend.rs), for Windows, Linux and BSD. macOS uses NSPasteboard directly |
 | `platform::web::WebCanvasSurfaceTarget` | [rfgui_platform::web_backend](../../lib/rfgui-platform/src/web_backend/canvas.rs) |
-| `platform::web_backend::cursor_to_css_name` | [rfgui_platform::web_backend](../../lib/rfgui-platform/src/web_backend.rs)，游標由其中的 `PlatformWeb` 套用 |
-| `platform::web_backend::InMemoryClipboard` | `rfgui::platform::NullClipboard`，每個實例保留自己的文字 |
+| `platform::web_backend::cursor_to_css_name` | [rfgui_platform::web_backend](../../lib/rfgui-platform/src/web_backend.rs), where `PlatformWeb` applies the cursor |
+| `platform::web_backend::InMemoryClipboard` | `rfgui::platform::NullClipboard`. Each instance keeps its own text |
 | `view::{load_web_font_from_url, load_browser_fonts}` | [rfgui_platform::web_backend](../../lib/rfgui-platform/src/web_backend/resources.rs) |
 
-Web 以 DOM copy、cut 和 paste 事件取得使用者操作。其他時候寫入會交給 `navigator.clipboard`，讀取只看得到這一頁自己寫過的內容，見[剪貼簿與拖到其他 App](#剪貼簿與拖到其他-app)。桌面 runner 無法開啟系統剪貼簿時也使用記憶體備援。游標只更新所屬視窗。詳見 [F8 焦點與輸入](../view/viewport/FOCUS.md) 和 [F9 無障礙](../view/viewport/SEMANTICS.md)。
+On the web, user actions arrive as the DOM copy, cut and paste events. At any other time, a write goes to `navigator.clipboard`, and a read sees only what this page wrote itself. See [Clipboard and dragging to other apps](#clipboard-and-dragging-to-other-apps). The desktop runner also falls back to memory when it cannot open the system clipboard. A cursor change affects only the window it belongs to. For details, see [F8 focus and input](../view/viewport/FOCUS.md) and [F9 accessibility](../view/viewport/SEMANTICS.md).
 
-## F10.3 圖片、SVG 與字型
+## F10.3 Images, SVG and fonts
 
-`Viewport::new()` 在原生預設設定下保留標準函式庫的背景檔案讀取，預設視窗可共用相同檔案。WASM 上由 Platform 的 `asset_loader` 回傳 `browser_asset_loader()`。`PlatformWeb` 已完成設定。沒有載入器的 WASM host 會收到路徑載入失敗，仍能使用行內 RGBA 和 SVG 內容。
+With the default native features, `Viewport::new()` keeps reading files in the background with the standard library, and default windows can share the same files. On WASM, the Platform's `asset_loader` returns `browser_asset_loader()`. `PlatformWeb` already does this. On a WASM host without a loader, loading from a path fails, but inline RGBA and SVG content still works.
 
-`AssetLoader::in_folder(folder)` 同樣讀取檔案，但從 `folder` 找相對路徑，絕對路徑不變。它需要 `filesystem-assets`，並和預設載入器共用快取。使用 `rfgui-platform` 時，把載入器交給 `RunConfig::assets`。資源的位置由打包工具決定，例如 macOS 的 `.app` 放在執行檔旁邊的 `../Resources`，因此由 App 指定，引擎不會自行尋找。
+`AssetLoader::in_folder(folder)` also reads files, but looks up relative paths in `folder`. Absolute paths stay as they are. It needs `filesystem-assets`, and shares its cache with the default loader. With `rfgui-platform`, pass the loader to `RunConfig::assets`. The packaging tool decides where assets go: in a macOS `.app`, for example, they are in `../Resources`, relative to the executable's folder. The app therefore has to name the folder, and the engine does not search for it.
 
-自訂載入器可從資料包、記憶體或非同步服務提供原始編碼資料。例如以下兩個視窗共用同一份只讀資源。
+A custom loader can supply the original encoded data from an asset pack, from memory or from an async service. In this example, two windows share the same read-only assets.
 
 ```rust
 use rfgui::platform::{AssetLoader, HeadlessBackend};
@@ -53,15 +53,15 @@ let left = Viewport::with_platform(HeadlessBackend::with_asset_loader(loader.clo
 let right = Viewport::with_platform(HeadlessBackend::with_asset_loader(loader));
 ```
 
-- 各次 `AssetLoader::new` 都會取得獨立的快取身分。只有複製同一個載入器才共用路徑快取與進行中的請求。自訂載入器收到原始路徑，保留 URL 中的連續斜線。預設檔案載入器會正規化本機路徑。
-- 建立節點時由目前的 UI runtime 選擇載入器。自行在事件與繪製流程之外建立低階節點時，使用 `viewport.with_ui_runtime(...)`。
-- 載入回呼在 UI 執行緒執行，可以立即回覆，或將 `AssetRequest` 交給背景執行緒或 future。完成時在回覆的執行緒解碼。需要延後使用路徑時先複製它。丟棄尚未完成的請求會通知讀者載入取消。
-- 引擎負責圖片解碼、SVG 解析與光柵化。只通知仍在使用該資源的視窗。完成時呼叫 Platform 的 `waker` 喚醒事件迴圈。快取包含失敗結果，更換同一路徑的內容時請改用帶版本的路徑。
-- 字型在首次排版前以 `register_font_bytes` 註冊，接著用 `set_default_font_families` 設定預設字族。字型註冊仍屬共用資源，與圖片載入器的快取身分無關。Web runner 可讀取 `window.__RFGUI_FONT_URLS__`，瀏覽器未提供 FontFace 來源資訊時請明確列出 URL。
+- Each call to `AssetLoader::new` gets its own cache identity. Only clones of the same loader share the path cache and the requests in progress. A custom loader receives the original path, and consecutive slashes in a URL are kept. The default file loader normalizes local paths.
+- A node takes its loader from the current UI runtime when it is created. To create low-level nodes yourself, outside event handling and drawing, use `viewport.with_ui_runtime(...)`.
+- The load callback runs on the UI thread. It can reply at once, or hand the `AssetRequest` to a background thread or a future. Decoding happens on the thread that replies. Copy the path first if you need it later. Dropping an unfinished request tells its readers that the load was cancelled.
+- The engine decodes images, and parses and rasterizes SVG. It notifies only the windows that still use the asset. When a load finishes, it calls the Platform's `waker` to wake the event loop. The cache also keeps failed results. To replace the content of a path, use a path with a version in it.
+- Register fonts with `register_font_bytes` before the first layout, then set the default font families with `set_default_font_families`. Registered fonts are still a shared resource and have nothing to do with the cache identity of image loaders. The web runner can read `window.__RFGUI_FONT_URLS__`. If the browser does not tell where a FontFace came from, list the URLs explicitly.
 
 ## F10.4 Platform
 
-Host 為每個視窗實作一個 [`Platform`](mod.rs)，建立 Viewport 時交給它，之後不能更換。`default_shortcut`、`asset_loader` 和 `waker` 只在建立時各讀一次，`info` 在建立時和每一幀開始前讀取，其餘方法由 Viewport 在需要時呼叫。事件迴圈、視窗和 surface 不在介面裡，仍由 host 管理。
+A host implements one [`Platform`](mod.rs) for each window and passes it in when it creates the Viewport. It cannot be replaced later. `default_shortcut`, `asset_loader` and `waker` are read only once, at creation. `info` is read at creation and before each frame. The Viewport calls the other methods when it needs them. The event loop, the window and the surface are not part of the interface and stay with the host.
 
 ```rust
 use rfgui::{
@@ -83,13 +83,13 @@ impl Platform for MyPlatform {
         PlatformInfo::default()
     }
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
-        Arc::new(|| { /* 喚醒事件迴圈並排一幀 */ })
+        Arc::new(|| { /* Wake the event loop and schedule a frame */ })
     }
     fn clipboard(&mut self) -> &mut dyn Clipboard {
         &mut self.clipboard
     }
     fn set_cursor(&mut self, _: Cursor) {}
-    fn request_redraw(&mut self) { /* 排一幀 */ }
+    fn request_redraw(&mut self) { /* Schedule a frame */ }
     fn apply_ime(&mut self, _: ImeCommand) {}
     fn apply_window(&mut self, _: WindowCommand) {}
     fn open(&mut self, _: OpenTarget) {}
@@ -104,182 +104,182 @@ view.flush_platform();
 assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 ```
 
-`Viewport::new()` 使用 `HeadlessBackend`，剪貼簿存在記憶體，不處理視窗。App 可用 `ctx.viewport.platform_mut::<MyPlatform>()` 取得原本的型別，使用只有該平台才有的功能。
+`Viewport::new()` uses `HeadlessBackend`, which keeps the clipboard in memory and does not handle windows. An app can get the original type back with `ctx.viewport.platform_mut::<MyPlatform>()` and use features that only this platform has.
 
-### 系統設定與視窗狀態
+### System settings and window state
 
-平台要告訴引擎的狀態分成兩類。元件只能讀取，拿不到 `Platform` 本身。
+A platform tells the engine about two kinds of state. Components can only read them, and cannot reach the `Platform` itself.
 
-| 類別 | 內容 | 平台要做的事 | 元件怎麼讀 |
+| Kind | What it holds | What the platform does | How components read it |
 | --- | --- | --- | --- |
-| 系統設定 | 深淺色、強調色、高對比、減少動態效果、語言、螢幕清單、能不能開新視窗、系統是否顯示選單列 | 由 `Platform::info()` 回答目前的值，改變時排一幀 | `use_platform()` |
-| 視窗狀態 | 大小、縮放、焦點、最小化／最大化／全螢幕 | 用 `dispatch_app_event` 依發生順序通知 | `use_viewport()` 的 `size()`、`scale_factor()`、`is_focused()`、`window_mode()` |
+| System settings | Light or dark, accent color, high contrast, reduced motion, languages, the list of screens, whether new windows can be opened, whether the system shows the menu bar | Answers with the current values in `Platform::info()`, and schedules a frame when they change | `use_platform()` |
+| Window state | Size, scale, focus, minimized/maximized/fullscreen | Reports it with `dispatch_app_event`, in the order it happened | `size()`, `scale_factor()`, `is_focused()` and `window_mode()` of `use_viewport()` |
 
-- `info()` 每幀都會被呼叫，所以平台要先把值存好，不要每次重新查詢系統。
-- 內容和上一幀不同時，Viewport 送出 `AppEvent::PlatformChanged`，並重新 render 讀過 `use_platform()` 的元件。host 不要自己送這個事件。
-- 視窗狀態只重新 render 讀過該項目的元件。沒有元件讀取時，改變大小不會重新建立描述。
-- `WindowModeChanged` 可以重複送，Viewport 只在模式真的改變時通知 App。
-- `PlatformInfo` 以後會增加欄位。先取得 `PlatformInfo::default()` 再改個別欄位，系統無法提供的項目保留預設值。
+- `info()` is called every frame, so the platform should keep the values at hand and not query the system each time.
+- When the content differs from the previous frame, the Viewport sends `AppEvent::PlatformChanged` and renders the components that read `use_platform()` again. The host must not send this event itself.
+- A change in window state renders only the components that read that value. If no component reads the size, resizing does not rebuild the description.
+- `WindowModeChanged` may be sent repeatedly. The Viewport tells the app only when the mode really changes.
+- `PlatformInfo` will gain fields later. Start from `PlatformInfo::default()` and change individual fields. Leave the default for anything the system cannot provide.
 
-| 系統 | 深淺色、高對比、減少動態效果 | 強調色 | 語言 | 視窗模式 | 設定改變時 |
+| System | Light or dark, high contrast, reduced motion | Accent color | Languages | Window mode | When a setting changes |
 | --- | --- | --- | --- | --- | --- |
-| macOS | 有 | 有 | 有 | 有 | 立刻更新，語言除外 |
-| Windows | 有 | 有 | 有 | 有 | 深淺色立刻更新，其他等視窗再次取得焦點 |
-| Linux、BSD | 桌面的設定入口（`org.freedesktop.portal.Settings`）有提供才有，用 `dbus-send` 讀取 | 同左 | 看 `LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG` | 有。Wayland 不提供最小化狀態 | 視窗再次取得焦點時更新 |
-| 瀏覽器 | 有 | 沒有 | 有 | 只分一般與全螢幕 | 立刻更新 |
+| macOS | Yes | Yes | Yes | Yes | Updates at once, except languages |
+| Windows | Yes | Yes | Yes | Yes | Light or dark updates at once, the rest when the window gets focus again |
+| Linux, BSD | Only if the desktop's settings portal (`org.freedesktop.portal.Settings`) provides them, read with `dbus-send` | Same as left | From `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` | Yes. Wayland does not report the minimized state | Updates when the window gets focus again |
+| Browsers | Yes | No | Yes | Only normal and fullscreen | Updates at once |
 
-螢幕清單 `screens` 是 [`Screen`](mod.rs) 的列表，主螢幕排第一，內容是名稱、範圍、扣掉選單列與工作列的可用範圍、縮放比例。
+`screens` is a list of [`Screen`](mod.rs) values, with the main screen first. Each has a name, its frame, the work area without the menu bar and task bar, and the scale factor.
 
-| 系統 | 螢幕清單 | 可用範圍 | 何時更新 |
+| System | Screen list | Work area | When it updates |
 | --- | --- | --- | --- |
-| macOS | 有 | 有 | 立刻 |
-| Windows | 有 | 有 | 視窗取得焦點、移動或改變縮放時。winit 不通知螢幕變更 |
-| Linux、BSD | 有 | 沒有，與整個螢幕相同 | 同 Windows |
-| 瀏覽器 | 空的 | | |
+| macOS | Yes | Yes | At once |
+| Windows | Yes | Yes | When the window gets focus, moves or changes scale. winit does not report screen changes |
+| Linux, BSD | Yes | No, same as the whole screen | Same as Windows |
+| Browsers | Empty | | |
 
-語言依使用者偏好的順序排列，格式像 `zh-TW`。讀不到的項目維持預設值，強調色為 `None`。
+Languages are listed in the user's order of preference, in a form like `zh-TW`. Anything that cannot be read keeps its default value, which is `None` for the accent color.
 
-### 何時執行
+### When requests run
 
-- `dispatch_app_*`、`dispatch_platform_contact`、`pointer_left_viewport`、`render_frame` 和 `app_on_shutdown` 結束前會自動執行這段期間的要求。
-- 其他公開方法只記錄要求，例如 `set_focus`、`dispatch_semantic_action` 和 `finish_ime_session`。host 呼叫完要自己呼叫一次 `flush_platform()`。
-- 順序是游標、寫入剪貼簿、重繪、視窗命令、輸入法、開啟網址或檔案、檔案對話框、開啟視窗、平台獨有的呼叫、拖曳，最後才讀取剪貼簿並送出貼上。空字串不觸發貼上。
+- `dispatch_app_*`, `dispatch_platform_contact`, `pointer_left_viewport`, `render_frame` and `app_on_shutdown` carry out the requests made during the call before they return.
+- Other public methods only record a request, for example `set_focus`, `dispatch_semantic_action` and `finish_ime_session`. After calling them, the host has to call `flush_platform()` once itself.
+- The order is: cursor, clipboard write, redraw, window commands, IME, opening URLs or files, opening windows, platform-specific calls, drags, file dialogs. Reading the clipboard and dispatching the paste come last. An empty string does not trigger a paste.
 
-### Platform 要遵守的事
+### Rules for a Platform
 
-- 方法裡不可回頭呼叫 Viewport。系統同步回報的事件要先排隊，等 Viewport 的呼叫返回後再送。
-- `waker` 可能在任何執行緒、也可能在 Viewport 執行中被呼叫，只能喚醒事件迴圈並排一幀。下一幀之前不會重複通知，所以視窗被遮住或沒有 surface 時要記住這次要求，恢復後補畫。即使還不能畫，也要喚醒迴圈並呼叫 `ui::run_due_timers(now)`，背景執行緒的結果才送得到。
-- `request_redraw` 只在 Viewport 所在的執行緒呼叫。
-- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗，不要再問 App。`RequestClose`、`Quit` 和 `Restart` 也先記下來，之後像使用者按下關閉按鈕一樣先詢問。`Quit` 要問完所有視窗，任何一個拒絕就全部保留。`Restart` 做法相同，全部關閉後再啟動一次程式，有視窗拒絕就取消。
-- `open_window` 也一樣先記下來。設定裡的 `relation` 是相對於這個 Platform 的視窗。只有一個視窗的 host 讓 `PlatformInfo::opens_windows` 保持 `false`，直接丟掉收到的 App。
-- `StartMove` 之後由系統接手指標，Viewport 會自己取消元件的按壓，平台不必通知。
-- `open` 收到的網址已檢查過開頭。`file:`、`javascript:`、`data:` 等會讀取本機檔案或執行程式碼的網址，核心會直接拒絕。
-- 計時器由 host 以 `ui::next_timer_deadline()` 和 `ui::run_due_timers(now)` 驅動，整個執行緒共用。`run_due_timers` 也會交付 `ui_channel` 的內容，每次喚醒都要呼叫。之後對每個 Viewport 呼叫一次 `flush_platform()`。
+- A method must not call back into the Viewport. If the system reports an event synchronously, queue it and send it after the call into the Viewport returns.
+- `waker` may be called on any thread, and also while the Viewport is running. It may only wake the event loop and schedule a frame. It is not called again before the next frame, so a window that is covered or has no surface must remember the request and draw once it is back. Even when it cannot draw yet, it has to wake the loop and call `ui::run_due_timers(now)`, or results from background threads are not delivered.
+- `request_redraw` is called only on the Viewport's own thread.
+- On `WindowCommand::Close`, make a note of it and close the window after the call returns, without asking the app again. Make a note of `RequestClose`, `Quit` and `Restart` too, then ask first, as when the user presses the close button. `Quit` has to ask every window, and if any of them refuses, all of them stay. `Restart` works the same way and starts the program again once all windows have closed. It is called off if a window refuses.
+- `open_window` is also noted first and carried out later. The `relation` in its config is relative to the window of this Platform. A host with a single window leaves `PlatformInfo::opens_windows` at `false` and drops the app it receives.
+- After `StartMove` the system takes over the pointer. The Viewport cancels the press on its elements itself, so the platform does not have to report it.
+- The scheme of a URL that `open` receives has already been checked. The core refuses URLs that read local files or run code, such as `file:`, `javascript:` and `data:`.
+- The host drives timers with `ui::next_timer_deadline()` and `ui::run_due_timers(now)`, which cover the whole thread. `run_due_timers` also delivers what was sent through `ui_channel`, so call it on every wake-up. Then call `flush_platform()` once for each Viewport.
 
-### 無障礙
+### Accessibility
 
-核心不認得各系統的無障礙服務，只透過 `Platform::accessibility()` 溝通。沒有這項功能的平台使用預設值 `None`。有的平台回傳自己實作的 [`Accessibility`](mod.rs)，host 不必另外接線。
+The core does not know the accessibility service of any system. It talks to them only through `Platform::accessibility()`. A platform without this feature uses the default, `None`. One that has it returns its own implementation of [`Accessibility`](mod.rs), and the host needs no other wiring.
 
-| 方法 | Viewport 何時呼叫 | 平台要做的事 |
+| Method | When the Viewport calls it | What the platform does |
 | --- | --- | --- |
-| `take_requests` | 每一幀開始前 | 交出系統這段期間要求的動作與文字選取，依收到的順序 |
-| `is_active` | 每一幀之後 | 回答是否有輔助工具在聽。沒有時不建立語意樹 |
-| `update` | 每一幀之後，`is_active` 為 true 時 | 收下整棵語意樹，與上一份比較後只把差異送給系統 |
+| `take_requests` | Before each frame | Hands over the actions and text selections the system asked for since the last call, in the order they arrived |
+| `is_active` | After each frame | Answers whether an assistive tool is listening. If not, no semantic tree is built |
+| `update` | After each frame, when `is_active` is true | Takes the whole semantic tree, compares it with the previous one and sends only the differences to the system |
 
-- 系統可能在其他執行緒提出要求。先放進佇列並排一幀，由 `take_requests` 取走。系統開始或停止聽取時也要排一幀。
-- 對象用上一份語意樹裡的 `SemanticId` 指定。文字選取要附上計算位置時的節點，內容已變更就會被忽略。
-- `SemanticTree` 附有 `logical_size()` 和 `scale_factor()`，可換算成系統座標。
-- 視窗焦點、按鍵等系統專屬的通知不經過核心，由 host 直接交給平台型別。
+- The system may make requests on another thread. Put them in a queue and schedule a frame, and `take_requests` picks them up. Also schedule a frame when the system starts or stops listening.
+- Name a target by its `SemanticId` from the previous semantic tree. A text selection must include the node as it was when the offsets were calculated. It is ignored if the content has changed since.
+- `SemanticTree` comes with `logical_size()` and `scale_factor()`, for converting to system coordinates.
+- System-specific notifications, such as window focus and key presses, do not go through the core. The host passes them directly to the platform type.
 
-### 關閉、背景工作、開啟檔案與接收拖放
+### Closing, background work, opening files and receiving drops
 
-| 功能 | App 或元件的寫法 |
+| Feature | How an app or component does it |
 | --- | --- |
-| 關閉前詢問 | 實作 `App::should_close`，回傳 `false` 就留下。詢問完再送出 `WindowCommand::Close` |
-| 背景執行緒回報 | 在事件或計時器裡呼叫 `ui_channel(\|value\| ...)`，把得到的 `UiSender` 交給背景執行緒。接收的函式留在 UI 執行緒，可以直接改 `State` |
-| 開啟網址或檔案 | `event.meta.viewport().open(OpenTarget::Url(..))`，另有 `File` 和 `Reveal`（在檔案管理程式中顯示） |
-| 接收其他 App 拖來的內容 | `on_drag_over` 裡用 `event.data.has(PayloadKind::Text)` 判斷格式，要收就呼叫 `accept`。`on_drop` 裡用 `text()`、`html()`、`image()`、`files()` 取得內容。整個視窗都要接收時，寫在最外層元件 |
+| Ask before closing | Implement `App::should_close` and return `false` to stay open. Once the question is answered, send `WindowCommand::Close` |
+| Report from a background thread | Call `ui_channel(\|value\| ...)` in an event or timer, and give the `UiSender` it returns to the background thread. The receiving function stays on the UI thread and can change `State` directly |
+| Open a URL or file | `event.meta.viewport().open(OpenTarget::Url(..))`. There are also `File` and `Reveal` (show in the file manager) |
+| Receive content dragged from another app | In `on_drag_over`, check the format with `event.data.has(PayloadKind::Text)`, and call `accept` to take it. In `on_drop`, get the content with `text()`, `html()`, `image()` and `files()`. To accept drops on the whole window, put the handlers on the outermost element |
 
-`FileHandle::read` 不會卡住畫面，讀完才呼叫接收的函式。`path()` 在瀏覽器回傳 `None`。視窗關閉後送來的結果會被丟棄，`UiSender::is_closed` 可以讓背景工作提早停止。
+`FileHandle::read` does not block the UI. It calls the receiving function once the file has been read. `path()` returns `None` in a browser. Results that arrive after the window has closed are dropped, and `UiSender::is_closed` lets background work stop early.
 
-平台只把內容原樣交給元件，不會自動插入文字、下載網址或轉換檔案，這些由 App 決定：
+The platform hands the content to the element as it is. It does not insert text, download URLs or convert files. That is up to the app:
 
-- 同一份內容可以有好幾種格式。`has` 不讀內容，拖曳經過時用它判斷，內容等到放開再讀。
-- 內容只在事件期間讀得到，事件結束後還沒讀過的格式會回傳 `None`。
-- `accept` 的作用必須是來源允許的，否則視為不接受。`effect_allowed()` 是來源允許的作用，macOS 與 Windows 會依使用者按住的按鍵縮小範圍。
-- 沒有附文字的連結，`text()` 回傳它的網址。
-- 檔案附帶的圖示圖片不算 `Image`。網頁裡的圖片大多以檔案送來，加上它的網址。
+- The same content can come in several formats. `has` does not read the content. Use it while the drag passes over, and read the content only after the drop.
+- The content can be read only during the event. After the event, a format that has not been read returns `None`.
+- The effect given to `accept` must be one that the source allows, or the drop counts as refused. `effect_allowed()` tells what the source allows. macOS and Windows narrow it down by the keys the user holds.
+- For a link without text, `text()` returns its URL.
+- The icon picture that comes with a file does not count as `Image`. Pictures in web pages mostly arrive as files, along with their URL.
 
-| 系統 | 可接收的內容 |
+| System | What can be received |
 | --- | --- |
-| macOS | 文字、HTML、圖片、檔案。不含照片、郵件等 App 放開後才產生的檔案 |
-| Windows | 文字、HTML、圖片、檔案。不含只存在於 App 裡的檔案，例如壓縮檔內或郵件附件 |
-| X11 | 只有檔案。winit 不送出其他格式 |
-| Wayland | 沒有。winit 不送出拖放事件 |
-| 瀏覽器 | 文字、HTML、檔案。放下之前只知道有哪些格式，讀不到內容 |
+| macOS | Text, HTML, images, files. Not files that an app such as Photos or Mail creates only after the drop |
+| Windows | Text, HTML, images, files. Not files that exist only inside an app, such as those in an archive or mail attachments |
+| X11 | Files only. winit does not pass on other formats |
+| Wayland | Nothing. winit sends no drag-and-drop events |
+| Browsers | Text, HTML, files. Before the drop, only the formats are known, and the content cannot be read |
 
-各系統的差異：
+Differences between systems:
 
-| 系統 | 差異 |
+| System | Differences |
 | --- | --- |
-| macOS | 關閉按鈕、Cmd+Q 和登出都會詢問，拒絕的視窗會移到最前面 |
-| X11 | winit 不提供拖曳位置，所以拖曳期間約每 16 ms 查詢一次。winit 也不讓程式決定游標，不接受的位置仍顯示可放下 |
-| Linux、BSD | 使用 `xdg-open`。`Reveal` 先試 `org.freedesktop.FileManager1`，沒有時開啟所在的資料夾 |
-| 瀏覽器 | 離開時只能顯示瀏覽器自己的詢問。只能開啟網址，而且要在點擊或按鍵之後。放下之前不知道檔名。分頁隱藏時，背景結果等到重新顯示才送達 |
+| macOS | The close button, Cmd+Q and logging out all ask first. A window that refuses moves to the front |
+| X11 | winit does not report the drag position, so it is queried about every 16 ms during a drag. winit also does not let the program choose the cursor, so it still shows that a drop is possible where it is refused |
+| Linux, BSD | Uses `xdg-open`. `Reveal` tries `org.freedesktop.FileManager1` first, and opens the containing folder if that is missing |
+| Browsers | On leaving, only the browser's own question can be shown. Only URLs can be opened, and only after a click or key press. File names are not known before the drop. While the tab is hidden, background results wait until it is shown again |
 
-### 剪貼簿與拖到其他 App
+### Clipboard and dragging to other apps
 
-剪貼簿與拖曳用同一種內容 `DragPayload`：`Text`、`Html`、`Image`、`Files`，以及只在視窗內有效的 `Custom`。同一份內容可以附上好幾種格式，由接收的程式挑選。
+The clipboard and drags use the same content type, `DragPayload`: `Text`, `Html`, `Image`, `Files`, and `Custom`, which works only inside the window. The same content can be offered in several formats, and the receiving program picks one.
 
-| 功能 | App 或元件的寫法 |
+| Feature | How an app or component does it |
 | --- | --- |
-| 從按鈕複製 | `event.meta.viewport().write_clipboard_items(vec![...])`，只有文字時用 `write_clipboard` |
-| 回應使用者的複製、剪下、貼上 | `<Element focusable on_copy on_cut on_paste>`。事件送給取得焦點的元件再往外傳，用 `event.data` 的 `set_html`、`set_image`、`text()`、`html()`、`image()`、`files()` 存取 |
-| 拖到其他 App | 照常在事件裡呼叫 `start_drag`。滑鼠離開視窗後由系統接手，拖回來又變成視窗內的拖曳。結束時來源元件收到 `on_drag_end`，`effect` 是對方做的事，取消時為 `None` |
+| Copy from a button | `event.meta.viewport().write_clipboard_items(vec![...])`, or `write_clipboard` for text alone |
+| Respond to the user's copy, cut and paste | `<Element focusable on_copy on_cut on_paste>`. The event goes to the focused element and then bubbles outward. Use `set_html`, `set_image`, `text()`, `html()`, `image()` and `files()` on `event.data` |
+| Drag to other apps | Call `start_drag` in an event as usual. The system takes over once the mouse leaves the window, and dragging back in turns it into a drag inside the window again. At the end, the source element gets `on_drag_end`. Its `effect` is what the other side did, or `None` if the drag was cancelled |
 
-- 圖片用 `ImageData`，內容是 RGBA。`decode` 讀取 PNG 和 JPEG，`to_png` 輸出 PNG。
-- 貼上時若已有文字就不附圖片，因為試算表等程式會同時放一張文字的截圖。
-- 平台的 `Clipboard` 實作 `read` 與 `write`。只實作 `get` 與 `set` 時只支援文字。
-- 平台能接手拖曳時，在 `start_drag` 回傳 `true`，之後用 `dispatch_app_drag` 回報。回傳 `false` 時拖曳留在視窗內。
+- Images use `ImageData`, which holds RGBA. `decode` reads PNG and JPEG, and `to_png` writes PNG.
+- A paste that has text comes without the image, because programs such as spreadsheets also put a picture of the text on the clipboard.
+- A platform's `Clipboard` implements `read` and `write`. With only `get` and `set`, it supports only text.
+- A platform that can take over a drag returns `true` from `start_drag` and then reports with `dispatch_app_drag`. If it returns `false`, the drag stays inside the window.
 
-| 系統 | 剪貼簿 | 拖到其他 App |
+| System | Clipboard | Drag to other apps |
 | --- | --- | --- |
-| macOS | 全部格式，可同時存在 | 有 |
-| Windows | 文字加 HTML、檔案或一張圖片，三者取一 | 有。在視窗外拖曳時，自己的畫面會停住 |
-| Linux、BSD | 同 Windows | 沒有。winit 不提供這項功能 |
-| 瀏覽器 | 文字、HTML 與圖片。寫入要在點擊或按鍵之後，而且網頁要用 https。從按鈕貼上只拿得到這一頁自己寫過的內容 | 沒有 |
+| macOS | All formats, which can be present together | Yes |
+| Windows | One of these: text with HTML, files, or one image | Yes. While the drag is outside the window, the app's own display stops updating |
+| Linux, BSD | Same as Windows | No. winit does not provide this |
+| Browsers | Text, HTML and images. Writing has to follow a click or key press, and the page must use https. Pasting from a button only gets what this page wrote itself | No |
 
-### 開啟視窗
+### Opening windows
 
-App 和元件用同一個方法開新視窗，事件處理完才真的開啟。每個視窗有自己的 App 與 Viewport，彼此不共用狀態。
+Apps and components open a new window with the same method. The window opens only after the event has been handled. Each window has its own App and Viewport, and they share no state.
 
 ```rust,ignore
-// 各系統共用
+// The same on every system
 event.meta.viewport().open_window(Settings::new(), AppConfig {
-    title: "偏好設定".into(),
+    title: "Settings".into(),
     relation: WindowRelation::Dialog,
     ..Default::default()
 });
 
-// 平台獨有。在 App 裡則用 ctx.viewport.platform_mut::<PlatformMacOS>()
+// For one platform. In an App, use ctx.viewport.platform_mut::<PlatformMacOS>()
 event.meta.viewport().with_platform(|mac: &mut PlatformMacOS| {
     mac.open_window(Palette::new(), WindowConfigMacOS {
-        app: AppConfig { title: "色彩".into(), ..Default::default() },
+        app: AppConfig { title: "Colors".into(), ..Default::default() },
         panel: true,
         ..Default::default()
     });
 });
 ```
 
-`run`、`run_windows` 和 `run_with` 的第一批視窗也接受平台獨有的設定。
+The first windows, given to `run`, `run_windows` and `run_with`, also accept platform-specific settings.
 
-| 型別 | 獨有的設定 |
+| Type | Settings only it has |
 | --- | --- |
-| `WindowConfigMacOS` | 標題列透明、隱藏標題、內容延伸到標題列、紅黃綠按鈕的位置與顯示、毛玻璃背景、面板、分頁、陰影、「文件已編輯」標記 |
-| `WindowConfigWindows` | Mica 與壓克力背景、圓角、邊框與標題列顏色、工作列圖示、不顯示在工作列、無邊框時的陰影 |
-| `WindowConfigUnix` | 應用程式識別名稱、X11 視窗類型 |
-| `WindowConfigWeb` | canvas 的 id、是否攔截瀏覽器預設行為。瀏覽器不能開新視窗，只在主控台顯示警告 |
+| `WindowConfigMacOS` | Transparent title bar, hidden title, content that extends under the title bar, position and visibility of the red, yellow and green buttons, blurred background, panel, tabs, shadow, the "document edited" mark |
+| `WindowConfigWindows` | Mica and acrylic backgrounds, rounded corners, border and title bar colors, task bar icon, hiding from the task bar, shadow for a window without decorations |
+| `WindowConfigUnix` | Application ID, X11 window type |
+| `WindowConfigWeb` | The canvas id, and whether to block the browser's default behavior. A browser cannot open new windows and only prints a warning to the console |
 
-`AppConfig::relation` 決定新視窗和開啟它的視窗之間的關係。
+`AppConfig::relation` sets how a new window relates to the one that opened it.
 
-| 關係 | macOS | Windows | Linux、BSD |
+| Relation | macOS | Windows | Linux, BSD |
 | --- | --- | --- | --- |
-| `Attached` | 疊在上面，跟著移動、最小化與關閉 | 疊在上面，跟著最小化與關閉 | 跟著關閉，不保證疊在上面 |
-| `Dialog` | 同上，主視窗不接受操作 | 同上，主視窗不接受操作 | 主視窗的內容不接受操作，標題列仍可使用 |
+| `Attached` | Stays above its owner, and moves, minimizes and closes with it | Stays above its owner, and minimizes and closes with it | Closes with its owner. Staying above it is not guaranteed |
+| `Dialog` | Same, and the owner takes no input | Same, and the owner takes no input | The owner's content takes no input, but its title bar still works |
 
-使用者關閉主視窗時，也會詢問附屬視窗的 App，任何一個拒絕就全部留下。
+When the user closes the owner, the apps of its attached windows are asked too. If any of them refuses, all of them stay.
 
-### 控制視窗
+### Controlling windows
 
-對視窗的要求都是 `WindowCommand`，事件處理完才執行。
+Every request to a window is a `WindowCommand`, which runs after the event has been handled.
 
-| 對象 | 寫法 |
+| Target | How |
 | --- | --- |
-| 元件所在的視窗，在事件裡 | `event.meta.viewport().window_command(..)` |
-| 同一個視窗，在計時器或非同步結果裡 | 先取得 `use_viewport()`，再呼叫它的 `window_command(..)` |
-| `App` 的視窗 | `ctx.viewport.window_command(..)` |
-| 自己開的另一個視窗 | `open_window` 回傳的 `WindowRef`，呼叫 `command(..)` |
-| 開啟自己的那個視窗 | 開啟時把 `use_viewport()` 的結果交給新的 App |
+| The window of an element, in an event | `event.meta.viewport().window_command(..)` |
+| The same window, from a timer or async result | Get `use_viewport()` first, then call `window_command(..)` on it |
+| The window of an `App` | `ctx.viewport.window_command(..)` |
+| Another window you opened | Call `command(..)` on the `WindowRef` that `open_window` returned |
+| The window that opened this one | Give the new App the result of `use_viewport()` when you open it |
 
 ```rust,ignore
 let palette = use_state(|| None::<WindowRef>);
@@ -289,88 +289,88 @@ let toggle = move |event: &mut ClickEvent| match palette.get().filter(WindowRef:
 };
 ```
 
-- `WindowRef` 不會讓視窗一直開著。視窗關閉後 `is_open()` 回傳 `false`，再送指令不會有作用。
-- 程式啟動時的視窗用 `WindowRef::link(app)` 取得，再把回傳的 App 交給 `run_windows`。
-- 位置和大小都是邏輯像素。所有螢幕在同一個平面上，主螢幕的左上角是原點。`AppConfig::position`、`SetPosition`、`AppEvent::Moved` 和 `Screen` 使用相同座標，可以直接存下來還原。
-- Windows 與 X11 的系統座標是實體像素。平台依每個螢幕的縮放換算，讓相鄰的螢幕仍然相鄰、不重疊。
+- A `WindowRef` does not keep the window open. After the window closes, `is_open()` returns `false` and further commands do nothing.
+- For a window the program starts with, get the reference from `WindowRef::link(app)`, then pass the App it returns to `run_windows`.
+- Positions and sizes are in logical pixels. All screens lie in one plane, with the top-left corner of the main screen at the origin. `AppConfig::position`, `SetPosition`, `AppEvent::Moved` and `Screen` use the same coordinates, so you can store a position and restore it as it is.
+- System coordinates on Windows and X11 are physical pixels. The platform converts them with the scale of each screen, so that neighboring screens stay next to each other without overlapping.
 
-| 指令 | 差異 |
+| Command | Differences |
 | --- | --- |
-| `SetSize`、`SetPosition`、`Center` | 全螢幕時沒有作用。改變大小時左上角不動 |
-| `SetPosition`、`Center`、`SetVisible`、`SetAlwaysOnTop` | Wayland 不允許 |
-| `BringToFront` | 也會顯示隱藏或最小化的視窗。使用者正在用其他程式時，有些系統只會在工作列提示 |
-| `SetVisible(false)` | App 繼續執行，不再繪製，收到 `AppEvent::Occluded(true)`。macOS 上所有視窗都隱藏時，點 Dock 圖示會重新顯示最前面的視窗 |
-| 瀏覽器 | 只有 `SetTitle` 和 `SetFullscreen` 有作用 |
+| `SetSize`, `SetPosition`, `Center` | Do nothing in fullscreen. Changing the size keeps the top-left corner in place |
+| `SetPosition`, `Center`, `SetVisible`, `SetAlwaysOnTop` | Not allowed on Wayland |
+| `BringToFront` | Also shows a hidden or minimized window. While the user works in another program, some systems only show a hint in the task bar |
+| `SetVisible(false)` | The App keeps running, stops drawing and receives `AppEvent::Occluded(true)`. On macOS, when all windows are hidden, clicking the Dock icon shows the frontmost one again |
+| Browsers | Only `SetTitle` and `SetFullscreen` have an effect |
 
-完整寫法見 [window_control](../../examples/examples/window_control.rs)。
+For a complete example, see [window_control](../../examples/examples/window_control.rs).
 
-沒有邊框的視窗（`decorations: false`）仍可從邊緣調整大小。標題列用元件庫的 `TitleBar` 包住要當成標題列的內容，可以拖動視窗與雙擊縮放，裡面的按鈕照常使用。自己做時送出 `WindowCommand::StartMove` 和 `WindowCommand::TitleBarDoubleClick`。
+A window without decorations (`decorations: false`) can still be resized from its edges. For a title bar, wrap its content in the component library's `TitleBar`. It lets the user drag the window and double-click to zoom, and the buttons inside work as usual. To build your own, send `WindowCommand::StartMove` and `WindowCommand::TitleBarDoubleClick`.
 
-### 選單
+### Menus
 
-App 用 `App::menu_bar` 描述視窗的選單列，右鍵選單用同一個 `Menu` 型別。
+An app describes the menu bar of its window with `App::menu_bar`. Context menus use the same `Menu` type.
 
 ```rust,ignore
 fn menu_bar(&mut self, _: &mut AppContext<'_>) -> Option<Menu> {
     let file = Menu::new()
-        .item(MenuItem::new("開啟…").shortcut(Shortcut::primary(Key::KeyO)).on_select(open))
+        .item(MenuItem::new("Open…").shortcut(Shortcut::primary(Key::KeyO)).on_select(open))
         .separator()
         .item(MenuItem::standard(StandardItem::Close));
-    Some(Menu::new().submenu("檔案", file))
+    Some(Menu::new().submenu("File", file))
 }
 ```
 
-- 每次 `build` 之前呼叫一次。讀過的 `State` 改變時，選單跟著更新。
-- 選單上的快捷鍵直接生效，不要在 `App::shortcuts` 再綁一次。焦點元件與 `App::shortcuts` 有相同按鍵時由它們優先，選單項目不會再執行。
-- 標準項目（復原、剪下、複製、貼上、全選、關閉、最小化、縮放、全螢幕、結束）由引擎執行，不能用時自動變灰。顯示的文字是英文，用 `with_label` 換成其他語言。
+- It is called once before each `build`. When a `State` it read changes, the menu updates too.
+- Shortcuts in the menu work right away. Do not bind them again in `App::shortcuts`. If the focused element or `App::shortcuts` uses the same key, that one wins and the menu item does not run.
+- The engine carries out the standard items (undo, redo, cut, copy, paste, select all, close, minimize, zoom, fullscreen, quit) and grays them out when they do not apply. Their labels are in English. Use `with_label` for another language.
 
-| 系統 | 選單列在哪裡 |
+| System | Where the menu bar is |
 | --- | --- |
-| macOS | 畫面最上方，跟著目前的視窗切換。App 選單固定存在。選單裡沒有「複製」時補上 Edit，沒有「最小化」時補上 Window |
-| 其他 | 在標題列放元件庫的 `MenuBar`。按 Alt 或 F10 開啟，方向鍵移動，Esc 關閉。在 macOS 上這個元件不顯示內容，同一份畫面可以共用 |
+| macOS | At the top of the screen, switching with the current window. The app menu is always there. Edit is added when the menu has no Copy, and Window when it has no Minimize |
+| Others | Put the component library's `MenuBar` in the title bar. Alt or F10 opens it, the arrow keys move and Esc closes. On macOS this component shows nothing, so the same UI works everywhere |
 
-右鍵選單用元件庫的 `ContextMenu` 包住內容，把選單交給 `menu`。不給 `menu` 時，在文字欄位上提供剪下、複製、貼上、全選。想自己處理時用元件的 `on_context_menu`。右鍵、選單鍵、Shift+F10、觸控長按都會觸發，macOS 還有 Ctrl+點擊。選單目前畫在視窗裡，靠近邊緣時換方向。完整寫法見 [menus](../../examples/examples/menus.rs)。
+For a context menu, wrap the content in the component library's `ContextMenu` and pass the menu as `menu`. Without `menu`, it offers cut, copy, paste and select all on text fields. To handle it yourself, use the element's `on_context_menu`. The right button, the menu key, Shift+F10 and a long touch all trigger it, and so does Ctrl+click on macOS. For now the menu is drawn inside the window, and it opens the other way near an edge. For a complete example, see [menus](../../examples/examples/menus.rs).
 
-host 自己顯示選單列時：讓 `PlatformInfo::shows_menu_bar` 為 `true`，在 `set_menu_bar` 收下選單。按鍵先交給 `dispatch_app_key`，沒有被使用才交給系統選單。使用者選了項目就呼叫 `dispatch_app_menu`，host 自己加的標準項目則呼叫 `dispatch_app_standard_item`。開啟選單時用 `menu_item_enabled` 和 `standard_item_enabled` 決定是否變灰。
+If the host shows the menu bar itself, set `PlatformInfo::shows_menu_bar` to `true` and take the menu in `set_menu_bar`. Pass each key to `dispatch_app_key` first, and let the system menu have it only if it was not used. When the user picks an item, call `dispatch_app_menu`, or `dispatch_app_standard_item` for a standard item that the host added itself. When a menu opens, use `menu_item_enabled` and `standard_item_enabled` to decide what to gray out.
 
-### 檔案對話框
+### File dialogs
 
 ```rust,ignore
-let dialog = FileDialog::open().filter("圖片", ["png", "jpg"]);
+let dialog = FileDialog::open().filter("Images", ["png", "jpg"]);
 event.meta.viewport().show_file_dialog(dialog, move |files| {
-    // 取消時 files 是空的。用 FileHandle::read 讀內容
+    // `files` is empty if the user cancelled. Read the content with FileHandle::read
 });
 ```
 
-`FileDialog` 有 `open`、`open_many`、`folder` 和 `save`，可再設定標題、檔案類型與開始的資料夾。畫面不會停住，選完才在 UI 執行緒呼叫接收的函式。儲存時用 `FileHandle::write` 寫入得到的檔案。App 裡用 `ctx.viewport.show_file_dialog`。
+`FileDialog` has `open`, `open_many`, `folder` and `save`. You can also set the title, the file types and the starting folder. The UI does not block. The receiving function is called on the UI thread once the user has chosen. To save, write to the file you get with `FileHandle::write`. In an App, use `ctx.viewport.show_file_dialog`.
 
-| 系統 | 差異 |
+| System | Differences |
 | --- | --- |
-| macOS | 系統面板，從視窗滑出。沒有切換檔案類型的清單，全部類型一起顯示 |
-| Windows、Linux、BSD | 使用 `rfd` 套件，由 `file-dialogs` 選項控制，預設開啟。關閉後直接回覆沒有檔案。Linux 需要 XDG Desktop Portal，沒有時改用 `zenity` |
-| 瀏覽器 | 只能在點擊或按鍵之後開啟，拿不到路徑，不能選資料夾。`save` 不詢問位置，寫入的內容直接下載成檔案 |
+| macOS | The system panel, which slides out of the window. There is no list to switch between file types, so all types are shown together |
+| Windows, Linux, BSD | Uses the `rfd` package, controlled by the `file-dialogs` feature, which is on by default. With it off, the reply is no files, right away. Linux needs XDG Desktop Portal, and falls back to `zenity` without it |
+| Browsers | Can be opened only after a click or key press, gives no path and cannot choose a folder. `save` does not ask where to save. What you write is downloaded as a file |
 
-### 多開與留在 Dock
+### Single instance and staying in the Dock
 
-`run_with` 的 `RunConfig` 決定整個程式的行為。預設每次啟動各自獨立，關閉最後一個視窗就結束。
+`RunConfig`, given to `run_with`, sets the behavior of the whole program. By default, each start runs on its own, and the program ends when the last window closes.
 
-| 設定 | 作用 |
+| Setting | Effect |
 | --- | --- |
-| `single_instance` | 給一個不會和其他 App 重複的名稱，每位使用者只保留一份。再次啟動時，把參數與檔案交給正在執行的那份，然後從 `run_with` 返回 |
-| `assets` | 所有視窗的圖片與 SVG 從哪裡讀取。預設從工作目錄找相對路徑，使用者開啟安裝好的 App 時，工作目錄不是 App 的資料夾，因此要用 `AssetLoader::in_folder` 指定打包工具放置資源的資料夾，見[圖片、SVG 與字型](#f103-圖片svg-與字型) |
-| `stay_in_dock` | 只有 macOS 使用。關閉最後一個視窗後留在 Dock，並提供點擊圖示時要開啟的視窗 |
-| `on_exit` | 所有視窗關閉、每個 App 都執行過 `on_shutdown` 之後，在最後呼叫一次。macOS 結束程式時不會從 `run_with` 返回，所以各平台共通的收尾工作放在這裡，見[更新與重新開啟](#更新與重新開啟) |
+| `single_instance` | Takes a name that no other app uses, and keeps one running copy per user. Starting the app again hands the arguments and files to the running copy, then returns from `run_with` |
+| `assets` | Where the images and SVG of all windows are read from. By default, relative paths start at the working directory. When the user opens an installed app, that is not the app's folder, so use `AssetLoader::in_folder` to name the folder where the packaging tool puts the assets. See [Images, SVG and fonts](#f103-images-svg-and-fonts) |
+| `stay_in_dock` | Used only on macOS. Stays in the Dock after the last window closes, and provides the window to open when the icon is clicked |
+| `on_exit` | Called once at the very end, after all windows have closed and every App has run `on_shutdown`. On macOS, quitting does not return from `run_with`, so cleanup shared by all platforms belongs here. See [Updating and restarting](#updating-and-restarting) |
 
-App 實作 `on_launch` 接收參數與檔案。第一次啟動有參數時、再次啟動時，以及在 macOS 上用這個 App 開啟檔案或網址時，由最前面的視窗收到。參數裡存在的檔案會一併放進 `files`。macOS 要在 `Info.plist` 登記能開啟的檔案類型或網址，系統才會送來。Wayland 不讓程式把自己的視窗移到最前面。
+An App implements `on_launch` to receive arguments and files. The frontmost window gets them on the first start if there are arguments, when the app is started again, and when a file or URL is opened with the app on macOS. Arguments that name existing files are also put in `files`. On macOS, the file types or URLs the app can open must be registered in `Info.plist`, or the system does not send them. Wayland does not let a program move its own windows to the front.
 
-### 更新與重新開啟
+### Updating and restarting
 
-`WindowCommand::Restart` 先像 `Quit` 一樣詢問每個視窗，全部關閉後以相同參數再啟動一次程式。有視窗在 `should_close` 拒絕時就取消，App 處理完要再送一次。
+`WindowCommand::Restart` first asks each window, as `Quit` does. Once all of them have closed, it starts the program again with the same arguments. If a window refuses in `should_close`, the restart is called off, and the App has to send the command again when it is ready.
 
-RFGUI 不負責檢查、下載或驗證更新，這些由 App 選用的更新套件處理。安裝要放在 `on_exit`，因為有些套件在 Windows 上會直接結束程式，在事件裡安裝就會跳過 `should_close` 和 `on_shutdown`，未儲存的內容會遺失。
+RFGUI does not check for, download or verify updates. That is the job of the update package the app chooses. Install the update in `on_exit`, because some packages end the program directly on Windows. Installing in an event would then skip `should_close` and `on_shutdown`, and unsaved content would be lost.
 
 ```rust
-// `update` 是背景執行緒下載好、經由 ui_channel 交給 App 的更新。
+// `update` is the update that a background thread downloaded and handed to the App through ui_channel.
 let update = Rc::new(RefCell::new(None));
 
 let ready = update.clone();
@@ -383,39 +383,39 @@ let config = RunConfig {
     ..Default::default()
 };
 
-// 使用者按下「重新開啟以更新」時，先放入 update，再送出命令。
+// When the user presses "Restart to update", store the update first, then send the command.
 viewport.window_command(WindowCommand::Restart);
 ```
 
-- 執行順序是詢問每個視窗、各自 `on_shutdown`、`on_exit`、重新開啟。如果安裝程式會結束這個程式並自己開啟新版，就不會執行到最後一步。
-- `on_exit` 執行時已經沒有視窗，無法顯示進度或詢問，使用者也可能正在登出，因此先下載完，這裡只做安裝。
-- 設定 `single_instance` 時，`on_exit` 期間再次啟動的程式會等這份結束，最多約 3 秒。名稱在重新開啟之前就會放開。
-- 在 AppImage 裡會重新開啟 AppImage 檔案本身。
+- The order is: ask each window, run `on_shutdown` for each, run `on_exit`, start again. If the installer ends this program and opens the new version itself, the last step is never reached.
+- No window is left when `on_exit` runs, so it cannot show progress or ask anything, and the user may be logging out. Finish the download beforehand and only install here.
+- With `single_instance` set, a program started again during `on_exit` waits for this one to end, for about 3 seconds at most. The name is released before the restart.
+- In an AppImage, the AppImage file itself is started again.
 
-### 單一輸入入口
+### One entry point per input
 
-每種輸入只呼叫一個方法。Viewport 會先通知 App，再執行內建行為。
+Each kind of input takes a single method call. The Viewport tells the App first, then runs the built-in behavior.
 
-| 輸入 | 方法 | host 要做的事 |
+| Input | Method | What the host does |
 | --- | --- | --- |
-| 滑鼠、筆 | `dispatch_app_pointer` | Down 和 Up 之前先送 Move，視窗外放開也一樣。Click 由 Up 產生，不要自己送 |
-| 滾輪 | `dispatch_app_wheel` | 送系統的原始距離，正值代表往右或往下捲。倍率與死區由 `set_wheel_config` 決定 |
-| 按鍵 | `dispatch_app_key` | 判斷這個按鍵會打出什麼文字。複製、剪下、貼上和文字輸入由 Viewport 處理 |
-| 輸入法 | `dispatch_app_ime_preedit`、`dispatch_app_ime_commit` | 沒有組字也可以送 commit，例如表情符號面板 |
-| 觸控 | `dispatch_platform_contact` | 送出每一指 |
-| 觸控板的縮放與旋轉 | `dispatch_app_gesture` | 送這次增加的比例或弧度，順時針為正，附上開始與結束 |
-| 從其他 App 拖來的內容 | `dispatch_app_incoming_drag` | 進入與移動送 `Over`，離開送 `Leave`，放開送 `Drop`。整段拖曳沿用同一份 `DataTransfer`，用 `with_offer` 建立就能等到元件要讀時才讀，並用 `set_effect_allowed` 填入來源允許的作用。回傳值是放開後的作用，`None` 代表沒有元件接受，用它決定游標 |
-| 平台接手的拖曳 | `dispatch_app_drag` | 經過自己的視窗時送 `Over` 與 `Leave`，放在上面送 `Drop`，最後一定送 `Ended`。要把拖曳還給視窗時改送 `Returned`，接著照常送滑鼠事件 |
-| 啟動時的參數與檔案，或稍後交給程式的檔案 | `dispatch_app_launch` | 只送給一個視窗，並把它移到最前面 |
-| 系統選單列的項目 | `dispatch_app_menu`、`dispatch_app_standard_item` | 只有自己顯示選單列的 host 需要，見[選單](#選單) |
-| 使用者要關閉視窗 | `app_should_close` | 回傳 `true` 才關閉，之後呼叫 `app_on_shutdown`。結束整個程式時先問完所有視窗，任何一個拒絕就全部保留 |
-| 尺寸、焦點與其他視窗事件 | `dispatch_app_event` | 尺寸、縮放、模式和焦點會先套用到 Viewport 再通知 App |
+| Mouse, pen | `dispatch_app_pointer` | Send a Move before each Down and Up, also for a release outside the window. Up produces the Click, so do not send one yourself |
+| Wheel | `dispatch_app_wheel` | Send the system's raw distance. Positive values scroll right or down. `set_wheel_config` sets the multipliers and the dead zone |
+| Keys | `dispatch_app_key` | Work out what text the key types. The Viewport handles copy, cut, paste and text input |
+| IME | `dispatch_app_ime_preedit`, `dispatch_app_ime_commit` | A commit can also be sent without a composition, for example from an emoji panel |
+| Touch | `dispatch_platform_contact` | Send every finger |
+| Zoom and rotation on a trackpad | `dispatch_app_gesture` | Send the ratio or radians added this time, clockwise as positive, with the start and the end |
+| Content dragged from other apps | `dispatch_app_incoming_drag` | Send `Over` when it enters or moves, `Leave` when it leaves and `Drop` when it is released. Use the same `DataTransfer` for the whole drag. Creating it with `with_offer` puts off reading until an element asks, and `set_effect_allowed` fills in what the source allows. The return value is the effect a drop has, or `None` if no element accepts it. Choose the cursor from it |
+| A drag the platform took over | `dispatch_app_drag` | Send `Over` and `Leave` as it passes over the app's own window, `Drop` when it is dropped there, and always `Ended` at the end. To give the drag back to the window, send `Returned` instead, then mouse events as usual |
+| Arguments and files at startup, or files handed to the program later | `dispatch_app_launch` | Send it to only one window, and move that window to the front |
+| Items of the system menu bar | `dispatch_app_menu`, `dispatch_app_standard_item` | Needed only by a host that shows the menu bar itself. See [Menus](#menus) |
+| The user wants to close a window | `app_should_close` | Close only if it returns `true`, then call `app_on_shutdown`. To end the whole program, ask all windows first, and keep all of them if any refuses |
+| Size, focus and other window events | `dispatch_app_event` | Size, scale, mode and focus are applied to the Viewport before the App is told |
 
-滑鼠移動只保留最新一筆，在下一幀開始或下一個其他事件之前送出。修飾鍵用 `set_modifiers` 更新，要在按鍵和滾輪之前。取得焦點時先送 `HostFocus(true)` 再送修飾鍵。
+Of the mouse moves, only the latest is kept. It is sent before the next frame starts or before the next event of another kind. Update the modifier keys with `set_modifiers`, before keys and wheel events. When the window gets focus, send `HostFocus(true)` first and the modifier keys after it.
 
-`App::on_ready` 在第一個事件或第一幀之前自動呼叫一次，所以 host 要先完成 `attach`。
+`App::on_ready` is called once automatically, before the first event or frame, so the host must finish `attach` before that.
 
-## F10.5 依賴與回歸檢查
+## F10.5 Dependency and regression checks
 
 ```sh
 python3 scripts/check-platform-boundary.py
@@ -426,9 +426,9 @@ cargo test --locked --workspace --lib --bins -- --test-threads=1
 cargo test --locked -p rfgui-platform --features accessibility
 ```
 
-## F10.6 平台驗收
+## F10.6 Platform acceptance
 
-使用與 Cargo.lock 同版的 wasm-bindgen CLI、支援 WebSocket 的 Node.js 及支援 WebGPU 的 Chrome。瀏覽器測試先驗證 F8／F9，再切到獨立測試頁。伺服器等待畫面出現載入狀態才回覆 PNG、SVG 及 HTTP 404，最後讀取畫面像素與錯誤文字，再模擬從其他頁面拖入文字與 HTML、從桌面拖入檔案、選檔與下載，確認內容讀得到，再檢查從按鈕複製、複製與貼上事件的各種格式、改標題、全螢幕，以及離開頁面時 Chrome 會先詢問。
+You need a wasm-bindgen CLI of the same version as in Cargo.lock, a Node.js with WebSocket support and a Chrome with WebGPU support. The browser test verifies F8/F9 first, then switches to a separate test page. The server waits until the page shows its loading state before it replies with a PNG, an SVG and an HTTP 404. The test then reads the pixels and the error text on the page. It simulates dragging in text and HTML from another page, dragging in files from the desktop, choosing files and downloading, and confirms that the content can be read. Last, it checks copying from a button, the formats of the copy and paste events, changing the title, fullscreen, and that Chrome asks before leaving the page.
 
 ```sh
 cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation --example browser_assets
@@ -438,41 +438,41 @@ node scripts/test-browser-focus.mjs target/browser-focus --assets
 bash scripts/test-browser-renderer-acceptance.sh
 cargo test --locked -p examples --test render_scheduling_tests -- --ignored --test-threads=1
 cargo test --locked -p rfgui --lib native_portable_renderer_acceptance -- --ignored --nocapture --test-threads=1
-# Windows 或 Linux
+# Windows or Linux
 cargo run --locked -p examples --features accessibility,renderer-perf --example multi_window -- --verify-routing
 ```
 
-### 本輪結果
+### Results of this round
 
-| 驗收範圍 | 結果 |
+| Scope | Result |
 | --- | --- |
-| 直接依賴 | Cargo metadata 檢查通過。以 all-features 檢查原生和 WASM 的第一層依賴，兩者都沒有直接連結桌面或瀏覽器轉接套件。 |
-| CPU 與 headless | 工作區 lib 和 bin 共 1,811 項通過、109 項預設略過。另跑 21 項焦點與元件整合測試、11 項啟用 accessibility 的 examples 函式庫測試，皆通過。 |
-| 精簡版 macOS host | 關閉 rfgui 預設功能，核心單元測試 1,722 項通過、92 項預設略過。另以正式函式庫通過 1 項內建字型整合測試。字型來源見 F10.7。 |
-| Apple M5 Metal | 27 項指定的離屏測試通過，涵蓋延後載入、捲動、焦點、hover、控制項、IME 和跨平台渲染測試。 |
-| Chrome 152 | 41 個操作、9 個組字檢查及 9 個無障礙樹階段通過，包含觸控按下、取消及點按對話框按鈕。延遲回應後，PNG 與 SVG 的中心像素分別為純紅與純藍。已確認字型請求、錯誤文字呈現及 404 分支。 |
-| 共用渲染測試 | Metal 和 Chrome WebGPU 各通過 166 幀，包含 96 幀基本場景、18 幀生命週期、18 幀裝置切換、10 幀捲動樹、24 幀非作用中捲動。 |
-| 雙視窗 | 啟用 AccessKit 的原生 runner 通過四階段注入事件路由。重複暫停與恢復後，兩扇視窗重建表面，保留各自的計數與焦點。取消觸控後的遲到放開事件沒有增加計數，下一次點按使第二扇視窗從 100 增至 101。 |
+| Direct dependencies | The Cargo metadata check passed. With all-features, the first level of native and WASM dependencies was checked, and neither links a desktop or browser adapter package directly. |
+| CPU and headless | In the workspace lib and bin targets, 1,811 tests passed and 109 were skipped by default. Another 21 focus and component integration tests and 11 tests of the examples library with accessibility on all passed. |
+| Slim macOS host | With the default features of rfgui off, 1,722 core unit tests passed and 92 were skipped by default. One integration test for bundled fonts also passed against the regular library. For the source of the fonts, see F10.7. |
+| Apple M5 Metal | The 27 selected offscreen tests passed. They cover deferred loading, scrolling, focus, hover, controls, IME and the cross-platform rendering test. |
+| Chrome 152 | 41 actions, 9 composition checks and 9 accessibility tree stages passed, including touch press, touch cancel and tapping a dialog button. After the delayed replies, the center pixels of the PNG and the SVG were pure red and pure blue. The font request, the display of the error text and the 404 branch were confirmed. |
+| Shared rendering test | Metal and Chrome WebGPU each passed 166 frames: 96 of basic scenes, 18 of lifecycle, 18 of device switching, 10 of scroll trees and 24 of inactive scrolling. |
+| Two windows | The native runner with AccessKit on passed four stages of routing injected events. After repeated suspend and resume, both windows recreated their surfaces and kept their own counters and focus. A late release after a cancelled touch did not raise the counter, and the next tap took the second window from 100 to 101. |
 
-macOS 的原生雙視窗呈現、實體鍵盤與系統中文組字結果見 [F8 原生驗收紀錄](../view/viewport/FOCUS.md#分項驗收)。系統偏好永遠使用分頁時，需讓測試程序獨立開窗才能驗證兩個表面。本輪不測系統日文輸入法。系統剪貼簿跨應用程式操作和讀屏軟體仍須實機驗收。自動測試不會覆寫使用者的系統剪貼簿。
+For the results of native presentation in two windows, a physical keyboard and the system's Chinese IME on macOS, see the [F8 native acceptance record](../view/viewport/FOCUS.md#acceptance-by-item). If the system preference is to always use tabs, the test process has to open separate windows, or the two surfaces cannot be verified. The system's Japanese IME was not tested in this round. Using the system clipboard across apps and screen readers still have to be accepted on real machines. The automated tests do not overwrite the user's system clipboard.
 
-## F10.7 桌面、手機與嵌入式相容性
+## F10.7 Desktop, mobile and embedded compatibility
 
-第一批嵌入式目標是可執行 Rust `std`、具備相容 wgpu 驅動的 ARM Linux。視窗範例需要 X11 或 Wayland。其他視窗系統由 host 提供 surface 和事件迴圈。裸機、`no_std`、直接寫入 framebuffer 和純軟體渲染仍在範圍外。
+The first embedded target is ARM Linux that can run Rust `std` and has a compatible wgpu driver. The window examples need X11 or Wayland. On other window systems, the host provides the surface and the event loop. Bare metal, `no_std`, writing directly to a framebuffer and pure software rendering are still out of scope.
 
-| 目標 | 本輪檢查範圍 | 實機仍需驗收 |
+| Target | Checked in this round | Still to be accepted on real devices |
 | --- | --- | --- |
-| macOS | 原生預設建置、Metal 離屏、獨立雙視窗呈現、實體鍵盤與中文組字事件 | 自動分頁下的視窗行為、系統日文輸入法與輔助技術 |
-| Windows x86_64 | 預設 runner 交叉編譯檢查 | 視窗、DPI、IME、剪貼簿 |
-| Linux x86_64 和 ARM64 | 一般版及精簡版 runner 與 00_hello_world、精簡核心及元件庫交叉編譯檢查 | X11／Wayland、Fontconfig、GPU、觸控與記憶體用量 |
-| Android ARM64、iOS ARM64 | 預設 runner 交叉編譯檢查 | App 打包、啟動、旋轉、切換前景背景、軟鍵盤與觸控 |
-| 瀏覽器 | WASM 建置及 Chrome 自動驗收 | 行動瀏覽器、實體觸控與系統輸入法 |
+| macOS | Default native build, offscreen Metal, presentation in two separate windows, physical keyboard and Chinese composition events | Window behavior with automatic tabs, the system's Japanese IME and assistive technology |
+| Windows x86_64 | Cross-compile check of the default runner | Windows, DPI, IME, clipboard |
+| Linux x86_64 and ARM64 | Cross-compile checks of the regular and slim runner with 00_hello_world, and of the slim core and component library | X11/Wayland, Fontconfig, GPU, touch and memory use |
+| Android ARM64, iOS ARM64 | Cross-compile check of the core and the component library. `rfgui-platform` has no host for them | App packaging, launch, rotation, switching between foreground and background, on-screen keyboard and touch |
+| Browsers | WASM build and automated acceptance in Chrome | Mobile browsers, physical touch and system IMEs |
 
-`cargo check` 只檢查程式碼與相依套件，未驗證連結、安裝或執行。Linux 範例 host 在開啟 `system-fonts` 時透過 `fontique/fontconfig-dlopen` 於執行時載入 Fontconfig，交叉編譯檢查不需要目標系統的 Fontconfig 開發檔。自行嵌入的 host 可採用相同設定、提供目標 sysroot，或使用內建字型。
+`cargo check` only checks the code and its dependencies. It does not verify linking, installing or running. With `system-fonts` on, the Linux example host loads Fontconfig at run time through `fontique/fontconfig-dlopen`, so the cross-compile check does not need the Fontconfig development files of the target system. A host that embeds RFGUI itself can use the same setting, provide a target sysroot, or use bundled fonts.
 
-### 精簡建置
+### Slim builds
 
-桌面預設開啟完整功能。若採用內建字型、資源包和同步解碼，可在兩條相依路徑都關閉預設功能，避免 Cargo 合併功能後重新啟用系統字型。
+The desktop defaults turn on every feature. If you use bundled fonts, an asset pack and synchronous decoding, turn the default features off on both dependency paths. Otherwise Cargo merges the features and turns system fonts back on.
 
 ```toml
 [dependencies]
@@ -480,34 +480,34 @@ rfgui = { path = "../rfgui", default-features = false }
 rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = false }
 ```
 
-| 核心 feature | 關閉時的行為 |
+| Core feature | What happens when it is off |
 | --- | --- |
-| `system-fonts` | 不自動探索系統字型。host 應在第一次排版前呼叫 `register_font_bytes` 與 `set_default_font_families`，提供涵蓋目標語言的字型。精簡版原生範例內建 Noto Sans。若指定字型不存在，文字排版會嘗試 host 設定的 sans-serif 字族。 |
-| `filesystem-assets` | 路徑須透過 `AssetLoader` 解析，沒有載入器就回報錯誤。行內圖片和 SVG 仍可使用。 |
-| `background-workers` | 核心的檔案載入、SVG 及矩形管線工作改為同步。大型資源可由 host 非同步取得。此選項不限制 GPU 驅動或其他套件開執行緒。 |
-| `extended-image-formats` | 圖片解碼只保留 PNG 和 JPEG，排除 AVIF 編碼器和 Rayon。SVG 另由 resvg 處理。 |
+| `system-fonts` | System fonts are not discovered automatically. The host should call `register_font_bytes` and `set_default_font_families` before the first layout, with fonts that cover the target languages. The slim native example bundles Noto Sans. If a requested font does not exist, text layout tries the sans-serif family the host set. |
+| `filesystem-assets` | Paths have to be resolved by an `AssetLoader`, and report an error without one. Inline images and SVG still work. |
+| `background-workers` | The core loads files and does its SVG and rect pipeline work synchronously. The host can still fetch large assets asynchronously. This feature does not stop the GPU driver or other packages from starting threads. |
+| `extended-image-formats` | Only PNG and JPEG images are decoded, which leaves out the AVIF encoder and Rayon. SVG is handled separately by resvg. |
 
-`desktop-clipboard` 是 `rfgui-platform` 的選項，作用於 Windows、Linux 與 BSD。預設嘗試使用 arboard，初始化失敗或關閉選項時改用每個視窗獨立的記憶體剪貼簿。macOS 固定使用系統剪貼簿。`file-dialogs` 控制同樣這些系統的檔案對話框，見[檔案對話框](#檔案對話框)。
+`desktop-clipboard` is a feature of `rfgui-platform` for Windows, Linux and BSD. By default it tries arboard. If that fails to initialize, or the feature is off, each window gets its own clipboard in memory. macOS always uses the system clipboard. `file-dialogs` controls the file dialogs on the same systems. See [File dialogs](#file-dialogs).
 
-### 原生非同步資源
+### Native async assets
 
-macOS 的 `waker` 設定重繪旗標並喚醒主執行緒的 run loop。以下適用於使用 winit 的系統。自訂 host 先建立 `EventLoop<()>`，再用 `WindowGroup::new(&event_loop, apps)` 建立視窗群組，最後以同一個事件迴圈執行 `run_app`。這樣建立的群組不處理 `on_launch` 與多開。建構時只建立一次 `EventLoopProxy`，每個視窗各持有一份副本。資源載入完成時，載入執行緒透過該視窗的 `waker` 設定重繪旗標並喚醒事件迴圈，由主執行緒呼叫 `Window::request_redraw`。使用 `run` 或 `run_windows` 時由 runner 自動處理。
+On macOS, `waker` sets a redraw flag and wakes the run loop of the main thread. The rest of this section applies to the systems that use winit. A custom host first creates an `EventLoop<()>`, then the window group with `WindowGroup::new(&event_loop, apps)`, and finally calls `run_app` on the same event loop. A group created this way does not handle `on_launch` or single instances. Only one `EventLoopProxy` is created, during construction, and each window holds a clone. When an asset finishes loading, the loader thread sets the redraw flag through the window's `waker` and wakes the event loop, and the main thread calls `Window::request_redraw`. With `run` or `run_windows`, the runner does this for you.
 
-### 輸入與生命週期
+### Input and lifecycle
 
-- [F13 鍵盤轉接](../../lib/rfgui-platform/src/winit_keyboard.rs)共用按鍵轉換與文字判斷，預設動作由 `dispatch_app_key` 執行。詳見[快捷鍵與作用域](../view/viewport/SHORTCUTS.md)。
+- The [F13 keyboard adapter](../../lib/rfgui-platform/src/winit_keyboard.rs) shares the key conversion and the decision of what text a key types. `dispatch_app_key` runs the default actions. For details, see [Shortcuts and scopes](../view/viewport/SHORTCUTS.md).
 
-- winit runner 在暫停時停止分派輸入、釋放按鍵與指標捕捉並呼叫 `Viewport::detach_surface()`。恢復時重新取得尺寸與縮放係數、呼叫 `attach` 並重畫。可透過 `has_surface()` 檢查建立結果。
-- winit 與 Web runner 共用[觸控轉接](../../lib/rfgui-platform/src/winit_touch.rs)。每個接觸都送入所屬 Viewport。元件可用 `on_contact` 分別捕捉各指。既有指標事件與拖放仍由第一指驅動，其他手指不會遞補。詳見 [F12 輸入契約](../view/viewport/GESTURES.md)。
-- F12 的 `on_gesture` 處理點按、長按、平移、縮放及旋轉，`on_pointer_cancel` 讓控制項結束未完成的按壓。觸控捲動、慣性和滾輪共用巢狀捲動規則。host 可透過 `GestureConfig` 關閉慣性及平滑滾輪。
-- [滾輪轉接](../../lib/rfgui-platform/src/winit_wheel.rs)換成邏輯座標與修飾鍵後交給 `dispatch_app_wheel`，同一筆換算結果送至 App 及 Viewport。事件自帶位置，無需先移動游標。
-- 元件接收原始指標 ID、類型、邏輯座標及 0 到 1 的壓力。既有 host 若窮舉 `PlatformPointerEventKind`，須新增 `Cancel` 分支。取消接觸不觸發放開、點擊或放置，保持鍵盤焦點與 IME 狀態。
+- On suspend, the winit runner stops dispatching input, releases keys and pointer captures, and calls `Viewport::detach_surface()`. On resume, it reads the size and scale factor again, calls `attach` and redraws. `has_surface()` tells whether the surface was created.
+- The winit and web runners share the [touch adapter](../../lib/rfgui-platform/src/winit_touch.rs). Every contact goes to the Viewport it belongs to. Elements can capture each finger separately with `on_contact`. The first finger still drives the existing pointer events and drag and drop, and no other finger takes its place. For details, see the [F12 input contract](../view/viewport/GESTURES.md).
+- `on_gesture` from F12 handles tap, long press, pan, zoom and rotation. `on_pointer_cancel` lets a control end an unfinished press. Touch scrolling, momentum and the wheel share the same rules for nested scrolling. The host can turn off momentum and smooth wheel scrolling with `GestureConfig`.
+- The [wheel adapter](../../lib/rfgui-platform/src/winit_wheel.rs) converts to logical coordinates, adds the modifier keys and passes the event to `dispatch_app_wheel`. The App and the Viewport get the same converted result. The event carries its own position, so the cursor does not have to move first.
+- Elements receive the original pointer ID, the type, the logical coordinates and a pressure from 0 to 1. An existing host that matches `PlatformPointerEventKind` exhaustively has to add a `Cancel` branch. Cancelling a contact triggers no release, click or drop, and keeps the keyboard focus and the IME state.
 
-### 重跑檢查
+### Running the checks again
 
-在安裝對應 Rust targets 與 iOS SDK 的開發機執行 [跨平台檢查](../../scripts/check-platform-targets.sh)。腳本檢查實際 Cargo 相依圖、交叉編譯及本機行為測試。
+Run the [cross-platform checks](../../scripts/check-platform-targets.sh) on a development machine with the matching Rust targets and the iOS SDK installed. The script checks the actual Cargo dependency graph, cross-compiles, and runs behavior tests on the local machine.
 
-字型驗證分兩組。macOS 上的精簡版單元測試由 [測試 host](../view/font_system/test_fonts.rs) 明確載入 Helvetica 與 Hiragino Sans GB，沿用既有字形位置與中文輸入法換行基準。[獨立整合測試](../../tests/bundled_font.rs) 只註冊專案內的 Noto Sans，驗證未啟用系統字型時，找不到指定字型仍可排出有寬高的拉丁文字。產品若需繁體中文，須另提供含中文字形的字型。
+Fonts are verified in two groups. In the slim unit tests on macOS, the [test host](../view/font_system/test_fonts.rs) loads Helvetica and Hiragino Sans GB explicitly, and keeps the existing baselines for glyph positions and for line breaks with Chinese input. The [separate integration test](../../tests/bundled_font.rs) registers only the Noto Sans in the project. It verifies that, without system fonts, Latin text still gets a width and a height when the requested font is not found. A product that needs Traditional Chinese has to supply a font with Chinese glyphs.
 
 ```sh
 bash scripts/check-platform-targets.sh

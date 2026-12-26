@@ -1,18 +1,18 @@
-# 復原與重做
+# Undo and redo
 
-`UndoManager` 保存做過的修改，每一步是一或多個 `UndoCommand`。指令知道怎麼復原和重做，引擎只管順序、按鍵和清理。找節點的紀錄與執行在 [viewport/undo.rs](undo.rs)。
+An `UndoManager` keeps the changes that were made. Each step is one or more `UndoCommand`s. A command knows how to undo and redo itself, and the engine only takes care of order, keys and cleanup. Finding the history of a node and running it is in [viewport/undo.rs](undo.rs).
 
-同一份紀錄有兩個型別，能力不同：
+Two types share one history, and each can do different things:
 
 | | [`UndoManager`](../../ui/undo.rs) | [`UndoHistory`](../../ui/undo/history.rs) |
 |---|---|---|
-| 給誰 | 元件和 App | 引擎，不公開 |
-| 能做什麼 | 登記、要求復原或重做、查詢、清空 | 執行、記下節點、合併步驟、清掉已移除節點的指令 |
-| 怎麼取得 | `use_context::<UndoManager>()` | 沿事件路徑往外找 |
+| For | Components and the app | The engine. Not public |
+| What it can do | Record, ask for undo or redo, query, clear | Run commands, remember nodes, merge steps, drop the commands of removed nodes |
+| How to get it | `use_context::<UndoManager>()` | Looked up outward along the event path |
 
-`<UndoManager>` 標籤把前者放進 `Provider`，後者放進 `Scope`。只寫 `<Provider::<UndoManager>>` 時引擎找不到，按鍵不會生效。
+The `<UndoManager>` tag puts the first in a `Provider` and the second in a `Scope`. With only `<Provider::<UndoManager>>`, the engine cannot find it and the keys do not work.
 
-## App 的用法
+## Use in an app
 
 ```rust
 let undo = use_undo_manager();
@@ -22,53 +22,53 @@ rsx! {
     </UndoManager>
 }
 
-// 先改資料，再登記。登記不會執行指令。
+// Change the data first, then record it. Recording does not run the command.
 undo.push(MoveItem { from, to });
 undo.register("Move item", move || put(from), move || put(to));
 ```
 
-- `<UndoManager>` 只標示範圍，不產生節點。沒有給 `manager` 時，標籤自己建立一個並保留到卸載。範圍內的元件用 `use_context::<UndoManager>()` 取得，事件處理函式用 render 時取得的那一個。
-- App 若自己持有，在建立時呼叫一次 `UndoManager::new()`。`with_limit(n)` 可改步數上限，預設 100。
-- 同一個事件裡登記的指令是一步。事件以外每個指令各自一步，要合成一步時包進 `batch_state_updates`。
-- `undo()` 和 `redo()` 等事件結束後才執行，和 `NodeRef` 的操作相同。
-- `node_ref.undo()` 和 `node_ref.redo()` 等同焦點在該節點時按下按鍵：用外面最近的 manager，沒有時只復原該節點自己的修改。
-- 復原或重做期間，對同一個 manager 的登記會被忽略，因此在 `on_change` 裡登記不會重複。
-- 在 render 裡讀 `can_undo()`、`can_redo()`、`undo_name()`、`redo_name()`，值改變時該元件會重新 render。值沒變就不會，連續登記不會每次都 render。
+- `<UndoManager>` only marks an area and adds no node. Without a `manager`, the tag makes its own and keeps it until it is unmounted. Components inside get it with `use_context::<UndoManager>()`. Event handlers use the one they got during render.
+- An app that holds its own calls `UndoManager::new()` once, when it is created. `with_limit(n)` changes the maximum number of steps, which is 100 by default.
+- Commands recorded during one event are one step. Outside an event each command is its own step. To make them one step, wrap them in `batch_state_updates`.
+- `undo()` and `redo()` run after the event ends, like the operations of a `NodeRef`.
+- `node_ref.undo()` and `node_ref.redo()` do the same as pressing the keys with the focus on that node: they use the nearest manager around it, and without one they only undo the node's own changes.
+- While a step is undone or redone, recording to the same manager is ignored, so recording in `on_change` does not add it twice.
+- A component that reads `can_undo()`, `can_redo()`, `undo_name()` or `redo_name()` during render renders again when the value changes. If the value stays the same it does not, so recording many times in a row does not render each time.
 
-範例在 01_window 的 [Undo & Redo 頁](../../../examples/bin/01_window/pages/undo/mod.rs)。
+For an example, see the [Undo & Redo page](../../../examples/bin/01_window/pages/undo/mod.rs) of 01_window.
 
-## 自訂元件的用法
+## Use in a custom element
 
-修改自己之後、通知變更之前，立刻登記：
+Record right after the element changed itself, and before it notifies anyone of the change:
 
 ```rust
 control.push_undo(self_key, Edit { range, removed, inserted });
 ```
 
-指令交給最近的 manager。外面沒有時，該節點有自己的一個。指令執行時以 `cx.with_element::<T, _>(…)` 取得元件。
+The command goes to the nearest manager. When there is none around it, the node has one of its own. When the command runs, it gets the element with `cx.with_element::<T, _>(…)`.
 
-| 回傳 | 意思 |
+| Return value | Meaning |
 |---|---|
-| `Done` | 完成 |
-| `Blocked` | 現在不能執行，例如唯讀。整步保留，已復原的部分會還原 |
-| `Stale` | 要改的東西已經不在。丟掉這個指令和同一節點的其他指令 |
+| `Done` | It is done |
+| `Blocked` | It cannot run now, for example because the element is read-only. The whole step stays, and the part that was already undone is restored |
+| `Stale` | What it wants to change is gone. This command and the others of the same node are dropped |
 
-`can_merge` 與 `merge` 讓連續的修改合成一步。一步有多個指令時，全部都同意才合併。剛復原或重做過就不合併。
+`can_merge` and `merge` turn consecutive changes into one step. When a step has several commands, they only merge if all of them agree. Nothing merges right after an undo or redo.
 
 ## TextArea
 
-使用者的每次編輯都會登記，外面有沒有 `<UndoManager>` 都可以復原。所有編輯都經過 [text_area/undo.rs](../base_component/text_area/undo.rs) 的 `replace_chars`，新增編輯方式時也要走這裡，事件最後呼叫 `finish_edit`。
+Every edit of the user is recorded, and can be undone with or without an `<UndoManager>` around it. All edits go through `replace_chars` in [text_area/undo.rs](../base_component/text_area/undo.rs). A new way of editing must go through it too, and call `finish_edit` at the end of the event.
 
-- 連續打字、連續往前刪、連續往後刪各自合成一步。停頓超過一秒、移動游標、換行、貼上、剪下、取代選取範圍後都另起一步。
-- 組字中的文字不登記，確認後才登記。組字期間不能復原該欄位。
-- 復原與重做會還原游標和選取範圍，並把焦點移到該欄位。
-- `TextChangeEvent::cause` 分辨編輯、復原、重做。
-- 唯讀或停用的欄位回傳 `Blocked`，步驟保留。
-- App 從外部改寫內容不登記，也不清紀錄。復原前會先讀 `binding` 的最新值，所以 App 的指令剛還原的文字不必等下一幀。之後若原位置的文字已經不同，或結果不符合 `max_length`、`multiline`，就丟掉該欄位的步驟。
+- Typing, deleting backward and deleting forward each merge into one step while they go on. A pause of more than one second, moving the caret, a line break, pasting, cutting or replacing a selection starts a new step.
+- Text in an ongoing composition is not recorded until it is confirmed. The field cannot be undone during a composition.
+- Undo and redo restore the caret and the selection, and move the focus to the field.
+- `TextChangeEvent::cause` tells an edit, an undo and a redo apart.
+- A read-only or disabled field returns `Blocked`, and the step stays.
+- When the app changes the content from outside, this is not recorded and does not clear the history. Before an undo, the latest value of `binding` is read first, so text that a command of the app has just restored does not have to wait for the next frame. If the text at the original position is different by then, or the result does not fit `max_length` or `multiline`, the steps of that field are dropped.
 
-## 按鍵
+## Keys
 
-預設來自 Platform 的 [`DefaultShortcut`](SHORTCUTS.md)：Mac 鍵盤是 Cmd+Z、Cmd+Shift+Z，其他是 Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y。每個 viewport 可以各自設定，範圍內所有的 manager 和沒有 manager 的節點都照這份設定：
+The defaults come from the [`DefaultShortcut`](SHORTCUTS.md) of the Platform: Cmd+Z and Cmd+Shift+Z on a Mac keyboard, and Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y elsewhere. Each viewport can have its own setting, which applies to every manager in it and every node without one:
 
 ```rust
 // App::on_ready
@@ -78,22 +78,22 @@ ctx.viewport.set_undo_keys(UndoKeys {
 });
 ```
 
-清單留空就關掉該按鍵。沒有 `repeatable()` 的按鍵，長按只執行一次，預設的按鍵會連續執行。
+An empty list turns that key off. Without `repeatable()`, holding the key runs it only once. The default keys repeat.
 
-從鍵盤目標往外找，快捷鍵和 manager 誰近誰先，同一個元素上 `shortcuts` 優先。manager 沒有步驟時，按鍵留給更外層的[快捷鍵](SHORTCUTS.md)。
+The search goes outward from the keyboard target, and whichever is nearer, a shortcut or a manager, comes first. On the same element, `shortcuts` wins. When the manager has no steps, the key is left to the [shortcuts](SHORTCUTS.md) further out.
 
-沒有焦點時從最外層元素開始找。整個 App 共用一份紀錄時，把標籤包在最外層；分區各自復原時，那一區要能取得焦點。`UndoKeys` 的字母鍵以鍵盤配置產生的字母判斷，只知道實體鍵時才看位置。
+Without a focus, the search starts at the outermost element. If the whole app shares one history, put the tag around everything. If areas undo separately, each area must be able to take focus. Letter keys in `UndoKeys` are matched by the letter the keyboard layout produces. The position is only used when nothing but the physical key is known.
 
-## 節點移除
+## Removing nodes
 
-指令只記節點的世代編號，移除節點時不碰紀錄。該次更新結束後掃一次，成本只和步數有關。最外層元素數量改變會整棵重建，節點換新，元件自己登記的步驟也會消失。需要跨重建的 App 要用自己的指令改資料。
+A command only holds the generational key of its node, so removing nodes does not touch any history. The histories are swept once after the update, at a cost that depends only on the number of steps. A change in the number of outermost elements rebuilds the whole tree. The nodes are then new, and the steps that elements recorded themselves are gone. An app that needs undo across rebuilds should change its data with commands of its own.
 
-## Provider 與 Scope
+## Provider and Scope
 
 | | [`Provider<T>`](../../ui/provider.rs) | [`Scope<T>`](../../ui/scope.rs) |
 |---|---|---|
-| 給誰 | 元件 | 引擎和自訂元件 |
-| 怎麼讀 | `use_context::<T>()` | `ViewportControl::scope::<T>(node)` |
-| 值留在哪 | 只在 render 期間 | 裡面最外層的元素上 |
+| For | Components | The engine and custom elements |
+| How to read it | `use_context::<T>()` | `ViewportControl::scope::<T>(node)` |
+| Where the value stays | Only during render | On the outermost elements inside it |
 
-兩者都不產生節點，也互相看不到對方的值。引擎不認得放進去的型別。新功能若兩邊需要不同的能力，就像 `UndoManager` 一樣用兩個型別，在自己的元件裡回傳 `provide_context_node(給元件的, scope_node(給引擎的, children))`。
+Neither adds a node, and neither sees the value of the other. The engine does not know the types that are put in. If a new feature needs different abilities on the two sides, use two types as `UndoManager` does, and return `provide_context_node(for_components, scope_node(for_engine, children))` from your own component.

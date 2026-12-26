@@ -43,10 +43,10 @@ The check injects winit focus, mouse, touch and suspend/resume events. It verifi
 
 ## focus_navigation
 
-Uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](../src/view/viewport/FOCUS.md) (Traditional Chinese) for editor settings, custom navigation and the Chrome check.
+Uses Tab and Shift+Tab to move between editable fields and skip disabled controls. The desktop wraps at either end. The Web runner returns focus to the surrounding page. See the [focus and keyboard guide](../src/view/viewport/FOCUS.md) for editor settings, custom navigation and the Chrome check.
 
-Run `cargo run --locked -p examples --features accessibility --example focus_navigation` for the native AccessKit adapter. The [accessibility guide](../src/view/viewport/SEMANTICS.md) (Traditional Chinese) covers semantic roles, names, actions and host integration.
+Run `cargo run --locked -p examples --features accessibility --example focus_navigation` for the native AccessKit adapter. The [accessibility guide](../src/view/viewport/SEMANTICS.md) covers semantic roles, names, actions and host integration.
 
 ## virtual_list
 
-Scrolls through 100,000 rows. Append `-- --dynamic` to measure variable-height rows on desktop. The Web demo uses measured heights by default. Use Tab to focus the list, then the arrow keys, Page Up, Page Down, Home or End to navigate. The [virtualization guide](../lib/rfgui-components/src/layout/VIRTUAL_LIST.md) (Traditional Chinese) covers row identity, overscan, TreeView, Select and measurement results.
+Scrolls through 100,000 rows. Append `-- --dynamic` to measure variable-height rows on desktop. The Web demo uses measured heights by default. Use Tab to focus the list, then the arrow keys, Page Up, Page Down, Home or End to navigate. The [virtualization guide](../lib/rfgui-components/src/layout/VIRTUAL_LIST.md) covers row identity, overscan, TreeView, Select and measurement results.

@@ -1,24 +1,24 @@
-# F11 虛擬化佈局
+# F11 Virtualized layout
 
-## F11.1 量測方式
+## F11.1 How it was measured
 
-以固定尺寸的垂直清單比較首幀、捲動、直接跳頁和縮減資料。測試透過正式的 `App::build`、RSX reconciliation、NodeArena 與佈局流程執行。在無 GPU 的測試中，`renderer-test-support` 會讓測試明確執行一次佈局。另以原生 GPU 離屏畫面驗證捲動位置與實際像素。
+A vertical list with fixed sizes is used to compare the first frame, scrolling, direct jumps and shrinking data. The tests run through the real `App::build`, RSX reconciliation, NodeArena and layout. In tests without a GPU, `renderer-test-support` lets the test run one layout explicitly. Scroll positions and actual pixels are also verified with native offscreen GPU rendering.
 
-[整合測試](../../tests/virtual_list.rs) 使用寬 160、高 100、列高 20 的邏輯像素，每列包含一個容器和一個葉節點。對照組使用相同的建立函式和容器，將預載列數設為全部資料，確保只改變建立的列數。下表為首次載入的觀測值。
+The [integration tests](../../tests/virtual_list.rs) use logical pixels, with a width of 160, a height of 100 and a row height of 20. Each row has one container and one leaf node. The control group uses the same builder function and container, but preloads all rows, so that only the number of rows built differs. The table shows what was observed on the first load.
 
-| 資料筆數 | 每側額外列數 | 呼叫列建立函式 | 存活節點 | measure | place |
+| Items | Extra rows per side | Row builder calls | Live nodes | measure | place |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 全部 | 100 | 202 | 202 | 202 |
-| 1,000 | 全部 | 1,000 | 2,002 | 2,002 | 2,002 |
+| 100 | All | 100 | 202 | 202 | 202 |
+| 1,000 | All | 1,000 | 2,002 | 2,002 | 2,002 |
 | 100 | 2 | 7 | 16 | 16 | 16 |
 | 10,000 | 2 | 7 | 16 | 16 | 16 |
 | 100,000 | 2 | 7 | 16 | 16 | 16 |
 
-十萬筆清單跳到捲動位置 1,000,003 時，視窗上下各有一個部分可見列。實際建立索引 49,998 至 50,007，存活節點共 22 個。連續 50 次跳到整列起點，每次建立 9 列、存活節點 20 個。這些數值描述此測試樹的工作量，實際每列的節點數與建立成本取決於呼叫端。未量測整個應用程式記憶體或實機幀率。
+When the list of 100,000 items jumps to scroll position 1,000,003, there is one partly visible row at the top of the window and one at the bottom. Rows 49,998 to 50,007 are built, with 22 live nodes in total. In 50 consecutive jumps to the start of a row, each jump builds 9 rows and has 20 live nodes. These numbers describe the work for this test tree. The actual number of nodes per row and the cost of building them depend on the caller. The memory of a whole app and the frame rate on a real device were not measured.
 
-## F11.2 固定列高 VirtualList
+## F11.2 VirtualList with a fixed row height
 
-[範例](../../../../examples/examples/virtual_list.rs) 在原生和 Web runner 共用同一個清單，以索引即時產生十萬筆資料的標籤。
+The [example](../../../../examples/examples/virtual_list.rs) uses the same list in the native and Web runners. It generates the labels of 100,000 items on demand from their index.
 
 ```rust
 use rfgui::{ui::{rsx, RsxNode}, view::Text};
@@ -36,22 +36,22 @@ fn records() -> RsxNode {
 }
 ```
 
-- `height` 和 `row_height` 使用邏輯像素。視窗高度須為有限非負數，列高須為有限正數。自訂列內容應符合固定列高。父容器尺寸改變時，呼叫端應更新 `height`。
-- `render_row` 接收從零開始的索引。可擷取共享資料來源，避免每次建立清單都複製所有資料。每列有獨立的元件作用域，可在列內使用 hook。
-- `overscan` 預設每側 2 列。每次建立的列數上限為可見高度除以列高向上取整，再加 1 及兩側的額外列數，並以總筆數為限。高度或筆數為零時不建立任何列。
-- 捲動容器內有一個代表完整高度的內容節點。每個已掛載的列以內容座標定位，捲動位移由既有捲動容器統一套用。不可在列位置再減一次位移。
-- `VerticalScrollWindow` 記錄目前已掛載內容能完整覆蓋的捲動位置範圍。範圍內移動直接重用已掛載列。超出時更新所屬 Viewport 的綁定。若動畫取樣時本幀已完成元件建立，先限制畫面和命中測試在現有範圍，下一次提交接上新列。滾輪、拖曳、程式定位共用相同的捲動流程。
-- 列預設使用索引作為 key，會插入或排序的資料請傳入下方的 `row_key`。語意樹目前只包含已掛載的列。
+- `height` and `row_height` are in logical pixels. The window height must be finite and non-negative, and the row height must be finite and positive. The content of your rows should fit the fixed row height. When the size of the parent changes, the caller should update `height`.
+- `render_row` receives an index that starts at zero. It can capture a shared data source, so the data does not have to be copied each time the list is built. Each row has its own component scope, so you can use hooks inside a row.
+- `overscan` defaults to 2 rows on each side. The number of rows built at a time is at most the visible height divided by the row height, rounded up, plus 1, plus the extra rows on both sides. It never exceeds the number of items. If the height or the item count is zero, no rows are built.
+- The scroll container holds one content node that stands for the full height. Each mounted row is positioned in content coordinates, and the existing scroll container applies the scroll offset to all of them. Do not subtract the offset from a row's position again.
+- `VerticalScrollWindow` records the range of scroll positions that the mounted content covers completely. Moving within that range reuses the mounted rows. Moving beyond it updates a binding of the owning Viewport. If components have already been built for the frame when an animation is sampled, painting and hit testing are first limited to the existing range, and the next commit adds the new rows. The wheel, dragging and scrolling from code share the same process.
+- Rows use their index as the key by default. If items can be inserted or sorted, pass the `row_key` described below. The semantic tree currently contains only the mounted rows.
 
-### 驗收結果
+### Acceptance results
 
-- 增量提交及完整重建都通過首段、中段、尾端及返回頂端的捲動位置與指標命中檢查。另驗證拖曳捲軸時的雙視窗隔離、捲動折返、零預載、清單清空與重新增長。
-- Apple M5 Metal 離屏測試在 160 × 100、DPR 1 的畫面檢查交錯紅藍列。直接跳頁後比對每列內部與邊緣像素，滾輪動畫則逐行檢查取樣畫面沒有空白，最後確認停在 333 像素。
-- 原生示範在 macOS 編譯，Windows、WASM 和精簡版 ARM64／x86_64 Linux 通過範例交叉編譯檢查。iOS 與 Android ARM64 通過函式庫的編譯檢查，`rfgui-platform` 目前沒有手機 host。未部署手機或嵌入式實機。
+- Incremental commits and full rebuilds both passed checks of scroll position and pointer hits at the start, the middle, the end and back at the top. Isolation between two windows while dragging the scrollbar, reversing the scroll, zero overscan, and clearing and growing the list again were also verified.
+- The Apple M5 Metal offscreen tests check alternating red and blue rows at 160 × 100 and DPR 1. After a direct jump, pixels inside and at the edge of each row are compared. For wheel animation, each sampled frame is checked line by line for blanks, and the final position is confirmed to be 333 pixels.
+- The native demo was compiled on macOS. The example passed cross-compilation checks for Windows, WASM and reduced ARM64 and x86_64 Linux. The library passed compilation checks for iOS and Android ARM64. `rfgui-platform` has no mobile host at present. Nothing was deployed to a phone or an embedded device.
 
-## F11.3 動態列高 DynamicVirtualList
+## F11.3 DynamicVirtualList with a dynamic row height
 
-`DynamicVirtualList` 讓排版引擎在可用寬度下量測每列。桌面範例加上 `--dynamic` 可觀察十萬筆單行與多行文字，Web 範例預設使用動態列高。
+`DynamicVirtualList` lets the layout engine measure each row at the available width. Add `--dynamic` to the desktop example to see 100,000 items of single-line and multi-line text. The Web example uses dynamic row heights by default.
 
 ```rust
 use rfgui::{ui::{rsx, RsxNode}, view::Text};
@@ -72,58 +72,58 @@ fn messages(data: Rc<[(u64, String)]>, revision: u64) -> RsxNode {
 }
 ```
 
-- `estimated_row_height` 須為至少 1 的有限值，單位為邏輯像素。每列最小高度為 1。未量測的列沿用估值，因此捲軸長度和跳頁位置可能隨量測調整。
-- 每個清單實例以稀疏的 Fenwick tree 記錄實測與估值的差額。更新、查詢累積高度及由位置反查索引皆為 O(log N)。掛載節點只涵蓋目前區間，快取會隨量測範圍成長，最壞為 O(N)。
-- 可用寬度、資料筆數、估值或 `revision` 改變時重建高度快取。高度依索引記錄，若調整順序或修改未掛載內容，呼叫端應更新 `revision`。這不會重設仍掛載且 key 相同的列狀態。
-- 可見區上方的列增高時，維持最上方可見列的索引與列內位移。原先已捲到底部時，量測尾端列會維持底部對齊。略過列的高度計入子列的排版位置，讓繪製與指標命中共用同一套座標。
-- 若初次估值偏大，已掛載列可能暫時填不滿畫面。清單會用該區實測平均列高估算缺少的列數，在後續提交補齊。高度差異很大時可能需要多次更新。
+- `estimated_row_height` must be finite and at least 1, in logical pixels. The minimum height of a row is 1. Rows that have not been measured use the estimate, so the scrollbar length and the position of a jump may shift as rows are measured.
+- Each list instance keeps the difference between measured and estimated heights in a sparse Fenwick tree. Updating it, looking up a cumulative height and finding an index from a position all take O(log N). Only the current range has mounted nodes. The cache grows with the range that has been measured, up to O(N) in the worst case.
+- The height cache is rebuilt when the available width, the item count, the estimate or `revision` changes. Heights are recorded by index, so update `revision` if you reorder items or change content that is not mounted. This does not reset the state of rows that stay mounted with the same key.
+- When a row above the visible area grows, the index of the topmost visible row and the offset within it stay the same. If the list was scrolled to the bottom, it stays aligned to the bottom as the last rows are measured. The height of skipped rows counts toward the layout position of the mounted rows, so painting and pointer hits share the same coordinates.
+- If the first estimate is too large, the mounted rows may not fill the view for a moment. The list uses the average measured row height of that area to estimate how many rows are missing and adds them in later commits. If heights vary a lot, this may take several updates.
 
-[動態列高測試](../../tests/virtual_list/dynamic.rs) 檢查換行、快取失效、頭尾邊界及命中位置。Metal 離屏測試在索引 50 的上方增加 37 像素後，確認同一列仍從畫面上緣裁去 7 像素，並檢查跳到索引 50,000 後的像素。
+The [dynamic row height tests](../../tests/virtual_list/dynamic.rs) check line wrapping, cache invalidation, the boundaries at both ends and hit positions. The Metal offscreen test adds 37 pixels above index 50, then confirms that the same row is still cut off by 7 pixels at the top of the view. It also checks the pixels after a jump to index 50,000.
 
-## F11.4 資料識別與狀態隔離
+## F11.4 Data identity and isolated state
 
-固定和動態清單都接受 `row_key`，回傳清單內唯一且穩定的 `u64` 資料識別碼。執行時只檢查已掛載列的重複值，避免走訪所有資料。沒有提供時以索引為識別碼，適用於順序固定的資料。
+Both the fixed and the dynamic list accept `row_key`, which returns a stable `u64` identifier that is unique within the list. At run time, only the mounted rows are checked for duplicates, so the whole data set is not walked. Without it, the index is the identifier, which suits data with a fixed order.
 
-[識別與隔離測試](../../tests/virtual_list/identity.rs) 驗證插入和重排後，仍掛載的同一筆資料保留節點、hook 狀態與焦點。刪除或捲出掛載範圍會卸載該列並使舊綁定失效。重新掛載時建立新狀態，需跨卸載保存的值請放在資料模型。不同 Viewport 即使用相同 key 也各自管理列狀態。
+The [identity and isolation tests](../../tests/virtual_list/identity.rs) verify that after inserting and reordering, an item that stays mounted keeps its node, hook state and focus. Deleting a row or scrolling it out of the mounted range unmounts it and invalidates its old bindings. Mounting it again creates new state, so keep values that must survive unmounting in your data model. Different Viewports manage row state separately, even with the same keys.
 
-## F11.5 鍵盤、焦點與無障礙
+## F11.5 Keyboard, focus and accessibility
 
-兩種清單都以容器接收 Tab 焦點。上下鍵逐列移動，Home 和 End 到達頭尾。Page Up 和 Page Down 以可視高度除以固定列高或預估列高，取整數且至少一列。組字、帶修飾鍵的操作與子控制項的按鍵交由原本的輸入路徑處理。
+In both lists, the container receives Tab focus. The up and down arrows move by one row, and Home and End go to the start and the end. Page Up and Page Down move by the visible height divided by the fixed or estimated row height, rounded down, and by at least one row. Composition, keys with modifiers and keys for child controls take their usual input path.
 
-- 容器記住目前索引。導覽時先建立含目標列的區間，再依實際排版高度將它捲入可見範圍。高於可視範圍的列對齊頂端。
-- 捲輪可將目前列捲出掛載範圍。此時焦點保留在容器，語意樹移除失效的 `active_descendant`。鍵盤導覽可重新掛載目標。指標與視窗重新啟用保持當前捲動位置，仍掛載的作用列繼續出現在語意樹中。容器導覽位置按索引記錄，列內的元件狀態依 `row_key` 管理。
-- 只有已掛載的列有語意節點。每列提供從 1 起算的位置與完整筆數。Web 轉成 `aria-posinset`、`aria-setsize` 和 `aria-level`。AccessKit 將總數放在容器上，位置和層級轉為從 0 起算。詳見[語意樹契約](../../../../src/view/viewport/SEMANTICS.md)。
+- The container remembers the current index. Navigation first builds a range that contains the target row, then scrolls it into view using its actual height. A row taller than the visible area is aligned to the top.
+- The wheel can scroll the current row out of the mounted range. Focus then stays on the container, and the semantic tree drops the `active_descendant` that is no longer valid. Keyboard navigation can mount the target again. The pointer and reactivating the window keep the current scroll position, and an active row that is still mounted stays in the semantic tree. The container records its navigation position by index, while component state inside a row follows `row_key`.
+- Only mounted rows have semantic nodes. Each row provides its position, starting at 1, and the full item count. On the Web these become `aria-posinset`, `aria-setsize` and `aria-level`. AccessKit puts the total on the container, and positions and levels are converted to start at 0. See the [semantic tree contract](../../../../src/view/viewport/SEMANTICS.md).
 
-## F11.6 TreeView 與 Select
+## F11.6 TreeView and Select
 
-- TreeView 傳入 `virtual_height={280.}` 即可建立固定視窗高度的捲動區，省略時保留內容自動撐高與原有焦點導覽。虛擬模式會走訪已展開的資料建立導覽索引，僅對掛載列建立節點、事件和拖曳所需的祖先路徑。上下鍵、Home 和 End 跳過停用項目，左右鍵展開、收合或進入子節點、回到父節點。Enter 或空白鍵選取並切換分支。
-- Select 共用資料來源，只為掛載區間建立選項。選單最多占視窗高度的一半，選項以 18 邏輯像素為最小列高。當所有選項的最小總高度超過 336 邏輯像素時，選單另以 336 為高度上限。焦點留在觸發器，開啟時顯示目前選取值，鍵盤預覽不修改值。按 Enter 或點擊選項才提交。
-- 這兩個元件仍接受 `Vec`。TreeView 的展開索引和 Select 的選取值搜尋仍與資料量有關。需要即時按索引產生資料時可直接使用 VirtualList 或 DynamicVirtualList。
-- [整合測試](../../tests/virtual_list/navigation.rs) 覆蓋十萬筆清單與選單、一萬個頂層樹節點，包含遠距跳轉、指標命中、停用項目、選取、展開、收合與重新聚焦。
+- Pass `virtual_height={280.}` to TreeView to get a scroll area with a fixed window height. Leave it out to keep sizing to the content and the original focus navigation. In virtual mode, the tree walks the expanded data to build a navigation index, but creates nodes, events and the ancestor paths needed for dragging only for mounted rows. The up and down arrows, Home and End skip disabled items. The left and right arrows expand and collapse, enter a child or return to the parent. Enter or Space selects the item and toggles its branch.
+- Select shares its data source and builds options only for the mounted range. The menu takes up at most half the window height, and 18 logical pixels is the minimum row height of an option. When the minimum total height of all options exceeds 336 logical pixels, the menu height is also capped at 336. Focus stays on the trigger. The menu opens at the selected value, and previewing with the keyboard does not change the value. Pressing Enter or clicking an option commits it.
+- Both components still accept a `Vec`. The expanded index of TreeView and the search for the selected value in Select still depend on the amount of data. To generate data on demand by index, use VirtualList or DynamicVirtualList directly.
+- The [integration tests](../../tests/virtual_list/navigation.rs) cover lists and menus with 100,000 items and a tree with 10,000 top-level nodes. They include long jumps, pointer hits, disabled items, selection, expanding, collapsing and focusing again.
 
-既有的 [Metal 控制項測試](../../tests/retained_controls.rs) 另驗證選單的實際像素。按 End 後再按上鍵，前一個選項若已在可視區內，只有反白位置應改變。選單依最小列高預留足夠的項目，避免二次補列使捲動位置跳動。
+The existing [Metal control tests](../../tests/retained_controls.rs) also verify the actual pixels of the menu. After End and then the up arrow, if the previous option is already in view, only the highlight should move. The menu reserves enough items based on the minimum row height, so that a second round of adding rows does not make the scroll position jump.
 
-## F11.7 效能與跨平台驗收
+## F11.7 Performance and cross-platform acceptance
 
-[Release 測試](../../tests/virtual_list/performance.rs) 使用十萬筆資料，列高依序為 56、40、32、32，內容包含背景和單行或雙行文字。測試在同一個 360 × 480、DPR 1 的 Viewport 執行 210 幀，先連續捲動，再跳到尾端並返回頂端。每幀檢查提交完成、遺漏繪製數和 x = 300 處每行的透明度。
+The [Release test](../../tests/virtual_list/performance.rs) uses 100,000 items with row heights of 56, 40, 32 and 32 in turn. Each row has a background and one or two lines of text. The test runs 210 frames in one 360 × 480 Viewport at DPR 1. It scrolls continuously, then jumps to the end and returns to the top. Every frame is checked for a completed commit, the number of omitted paints and the opacity of each line at x = 300.
 
-計時從捲動請求開始，包含 RSX 建立、排版、繪製、提交及等待 GPU 完成。讀回像素與斷言排除在計時外。每輪單獨啟動程序，分開列出第一幀及排除前 10 幀後的 200 筆樣本。這些數值只代表離屏流程，未計入系統視窗呈現或輸入延遲。
+Timing starts at the scroll request and includes building RSX, layout, painting, submission and waiting for the GPU to finish. Reading back pixels and assertions are not timed. Each run starts its own process. The first frame is listed separately from the 200 samples that remain after the first 10 frames are excluded. These numbers cover only the offscreen process, not presentation in a system window or input latency.
 
-### 2026-12-17 macOS Apple M5 Metal
+### 2026-12-17, macOS, Apple M5, Metal
 
-| 輪次 | 首幀 ms | p50 ms | p95 ms | p99 ms | 暖機後最慢 ms | 峰值 RSS MiB | 程序峰值 footprint MiB |
+| Run | First frame ms | p50 ms | p95 ms | p99 ms | Slowest after warm-up ms | Peak RSS MiB | Process peak footprint MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 23.215 | 1.137 | 1.332 | 1.407 | 1.448 | 50.66 | 226.75 |
 | 2 | 19.221 | 1.120 | 1.204 | 1.237 | 1.245 | 50.94 | 227.16 |
 | 3 | 19.378 | 1.112 | 1.204 | 1.251 | 1.384 | 50.92 | 227.44 |
 
-- 每輪涵蓋捲動位置 0 至 3,999,520，最多 52 個存活節點。三輪共 630 幀，逐行取樣均通過。執行圖使用的持久紋理單幀峰值為 10,368,000 bytes（9.89 MiB），最大目標高度為 7,200 像素。
-- 記憶體取自 macOS `/usr/bin/time -l`，涵蓋測試程序、繪圖資源與像素讀回。RSS、程序 footprint 和單幀紋理是不同量測範圍，不可相加。測試採按需產生的資料，不包含應用程式預先載入十萬筆資料的成本。
-- 上表是其他編譯完成後的三次獨立程序。每次測量均在建立裝置及註冊字型之後開始，未清除系統快取。較早的探索測試曾出現 204.684 ms 首幀，尚未定位原因。表內的首幀時間不代表首次安裝執行的上限。
-- 工作區函式庫與執行檔共通過 1,815 項，忽略 109 項。虛擬清單的 20 項一般測試在預設及停用預設功能下都通過，另執行 2 項 Metal 像素測試及上列效能測試。既有控制項 3 項與增量排版像素回歸 1 項皆通過。
-- 已完成 macOS 本機測試及 Windows、iOS、Android ARM64、WASM、ARM64 與 x86_64 Linux 交叉編譯檢查。其他平台的實機觸控、讀屏及幀時間仍待驗收。
+- Each run covers scroll positions 0 to 3,999,520, with at most 52 live nodes. The line-by-line samples passed in all 630 frames of the three runs. The persistent textures used by the execution graph peaked at 10,368,000 bytes (9.89 MiB) in a single frame, and the tallest target was 7,200 pixels.
+- Memory was taken from `/usr/bin/time -l` on macOS. It covers the test process, graphics resources and pixel readback. RSS, process footprint and textures per frame measure different things and cannot be added up. The test generates its data on demand, so the cost of an app that loads 100,000 items up front is not included.
+- The table shows three separate processes, run after other compilation had finished. Each measurement starts after the device is created and the font is registered, and system caches were not cleared. An earlier exploratory test once had a first frame of 204.684 ms, and the cause has not been found. The first-frame times in the table are not an upper bound for the first run after installation.
+- The workspace libraries and binaries had 1,815 tests passed and 109 ignored. The 20 regular virtual list tests passed with default features both on and off. The 2 Metal pixel tests and the performance test above were run as well. The 3 existing control tests and 1 pixel regression test for incremental layout all passed.
+- Local tests on macOS and cross-compilation checks for Windows, iOS, Android ARM64, WASM, and ARM64 and x86_64 Linux are done. Touch, screen readers and frame times on real devices of the other platforms still have to be accepted.
 
-## 重跑
+## Rerunning
 
 ```sh
 cargo run --locked -p examples --example virtual_list
@@ -136,7 +136,7 @@ cargo test --locked -p rfgui --features renderer-test-support --test layout_assi
 cargo test --locked --release -p rfgui-components --test virtual_list -- --ignored --nocapture --test-threads=1
 ```
 
-跨平台檢查需要安裝對應的 Rust targets。Linux 範例關閉預設的桌面功能以涵蓋精簡系統。
+The cross-platform checks need the matching Rust targets installed. The Linux example turns off the default desktop features to cover reduced systems.
 
 ```sh
 cargo check --locked --workspace --all-targets --all-features
@@ -145,7 +145,7 @@ cargo check --locked -p examples --no-default-features --example virtual_list --
 cargo check --locked -p examples --example virtual_list --target aarch64-linux-android
 ```
 
-若要量測單次程序記憶體，先以 `cargo test --locked --release -p rfgui-components --test virtual_list --no-run` 取得執行檔路徑，再於 macOS 執行下列命令。
+To measure the process memory of a single run, first get the path of the binary with `cargo test --locked --release -p rfgui-components --test virtual_list --no-run`, then run this command on macOS.
 
 ```sh
 /usr/bin/time -l "$TEST_BINARY" --ignored --exact performance::mixed_rows_long_scroll --nocapture --test-threads=1

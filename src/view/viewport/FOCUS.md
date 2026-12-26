@@ -1,28 +1,28 @@
-# RFGUI 焦點與鍵盤互動
+# RFGUI focus and keyboard interaction
 
-基準版本為 `7d19a363`。F0、F1 固定既有行為並整合焦點管理，F2 建立節點互動規則，F3 加入鍵盤導覽，F4 分離視窗啟用狀態、焦點與組字工作階段，F5 加入焦點提示及捲動，F6 加入 Modal 的輸入範圍，F7 將鍵盤啟動、數值輸入、選單與群組導覽整合到元件。F8 分開驗證導覽效能、擴充介面、平台輸入與畫面呈現。引擎不依賴平台套件，RSX 巨集維持通用的 props 與 trait 介面。
+The baseline is commit `7d19a363`. F0 and F1 pin down the existing behavior and bring focus management together. F2 sets the interaction rules for nodes. F3 adds keyboard navigation. F4 separates window activation, focus and the composition session. F5 adds focus indicators and scrolling. F6 adds the input scope of a modal. F7 builds keyboard activation, number input, menus and group navigation into the components. F8 verifies navigation performance, the extension interfaces, platform input and rendering separately. The engine does not depend on any platform package, and the RSX macro keeps its general props and trait interfaces.
 
-## F0 既有契約
+## F0 Existing contract
 
-- Viewport 各自擁有 UI runtime 與焦點。鍵盤目標依序為有效的 keyboard capture、焦點、第一個 root。無節點時回報事件未送達。
-- Focus 與 Blur 沿祖先冒泡。A 移至 B 時，先向 A 送出 Blur，related target 為 B，再向 B 送出 Focus，related target 為 A。重複指定同一個焦點不重送事件。
-- 派送期間，ViewportControl 改變的焦點必須立即反映在 DispatchScene。事件命令在冒泡結束、arena 歸還後套用。
-- 同一元件重建後，新實例收到 Focus。移除元件不對失效節點送出 Blur，須釋放失效的 capture，必要時送出 IME Disable。
-- 保留 TextArea 的選取、組字、剪貼簿與 Tab 縮排行為。F4 起以視窗暫停與恢復取代失焦時的完整重設。
+- Each viewport has its own UI runtime and focus. A key goes to the valid keyboard capture, then to the focus, then to the first root. With no node at all, the event is reported as not delivered.
+- Focus and Blur bubble through the ancestors. When focus moves from A to B, A gets Blur first, with B as the related target, and then B gets Focus, with A as the related target. Setting the same focus again sends no events.
+- During dispatch, a focus change made through ViewportControl must show in DispatchScene at once. Event commands are applied after bubbling ends and the arena has been given back.
+- When the same component is rebuilt, the new instance gets Focus. When a component is removed, no Blur goes to the dead node. Its captures must be released, and IME Disable is sent if needed.
+- TextArea keeps its selection, composition, clipboard and Tab indentation behavior. From F4 on, suspending and resuming with the window replaces the full reset on losing focus.
 
-## F1 焦點核心
+## F1 Focus core
 
-### 所有權與身分
+### Ownership and identity
 
-每個 Viewport 只持有一份 FocusManager。它管理已通知的焦點、待處理目標和原因、鍵盤擷取。DispatchScene 提供同步視圖。TextArea 只持有編輯與繪製需要的元件狀態。F4 起由焦點管理器持有文字輸入工作階段，Pointer Capture 仍由指標輸入路徑處理。
+Each viewport has exactly one FocusManager. It manages the focus that has been notified, the pending target and its reason, and keyboard capture. DispatchScene gives a synchronous view of it. TextArea only holds the component state it needs for editing and painting. From F4 on, the focus manager holds the text input session. Pointer Capture is still handled by the pointer input path.
 
-NodeKey 只在建立它的 arena 內有效，兩個 arena 可能產生完全相同的 key。舊的原始 ID 介面僅接受本地 ID，無法從數值推斷來源。跨回呼保留目標時使用 NodeRef，解析時驗證 arena 所有權、slot 世代及節點實際攜帶的 ref。重綁舊節點不得清除另一個視窗的新綁定。
+A NodeKey is only valid in the arena that made it, and two arenas can produce identical keys. The older interfaces that take a raw ID only accept local IDs and cannot tell from the value where an ID came from. To keep a target across callbacks, use a NodeRef. Resolving it checks which arena owns it, the slot generation, and the ref the node actually carries. Rebinding an old node must not clear a new binding in another window.
 
-重建時優先驗證原本的 ref。沒有 ref 時只允許在同一 arena 內以無歧義的非零 stable ID 與相同 host 型別恢復。移除、型別替換及身分不明時放棄恢復。一般 frame 不為此掃描整棵樹。
+After a rebuild, the original ref is checked first. Without a ref, focus is only restored within the same arena, to a node with an unambiguous non-zero stable ID and the same host type. It is not restored when the node was removed, its type changed or its identity is unclear. Ordinary frames do not scan the whole tree for this.
 
-### 呼叫方式與相容性
+### Usage and compatibility
 
-在元件內用 `use_node_ref()` 建立引用，每次建構將同一份 ref 綁到目標。以下片段展示事件中的焦點請求。
+Inside a component, create a ref with `use_node_ref()` and bind the same ref to the target on every build. This snippet requests focus from an event.
 
 ```rust
 let editor = use_node_ref();
@@ -31,76 +31,76 @@ rsx! {
     <Element>
         <TextArea node_ref={editor} />
         <Element on_click={move |_: &mut ClickEvent| target.focus()}>
-            "回到編輯器"
+            "Back to the editor"
         </Element>
     </Element>
 }
 ```
 
-- Host 直接呼叫 `viewport.request_focus(&editor)` 會回報目標是否解析成功且符合焦點資格。若回呼重新導向，以 `focused_node_id()` 查詢最終結果。
-- 既有 `set_focused_node_id` 仍接受本地 ID。直接呼叫會在返回前同步通知。事件回呼則在該事件冒泡後一起處理命令。
-- `NodeRef` 與事件的 `EventTarget` 都提供 `focus`、`blur`、`scroll_to`、`scroll_by`、`scroll_into_view`、`select_all`、`select_range`、`undo` 與 `redo`。`NodeRef` 也能在計時器與 mount 回呼中使用，引用只在 UI 執行緒使用。事件中以 `event.meta.node(&node_ref)` 或 `event.meta.node(id)` 取得該節點的 `EventTarget`，用來讀取捲動位置等狀態。
-- 焦點與選取在事件結束後處理。捲動等下一次版面計算完成，因此同一個處理函式新增的內容已計入範圍。尚未掛載的 `NodeRef` 保留到下一個 frame 的版面計算之後，屆時仍未掛載就放棄。
-- Host 若要依據鍵盤事件決定是否產生後續輸入，請用 `dispatch_platform_key_event_outcome` 和 `allows_default()`。既有 `dispatch_platform_key_event` 回傳事件是否送達。
+- A host that calls `viewport.request_focus(&editor)` directly is told whether the target was resolved and may take focus. If a callback redirects the focus, read the final result with `focused_node_id()`.
+- The existing `set_focused_node_id` still takes a local ID. A direct call sends the notifications before it returns. In an event callback, the commands are handled together after that event has bubbled.
+- `NodeRef` and the `EventTarget` of an event both provide `focus`, `blur`, `scroll_to`, `scroll_by`, `scroll_into_view`, `select_all`, `select_range`, `undo` and `redo`. A `NodeRef` also works in timers and mount callbacks. Use refs on the UI thread only. In an event, `event.meta.node(&node_ref)` or `event.meta.node(id)` returns the `EventTarget` of that node, for reading state such as its scroll position.
+- Focus and selection are handled when the event ends. Scrolling waits for the next layout, so content added by the same handler already counts. A request through a `NodeRef` that is not mounted yet is kept until after the layout of the next frame, and dropped if the node is still not mounted then.
+- A host that decides from a key event whether to produce further input should use `dispatch_platform_key_event_outcome` and `allows_default()`. The existing `dispatch_platform_key_event` returns whether the event was delivered.
 
-### 派送順序
+### Dispatch order
 
-1. 在正確的 Viewport runtime 內驗證請求。拒絕無效目標，不清除目前焦點。
-2. 同一輪尚未通知的請求只保留最後一個有效目標及其原因。讀取焦點時可看到此目標。
-3. 由單一迭代流程送出 Blur。期間的重新導向不能遞迴派送。Blur 的 related target 是送出當下的預定目標。
-4. 重新讀取待處理目標，僅對最終目標送出 Focus。來源仍是原先失焦的節點。Focus 回呼產生的新請求延至下一輪。重複切換形成循環時停止並診斷，保留最後已通知的焦點。
-5. 完整重設期間禁止回呼重新取得焦點或擷取，確保 IME 與輸入一致。一般事件命令須在事件返回前完成同步，無須等待下一次繪製。
+1. The request is validated in the runtime of the right viewport. An invalid target is rejected, and the current focus is not cleared.
+2. Of the requests in one round that have not been notified yet, only the last valid target and its reason are kept. Reading the focus returns this target.
+3. A single iterative loop sends Blur. A redirect during it must not dispatch recursively. The related target of Blur is the intended target at the moment it is sent.
+4. The pending target is read again, and only the final target gets Focus. The related target is still the node that lost focus. New requests made by a Focus callback wait for the next round. If the switches form a cycle, the loop stops with a diagnostic and keeps the last notified focus.
+5. During a full reset, callbacks may not take focus or capture again, so that IME and input stay consistent. The commands of an ordinary event must be synchronized before the event returns, without waiting for the next paint.
 
-### 鍵盤結果
+### Keyboard outcome
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| dispatched | 事件送達，供既有 bool API 使用 |
-| handled | 處理者已承接操作 |
-| default_prevented | 取消預設動作 |
-| propagation_stopped | 中止傳遞，單獨使用不取消預設動作 |
+| dispatched | The event was delivered. The existing bool API uses this |
+| handled | A handler has taken on the operation |
+| default_prevented | The default action is canceled |
+| propagation_stopped | The event goes no further. On its own this does not cancel the default action |
 
-`dispatch_app_key` 對已承接或取消的按鍵略過衍生的文字與剪貼簿操作。獨立的 DOM 事件與平台 IME 訊息仍按各自流程處理。Web 原生事件取消與鍵盤出入 canvas 的瀏覽器測試見 F3。
+For a key that was handled or canceled, `dispatch_app_key` skips the text and clipboard operations that would follow from it. Separate DOM events and platform IME messages still go through their own paths. For canceling native events on the Web, and the browser test of moving in and out of the canvas with the keyboard, see F3.
 
-## F2 節點互動
+## F2 Node interaction
 
-`Element`、`Text`、`TextArea`、`Image`、`Svg` 共用以下屬性。Arena 在建樹與增量更新時取出這些引擎屬性。自訂 host 可透過 `ElementTrait::focusable_by_default` 宣告預設值。
+`Element`, `Text`, `TextArea`, `Image` and `Svg` share the properties below. The arena takes out these engine properties when it builds the tree and when it updates it incrementally. A custom host can declare its default with `ElementTrait::focusable_by_default`.
 
-| 屬性 | 規則 |
+| Property | Rule |
 | --- | --- |
-| `focusable` | TextArea 預設可聚焦，包含唯讀欄位。一般容器和裝飾節點預設不可聚焦。明確指定 false 優先於 tab_index。 |
-| `tab_index` | 指定整數即宣告可聚焦。負值只允許直接聚焦，零與正值可參與順序導覽。未指定時，可聚焦節點的有效值為零。 |
-| `disabled` | 停用控制項及其內容。子節點無法自行解除祖先的停用狀態。 |
-| `inert` | 停止整個子樹的互動，保留原有排版。與 disabled 分別反映在 NodeState。 |
-| `auto_focus` | 首次掛載有此需求的節點時，按 root 與子節點順序選擇第一個合格目標。每個 Viewport 只處理一次。已有鍵盤、按下指標或明確焦點請求時不搶焦點。 |
+| `focusable` | A TextArea can take focus by default, including a read-only one. Ordinary containers and decorative nodes cannot. An explicit false wins over tab_index. |
+| `tab_index` | Any integer makes the node focusable. A negative value only allows direct focus. Zero and positive values take part in sequential navigation. When it is not set, a focusable node counts as zero. |
+| `disabled` | Disables the control and its content. A child cannot undo the disabled state of an ancestor. |
+| `inert` | Stops interaction in the whole subtree and leaves its layout as it is. NodeState reports it separately from disabled. |
+| `auto_focus` | When nodes that ask for this are first mounted, the first eligible target in root and child order is chosen. This happens once per viewport. It does not take focus after a key press, a pointer press or an explicit focus request. |
 
 ```rust
 rsx! {
     <Element>
         <TextArea auto_focus multiline={false} />
-        <Element focusable disabled={saving} on_click={save}>"儲存"</Element>
-        <Element tab_index={-1}>"詳細說明"</Element>
+        <Element focusable disabled={saving} on_click={save}>"Save"</Element>
+        <Element tab_index={-1}>"Details"</Element>
     </Element>
 }
 ```
 
-- 點擊以原命中節點派送，預設聚焦最近的合格祖先，沒有候選者時清除焦點。明確焦點請求、`suppress_focus_change()` 與 `prevent_default()` 優先。停用區域不會穿透到後方控制項，也不會清除既有焦點。
-- 透過 `viewport.node_state(id)` 或 `event.meta.target().state()` 讀取有效狀態。`visible` 表示參與目前邏輯樹且未被背面剔除。未啟用的資源插槽排除於互動，捲動區外的節點仍能聚焦。判定過程只走訪祖先。
-- 節點仍在樹上但失去焦點資格時，派送一次 Blur。子樹停止互動時，同時取消無效的擷取和待處理的點擊。恢復資格後不會自動取回焦點。
-- 遷移時，原先直接聚焦的普通容器需加 `focusable` 或 `tab_index={-1}`。直接撰寫 ElementDescriptor 結構字面值的測試需填入 `interaction: Default::default()`。新欄位對應的屬性名稱由引擎保留。
-- `NodeState::tab_stop()` 提供順序導覽資格查詢。
+- A click is dispatched to the node that was hit. By default it focuses the nearest eligible ancestor, and clears the focus when there is none. An explicit focus request, `suppress_focus_change()` and `prevent_default()` take precedence. A click on a disabled area does not go through to controls behind it, and does not clear the existing focus.
+- Read the effective state with `viewport.node_state(id)` or `event.meta.target().state()`. `visible` means that the node is part of the current logical tree and is not removed by back-face culling. Resource slots that are not active are left out of interaction. Nodes outside the scrolled area can still take focus. Working this out only walks the ancestors.
+- A node that stays in the tree but may no longer have focus gets one Blur. When a subtree stops interacting, its invalid captures and pending clicks are canceled too. Focus does not come back by itself when the node becomes eligible again.
+- When migrating, an ordinary container that used to be focused directly needs `focusable` or `tab_index={-1}`. Tests that write ElementDescriptor struct literals need `interaction: Default::default()`. The engine reserves the property names of the new fields.
+- `NodeState::tab_stop()` tells whether a node takes part in sequential navigation.
 
-## F3 鍵盤導覽
+## F3 Keyboard navigation
 
-按下 Tab 後，先將事件交給目前的鍵盤目標並處理事件命令。若元件沒有取消、承接、指定焦點或持有鍵盤擷取，Viewport 才會執行預設導覽。單獨呼叫 `stop_propagation()` 仍允許預設動作。Shift+Tab 反向走訪。放開按鍵、組字中及 Ctrl、Meta、Alt 組合鍵不啟動導覽。每個 keydown 含 repeat 最多前進一次。
+After Tab is pressed, the event first goes to the current keyboard target, and the event commands are handled. The viewport only runs the default navigation if no component canceled or handled the event, set the focus, or holds the keyboard capture. `stop_propagation()` on its own still allows the default action. Shift+Tab goes in reverse. Releasing the key, an ongoing composition, and combinations with Ctrl, Meta or Alt do not navigate. Each keydown, repeats included, moves at most one step.
 
-- 正數 tab_index 依數值由小到大，其餘依多個 root 與子節點的邏輯順序。相同正數維持樹序。負值可作為點擊後的走訪起點，不能成為 Tab 的目的地。
-- 索引在首次使用時建立，結構、root 順序、焦點資格或索引值改變後才重建。背景色、hover、捲動及一般焦點切換沿用原有順序。導覽當下重新確認候選節點的有效狀態。
-- 呼叫 `focus_next()`、`focus_previous()` 會使用同一個導覽策略。透過 `set_focus_navigator` 安裝自訂策略，從 `FocusNavigationContext::stops()` 選擇當前視窗內的候選者。回傳值由 Viewport 再驗證。可用 `TreeOrderNavigator` 還原預設策略。
-- Native 預設使用 `FocusBoundary::Wrap`。嵌入式 host 可指定 `FocusBoundary::Release`，在邊界用未處理的結果交回上層。Web Runner 採 Release，透過 Canvas 的 DOM capture listener 在 winit 取消預設行為前派送一次 Tab。瀏覽器負責在邊界移往前後的 DOM 元素。
-- 文字輸入框可指定 `tab_behavior={TabBehavior::Navigate}` 或 `tab_behavior={TabBehavior::Indent}`。單行欄位預設導覽，唯讀欄位一律導覽。多行預設由 Tab 插入四個空白，Shift+Tab 移除游標所在行或選取範圍內各行的一層縮排。按 Escape 後接 Tab 或 Shift+Tab 可離開編輯器。
+- Positive tab_index values come first, from small to large. The rest follow the logical order of the roots and their children. Equal positive values keep tree order. A node with a negative value can be the starting point after a click, but never a destination of Tab.
+- The index is built on first use, and rebuilt only after the structure, the root order, focus eligibility or an index value changed. Background color, hover, scrolling and ordinary focus changes keep the existing order. The effective state of a candidate is checked again at the moment of navigation.
+- `focus_next()` and `focus_previous()` use the same navigation strategy. Install your own with `set_focus_navigator`, and choose from the candidates in the current window with `FocusNavigationContext::stops()`. The viewport validates what it returns. `TreeOrderNavigator` restores the default strategy.
+- Native uses `FocusBoundary::Wrap` by default. An embedding host can set `FocusBoundary::Release`, which hands control back at the boundary through an unhandled outcome. The web runner uses Release, and dispatches Tab once through a DOM capture listener on the canvas, before winit cancels the default behavior. At the boundary, the browser moves to the DOM element before or after the canvas.
+- A text field accepts `tab_behavior={TabBehavior::Navigate}` or `tab_behavior={TabBehavior::Indent}`. Single-line fields navigate by default, and read-only fields always navigate. In a multi-line field, by default, Tab inserts four spaces, and Shift+Tab removes one level of indentation from the line of the caret or from each line in the selection. Escape followed by Tab or Shift+Tab leaves the editor.
 
-### 驗證
+### Verification
 
 ```sh
 cargo test --locked -p rfgui --lib viewport::navigation
@@ -108,7 +108,7 @@ cargo test --locked -p rfgui-components --test focus_navigation
 cargo run --locked -p examples --example focus_navigation
 ```
 
-Chrome 驗收需使用支援 WebSocket 的 Node.js、與 Cargo.lock 同版的 wasm-bindgen CLI，以及可用的 WebGPU 環境。可用 CHROME_BIN 指定瀏覽器。測試在暫存設定檔啟動無頭 Chrome，透過迴環位址載入正式 Web Runner。檢查網頁按鈕、Canvas、兩個可編輯欄位、停用欄位及反向退出，結果寫入 target/browser-focus/browser-result.json。
+The Chrome check needs a Node.js that supports WebSocket, the wasm-bindgen CLI in the version from Cargo.lock, and a working WebGPU environment. Set CHROME_BIN to choose the browser. The test starts headless Chrome with a temporary profile and loads the real web runner over a loopback address. It checks the page buttons, the canvas, two editable fields, a disabled field and leaving in reverse, and writes the result to target/browser-focus/browser-result.json.
 
 ```sh
 cargo build --locked -p examples --target wasm32-unknown-unknown --example focus_navigation
@@ -116,57 +116,57 @@ wasm-bindgen target/wasm32-unknown-unknown/debug/examples/focus_navigation.wasm 
 node scripts/test-browser-focus.mjs
 ```
 
-## F4 視窗與 IME
+## F4 Windows and IME
 
-### Host 契約
+### Host contract
 
-| 查詢 | 視窗 A 作用中 | 切到視窗 B | 回到 A，原欄位仍有效 |
+| Query | Window A is active | After switching to window B | Back in A, with the field still valid |
 | --- | --- | --- | --- |
 | `has_host_focus()` | true | false | true |
-| `logical_focus_node_id()` | A 的編輯器 | A 的編輯器 | A 的編輯器 |
-| `focused_node_id()` | A 的編輯器 | None | A 的編輯器 |
-| 鍵盤與指標擷取 | 依事件而定 | 全部解除 | 不自動恢復 |
+| `logical_focus_node_id()` | The editor in A | The editor in A | The editor in A |
+| `focused_node_id()` | The editor in A | None | The editor in A |
+| Keyboard and pointer capture | Depends on the events | All released | Not restored by itself |
 
-- 新建 Viewport 預設可接收輸入。Runner 建立後依視窗實際焦點初始化。使用 App 的 host 只需呼叫 `dispatch_app_event(&AppEvent::HostFocus(active))`，狀態會在 App 回呼前更新。其餘 host 直接呼叫 `set_host_focus(bool)`。重複的值不重送節點通知。
-- 暫停時釋放按鍵、修飾鍵、hover、拖曳、擷取及組字。焦點變更使用新增的 `FocusReason::WindowDeactivation`，下游若完整比對 enum 需補分支。背景視窗拒絕焦點請求與輸入。恢復時重驗目標，以 `WindowActivation` 通知。停用、inert、移除或身分不明會放棄恢復。首次 auto_focus 等視窗啟用後才套用。
-- TextArea 暫停時保留選取範圍，取消尚未由平台確認的組字，停止游標閃爍。暫停與恢復略過編輯器的 on_blur 和 on_focus，避免提交表單或重新全選。一般欄位切換沿用原先的 Blur 語意。需要捨棄記憶目標時呼叫 `clear_input_state()`。Web 以 Tab 離開 Canvas 時會先清除欄位焦點，重新進入時依導覽方向起步。
+- A new viewport accepts input by default. A runner sets it from the actual focus of the window after creating it. A host that uses App only needs to call `dispatch_app_event(&AppEvent::HostFocus(active))`. The state is updated before the App callback. Other hosts call `set_host_focus(bool)` directly. Repeating a value does not notify the nodes again.
+- Suspending releases keys, modifiers, hover, drags, captures and composition. The focus change uses the added `FocusReason::WindowDeactivation`. The enum is non-exhaustive, so a match on it needs a wildcard arm. A window in the background rejects focus requests and input. Resuming validates the target again and notifies it with `WindowActivation`. Focus is not restored if the target is disabled, inert, removed or of unclear identity. The first auto_focus waits until the window is active.
+- When suspended, a TextArea keeps its selection, cancels a composition the platform has not confirmed yet, and stops the caret from blinking. Suspending and resuming skip the editor's on_blur and on_focus, so that no form is submitted and nothing is selected again. Ordinary moves between fields keep the original meaning of Blur. Call `clear_input_state()` to drop the remembered target. On the Web, leaving the canvas with Tab clears the field focus first, and coming back starts from the end that matches the navigation direction.
 
-### 輸入路徑
+### Input paths
 
-鍵盤擷取與 root 後備只適用於按鍵。文字、剪貼簿和 IME 送給仍符合焦點資格的作用中目標。每個 Viewport 持有獨立的組字狀態。TextArea 在 ImeCommit 插入內容一次，後續 TextInput 只供觀察。若回呼改變焦點，後續事件不會轉送新目標。
+Keyboard capture and the fallback to the root only apply to keys. Text, clipboard and IME input goes to the active target, as long as it may still have focus. Each viewport has its own composition state. TextArea inserts the content once, on ImeCommit. The TextInput that follows is only for observing. If a callback changes the focus, the following events are not forwarded to the new target.
 
-可辨識組字開始的 host 以 `begin_ime_session()` 取得 TextInputSession，更新和結束時分別呼叫 `dispatch_ime_preedit_for_session` 與 `finish_ime_session`。空結果表示取消。憑證只適用於原視窗、節點及該次組字。焦點改變、節點重建、視窗停用或已完成的憑證都會失效。
+A host that can tell when a composition starts gets a TextInputSession from `begin_ime_session()`, then calls `dispatch_ime_preedit_for_session` for updates and `finish_ime_session` at the end. An empty result means canceled. The session is only valid for its own window, node and composition. It becomes invalid when the focus changes, the node is rebuilt, the window is deactivated, or the session has been finished.
 
-winit 原生事件缺少組字識別碼。共用轉接器使用 `dispatch_app_ime_preedit` 和 `dispatch_app_ime_commit`，在 App 回呼之前確認擁有者。空 preedit 仍保留擁有者，容許接續的 commit。中斷後會略過下一筆無法辨識來源的 commit，新的非空 preedit 可開始下一次組字。若舊 commit 在下一次組字開始後才到達，僅靠 winit 訊息無法區分。平台能保存憑證時應使用上述工作階段介面。
+Native winit events carry no composition identifier. The shared adapter uses `dispatch_app_ime_preedit` and `dispatch_app_ime_commit`, which determine the owner before the App callback. An empty preedit keeps the owner, so the commit that follows it is allowed. After an interruption, the next commit of unknown origin is skipped, and a new non-empty preedit can start the next composition. If an old commit only arrives after the next composition has started, winit messages alone cannot tell them apart. A platform that can keep the session should use the session interface above.
 
-候選窗座標以 `focused_ime_cursor_rect()` 查詢。引擎直接使用節點與祖先捲動偏移，在畫面處理結束時同步邏輯像素座標。座標及 DPR 都相同時不重送。元件可實作 `EventTarget::ime_cursor_rect_in` 讀取子節點排版。
+Query the position for the candidate window with `focused_ime_cursor_rect()`. The engine uses the node and the scroll offsets of its ancestors directly, and synchronizes the position in logical pixels at the end of frame processing. It is not sent again when both the position and the DPR are the same. A component can implement `EventTarget::ime_cursor_rect_in` to read the layout of its children.
 
-### 驗證
+### Verification
 
 ```sh
 cargo test --locked -p rfgui --lib viewport::host_focus_tests -- --test-threads=1
 cargo test --locked -p examples --test caret_blink_tests --test scroll_coordinate_tests -- --ignored --test-threads=1
-# Windows 或 Linux
+# Windows or Linux
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 ```
 
-沿用 F3 的 Chrome 命令驗證 DOM 組字中斷、過期確認、恢復後單次插入，以及順向與反向導覽。原生雙視窗測試注入 Focused 和滑鼠事件，Metal 測試使用離屏畫面。實體鍵盤、系統候選窗及輸入法仍列入 F8 驗收。
+The Chrome commands from F3 also verify an interrupted DOM composition, an outdated commit, a single insertion after resuming, and navigation in both directions. The native two-window test injects Focused and mouse events. The Metal tests render offscreen. The physical keyboard, the system candidate window and input methods are still part of the F8 acceptance.
 
-## F5 焦點顯示與自動捲動
+## F5 Focus indicators and automatic scrolling
 
-### 查詢與輸入方式
+### Queries and input modality
 
-事件處理器用 `event.meta.target().state()` 或 `event.meta.current_target().state()`，host 用 `viewport.node_state(key)`。兩者都依作用中的目標計算。視窗暫停時，保留的邏輯目標不顯示焦點。
+An event handler uses `event.meta.target().state()` or `event.meta.current_target().state()`, and a host uses `viewport.node_state(key)`. Both are computed from the active target. While the window is suspended, the logical target that is kept does not show focus.
 
-| NodeState 欄位 | 條件 |
+| NodeState field | Condition |
 | --- | --- |
-| `focused` | 目前作用中的鍵盤焦點 |
-| `focus_visible` | 作用中焦點且目前使用鍵盤，或作用中焦點是文字輸入元件 |
-| `focus_within` | 焦點在本身或邏輯子樹內，包含中間的非停靠容器 |
+| `focused` | The node has the active keyboard focus |
+| `focus_visible` | The node has the active focus, and either the keyboard is in use or the node is a text input component |
+| `focus_within` | The focus is on the node or inside its logical subtree, including containers in between that are not stops |
 
-每個 Viewport 各自維護 `input_modality()`。起始為 `InputModality::Unspecified`。有效的指標按下會切換為 Pointer。鍵盤導覽或非組字的按鍵按下會切換為 Keyboard。只移動滑鼠、單按修飾鍵和放開按鍵都保留原有模式。程式請求、回呼重新導向、視窗暫停與恢復也會沿用原有模式。同一節點上的模式變化可更新焦點框，不重送 Focus 或 Blur。
+Each viewport tracks its own `input_modality()`. It starts as `InputModality::Unspecified`. A valid pointer press switches it to Pointer. Keyboard navigation, or a key press outside a composition, switches it to Keyboard. Moving the mouse, pressing only a modifier and releasing a key keep the current modality. So do programmatic requests, redirects from callbacks, and suspending or resuming the window. A change of modality on the same node can update the focus ring without sending Focus or Blur again.
 
-### 焦點框
+### Focus ring
 
 ```rust
 use rfgui::{style::Color, ui::{FocusRing, rsx}, view::{Element, TextArea}};
@@ -180,16 +180,16 @@ let form = rsx! {
 };
 ```
 
-- `focus_ring` 預設為 2 個邏輯像素的藍框。`focus_within_ring` 預設關閉。兩者同時成立時，節點本身的焦點框優先。使用 `FocusRing::NONE` 可讓有自訂提示的元件關閉預設框，不影響狀態查詢。
-- 一般元件的框位於內側。文字輸入元件的框位於外側，保留文字、選取、游標與 IME 底線空間。可用 `ElementTrait::is_text_input_host()` 宣告自訂文字輸入元件。外框受祖先裁切，設計表單時需預留框寬。
-- 框不改變排版、命中區或捲動範圍。文字編輯器即使用滑鼠取得焦點也會顯示提示。新增的兩個 host 屬性適用於內建標籤。直接建立 props 結構字面值的呼叫端要補上這兩個欄位或使用預設值。
-- 焦點轉移完成後，沿最後目標的祖先鏈比對新舊框。僅框有變化的節點收到繪製失效。共用祖先和旁支維持原狀。框沿用節點的繪製屬性，在子節點後畫出，參與一般錄製、快取和合成。
+- `focus_ring` defaults to a blue ring of 2 logical pixels. `focus_within_ring` is off by default. When both apply, the ring of the node itself wins. A component with its own indicator can turn off the default ring with `FocusRing::NONE`, which does not affect state queries.
+- The ring of an ordinary component is drawn on the inside. The ring of a text input component is drawn on the outside, which leaves room for the text, the selection, the caret and the IME underline. Declare a custom text input component with `ElementTrait::is_text_input_host()`. An outside ring is clipped by the ancestors, so leave room for its width when you design a form.
+- The ring does not change layout, the hit area or the scroll range. A text editor shows it even when it got focus from the mouse. The two added host properties work on the built-in tags. Callers that build props with struct literals need to add these two fields or use the defaults.
+- After focus has moved, the old and new rings are compared along the ancestors of the final target. Only nodes whose ring changed are marked for repainting. Shared ancestors and side branches stay as they are. The ring uses the paint properties of its node, is drawn after the children, and takes part in ordinary recording, caching and compositing.
 
-### 捲動與驗收
+### Scrolling and acceptance
 
-鍵盤或程式移動焦點時，從最內層捲動區開始逐層揭露最後目標。每層用實際捲動量換算下一層的座標。目標跨越捲動區兩端時保留閱讀位置。首次排版前取得焦點會等候有效尺寸。指標取得焦點及視窗恢復不額外捲動整個元件。一般重繪不會把使用者捲回焦點，文字輸入另沿用游標跟隨機制。
+When the keyboard or the program moves the focus, the final target is revealed one scroll area at a time, starting from the innermost. Each level uses the distance actually scrolled to work out the coordinates for the next. A target that extends past both ends of a scroll area keeps the reading position. Focus gained before the first layout waits for a valid size. Focus gained from the pointer, and resuming the window, do not scroll the whole component. Ordinary repaints do not scroll the user back to the focus. Text input also keeps its own mechanism for following the caret.
 
-原規劃包含 Legacy 對照。此版本已於 `129e9822` 移除 Legacy，`0823780f` 記錄 RetainedAuto 為唯一渲染器。DPR 1、2 的離屏驗收使用實際繪製像素，對照新建與已繪製過的 Viewport、檢查切換前後差異範圍、祖先裁切及每個 DPR 連續 20 次閒置重繪的表面取得與提交計數。元件層另驗證繪製失效旗標。實體視窗驗收保留於 F8。
+The original plan included a comparison with Legacy. This version removed Legacy in `129e9822`, and `0823780f` records RetainedAuto as the only renderer. The offscreen acceptance at DPR 1 and 2 uses the pixels actually painted. It compares a new viewport with one that has already painted, and checks the area that differs before and after a switch, clipping by ancestors, and the surface acquisition and submission counts of 20 idle repaints in a row at each DPR. The component level also verifies the paint invalidation flags. Acceptance with real windows is left to F8.
 
 ```sh
 cargo test --locked -p rfgui --lib viewport::focus_visual_tests -- --test-threads=1
@@ -197,11 +197,11 @@ cargo test --locked -p examples --test focus_visual_tests -- --ignored --test-th
 cargo test --locked -p rfgui --lib native_text_area_ime_event_lifecycle_stays_retained -- --ignored --test-threads=1
 ```
 
-## F6 Modal 焦點範圍
+## F6 Modal focus scope
 
-### 宣告與所有權
+### Declaration and ownership
 
-在對話框容器上標記 `modal`。一般選單、工具提示及使用 viewport 裁切的浮層維持既有行為。只有跨子樹或跨 root 的 Popup 才需要用 `scope_owner` 指向同一個 Viewport 中對話框容器的 `node_ref`。例如在元件的 render 內建立兩個根節點。
+Mark the dialog container with `modal`. Ordinary menus, tooltips and overlays clipped to the viewport behave as before. Only a popup in another subtree or under another root needs `scope_owner`, pointing at the `node_ref` of the dialog container in the same viewport. For example, create two root nodes in the render of a component:
 
 ```rust
 use rfgui::ui::{RsxNode, rsx, use_node_ref};
@@ -222,30 +222,30 @@ let roots = RsxNode::fragment(vec![
 ]);
 ```
 
-- `viewport.active_modal_node_id()` 回傳目前最上層的對話框。已掛載的對話框依啟用順序堆疊，最後開啟者取得輸入。關閉時移除該容器或將 `modal` 設為 false。暫時停用整個對話框仍會阻擋背景。
-- Popup 的擁有者必須是目前最上層的對話框。找不到擁有者、指向一般節點或跨視窗的引用都不會取得輸入。關閉時應一併移除該 Popup。只有同一個視窗內的 root 能建立這種關係。
-- `modal` 與 `scope_owner` 是 Element 的輸入屬性。版面、繪製層級、遮罩及關閉策略由應用程式決定。`PopupStack` 的命中優先順序不授予輸入資格。使用 `InteractionProperties` 結構字面值的程式需補欄位或使用預設值。因持有 NodeRef，此型別改為 Clone，原本依賴 Copy 的呼叫端需借用或明確複製。
+- `viewport.active_modal_node_id()` returns the topmost dialog. Mounted dialogs stack in the order they became active, and the one opened last gets the input. To close a dialog, remove its container or set `modal` to false. A dialog that is disabled as a whole for a while still blocks the background.
+- The owner of a popup must be the topmost dialog. A popup gets no input when its owner cannot be found, or its ref points to an ordinary node or into another window. Remove the popup together with the dialog when closing. Only roots in the same window can be connected this way.
+- `modal` and `scope_owner` are input properties of Element. The application decides on layout, paint order, the backdrop and how the dialog closes. The hit priority of `PopupStack` grants no right to input. Code that uses `InteractionProperties` struct literals needs to add the fields or use the defaults. Because the type holds a NodeRef, it is now Clone, and callers that relied on Copy need to borrow or clone it.
 
-### 焦點生命週期
+### Focus lifecycle
 
-1. 開啟時記住原目標，解除舊的擷取與未完成的點擊、拖曳。依序選擇範圍內有效的 `auto_focus`、第一個 Tab 停靠點、可聚焦的對話框本身。
-2. Tab 和 Shift+Tab 在最上層範圍內循環，包括其跨 root Popup。即使 Web 平常使用 Release，空對話框仍會攔住 Tab。可互動的空對話框以容器接收 Escape 等按鍵，文字和剪貼簿仍需有效的欄位焦點。
-3. 背景節點的 `NodeState::inert` 為 true。程式焦點、回呼重新導向、自訂導覽與擷取皆會檢查範圍。節點事件沿輸入路徑冒泡，遇到對話框就停止。跨 root Popup 的輸入父節點為對話框，`focus_within` 也沿此路徑計算。捲動只沿實際排版祖先傳遞，停在 Popup 或對話框邊界。
-4. 關閉時再次驗證原目標。若已消失或不能聚焦，仍有下層對話框時使用其進入規則，否則保留空焦點。若下層先關閉，下一層接手其返回目標。視窗暫停時只更新邏輯焦點，恢復後才重新派送 Focus。
-5. [F13 快捷鍵](SHORTCUTS.md)沿輸入父節點查找，Modal 期間會阻擋背景及 App 命令。視窗層級的原始 App 事件及全域指標觀察器仍屬 host 層，直接在這些回呼執行的命令須自行檢查範圍。
+1. Opening remembers the previous target, and releases old captures, unfinished clicks and drags. The focus goes to a valid `auto_focus` in the scope, then to the first Tab stop, then to the dialog itself if it is focusable.
+2. Tab and Shift+Tab cycle within the topmost scope, including its popups under other roots. An empty dialog still holds Tab, even on the Web, which normally uses Release. An interactive empty dialog receives keys such as Escape on its container. Text and clipboard input still need a field with valid focus.
+3. For nodes in the background, `NodeState::inert` is true. Programmatic focus, redirects from callbacks, custom navigation and captures are all checked against the scope. Node events bubble along the input path and stop at the dialog. The input parent of a popup under another root is the dialog, and `focus_within` follows this path too. Scrolling only passes along the actual layout ancestors and stops at the boundary of the popup or dialog.
+4. Closing validates the previous target again. If it is gone or cannot take focus, the entry rules of the dialog below apply when there is one. Otherwise nothing has focus. If a lower dialog closes first, the next layer takes over its return target. While the window is suspended, only the logical focus is updated, and Focus is dispatched after resuming.
+5. [F13 shortcuts](SHORTCUTS.md) are looked up along the input parents, and commands of the background and of the App are blocked while a modal is open. Raw App events at the window level and global pointer observers still belong to the host level. Commands run directly in those callbacks must check the scope themselves.
 
-### 驗證
+### Verification
 
 ```sh
 cargo test --locked -p rfgui --lib viewport::modal_tests -- --test-threads=1
 cargo run --locked -p examples --example focus_navigation
 ```
 
-範例中先聚焦 Email，按 F2 開啟說明。Shift+Tab 從 Back 前往 Done，Tab 再回到 Back。點擊框外的 Canvas 邊緣後，Tab 仍能前往 Done。Escape 關閉並回到 Email。沿用 F3 的 Chrome 驗收命令，另檢查關閉後的 Tab 可正常移往 Canvas 後方的 DOM 按鈕。
+In the example, focus Email first, then press F2 to open the help. Shift+Tab goes from Back to Done, and Tab returns to Back. After a click on the edge of the canvas outside the dialog, Tab still goes to Done. Escape closes it and returns to Email. The Chrome commands from F3 also check that, after closing, Tab moves on to the DOM button after the canvas.
 
-## F7.1 共用鍵盤啟動
+## F7.1 Shared keyboard activation
 
-`Element` 必須取得焦點且明確宣告 `keyboard_activation` 才有預設啟動行為。設定啟動方式不會將節點加入 Tab 順序。一般容器、文字輸入和沒有焦點的 root 保留原有按鍵處理。
+An `Element` only has a default activation behavior when it has focus and explicitly declares `keyboard_activation`. Setting the activation policy does not add the node to the Tab order. Ordinary containers, text input and a root without focus keep their existing key handling.
 
 ```rust
 use rfgui::ui::{ClickEvent, KeyboardActivation, rsx};
@@ -255,87 +255,88 @@ let button = rsx! {
     <Element focusable keyboard_activation={KeyboardActivation::Button}
         on_click={|e: &mut ClickEvent| {
             let key = e.activation_key();
-            // 滑鼠點擊時 key 為 None，鍵盤啟動時為實際按鍵。
+            // None for a mouse click, the actual key for keyboard activation.
             println!("{key:?}");
         }}/>
 };
 ```
 
-| KeyboardActivation | Enter 和數字鍵盤 Enter | 空白鍵 | 系統重複按鍵 |
+| KeyboardActivation | Enter and numpad Enter | Space | System key repeat |
 | --- | --- | --- | --- |
-| Button | 按下觸發 | 放開觸發 | 忽略 |
-| Space | 留給按鍵處理器 | 放開觸發 | 忽略 |
-| RepeatButton | 按下觸發 | 按下觸發 | 同一次按壓才觸發 |
+| Button | Fires on press | Fires on release | Ignored |
+| Space | Left to key handlers | Fires on release | Ignored |
+| RepeatButton | Fires on press | Fires on press | Fires only within the same press |
 
-- 先冒泡 KeyDown 或 KeyUp，再決定預設行為。`prevent_default()`、`mark_handled()` 或明確的焦點請求可阻止啟動。只呼叫 `stop_propagation()` 仍允許預設行為。host 應依 `DispatchOutcome::allows_default()` 判斷是否衍生文字輸入。
-- 每個 Viewport 同時保留一組節點、按鍵及啟動方式。`NodeState::pressed` 從接受按下後持續到放開或取消。失焦、視窗暫停、切換 Modal、取得鍵盤擷取、指標按下、Escape、Ctrl／Alt／Meta 組合、IME 組字、停用、inert、節點重建或改變啟動方式，都會取消按壓。焦點回來也不會恢復先前的按壓。
-- 鍵盤 Click 沿同一條節點路徑冒泡，回呼的焦點請求帶有 `FocusReason::Keyboard`。來源為 `EventSource::Synthetic`，`click_count` 為 0，`pointer.button` 為 None，座標取節點中心。鍵盤啟動不會產生指標按下或放開事件，也不會更新連點計數。
-- `cargo test --locked -p rfgui --lib viewport::activation -- --test-threads=1` 驗證事件順序、取消、按住重複、重建及視窗隔離。依 F3 步驟建置範例後執行 `node scripts/test-browser-focus.mjs`，確認 Done 在 Enter 按下時關閉，Back 在空白鍵重複按下時仍保留焦點，放開後回到 Email。
+- KeyDown or KeyUp bubbles first, and then the default behavior is decided. `prevent_default()`, `mark_handled()` or an explicit focus request prevents the activation. `stop_propagation()` alone still allows it. A host should use `DispatchOutcome::allows_default()` to decide whether to derive text input.
+- Each viewport keeps one set of node, key and activation policy at a time. `NodeState::pressed` lasts from the moment a press is accepted until it is released or canceled. A press is canceled by losing focus, suspending the window, switching modals, taking the keyboard capture, a pointer press, Escape, a combination with Ctrl, Alt or Meta, an IME composition, disabling the node, making it inert, rebuilding it, or changing the activation policy. Getting focus back does not restore an earlier press.
+- The keyboard Click bubbles along the same node path. Focus requests from its callbacks carry `FocusReason::Keyboard`. Its source is `EventSource::Synthetic`, `click_count` is 0, `pointer.button` is None, and its position is the center of the node. Keyboard activation produces no pointer down or up events and does not update the multi-click count.
+- `cargo test --locked -p rfgui --lib viewport::activation -- --test-threads=1` verifies the event order, cancellation, repeats while held, rebuilds and window isolation. After building the example with the steps from F3, run `node scripts/test-browser-focus.mjs`. It confirms that Done closes the dialog when Enter is pressed, and that Back keeps the focus while Space repeats and returns to Email after it is released.
 
-## F7.2 基本元件
+## F7.2 Basic components
 
-| 元件 | 啟動方式 | 回呼與狀態 |
+| Component | Activation policy | Callbacks and state |
 | --- | --- | --- |
-| Button、IconButton | Button | 只執行一次 `on_click`。 |
-| ToggleButton | Button | 沿用 `on_click`。單獨使用時由呼叫端提供 `selected`。在 ToggleButtonGroup 內由群組更新選取值並呼叫 `on_change`。 |
-| Checkbox、Switch | Space | 放開空白鍵才切換值，並以新值呼叫一次 `on_change`。Enter 保留給外層按鍵處理。 |
-| 帶有 `repeat` 和 `on_click` 的 Button | RepeatButton | 按下時觸發一次，之後每個系統重複按鍵各觸發一次。放開時不再觸發。 |
+| Button, IconButton | Button | Runs `on_click` exactly once. |
+| ToggleButton | Button | Uses `on_click`. On its own, the caller provides `selected`. Inside a ToggleButtonGroup, the group updates the selected value and calls `on_change`. |
+| Checkbox, Switch | Space | The value only changes when Space is released, and `on_change` is called once with the new value. Enter is left to outer key handlers. |
+| Button with `repeat` and `on_click` | RepeatButton | Fires once on press, then once for each system key repeat. Does not fire again on release. |
 
-以上元件停用時都會跳過 Tab 並拒絕啟動。鍵盤啟動沿用元件現有的點擊處理，保留受控值、元件內部狀態和群組的更新流程。群組方向鍵及單一 Tab 停靠點見 F7.5。
+When disabled, all of these are skipped by Tab and refuse activation. Keyboard activation goes through the component's existing click handling, and keeps the update flow of controlled values, internal component state and groups. For the arrow keys and the single Tab stop of a group, see F7.5.
 
-長按 Button 時，鍵盤的重複速率由 host 決定。滑鼠左鍵使用獨立計時器，按下時立即觸發，持續 400 毫秒後開始重複，之後每 75 毫秒觸發一次。移過文字或圖示時繼續計時，離開按鈕時暫停。按住移回會繼續，已放開才移回或按鈕失焦則取消。
+When a Button is held down with the keyboard, the host decides the repeat rate. The left mouse button uses a separate timer. It fires at once on press, starts to repeat after 400 milliseconds, and then fires every 75 milliseconds. The timer keeps running while the pointer moves over the text or icon, and pauses while it is outside the button. Moving back with the button still held continues. Moving back after releasing it, or the button losing focus, cancels.
 
-### 驗證
+### Verification
 
 ```sh
 cargo test --locked -p rfgui-components --test keyboard_activation --test focus_navigation -- --test-threads=1
 cargo test --locked -p rfgui-components --test retained_controls -- --ignored --test-threads=1
 ```
 
-第一組透過 Viewport 對實際元件樹派送按鍵。第二組需要原生 GPU，驗證離屏畫面及指標長按、移出移入、放開、切換鍵盤、視窗失焦等操作。計時器由測試推進，檢查回呼次數與來源。
+The first set dispatches keys through a viewport to a real component tree. The second needs a native GPU. It verifies offscreen images and pointer operations: holding, moving out and back in, releasing, switching to the keyboard and the window losing focus. The tests advance the timer themselves and check the number of callbacks and their source.
 
-## F7.3 數值元件
+## F7.3 Number components
 
-- Slider 的右鍵與上鍵增加一格，左鍵與下鍵減少一格。Home、End 移至兩端，PageUp、PageDown 移動總格數的十分之一，無條件進位。鍵盤與拖曳共用 `option_count` 的刻度，所有值都限制在上下限內。對調的上下限會先排序。
-- NumberField 以編輯區為唯一 Tab 停靠點。兩個步進按鈕保留指標操作和直接聚焦。編輯區的上、下鍵與按鈕共用步進及範圍檢查，會同步更新數值與顯示字串。左右鍵、Home、End、Shift 選取與文字編輯仍由 TextArea 處理。
-- TextArea 新增 `on_key_down`。IME 組字期間略過這個回呼。其餘按鍵先交給回呼，若已 `mark_handled()` 或 `prevent_default()` 就略過內建編輯。只呼叫 `stop_propagation()` 仍會執行編輯。
-- 元件的方向鍵命令只在具有焦點且沒有 Ctrl、Alt、Meta 或 Shift 時執行。按鍵回呼要求的焦點移動使用 `FocusReason::Keyboard`。
+- On a Slider, the right and up arrow keys add one step, and the left and down arrow keys remove one. Home and End move to the two ends. PageUp and PageDown move by a tenth of the total number of steps, rounded up. The keyboard and dragging share the ticks of `option_count`, and every value is kept within the limits. Limits given in reverse order are sorted first.
+- The editing area of a NumberField is its only Tab stop. The two step buttons can still be used with the pointer and focused directly. The up and down arrow keys in the editing area share the stepping and range checks with the buttons, and update the number and the displayed string together. Left and right arrows, Home, End, selecting with Shift and text editing are still handled by TextArea.
+- TextArea has an added `on_key_down`. It is skipped during an IME composition. All other keys go to the callback first, and the built-in editing is skipped if the callback called `mark_handled()` or `prevent_default()`. After `stop_propagation()` alone, the editing still runs.
+- The arrow key commands of a component only run when it has focus and none of Ctrl, Alt, Meta or Shift is held. Focus moves requested in a key callback use `FocusReason::Keyboard`.
 
-### 焦點還原與指標邊界
+### Restoring focus and pointer boundaries
 
-- 重新掛載相同目標或返回對話框開啟者使用 `FocusReason::Restoration`，避免將畫面捲回目標。下游窮舉此列舉時須補上新分支。指標自然聚焦仍使用 Pointer，事件回呼主動要求焦點使用 Programmatic，會捲動至目標。
-- 切換 Modal 前先對原範圍發出 Leave 和 Cancel。視窗層的移動、放開 hook 可以結束跨越對話框範圍的操作。失效按壓的滑鼠放開只通知觀察器，不送進新對話框。
-- disabled 子節點會擋下 PointerDown，避免誤觸祖先或移走焦點。懸停、移動、滾輪和未捕捉的 PointerUp 會退回最近可互動的祖先。因此祖先可能只收到 PointerUp，處理放開事件時應先確認自己曾開始按壓或拖曳。停用節點仍可被捲入畫面，隱藏與 inert 目標除外。
-- 目前 `refresh_roving` 在拓撲或導覽版本改變後會重新掃描所有 roving 群組。未變動的版本直接沿用上次結果。含大量群組且經常增刪節點的頁面仍有此成本。
+- Mounting the same target again, and returning to what opened a dialog, use `FocusReason::Restoration`, so that the view does not scroll back to the target. Focus that follows naturally from the pointer still uses Pointer. Focus an event callback asks for uses Programmatic and scrolls to the target.
+- Before switching modals, Leave and Cancel are sent to the previous scope. The window-level move and release hooks can end an operation that crosses the dialog boundary. The mouse release of a press that is no longer valid only notifies observers and does not go to the new dialog.
+- A disabled child stops PointerDown, so that a press does not trigger an ancestor or move the focus by accident. Hover, moves, the wheel and an uncaptured PointerUp fall back to the nearest interactive ancestor. An ancestor may therefore get only the PointerUp, and a release handler should first check that a press or drag began there. Disabled nodes can still be scrolled into view, but hidden and inert targets cannot.
+- At present, `refresh_roving` scans all roving groups again after the topology or navigation version changed. If the versions are unchanged, it uses the last result. Pages with many groups that often add and remove nodes still pay this cost.
 
 ## F7.4 Select
 
-焦點留在觸發器上。Tab、Shift+Tab、視窗重新啟用與對話框關閉後的焦點還原都保持選單關閉。以指標取得焦點或明確啟動才開啟。已選取且可用的項目是初始候選項，否則從第一筆可用項目開始。
+The focus stays on the trigger. Tab, Shift+Tab, activating the window again and restoring focus after a dialog closes all leave the menu closed. It only opens when it gets focus from the pointer or is explicitly activated. The highlighted option starts at the selected one if it is available, and otherwise at the first available one.
 
-| 操作 | 結果 |
+| Operation | Result |
 | --- | --- |
-| 上、下鍵 | 移動候選項並跳過停用項目。到達端點後停住。關閉時先開啟選單。 |
-| Home、End | 預覽第一筆或最後一筆可用項目。 |
-| Enter、數字鍵盤 Enter、空白鍵 | 關閉時開啟選單，開啟時確認候選項並關閉。空白鍵在放開時啟動。 |
-| Escape | 選單開啟時取消，保留原值與焦點。選單關閉後交給外層處理。 |
-| Tab、Shift+Tab、失焦 | 關閉且不提交候選項。Tab 依 Viewport 導覽規則移動。 |
+| Up and down arrow keys | Move the highlight and skip disabled options. Stop at the ends. When closed, open the menu first. |
+| Home, End | Highlight the first or last available option. |
+| Enter, numpad Enter, Space | When closed, open the menu. When open, choose the highlighted option and close. Space activates on release. |
+| Escape | When the menu is open, cancel, and keep the original value and the focus. When it is closed, leave the key to outer handlers. |
+| Tab, Shift+Tab, losing focus | Close without choosing the highlighted option. Tab moves by the navigation rules of the viewport. |
 
-空選單及全部停用時不會寫入值。`Element active_descendant` 標記新候選項。排版完成後，Viewport 檢查它仍屬於目前焦點，再捲動至可見範圍。焦點或候選項造成排版後的捲動時，須在同一幀完成位置更新，再取得繪製所需的捲動資訊。
+With no options, or with all of them disabled, no value is written. `Element active_descendant` marks the newly highlighted option. After layout, the viewport checks that it belongs to the node that captures the keyboard, or to the current focus when nothing does, and then scrolls it into view. When the focus or the highlighted option causes scrolling after layout, the positions must be updated in the same frame before the scroll information for painting is read.
 
-## F7.5 群組導覽
+## F7.5 Group navigation
 
-`Element roving={RovingFocus::Group}` 管理明確標示為 `Item` 或 `Preferred` 的子孫。子群組、項目及 `Boundary` 都會停止向下收集。每組優先取最後取得焦點的有效項目，其次是有效的首選項目，再其次為第一個可用項目。其他成員的有效 `tab_index` 為 -1。群組沒有可用項目時，Tab 直接跳過。
+`Element roving={RovingFocus::Group}` manages the descendants that are explicitly marked `Item` or `Preferred`. Nested groups, items and `Boundary` all stop it from collecting further down. Each group takes the valid item that last had focus, then a valid preferred item, then the first available item. The effective `tab_index` of the other members is -1. Tab skips a group with no available items.
 
-元件透過 `EventTarget::roving_items()` 依樹序取得當次派送的成員，無法聚焦者保留空位。群組成員與焦點紀錄歸屬各自的 Viewport。方向鍵只移動焦點，選取由 Enter 或空白鍵確認。
+A component gets the members for the current dispatch in tree order from `EventTarget::roving_items()`. Members that cannot take focus keep an empty place. Group members and the record of focus belong to their own viewport. In most groups the arrow keys only move the focus, and Enter or Space confirms the selection. In RadioGroup and Tabs they also choose the item they move to.
 
-| 元件 | 操作 |
+| Component | Operation |
 | --- | --- |
-| Accordion | Enter、空白鍵展開或收合。收合內容標為 inert。單獨使用時標題保留自己的 Tab 停靠點。 |
-| AccordionGroup | 包住一組 Accordion，標題共用一個停靠點。上、下鍵循環，Home、End 跳到兩端。展開內容的控制項可獨立導覽。 |
-| ToggleButtonGroup | 水平群組用左、右鍵，垂直群組用上、下鍵，循環且略過停用項目。Home、End 跳到兩端。未傳入 binding 時各組使用自己的狀態。 |
-| TreeView | 上、下鍵與 Home、End 走訪可見且可用的列，不循環。右鍵展開或進入第一個可用的直接子項，左鍵收合或回到可用祖先。啟動沿用原點擊行為，選取該列，若為分支則同時切換展開狀態。 |
+| Accordion | Enter and Space expand or collapse it. Collapsed content is marked inert. On its own, the header keeps its own Tab stop. |
+| AccordionGroup | Wraps a set of Accordions whose headers share one stop. The up and down arrow keys cycle, and Home and End jump to the two ends. Controls in expanded content are navigated separately. |
+| RadioGroup, Tabs | The arrow keys along the direction of the group cycle through the available items and choose the one they reach. Focus that arrives another way, such as with Tab, chooses nothing. |
+| ToggleButtonGroup | A horizontal group uses the left and right arrow keys, and a vertical group uses up and down. They cycle and skip disabled items. Home and End jump to the two ends. Without a binding, each group uses its own state. |
+| TreeView | The up and down arrow keys, Home and End walk the visible, available rows without cycling. The right arrow key expands a row, or enters its first available direct child. The left arrow key collapses it, or goes back to an available ancestor. Activation does the same as a click: it selects the row, and also toggles the expanded state of a branch. |
 
-## F7.6 整合驗證
+## F7.6 Integration checks
 
 ```sh
 cargo test --locked -p rfgui --lib viewport::navigation -- --test-threads=1
@@ -343,76 +344,76 @@ cargo test --locked -p rfgui-components --test keyboard_activation --test compos
 cargo test --locked -p rfgui-components --test retained_controls -- --ignored --test-threads=1
 ```
 
-依 F3 的 WASM 建置步驟執行 `node scripts/test-browser-focus.mjs`。F4 鍵開啟控制項對話框，依序操作 NumberField、Slider、Select 及 ToggleButtonGroup。Apply 讀回 `5 26 Final Right`，並檢查 Tab 在對話框內循環及 Escape 返回原欄位。原生離屏測試另驗證長清單的捲動、末列文字與反白、繪製完整性，以及取消與確認的差異。
+Build the WASM with the steps from F3 and run `node scripts/test-browser-focus.mjs`. The F4 key opens the controls dialog, and the test operates NumberField, Slider, Select and ToggleButtonGroup in turn. Apply reads back `5 26 Final Right`. The test also checks that Tab cycles within the dialog and that Escape returns to the original field. The native offscreen tests also verify scrolling in a long list, the text and highlight of its last row, complete painting, and the difference between canceling and confirming.
 
-直接使用 Rust 結構字面值建立 props 的下游需補上新增欄位，包含 Button 的 `tab_index`、TextArea 的 `on_key_down`，以及 Element 的 `keyboard_activation`、`roving` 和 `active_descendant`。使用 RSX 時可省略這些選用屬性。
+Downstream code that builds props with Rust struct literals needs to add the new fields, including `tab_index` on Button, `on_key_down` on TextArea, and `keyboard_activation`, `roving` and `active_descendant` on Element. With RSX, these optional properties can be left out.
 
-## F8 整合驗收
+## F8 Integration acceptance
 
-### 擴充介面與相容性
+### Extension interfaces and compatibility
 
-- Host 收到輔助技術的聚焦動作時，呼叫 `viewport.request_accessibility_focus(&target)`。目標須綁定本視窗的 `NodeRef`，接受直接聚焦且在目前 Modal 範圍內。負的 `tab_index` 可以接受動作。視窗暫停、目標失效或停用時回傳 false，保留現有焦點。
-- 接受請求時回傳 true。因該請求而發生的 Blur 和 Focus 帶有 `EventSource::Accessibility` 與 `FocusReason::Programmatic`，保留輸入模式。回呼重新導向視為新請求。Host 在呼叫後以 `focused_node_id()` 取得最後焦點。這個介面只處理焦點動作。F9 已加入[語意樹與平台轉接](SEMANTICS.md)，平台讀屏實測分開記錄。
-- Plugin Architecture P6 的焦點走訪已提供靜態 Rust 介面 `rfgui::view::FocusNavigator`。動態 Plugin 的 NodeHandle 和 ABI 尚未實作。每個 Viewport 可換入策略，以 `FocusNavigationContext::stops()` 取得候選者，並可委派給 `TreeOrderNavigator`。只能回傳本次走訪的本地 ID。Viewport 重驗成員和停靠資格，保留 Modal 與視窗啟用限制。相同數值的 ID 不具跨視窗身分保證。外部 crate 用法見 [整合測試](../../../tests/focus_navigation.rs)。
-- 原有 `set_focused_node_id` 和隱藏的 `dispatch_focus_event`、`dispatch_blur_event` 都經由焦點管理器。後兩者的 bool 表示請求是否接受。重複聚焦不重送事件，只有目前作用中的焦點能接受 Blur。原先手動送出通知的呼叫端應改用 `request_focus` 或 `set_focused_node_id(None)`。
-- KeyDown、KeyUp、Focus、Blur、文字、組字及剪貼簿共用冒泡流程。事件後新增的 dirty 旗標向祖先傳遞，移除本地旗標時才重新合併子節點快取。Modal 的返回目標也透過 `logical_focus_node_id()` 取得。
+- When a host receives a focus action from assistive technology, it calls `viewport.request_accessibility_focus(&target)`. The target must be a `NodeRef` bound in this window, accept direct focus, and be inside the current modal scope. A negative `tab_index` can accept the action. If the window is suspended, or the target is invalid or disabled, the call returns false and the existing focus is kept.
+- The call returns true when the request is accepted. The Blur and Focus caused by that request carry `EventSource::Accessibility` and `FocusReason::Programmatic`, and the input modality is kept. A redirect from a callback counts as a new request. After the call, the host reads the final focus with `focused_node_id()`. This interface only handles focus actions. F9 has added the [semantic tree and platform adapters](SEMANTICS.md), and tests with platform screen readers are recorded separately.
+- Focus traversal from P6 of the Plugin Architecture is available as the static Rust interface `rfgui::view::FocusNavigator`. The NodeHandle and ABI for dynamic plugins are not implemented yet. Each viewport can swap in a strategy, get the candidates from `FocusNavigationContext::stops()`, and delegate to `TreeOrderNavigator`. It may only return a local ID from the current traversal. The viewport checks again that the ID is a member and may be a stop, and keeps the limits of the modal and of window activation. IDs with the same value are not guaranteed to mean the same node in different windows. For use from an external crate, see the [integration test](../../../tests/focus_navigation.rs).
+- The existing `set_focused_node_id` and the hidden `dispatch_focus_event` and `dispatch_blur_event` all go through the focus manager. The bool of the last two tells whether the request was accepted. Focusing the same node again sends no events, and only the currently active focus accepts Blur. Callers that used to send the notifications by hand should use `request_focus` or `set_focused_node_id(None)`.
+- KeyDown, KeyUp, Focus, Blur, text, composition and clipboard events share one bubbling path. Dirty flags added after an event are passed to the ancestors, and the child cache is only merged again when a local flag is removed. The return target of a modal is also available through `logical_focus_node_id()`.
 
-### CPU 量測
+### CPU measurements
 
 ```sh
 cargo test --locked --release -p rfgui --lib viewport::navigation::tests::scale -- --include-ignored --nocapture --test-threads=1
 ```
 
-Apple M5 上的一次 Release 量測，單位為微秒。先用小樹暖機，再為每個規模建立獨立 Viewport。節點總數含一個根節點，其餘都是同層、可聚焦的 Element。首次和重建欄各量一次。暖機後每個規模計時 10,000 次 Tab keydown，逐次核對目標。包含事件冒泡、焦點通知與繪製失效，排除建樹、版面配置、GPU 與顯示延遲。
+One Release measurement on an Apple M5, in microseconds. A small tree warms up first, and then each size gets its own viewport. The node count includes one root. All the others are focusable Elements on the same level. The first and rebuild columns are each measured once. After warming up, each size times 10,000 Tab keydowns and checks the target every time. The time includes event bubbling, focus notifications and paint invalidation, and leaves out building the tree, layout, the GPU and display latency.
 
-| 節點數 | 首次 Tab | 快取命中 P50 | 快取命中 P95 | 停用首項後首次 Shift+Tab |
+| Nodes | First Tab | Cache hit P50 | Cache hit P95 | First Shift+Tab after disabling the first item |
 | ---: | ---: | ---: | ---: | ---: |
 | 100 | 2.250 | 0.667 | 0.709 | 2.000 |
 | 1,000 | 10.166 | 0.666 | 0.750 | 6.375 |
 | 10,000 | 77.042 | 0.834 | 0.959 | 72.666 |
 
-常規回歸檢查索引只建一次、連續 Tab 期間 dirty 快取修復走訪的子節點數為零、停用首項後索引僅再建一次，並檢查反向走訪與跨界。時間數值供同環境比較。大量負索引、隱藏候選者、深樹及自訂策略可能需要額外走訪。
+The regular regression test checks that the index is built only once, that repairing the dirty cache visits zero child nodes during consecutive Tabs, that disabling the first item builds the index only once more, and that traversal in reverse and across the ends works. The times are for comparison in the same environment. Many negative indexes, hidden candidates, deep trees and custom strategies may need extra traversal.
 
-### 分項驗收
+### Acceptance by item
 
-| 項目 | 本次結果與範圍 |
+| Item | Result and scope this time |
 | --- | --- |
-| 瀏覽器 | Chrome 152 無頭模式，34 個 CDP 操作檢查與 9 個 DOM 組字檢查通過。含取消、遲到的確認、日文轉換與再次組字。建置與執行步驟見 F3。 |
-| 原生事件 | `--verify-routing` 四階段通過。向兩個原生視窗注入 winit 焦點與指標事件，確認 A 暫停時只保留邏輯焦點、B 不繼承、A 恢復，關閉 A 後 B 可繼續操作。 |
-| 組字轉接 | Viewport 工作階段與 winit 轉接測試通過。用注音與日文假名測試更新、選字確認、切換視窗與丟棄過期確認。 |
-| Metal 離屏 | 焦點框、游標、捲動座標、控制項、渲染排程及 IME 生命週期等 26 項 GPU 離屏測試通過。 |
-| 原生可見呈現 | macOS 分成兩個獨立視窗時通過。系統偏好為「永遠」使用分頁時，預設 `--verify` 仍會逾時。 |
-| 實體鍵盤 | 已記錄 Name → Email → Name，過程跳過 Disabled。說明視窗中 Shift+Tab 從 Back 移到 Done，關閉後回到 Name。 |
-| 系統中文輸入法 | 原生組字更新後收到一次長度 2 的確認，Name 更新至長度 2。再次組字時切換 App，回來後未收到額外確認，Email 沒有變更事件。 |
-| 系統日文輸入法 | 本輪依使用者指定不測。 |
+| Browser | Chrome 152 headless passed 34 CDP operation checks and 9 DOM composition checks, including canceling, a late commit, Japanese conversion and composing again. For the build and run steps, see F3. |
+| Native events | All four stages of `--verify-routing` passed. winit focus and pointer events were injected into two native windows. This confirmed that A only keeps its logical focus while suspended, B does not inherit it, A gets it back on resuming, and B still works after A is closed. |
+| Composition adapter | The tests of the viewport session and the winit adapter passed. They use Zhuyin and Japanese kana to test updates, choosing and confirming a candidate, switching windows, and dropping an outdated commit. |
+| Metal offscreen | 26 offscreen GPU tests passed, covering the focus ring, the caret, scroll coordinates, controls, render scheduling and the IME lifecycle, among others. |
+| Native visible rendering | On macOS it passed with two separate windows. With the system preference for tabs set to "Always", the default `--verify` still times out. |
+| Physical keyboard | Recorded Name → Email → Name, skipping Disabled on the way. In the help dialog, Shift+Tab went from Back to Done, and closing it returned to Name. |
+| System Chinese input method | After native composition updates, one commit of length 2 arrived, and Name changed to length 2. In a second composition, after switching to another app and back, no extra commit arrived, and Email had no change event. |
+| System Japanese input method | Not tested in this round, at the user's request. |
 
-#### 2026-12-17 原生驗收紀錄
+#### 2026-12-17 native acceptance record
 
-macOS 27.3（26C62），顯示縮放 2×。以 `renderer-perf` 執行 `multi_window`。當 `AppleWindowTabbingMode=always`，系統只列出一個可見視窗，另一個視窗兩次測試分別有 19、20 次取得表面失敗，皆停在階段 0。僅對測試程序指定手動分頁後，四階段通過，系統偏好保持不變。
+macOS 27.3 (26C62), display scale 2×. `multi_window` ran with `renderer-perf`. With `AppleWindowTabbingMode=always`, the system listed only one visible window. The other window failed to acquire a surface 19 and 20 times in the two runs, and both runs stopped at stage 0. After setting manual tabbing for the test process only, all four stages passed. The system preference was left unchanged.
 
-| 階段 | A 計數 / present | B 計數 / present |
+| Stage | A count / presents | B count / presents |
 | --- | --- | --- |
-| 0 首幀 | 0 / 1 | 100 / 1 |
-| 1 更新 A | 1 / 2 | 100 / 1 |
-| 2 暫停及恢復後關閉 A | 已關閉 | 100 / 2 |
-| 3 取消觸控後再點按 B | 已關閉 | 101 / 3 |
+| 0 First frame | 0 / 1 | 100 / 1 |
+| 1 Update A | 1 / 2 | 100 / 1 |
+| 2 Close A after suspending and resuming | Closed | 100 / 2 |
+| 3 Cancel a touch, then tap B | Closed | 101 / 3 |
 
-最終訊息為 `two-window verification passed (routing and presentation)`。雙視窗測試透過 winit 注入輸入事件，另以 `focus_navigation` 驗收實體鍵盤和系統組字。
+The final message was `two-window verification passed (routing and presentation)`. The two-window test injects input events through winit. The physical keyboard and system composition were checked separately with `focus_navigation`.
 
-原生範例只記錄焦點、組字和確認長度。焦點框、空白鍵放開時機、切回 App 的選取範圍、實際使用的注音輸入法、候選窗位置與組字取消後的畫面仍待操作者確認。
+The native example only logs focus, composition and the length of commits. The focus ring, the moment Space is released, the selection after switching back to the app, the Zhuyin input method actually used, the position of the candidate window, and the screen after canceling a composition still need to be confirmed by the operator.
 
 ```sh
 cargo test --locked -p rfgui --test focus_navigation
 cargo test --locked -p rfgui-platform --lib winit_ime
-# macOS 原生視窗
+# Native macOS windows
 cargo test --locked -p rfgui-platform --test macos_main_thread
-# 以下兩項在 Windows 或 Linux 執行
+# Run the next two on Windows or Linux
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
 cargo run --locked -p examples --example focus_navigation
 ```
 
-1. **雙視窗呈現**　在可見桌面執行 `--verify`。兩窗都必須有首幀，A 更新時 B 的 present 次數維持不變，關閉 A 後 B 必須再呈現更新。記錄兩窗各階段計數及最終成功訊息。
-2. **實體鍵盤**　在 `focus_navigation` 以 Tab、Shift+Tab 往返 Name 與 Email，確認焦點框跳過 Disabled。F2 開啟說明，Shift+Tab 至 Done，以 Enter 關閉並回到原欄位。重開後按住空白鍵，放開才關閉。切換應用程式再回來，確認原欄位及選取範圍保留。
-3. **系統注音**　在空白 Name 輸入「臺灣」。檢查候選窗跟隨游標、確認後只插入一次、Email 不變。再次組字中切換視窗，回來後確認未提交文字已取消。
-4. **系統日文**　在空白 Email 輸入「にほんご」，轉換成「日本語」。先取消再重做，確認只插入一次且 Name 不變。兩種輸入法都需記錄系統版本、輸入法與候選窗位置。原生範例會輸出 Host 焦點、Tab、組字及確認長度，可與欄位變更對照，不印出輸入內容。
+1. **Two-window rendering.** Run `--verify` on a visible desktop. Both windows must have a first frame. While A updates, the number of presents of B must stay the same. After A is closed, B must present an update again. Record the counts of both windows at each stage and the final success message.
+2. **Physical keyboard.** In `focus_navigation`, use Tab and Shift+Tab to go back and forth between Name and Email, and confirm that the focus ring skips Disabled. Open the help with F2, go to Done with Shift+Tab, close with Enter and confirm that focus returns to the original field. Open it again and hold Space. It must only close on release. Switch to another application and back, and confirm that the original field and selection are kept.
+3. **System Zhuyin.** Type "臺灣" in an empty Name. Check that the candidate window follows the caret, that the text is inserted only once after confirming, and that Email does not change. Switch windows during another composition, and confirm on return that the unconfirmed text is gone.
+4. **System Japanese.** Type "にほんご" in an empty Email and convert it to "日本語". Cancel once, then do it again, and confirm that it is inserted only once and that Name does not change. For both input methods, record the system version, the input method and the position of the candidate window. The native example prints the host focus, Tab, composition and commit length, which can be compared with the field changes. It does not print the text typed.

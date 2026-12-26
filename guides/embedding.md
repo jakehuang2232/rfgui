@@ -1,6 +1,6 @@
 # Hosting a viewport
 
-`rfgui` has no windowing dependency. A host creates a `Viewport` with its own implementation of the `Platform` trait, feeds it input, and presents its frames. [`rfgui-platform`](../lib/rfgui-platform/src/lib.rs) has ready hosts for macOS, Windows, Linux, BSD and browsers: `rfgui_platform::run` opens a window and runs an app in it. The rest of this guide is for writing your own. The [platform integration guide](../src/platform/PLATFORM.md) (Traditional Chinese) covers the host adapters, asset loaders and headless services in full.
+`rfgui` has no windowing dependency. A host creates a `Viewport` with its own implementation of the `Platform` trait, feeds it input, and presents its frames. [`rfgui-platform`](../lib/rfgui-platform/src/lib.rs) has ready hosts for macOS, Windows, Linux, BSD and browsers: `rfgui_platform::run` opens a window and runs an app in it. The rest of this guide is for writing your own. The [platform integration guide](../src/platform/PLATFORM.md) covers the host adapters, asset loaders and headless services in full.
 
 ## Rendering a tree
 

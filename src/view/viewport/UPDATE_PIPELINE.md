@@ -1,169 +1,169 @@
-# State → build → render：A＋B
+# State → build → render: A + B
 
-> Legacy renderer 已在 129e982 移除。下文的 Legacy 數據、renderer selector 與「兩個 renderer」敘述都是當時的紀錄；現在只剩 RetainedAuto。
+> The Legacy renderer was removed in 129e982. The Legacy numbers, the renderer selector and any mention of "both renderers" below are records from that time. Only RetainedAuto is left.
 
-範圍：以前一版 `ddb7925` 為基準，補前段觀測、消除重複 reconciliation、縮小 incremental scroll 搬移。State 快照／batching、memo 失效策略、layout dirty 刷新和 renderer authority 維持原有語意。
+Scope: starting from the previous version `ddb7925`, add observation of the front-end stages, remove duplicate reconciliation, and narrow what incremental updates do to carry scroll offsets over. State snapshots and batching, the memo invalidation policy, layout dirty refresh and renderer authority keep their existing semantics.
 
-## 觀測入口
+## Where to observe
 
-開啟既有 `trace_render_time`，render trace 會列出：
+Turn on the existing `trace_render_time`, and the render trace lists:
 
-- `state_frame`：進入當幀狀態邊界，包含尚未處理的 queue flush。
-- `rsx_build`：App build 與 build bookkeeping；`unwrap` 是其內含細項，不額外加入總和。
-- `scene_update`：reconciliation、placement 檢查／套用、patch translation、incremental／cold commit、focus／pre-layout animation 同步。
-- 原有 layout、resource freeze、property sync、graph build、compile、execute、submit／present 階段。
+- `state_frame`: entering the state boundary of the frame, including the flush of queues that are still pending.
+- `rsx_build`: App build and build bookkeeping. `unwrap` is a detail inside it and is not added to the total again.
+- `scene_update`: reconciliation, placement check and application, patch translation, incremental or cold commit, and synchronization of focus and pre-layout animations.
+- The existing stages: layout, resource freeze, property sync, graph build, compile, execute, and submit/present.
 
-`Viewport::frontend_profile()` 回傳最近一次嘗試的前段區間與工作量。`renderer_performance_sample()` 的既有十欄仍是 renderer-only，沒有改變欄位語意。Native window performance 輸出另外附上 `frontend_ms=[total,state,build,scene]` 和 `frontend_work`，可與既有 `wall_ms` 對照。直接呼叫 `render_rsx` 的 RSX 是呼叫端先建好的，因此這個入口的 `rsx_build_ms` 為零。
+`Viewport::frontend_profile()` returns the front-end intervals and work counts of the most recent attempt. The ten existing fields of `renderer_performance_sample()` still cover the renderer only, and their meaning has not changed. The native window performance output additionally prints `frontend_ms=[total,state,build,scene]`, which can be compared with the existing `wall_ms`. When `render_rsx` is called directly, the caller has already built the RSX, so `rsx_build_ms` is zero for that entry point.
 
-細項記錄在 tracing、unit test、`renderer-test-support` 或明確的 `ui::profile_ui_work(|| ...)` scope 中啟用。關閉時不讀取逐節點計時器；只有輕量啟用判斷。外部 scope 可以涵蓋事件 flush、build 與 render；巢狀 scope 回傳外層的累計觀察，Viewport 以進入時快照相減，避免上一幀數字滲入本幀。
+Details are recorded during tracing, in unit tests, with `renderer-test-support`, or inside an explicit `ui::profile_ui_work(|| ...)` scope. When recording is off, the per-node timers are not read, and only a cheap enabled check remains. An outer scope can cover the event flush, build and render. A nested scope returns the accumulated observations of the outer scope. The Viewport subtracts a snapshot taken on entry, so numbers from the previous frame do not leak into this one.
 
-`UiWorkProfile` 記錄實際處理的 state targets／actions／changed targets、component render、memo hit、unwrap visits、reconcile calls／visits／shared bailout、patches、FiberWork，以及 scroll 保存／恢復訪問數。它不代表 GPU 執行時間，也不代表 heap 配置量。
+`UiWorkProfile` records the state targets, actions and changed targets actually processed, component renders, memo hits, unwrap visits, reconcile calls, visits and shared bailouts, patches, FiberWork, and the visits made to save and restore scroll offsets. It does not represent GPU execution time, and it does not represent the amount of heap allocation.
 
-事件 batch 結束時已經完成的 flush 不屬於下一幀的 `state_frame`。要量事件到畫面的總成本，需把事件也放入明確觀測 scope。遞迴 unwrap 同類計時只計最外層，避免重複加總。
+A flush that already finished at the end of an event batch does not belong to the `state_frame` of the next frame. To measure the total cost from event to screen, put the event inside an explicit observation scope too. For timers of the same kind in a recursive unwrap, only the outermost one counts, so time is not added twice.
 
-前段 trace 在進入 renderer 前凍結；renderer trace 在提交／呈現階段完成。呈現後的 hover/redraw 排程，以及 host event loop 本身，不包含在這份 trace 的總和內。
+The front-end trace is frozen before the renderer starts. The renderer trace is completed in the submit/present stage. The hover/redraw scheduling after present, and the host event loop itself, are not part of the total of this trace.
 
-## 一次 reconciliation
+## One reconciliation
 
-上一棵樹與新樹共用同一 `Rc` 時直接跳過。其他情況只呼叫一次 `reconcile_multi`，不先做整樹 `PartialEq`，不因 placement 檢查失敗而再次 diff。
+When the previous tree and the new tree share the same `Rc`, the diff is skipped. In every other case `reconcile_multi` is called exactly once. There is no whole-tree `PartialEq` beforehand, and a failed placement check does not cause a second diff.
 
-同一份 root-relative patches 先交給 placement 驗證，未接管時原封不動交給 incremental translator。Root reorder／結構修改走一般 translator；placement 只接受所有 patches 都是可安全套用的 style 更新，並保留 Fragment 路徑轉換。
+The same root-relative patches first go to placement for validation. If placement does not take them, they go unchanged to the incremental translator. Root reordering and structural changes go through the general translator. Placement only accepts a set in which every patch is a style update that is safe to apply, and it keeps the Fragment path conversion.
 
-空 patch 結果也會接受新樹作為上一幀快照，因此後續重畫可直接以該樹的指標跳過比對。
+An empty patch result also accepts the new tree as the snapshot of the previous frame, so later redraws can skip the comparison by that tree's pointer.
 
-## Scroll 搬移邊界
+## Limits of carrying scroll offsets over
 
-- 純排序、插入、原生文字修改，以及保證不替換子節點的 props，不保存整棵 scene 的 scroll。
-- Delete、ReplaceRoots 只保存被移除的子樹。
-- ReplaceNode 的索引可能被前面的工作改動，保守保存其 parent 子樹；重疊範圍去重。
-- ReplaceAllRoots 保存整組 roots。
-- `ElementTrait::prop_preserves_child_identity` 是 host 宣告的 apply/reset contract，預設保守。Image／SVG 的 loading/error 更新仍保存該 host 的子樹。未知 host 不會被誤認為無結構修改。
-- 恢復時只查找已保存的非零 scroll owner，透過 arena 的 stable-id index 定位；一般更新不遍歷無關子樹。
-- Incremental 部分失敗時，保存資料延續到 cold recovery，避免已刪除節點的 scroll 在第二次保存時消失。
+- Pure reordering, insertion, native text changes, and props that are guaranteed not to replace child nodes do not save the scroll offsets of the whole scene.
+- Delete and ReplaceRoots save only the removed subtrees.
+- Earlier work may have changed the index of a ReplaceNode, so the subtree of its parent is saved to be safe. Overlapping ranges are deduplicated.
+- ReplaceAllRoots saves the whole set of roots.
+- `ElementTrait::prop_preserves_child_identity` is the apply/reset contract that a host declares. It is conservative by default. Updates to the loading/error of Image and SVG still save the subtree of that host. An unknown host is never mistaken for one that makes no structural change.
+- Restoring looks up only the saved scroll owners with a nonzero offset, and finds them through the arena's stable-id index. Ordinary updates do not walk unrelated subtrees.
+- When an incremental update partly fails, the saved data carries over to cold recovery, so the scroll offset of a node that was already deleted does not disappear in the second save.
 
-這不變更原有 scroll 傳承的 stable-id 語意；完整 cold rebuild 仍使用既有整樹保存／恢復路徑。
+This does not change the existing stable-id semantics of scroll inheritance. A full cold rebuild still uses the existing path that saves and restores the whole tree.
 
-## 重現 CPU 基準
+## Reproducing the CPU baseline
 
 ```sh
 cargo test -p rfgui --test frontend_pipeline_bench -- --ignored --nocapture --test-threads=1
 ```
 
-不開 trace、不開 `renderer-test-support`，獨立執行。場景由 App 經實際 rsx/component 建立 128／512／2048 個 Row，每次更新 App 的 state，讓最後一個 Row 的值改變；30 次暖機後取 200 次。計時包含 setter、pending flush、App build、展開、reconcile、arena commit 及 headless frame 返回。
+Run it alone, without trace and without `renderer-test-support`. In this scene an App builds 128/512/2048 Rows through real rsx and components. Each update changes the App's state so that the value of the last Row changes. After 30 warm-up updates, 200 are sampled. The timing covers the setter, the pending flush, App build, expansion, reconcile, arena commit, and the return of the headless frame.
 
-此 benchmark 沒有 surface，不包含 layout、paint、GPU 或 present。它用來檢查前段改善；不能以此宣稱完整幀或 GPU 加速。
+This benchmark has no surface and does not include layout, paint, GPU or present. It is for checking front-end improvements, and it must not be used to claim a faster full frame or GPU.
 
-## 本次驗證（2026-09-20）
-基準為 `ddb7925`，比較對象為本次 A＋B 修改。測試在同一部 Apple M5 電腦，以相同 Cargo test profile 執行；未開 trace／renderer-test-support。修改前後各執行 5 輪，交錯次序，且不與編譯或 GPU 測試同時執行。每輪每種規模暖機 30 次、測量 200 次。下表是各輪 p50／p95 的中位數，不是將樣本混合後計算的 percentile。
-| Row 數 | 修改前 p50 ms | 修改後 p50 ms | p50 降幅 | 修改前 p95 ms | 修改後 p95 ms |
+## Results of this round (2026-09-20)
+The baseline is `ddb7925`, compared with the A + B changes of this round. The tests ran on the same Apple M5 computer with the same Cargo test profile, without trace or renderer-test-support. The versions before and after the change each ran 5 rounds in interleaved order, never at the same time as compilation or GPU tests. Each round warmed up 30 times and measured 200 times per size. The table shows the median of the per-round p50/p95 values, not percentiles computed over the pooled samples.
+| Rows | p50 before (ms) | p50 after (ms) | p50 reduction | p95 before (ms) | p95 after (ms) |
 |---:|---:|---:|---:|---:|---:|
 | 128 | 0.117917 | 0.093875 | 20.39% | 0.135250 | 0.105292 |
 | 512 | 0.455375 | 0.354958 | 22.05% | 0.509417 | 0.394000 |
 | 2048 | 1.851666 | 1.440541 | 22.20% | 2.081583 | 1.599875 |
 
-這是指定場景的前段 CPU 改善，不能外推為所有頁面或完整 GPU 幀的加速比例。
+This is the front-end CPU improvement of the given scene. It cannot be extrapolated to a speedup for all pages or for full GPU frames.
 
-- `cargo test --workspace --lib --bins --all-features`：1,872 通過、102 ignored；新增 13 項測試。
-- `cargo check --workspace --all-targets --all-features`：0 warnings、0 errors。
-- `cargo check -p examples --target wasm32-unknown-unknown --all-features`：0 warnings、0 errors。
-- `cargo test -p rfgui-components --test retained_controls -- --ignored --nocapture`：Apple M5／Metal 實際通過，15 控制項 × 2 renderer modes × 2 DPR × 9 幀 = 540 幀，包含像素、狀態更新及 backing reuse 檢查。沒有宣稱其他 ignored GPU 測試已全部執行。
+- `cargo test --workspace --lib --bins --all-features`: 1,872 passed, 102 ignored; 13 tests added.
+- `cargo check --workspace --all-targets --all-features`: 0 warnings, 0 errors.
+- `cargo check -p examples --target wasm32-unknown-unknown --all-features`: 0 warnings, 0 errors.
+- `cargo test -p rfgui-components --test retained_controls -- --ignored --nocapture`: actually ran and passed on Apple M5/Metal, 15 controls × 2 renderer modes × 2 DPR × 9 frames = 540 frames, including checks of pixels, state updates and backing reuse. This does not claim that all the other ignored GPU tests were run.
 
-新增回歸涵蓋 queue 實際工作數、巢狀計時不重複計算、panic 後 scope 回復、一般更新只 diff 一次且不搬 scroll、Fragment placement、root 排序、跨父節點移動、Image／SVG loading slot 替換、整組 roots 替換、incremental 部分失敗後 cold recovery、相同新樹的後續 pointer bailout，以及 App／直接 render 間觀測資料不殘留。
+The added regressions cover: the actual work counts of the queue, nested timing that is not counted twice, scope recovery after a panic, an ordinary update that diffs only once and does not carry scroll offsets, Fragment placement, root reordering, moves across parents, replacement of the Image/SVG loading slot, replacement of the whole set of roots, cold recovery after a partly failed incremental update, the later pointer bailout for the same new tree, and no leftover observation data between App and direct render.
 
-## 後續 C：狀態依賴索引
+## Follow-up C: state dependency index
 
-C 已將 memo 失效改為 target 層級的反向索引與每批去重標記；詳細生命週期、觀測與適用邊界見 [State dependencies](../../ui/state/DEPENDENCIES.md)。上面的 CPU 比較與測試數字是 A＋B 當時的紀錄，不是 C 的延遲量測。
+C changed memo invalidation to a reverse index per target, with marks that deduplicate within each batch. For the lifecycle, observation and where it applies, see [State dependencies](../../ui/state/DEPENDENCIES.md). The CPU comparison and test counts above are records from the time of A + B, not latency measurements of C.
 
-## 後續 D：一般 component memo
+## Follow-up D: memo for ordinary components
 
-D 已將正式 component 展開路徑接上 C 的 memo，並加入 children／context 檢查與 `#[component(no_memo)]`。語意、限制及 D 的獨立比較紀錄見 [Component memo](../../ui/component/MEMO.md)。
+D connected the production component expansion path to the memo of C, and added the children/context checks and `#[component(no_memo)]`. For the semantics, the limits and the separate comparison record of D, see [Component memo](../../ui/component/MEMO.md).
 
-## E：dirty 觀察與量測結果重用
+## E: dirty observation and reuse of measure results
 
-本批以前述 A～D 的未提交工作樹為基準，並保留 Legacy／RetainedAuto。沒有新增依賴，也沒有改 renderer selector 或 cache authority。
+This batch builds on the uncommitted working tree of A to D above, and keeps Legacy and RetainedAuto. It adds no dependency, and it does not change the renderer selector or cache authority.
 
-### 已落地的行為
+### Behavior in place
 
-- `NodeArena::refresh_subtree_dirty_cache` 以 subtree mutation revision 重用已觀察的 dirty flags 與 placement metadata。只有 host 宣告可追蹤、子孫也符合條件、父子連結一致時才建立證明；自訂 host 預設每次重新觀察。版本飽和時回到逐節點觀察。
-- props／事件／動畫／layout／資源同步原有的可變借用及 topology API 會推進 mutation revision。arena dirty 清除與原生 Element／Text 的 bookkeeping 清除另使 dirty 證明失效，不把清除誤記為新的 paint 內容，也不提前消耗 render-change journal。
-- Element、Text、TextArea、Image、Svg 採用上述契約。Text 尚待唯讀 preparation 填入共用 OnceCell 時保持即時觀察；Image／Svg 的外部資源仍在既有 frame 同步邊界進入 arena。
-- Axis 與非 axis layout 的一般子節點 measure，先檢查既有原生量測結果是否仍有效。乾淨兄弟節點避免完整 measure 呼叫；axis layout 的 assigned dimension 清除仍經追蹤的可變借用執行。proposal、父層百分比尺寸、字型或子孫 layout dirty 改變時重新量測。Inline IFC 專用所有權流程保留。
-- 原有 root box-model 快取改成直接附加到既有輸出 buffer，避免先複製出暫存 Vec。沒有建立新的跨幀幾何有效性來源；hit-test、clip、scroll、IME 仍沿用原本失效規則。
+- `NodeArena::refresh_subtree_dirty_cache` uses the subtree mutation revision to reuse dirty flags and placement metadata it has already observed. A proof is made only when the host declares itself trackable, its descendants qualify too, and the parent/child links agree. A custom host is observed again every time by default. When the revision saturates, observation goes back to node by node.
+- The existing mutable borrows and topology APIs used by props, events, animation, layout and resource sync advance the mutation revision. Clearing arena dirty flags and clearing the bookkeeping of native Element/Text invalidate the dirty proof separately. A clear is not mistaken for new paint content, and it does not consume the render-change journal early.
+- Element, Text, TextArea, Image and Svg use this contract. Text stays under live observation while read-only preparation has yet to fill the shared OnceCell. External resources of Image/Svg still enter the arena at the existing frame synchronization boundary.
+- When axis and non-axis layouts measure ordinary children, they first check whether the existing native measure result is still valid. Clean siblings avoid a full measure call. Axis layout still clears assigned dimensions through a tracked mutable borrow. A child is measured again when the proposal, the parent's size for percentages, the font, or layout dirty in a descendant changes. The dedicated ownership flow of the inline IFC is kept.
+- The existing root box-model cache now appends directly to the existing output buffer, instead of first copying into a temporary Vec. This creates no new source of cross-frame geometry validity. Hit-test, clip, scroll and IME keep their existing invalidation rules.
 
-### 實際工作量與完整幀觀測
+### Actual work and full-frame observation
 
-`ui::profile_ui_work` 新增 dirty observations／subtree reuses、native measure calls／measure reuses、place calls、box-model reads／reused snapshots、dirty-clear visits、render-change observations。這些是實際入口計數；measure call 包含進入後立刻返回的呼叫，不等於文字 shaping 次數。Layout trace 另外列出 layout work；前段 profile 的範圍仍止於 layout 之前。
+`ui::profile_ui_work` now also reports dirty observations and subtree reuses, native measure calls and measure reuses, place calls, box-model reads and reused snapshots, dirty-clear visits, and render-change observations. These count actual entries. A measure call includes calls that return right after entry, so it does not equal the number of text shaping runs. The layout trace lists layout work separately. The front-end profile still ends before layout.
 
-重現入口：
+To reproduce:
 
 ```sh
 cargo test -p rfgui --test frame_pipeline_bench --features renderer-test-support -- --ignored --nocapture --test-threads=1
 ```
 
-基準包含 Binding 更新／flush、RSX 建立、reconcile、layout、paint、submit；`cpu_p50_ms` 是呼叫端 CPU wall time，含測試觀測與離屏 target 配置。`completed_p50_ms` 另外等候 GPU 完成，兩者都不是 GPU timestamp，也不含視窗 present。十欄 renderer CPU phases 保留既有定義。文字案例是 State 驅動的文字更新；原生輸入與 IME 另有下列 GPU 回歸。
+The benchmark covers the Binding update and flush, RSX construction, reconcile, layout, paint and submit. `cpu_p50_ms` is the CPU wall time of the caller, including test observation and allocation of the offscreen target. `completed_p50_ms` also waits for the GPU to finish. Neither is a GPU timestamp, and neither includes window present. The ten renderer CPU phases keep their existing definitions. The text case is a text update driven by State. Native input and IME have the separate GPU regressions listed below.
 
-2026-09-20，Apple M5／Metal、rustc 1.98.1、Cargo test profile（opt-level=1），同一份觀測程式編進修改前後兩版，各五輪交錯執行，量測期間沒有同時編譯或跑其他測試。每組 20 暖機＋60 測量幀，表中為五輪 p50 的中位數。所有數字只適用這個帶觀測的離屏列表場景。
+2026-09-20, Apple M5/Metal, rustc 1.98.1, Cargo test profile (opt-level=1). The same observation code was compiled into the versions before and after the change. Each ran five rounds in interleaved order, with no compilation or other tests running during measurement. Each group has 20 warm-up and 60 measured frames, and the table shows the median of the five p50 values. All numbers apply only to this offscreen list scene with observation on.
 
-| Renderer | 更新 | 列數 | CPU 前→後 ms | GPU 完成 wall 前→後 ms | layout 前→後 ms |
+| Renderer | Update | Rows | CPU before → after (ms) | GPU completion wall before → after (ms) | Layout before → after (ms) |
 |---|---|---:|---:|---:|---:|
-| Legacy | 顏色 | 128 | 0.4239 → 0.4163 | 0.7299 → 0.7095 | 0.0242 → 0.0229 |
-| RetainedAuto | 顏色 | 128 | 0.5695 → 0.5771 | 0.8948 → 0.9178 | 0.0239 → 0.0229 |
-| Legacy | 文字 | 128 | 0.7341 → 0.7166 | 1.0429 → 1.0135 | 0.2863 → 0.2825 |
-| RetainedAuto | 文字 | 128 | 0.9098 → 0.9027 | 1.2625 → 1.2577 | 0.2815 → 0.2801 |
-| Legacy | 捲動 | 128 | 0.6199 → 0.6232 | 0.9159 → 0.9183 | 0.0411 → 0.0401 |
-| RetainedAuto | 捲動 | 128 | 1.0056 → 0.9964 | 1.4003 → 1.3862 | 0.0414 → 0.0403 |
-| Legacy | 局部寬度 | 128 | 0.7225 → 0.7101 | 1.0219 → 1.0133 | 0.2808 → 0.2797 |
-| RetainedAuto | 局部寬度 | 128 | 0.9219 → 0.9045 | 1.2744 → 1.2598 | 0.2831 → 0.2786 |
-| Legacy | 顏色 | 512 | 0.8772 → 0.8622 | 1.1600 → 1.1570 | 0.0867 → 0.0816 |
-| RetainedAuto | 顏色 | 512 | 1.3054 → 1.2869 | 1.6611 → 1.6324 | 0.0883 → 0.0808 |
-| Legacy | 文字 | 512 | 2.1178 → 2.0869 | 2.4312 → 2.5590 | 1.1875 → 1.1722 |
-| RetainedAuto | 文字 | 512 | 2.6210 → 2.6047 | 3.1505 → 3.1386 | 1.1790 → 1.1825 |
-| Legacy | 捲動 | 512 | 1.2239 → 1.1925 | 1.5680 → 1.5365 | 0.1644 → 0.1593 |
-| RetainedAuto | 捲動 | 512 | 1.9588 → 1.9258 | 2.4297 → 2.4019 | 0.1644 → 0.1605 |
-| Legacy | 局部寬度 | 512 | 2.1010 → 2.0907 | 2.5321 → 2.4369 | 1.1728 → 1.1727 |
-| RetainedAuto | 局部寬度 | 512 | 2.6330 → 2.5961 | 3.1613 → 3.1254 | 1.1815 → 1.1705 |
+| Legacy | Color | 128 | 0.4239 → 0.4163 | 0.7299 → 0.7095 | 0.0242 → 0.0229 |
+| RetainedAuto | Color | 128 | 0.5695 → 0.5771 | 0.8948 → 0.9178 | 0.0239 → 0.0229 |
+| Legacy | Text | 128 | 0.7341 → 0.7166 | 1.0429 → 1.0135 | 0.2863 → 0.2825 |
+| RetainedAuto | Text | 128 | 0.9098 → 0.9027 | 1.2625 → 1.2577 | 0.2815 → 0.2801 |
+| Legacy | Scroll | 128 | 0.6199 → 0.6232 | 0.9159 → 0.9183 | 0.0411 → 0.0401 |
+| RetainedAuto | Scroll | 128 | 1.0056 → 0.9964 | 1.4003 → 1.3862 | 0.0414 → 0.0403 |
+| Legacy | Local width | 128 | 0.7225 → 0.7101 | 1.0219 → 1.0133 | 0.2808 → 0.2797 |
+| RetainedAuto | Local width | 128 | 0.9219 → 0.9045 | 1.2744 → 1.2598 | 0.2831 → 0.2786 |
+| Legacy | Color | 512 | 0.8772 → 0.8622 | 1.1600 → 1.1570 | 0.0867 → 0.0816 |
+| RetainedAuto | Color | 512 | 1.3054 → 1.2869 | 1.6611 → 1.6324 | 0.0883 → 0.0808 |
+| Legacy | Text | 512 | 2.1178 → 2.0869 | 2.4312 → 2.5590 | 1.1875 → 1.1722 |
+| RetainedAuto | Text | 512 | 2.6210 → 2.6047 | 3.1505 → 3.1386 | 1.1790 → 1.1825 |
+| Legacy | Scroll | 512 | 1.2239 → 1.1925 | 1.5680 → 1.5365 | 0.1644 → 0.1593 |
+| RetainedAuto | Scroll | 512 | 1.9588 → 1.9258 | 2.4297 → 2.4019 | 0.1644 → 0.1605 |
+| Legacy | Local width | 512 | 2.1010 → 2.0907 | 2.5321 → 2.4369 | 1.1728 → 1.1727 |
+| RetainedAuto | Local width | 512 | 2.6330 → 2.5961 | 3.1613 → 3.1254 | 1.1815 → 1.1705 |
 
-512 列場景的每幀工作量：
+Work per frame in the 512-row scene:
 
-| 更新 | dirty 觀察前→後（Legacy／RetainedAuto） | measure 呼叫前→後 | 重用量測 |
+| Update | Dirty observations before → after (Legacy/RetainedAuto) | Measure calls before → after | Reused measures |
 |---|---:|---:|---:|
-| 顏色 | 2050 → 530／514 | 0 → 0 | 0 |
-| 文字 | 2050 → 1539／1539 | 513 → 2 | 511 |
-| 捲動 | 2050 → 1025／1025 | 0 → 0 | 0 |
-| 局部寬度 | 2050 → 1539／1539 | 513 → 2 | 511 |
+| Color | 2050 → 530/514 | 0 → 0 | 0 |
+| Text | 2050 → 1539/1539 | 513 → 2 | 511 |
+| Scroll | 2050 → 1025/1025 | 0 → 0 | 0 |
+| Local width | 2050 → 1539/1539 | 513 → 2 | 511 |
 
-工作量下降明確，但完整 CPU 幀的變化僅約 -1.3%～+2.6%（正數為改善），GPU 完成 wall time 也沒有一致加速；這些小幅延遲差異可能包含量測雜訊。本批不宣稱整幀大幅加速。這個列表每幀仍有 513 個 place 呼叫、1025 個 box-model 讀取、2050 個 dirty-clear visits、1025 個 render-change observations；parent solver、placement、dirty 清除、property sync／paint 仍有整樹工作，並未完成端到端 O(變動節點) 更新。
+The work clearly went down, but the full CPU frame changed by only about -1.3% to +2.6% (positive is an improvement), and the GPU completion wall time did not get consistently faster either. These small latency differences may include measurement noise. This batch does not claim a large speedup of the full frame. This list still has 513 place calls, 1025 box-model reads, 2050 dirty-clear visits and 1025 render-change observations per frame. The parent solver, placement, dirty clearing, property sync and paint still do whole-tree work, so updates are not yet O(changed nodes) end to end.
 
-### 驗證與限制
+### Verification and limits
 
-- Workspace lib／bins all-features：1,911 通過、102 ignored；E 新增 10 項測試，覆蓋 unknown/shared host、dirty 消耗、journal 保留、搬移／移除、不一致連結、panic 還原、revision 飽和、局部文字、顏色、百分比尺寸與字型。
-- Native workspace all-targets／all-features，以及 examples wasm32 all-features：均為 0 warnings、0 errors。
-- 完整幀基準：16 組場景 × 80 幀 × 2 版本 × 5 輪 = 12,800 個實際 GPU 幀；四種更新均改變畫面。各版本內 Legacy／RetainedAuto 像素一致，另保存 32 份輸出，修改前後逐位元組相同。
-- `retained_controls`：15 controls × 2 modes × 2 DPR × 9 幀 = 540 幀通過。
-- 實際 GPU `native_single_viewport_text_area_caret_selection_ime_{artifact,legacy}`：2 tests／48 幀通過；`native_text_area_ime_event_lifecycle_stays_retained`：1 test／132 幀通過，兩條 renderer 與 DPR=1／2 均執行。
-- 額外的密集 Flex 壓縮診斷仍失敗：128 列壓進 400px 高度時，Legacy／RetainedAuto 有 198,372 個 byte 不同。修改前與 E 版本都重現相同差異數；這不是 E 通過的 gate，也沒有修正或豁免。用 `RFGUI_BENCH_FLEX=1 RFGUI_BENCH_SAMPLES=2` 執行上述基準可重現，會回傳失敗。正式比較用可捲動的 Flow 列表。
+- Workspace lib/bins all-features: 1,911 passed, 102 ignored. E added 10 tests, covering unknown/shared hosts, dirty consumption, journal retention, moves and removals, inconsistent links, panic recovery, revision saturation, local text, color, percentage sizes and fonts.
+- Native workspace all-targets/all-features, and examples wasm32 all-features: both 0 warnings, 0 errors.
+- Full-frame benchmark: 16 scene groups × 80 frames × 2 versions × 5 rounds = 12,800 real GPU frames. All four updates change the picture. Within each version, the pixels of Legacy and RetainedAuto match. In addition, 32 outputs were saved, and they are byte-for-byte identical before and after the change.
+- `retained_controls`: 15 controls × 2 modes × 2 DPR × 9 frames = 540 frames passed.
+- On a real GPU, `native_single_viewport_text_area_caret_selection_ime_{artifact,legacy}`: 2 tests, 48 frames passed; `native_text_area_ime_event_lifecycle_stays_retained`: 1 test, 132 frames passed. Both renderers and DPR=1/2 were run.
+- An extra diagnostic of dense Flex shrinking still fails: with 128 rows squeezed into a height of 400px, Legacy and RetainedAuto differ in 198,372 bytes. The version before the change and the E version both reproduce the same count. This is not a gate that E passed, and it was neither fixed nor waived. Run the benchmark above with `RFGUI_BENCH_FLEX=1 RFGUI_BENCH_SAMPLES=2` to reproduce it, and it reports a failure. The formal comparison uses a scrollable Flow list.
 
-本機證據：`/tmp/rfgui-e-comparison.json`、`/tmp/rfgui-e-{before,after}-round-{0..4}.log`、`/tmp/rfgui-e-{before,after}-pixels/`、`/tmp/rfgui-e-workspace-final.log`、`/tmp/rfgui-e-{native,wasm}-check.log`、`/tmp/rfgui-e-gpu-{controls,textarea,ime}.log`、`/tmp/rfgui-e-{before,after}-flex.log`。這些路徑是本次本機產物，不是版本庫中的固定 benchmark 結果。
+Local evidence: `/tmp/rfgui-e-comparison.json`, `/tmp/rfgui-e-{before,after}-round-{0..4}.log`, `/tmp/rfgui-e-{before,after}-pixels/`, `/tmp/rfgui-e-workspace-final.log`, `/tmp/rfgui-e-{native,wasm}-check.log`, `/tmp/rfgui-e-gpu-{controls,textarea,ime}.log`, `/tmp/rfgui-e-{before,after}-flex.log`. These paths are local output of this round, not fixed benchmark results in the repository.
 
-## F0：失效原因與細項成本（2026-09-20）
+## F0: causes of invalidation and detailed costs (2026-09-20)
 
-F0 已完成觀測與定位；本批沒有改變 layout 重用條件、dirty 傳播、renderer selector 或 cache authority。此節為 F1 實作前的紀錄；F1 結果見下節。診斷資料由實際 measure／place／IFC／同步入口產生，候選數不當成成功重用數。
+F0 finished the observation and the diagnosis. This batch did not change the layout reuse conditions, dirty propagation, the renderer selector or cache authority. This section is the record from before F1 was implemented; see the next section for the results of F1. The diagnostic data comes from the actual measure, place, IFC and sync entry points, and candidate counts are not treated as successful reuse.
 
-### 入口與數字語意
+### Entry point and what the numbers mean
 
-`renderer-test-support` 提供 `Viewport::set_renderer_diagnostics_for_test(true)`；成功離屏幀的 `RendererTestFrame::diagnostics` 包含：
+`renderer-test-support` provides `Viewport::set_renderer_diagnostics_for_test(true)`. The `RendererTestFrame::diagnostics` of a successful offscreen frame contains:
 
-- `phases_ms`：measure、place、box models 等包含子工作的區間。
-- `exclusive_ms`：沿用 layout 計時堆疊，扣除已觀測子 scope，拆出 axis solver、IFC 收集／candidate／geometry／install、dirty clear、property sync、generation sync、change capture 等工作。
-- `counts`：實際尺寸重新指派、placement 返回／執行、dirty 與輸入變更原因、IFC plan 重建原因，以及既有 property／generation／recording／planning 重用數。
+- `phases_ms`: intervals such as measure, place and box models, including their nested work.
+- `exclusive_ms`: uses the layout timing stack and subtracts observed child scopes, to separate the axis solver, IFC collection/candidate/geometry/install, dirty clear, property sync, generation sync, change capture and other work.
+- `counts`: actual size reassignments, placement returns and executions, the reasons for dirty and input changes, the reasons for rebuilding an IFC plan, and the existing reuse counts of property, generation, recording and planning.
 
-預設關閉，逐節點 scope 不讀時鐘、不建立診斷輸出向量，仍有啟用判斷成本。啟用狀態由 scope 還原，包含 panic 路徑。原本 measure 完成後才重設 layout profile，會丟失 measure 原因；現改為 layout pass 開始時重設，box models 完成後取出，保留當 pass 的資料，避免下一 pass 沿用。
+It is off by default. The per-node scopes then do not read the clock and do not build the diagnostic output vectors, but the enabled check still costs something. The scope restores the enabled state, including on the panic path. The layout profile used to be reset after measure finished, which lost the measure reasons. It is now reset when a layout pass starts and taken out after box models finish. This keeps the data of the current pass and stops the next pass from inheriting it.
 
-包含子工作的區間與 exclusive 明細不能相加；各欄 p50 也不能相加當成某幀的總時間。未包 scope 的程式與部分觀測成本仍未歸屬。`axis_solve` 是求解函式扣除已觀測子 scope 後的時間，不是純數學運算時間。placement／IFC 原因可能重疊；`assignment_dirty_previously_clean` 只看該節點自己的 placement／paint flags，不保證子孫乾淨。`assignment_dirty_same_placed_size` 是逐軸 bitwise 相等的觀察，不能直接當作 transition、百分比尺寸或 IFC 內容可重用的證明。
+Intervals that include nested work cannot be added to the exclusive details, and the p50 values of the fields cannot be added up as the total time of a frame. Code outside any scope and part of the observation cost are still unattributed. `axis_solve` is the time of the solver function minus observed child scopes, not pure math time. Placement and IFC reasons may overlap. `assignment_dirty_previously_clean` only looks at the node's own placement/paint flags and does not guarantee that its descendants are clean. `assignment_dirty_same_placed_size` observes bitwise equality per axis. It cannot be used directly as proof that a transition, a percentage size or IFC content is reusable.
 
-`ifc_measure_full` 表示重新建立幾何／plan，不能解讀成文字重新 shaping。`ifc_candidate_calls` 包含 cache lookup 與 package distribution；`ifc_candidate_rebuilt` 才是該 candidate 的底層 IFC context cache miss。此次 benchmark 在兩個值之間切換，暖機後兩者均已快取，因此不能推論首次輸入新字串的 shaping 成本。
+`ifc_measure_full` means that the geometry/plan was built again. It must not be read as text being shaped again. `ifc_candidate_calls` includes cache lookup and package distribution. Only `ifc_candidate_rebuilt` is a miss of the underlying IFC context cache for that candidate. This benchmark switches between two values, and both are cached after warm-up, so it says nothing about the shaping cost of a string entered for the first time.
 
-重現：
+To reproduce:
 
 ```sh
 RFGUI_BENCH_DIAGNOSTICS=1 RFGUI_BENCH_IDLE=1 RFGUI_BENCH_SAMPLES=60 \
@@ -171,140 +171,140 @@ RFGUI_BENCH_DIAGNOSTICS=1 RFGUI_BENCH_IDLE=1 RFGUI_BENCH_SAMPLES=60 \
   -- --ignored --nocapture --test-threads=1
 ```
 
-關閉診斷時移除 `RFGUI_BENCH_DIAGNOSTICS`，不要設成 `0`（此開關看變數是否存在）。`RFGUI_BENCH_IDLE=1` 新增「state 仍切換、但輸出 RSX 不變」場景，不等於 host 完全休眠。既有 `RFGUI_PROFILE_PAINT=1` 可另外列出 retained build 細項，應獨立執行，不能把印出逐幀資料的時間用作正式效能基準。
+To turn the diagnostics off, remove `RFGUI_BENCH_DIAGNOSTICS`. Do not set it to `0`, because the switch only checks whether the variable exists. `RFGUI_BENCH_IDLE=1` adds a scene where the state still toggles but the output RSX does not change, which is not the same as a fully idle host. The existing `RFGUI_PROFILE_PAINT=1` can additionally list the details of the retained build. Run it separately, and do not use timings taken while printing per-frame data as a formal performance baseline.
 
-### 已確認的失效傳播
+### Confirmed propagation of invalidation
 
-512 列 Flow 列表、局部文字或局部寬度更新：
+A 512-row Flow list, with a local text or local width update:
 
-1. 父層 measure 執行一次 axis solver；E 讓 511 個乾淨兄弟節點重用 measure 結果，但仍依原有語意清除 `layout_assigned_width/height`（`layout/measure.rs::measure_child_if_needed`、`element/layout_trait.rs::clear_measure_assignment`）。
-2. 父層 place 重新指派尺寸，512 次指派都與先前已放置尺寸相同；`set_layout_width/height` 比較的是已清空的 assignment Option，於是呼叫 `mark_place_dirty`。
-3. `element/impl_core.rs::mark_place_dirty` 同時標記 placement、paint、composite。511 個兄弟節點因此無法通過 IFC 的 paint-clean 檢查。
-4. `run_inline_ifc_root_after_place` 重建這 511 份原可沿用的 plan；加上有改動的列，每幀共有 512 次 candidate 更新與 IFC install。property sync 觀察整棵 1,025 節點，generation 觀察重用為零。
+1. The parent's measure runs the axis solver once. E lets the 511 clean siblings reuse their measure results, but still clears `layout_assigned_width/height`, as the existing semantics require (`layout/measure.rs::measure_child_if_needed`, `element/layout_trait.rs::clear_measure_assignment`).
+2. The parent's place assigns the sizes again. All 512 assignments equal the sizes already placed. `set_layout_width/height` compares against the assignment Option, which has been cleared, so it calls `mark_place_dirty`.
+3. `element/impl_core.rs::mark_place_dirty` marks placement, paint and composite together. The 511 siblings therefore fail the paint-clean check of the IFC.
+4. `run_inline_ifc_root_after_place` rebuilds these 511 plans, which could have been kept. With the changed row, that makes 512 candidate updates and IFC installs per frame. Property sync observes the whole tree of 1,025 nodes, and generation observation reuses nothing.
 
-這條路徑在 Legacy／RetainedAuto 都成立。E 已避免大部分 measure 呼叫，卻沒有解除後續 assignment bookkeeping 造成的 paint 失效。僅以「尺寸相等」跳過所有 dirty 仍不安全；文字、字型、paint、clip、transition、資源世代等有效性必須分別保留。
+This path holds for both Legacy and RetainedAuto. E already avoids most measure calls, but it does not remove the paint invalidation caused by the assignment bookkeeping that follows. Skipping all dirty marks just because the sizes are equal is still unsafe. The validity of text, font, paint, clip, transition, resource generation and so on must each be kept separately.
 
-512 列、RetainedAuto、每個測量幀的實際工作：
+Actual work per measured frame, 512 rows, RetainedAuto:
 
-| 更新 | measure 呼叫 | 實際執行 place | clean 返回 | 相同尺寸重新指派 | IFC install／沿用 plan | paint dirty 引起 plan 重建 | property 觀察／重用 |
+| Update | Measure calls | Place executed | Clean returns | Same-size reassignments | IFC installs/plans kept | Plan rebuilds caused by paint dirty | Property observed/reused |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 顏色 | 0 | 2 | 511 | 0 | 1／0 | 1 | 514／511 |
-| 文字 | 2 | 513 | 0 | 512 | 512／0 | 511 | 1025／0 |
-| 捲動 | 0 | 513 | 0 | 0 | 512／512 | 0 | 1025／0 |
-| 局部寬度 | 2 | 513 | 0 | 512 | 512／0 | 511 | 1025／0 |
-| 輸出不變 | 0 | 0 | 0 | 0 | 0／0 | 0 | 1／1024 |
+| Color | 0 | 2 | 511 | 0 | 1/0 | 1 | 514/511 |
+| Text | 2 | 513 | 0 | 512 | 512/0 | 511 | 1025/0 |
+| Scroll | 0 | 513 | 0 | 0 | 512/512 | 0 | 1025/0 |
+| Local width | 2 | 513 | 0 | 512 | 512/0 | 511 | 1025/0 |
+| Unchanged output | 0 | 0 | 0 | 0 | 0/0 | 0 | 1/1024 |
 
-所有活動場景都呼叫 513 次 place，但顏色場景有 511 次立即返回；因此不能把入口次數全當作重新配置。Flow 在既有 replay 的 layout 類型檢查即被排除，每幀 512 次；這是尚不支援的條件，不代表移除檢查便能安全重用。捲動確實改變 512 列的 placement 輸入，且已沿用全部 IFC plans；不可把這些工作都歸成無效重排。輸出不變時已有 root box-model 與 generation 重用，但仍有 1,025 次 dirty-clear visits、1,025 次 render-change observations。
+Every active scene calls place 513 times, but in the color scene 511 of those calls return immediately, so entry counts cannot all be treated as layout being done again. Flow is excluded by the layout type check of the existing replay, 512 times per frame. This is a condition that is not supported yet. It does not mean that removing the check would make reuse safe. Scrolling really does change the placement input of 512 rows, and it already keeps all IFC plans, so this work must not all be counted as useless relayout. When the output does not change, the root box-model and generation are already reused, but there are still 1,025 dirty-clear visits and 1,025 render-change observations.
 
-### 成本與量測負擔
+### Costs and measurement overhead
 
-Apple M5／Metal，同一 Cargo test profile（opt-level=1）。診斷 off／on 各三輪交錯執行；每組 20 暖機＋60 測量幀，128／512 列、五種更新、兩個 renderer，共 9,600 幀。量測期間沒有編譯或其他測試。以下數字是各輪 p50 的中位數。
+Apple M5/Metal, the same Cargo test profile (opt-level=1). Three rounds each with diagnostics off and on, interleaved. Each group has 20 warm-up and 60 measured frames, for 128/512 rows, five updates and two renderers, 9,600 frames in total. No compilation or other tests ran during measurement. The numbers below are the median of the per-round p50 values.
 
-512 列 RetainedAuto，關閉細項診斷的完整 CPU 幀／layout／property sync／render build：
+512 rows, RetainedAuto, detailed diagnostics off: full CPU frame, layout, property sync and render build:
 
-| 更新 | 完整 CPU ms | layout ms | property sync ms | build ms | 開啟診斷的整幀增幅 |
+| Update | Full CPU (ms) | Layout (ms) | Property sync (ms) | Build (ms) | Full-frame increase with diagnostics on |
 |---|---:|---:|---:|---:|---:|
-| 顏色 | 1.2381 | 0.0831 | 0.2312 | 0.4384 | 8.3% |
-| 文字 | 2.5500 | 1.1364 | 0.3634 | 0.5326 | 11.9% |
-| 捲動 | 1.8614 | 0.1564 | 0.3573 | 0.6741 | 12.9% |
-| 局部寬度 | 2.5515 | 1.1386 | 0.3643 | 0.5445 | 12.3% |
-| 輸出不變 | 0.4946 | 0.0047 | 0.0404 | 0.1503 | 6.2% |
+| Color | 1.2381 | 0.0831 | 0.2312 | 0.4384 | 8.3% |
+| Text | 2.5500 | 1.1364 | 0.3634 | 0.5326 | 11.9% |
+| Scroll | 1.8614 | 0.1564 | 0.3573 | 0.6741 | 12.9% |
+| Local width | 2.5515 | 1.1386 | 0.3643 | 0.5445 | 12.3% |
+| Unchanged output | 0.4946 | 0.0047 | 0.0404 | 0.1503 | 6.2% |
 
-診斷開啟時，文字場景的 axis solver exclusive 約 0.0049 ms，IFC candidate／geometry／install exclusive 分別約 0.3146／0.3756／0.2669 ms。主要改善機會是避免無效 IFC plan 工作；不能依入口名稱把 1.1 ms layout 全歸給 solver。計時介入會增加成本，這些細項只用於定位，F1 加速比須在診斷關閉時重新量測。
+With diagnostics on, the exclusive time of the axis solver in the text scene is about 0.0049 ms. IFC candidate/geometry/install take about 0.3146/0.3756/0.2669 ms exclusive. The main opportunity is to avoid useless IFC plan work. The 1.1 ms of layout must not all be attributed to the solver because of the name of an entry point. Timing itself adds cost, so these details are only for locating the problem. The speedup of F1 must be measured again with diagnostics off.
 
-獨立的 paint-detail run（1,600 幀）顯示 512 列 RetainedAuto 的顏色／捲動場景仍花費時間於 `subtree_recording_key`（約 0.1000／0.1312 ms）、`walk_manifest`（約 0.0993／0.1081 ms）及 recording context／capability 觀察。輸出不變時 `walk_manifest` 約 0.0732 ms。這些是開啟 paint profiler 的 exclusive 數據，支持後續分析記錄與觀察遍歷，不證明整幀 raster 或 GPU 時間相同。
+A separate paint-detail run (1,600 frames) shows that in the color/scroll scenes with 512 rows, RetainedAuto still spends time in `subtree_recording_key` (about 0.1000/0.1312 ms), `walk_manifest` (about 0.0993/0.1081 ms), and observation of the recording context/capability. When the output does not change, `walk_manifest` takes about 0.0732 ms. These are exclusive numbers with the paint profiler on. They support a later analysis of the recording and observation walks. They do not prove that full-frame raster or GPU time is the same.
 
-另外以 E binary／F0 診斷關閉的 binary，各三輪交錯比較原本四種更新（7,680 幀）。16 組場景的 CPU p50 差異為 −0.79%～+1.83%，全部工作量相同；目前沒有顯著加速或退化的證據，也不宣稱觀測成本為零。
+In addition, the E binary and the F0 binary with diagnostics off were compared on the original four updates, three interleaved rounds each (7,680 frames). The CPU p50 of the 16 scene groups differs by −0.79% to +1.83%, and all work counts are the same. There is currently no evidence of a significant speedup or regression, and this does not claim that observation costs nothing.
 
-### F1 範圍與驗收
+### Scope and acceptance of F1
 
-F1 優先處理 assignment 的暫存清除／回填與實際 layout 輸出變更的區分，避免無變動兄弟節點被擴大標成 paint dirty；保留所有真正內容、資源與幾何變更的失效路徑。先不擴大為全面 Flow placement replay、renderer 重寫或新一層 cache。
+F1 first separates the temporary clearing and refilling of assignments from real changes of layout output, so that unchanged siblings are not marked paint dirty as well. It keeps every invalidation path for real changes of content, resources and geometry. It does not yet grow into a full Flow placement replay, a renderer rewrite or a new layer of cache.
 
-- 在上述局部文字／尺寸場景，讓 511 個無變動兄弟的 IFC plan 確實重用，並量到 property／generation 觀察縮減；只減少 measure 呼叫不算完成。
-- 同時驗證首次新字串、換行／內在高度改變、父尺寸／百分比／字型變更、Flex／Flow 軸向與 gap、transition、clip／scroll、插入刪除，以及資源更新。相同尺寸不能掩蓋真正的 paint dirty；未知 host 保留保守路徑。
-- 比對 Legacy／RetainedAuto 畫面，重跑 TextArea／IME／caret 及既有 controls。效能使用診斷關閉、交錯多輪的完整幀；逐幀觀測與 GPU 完成 wall time 分別報告。
-- F1 後才依剩餘成本安排 F2 的 box models、dirty clear、journal／property 局部化，以及 retained recording 遍歷。密集 Flex 壓縮的既有像素差異仍另案處理，不放寬或豁免。
+- In the local text/size scenes above, the IFC plans of the 511 unchanged siblings must really be reused, and the reduction of property/generation observation must be measured. Reducing only the measure calls does not count as done.
+- Also verify new strings entered for the first time, changes of line wrapping/intrinsic height, changes of parent size/percentage/font, Flex/Flow axis direction and gap, transition, clip/scroll, insertion and deletion, and resource updates. An equal size must not hide a real paint dirty. Unknown hosts keep the conservative path.
+- Compare the pictures of Legacy and RetainedAuto, and rerun TextArea/IME/caret and the existing controls. Performance uses full frames with diagnostics off, over several interleaved rounds. Per-frame observations and GPU completion wall time are reported separately.
+- Only after F1, plan F2 by the remaining costs: box models, dirty clear, local journal/property work, and the retained recording walk. The existing pixel difference of dense Flex shrinking is still handled separately, and is neither relaxed nor waived.
 
-### F0 驗證
+### F0 verification
 
-- Workspace lib／bins all-features：1,914 通過、102 ignored，新增三項診斷測試（disabled path、巢狀 scope panic 還原、跨 pass 重設與 measure 原因保留）。新字串 cache miss 也有實際斷言，不以暖機後 miss=0 取代驗證。
-- Native workspace all-targets／all-features、examples wasm32 all-features：0 warnings、0 errors。
-- 三輪診斷 off／on：60 組成對場景的既有工作量計數全部相同，40 份保存畫面逐位元組一致；32 份既有 E 輸出與 F0 也逐位元組一致。各 run 內均檢查 Legacy／RetainedAuto 像素一致，活動場景確實改變畫面，輸出不變場景確實不變。
-- 這次沒有重跑上節 E 的 540 controls／180 TextArea、IME 幀，也沒有宣稱全部 ignored GPU 測試已通過。
+- Workspace lib/bins all-features: 1,914 passed, 102 ignored. Three diagnostic tests were added (the disabled path, recovery of nested scopes after a panic, and the reset across passes with measure reasons kept). Cache misses for new strings are also asserted for real, and miss=0 after warm-up is not used in place of that check.
+- Native workspace all-targets/all-features, and examples wasm32 all-features: 0 warnings, 0 errors.
+- Three rounds with diagnostics off/on: the existing work counts of the 60 paired scenes are all the same, and the 40 saved pictures match byte for byte. The 32 existing E outputs also match F0 byte for byte. Every run checked that the pixels of Legacy and RetainedAuto match, that the active scenes really change the picture, and that the scene with unchanged output really does not change.
+- This time the 540 controls frames and 180 TextArea/IME frames of section E were not rerun, and this does not claim that all ignored GPU tests passed.
 
-本機證據：`/tmp/rfgui-f0-comparison.json`、`/tmp/rfgui-f0-default-comparison.json`、`/tmp/rfgui-f0-{off,on}-round-{0..2}.log`、`/tmp/rfgui-f0-{off,on}-pixels/`、`/tmp/rfgui-f0-default-{e,f0}-{0..2}.log`、`/tmp/rfgui-f0-paint-detail.log`、`/tmp/rfgui-f0-workspace.log`、`/tmp/rfgui-f0-{native,wasm}-check.log`、`/tmp/rfgui-f0-profile-final.log`。本批保留 A～E 未提交更動，尚未 commit。
+Local evidence: `/tmp/rfgui-f0-comparison.json`, `/tmp/rfgui-f0-default-comparison.json`, `/tmp/rfgui-f0-{off,on}-round-{0..2}.log`, `/tmp/rfgui-f0-{off,on}-pixels/`, `/tmp/rfgui-f0-default-{e,f0}-{0..2}.log`, `/tmp/rfgui-f0-paint-detail.log`, `/tmp/rfgui-f0-workspace.log`, `/tmp/rfgui-f0-{native,wasm}-check.log`, `/tmp/rfgui-f0-profile-final.log`. This batch keeps the uncommitted changes of A to E and is not committed yet.
 
-## F1：相同尺寸指派回填（2026-09-20）
+## F1: restoring same-size assignments (2026-09-20)
 
-F1 實作完成。基準為上述 F0 未提交工作樹；保留 A～F0 的修改，尚未 commit。本批沒有擴大 Flow placement replay，也沒有改 renderer authority、State 快照或加入依賴。
+The implementation of F1 is complete. Its baseline is the uncommitted F0 working tree above. It keeps the changes of A to F0 and is not committed yet. This batch does not extend Flow placement replay, does not change renderer authority or State snapshots, and adds no dependency.
 
-### 重用條件與失效邊界
+### Reuse conditions and invalidation limits
 
-`measure_child_if_needed` 通過原有 `can_reuse_measure_output`（proposal、自己的 layout dirty、子孫 layout dirty）後，原生 Element 清除 assignment 時暫存先前兩軸的 `Option<f32>`。只有已完成過 placement、沒有新的 layout／placement dirty、沒有 active layout transition runtime 的節點能建立這份紀錄。
+After `measure_child_if_needed` passes the existing `can_reuse_measure_output` (the proposal, its own layout dirty, and layout dirty in descendants), a native Element that clears its assignment keeps the previous `Option<f32>` of both axes for the moment. Only a node that has been placed before, has no new layout/placement dirty, and has no active layout transition runtime can make this record.
 
-父層一般 axis placement 算好 main size 與 stretch 條件後，先比較「接下來兩軸會持有的 assignment」與先前紀錄。兩軸包含 `None`／`Some` 都必須 bitwise 相同；成功才回填 assignment，接下來原有 setters 看到值未變，便不會額外呼叫 `mark_place_dirty`。原有 paint dirty 完整保留，offset、clip、IFC、子孫 dirty 與 placement 入口仍照常檢查。
+Once the parent's ordinary axis placement has computed the main size and the stretch condition, it first compares the assignment both axes are about to hold with the earlier record. Both axes must be bitwise equal, including `None`/`Some`. Only then is the assignment restored. The existing setters that follow see an unchanged value and do not make an extra call to `mark_place_dirty`. Existing paint dirty is fully kept. Offset, clip, IFC, descendant dirty and the placement entry are still checked as usual.
 
-紀錄只可消耗一次。實際 measure、一般 place 或既有 Flex replay 都會丟棄它；新的 layout／placement dirty 或 transition runtime 會拒絕回填。取消 cross stretch、換軸、不同尺寸都回到原本 setter 失效路徑。未知 host 不建立紀錄。這份紀錄只描述量測時暫時移除的指派來源，不是新的幾何或 paint cache。
+The record can be used only once. An actual measure, an ordinary place or the existing Flex replay discards it. New layout/placement dirty or a transition runtime refuses the restore. Removing cross stretch, switching axes and different sizes all go back to the original invalidation path of the setters. Unknown hosts do not make a record. The record only describes where an assignment that measure removed for the moment came from. It is not a new geometry or paint cache.
 
-新增 `assignment_restores` 計數；其意義是成功回填一個節點的完整兩軸指派，不是跳過整個子樹繪製。未變動兄弟會在原有 place early-return 保留 IFC plan，不會增加 `inline_ifc_root_install_reuse_calls`，因為根本不需再次進入 install。
+The new count `assignment_restores` means that the complete two-axis assignment of one node was restored. It does not mean that painting of the whole subtree was skipped. Unchanged siblings keep their IFC plan at the existing early return of place. They do not increase `inline_ifc_root_install_reuse_calls`, because they never need to enter install again.
 
-512 列、局部文字／局部寬度更新，每個測量幀的工作量：
+Work per measured frame, 512 rows, local text/local width update:
 
-| 工作 | F0 | F1 |
+| Work | F0 | F1 |
 |---|---:|---:|
-| measure 呼叫／重用 | 2／511 | 2／511 |
-| assignment 成功回填 | 0 | 511 |
-| assignment 新增 dirty | 512 | 1 |
-| place 入口呼叫 | 513 | 513 |
-| 實際執行 place／clean 返回 | 513／0 | 2／511 |
-| IFC candidate／install | 512／512 | 1／1 |
-| 兄弟節點因 paint dirty 重建 plan | 511 | 0 |
-| RetainedAuto property 觀察／重用 | 1025／0 | 514／511 |
-| RetainedAuto generation 觀察重用 | 0 | 511 |
-| Legacy property 觀察／重用 | 1025／0 | 530／495 |
-| Legacy generation 觀察重用 | 0 | 495 |
+| Measure calls/reuses | 2/511 | 2/511 |
+| Assignments restored | 0 | 511 |
+| New dirty from assignment | 512 | 1 |
+| Place entry calls | 513 | 513 |
+| Place executed/clean returns | 513/0 | 2/511 |
+| IFC candidates/installs | 512/512 | 1/1 |
+| Sibling plans rebuilt because of paint dirty | 511 | 0 |
+| RetainedAuto property observed/reused | 1025/0 | 514/511 |
+| RetainedAuto generation observations reused | 0 | 511 |
+| Legacy property observed/reused | 1025/0 | 530/495 |
+| Legacy generation observations reused | 0 | 495 |
 
-仍有全樹工作：每幀 1,025 次 box-model reads、2,050 次 dirty-clear visits、1,025 次 render-change observations。F1 不宣稱更新已變成端到端 O(變動節點)。
+There is still whole-tree work: 1,025 box-model reads, 2,050 dirty-clear visits and 1,025 render-change observations per frame. F1 does not claim that updates are now O(changed nodes) end to end.
 
-### 完整幀比較
+### Full-frame comparison
 
-Apple M5／Metal、Cargo test profile（opt-level=1），F0／F1 各五輪交錯執行，細項診斷與 paint profiler 關閉，量測期間沒有編譯或其他測試。128／512 列 × 五種更新 × 兩種 renderer，每組 20 暖機＋60 測量幀，共 16,000 GPU 幀。以下為每輪 p50 的中位數；CPU 包含 State 更新、build、layout、render、submit 與離屏測試成本，completed 另等待 GPU 完成，皆不是 GPU timestamp 或視窗 present。
+Apple M5/Metal, Cargo test profile (opt-level=1). F0 and F1 each ran five interleaved rounds with detailed diagnostics and the paint profiler off, and no compilation or other tests ran during measurement. 128/512 rows × five updates × two renderers, with 20 warm-up and 60 measured frames per group, 16,000 GPU frames in total. The numbers below are the median of the per-round p50 values. CPU includes the State update, build, layout, render, submit and the cost of the offscreen test. Completed also waits for the GPU to finish. Neither is a GPU timestamp or a window present.
 
-| Renderer | 更新 | 列數 | CPU F0→F1 ms | CPU 降幅 | GPU 完成 wall F0→F1 ms | layout F0→F1 ms |
+| Renderer | Update | Rows | CPU F0 → F1 (ms) | CPU reduction | GPU completion wall F0 → F1 (ms) | Layout F0 → F1 (ms) |
 |---|---|---:|---:|---:|---:|---:|
-| Legacy | 文字 | 128 | 0.7405 → 0.4505 | 39.2% | 1.0226 → 0.7304 | 0.2935 → 0.0360 |
-| RetainedAuto | 文字 | 128 | 0.9329 → 0.6080 | 34.8% | 1.2541 → 0.9157 | 0.2954 → 0.0359 |
-| Legacy | 局部寬度 | 128 | 0.7394 → 0.4487 | 39.3% | 1.0197 → 0.7295 | 0.2920 → 0.0345 |
-| RetainedAuto | 局部寬度 | 128 | 0.9400 → 0.6190 | 34.2% | 1.2576 → 0.9242 | 0.2951 → 0.0344 |
-| Legacy | 文字 | 512 | 2.1209 → 0.9117 | 57.0% | 2.5926 → 1.1762 | 1.1935 → 0.1162 |
-| RetainedAuto | 文字 | 512 | 2.6736 → 1.3520 | 49.4% | 3.2011 → 1.6867 | 1.2029 → 0.1179 |
-| Legacy | 局部寬度 | 512 | 2.1206 → 0.9135 | 56.9% | 2.4359 → 1.1815 | 1.1894 → 0.1162 |
-| RetainedAuto | 局部寬度 | 512 | 2.6914 → 1.3576 | 49.6% | 3.2237 → 1.6909 | 1.2059 → 0.1170 |
+| Legacy | Text | 128 | 0.7405 → 0.4505 | 39.2% | 1.0226 → 0.7304 | 0.2935 → 0.0360 |
+| RetainedAuto | Text | 128 | 0.9329 → 0.6080 | 34.8% | 1.2541 → 0.9157 | 0.2954 → 0.0359 |
+| Legacy | Local width | 128 | 0.7394 → 0.4487 | 39.3% | 1.0197 → 0.7295 | 0.2920 → 0.0345 |
+| RetainedAuto | Local width | 128 | 0.9400 → 0.6190 | 34.2% | 1.2576 → 0.9242 | 0.2951 → 0.0344 |
+| Legacy | Text | 512 | 2.1209 → 0.9117 | 57.0% | 2.5926 → 1.1762 | 1.1935 → 0.1162 |
+| RetainedAuto | Text | 512 | 2.6736 → 1.3520 | 49.4% | 3.2011 → 1.6867 | 1.2029 → 0.1179 |
+| Legacy | Local width | 512 | 2.1206 → 0.9135 | 56.9% | 2.4359 → 1.1815 | 1.1894 → 0.1162 |
+| RetainedAuto | Local width | 512 | 2.6914 → 1.3576 | 49.6% | 3.2237 → 1.6909 | 1.2059 → 0.1170 |
 
-顏色、捲動、輸出不變場景的 CPU 變化約 −1.1%～+1.0%（耗時增減），未見明顯改變。512 列 RetainedAuto 文字場景的 property sync 約 0.3687 → 0.2483 ms、build 約 0.5759 → 0.4723 ms；兄弟 paint 失效減少，也縮小後續同步工作。效益限於這些列表場景，首次新文字 shaping 成本不由暖機後兩值切換的 benchmark 代表。
+In the color, scroll and unchanged-output scenes, CPU time changed by about −1.1% to +1.0% (change in time taken), with no clear difference. In the text scene with 512 rows on RetainedAuto, property sync went from about 0.3687 to 0.2483 ms, and build from about 0.5759 to 0.4723 ms. Less paint invalidation of siblings also reduces the sync work that follows. The benefit is limited to these list scenes. A benchmark that switches between two values after warm-up does not represent the shaping cost of text that is new.
 
-### 驗證與仍未通過的診斷
+### Verification, and diagnostics that still fail
 
-- Workspace lib／bins all-features：1,919 通過、102 ignored。新增五項單元回歸，包含完整指派比對、取消 stretch／換軸／尺寸改變、保留 paint dirty、transition／新 layout dirty、重複 measure 及一次性紀錄，以及真正新字串只重建變動列的 IFC。
-- Native workspace all-targets／all-features、examples wasm32 all-features：0 warnings、0 errors。
-- 正式 benchmark 每個 run 都檢查 Legacy／RetainedAuto 像素一致；保存的 40 份 F0／F1 輸出逐位元組相同。另有一輪 1,600 幀細項診斷確認上述工作量，這一輪不算入效能比較。
-- 新增 `layout_assignment_regression::incremental_assignment_matches_cold_geometry_and_pixels` 實際通過 896 GPU 幀：Flow／Flex × row／column，DPR=1／2，七種更新（新文字、換行與內在高度、父尺寸與百分比、字型、paint、插入刪除、stretch 切換），每個步驟分別確認 Legacy／RetainedAuto 的增量畫面與該 renderer 全新建立的畫面逐位元組一致。這項驗證不代表兩個 renderer 在全部額外場景互相一致。
-- `retained_controls`：540 幀通過；TextArea caret／selection／IME：48 幀通過；IME lifecycle：132 幀通過。既有資源 slot／unknown host／transition 回歸也包含在 workspace 單元測試中；本批未增加異步資源 GPU 測試。
-- 新增獨立 `intrinsic_assignment_renderer_parity` 診斷仍失敗：Flow row、auto intrinsic width、stretch，第一個畫面在 DPR=1 有 352 bytes 不同。從 F0 原始檔建立的獨立命名測試 binary 也在相同初始場景得到 352 bytes；此時尚未發生 assignment 回填。測試保留實際失敗，沒有忽略差異、容忍門檻或 renderer fallback 豁免。
-- 既有密集 Flex 診斷也重新執行：F0／F1 均為 198,372 bytes 不同。上述兩項是 renderer parity 的未解問題，不列入通過數；F1 並未完成所有 renderer parity 驗收。
+- Workspace lib/bins all-features: 1,919 passed, 102 ignored. Five unit regressions were added. They cover comparison of the complete assignment, removing stretch/switching axes/changing size, keeping paint dirty, transition/new layout dirty, repeated measure and the single-use record, and that a really new string rebuilds the IFC of only the changed row.
+- Native workspace all-targets/all-features, and examples wasm32 all-features: 0 warnings, 0 errors.
+- Every run of the formal benchmark checks that the pixels of Legacy and RetainedAuto match. The 40 saved F0/F1 outputs are byte-for-byte identical. A separate round of 1,600 frames with detailed diagnostics confirmed the work counts above. That round is not part of the performance comparison.
+- The new `layout_assignment_regression::incremental_assignment_matches_cold_geometry_and_pixels` actually ran and passed 896 GPU frames: Flow/Flex × row/column, DPR=1/2, and seven updates (new text, line wrapping and intrinsic height, parent size and percentage, font, paint, insertion and deletion, and toggling stretch). Each step confirms, separately for Legacy and RetainedAuto, that the incremental picture matches byte for byte a picture built from scratch by the same renderer. This does not mean that the two renderers match each other in all the extra scenes.
+- `retained_controls`: 540 frames passed. TextArea caret/selection/IME: 48 frames passed. IME lifecycle: 132 frames passed. The existing resource slot/unknown host/transition regressions are also part of the workspace unit tests. This batch added no GPU tests for asynchronous resources.
+- The new separate diagnostic `intrinsic_assignment_renderer_parity` still fails: with Flow row, auto intrinsic width and stretch, the first picture differs in 352 bytes at DPR=1. A separately named test binary built from the original F0 files also gives 352 bytes in the same initial scene, and at that point no assignment restore has happened yet. The test keeps the real failure. It does not ignore the difference, set a tolerance, or waive it through a renderer fallback.
+- The existing dense Flex diagnostic was also rerun: F0 and F1 both differ in 198,372 bytes. These two items are unsolved renderer parity problems and are not counted as passed. F1 did not complete all renderer parity acceptance.
 
-重現新增驗證：
+To reproduce the added verification:
 
 ```sh
 cargo test -p rfgui --test layout_assignment_regression --features renderer-test-support \
   incremental_assignment_matches_cold_geometry_and_pixels -- --ignored --nocapture --test-threads=1
-# 目前會失敗的獨立 renderer parity 診斷：
+# Separate renderer parity diagnostic that currently fails:
 cargo test -p rfgui --test layout_assignment_regression --features renderer-test-support \
   intrinsic_assignment_renderer_parity -- --ignored --nocapture --test-threads=1
 ```
 
-後續（2026-10-11）：上述兩項 renderer parity 差異都不再重現。`intrinsic_assignment_renderer_parity` 896 幀逐位元組一致；密集 Flex 的 color、text、size 也逐位元組一致，剩下的失敗只是列被壓到捲動或改字都不改變像素。準備 Legacy 退場時刪除了這個診斷，上面第二個指令已無法執行。
+Follow-up (2026-10-11): neither of the two renderer parity differences above reproduces any more. The 896 frames of `intrinsic_assignment_renderer_parity` match byte for byte. The color, text and size cases of dense Flex also match byte for byte. The only failures left are because the rows are squeezed so far that scrolling or changing the text does not change any pixel. This diagnostic was deleted while preparing to retire Legacy, so the second command above can no longer be run.
 
-下一步維持 F2 的 box models、dirty clear、journal／property 局部化，但應依 F1 後剩餘成本選第一個窄範圍；兩項 renderer parity 問題另案修正，不把它們當成已驗收。F1 不延伸為這些後續更動。
+The next step is still F2, with box models, dirty clear and local journal/property work, but its first narrow scope should be chosen by the costs that remain after F1. The two renderer parity problems are fixed separately and are not treated as accepted. F1 does not extend into these later changes.
 
-本機證據：`/tmp/rfgui-f1-comparison.json`、`/tmp/rfgui-f1-{before,after}-round-{0..4}.log`、`/tmp/rfgui-f1-{before,after}-pixels/`、`/tmp/rfgui-f1-diagnostics.log`、`/tmp/rfgui-f1-cold-regression.log`、`/tmp/rfgui-f1-gpu-{controls,textarea,ime}.log`、`/tmp/rfgui-f1-{reference,intrinsic}-parity.log`、`/tmp/rfgui-f1-reference-unique-build.{jsonl,log}`、`/tmp/rfgui-f1-{before,after}-flex.log`、`/tmp/rfgui-f1-workspace-final.log`、`/tmp/rfgui-f1-{native,wasm}-check-final.log`。
+Local evidence: `/tmp/rfgui-f1-comparison.json`, `/tmp/rfgui-f1-{before,after}-round-{0..4}.log`, `/tmp/rfgui-f1-{before,after}-pixels/`, `/tmp/rfgui-f1-diagnostics.log`, `/tmp/rfgui-f1-cold-regression.log`, `/tmp/rfgui-f1-gpu-{controls,textarea,ime}.log`, `/tmp/rfgui-f1-{reference,intrinsic}-parity.log`, `/tmp/rfgui-f1-reference-unique-build.{jsonl,log}`, `/tmp/rfgui-f1-{before,after}-flex.log`, `/tmp/rfgui-f1-workspace-final.log`, `/tmp/rfgui-f1-{native,wasm}-check-final.log`.

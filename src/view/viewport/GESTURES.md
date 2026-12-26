@@ -1,24 +1,24 @@
-# F12 手勢與觸控
+# F12 Gestures and touch
 
-## F12.1 輸入架構審查
+## F12.1 Review of the input architecture
 
-以 `e6b42535` 為基準。原生與 Web runner 原本只轉送第一指。舊的 `PlatformPointerEvent` 需要 host 另外設定游標和按鍵狀態。各 Viewport 雖然已互相隔離，同一個視窗內仍只有一份位置、捕捉、點擊候選和拖曳狀態。
+The baseline is `e6b42535`. The native and Web runners used to forward only the first finger. The old `PlatformPointerEvent` needs the host to set the cursor position and button state separately. Viewports were already isolated from each other, but within one window there was still only one position, one capture, one click candidate and one drag state.
 
-直接向平台入口送入交錯觸點後，曾觀察到觸點 2 的移動和放開送到觸點 1 的捕捉目標，觸點 1 隨後的取消被拒絕。另有兩個單指問題。TextArea 取消後，沒有按鍵的滑鼠移動仍會改變選取。拖曳取消時，來源收不到結束通知，而且 host 仍可取到尚未送出的拖曳要求。這些案例已收錄於[核心回歸測試](input/tests.rs)。
+When interleaved contacts were sent straight to the platform entry point, the move and release of contact 2 went to the capture target of contact 1, and the later cancel of contact 1 was rejected. There were also two single-finger problems. After a TextArea press was canceled, moving the mouse with no button held still changed the selection. When a drag was canceled, the source was not told that it had ended, and the host could still take a drag request that had not been sent yet. These cases are now in the [core regression tests](input/tests.rs).
 
-保留每個 Viewport 的 runtime、鍵盤焦點、IME 工作階段、Popup 與 Modal 邊界。多指狀態放在 [Viewport 的接觸路由](contacts.rs)。原生裝置識別碼與座標轉換留在 [rfgui-platform](../../../lib/rfgui-platform/src/winit_touch.rs)。
+Each Viewport keeps its own runtime, keyboard focus, IME session, and Popup and Modal boundaries. Multi-finger state lives in the [Viewport's contact routing](contacts.rs). Native device identifiers and coordinate conversion stay in [rfgui-platform](../../../lib/rfgui-platform/src/winit_touch.rs).
 
-## F12.2 直接接觸與相容性
+## F12.2 Direct contacts and compatibility
 
-### Host 入口
+### Host entry points
 
-- 每一筆 `PlatformContact` 透過 `Viewport::dispatch_platform_contact` 送入一次。它帶有邏輯座標、按鍵、壓力、`rfgui::time::Instant` 取樣時間和階段。回傳值表示序列是否被接受。不要對同一筆輸入再呼叫舊的 pointer dispatch 或自行合成點擊。
-- `ContactId` 由 host 指派的裝置編號、指標類型、指標 ID 組成，作用域限於單一 Viewport。從 Down 起到 Up 或 Cancel 為一次接觸，直到結束才可重用該 ID。壓力限制在 0 至 1，結束時歸零。重複開始、無對應開始的事件與失焦後的輸入都會被拒絕。若結束事件的座標無效，使用最後有效位置取消。
-- Web 將 winit 隨手指變化的 DeviceId 正規化為裝置 0，保留每指獨立的 pointer ID。所有接觸結束後，下一個 Down 才會成為主要觸點。若滑鼠按鍵已按住，runner 不接受一組新的直接接觸。觸控期間 `dispatch_app_pointer` 與 `dispatch_app_wheel` 不做事，避免重複派送相容事件。滑鼠多鍵、懸停及滾輪沿用舊入口。
-- 觸控板的縮放與旋轉由系統辨識，沒有接觸點。host 用 `dispatch_app_gesture` 送入，整段手勢都交給開始時指標下的元件，同樣觸發 `on_gesture` 的 `Pinch` 與 `Rotate`。目前只有 macOS 會送。瀏覽器與 Windows 把觸控板縮放當成按住 Ctrl 的滾輪。
-- 舊的 `dispatch_platform_pointer_event` 適用於單一指標來源。按下後由相同類型與 ID 的指標持有至最後一個按鍵放開或取消。使用多點輸入的 host 應直接傳入完整的 `PlatformContact`。
+- Send each `PlatformContact` once, through `Viewport::dispatch_platform_contact`. It carries logical coordinates, the button, the pressure, an `rfgui::time::Instant` sample time and the phase. The return value says whether the sequence was accepted. Do not call the old pointer dispatch for the same input, and do not synthesize a click yourself.
+- A `ContactId` is made of a device number assigned by the host, the pointer type and the pointer ID. It is scoped to a single Viewport. One contact lasts from Down to Up or Cancel, and its ID can be reused only after it ends. Pressure is clamped to 0 to 1 and is reset to zero when the contact ends. A repeated start, an event without a matching start, and input after the window loses focus are all rejected. If the ending event has invalid coordinates, the contact is canceled at its last valid position.
+- On the Web, winit's DeviceId changes with each finger. It is normalized to device 0, and each finger keeps its own pointer ID. Only after all contacts have ended does the next Down become the primary contact. While a mouse button is held, the runner does not accept a new set of direct contacts. During touch, `dispatch_app_pointer` and `dispatch_app_wheel` do nothing, so that compatibility events are not dispatched twice. Multiple mouse buttons, hover and the wheel keep using the old entry points.
+- Trackpad pinch and rotation are recognized by the system and have no contact points. The host sends them with `dispatch_app_gesture`. The whole gesture goes to the element that was under the pointer when it started, and triggers `Pinch` and `Rotate` of `on_gesture` like touch does. Only macOS sends these at present. Browsers and Windows report a trackpad pinch as the wheel with Ctrl held.
+- The old `dispatch_platform_pointer_event` is for a single pointer source. After a press, the pointer with the same type and ID owns the sequence until its last button is released or it is canceled. A host with multi-touch input should pass complete `PlatformContact` values instead.
 
-### 元件入口
+### Element entry points
 
 ```rust
 use rfgui::{
@@ -35,44 +35,44 @@ let surface = rsx! {
         }
         let id = event.sample.id;
         let position = event.local_position;
-        // 以 id 配對接觸。Up 或 Cancel 時結束該接觸的操作。
+        // Match contacts by id. End that contact's operation on Up or Cancel.
     }}/>
 };
 ```
 
-- 每一指按下時使用現有命中測試決定起始目標。事件沿輸入祖先冒泡，`sample.position` 是視窗座標，`local_position` 是目前接收者的座標。手指移出範圍後仍沿原目標傳送。祖先可在回呼中請求捕捉，後續事件改從該祖先開始。
-- `active_contact_count()` 查詢此視窗尚未結束的接觸數，`contact_capture(id)` 查詢該接觸的明確捕捉。舊的 `pointer_capture_node_id()` 只反映相容路徑。直接以結構字面值建立 `ElementPropSchema` 或 `InteractionProperties` 的呼叫端需補上 `on_contact`、`on_pointer_cancel` 和 `on_gesture`，`ElementPropSchema` 另需補 `on_wheel`，RSX 可省略。
-- 主要觸點預設會接續送出 `AppEvent::Pointer` 和原有的指標事件。需要自行處理輸入的元件在 Down 呼叫 `prevent_default()` 即可停用該接觸的相容序列，避免雙重啟動。停止冒泡僅限制這次事件的傳遞。次要觸點沒有預設點擊、拖曳或焦點變更。
-- Up 或 Cancel 只釋放該指。視窗失焦、重設與 Modal 切換會終止整組接觸，仍可互動的目標能收到取消。卸載、停用或失去輸入資格的節點退出路由，不會將舊序列改派給新節點。程式不得依賴已卸載節點再次收到回呼。收到 Down 的祖先若仍在原輸入範圍內，原始目標被回收時會收到一次 Cancel。相容捕捉與自訂平移的接收者仍存活時可以繼續操作。
-- host 偵測到遺失接觸序列時應呼叫 `cancel_platform_contacts()`，避免未結束的接觸繼續阻擋滑鼠。靜止按壓不設逾時。滑鼠離開畫布時使用 `pointer_left_viewport()` 清除懸停，真正的 Up 或 Cancel 才釋放拖曳選取。
-- 取消正在拖曳的主要指標時，仍可互動的來源會收到沒有 drop effect 的 DragEnd，尚未送出的平台拖曳要求會清除。host 若已取走要求，仍需自行結束系統拖曳。取消 TextArea 拖選會保留目前選取與鍵盤焦點。
+- When a finger goes down, the existing hit test decides its starting target. The event bubbles along the input ancestors. `sample.position` is in window coordinates, and `local_position` is in the coordinates of the current receiver. After the finger moves out of bounds, events still go to the original target. An ancestor can request capture in its callback, and later events then start from that ancestor.
+- `active_contact_count()` returns the number of contacts in this window that have not ended. `contact_capture(id)` returns the explicit capture of that contact. The old `pointer_capture_node_id()` reflects only the compatibility path. Callers that build `ElementPropSchema` or `InteractionProperties` as struct literals need to add `on_contact`, `on_pointer_cancel` and `on_gesture`. `ElementPropSchema` also needs `on_wheel`. RSX can leave them out.
+- By default, the primary contact also sends `AppEvent::Pointer` and the existing pointer events. An element that handles the input itself can call `prevent_default()` on Down to turn off the compatibility sequence for that contact, which avoids activating twice. Stopping propagation limits only the current event. Secondary contacts have no default click, drag or focus change.
+- Up or Cancel releases only that finger. Losing window focus, a reset or a Modal change ends the whole set of contacts, and targets that are still interactive receive a cancel. A node that is unmounted, disabled or no longer eligible for input leaves the routing, and the old sequence is not reassigned to a new node. Do not rely on an unmounted node getting another callback. If the original target is removed, an ancestor that received the Down and is still within the original input scope receives one Cancel. The receiver of a compatibility capture or a custom pan can continue as long as it is still alive.
+- When the host detects that a contact sequence was lost, it should call `cancel_platform_contacts()`, so that unfinished contacts do not keep blocking the mouse. A stationary press has no timeout. When the mouse leaves the canvas, use `pointer_left_viewport()` to clear hover. Only a real Up or Cancel releases a drag selection.
+- When the primary pointer is canceled during a drag, a source that is still interactive receives a DragEnd without a drop effect, and a platform drag request that has not been sent is cleared. If the host has already taken the request, it still has to end the system drag itself. Canceling a TextArea drag selection keeps the current selection and the keyboard focus.
 
-### 驗證
+### Verification
 
 ```sh
 cargo test --locked -p rfgui --lib -- view::viewport::input::tests:: --test-threads=1
 cargo test --locked -p rfgui-platform --lib -- winit_touch::tests:: --test-threads=1
 ```
 
-核心測試覆蓋不同裝置使用相同 ID、跨視窗隔離、父節點捕捉、失焦與失效清理。[轉接測試](../../../lib/rfgui-platform/src/winit_touch/tests.rs) 注入 winit 事件，檢查邏輯座標、主要觸點先離開以及次要接觸。這些測試沒有使用實體觸控面板。
+The core tests cover different devices using the same ID, isolation between windows, capture by a parent, loss of focus and cleanup of invalid contacts. The [adapter tests](../../../lib/rfgui-platform/src/winit_touch/tests.rs) inject winit events and check logical coordinates, the primary contact leaving first and secondary contacts. These tests do not use a physical touch panel.
 
-### 2026-12-17 驗收紀錄
+### Acceptance record, 2026-12-17
 
-- 工作區函式庫與執行檔共 1,825 項通過、109 項略過。包含 8 項核心接觸測試及 4 項 winit 轉接測試。另執行元件焦點、語意及虛擬清單共 25 項，以及 3 項 Metal 離屏控制項測試，皆通過。
-- 轉接測試發現先呼叫 `set_size(300, 120)` 再設定 2 倍縮放時，待套用的尺寸會被舊表面尺寸覆蓋。修正後邏輯範圍是 150 × 60。兩指各自捕捉後，第二指移出元素，第一指取消，第二指仍收到放開事件。
-- 以 Chrome 152 無頭模式執行暫存版瀏覽器測試，完成 41 個操作、9 項中文 DOM 組字檢查及 10 個無障礙樹階段。注入第二觸點並移動後確認對話框仍存在，取消後重新點按可正常關閉。獨立捕捉的直接證據來自核心與轉接測試。瀏覽器檢查未使用系統輸入法。
-- examples 函式庫在 Windows x86_64、WASM、iOS ARM64、Android ARM64，以及關閉預設功能的 Linux ARM64 和 x86_64 通過交叉編譯檢查。手機和 ARM Linux 實體觸控仍待驗收。
+- The workspace libraries and binaries had 1,825 tests passed and 109 skipped. That includes 8 core contact tests and 4 winit adapter tests. Another 25 tests for component focus, semantics and virtual lists, and 3 Metal offscreen control tests, were run and all passed.
+- The adapter tests found that calling `set_size(300, 120)` and then setting a scale factor of 2 let the old surface size overwrite the pending size. After the fix, the logical area is 150 × 60. With two fingers captured separately, the second finger moves off the element and the first is canceled. The second still receives its release event.
+- A temporary build of the browser tests was run in headless Chrome 152. It completed 41 operations, 9 Chinese DOM composition checks and 10 accessibility tree stages. After a second contact was injected and moved, the dialog was still there. After the cancel, a new tap closed it normally. The direct evidence for independent capture comes from the core and adapter tests. The browser check did not use a system input method.
+- The examples library passed cross-compilation checks for Windows x86_64, WASM, iOS ARM64, Android ARM64, and Linux ARM64 and x86_64 with default features off. Physical touch on phones and ARM Linux still has to be accepted.
 
-## F12.3 手勢辨識
+## F12.3 Gesture recognition
 
-`Element` 的 `on_gesture` 接收邏輯視窗座標、觸點 ID、取樣時間、手勢與階段。每個 Viewport 各有一個辨識器，處理主要觸點和來自同一裝置的一對觸點。其他接觸照常走 `on_contact`。滑鼠及筆仍可使用原指標事件。
+`on_gesture` on `Element` receives logical window coordinates, the contact ID, the sample time, the gesture and its phase. Each Viewport has one recognizer, which handles the primary contact and a pair of contacts from the same device. Other contacts go through `on_contact` as usual. Mouse and pen can still use the existing pointer events.
 
-| 手勢 | 觸發與資料 |
+| Gesture | Trigger and data |
 | --- | --- |
-| Tap、DoubleTap | 第一指放開時立即發出 Tap。同裝置、同一原始節點、350 ms 內且間距不超過 12 邏輯像素的下一次點按發出 DoubleTap。兩者階段為 Recognized。 |
-| LongPress | 有接收者且未達移動門檻時，透過既有動畫排程在 500 ms 喚醒一次。呼叫 `mark_handled()` 或 `prevent_default()` 接受長按後不再點擊。沒有接收者接受時，對按住的元件送出 `on_context_menu`，選單開啟後取消這次按壓，不再點擊。若只觀察事件且沒有選單，仍可點按或轉為平移。 |
-| Pan | 預設移動 6 邏輯像素開始。Started 帶第一段完整位移，Changed 帶後續增量，Ended 或 Cancelled 結束。位移方向跟隨手指。若主軸位移超過副軸兩倍，就鎖定主軸。 |
-| Pinch、Rotate | 同一個共同祖先接收這兩種手勢。兩點相對向量的變化達到移動門檻後，同時送出縮放比與順時針弧度。兩者相對起始向量計算，角度落在 ±π，位置是兩點中點。任一指結束即終止這一對。 |
+| Tap, DoubleTap | Tap is sent as soon as the first finger is released. The next tap sends DoubleTap if it is on the same device and the same original node, within 350 ms and no more than 12 logical pixels away. The phase of both is Recognized. |
+| LongPress | While the first finger is down and has not reached the movement threshold, the existing animation scheduling wakes once at 500 ms. After `mark_handled()` or `prevent_default()` accepts the long press, no click follows. If no receiver accepts it, `on_context_menu` is sent to the pressed element. When a menu opens, the press is canceled and no click follows. If the event is only observed and there is no menu, the press can still become a tap or a pan. |
+| Pan | Starts after 6 logical pixels of movement by default. Started carries the full first displacement, Changed carries each later increment, and Ended or Cancelled finishes it. The displacement follows the direction of the finger. If the displacement on the main axis is more than twice that on the other axis, the pan locks to the main axis. |
+| Pinch, Rotate | The same common ancestor receives both gestures. When the change in the vector between the two contacts reaches the movement threshold, the scale ratio and the clockwise angle in radians are sent together. Both are relative to the starting vector. The angle is within ±π, and the position is the midpoint of the two contacts. The pair ends when either finger ends. |
 
 ```rust
 use rfgui::{ui::{Gesture, GestureEvent, GesturePhase, rsx}, view::Element};
@@ -83,49 +83,49 @@ let surface = rsx! {
             if e.phase == GesturePhase::Started {
                 e.meta.prevent_default();
             }
-            // 由應用程式累加 delta 來移動內容。
+            // The app adds up delta to move its content.
         }
     }}/>
 };
 ```
 
-## F12.4 操作競爭與取消
+## F12.4 Competing operations and cancellation
 
-- `on_contact` 在 Down 自行捕捉或取消預設行為時，這一指不加入辨識。既有的指標捕捉或正在執行的拖曳也優先於尚未決定的手勢。
-- 單指手勢交給最近的 `on_gesture`。在 Tap 或 DoubleTap 取消預設行為會抑制點擊，在 Pan 的 Started 取消則交由應用程式處理平移。若已有合格的第二指加入雙指手勢，就終止原本的按壓。
-- 平移或捲動接手時，原本的指標接收者會收到一次 `on_pointer_cancel`。原始接觸仍可追蹤到結束。捲動期間若虛擬列卸載，捲動容器繼續處理位移，新列不會接到舊列的事件。向外移動 75 像素再返回也不會產生點擊。
-- 手勢、長按期限和慣性在視窗失焦、Modal 切換或輸入重設時清除。核心測試見 [gestures/tests.rs](gestures/tests.rs)。
+- If `on_contact` captures the finger or prevents the default on Down, that finger does not take part in recognition. An existing pointer capture or a running drag also takes priority over a gesture that is still undecided.
+- A single-finger gesture goes to the nearest `on_gesture`. Preventing the default on Tap or DoubleTap suppresses the click. Preventing it on the Started phase of Pan leaves the pan to the app. If an eligible second finger joins to form a two-finger gesture, the original press ends.
+- When a pan or a scroll takes over, the original pointer receiver gets one `on_pointer_cancel`. The raw contact can still be followed until it ends. If a virtual row unmounts during the scroll, the scroll container keeps handling the movement, and the new row does not receive the old row's events. Moving 75 pixels away and back does not produce a click either.
+- Gestures, the long-press deadline and inertia are cleared when the window loses focus, a Modal changes or input is reset. See [gestures/tests.rs](gestures/tests.rs) for the core tests.
 
-## F12.5 慣性與滾輪
+## F12.5 Inertia and the wheel
 
-手指按下時會停止命中節點及其捲動祖先正在進行的水平和垂直平滑捲動，保留其他分支的動畫。若這次按壓停止了慣性或平滑捲動，放開時不產生 Tap 或 Click。下一次點按可正常啟動控制項。
+When a finger goes down, any horizontal or vertical smooth scrolling in progress on the hit node and its scroll ancestors stops. Animations in other branches continue. If the press stopped inertia or smooth scrolling, releasing it does not produce a Tap or a Click. The next tap activates controls normally.
 
-可由 `Viewport::gesture_config()` 取得設定，再呼叫 `set_gesture_config`。裝置可依需求關閉 `inertia`、`axis_lock` 或 `smooth_wheel`，也能調整移動門檻、長按及雙擊時間。
+Get the settings from `Viewport::gesture_config()`, then pass them to `set_gesture_config`. A device can turn off `inertia`, `axis_lock` or `smooth_wheel` as needed, and can change the movement threshold and the long-press and double-tap times.
 
-- 放手速度取最後一次有效移動往前 80 ms 內的淨位移除以經過時間，最多保留 32 筆。相同時間的移動合併到最後位置。明確反向超過觸控移動門檻時，從轉向處重新估算。只有壓力變化或鎖軸後的副軸移動不更新估速時間。Up 的最後位移仍套用到內容，估速只採用按下和移動樣本。
-- 取樣跨度不足 8 ms，或最後一次有效移動距放手已達 80 ms，就不啟動慣性。Web 轉接在 canvas 的捕捉階段記錄 `PointerEvent.timeStamp`，同一批合併位置使用該批的時間。無法對應時與原生 winit 一樣使用收到事件的時間。
-- 最高 5,000 邏輯像素／秒，速度大於 40 才開始慣性。預設每秒阻尼係數為 6，每幀以實際經過時間積分指數衰減。速度降至 10、到達捲動邊界、收到新按壓或滾輪、幀間隔超過 250 ms 時停止。取消或停住再放開不啟動慣性。接觸期間可逐軸轉交位移，放開後的慣性只留在原容器。觸碰以停止慣性時不產生 Tap 或 Click。
-- host 傳入的 `PlatformWheelEvent` 自帶位置、修飾鍵和時間。呼叫 `on_wheel` 後才處理預設捲動。可呼叫 `prevent_default()` 攔截。Pixel、Line、Page 分別以邏輯像素、`Viewport::set_wheel_config` 設定的行距和視窗大小換算。
-- winit 的原生和 Web 轉接共用 [winit_wheel.rs](../../../lib/rfgui-platform/src/winit_wheel.rs)，先套用 host 的行距、縮放與死區，再送 Pixel。Started、Moved、Ended 或 Cancelled 對應 Began、Changed、Ended。零位移樣本在轉接層略過。Began 和 Changed 會累加平滑捲動，直接位移只取消實際移動的容器及軸。winit 的這組事件無法區分系統慣性。macOS 原生 host 會明確傳 Momentum，直接套用而不疊加動畫。
-- 手指在觸控板上時，位移可逐軸轉交外層。放開後的 Momentum 只捲動手指最後捲動的容器，到邊界就停，下一次手勢才能捲動外層。如果手指沒有捲動任何容器，由慣性第一個能捲動的容器接手。`on_wheel` 也繼續送給手指最後所在的元素，不受滑到指標下的其他元素影響。無法區分慣性的 winit 原生與 Web 轉接仍會轉交外層。
+- The release speed is the net displacement in the 80 ms before the last effective movement, divided by the elapsed time. At most 32 samples are kept. Movements with the same time are merged into the last position. A clear reversal beyond the touch movement threshold restarts the estimate from the turning point. Samples that change only the pressure, or that move only on the locked-out axis, do not update the time used for the estimate. The final displacement of Up is still applied to the content, but only press and move samples count toward the speed.
+- Inertia does not start if the samples span less than 8 ms, or if 80 ms have passed between the last effective movement and the release. The Web adapter records `PointerEvent.timeStamp` in the capture phase on the canvas, and positions coalesced into one batch use the time of that batch. When no match is found, it uses the time the event was received, as native winit does.
+- The maximum speed is 5,000 logical pixels per second, and inertia starts only above 40. The default damping coefficient is 6 per second, and each frame integrates the exponential decay over the time that actually passed. Inertia stops when the speed falls to 10, at a scroll boundary, on a new press or wheel input, or when frames are more than 250 ms apart. Canceling, or holding still before the release, does not start it. During contact, displacement can pass to outer containers on each axis. After release, inertia stays in the original container. A touch that stops inertia does not produce a Tap or a Click.
+- The `PlatformWheelEvent` that the host passes in carries its own position, modifiers and time. `on_wheel` is called before the default scrolling, and can call `prevent_default()` to intercept it. Pixel, Line and Page are converted using logical pixels, the line distance set with `Viewport::set_wheel_config`, and the window size.
+- The native and Web winit adapters share [winit_wheel.rs](../../../lib/rfgui-platform/src/winit_wheel.rs). It passes line and pixel distances on as they are. The Viewport then applies the line distance, scale and dead zone of its wheel configuration and continues in pixels. Started, Moved, and Ended or Cancelled map to Began, Changed and Ended. The Viewport drops samples that are left without displacement. Began and Changed add to the smooth scroll, and direct displacement cancels it only for the containers and axes that actually move. These winit events cannot tell system inertia apart. The native macOS host sends Momentum explicitly, which is applied directly without another animation on top.
+- While the fingers are on the trackpad, displacement can pass to outer containers on each axis. The Momentum after release scrolls only the container that the fingers scrolled last, and stops at its boundary. The outer container can scroll only with the next gesture. If the fingers did not scroll any container, the first one that inertia can scroll takes it. `on_wheel` also keeps going to the element the fingers were last on, whatever other elements slide under the pointer. The native and Web winit adapters cannot tell inertia apart, so they still pass it to outer containers.
 
-## F12.6 巢狀捲動
+## F12.6 Nested scrolling
 
-[scroll_chain.rs](scroll_chain.rs) 沿捲動祖先逐軸分配剩餘位移，遵守 Popup 與 Modal 邊界。內層只剩 5 像素時，向下 30 像素會把 25 像素交給外層。水平位移可同時交給外層。內容停在邊界。平滑滾輪以未完成動畫的目的地累加，不先寫入暫時位置，避免觸發虛擬清單重建。自訂捲動容器可實作 `scroll_destination` 提供預測，否則走直接捲動。見 [scroll_chain/tests.rs](scroll_chain/tests.rs)。
+[scroll_chain.rs](scroll_chain.rs) hands the remaining displacement along the scroll ancestors, one axis at a time, within Popup and Modal boundaries. If the inner container has only 5 pixels left, scrolling down by 30 pixels passes 25 to the outer one. Horizontal displacement can pass outward at the same time. Content stops at its boundary. The smooth wheel accumulates from the destination of the unfinished animation and does not write a temporary position first, which would make a virtual list rebuild. A custom scroll container can implement `scroll_destination` to provide a prediction. Otherwise it is scrolled directly. See [scroll_chain/tests.rs](scroll_chain/tests.rs).
 
-## F12.7 元件
+## F12.7 Components
 
-[元件測試](../../../lib/rfgui-components/tests/gestures.rs) 直接送出 `PlatformContact`，再檢查元件狀態及畫面位置。
+The [component tests](../../../lib/rfgui-components/tests/gestures.rs) send `PlatformContact` directly, then check component state and on-screen positions.
 
-- VirtualList 與虛擬 TreeView 在指標取得焦點時不強制顯示第一列，鍵盤導覽仍可定位。TreeView 的垂直觸控滑動不啟動列拖曳。Select 在選單內滑動不提交選項。
-- Slider 觸控先辨識點按或水平平移，垂直滑動交給頁面，滑鼠仍在按下時捕捉。TextArea、Window 標題及調整大小的邊緣使用指標捕捉，取消時終止操作。重複按鈕在觸控點按成立或達到重複間隔才觸發，避免手指開始捲動時立即執行動作。
-- DynamicVirtualList 的觸控與放手後慣性另由 [Metal 測試](../../../lib/rfgui-components/tests/gestures/performance_touch.rs) 驗證。
+- VirtualList and the virtual TreeView do not force the first row into view when they get focus from a pointer. Keyboard navigation can still position them. A vertical touch swipe on a TreeView does not start a row drag. Swiping inside the Select menu does not commit an option.
+- With touch, Slider first tells a tap from a horizontal pan and leaves vertical swipes to the page. With a mouse, it still captures on press. TextArea, Window title bars and resize edges use pointer capture and end their operation when it is canceled. With touch, a repeat button triggers only once the tap is established or the repeat interval is reached, so it does not act the moment a finger starts to scroll.
+- Touch and inertia after release in DynamicVirtualList are verified separately by a [Metal test](../../../lib/rfgui-components/tests/gestures/performance_touch.rs).
 
-## F12.8 平台整合
+## F12.8 Platform integration
 
-引擎核心未新增平台相依。Android、iOS、桌面與有作業系統的 ARM Linux 主機沿用 [平台契約](../../platform/PLATFORM.md)。Web runner 只對引擎畫布設定 `touch-action: none`。瀏覽器驗收用 `node scripts/test-browser-focus.mjs target/browser-f12 --zh-only`，目錄應含 focus_navigation 的 wasm-bindgen Web 產物 `rfgui.js` 與 `rfgui_bg.wasm`。腳本注入兩指後取消，再檢查點按和焦點。中文組字使用 DOM 事件，未變更系統輸入來源。
+The engine core has no new platform dependencies. Hosts on Android, iOS, desktop and ARM Linux with an operating system follow the existing [platform contract](../../platform/PLATFORM.md). The Web runner sets `touch-action: none` only on the engine's canvas. Browser acceptance uses `node scripts/test-browser-focus.mjs target/browser-f12 --zh-only`. The directory should hold the wasm-bindgen Web output of focus_navigation, `rfgui.js` and `rfgui_bg.wasm`. The script injects two fingers, cancels them, then checks taps and focus. Chinese composition uses DOM events and does not change the system input source.
 
-## F12.9 驗收與重跑
+## F12.9 Acceptance and rerunning
 
 ```sh
 cargo test --locked --workspace --lib --bins -- --test-threads=1
@@ -137,36 +137,36 @@ cargo test --locked -p rfgui-components --test virtual_list -- --ignored --skip 
 cargo test --locked --release -p rfgui-components --test gestures -- --ignored --nocapture --test-threads=1
 ```
 
-### 2026-12-17 自動化與 Metal 結果
+### Automated and Metal results, 2026-12-17
 
-- 工作區函式庫與執行檔 1,837 項通過、109 項略過。元件手勢、焦點、語意與虛擬清單整合測試另有 32 項通過、4 項略過。另行執行 3 項控制項、2 項虛擬清單 GPU 測試與 1 項觸控效能測試，皆通過。各次指令可能重複涵蓋測試，未合併計算。
-- 工作區所有 targets 與 features 檢查通過。平台腳本通過 Windows x86_64、WASM、iOS ARM64、Android ARM64、Linux ARM64 和 x86_64 的編譯檢查。Linux 包含預設及精簡功能組合。關閉預設功能後的核心測試 1,745 項通過、92 項略過，另有 1 項隨附字型測試通過。
-- Chrome 152 無頭模式完成 41 個操作、9 項中文 DOM 組字檢查及 10 個無障礙樹階段，包含雙指操作、取消和重新點按。
+- The workspace libraries and binaries had 1,837 tests passed and 109 skipped. The component integration tests for gestures, focus, semantics and virtual lists had another 32 passed and 4 skipped. In addition, 3 control tests, 2 virtual list GPU tests and 1 touch performance test were run, and all passed. The commands may cover some of the same tests, so the numbers are not added up.
+- The check of all workspace targets and features passed. The platform script passed compilation checks for Windows x86_64, WASM, iOS ARM64, Android ARM64, and Linux ARM64 and x86_64. Linux covers both the default and the reduced feature sets. With default features off, the core tests had 1,745 passed and 92 skipped, and 1 bundled font test also passed.
+- Headless Chrome 152 completed 41 operations, 9 Chinese DOM composition checks and 10 accessibility tree stages, including two-finger operations, a cancel and a new tap.
 
-Apple M5、Metal、Release，360 × 480 邏輯像素、縮放倍率 1、10 萬列混合高度清單。每輪暖機 10 次移動後計入 120 個樣本。取樣時間戳間距 16 ms，測量時間使用實際經過時間。每次滑動最多 20 次移動，放開後再按下。130 次移動後位移 2,080 像素，最後放手再經 10 幀慣性到 2,182.467 像素。每幀讀回畫面，在 x = 300 逐列檢查透明度，沒有缺列。讀回與斷言排除在計時之外。
+The performance run used Apple M5, Metal, Release, 360 × 480 logical pixels, a scale factor of 1 and a list of 100,000 rows with mixed heights. Each run warms up with 10 moves, then counts 120 samples. Sample timestamps are 16 ms apart, and the measured time is the time that actually passed. Each swipe has at most 20 moves, followed by a release and a new press. After 130 moves the displacement is 2,080 pixels, and after the final release 10 frames of inertia bring it to 2,182.467 pixels. Every frame is read back and its opacity is checked line by line at x = 300. No rows were missing. Readback and assertions are not timed.
 
-| 停止編譯後的輪次 | 派送 P95（µs） | 輸入至 GPU 完成 P50 / P95 / P99（ms） | 程序最大 RSS（bytes） | peak memory footprint（bytes） |
+| Run after compilation stopped | Dispatch P95 (µs) | Input to GPU completion P50 / P95 / P99 (ms) | Process maximum RSS (bytes) | Peak memory footprint (bytes) |
 | --- | ---: | ---: | ---: | ---: |
 | 1 | 1.750 | 0.862 / 1.130 / 1.285 | 57,491,456 | 183,911,144 |
 | 2 | 1.833 | 0.885 / 1.114 / 1.131 | 57,425,920 | 183,780,072 |
 | 3 | 1.666 | 0.869 / 1.126 / 1.144 | 57,491,456 | 183,255,808 |
 
-輸入至 GPU 完成包含事件派送、RSX 建構、排版、提交及等待 GPU。量測期間峰值 52 個節點，框架回報的紋理峰值 3,767,040 bytes。程序記憶體由 `/usr/bin/time -l` 執行 Release 測試執行檔取得，包含測試環境及讀回開銷。有背景編譯的另一輪派送 P95 為 8.750 µs，輸入至 GPU 完成 P95 為 5.769 ms。數值僅適用於這台機器和這一工作負載。
+Input to GPU completion includes event dispatch, RSX construction, layout, submission and waiting for the GPU. The peak during the measurement was 52 nodes, and the framework reported a texture peak of 3,767,040 bytes. Process memory was taken by running the Release test binary under `/usr/bin/time -l`, so it includes the test environment and the readback. In another run with compilation in the background, dispatch P95 was 8.750 µs and input to GPU completion P95 was 5.769 ms. The numbers apply only to this machine and this workload.
 
-### 實機待驗收
+### Pending acceptance on real devices
 
-| 裝置 | 操作與通過條件 |
+| Device | Operations and pass conditions |
 | --- | --- |
-| 桌面觸控板、觸控螢幕 | 連續捲動巢狀清單並反向，確認不跳動。滑動中失焦，再回視窗應能重新操作。 |
-| Android、iOS 真機 | 清單快速滑動後再觸碰應立即停止。兩指縮放、旋轉、取消後點按，確認沒有殘留捕捉。暫停及恢復後重新操作。 |
-| 手機瀏覽器 | 在長清單中段，以接近的距離與速度重複滑動後立即放手，確認慣性距離穩定。另測停住 100 ms 再放手應無慣性，放手前明確反向應沿最後方向滑行。記錄瀏覽器版本、更新率與實際捲動距離。 |
-| ARM Linux 觸控裝置 | 在實際顯示縮放與驅動環境操作清單、滑桿和文字選取，記錄幀時間及程序記憶體。分別測量慣性開關與平滑滾輪開關。 |
+| Desktop trackpad, touchscreen | Scroll nested lists continuously and reverse direction. Nothing should jump. Lose focus during a swipe, then return to the window. It should work again. |
+| Android and iOS devices | Swipe a list quickly, then touch it again. It should stop at once. Pinch with two fingers, rotate, and tap after a cancel. No capture should be left behind. Suspend, resume and operate it again. |
+| Mobile browsers | In the middle of a long list, swipe repeatedly at similar distances and speeds and release at once. The inertia distance should be consistent. Also hold still for 100 ms before the release, which should give no inertia, and reverse clearly before the release, which should glide in the final direction. Record the browser version, the refresh rate and the actual scroll distance. |
+| ARM Linux touch devices | Operate lists, sliders and text selection with the actual display scale and driver. Record frame times and process memory. Measure with inertia on and off, and with the smooth wheel on and off. |
 
-手機和 ARM Linux 的交叉編譯只驗證建置，仍需部署 host 並操作實體觸控面板。離屏測試不含面板取樣、作業系統傳輸、呈現排隊與螢幕掃描時間。
+Cross-compiling for phones and ARM Linux verifies only the build. A host still has to be deployed and operated on a physical touch panel. Offscreen tests do not include panel sampling, operating system delivery, presentation queuing or display scan-out time.
 
-## 捲動事件
+## Scroll events
 
-`Element` 與 `TextArea` 的 `on_scroll` 在內容捲動後通知該元素，不冒泡。滾輪、手勢、捲軸、動畫、`scroll_to` 以及內容變短而退回位置都會觸發。`TextArea` 的文字跟著游標捲動時也會觸發。
+`on_scroll` on `Element` and `TextArea` tells the element that its content has scrolled. It does not bubble. The wheel, gestures, the scrollbar, animations, `scroll_to`, and content that gets shorter and moves the position back all trigger it. In a `TextArea`, text that scrolls to follow the caret triggers it too.
 
 ```rust
 use rfgui::{ui::{ScrollEvent, rsx, use_state}, view::Element};
@@ -180,8 +180,8 @@ let list = rsx! {
 };
 ```
 
-- `offset` 是目前位置，`max_offset` 是最大位置，`view_size` 是可見範圍的大小，皆為邏輯像素。
-- 每個元素每個 frame 最多通知一次，內容是最後的位置。通知發生在建構 App 之前，因此處理函式更新的狀態會和捲動後的內容出現在同一個畫面。動畫取樣及版面計算期間發生的捲動在下一個 frame 通知。
-- 首次掛載及重新掛載時還原位置不觸發。內容大小改變但位置不變也不觸發。
-- `TextArea` 的文字可用滾輪、`scroll_to` 與 `scroll_by` 捲動，捲到底後由外層容器接手。捲動後畫面停在該處，直到輸入文字、移動游標或取得焦點才回到游標。只排成一行的文字（`multiline={false}` 且 `auto_wrap={false}`）只能水平捲動。觸控拖曳仍是選取文字。
-- `TextArea` 的捲軸與 `Element` 相同：捲動時出現，停止後淡出，可拖曳，深淺色由 `scrollbar_theme` 或文字顏色決定。只排成一行的文字沒有捲軸，自動換行的文字沒有水平捲軸。
+- `offset` is the current position, `max_offset` is the largest position and `view_size` is the size of the visible area. All are in logical pixels.
+- Each element is told at most once per frame, with the final position. This happens before the App is built, so state set in the handler appears in the same frame as the scrolled content. A scroll that happens while animations are sampled or layout is computed is reported in the next frame.
+- Restoring the position on the first mount or on a remount does not trigger it. Neither does a change in content size that leaves the position the same.
+- The text of a `TextArea` can be scrolled with the wheel, `scroll_to` and `scroll_by`. At the end, the outer container takes over. The view then stays where it was scrolled to. It returns to the caret only when text is typed, the caret moves or the field gets focus. Text laid out on a single line (`multiline={false}` and `auto_wrap={false}`) scrolls only horizontally. A touch drag still selects text.
+- The scrollbar of a `TextArea` works like that of an `Element`. It appears while scrolling, fades out afterwards and can be dragged. `scrollbar_theme` or the text color decides whether it is light or dark. Text on a single line has no scrollbar, and text that wraps has no horizontal scrollbar.

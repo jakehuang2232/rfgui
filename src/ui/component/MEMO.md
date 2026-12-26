@@ -1,33 +1,33 @@
-# D：正式 component 路徑的 memo 與 context 依賴
+# D: Memo and context dependencies on the regular component path
 
-一般 `#[component]` 現在會經由 `unwrap_components` 使用 C 的 memo cache。當 props、children、已讀取的外部 context 都不變，且沒有 state 失效時，直接回傳上一次完成 identity／host descriptor 處理的共享輸出，跳過 component render 與子樹展開。
+Regular `#[component]` components now use the memo cache from C through `unwrap_components`. If the props, the children and every external context that was read are unchanged, and no state was invalidated, the component returns the shared output of its last render, with identity and host descriptors already processed. It skips the component render and the expansion of its subtree.
 
-## Props 與 children
+## Props and children
 
-- 函式形式：macro 在呼叫端產生逐欄比較。型別有 `PartialEq` 時使用它；不支援比較時回傳不相等。既有 props 不必新增 trait bound。
-- 泛型欄位依函式宣告的 bounds 決定；`T: PartialEq` 可以比較，只有 `T: Clone` 時保守重新 render，即使某次具體型別有 `PartialEq` 也不做額外 specialization。
-- `impl RsxTag` 形式：比較整個 `StrictProps`；有 `PartialEq` 才能命中，否則保守重新 render。
-- `Handler` 既有的 callback identity 比較會偵測 handler 更換；未實作 equality 的 `Rc<dyn Fn...>` 不會誤判為相同 callback。
-- children 是獨立輸入：數量相同，且每個 child 共用原本節點，或是相等的文字節點，才允許重用。不為了 memo 遞迴比較新建的 children 樹。
-- Binding／State props 的 equality 繼續比較 target 與 snapshot 身分；即使傳入舊 handle，render 中讀到的 target 仍由 C 追蹤。
+- Function form: the macro generates a field-by-field comparison at the call site. It uses `PartialEq` when the type has it. A type that cannot be compared counts as not equal. Existing props do not need a new trait bound.
+- Generic fields follow the bounds declared on the function. `T: PartialEq` can be compared. With only `T: Clone`, the component renders again to be safe. There is no extra specialization, even if the concrete type of one call has `PartialEq`.
+- `impl RsxTag` form: the whole `StrictProps` is compared. Only a type with `PartialEq` can hit the cache. Otherwise the component renders again to be safe.
+- The existing callback identity comparison of `Handler` detects a replaced handler. An `Rc<dyn Fn...>` that does not implement equality is never mistaken for the same callback.
+- Children are a separate input. They allow reuse only if their number is the same and each child either shares its original node or is an equal text node. A newly built tree of children is not compared recursively for the sake of the memo.
+- Equality of Binding and State props still compares the identity of the target and of the snapshot. Even if an old handle is passed in, C still tracks the target that the render reads.
 
-父層每次 render 都會產生新的閉包，`Binding`／`State` 也帶著新的快照，所以傳給子元件會讓它重新 render。由 App 決定要不要固定：在迴圈外用 `use_callback(deps, …)` 或 `use_memo(deps, …)` 保留同一個，子元件自己帶 id 回來。
+A parent creates new closures each time it renders, and a `Binding` or `State` carries a new snapshot, so passing one to a child renders the child again. The app decides whether to keep it stable: outside loops, keep the same one with `use_callback(deps, …)` or `use_memo(deps, …)`, and let the child pass its own id back.
 
-比較函式只借用具有相同 TypeId／vtable 的 props。cache 以 `Rc<ComponentNodeInner>` 保有 boxed props；miss 時透過既有 clone shim 產生 render 使用的所有權，hit、替換、卸載或 panic 都由 RAII 釋放。runtime、trait 與 macro 皆未引入具體 component type 分支。
+The comparison function only borrows props with the same TypeId/vtable. The cache keeps the boxed props alive through `Rc<ComponentNodeInner>`. On a miss, the render borrows the props from the node, without a copy. On a hit, replacement, unmount or panic, RAII releases them. The runtime, the traits and the macro add no branches for concrete component types.
 
 ## Context
 
-`use_context<T>` 會記錄讀取的 publication，包含「沒有 Provider」的情況。快取命中前，先與當前最近一層同型別 Provider 比對：加入、移除或替換 publication 都會阻止重用。
+`use_context<T>` records the publication it read, including the case where there is no Provider. Before a cache hit, it is compared with the nearest current Provider of the same type. Adding, removing or replacing a publication prevents reuse.
 
-context value 仍只要求 `Clone + 'static`，因此以 publication allocation 身分保守比較。重新呼叫 `provide_context_node` 即為新的 publication；即使值看起來相同，也允許 consumer 重新 render。重用同一個 Provider node／raw publication 則可保持身分。這批沒有要求所有 context value 新增 `PartialEq`，也沒有宣稱相同值的全新 publication 能自動命中。
+A context value still only has to be `Clone + 'static`, so the comparison is conservative and uses the identity of the publication's allocation. Calling `provide_context_node` again makes a new publication, and consumers may render again even if the value looks the same. Reusing the same Provider node or raw publication keeps the identity. This batch does not require `PartialEq` on every context value, and does not claim that a new publication with an equal value hits the cache.
 
-每次 push 配一個 epoch，memo frame 保存進入時的 boundary。讀取者只把 frame 外已存在的 Provider 記為該 memo 的輸入；frame 內建立的 Provider 屬於其輸出。因此內層遮蔽不會錯誤依賴外層同型別值。cached child 命中時會把外部 context 讀取重播給當前 ancestors；條件分支不再讀取的依賴會隨下一次成功 render 移除。
+Each push gets an epoch, and a memo frame stores the boundary at the time it was entered. A reader records a Provider as an input of the memo only if it existed outside the frame. A Provider created inside the frame belongs to its output. An inner Provider that shadows an outer one therefore does not create a false dependency on the outer value of the same type. When a cached child hits, its external context reads are replayed to the current ancestors. A dependency that a conditional branch no longer reads is removed by the next successful render.
 
-context 本身沒有 setter 排程；host 仍需安排 build。context 裡的 Binding 使用 C 的 target 通知。publication 應視為不可變快照；原地修改未追蹤的 interior data 不會產生通知。
+Context itself has no setter that schedules work, so the host still has to schedule a build. A Binding in a context uses C's target notifications. Treat a publication as an immutable snapshot: changing untracked interior data in place sends no notification.
 
-## Render contract 與停用方式
+## Render contract and opting out
 
-可重用元件的輸出應由 props、children、state、context 決定。render 外部副作用應放在事件或 mount／cleanup hook。對於必須直接讀取外部可變資料的元件，使用：
+The output of a reusable component should depend only on its props, children, state and context. External side effects of a render belong in events or in mount/cleanup hooks. For a component that has to read external mutable data directly, use:
 
 ```rust
 #[component(no_memo)]
@@ -37,37 +37,39 @@ fn ExternalView() -> RsxNode {
 }
 ```
 
-這個標記也支援 `impl RsxTag` 形式，並阻止包含它的已解析 ancestor cache 跳過該 render。沒有自動偵測任意外部可變資料的機制。
+This marker also works with the `impl RsxTag` form. It also keeps the resolved cache of an ancestor that contains the component from skipping its render. Nothing detects arbitrary external mutable data automatically.
 
-命中時仍重播 state slots、GlobalKey、timer、mount 與 viewport pointer hook 的存活資訊；state 更新仍穿過已快取的 ancestors。panic 後 dirty entry 不會恢復成有效快取。host descriptor 在存入 cache 前完成，避免命中後再以 `Rc::make_mut` 破壞共享身分。
+A hit still replays the liveness of state slots, GlobalKeys, timers, mounts and viewport pointer hooks. State updates still pass through cached ancestors. After a panic, a dirty entry does not become a valid cache entry again. The host descriptor is completed before the output is stored in the cache, so that a later `Rc::make_mut` does not break the shared identity after a hit.
 
-## 驗證範圍
+## What is verified
 
-`memo/tests.rs` 直接透過真正的 macro、lazy component walker 與 C 的 scheduler，驗證 256 個 Rows 只改一個時的 render／hit 數、共享輸出、children、callback／不可比較 props、泛型與手寫 impl、state／mount／cleanup、舊 setter、外部資料 opt-out、context 新增／替換／移除／遮蔽／依賴切換、cached child 重播，以及 erased props 的 panic／卸載釋放。
+`memo/tests.rs` works directly through the real macro, the lazy component walker and C's scheduler. It verifies the number of renders and hits when only one of 256 Rows changes, shared output, children, callbacks and props that cannot be compared, generics and handwritten impls, state, mount and cleanup, old setters, and the opt-out for external data. For context, it covers adding, replacing, removing and shadowing a Provider, and switching dependencies. It also covers the replay of cached children, and the release of erased props on panic and unmount.
 
-效能基準沿用 `tests/frontend_pipeline_bench.rs`：它包含 setter、flush、App build、component expansion、reconcile、arena commit；不包含 layout、raster、GPU 或 present。GPU 回歸另行驗證，不能用前段 CPU 時間代替像素或 backing reuse 證據。
+The performance baseline is still `tests/frontend_pipeline_bench.rs`. It covers the setter, flush, App build, component expansion, reconcile and arena commit. It does not cover layout, raster, GPU or present. GPU regressions are verified separately. CPU time of the front stages is no substitute for evidence about pixels or backing reuse.
 
-## 本次驗證（2026-09-20）
+## Verification for this batch (2026-09-20)
 
-工作樹包含原有 A＋B＋C 與本次 D；尚未 commit。
+This is a record from that date. The Legacy renderer that it mentions has been removed since.
 
-- `cargo test --workspace --lib --bins --all-features`：1,901 通過、0 失敗、102 ignored；D 新增 14 項回歸。
-- `cargo check --workspace --all-targets --all-features`：0 warnings、0 errors。
-- `cargo check -p examples --target wasm32-unknown-unknown --all-features`：0 warnings、0 errors。
-- `cargo test -p rfgui-components --test retained_controls -- --ignored --nocapture`：Apple M5／Metal 通過。15 控制項 × 2 renderer modes × 2 DPR × 9 幀 = 540 幀，Legacy／RetainedAuto 各 270 幀。其他 ignored GPU tests 不在本次已執行範圍。
+The working tree contained the earlier A+B+C and this D, not yet committed.
 
-本機 Xcode linker 在驗證中途回報尚未接受 license，後續指令使用既有 `DEVELOPER_DIR=/Library/Developer/CommandLineTools`。未接受任何授權或變更系統設定。以下比較的兩個版本都以此工具鏈編譯。
+- `cargo test --workspace --lib --bins --all-features`: 1,901 passed, 0 failed, 102 ignored. D added 14 regression tests.
+- `cargo check --workspace --all-targets --all-features`: 0 warnings, 0 errors.
+- `cargo check -p examples --target wasm32-unknown-unknown --all-features`: 0 warnings, 0 errors.
+- `cargo test -p rfgui-components --test retained_controls -- --ignored --nocapture`: passed on Apple M5/Metal. 15 controls × 2 renderer modes × 2 DPRs × 9 frames = 540 frames, 270 each for Legacy and RetainedAuto. The other ignored GPU tests were not run this time.
 
-## 相對 A＋B＋C 的 CPU 比較
+Partway through the verification, the local Xcode linker reported that its license had not been accepted. Later commands used the existing `DEVELOPER_DIR=/Library/Developer/CommandLineTools`. No license was accepted and no system setting was changed. Both versions in the comparison below were compiled with this toolchain.
 
-Before 是開始 D 前保存的完整 source snapshot（含尚未提交的 A＋B＋C）；After 是本次 D。兩者使用相同 `frontend_pipeline_bench.rs`、Cargo test profile、相同 machine；均未開 trace／renderer-test-support。分別建立執行檔後才進行測量，不與編譯或 GPU 測試同時執行。
+## CPU comparison with A+B+C
 
-共 5 輪，交替 Before→After／After→Before。每輪每種規模暖機 30 次、量測 200 次。表格是各輪 p50／p95 的中位數，非混合所有樣本後的 percentile。
+Before is a complete source snapshot saved before work on D began, including the uncommitted A+B+C. After is this D. Both used the same `frontend_pipeline_bench.rs`, the Cargo test profile and the same machine, with trace and renderer-test-support off. The measurements started only after both executables were built, and did not run alongside compilation or GPU tests.
 
-| Rows | Before p50 ms | D p50 ms | p50 降幅 | Before p95 ms | D p95 ms |
+There were 5 rounds, alternating Before→After and After→Before. In each round, each size had 30 warm-up runs and 200 measured runs. The table shows the median of the p50 and p95 values of the rounds, not percentiles over all samples mixed together.
+
+| Rows | Before p50 ms | D p50 ms | p50 reduction | Before p95 ms | D p95 ms |
 |---:|---:|---:|---:|---:|---:|
 | 128 | 0.093708 | 0.040459 | 56.82% | 0.107209 | 0.046375 |
 | 512 | 0.358354 | 0.147792 | 58.76% | 0.414750 | 0.167917 |
 | 2048 | 1.474979 | 0.622146 | 57.82% | 1.648417 | 0.757750 |
 
-這個場景的 Row 只有可比較的數值 props，能穩定重用未改變的 Row。不能外推為 callback 每幀重新建立、Provider publication 每次替換或大型 children 更新時的改善比例。memo 也增加 cached inputs／outputs、依賴索引的儲存與維護成本；這批沒有量 heap 配置量或 GPU 加速比例。
+The Row in this scene has only numeric props that can be compared, so unchanged Rows are reused reliably. The result does not carry over to callbacks recreated every frame, a Provider publication replaced every time, or updates of large children. The memo also costs storage and upkeep for cached inputs and outputs and for the dependency index. This batch did not measure the amount of heap allocation or a GPU speedup.
