@@ -102,26 +102,38 @@ impl Default for RadialSize {
     }
 }
 
+/// What a gradient does before its first stop and after its last one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GradientRepeat {
+    /// Keeps the color of that stop.
+    #[default]
+    Once,
+    /// Starts over from the other end.
+    Repeat,
+    /// Turns around, so that every other round goes backwards.
+    Mirror,
+}
+
 /// A typed gradient value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Gradient {
     Linear {
         line: GradientLine,
         stops: Vec<ColorStop>,
-        repeating: bool,
+        repeat: GradientRepeat,
     },
     Radial {
         shape: RadialShape,
         size: RadialSize,
         position: Position2D,
         stops: Vec<ColorStop>,
-        repeating: bool,
+        repeat: GradientRepeat,
     },
     Conic {
         from: Angle,
         position: Position2D,
         stops: Vec<ColorStop>,
-        repeating: bool,
+        repeat: GradientRepeat,
     },
 }
 
@@ -130,7 +142,7 @@ impl Gradient {
         LinearBuilder {
             line: line.into(),
             stops: Vec::new(),
-            repeating: false,
+            repeat: GradientRepeat::Once,
         }
     }
 
@@ -140,7 +152,7 @@ impl Gradient {
             size: RadialSize::default(),
             position: Position2D::center(),
             stops: Vec::new(),
-            repeating: false,
+            repeat: GradientRepeat::Once,
         }
     }
 
@@ -166,7 +178,7 @@ impl Gradient {
             from,
             position: Position2D::center(),
             stops: Vec::new(),
-            repeating: false,
+            repeat: GradientRepeat::Once,
         }
     }
 
@@ -178,11 +190,11 @@ impl Gradient {
         }
     }
 
-    pub fn is_repeating(&self) -> bool {
+    pub fn repeat(&self) -> GradientRepeat {
         match self {
-            Self::Linear { repeating, .. }
-            | Self::Radial { repeating, .. }
-            | Self::Conic { repeating, .. } => *repeating,
+            Self::Linear { repeat, .. }
+            | Self::Radial { repeat, .. }
+            | Self::Conic { repeat, .. } => *repeat,
         }
     }
 }
@@ -190,7 +202,7 @@ impl Gradient {
 pub struct LinearBuilder {
     line: GradientLine,
     stops: Vec<ColorStop>,
-    repeating: bool,
+    repeat: GradientRepeat,
 }
 
 impl LinearBuilder {
@@ -210,8 +222,16 @@ impl LinearBuilder {
         self
     }
 
+    /// Starts over from the first stop after the last one, in both directions.
     pub fn repeating(mut self) -> Self {
-        self.repeating = true;
+        self.repeat = GradientRepeat::Repeat;
+        self
+    }
+
+    /// Goes back from the last stop to the first, then forth again, in both
+    /// directions. Colors meet without an edge.
+    pub fn mirrored(mut self) -> Self {
+        self.repeat = GradientRepeat::Mirror;
         self
     }
 
@@ -219,7 +239,7 @@ impl LinearBuilder {
         Gradient::Linear {
             line: self.line,
             stops: self.stops,
-            repeating: self.repeating,
+            repeat: self.repeat,
         }
     }
 }
@@ -235,7 +255,7 @@ pub struct RadialBuilder {
     size: RadialSize,
     position: Position2D,
     stops: Vec<ColorStop>,
-    repeating: bool,
+    repeat: GradientRepeat,
 }
 
 impl RadialBuilder {
@@ -279,8 +299,16 @@ impl RadialBuilder {
         self
     }
 
+    /// Starts over from the first stop after the last one, in both directions.
     pub fn repeating(mut self) -> Self {
-        self.repeating = true;
+        self.repeat = GradientRepeat::Repeat;
+        self
+    }
+
+    /// Goes back from the last stop to the first, then forth again, in both
+    /// directions. Colors meet without an edge.
+    pub fn mirrored(mut self) -> Self {
+        self.repeat = GradientRepeat::Mirror;
         self
     }
 
@@ -290,7 +318,7 @@ impl RadialBuilder {
             size: self.size,
             position: self.position,
             stops: self.stops,
-            repeating: self.repeating,
+            repeat: self.repeat,
         }
     }
 }
@@ -305,7 +333,7 @@ pub struct ConicBuilder {
     from: Angle,
     position: Position2D,
     stops: Vec<ColorStop>,
-    repeating: bool,
+    repeat: GradientRepeat,
 }
 
 impl ConicBuilder {
@@ -330,8 +358,16 @@ impl ConicBuilder {
         self
     }
 
+    /// Starts over from the first stop after the last one, in both directions.
     pub fn repeating(mut self) -> Self {
-        self.repeating = true;
+        self.repeat = GradientRepeat::Repeat;
+        self
+    }
+
+    /// Goes back from the last stop to the first, then forth again, in both
+    /// directions. Colors meet without an edge.
+    pub fn mirrored(mut self) -> Self {
+        self.repeat = GradientRepeat::Mirror;
         self
     }
 
@@ -340,7 +376,7 @@ impl ConicBuilder {
             from: self.from,
             position: self.position,
             stops: self.stops,
-            repeating: self.repeating,
+            repeat: self.repeat,
         }
     }
 }

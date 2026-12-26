@@ -166,7 +166,7 @@ struct RectInstance {
     border_bottom: vec4<f32>,
     screen_size: vec4<f32>,
     // x: gradient_kind (1=linear, 2=radial, 3=conic)
-    // y: stop_count, z: repeating, w: stops_start_index
+    // y: stop_count, z: repeat (0=once, 1=repeat, 2=mirror), w: stops_start_index
     gradient_info: vec4<f32>,
     // Linear: [p0.xy, p1.xy]; Radial: [cx,cy,rx,ry]; Conic: [cx,cy,from_rad,_]
     gradient_axis: vec4<f32>,
@@ -278,22 +278,35 @@ fn gradient_t_of(info: vec4<f32>, axis: vec4<f32>, p: vec2<f32>) -> f32 {
 fn sample_gradient(info: vec4<f32>, axis: vec4<f32>, p: vec2<f32>) -> vec4<f32> {
     let count_f = max(info.y, 1.0);
     let count = u32(count_f);
-    let repeating = info.z > 0.5;
+    let repeats = info.z > 0.5;
+    let mirrors = info.z > 1.5;
     let start = u32(info.w);
     var t = gradient_t_of(info, axis, p);
-    if (repeating) {
-        t = t - floor(t);
-    } else {
-        t = clamp(t, 0.0, 1.0);
-    }
     if (count <= 1u) {
         return gradient_stop_color(start, 0u);
     }
     let first_pos = gradient_stop_position(start, 0u);
+    let last_pos = gradient_stop_position(start, count - 1u);
+    if (repeats) {
+        // One round goes from the first stop to the last. With no room
+        // between them there is only the last color.
+        let round = last_pos - first_pos;
+        if (round <= 1e-6) {
+            return gradient_stop_color(start, count - 1u);
+        }
+        let turns = (t - first_pos) / round;
+        let turn = floor(turns);
+        var part = turns - turn;
+        if (mirrors && turn - 2.0 * floor(turn * 0.5) > 0.5) {
+            part = 1.0 - part;
+        }
+        t = first_pos + part * round;
+    } else {
+        t = clamp(t, 0.0, 1.0);
+    }
     if (t <= first_pos) {
         return gradient_stop_color(start, 0u);
     }
-    let last_pos = gradient_stop_position(start, count - 1u);
     if (t >= last_pos) {
         return gradient_stop_color(start, count - 1u);
     }

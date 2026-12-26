@@ -1,3 +1,4 @@
+use crate::style::GradientRepeat;
 use crate::view::frame_graph::slot::{InSlot, OutSlot};
 #[cfg(test)]
 use crate::view::frame_graph::texture_resource::TextureHandle;
@@ -41,7 +42,7 @@ pub struct GradientPaint {
     /// Radial: [cx, cy, rx, ry].
     /// Conic:  [cx, cy, from_angle_rad, 0].
     pub axis: [f32; 4],
-    pub repeating: bool,
+    pub repeat: GradientRepeat,
     pub stops: std::sync::Arc<[GradientStopGpu]>,
 }
 
@@ -50,7 +51,7 @@ impl Default for GradientPaint {
         Self {
             kind: GradientKindGpu::Linear,
             axis: [0.0; 4],
-            repeating: false,
+            repeat: GradientRepeat::Once,
             stops: std::sync::Arc::from(Vec::<GradientStopGpu>::new()),
         }
     }
@@ -284,7 +285,7 @@ pub(crate) struct GradientStopTestSnapshot {
 pub(crate) struct GradientPaintTestSnapshot {
     pub(crate) kind: GradientKindGpu,
     pub(crate) axis_bits: [u32; 4],
-    pub(crate) repeating: bool,
+    pub(crate) repeat: GradientRepeat,
     pub(crate) stops: Vec<GradientStopTestSnapshot>,
 }
 
@@ -294,7 +295,7 @@ impl From<&GradientPaint> for GradientPaintTestSnapshot {
         Self {
             kind: paint.kind,
             axis_bits: paint.axis.map(f32::to_bits),
-            repeating: paint.repeating,
+            repeat: paint.repeat,
             stops: paint
                 .stops
                 .iter()
@@ -756,7 +757,7 @@ impl RunRect {
             push_gradient_paint_stops(ctx.viewport, g, self.params.opacity).map(|stops_start| {
                 GradientUploadInfo {
                     kind: g.kind,
-                    repeating: g.repeating,
+                    repeat: g.repeat,
                     stop_count: g.stops.len() as u32,
                     stops_start_index: stops_start,
                     axis_scaled: scaled_gradient_axis(g, scale, scaled_position),
@@ -767,7 +768,7 @@ impl RunRect {
             push_gradient_paint_stops(ctx.viewport, g, self.params.opacity).map(|stops_start| {
                 GradientUploadInfo {
                     kind: g.kind,
-                    repeating: g.repeating,
+                    repeat: g.repeat,
                     stop_count: g.stops.len() as u32,
                     stops_start_index: stops_start,
                     axis_scaled: scaled_gradient_axis(g, scale, scaled_position),
@@ -1236,7 +1237,7 @@ pub(crate) struct RectInstance {
     // [w, h, inv_w, inv_h]
     screen_size: [f32; 4],
     // x: gradient_kind (0=none, 1=linear, 2=radial, 3=conic)
-    // y: stop_count, z: repeating (0/1), w: stops_start_index (as f32)
+    // y: stop_count, z: repeat (0=once, 1=repeat, 2=mirror), w: stops_start_index (as f32)
     gradient_info: [f32; 4],
     // Linear: [p0.x, p0.y, p1.x, p1.y] in physical pixels.
     // Radial: [cx, cy, rx, ry].
@@ -1736,7 +1737,11 @@ fn build_rect_instance(
                 GradientKindGpu::Conic => 3.0,
             };
             info[1] = g.stop_count as f32;
-            info[2] = if g.repeating { 1.0 } else { 0.0 };
+            info[2] = match g.repeat {
+                GradientRepeat::Once => 0.0,
+                GradientRepeat::Repeat => 1.0,
+                GradientRepeat::Mirror => 2.0,
+            };
             info[3] = g.stops_start_index as f32;
             axis = g.axis_scaled;
         }
@@ -1797,7 +1802,7 @@ fn build_rect_instance(
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GradientUploadInfo {
     pub kind: GradientKindGpu,
-    pub repeating: bool,
+    pub repeat: GradientRepeat,
     pub stop_count: u32,
     pub stops_start_index: u32,
     pub axis_scaled: [f32; 4],

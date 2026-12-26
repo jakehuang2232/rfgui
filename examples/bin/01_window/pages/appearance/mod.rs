@@ -29,7 +29,7 @@ pub fn AppearancePage() -> RsxNode {
         <Section title="Backgrounds">
             <Paragraph>
                 <Code text="background" />
-                " takes a color or a gradient. A gradient runs along a line, out from a point, or around it, through any number of colors. A repeating one starts over after its last color."
+                " takes a color or a gradient. A gradient runs along a line, out from a point, or around it, through any number of colors. A repeating one starts over after its last color, and a mirrored one goes back the way it came."
             </Paragraph>
             <Backgrounds />
         </Section>

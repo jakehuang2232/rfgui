@@ -5,15 +5,16 @@ use crate::rfgui::view::Element;
 use crate::rfgui_components::use_theme;
 
 const KINDS: [&str; 4] = ["color", "linear", "radial", "conic"];
+const REPEATS: [&str; 3] = ["off", "repeating", "mirrored"];
 
 #[component]
 pub fn Backgrounds() -> RsxNode {
     let (theme, _) = use_theme();
     let kind = use_state(|| 1_usize);
-    let repeating = use_state(|| 0_usize);
+    let repeat = use_state(|| 0_usize);
     let angle = use_state(|| 90.0_f64);
     let turn = Angle::deg(angle.get().round() as f32);
-    let repeats = repeating.get() == 1;
+    let repeats = repeat.get() != 0;
     // A repeating gradient needs an end to start over from.
     let end = Length::percent(if repeats { 25.0 } else { 100.0 });
     let colors = &theme.color.atom;
@@ -27,36 +28,27 @@ pub fn Backgrounds() -> RsxNode {
         0 => Background::from(colors.blue.clone()),
         1 => {
             let gradient = Gradient::linear(turn).stops(stops);
-            Background::from(
-                if repeats {
-                    gradient.repeating()
-                } else {
-                    gradient
-                }
-                .build(),
-            )
+            Background::from(match repeat.get() {
+                0 => gradient.build(),
+                1 => gradient.repeating().build(),
+                _ => gradient.mirrored().build(),
+            })
         }
         2 => {
             let gradient = Gradient::radial().circle().stops(stops);
-            Background::from(
-                if repeats {
-                    gradient.repeating()
-                } else {
-                    gradient
-                }
-                .build(),
-            )
+            Background::from(match repeat.get() {
+                0 => gradient.build(),
+                1 => gradient.repeating().build(),
+                _ => gradient.mirrored().build(),
+            })
         }
         _ => {
             let gradient = Gradient::conic(turn).stops(stops);
-            Background::from(
-                if repeats {
-                    gradient.repeating()
-                } else {
-                    gradient
-                }
-                .build(),
-            )
+            Background::from(match repeat.get() {
+                0 => gradient.build(),
+                1 => gradient.repeating().build(),
+                _ => gradient.mirrored().build(),
+            })
         }
     };
     let turns = matches!(kind.get(), 1 | 3);
@@ -65,7 +57,7 @@ pub fn Backgrounds() -> RsxNode {
             <Settings>
                 <Choice property="background" options={KINDS.to_vec()} selected={kind.get()} on_pick={pick(&kind)} />
                 {(kind.get() != 0).then(|| rsx! {
-                    <Choice property="repeating" options={vec!["off", "on"]} selected={repeating.get()} on_pick={pick(&repeating)} />
+                    <Choice property="repeat" options={REPEATS.to_vec()} selected={repeat.get()} on_pick={pick(&repeat)} />
                 })}
                 {turns.then(|| rsx! {
                     <Amount property="angle" unit="°" min={0.0} max={360.0} binding={angle.binding()} />

@@ -65,12 +65,12 @@ fn gradient_eq(a: &Option<GradientPaint>, b: &Option<GradientPaint>) -> bool {
             let GradientPaint {
                 kind,
                 axis,
-                repeating,
+                repeat,
                 stops,
             } = a;
             kind == &b.kind
                 && axis.map(f32::to_bits) == b.axis.map(f32::to_bits)
-                && repeating == &b.repeating
+                && repeat == &b.repeat
                 && stops.len() == b.stops.len()
                 && (Arc::ptr_eq(stops, &b.stops)
                     || stops.iter().zip(b.stops.iter()).all(|(a, b)| {

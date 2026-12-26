@@ -600,7 +600,7 @@ fn resolve_gradient_paint(
         })
         .collect();
     paint.stops = std::sync::Arc::from(stops_vec);
-    paint.repeating = gradient.is_repeating();
+    paint.repeat = gradient.repeat();
 
     match gradient {
         Gradient::Linear { line, .. } => {
@@ -649,7 +649,7 @@ pub(crate) fn hash_resolved_gradient_paint<H: std::hash::Hasher>(
     };
     let paint = resolve_gradient_paint(gradient, width, height);
     paint.kind.hash(hasher);
-    paint.repeating.hash(hasher);
+    paint.repeat.hash(hasher);
     for value in paint.axis {
         value.to_bits().hash(hasher);
     }

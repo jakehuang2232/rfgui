@@ -161,6 +161,7 @@ fn terms_of(page: Page) -> &'static [&'static str] {
         Page::Appearance => &[
             "background",
             "gradient",
+            "mirrored",
             "border",
             "border_radius",
             "border_image",

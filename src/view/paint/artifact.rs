@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use crate::style::GradientRepeat;
 use crate::view::ImageSampling;
 use crate::view::base_component::Rect;
 use crate::view::compositor::property_tree::PropertyTreeState;
@@ -850,7 +851,7 @@ struct PreparedDrawRectParamsIdentity {
 struct PreparedGradientIdentity {
     kind: GradientKindGpu,
     axis_bits: [u32; 4],
-    repeating: bool,
+    repeat: GradientRepeat,
     stops: Arc<[PreparedGradientStopIdentity]>,
 }
 
@@ -956,7 +957,7 @@ impl PreparedGradientIdentity {
         Some(Self {
             kind: paint.kind,
             axis_bits: paint.axis.map(f32::to_bits),
-            repeating: paint.repeating,
+            repeat: paint.repeat,
             stops: stops.into(),
         })
     }
