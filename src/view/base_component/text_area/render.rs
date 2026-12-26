@@ -19,10 +19,10 @@ use crate::view::render_pass::text_pass::{
     TextPassPreparedFragment, TextPassPreparedParams, UNTINTED,
 };
 
-use super::TextArea;
 use super::inline_ifc::TextAreaUnifiedIfcSourceKind;
 use super::projection::projection_text;
 use super::run::{TextAreaLineBreak, TextAreaTextRun};
+use super::{TextArea, TextAreaProjectionSegment};
 use crate::view::base_component::Text;
 
 const CARET_BLINK_PERIOD: Duration = Duration::from_millis(1060);
@@ -102,7 +102,7 @@ impl TextArea {
         let segment = package
             .source_for_child(projection_owner)
             .filter(|segment| {
-                segment.kind == TextAreaUnifiedIfcSourceKind::Projection
+                segment.kind.is_projection()
                     && selection.end > segment.char_range.start
                     && selection.start < segment.char_range.end
             })?;
@@ -133,10 +133,10 @@ impl TextArea {
             return None;
         }
         let cursor = self.cursor_char.min(self.content.chars().count());
-        let segment = package.source_segments.iter().find(|segment| {
-            segment.kind == TextAreaUnifiedIfcSourceKind::Projection
-                && segment.char_range.contains(&cursor)
-        })?;
+        let segment = package
+            .source_segments
+            .iter()
+            .find(|segment| segment.kind.is_projection() && segment.char_range.contains(&cursor))?;
         let projection_owner = segment.child_key;
         let target_owner = projection_text(arena, projection_owner)?;
         let target = arena.get(target_owner)?;
@@ -540,7 +540,12 @@ impl TextArea {
             ));
         }
 
-        let projection = self.projection_at_cursor();
+        // The package has the stops of the text in the other projections.
+        let projection = self.projection_at_cursor().filter(|&(key, _)| {
+            self.unified_inline_ifc_render_package(arena)
+                .and_then(|package| Some(package.source_for_child(key)?.kind))
+                != Some(TextAreaUnifiedIfcSourceKind::Projection)
+        });
         let cursor_host_is_projection = projection.is_some();
         // The ends belong to the stops of its box.
         let cursor_inside_projection = projection
@@ -859,7 +864,13 @@ impl TextArea {
         self.children.iter().find_map(|&child_key| {
             arena.with_element_taken_ref(child_key, |el, _| {
                 let snap = el.box_model_snapshot();
-                snap.should_render.then_some((snap.x, snap.y))
+                // A projection starts at the box around its text, not at the
+                // line.
+                let segment = el.as_any().downcast_ref::<TextAreaProjectionSegment>();
+                let at = segment
+                    .and_then(TextAreaProjectionSegment::content_origin)
+                    .map_or((snap.x, snap.y), |[x, y]| (x, y));
+                snap.should_render.then_some(at)
             })?
         })
     }
@@ -976,7 +987,7 @@ fn preedit_cursor_char_offset(preedit: &str, cursor: Option<(usize, usize)>) -> 
     preedit[..byte].chars().count()
 }
 
-fn preedit_caret_byte_offset(preedit: &str, cursor: Option<(usize, usize)>) -> usize {
+pub(super) fn preedit_caret_byte_offset(preedit: &str, cursor: Option<(usize, usize)>) -> usize {
     cursor
         .map(|(_, end)| clamp_utf8_boundary(preedit, end))
         .unwrap_or(preedit.len())

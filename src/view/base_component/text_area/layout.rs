@@ -67,7 +67,7 @@ impl Layoutable for TextArea {
                 let content_size = package.content_size();
                 (
                     content_size,
-                    package.overhang(content_size.height),
+                    package.paint_overhang(content_size.height),
                     package.flex_info_for_children(&self.children),
                 )
             } else {

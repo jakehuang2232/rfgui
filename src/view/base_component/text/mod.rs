@@ -80,6 +80,9 @@ struct TextInlineIfcOwnedState {
     /// Absolute glyph-derived bounds used only as the TextPass fragment.
     /// Hit testing and caret geometry continue to use `lines`.
     paint_bounds: crate::ui::Rect,
+    /// The point it meets the pixel grid with, if that is not where the box
+    /// around it does.
+    snap_point: Option<[f32; 2]>,
 }
 
 /// What a Text draws with when neither its style nor an ancestor sets the
@@ -422,7 +425,16 @@ impl Text {
             carets,
             paint_input,
             paint_bounds,
+            snap_point: None,
         }));
+    }
+
+    /// Keeps the text on the baseline of text around the box it is in, which
+    /// meets the pixel grid at `point`.
+    pub(super) fn snap_inline_ifc_owned_at(&mut self, point: [f32; 2]) {
+        if let Some(owned) = self.inline_ifc_owned.as_mut() {
+            owned.snap_point = Some(point);
+        }
     }
 
     pub(crate) fn clear_inline_ifc_owned_geometry(&mut self) {
@@ -1043,6 +1055,14 @@ impl ElementTrait for Text {
 
     fn has_retained_transform_surface(&self) -> bool {
         self.resolved_transform.is_some()
+    }
+
+    fn paint_snap_points(
+        &self,
+        _arena: &crate::view::node_arena::NodeArena,
+    ) -> [Option<[f32; 2]>; 2] {
+        let owned = self.inline_ifc_owned.as_deref();
+        [owned.and_then(|owned| owned.snap_point), None]
     }
 
     fn compositor_local_transform_snapshot(&self) -> Option<super::LocalTransformSnapshot> {

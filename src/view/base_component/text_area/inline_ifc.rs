@@ -5,22 +5,26 @@ use std::sync::Arc;
 use crate::style::VerticalAlign;
 use crate::ui::Rect;
 use crate::view::base_component::{
-    DirtyFlags, ElementTrait, LayoutConstraints, LayoutPlacement, Position, Size,
-    baseline_cross_offset,
+    DirtyFlags, DirtyPassMask, Element, ElementTrait, InlineIfcNodeInstallOp, LayoutConstraints,
+    LayoutPlacement, Position, Size, Text, baseline_cross_offset, clear_inline_ifc_node_install,
+    element_inline_ifc_source_id, inline_ifc_install_plan, inline_ifc_style_from_text_metadata,
 };
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAtomicAlign, InlineIfcAtomicBoxPlacementPackage,
     InlineIfcAtomicMeasureConstraints, InlineIfcCacheKey, InlineIfcCaretAffinity,
-    InlineIfcCaretGeometry, InlineIfcInput, InlineIfcItem, InlineIfcLayoutOptions,
-    InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcSize, InlineIfcSourceId,
-    InlineIfcStyle,
+    InlineIfcCaretGeometry, InlineIfcElementDecorationDrawRect,
+    InlineIfcElementPackageDistributionInput, InlineIfcInput, InlineIfcItem,
+    InlineIfcLayoutOptions, InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcSize,
+    InlineIfcSourceId, InlineIfcStyle, InlineIfcTextPassPaintInput,
 };
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::layout::{FlexLayoutInfo, LayoutState, LineSizes};
-use crate::view::node_arena::{NodeArena, NodeKey};
+use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
 use crate::view::render_pass::text_pass::TextPassPreparedStagingInput;
 
-use super::projection::ChildSlot;
+use super::edit::byte_index_at_char;
+use super::projection::{ChildSlot, projection_text};
+use super::render::preedit_caret_byte_offset;
 use super::run::{TextAreaLineBreak, TextAreaTextRun};
 use super::{TextArea, TextAreaProjectionSegment};
 
@@ -28,15 +32,35 @@ use super::{TextArea, TextAreaProjectionSegment};
 pub(crate) enum TextAreaUnifiedIfcSourceKind {
     TextRun,
     LineBreak,
+    /// Its text is text of the package, which breaks with the text around it.
     Projection,
+    /// A projection with a size or a layout of its own.
+    ProjectionBox,
     Atom,
 }
 
 impl TextAreaUnifiedIfcSourceKind {
     /// Whether it is one box in the line, which holds no text of the package.
     pub(crate) fn is_box(self) -> bool {
-        matches!(self, Self::Projection | Self::Atom)
+        matches!(self, Self::ProjectionBox | Self::Atom)
     }
+
+    pub(crate) fn is_projection(self) -> bool {
+        matches!(self, Self::Projection | Self::ProjectionBox)
+    }
+
+    /// Whether a [`TextAreaProjectionSegment`] holds it.
+    fn is_in_segment(self) -> bool {
+        self.is_projection() || self == Self::Atom
+    }
+}
+
+/// The nodes a projection is made of when its text breaks with the text around
+/// it, and what they are in the package.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TextAreaProjectionSpan {
+    frame: (NodeKey, InlineIfcSourceId),
+    text: (NodeKey, InlineIfcSourceId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +72,8 @@ pub(crate) struct TextAreaUnifiedIfcSourceSegment {
     pub(crate) backing_byte_range: Range<usize>,
     pub(crate) preedit_backing_byte_range: Option<Range<usize>>,
     pub(crate) preedit_caret_backing_byte: Option<usize>,
+    /// Of a [`TextAreaUnifiedIfcSourceKind::Projection`] only.
+    pub(crate) span: Option<TextAreaProjectionSpan>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +126,8 @@ pub(crate) struct TextAreaUnifiedIfcRootPackage {
     /// once per segment (per editor line), so a linear find would make
     /// the placement pass O(n²).
     segment_index_by_child: std::collections::HashMap<NodeKey, usize>,
+    /// What the nodes of each projection that is no box get, by its child.
+    projection_plans: rustc_hash::FxHashMap<NodeKey, Vec<InlineIfcNodeInstallOp>>,
     /// Memoized caret lines: building them walks every segment's caret
     /// stops (O(lines)), and per-segment callers (child_layout_rects for
     /// every line break) made that O(lines²) per measure/place.
@@ -134,6 +162,7 @@ struct TextAreaUnifiedIfcRootCacheKey {
     ime_preedit_cursor: Option<(usize, usize)>,
     vertical_align: VerticalAlign,
     allow_wrap: bool,
+    projection_boxes: InlineIfcElementPackageDistributionInput,
 }
 
 struct TextAreaUnifiedIfcRootSource {
@@ -148,9 +177,9 @@ struct TextAreaUnifiedIfcRootSource {
 }
 
 impl TextAreaUnifiedIfcRootSource {
-    fn into_package(self) -> TextAreaUnifiedIfcRootPackage {
+    fn into_package(self, arena: &NodeArena) -> TextAreaUnifiedIfcRootPackage {
         let TextAreaUnifiedIfcRootSource {
-            key: _,
+            key,
             input,
             layout_options,
             source_segments,
@@ -166,6 +195,8 @@ impl TextAreaUnifiedIfcRootSource {
             .enumerate()
             .map(|(index, segment)| (segment.child_key, index))
             .collect();
+        let projection_plans =
+            projection_plans(&ifc, arena, &source_segments, key.projection_boxes);
         TextAreaUnifiedIfcRootPackage {
             default_style,
             ifc,
@@ -175,6 +206,7 @@ impl TextAreaUnifiedIfcRootSource {
             allow_wrap,
             vertical_align,
             segment_index_by_child,
+            projection_plans,
             visual_caret_lines_cache: std::cell::OnceCell::new(),
             text_lines_cache: std::cell::OnceCell::new(),
             caret_navigation_map_cache: std::cell::RefCell::default(),
@@ -182,12 +214,53 @@ impl TextAreaUnifiedIfcRootSource {
     }
 }
 
+/// What to install at the nodes of each projection whose text `ifc` holds.
+fn projection_plans(
+    ifc: &InlineFormattingContext,
+    arena: &NodeArena,
+    segments: &[TextAreaUnifiedIfcSourceSegment],
+    boxes: InlineIfcElementPackageDistributionInput,
+) -> rustc_hash::FxHashMap<NodeKey, Vec<InlineIfcNodeInstallOp>> {
+    let projections = || {
+        segments
+            .iter()
+            .filter_map(|segment| Some((segment.child_key, segment.span?)))
+    };
+    let nodes: Vec<_> = projections()
+        .flat_map(|(_, span)| [span.frame, span.text])
+        .collect();
+    if nodes.is_empty() {
+        return Default::default();
+    }
+    // The text area is none of the nodes.
+    let plan = inline_ifc_install_plan(ifc, arena, &nodes, NodeKey::default(), boxes);
+    projections()
+        .zip(plan.unwrap_or_default().chunks_exact(2))
+        .map(|((child_key, _), plan)| (child_key, plan.to_vec()))
+        .collect()
+}
+
 impl TextAreaUnifiedIfcRootPackage {
     pub(crate) fn projection_segment_count(&self) -> usize {
         self.source_segments
             .iter()
-            .filter(|segment| segment.kind.is_box())
+            .filter(|segment| segment.kind.is_in_segment())
             .count()
+    }
+
+    fn projection_plan(&self, child_key: NodeKey) -> &[InlineIfcNodeInstallOp] {
+        self.projection_plans
+            .get(&child_key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The boxes around the text of a projection, one for each line it is on.
+    fn projection_boxes(
+        &self,
+        child_key: NodeKey,
+    ) -> impl Iterator<Item = &InlineIfcElementDecorationDrawRect> {
+        let plan = self.projection_plan(child_key).iter();
+        plan.flat_map(InlineIfcNodeInstallOp::span_boxes)
     }
 
     pub(crate) fn text_run_count(&self) -> usize {
@@ -195,10 +268,6 @@ impl TextAreaUnifiedIfcRootPackage {
             .iter()
             .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::TextRun)
             .count()
-    }
-
-    pub(crate) fn has_projection_atomic_boxes(&self) -> bool {
-        self.projection_segment_count() > 0 && !self.atomic_sources.is_empty()
     }
 
     pub(crate) fn source_for_child(
@@ -278,6 +347,19 @@ impl TextAreaUnifiedIfcRootPackage {
         self.ifc.overhang(height)
     }
 
+    /// The same of glyphs and of the boxes of projections, which the lines do
+    /// not make room for.
+    pub(crate) fn paint_overhang(&self, height: f32) -> [f32; 2] {
+        self.projection_plans
+            .values()
+            .flatten()
+            .flat_map(InlineIfcNodeInstallOp::span_boxes)
+            .fold(self.overhang(height), |[above, below], fragment| {
+                let rect = fragment.rect;
+                [above.max(-rect.y), below.max(rect.y + rect.height - height)]
+            })
+    }
+
     pub(crate) fn visual_line_rects(&self) -> Vec<Rect> {
         self.ifc
             .text_layout_snapshot_ref()
@@ -297,17 +379,27 @@ impl TextAreaUnifiedIfcRootPackage {
             return Vec::new();
         };
         match segment.kind {
-            TextAreaUnifiedIfcSourceKind::Projection | TextAreaUnifiedIfcSourceKind::Atom => self
-                .aligned_atomic_box_placement_package(segment.source)
-                .placements
-                .into_iter()
-                .map(|placement| Rect {
-                    x: placement.rect.x,
-                    y: placement.rect.y,
-                    width: placement.rect.width.max(0.0),
-                    height: placement.rect.height.max(1.0),
+            TextAreaUnifiedIfcSourceKind::Projection => self
+                .projection_boxes(child_key)
+                .map(|fragment| Rect {
+                    x: fragment.rect.x,
+                    y: fragment.rect.y,
+                    width: fragment.rect.width.max(0.0),
+                    height: fragment.rect.height.max(1.0),
                 })
                 .collect(),
+            TextAreaUnifiedIfcSourceKind::ProjectionBox | TextAreaUnifiedIfcSourceKind::Atom => {
+                self.aligned_atomic_box_placement_package(segment.source)
+                    .placements
+                    .into_iter()
+                    .map(|placement| Rect {
+                        x: placement.rect.x,
+                        y: placement.rect.y,
+                        width: placement.rect.width.max(0.0),
+                        height: placement.rect.height.max(1.0),
+                    })
+                    .collect()
+            }
             TextAreaUnifiedIfcSourceKind::TextRun => {
                 let mut rects = if self.vertical_align == VerticalAlign::Baseline {
                     self.ifc
@@ -352,11 +444,7 @@ impl TextAreaUnifiedIfcRootPackage {
             // Text that wraps ends inside the box. Only spaces reach out of
             // it, and there is nothing in them to scroll to.
             let right_edge = match self.width_constraint {
-                Some(width)
-                    if self.allow_wrap && segment.kind == TextAreaUnifiedIfcSourceKind::TextRun =>
-                {
-                    width
-                }
+                Some(width) if self.allow_wrap && !segment.kind.is_box() => width,
                 _ => f32::INFINITY,
             };
             for child_rect in self.child_layout_rects(segment.child_key) {
@@ -463,8 +551,29 @@ impl TextAreaUnifiedIfcRootPackage {
         scale_factor: f32,
     ) -> TextPassPreparedStagingInput {
         let paint_input = self.ifc.text_pass_paint_input_ref();
+        // Projections draw their text themselves.
+        let without_projections;
+        let paint_input = if self.projection_plans.is_empty() {
+            paint_input
+        } else {
+            let spans = self
+                .source_segments
+                .iter()
+                .filter_map(|segment| segment.span);
+            let projected: rustc_hash::FxHashSet<_> = spans.map(|span| span.text.1).collect();
+            without_projections = InlineIfcTextPassPaintInput {
+                glyphs: paint_input
+                    .glyphs
+                    .iter()
+                    .filter(|glyph| !projected.contains(&paint_input.source_of(glyph)))
+                    .cloned()
+                    .collect(),
+                ..paint_input.clone()
+            };
+            &without_projections
+        };
         inline_ifc_paint_input_to_text_pass_staging_input(
-            &paint_input,
+            paint_input,
             opacity,
             fragment_index,
             scale_factor,
@@ -638,19 +747,19 @@ impl TextAreaUnifiedIfcRootPackage {
         self.visual_caret_lines_cache.get_or_init(|| {
             let mut lines = CaretLines::default();
             let consumed_wrap_whitespace = self.ifc.soft_wrap_trailing_whitespace_ranges();
-            // Where boxes start and end, in the order of the text.
+            // Where projections and atoms start and end, in the order of the
+            // text.
             let projections: Vec<Range<usize>> = self
                 .source_segments
                 .iter()
-                .filter(|segment| segment.kind.is_box())
+                .filter(|segment| segment.kind.is_in_segment())
                 .map(|segment| segment.char_range.clone())
                 .collect();
-            for segment in self.source_segments.iter().filter(|segment| {
-                matches!(
-                    segment.kind,
-                    TextAreaUnifiedIfcSourceKind::TextRun | TextAreaUnifiedIfcSourceKind::LineBreak
-                )
-            }) {
+            for segment in self
+                .source_segments
+                .iter()
+                .filter(|segment| !segment.kind.is_box())
+            {
                 self.push_text_segment_committed_caret_stops(
                     segment,
                     &consumed_wrap_whitespace,
@@ -741,7 +850,9 @@ impl TextAreaUnifiedIfcRootPackage {
         // text on the atomic's far side. The atomic pushes its own head
         // and tail stops from its placement rect; leaking the run's
         // cross-slot geometry onto the shared char index would override
-        // them (e.g. the chip-head stop inheriting the chip-tail x).
+        // them (e.g. the chip-head stop inheriting the chip-tail x). A
+        // projection has its own too, at the edges of its box.
+        let is_projection = segment.kind == TextAreaUnifiedIfcSourceKind::Projection;
         let atomic_starts_at_end = projections
             .binary_search_by_key(&segment.char_range.end, |range| range.start)
             .is_ok();
@@ -783,13 +894,13 @@ impl TextAreaUnifiedIfcRootPackage {
                     continue;
                 }
                 if local_char == span
-                    && atomic_starts_at_end
+                    && (atomic_starts_at_end || is_projection)
                     && affinity == InlineIfcCaretAffinity::Downstream
                 {
                     continue;
                 }
                 if local_char == 0
-                    && atomic_ends_at_start
+                    && (atomic_ends_at_start || is_projection)
                     && affinity == InlineIfcCaretAffinity::Upstream
                 {
                     continue;
@@ -802,6 +913,11 @@ impl TextAreaUnifiedIfcRootPackage {
                     .unwrap_or(line_index);
                 let Some((y_top, height)) = self.caret_line_top_height(line_index) else {
                     continue;
+                };
+                let x = if is_projection && (local_char == 0 || local_char == span) {
+                    self.projection_edge(segment.child_key, line_index, x)
+                } else {
+                    x
                 };
                 push_root_caret_stop(
                     lines,
@@ -818,6 +934,21 @@ impl TextAreaUnifiedIfcRootPackage {
                 );
             }
         }
+    }
+
+    /// The edge of a projection's box on a line that is next to `x`, where its
+    /// text starts or ends.
+    fn projection_edge(&self, child_key: NodeKey, line_index: usize, x: f32) -> f32 {
+        self.projection_boxes(child_key)
+            .find(|fragment| fragment.line_index == line_index)
+            .map_or(x, |fragment| {
+                let (left, right) = (fragment.rect.x, fragment.rect.x + fragment.rect.width);
+                if (x - left).abs() <= (right - x).abs() {
+                    left
+                } else {
+                    right
+                }
+            })
     }
 
     fn caret_line_rects_for_segment(&self, segment: &TextAreaUnifiedIfcSourceSegment) -> Vec<Rect> {
@@ -1156,7 +1287,7 @@ impl TextArea {
         arena: &NodeArena,
     ) -> Option<TextAreaUnifiedIfcRootPackage> {
         self.build_unified_inline_ifc_root_source(arena)
-            .map(TextAreaUnifiedIfcRootSource::into_package)
+            .map(|source| source.into_package(arena))
     }
 
     pub(crate) fn bump_unified_ifc_source_revision(&self) {
@@ -1191,9 +1322,7 @@ impl TextArea {
                 .package
                 .source_segments
                 .iter()
-                .filter(|segment| {
-                    segment.kind.is_box()
-                })
+                .filter(|segment| segment.kind.is_in_segment())
                 .all(|segment| {
                     arena.get(segment.child_key).is_some_and(|node| {
                         node.element
@@ -1278,7 +1407,10 @@ impl TextArea {
                 .borrow()
                 .entry
                 .as_ref()
-                .is_none_or(|entry| entry.key != source.key);
+                .is_none_or(|entry| {
+                    entry.key != source.key
+                        || entry.package.source_segments != source.source_segments
+                });
             let mut cache = self.unified_inline_ifc_root_cache.borrow_mut();
             if needs_update {
                 let style_probe = source.input.default_style.clone();
@@ -1287,7 +1419,7 @@ impl TextArea {
                     source_revision: self.unified_ifc_source_revision.get(),
                     children_snapshot: self.children.clone(),
                     style_probe,
-                    package: source.into_package(),
+                    package: source.into_package(arena),
                 }));
                 #[cfg(test)]
                 {
@@ -1341,8 +1473,23 @@ impl TextArea {
         let mut source_segments = Vec::new();
         let mut atomic_sources = Vec::new();
         let mut backing_byte_cursor = 0usize;
+        let mut projection_boxes = InlineIfcElementPackageDistributionInput::new();
 
         for (index, &child_key) in self.children.iter().enumerate() {
+            if let Some(span) = self.projection_span(arena, index)
+                && let Some((item, segment)) = self.projection_source(
+                    arena,
+                    child_key,
+                    span,
+                    backing_byte_cursor,
+                    &mut projection_boxes,
+                )
+            {
+                backing_byte_cursor = segment.backing_byte_range.end;
+                source_segments.push(segment);
+                items.push(item);
+                continue;
+            }
             let child_item = arena
                 .with_element_taken_ref(child_key, |child, arena| {
                     let source = InlineIfcSourceId(child.stable_id());
@@ -1363,6 +1510,7 @@ impl TextArea {
                             backing_byte_range: start..end,
                             preedit_backing_byte_range,
                             preedit_caret_backing_byte,
+                            span: None,
                         });
                         return Some(InlineIfcItem::TextSpan {
                             source,
@@ -1383,6 +1531,7 @@ impl TextArea {
                             backing_byte_range: start..end,
                             preedit_backing_byte_range: None,
                             preedit_caret_backing_byte: None,
+                            span: None,
                         });
                         return Some(InlineIfcItem::TextSpan {
                             source,
@@ -1410,12 +1559,13 @@ impl TextArea {
                             source,
                             kind: match self.child_slots.get(index) {
                                 Some(ChildSlot::Atom(_)) => TextAreaUnifiedIfcSourceKind::Atom,
-                                _ => TextAreaUnifiedIfcSourceKind::Projection,
+                                _ => TextAreaUnifiedIfcSourceKind::ProjectionBox,
                             },
                             char_range: projection.char_range(),
                             backing_byte_range: backing_byte_cursor..backing_byte_cursor,
                             preedit_backing_byte_range: None,
                             preedit_caret_backing_byte: None,
+                            span: None,
                         });
                         atomic_sources.push(source);
                         return Some(InlineIfcItem::AtomicInlineBox {
@@ -1448,6 +1598,7 @@ impl TextArea {
             ime_preedit_cursor: self.ime_preedit_cursor,
             vertical_align: self.vertical_align,
             allow_wrap: self.auto_wrap,
+            projection_boxes,
         };
         Some(TextAreaUnifiedIfcRootSource {
             key,
@@ -1461,6 +1612,137 @@ impl TextArea {
         })
     }
 
+    /// The nodes of the projection that is the child at `index`, if its text
+    /// breaks with the text around it. As with any inline element, a size or a
+    /// layout of its own makes it one box in the line instead.
+    fn projection_span(&self, arena: &NodeArena, index: usize) -> Option<TextAreaProjectionSpan> {
+        let Some(ChildSlot::Projection(_)) = self.child_slots.get(index) else {
+            return None;
+        };
+        let &child_key = self.children.get(index)?;
+        let &frame_key = arena.children_of(child_key).first()?;
+        let text_key = projection_text(arena, child_key)?;
+        let frame = arena.get(frame_key)?;
+        let text = arena.get(text_key)?;
+        let element = frame.element.as_any().downcast_ref::<Element>()?;
+        let breaks = element.is_fragmentable_inline_element()
+            && !element.is_absolute_positioned_for_hit_test()
+            && text.element.as_any().is::<Text>();
+        breaks.then(|| {
+            let source =
+                |key, element: &dyn ElementTrait| (key, element_inline_ifc_source_id(key, element));
+            TextAreaProjectionSpan {
+                frame: source(frame_key, frame.element.as_ref()),
+                text: source(text_key, text.element.as_ref()),
+            }
+        })
+    }
+
+    /// The text of a projection in its frame, `start` bytes into the package.
+    fn projection_source(
+        &self,
+        arena: &NodeArena,
+        child_key: NodeKey,
+        span: TextAreaProjectionSpan,
+        start: usize,
+        boxes: &mut InlineIfcElementPackageDistributionInput,
+    ) -> Option<(InlineIfcItem, TextAreaUnifiedIfcSourceSegment)> {
+        let child = arena.get(child_key)?;
+        let segment = child
+            .element
+            .as_any()
+            .downcast_ref::<TextAreaProjectionSegment>()?;
+        let (frame_key, frame_source) = span.frame;
+        let (text_key, text_source) = span.text;
+        let frame = arena.get(frame_key)?;
+        let frame = frame.element.as_any().downcast_ref::<Element>()?;
+        let text = arena.get(text_key)?;
+        let text = text.element.as_any().downcast_ref::<Text>()?;
+
+        let char_range = segment.char_range();
+        // The text already holds what is composed in it.
+        let content = text.content();
+        let preedit = (!self.ime_preedit.is_empty() && char_range.contains(&self.cursor_char))
+            .then(|| byte_index_at_char(content, self.cursor_char - char_range.start))
+            .filter(|&at| content[at..].starts_with(&self.ime_preedit))
+            .map(|at| start + at);
+        let decoration = frame.inline_ifc_decoration_package_source(frame_source);
+        let edge_insets = [decoration.slice_insets.left, decoration.slice_insets.right];
+        boxes.decoration_sources.push(decoration);
+
+        let item = InlineIfcItem::Span {
+            source: frame_source,
+            style: Some(frame.inline_ifc_style_metadata()),
+            children: vec![InlineIfcItem::TextSpan {
+                source: text_source,
+                text: content.to_string(),
+                style: Some(inline_ifc_style_from_text_metadata(
+                    text.inline_ifc_text_style_metadata(),
+                )),
+            }],
+            edge_insets,
+        };
+        let segment = TextAreaUnifiedIfcSourceSegment {
+            child_key,
+            source: InlineIfcSourceId(child.element.stable_id()),
+            kind: TextAreaUnifiedIfcSourceKind::Projection,
+            char_range,
+            backing_byte_range: start..start + content.len(),
+            preedit_backing_byte_range: preedit.map(|at| at..at + self.ime_preedit.len()),
+            preedit_caret_backing_byte: preedit.map(|at| {
+                at + preedit_caret_byte_offset(&self.ime_preedit, self.ime_preedit_cursor)
+            }),
+            span: Some(span),
+        };
+        Some((item, segment))
+    }
+
+    /// Prepares a projection for the package to lay out, or for a layout of
+    /// its own if `span` is `None`. Returns whether it is still what the
+    /// package was built from.
+    fn measure_projection_span(
+        arena: &mut NodeArena,
+        child_key: NodeKey,
+        span: Option<TextAreaProjectionSpan>,
+        constraints: LayoutConstraints,
+    ) -> bool {
+        let Some(&frame_key) = arena.children_of(child_key).first() else {
+            return true;
+        };
+        let owned = arena.get(frame_key).is_some_and(|frame| {
+            let frame = frame.element.as_any().downcast_ref::<Element>();
+            frame.is_some_and(Element::is_inline_ifc_owned)
+        });
+        let Some(span) = span else {
+            if owned {
+                clear_inline_ifc_node_install(arena, frame_key);
+                if let Some(text_key) = projection_text(arena, child_key) {
+                    clear_inline_ifc_node_install(arena, text_key);
+                }
+            }
+            return !owned;
+        };
+        let mut is_same = owned;
+        for key in [child_key, span.frame.0, span.text.0] {
+            arena.with_element_taken(key, |node, _| {
+                let is_dirty = node.local_dirty_flags().intersects(DirtyPassMask::LAYOUT);
+                is_same &= !is_dirty;
+                if let Some(frame) = node.as_any_mut().downcast_mut::<Element>() {
+                    let insets = |frame: &Element| {
+                        let source = frame.inline_ifc_decoration_package_source(span.frame.1);
+                        source.slice_insets
+                    };
+                    let before = insets(frame);
+                    frame.measure_as_inline_ifc_span(constraints);
+                    is_same &= insets(frame) == before;
+                } else if is_dirty {
+                    node.clear_local_dirty_flags(DirtyPassMask::LAYOUT);
+                }
+            });
+        }
+        is_same
+    }
+
     pub(crate) fn measure_unified_inline_ifc_atomic_children(
         &self,
         constraints: LayoutConstraints,
@@ -1468,7 +1750,14 @@ impl TextArea {
     ) {
         let child_keys = self.children.clone();
         let mut any_resized = false;
-        for child_key in child_keys {
+        for (index, child_key) in child_keys.into_iter().enumerate() {
+            if let Some(ChildSlot::Projection(_)) = self.child_slots.get(index) {
+                let span = self.projection_span(arena, index);
+                any_resized |= !Self::measure_projection_span(arena, child_key, span, constraints);
+                if span.is_some() {
+                    continue;
+                }
+            }
             arena.with_element_taken(child_key, |child, arena| {
                 if child
                     .as_any()
@@ -1498,8 +1787,8 @@ impl TextArea {
             });
         }
         if any_resized {
-            // The size and baseline of an atomic box feed the unified IFC source;
-            // invalidate the revision fast path so the package rebuilds.
+            // The size and baseline of an atomic box feed the unified IFC source,
+            // as the text and the insets of a projection do; invalidate the revision fast path so the package rebuilds.
             self.bump_unified_ifc_source_revision();
         }
     }
@@ -1551,11 +1840,23 @@ impl TextArea {
             if last_revision == revision {
                 let dx = origin_x - last_x;
                 let dy = origin_y - last_y;
+                let moved = dx != 0.0 || dy != 0.0;
                 let has_atomic = package
                     .source_segments
                     .iter()
                     .any(|segment| segment.kind.is_box());
-                if dx == 0.0 && dy == 0.0 && !has_atomic {
+                for (&child_key, plan) in &package.projection_plans {
+                    let change =
+                        if arena.subtree_dirty_intersects(child_key, DirtyPassMask::PLACEMENT) {
+                            NodeChange::Mutation
+                        } else if moved {
+                            NodeChange::Translation
+                        } else {
+                            continue;
+                        };
+                    install_projection(arena, child_key, plan, [origin_x, origin_y], change);
+                }
+                if !moved && !has_atomic {
                     return true;
                 }
                 let atomic_rects: Vec<(NodeKey, Rect)> = if has_atomic {
@@ -1580,7 +1881,7 @@ impl TextArea {
                     .map(|segment| (segment.child_key, segment.kind))
                     .collect();
                 drop(package);
-                if dx != 0.0 || dy != 0.0 {
+                if moved {
                     for (child_key, kind) in shift_keys {
                         arena.with_element_taken(child_key, |child, _arena| match kind {
                             TextAreaUnifiedIfcSourceKind::TextRun => {
@@ -1614,6 +1915,7 @@ impl TextArea {
                                 }
                             }
                             TextAreaUnifiedIfcSourceKind::Projection
+                            | TextAreaUnifiedIfcSourceKind::ProjectionBox
                             | TextAreaUnifiedIfcSourceKind::Atom => {}
                         });
                     }
@@ -1645,6 +1947,18 @@ impl TextArea {
         }
         let mut applied = false;
         for segment in &package.source_segments {
+            if segment.span.is_some() {
+                let plan = package.projection_plan(segment.child_key);
+                install_projection(
+                    arena,
+                    segment.child_key,
+                    plan,
+                    [origin_x, origin_y],
+                    NodeChange::Mutation,
+                );
+                applied = true;
+                continue;
+            }
             let rects = package.child_fragment_rects(segment.child_key);
             if rects.is_empty() {
                 continue;
@@ -1690,7 +2004,10 @@ impl TextArea {
                         );
                     }
                 }
-                TextAreaUnifiedIfcSourceKind::Projection | TextAreaUnifiedIfcSourceKind::Atom => {
+                // Installed above.
+                TextAreaUnifiedIfcSourceKind::Projection => {}
+                TextAreaUnifiedIfcSourceKind::ProjectionBox
+                | TextAreaUnifiedIfcSourceKind::Atom => {
                     let rect = rects[0];
                     child.set_layout_offset(rect.x, rect.y);
                     child.place(
@@ -1863,6 +2180,46 @@ impl TextArea {
             let source = package.source_segments[index].source;
             package.ifc.tamper_atomic_insertion_byte_for_test(source);
         }
+    }
+}
+
+/// Puts the text of a projection and the boxes around it where `plan` has them
+/// from `origin`, that of the content.
+fn install_projection(
+    arena: &mut NodeArena,
+    child_key: NodeKey,
+    plan: &[InlineIfcNodeInstallOp],
+    origin: [f32; 2],
+    change: NodeChange,
+) {
+    let boxes: Vec<_> = plan
+        .iter()
+        .flat_map(InlineIfcNodeInstallOp::span_boxes)
+        .map(|fragment| Rect {
+            x: origin[0] + fragment.rect.x,
+            y: origin[1] + fragment.rect.y,
+            width: fragment.rect.width,
+            height: fragment.rect.height,
+        })
+        .collect();
+    arena.with_element_taken(child_key, |child, _| {
+        if let Some(segment) = child
+            .as_any_mut()
+            .downcast_mut::<TextAreaProjectionSegment>()
+        {
+            segment.place_around_text(origin, boxes);
+        }
+    });
+    // The frame may be placed from the segment.
+    for op in plan {
+        op.install(arena, origin, change);
+    }
+    if let Some(text_key) = projection_text(arena, child_key) {
+        arena.with_element_taken(text_key, |text, _| {
+            if let Some(text) = text.as_any_mut().downcast_mut::<Text>() {
+                text.snap_inline_ifc_owned_at(origin);
+            }
+        });
     }
 }
 

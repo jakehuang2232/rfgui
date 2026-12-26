@@ -1,7 +1,9 @@
 use super::*;
 
+/// The box around a projected word that no line is wide enough for starts on
+/// the line the word does.
 #[test]
-fn projection_chip_wraps_inside_text_area_width_when_auto_wrap_enabled() {
+fn a_long_projected_word_wraps_inside_the_text_area() {
     let max_width = 160.0;
     let (arena, root) = projection_chip_text_area(
         "{{USERAAAAASSZZsdc_ID_USERAAAAASSZZsdc_ID}}",
@@ -10,55 +12,83 @@ fn projection_chip_wraps_inside_text_area_width_when_auto_wrap_enabled() {
         true,
     );
     let segment = first_projection_segment(&arena, root);
-    let segment_snapshot = arena
-        .get(segment)
-        .expect("projection segment")
-        .element
-        .box_model_snapshot();
-
+    let boxes = arena.get(segment).unwrap().element.box_model_snapshot();
     assert!(
-        segment_snapshot.width <= max_width + 0.5,
-        "projection segment must not report wider than TextArea viewport, width={}",
-        segment_snapshot.width,
+        boxes.x >= 0.0 && boxes.x + boxes.width <= max_width + 0.5,
+        "the projection must stay inside the text area, x={} width={}",
+        boxes.x,
+        boxes.width,
     );
-    assert!(
-        segment_snapshot.x + segment_snapshot.width <= max_width + 0.5,
-        "projection segment must fit the remaining TextArea line width, x={} width={}",
-        segment_snapshot.x,
-        segment_snapshot.width,
-    );
-    assert!(
-        first_projection_text_line_count(&arena, segment) > 1,
-        "projection Text must wrap inside the constrained chip when auto_wrap=true",
-    );
+    assert!(first_projection_text_line_count(&arena, segment) > 1);
 }
 
 #[test]
-fn projection_chip_shrinks_without_internal_wrap_when_auto_wrap_disabled() {
-    let max_width = 160.0;
+fn projected_text_stays_on_one_line_when_auto_wrap_disabled() {
     let (arena, root) = projection_chip_text_area(
         "{{USERAAAAASSZZsdc_ID_USERAAAAASSZZsdc_ID}}",
-        max_width,
+        160.0,
         240.0,
         false,
     );
     let segment = first_projection_segment(&arena, root);
-    let segment_snapshot = arena
-        .get(segment)
-        .expect("projection segment")
-        .element
-        .box_model_snapshot();
+    assert_eq!(first_projection_text_line_count(&arena, segment), 1);
+}
 
-    assert!(
-        segment_snapshot.width <= max_width + 0.5,
-        "projection segment must shrink to TextArea viewport when auto_wrap=false, width={}",
-        segment_snapshot.width,
-    );
-    assert_eq!(
-        first_projection_text_line_count(&arena, segment),
-        1,
-        "projection Text must stay on one line when auto_wrap=false",
-    );
+#[test]
+fn projected_text_breaks_with_the_text_around_it() {
+    let (arena, root) = projection_chip_text_area("hello there you are", 160.0, 240.0, true);
+    let segment = first_projection_segment(&arena, root);
+    let root_node = arena.get(root).unwrap();
+    let area = root_node
+        .element
+        .as_any()
+        .downcast_ref::<TextArea>()
+        .unwrap();
+    let package = area.unified_inline_ifc_render_package(&arena).unwrap();
+
+    // "pre hello there" and "you are post".
+    let boxes = package.child_layout_rects(segment);
+    let [first, second] = boxes[..] else {
+        panic!("the projection is on two lines: {boxes:?}");
+    };
+    let [before, after] = [0, 2].map(|index| {
+        let rects = package.child_layout_rects(area.children[index]);
+        rects[0]
+    });
+    assert_eq!(first.x, before.x + before.width);
+    assert_eq!(second.x, 0.0);
+    assert_eq!(after.x, second.x + second.width);
+
+    let caret = |char_index| {
+        let map = crate::view::base_component::text_area::caret_map::CaretNavigationMap::build(
+            area, &arena,
+        );
+        map.caret_stop_for_char(
+            char_index,
+            crate::view::base_component::text_area::caret_map::CaretAffinity::Downstream,
+        )
+        .unwrap()
+    };
+    // Before "hello", at the edge of its box, and before "you".
+    assert_eq!(caret(4).x, first.x);
+    assert_eq!(caret(16).x, second.x);
+    assert!(caret(16).y_top > caret(4).y_top);
+
+    // Only where its text is does a click reach it.
+    let is_projection_at = |x: f32, y: f32| {
+        let mut target = hit_test(&arena, root, x, y);
+        while let Some(key) = target {
+            if key == segment {
+                return true;
+            }
+            target = arena.parent_of(key);
+        }
+        false
+    };
+    assert!(is_projection_at(first.x + 2.0, first.y + 10.0));
+    assert!(is_projection_at(second.x + 2.0, second.y + 10.0));
+    assert!(!is_projection_at(before.x + 2.0, first.y + 10.0));
+    assert!(!is_projection_at(after.x + 2.0, second.y + 10.0));
 }
 
 #[test]

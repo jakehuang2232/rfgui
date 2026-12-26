@@ -118,14 +118,12 @@ fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scro
     use crate::view::frame_graph::scene::resolve::Resolver;
     use crate::view::paint::scene_recorder::recorded_frame::ArtifactProperties;
     let (mut arena, roots, root, projection, _) = prepared_projection_text_area_tree();
-    // Its text is placed by this box.
-    let frame = arena.children_of(projection)[0];
     for scroll in [0.0, 4.0, 0.0] {
         place_text_area_with_baked_scroll(&mut arena, root, 132.0, 8.0, [0.0, scroll]);
         let artifact = record_generic(&arena, &roots);
         let nodes = ArtifactProperties::new(&artifact);
         let mut resolver = Resolver::new(&nodes, 1.0);
-        for owner in [root, projection, frame] {
+        for owner in [root, projection] {
             let resolved = resolver.frame_origin(owner).unwrap();
             let snapshot = arena.get(owner).unwrap().element.box_model_snapshot();
             assert!(
@@ -136,4 +134,28 @@ fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scro
             );
         }
     }
+}
+
+/// A color changes without a layout, so the boxes around the text stay.
+#[test]
+fn text_area_projection_shows_a_background_that_changes_alone() {
+    let (mut arena, roots, root, projection, _) = prepared_projection_text_area_tree();
+    let frame = arena.children_of(projection)[0];
+    let color = Color::rgb(22, 163, 74);
+    {
+        let mut node = arena.get_mut(frame).unwrap();
+        let frame = node.element.as_any_mut().downcast_mut::<Element>().unwrap();
+        frame.set_background_color_value(color);
+    }
+    place_text_area_with_baked_scroll(&mut arena, root, 132.0, 8.0, [0.0, 0.0]);
+    let artifact = record_generic(&arena, &roots);
+    let fills: Vec<_> = artifact
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            PaintOp::PreparedInlineIfcDecoration(decoration) => Some(decoration.fill.fill_color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [color.to_rgba_f32()]);
 }

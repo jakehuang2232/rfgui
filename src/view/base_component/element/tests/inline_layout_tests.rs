@@ -310,12 +310,6 @@ fn inline_slice_fragments_use_endpoint_radii_and_per_side_border_colors() {
     let mut draw_style =
         InlineIfcElementDecorationDrawRectStyle::from_fill_style(&InlineIfcStyle::default());
     draw_style.border_widths = [1.0, 2.0, 3.0, 4.0];
-    draw_style.border_colors = [
-        [1.0, 0.0, 0.0, 1.0],
-        [0.0, 1.0, 0.0, 1.0],
-        [0.0, 0.0, 1.0, 1.0],
-        [1.0, 1.0, 0.0, 1.0],
-    ];
     let package = ifc.element_decoration_draw_rect_package(
         SPAN,
         InlineIfcDecorationBoxInsets::new(4.0, 4.0, 0.0, 0.0),
@@ -325,6 +319,10 @@ fn inline_slice_fragments_use_endpoint_radii_and_per_side_border_colors() {
 
     let mut element = Element::new(0.0, 0.0, 0.0, 0.0);
     element.set_border_radius(6.0);
+    element.set_border_left_color(Color::rgb(255, 0, 0));
+    element.set_border_right_color(Color::rgb(0, 255, 0));
+    element.set_border_top_color(Color::rgb(0, 0, 255));
+    element.set_border_bottom_color(Color::rgb(255, 255, 0));
     let first = element.inline_ifc_fragment_draw_rect_pass_metadata(
         package.fragments.first().expect("first fragment"),
         [0.0; 2],
@@ -343,6 +341,11 @@ fn inline_slice_fragments_use_endpoint_radii_and_per_side_border_colors() {
     assert!(first_border.use_border_side_colors);
     assert_eq!(
         first_border.border_side_colors,
-        package.fragments[0].metadata.border_colors
+        [
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0, 1.0],
+        ]
     );
 }

@@ -48,10 +48,8 @@ fn text_area_auto_wrap_false_keeps_projection_and_trailing_run_on_same_line() {
     // End-to-end repro of the visual bug: with `auto_wrap=false`, a
     // projection placed mid-line (after a wide preceding run that consumed
     // most of the available width) used to wrap the projection's inner
-    // Text, pushing the trailing plain Run onto a new line. With the cascade
-    // fix, the projection emits a single non-breaking fragment and the
-    // outer line stays intact (overflowing horizontally instead — the
-    // expected NoWrap behavior).
+    // Text, pushing the trailing plain Run onto a new line. The line stays
+    // intact and overflows horizontally instead.
     let tree = host_text_area_node()
         .with_prop("auto_wrap", false)
         .with_prop("content", "aaaaaaaaaaaaaaaaaaaa{{LONG_TOKEN_NAME}}bbbb")
@@ -90,18 +88,14 @@ fn text_area_auto_wrap_false_keeps_projection_and_trailing_run_on_same_line() {
 
     let children = arena.children_of(root);
     assert_eq!(children.len(), 3, "expected Run / projection / Run layout");
-    let y_values: Vec<f32> = children
+    let boxes: Vec<_> = children
         .iter()
-        .map(|key| arena.get(*key).unwrap().element.box_model_snapshot().y)
+        .map(|key| arena.get(*key).unwrap().element.box_model_snapshot())
         .collect();
-    assert_eq!(
-        y_values[0], y_values[1],
-        "projection should stay on the same line as the preceding Run",
-    );
-    assert_eq!(
-        y_values[1], y_values[2],
-        "trailing Run should stay on the same line as the projection (no force_break leak)",
-    );
+    for pair in boxes.windows(2) {
+        assert_eq!(pair[1].x, pair[0].x + pair[0].width, "{boxes:?}");
+    }
+    assert_eq!(boxes[0].y, boxes[2].y, "{boxes:?}");
 }
 
 #[test]

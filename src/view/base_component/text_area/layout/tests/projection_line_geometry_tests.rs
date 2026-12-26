@@ -127,7 +127,18 @@ fn projected_text_aligns_once_within_each_visual_line() {
                 }
                 let staged = package.text_pass_staging_input(1.0, 0, 1.0);
                 let painted = package.ifc.text_pass_paint_input_ref();
-                for (glyph, input) in staged.glyphs.iter().zip(&painted.glyphs) {
+                // The projections draw their own.
+                let is_plain = |source| {
+                    let mut runs = package.source_segments.iter();
+                    runs.any(|segment| segment.source == source)
+                };
+                let plain: Vec<_> = painted
+                    .glyphs
+                    .iter()
+                    .filter(|glyph| is_plain(painted.source_of(glyph)))
+                    .collect();
+                assert_eq!(staged.glyphs.len(), plain.len(), "{context}");
+                for (glyph, input) in staged.glyphs.iter().zip(plain) {
                     assert!(
                         (glyph.paint.local_pos[1] - (input.y - top)).abs() < 0.05,
                         "{context}: already-aligned glyph was displaced again"

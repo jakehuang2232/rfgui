@@ -6,8 +6,10 @@
 //! a projection is supplied to its text by the stable
 //! `<Provider<TextAreaImeContext>>` wrapper built in `projection.rs`.
 //!
-//! Layout: forwards measure / place to its children, reporting the
-//! children's content size as its own measured size. Renderable is a no-op
+//! Layout: a box in the line forwards measure / place to its children,
+//! reporting the children's content size as its own measured size. The text
+//! of any other projection is laid out by the TextArea, and the segment
+//! follows it. Renderable is a no-op
 //! — children draw themselves; the segment is structurally invisible.
 
 use std::ops::Range;
@@ -216,6 +218,70 @@ impl TextAreaProjectionSegment {
             .union(DirtyFlags::PAINT);
     }
 
+    /// Where the content of the text area starts, if it lays out this text.
+    pub(super) fn content_origin(&self) -> Option<[f32; 2]> {
+        let position = self.layout_state.layout_position;
+        (!self.inline_paint_fragments.is_empty()).then(|| {
+            [
+                position.x - self.flow_offset.x,
+                position.y - self.flow_offset.y,
+            ]
+        })
+    }
+
+    /// Follows a projection whose text is laid out with the text around it:
+    /// `boxes` are where it is, and `origin` is that of the content.
+    pub(super) fn place_around_text(&mut self, origin: [f32; 2], boxes: Vec<crate::ui::Rect>) {
+        self.inline_paint_fragments = boxes
+            .into_iter()
+            .map(|rect| Rect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            })
+            .collect();
+        let bounds = self
+            .inline_paint_fragments
+            .iter()
+            .fold(None, |bounds, &rect| Some(merge_rect(bounds, rect)))
+            .unwrap_or(Rect {
+                x: origin[0],
+                y: origin[1],
+                width: 0.0,
+                height: 0.0,
+            });
+        self.flow_offset = Position {
+            x: bounds.x - origin[0],
+            y: bounds.y - origin[1],
+        };
+        self.spatial_placement = Some(crate::view::base_component::SpatialPlacementSnapshot::new(
+            crate::view::base_component::SpatialPositionReferenceSnapshot::LayoutParent(
+                self.parent_id,
+            ),
+            [self.flow_offset.x, self.flow_offset.y],
+            [bounds.x, bounds.y],
+            [0.0, 0.0],
+        ));
+        self.layout_state.layout_position = Position {
+            x: bounds.x,
+            y: bounds.y,
+        };
+        self.layout_state.layout_inner_position = self.layout_state.layout_position;
+        self.layout_state.layout_flow_position = self.layout_state.layout_position;
+        self.layout_state.layout_flow_inner_position = self.layout_state.layout_position;
+        self.layout_state.layout_size = Size {
+            width: bounds.width,
+            height: bounds.height,
+        };
+        self.layout_state.layout_inner_size = self.layout_state.layout_size;
+        self.layout_state.content_size = self.layout_state.layout_size;
+        self.flex_info = None;
+        self.dirty_flags = self
+            .dirty_flags
+            .without(crate::view::base_component::DirtyPassMask::PLACEMENT);
+    }
+
     fn reported_line_width(&self, line_width: f32) -> f32 {
         line_width
             .max(0.0)
@@ -279,6 +345,7 @@ impl Layoutable for TextAreaProjectionSegment {
         self.layout_state.layout_inner_size = self.layout_state.layout_size;
         self.layout_state.layout_flow_position = self.layout_state.layout_position;
         self.layout_state.layout_flow_inner_position = self.layout_state.layout_inner_position;
+        self.inline_paint_fragments.clear();
 
         for child_key in self.children.clone() {
             arena.with_element_taken(child_key, |child, arena| {
@@ -367,6 +434,12 @@ impl ElementTrait for TextAreaProjectionSegment {
         // proves its live TextArea ownership/scope. Glyph commands belong to
         // the TextArea's prepared Text projection, not this source wrapper.
         true
+    }
+
+    /// Between the boxes of a projection on several lines there is other text.
+    fn hit_test_visible_at(&self, x: f32, y: f32) -> bool {
+        let boxes = &self.inline_paint_fragments;
+        boxes.len() < 2 || boxes.iter().any(|fragment| fragment.contains(x, y))
     }
 
     fn first_baseline(&self, _arena: &crate::view::node_arena::NodeArena) -> Option<f32> {

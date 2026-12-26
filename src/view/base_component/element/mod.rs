@@ -36,12 +36,12 @@ use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAtomicBoxPlacement, InlineIfcAtomicBoxPlacementPackage,
     InlineIfcAtomicMeasureConstraints, InlineIfcAtomicSizingRules, InlineIfcCacheKey,
     InlineIfcDecorationBoxInsets, InlineIfcDistributedElementPackages,
-    InlineIfcElementDecorationDrawRectPackage, InlineIfcElementDecorationDrawRectStyle,
-    InlineIfcElementDecorationPackageSource, InlineIfcElementPackageDistributionInput,
-    InlineIfcElementRootCandidate, InlineIfcElementRootCandidateCache, InlineIfcElementRootSource,
-    InlineIfcElementRootSourceBuilder, InlineIfcIntrinsicSize, InlineIfcItem,
-    InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcPercentBase, InlineIfcSize,
-    InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle,
+    InlineIfcElementDecorationDrawRect, InlineIfcElementDecorationDrawRectPackage,
+    InlineIfcElementDecorationDrawRectStyle, InlineIfcElementDecorationPackageSource,
+    InlineIfcElementPackageDistributionInput, InlineIfcElementRootCandidateCache,
+    InlineIfcElementRootSource, InlineIfcElementRootSourceBuilder, InlineIfcIntrinsicSize,
+    InlineIfcItem, InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcPercentBase,
+    InlineIfcSize, InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle,
     InlineIfcTextPassLineInput, InlineIfcTextPassPaintInput,
 };
 #[cfg(test)]
@@ -3593,7 +3593,7 @@ struct ElementInlineIfcRootInstall {
 /// Applying it shifts everything by the root's current origin, so a window
 /// move reuses the plan and only re-applies origins.
 #[derive(Clone)]
-enum InlineIfcNodeInstallOp {
+pub(crate) enum InlineIfcNodeInstallOp {
     Span {
         node_key: NodeKey,
         /// Decoration package in content coordinates; apply only adds the
@@ -3620,7 +3620,7 @@ enum InlineIfcNodeInstallOp {
 
 /// One atomic inline box placed on its line in content coordinates.
 #[derive(Clone, Debug)]
-struct InlineIfcAtomicInstall {
+pub(crate) struct InlineIfcAtomicInstall {
     node_key: NodeKey,
     aligned_rect: InlineIfcPaintRect,
 }
@@ -3632,6 +3632,83 @@ impl InlineIfcNodeInstallOp {
             Self::Atomic { atomic } => atomic.node_key,
         }
     }
+
+    /// Installs a span or a text at the root's content origin. An atomic box
+    /// is placed instead, by its root.
+    pub(crate) fn install(&self, arena: &mut NodeArena, origin: [f32; 2], change: NodeChange) {
+        let [origin_x, origin_y] = origin;
+        match self {
+            Self::Span {
+                node_key,
+                package,
+                paint_fragments,
+            } => install_inline_ifc_span_op(
+                arena,
+                *node_key,
+                package.as_ref(),
+                paint_fragments,
+                origin_x,
+                origin_y,
+                change,
+            ),
+            Self::Text {
+                node_key,
+                lines,
+                carets,
+                paint_input,
+                paint_bounds,
+            } => install_inline_ifc_text_op(
+                arena,
+                *node_key,
+                lines,
+                carets,
+                paint_input,
+                paint_bounds,
+                origin_x,
+                origin_y,
+                change,
+            ),
+            Self::Atomic { .. } => {}
+        }
+    }
+
+    /// The boxes of a span, one for each line it is on.
+    pub(crate) fn span_boxes(&self) -> &[InlineIfcElementDecorationDrawRect] {
+        match self {
+            Self::Span { package, .. } => package
+                .as_ref()
+                .and_then(|package| package.decoration_draw_rect.as_ref())
+                .map_or(&[], |package| &package.fragments),
+            Self::Text { .. } | Self::Atomic { .. } => &[],
+        }
+    }
+}
+
+/// What a root that is not an [`Element`] installs at the spans and texts it
+/// laid out in `context`, listed parents first.
+pub(crate) fn inline_ifc_install_plan(
+    context: &InlineFormattingContext,
+    arena: &NodeArena,
+    nodes: &[(NodeKey, InlineIfcSourceId)],
+    root_key: NodeKey,
+    distribution: InlineIfcElementPackageDistributionInput,
+) -> Option<Vec<InlineIfcNodeInstallOp>> {
+    let packages = context.element_package_distributor(distribution);
+    let sources_by_node = nodes.iter().copied().collect::<FxHashMap<_, _>>();
+    let node_order = nodes.iter().map(|&(key, _)| key).collect::<Vec<_>>();
+    let geometry = inline_ifc_root_geometry(
+        Some(context),
+        arena,
+        &sources_by_node,
+        &node_order,
+        root_key,
+        None,
+    )?;
+    Some(build_inline_ifc_install_plan(
+        geometry,
+        &sources_by_node,
+        |source| packages.package(source),
+    ))
 }
 
 fn exact_inline_ifc_atomic_placement(
@@ -3704,21 +3781,24 @@ fn install_inline_ifc_span_op(
     // against its parent's content frame, as placement does, so its own
     // transform, the atomic boxes in it and positioned children laid out or
     // anchored against it resolve to this box. A parent span's content frame
-    // is its box; the root's is its content origin, whose scroll the spatial
-    // tree applies itself.
+    // or a projection's is its box; the root's is its content origin, whose
+    // scroll the spatial tree applies itself.
     let reference_origin = inline_span_needs_spatial_frame(arena, node_key)
         .then(|| arena.parent_of(node_key))
         .flatten()
         .and_then(|parent| arena.get(parent))
-        .map(
-            |parent| match parent.element.as_any().downcast_ref::<Element>() {
-                Some(span) if span.inline_ifc_owned_by_root => [
-                    span.layout_state.layout_position.x,
-                    span.layout_state.layout_position.y,
-                ],
-                _ => root_content_origin,
-            },
-        );
+        .map(|parent| {
+            let host = parent.element.as_any();
+            let is_span = host
+                .downcast_ref::<Element>()
+                .is_some_and(|span| span.inline_ifc_owned_by_root);
+            if is_span || host.is::<super::text_area::TextAreaProjectionSegment>() {
+                let bounds = parent.element.box_model_snapshot();
+                [bounds.x, bounds.y]
+            } else {
+                root_content_origin
+            }
+        });
     with_inline_ifc_owned_node(arena, node_key, change, |child, _arena| {
         if let Some(element) = child.as_any_mut().downcast_mut::<Element>() {
             element.install_inline_ifc_rollout_packages_from_candidate(package.as_ref());
@@ -3939,7 +4019,7 @@ fn bounding_rect_iter(rects: impl IntoIterator<Item = crate::ui::Rect>) -> crate
 }
 
 /// Clear any inline-IFC install state from a descendant node.
-fn clear_inline_ifc_node_install(arena: &mut NodeArena, node_key: NodeKey) {
+pub(crate) fn clear_inline_ifc_node_install(arena: &mut NodeArena, node_key: NodeKey) {
     arena.with_element_taken(node_key, |child, _arena| {
         if let Some(element) = child.as_any_mut().downcast_mut::<Element>() {
             element.install_inline_ifc_rollout_packages_from_candidate(None);
@@ -4247,19 +4327,19 @@ fn inline_ifc_root_geometry(
 
 /// Convert geometry into an origin-independent install plan so applying it
 /// is a pure origin shift.
-fn build_inline_ifc_install_plan(
+fn build_inline_ifc_install_plan<'a>(
     geometry: InlineIfcRootGeometry,
-    collected: &ElementInlineIfcMetadataCollectorOutput,
-    candidate: &InlineIfcElementRootCandidate,
+    sources_by_node: &FxHashMap<NodeKey, InlineIfcSourceId>,
+    package_of: impl Fn(InlineIfcSourceId) -> Option<&'a InlineIfcDistributedElementPackages>,
 ) -> Vec<InlineIfcNodeInstallOp> {
     let mut plan = Vec::with_capacity(geometry.nodes.len());
     for node_geometry in geometry.nodes {
         let node_key = node_geometry.node_key;
         match node_geometry.kind {
             InlineIfcRootNodeGeometryKind::Span { fragments } => {
-                let package = collected
-                    .source_for_node(node_key)
-                    .and_then(|source| candidate.package(source).cloned());
+                let package = sources_by_node
+                    .get(&node_key)
+                    .and_then(|&source| package_of(source).cloned());
                 // Paint fragments already use the aligned inline content
                 // box. Vertical border/padding expands from that box; do
                 // not mix its y with the outer line-box height.
@@ -4405,7 +4485,6 @@ impl ElementInlineIfcMetadataCollector {
         let root_children = arena.children_of(input.root_key);
         let mut state = ElementInlineIfcMetadataCollectorState {
             arena,
-            root_source,
             max_width: input.max_width.max(1.0),
             viewport_width: input.viewport_width,
             viewport_height: input.viewport_height,
@@ -4459,7 +4538,6 @@ impl ElementInlineIfcMetadataCollector {
         let root_source = element_inline_ifc_source_id(input.root_key, root);
         let mut state = ElementInlineIfcMetadataCollectorState {
             arena,
-            root_source,
             max_width: input.max_width.max(1.0),
             viewport_width: input.viewport_width,
             viewport_height: input.viewport_height,
@@ -4495,7 +4573,6 @@ impl ElementInlineIfcMetadataCollector {
 
 struct ElementInlineIfcMetadataCollectorState<'a> {
     arena: &'a NodeArena,
-    root_source: InlineIfcSourceId,
     max_width: f32,
     viewport_width: f32,
     viewport_height: f32,
@@ -4506,11 +4583,7 @@ struct ElementInlineIfcMetadataCollectorState<'a> {
 }
 
 impl ElementInlineIfcMetadataCollectorState<'_> {
-    fn collect_item(
-        &mut self,
-        key: NodeKey,
-        inherited_source: InlineIfcSourceId,
-    ) -> Option<InlineIfcItem> {
+    fn collect_item(&mut self, key: NodeKey) -> Option<InlineIfcItem> {
         enum CollectedNode {
             Text {
                 source: InlineIfcSourceId,
@@ -4552,8 +4625,6 @@ impl ElementInlineIfcMetadataCollectorState<'_> {
                     text: text.content().to_string(),
                     style: inline_ifc_style_from_text_metadata(
                         text.inline_ifc_text_style_metadata(),
-                        inherited_source,
-                        self.root_source,
                     ),
                 }
             } else if let Some(element) = element.as_any().downcast_ref::<Element>() {
@@ -4635,7 +4706,7 @@ impl ElementInlineIfcMetadataCollectorState<'_> {
     ) -> Vec<InlineIfcItem> {
         let mut items = Vec::new();
         for child_key in children {
-            let Some(item) = self.collect_item(child_key, parent_source) else {
+            let Some(item) = self.collect_item(child_key) else {
                 continue;
             };
             if !items.is_empty() && gap > 0.0 {
@@ -4694,7 +4765,10 @@ fn element_inline_ifc_source_id_for_node(
         .map(|node| element_inline_ifc_source_id(key, node.element.as_ref()))
 }
 
-fn element_inline_ifc_source_id(key: NodeKey, element: &dyn ElementTrait) -> InlineIfcSourceId {
+pub(crate) fn element_inline_ifc_source_id(
+    key: NodeKey,
+    element: &dyn ElementTrait,
+) -> InlineIfcSourceId {
     let stable_id = element.stable_id();
     if stable_id != 0 {
         return InlineIfcSourceId(stable_id);
@@ -4704,10 +4778,8 @@ fn element_inline_ifc_source_id(key: NodeKey, element: &dyn ElementTrait) -> Inl
     InlineIfcSourceId(hasher.finish())
 }
 
-fn inline_ifc_style_from_text_metadata(
+pub(crate) fn inline_ifc_style_from_text_metadata(
     metadata: TextInlineIfcStyleMetadata,
-    _inherited_source: InlineIfcSourceId,
-    _root_source: InlineIfcSourceId,
 ) -> InlineIfcStyle {
     InlineIfcStyle {
         font_size: metadata.font_size,
@@ -5434,7 +5506,9 @@ impl Element {
             inline_ifc_plan_of_same_shape(installed, &candidate.cache_key),
         )?;
         let content_size = geometry.content_size;
-        let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
+        let plan = build_inline_ifc_install_plan(geometry, &collected.sources_by_node, |source| {
+            candidate.package(source)
+        });
         let line_stays_from_width = self
             .inline_ifc_context(&candidate.cache_key)?
             .line_stays_from_width();
@@ -5497,48 +5571,16 @@ impl Element {
             self.push_children_scroll_scope();
         }
         for op in plan {
+            if moved {
+                op.install(arena, [origin_x, origin_y], NodeChange::Translation);
+            }
             match op {
-                InlineIfcNodeInstallOp::Span {
-                    node_key,
-                    package,
-                    paint_fragments,
-                } => {
-                    if moved {
-                        install_inline_ifc_span_op(
-                            arena,
-                            *node_key,
-                            package.as_ref(),
-                            paint_fragments,
-                            origin_x,
-                            origin_y,
-                            NodeChange::Translation,
-                        );
-                    }
+                InlineIfcNodeInstallOp::Span { node_key, .. } => {
                     if moved || has_positioned {
                         place_inline_ifc_span_absolute_children(arena, *node_key, placement);
                     }
                 }
-                InlineIfcNodeInstallOp::Text {
-                    node_key,
-                    lines,
-                    carets,
-                    paint_input,
-                    paint_bounds,
-                } => {
-                    if moved {
-                        install_inline_ifc_text_op(
-                            arena,
-                            *node_key,
-                            lines,
-                            carets,
-                            paint_input,
-                            paint_bounds,
-                            origin_x,
-                            origin_y,
-                            NodeChange::Translation,
-                        );
-                    }
-                }
+                InlineIfcNodeInstallOp::Text { .. } => {}
                 InlineIfcNodeInstallOp::Atomic { atomic } => {
                     let (child_placement, offset) = inline_ifc_atomic_layout_placement(
                         flow_origin_x,
@@ -5604,40 +5646,12 @@ impl Element {
         let mut installed_nodes = Vec::with_capacity(plan.len());
         for op in plan {
             installed_nodes.push(op.node_key());
+            op.install(arena, [origin_x, origin_y], NodeChange::Mutation);
             match op {
-                InlineIfcNodeInstallOp::Span {
-                    node_key,
-                    package,
-                    paint_fragments,
-                } => {
-                    install_inline_ifc_span_op(
-                        arena,
-                        *node_key,
-                        package.as_ref(),
-                        paint_fragments,
-                        origin_x,
-                        origin_y,
-                        NodeChange::Mutation,
-                    );
+                InlineIfcNodeInstallOp::Span { node_key, .. } => {
                     place_inline_ifc_span_absolute_children(arena, *node_key, placement);
                 }
-                InlineIfcNodeInstallOp::Text {
-                    node_key,
-                    lines,
-                    carets,
-                    paint_input,
-                    paint_bounds,
-                } => install_inline_ifc_text_op(
-                    arena,
-                    *node_key,
-                    lines,
-                    carets,
-                    paint_input,
-                    paint_bounds,
-                    origin_x,
-                    origin_y,
-                    NodeChange::Mutation,
-                ),
+                InlineIfcNodeInstallOp::Text { .. } => {}
                 InlineIfcNodeInstallOp::Atomic { atomic } => {
                     let (child_placement, offset) = inline_ifc_atomic_layout_placement(
                         flow_origin_x,
@@ -5678,6 +5692,19 @@ impl Element {
     /// never placed on its own.
     pub(crate) fn is_inline_ifc_owned(&self) -> bool {
         self.inline_ifc_owned_by_root
+    }
+
+    /// Prepares this for a formatting context that lays it out as a span but
+    /// is not of an [`Element`]: resolves what its box is made of, and drops
+    /// what it laid out as a root of its own.
+    pub(crate) fn measure_as_inline_ifc_span(&mut self, constraints: LayoutConstraints) {
+        self.resolve_lengths_from_parent_inner(constraints.into());
+        self.take_inline_ifc_install();
+        self.drop_inline_ifc_pending();
+        self.last_layout_proposal = None;
+        self.inline_ifc_owned_by_root = true;
+        self.core.should_paint = true;
+        self.dirty_flags = self.dirty_flags.without(DirtyPassMask::LAYOUT);
     }
 
     pub(crate) fn place_as_inline_ifc_owned_box(&mut self, bounds: crate::ui::Rect) {
@@ -5840,7 +5867,9 @@ impl Element {
         // Stash the origin-independent plan so the upcoming place phase
         // reuses this shaping instead of redoing collect + geometry.
         let content_size = geometry.content_size;
-        let plan = build_inline_ifc_install_plan(geometry, &collected, &candidate);
+        let plan = build_inline_ifc_install_plan(geometry, &collected.sources_by_node, |source| {
+            candidate.package(source)
+        });
         let line_stays_from_width = self
             .inline_ifc_context(&candidate.cache_key)
             .and_then(InlineFormattingContext::line_stays_from_width);
@@ -5939,7 +5968,7 @@ impl Element {
         changed || repaints_scrollbar
     }
 
-    fn is_fragmentable_inline_element(&self) -> bool {
+    pub(crate) fn is_fragmentable_inline_element(&self) -> bool {
         self.computed_style.layout == Layout::Inline
             && self.features.custom_layout.is_none()
             && self.computed_style.width == SizeValue::Auto
@@ -5957,7 +5986,7 @@ impl Element {
             && !self.children.is_empty()
     }
 
-    fn inline_ifc_style_metadata(&self) -> InlineIfcStyle {
+    pub(crate) fn inline_ifc_style_metadata(&self) -> InlineIfcStyle {
         InlineIfcStyle {
             font_size: self.computed_style.font_size,
             line_height: self.computed_style.line_height,
@@ -5968,7 +5997,7 @@ impl Element {
         }
     }
 
-    fn inline_ifc_decoration_package_source(
+    pub(crate) fn inline_ifc_decoration_package_source(
         &self,
         source: InlineIfcSourceId,
     ) -> InlineIfcElementDecorationPackageSource {
@@ -6423,6 +6452,14 @@ impl ElementTrait for Element {
         recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> Option<crate::view::paint::RetainedChildMaskPlan> {
         self.prepared_retained_child_mask_plan(arena, &recording_context)
+    }
+
+    /// Between the boxes of a span on several lines there is nothing of it.
+    fn hit_test_visible_at(&self, x: f32, y: f32) -> bool {
+        let boxes = &self.inline_span.paint_fragments;
+        !self.inline_ifc_owned_by_root
+            || boxes.len() < 2
+            || boxes.iter().any(|fragment| fragment.contains(x, y))
     }
 
     fn paint_snap_points(

@@ -17,6 +17,7 @@ use crate::view::base_component::Text;
 use crate::view::node_arena::{NodeArena, NodeKey};
 
 use super::TextArea;
+use super::inline_ifc::{TextAreaUnifiedIfcRootPackage, TextAreaUnifiedIfcSourceKind};
 use super::projection::{ChildSlot, projection_text};
 use super::run::{TextAreaLineBreak, TextAreaTextRun};
 
@@ -128,7 +129,7 @@ impl CaretNavigationMap {
                 }
                 lines.retain(|line| !line.stops.is_empty());
             }
-            place_stops_at_projected_text(&mut lines, text_area, arena);
+            place_stops_at_projected_text(&mut lines, text_area, &package, arena);
             normalize_caret_navigation_lines(&mut lines);
             let map = std::rc::Rc::new(Self { lines });
             *package.caret_navigation_map_cache.borrow_mut() = Some(CaretNavigationMapCache {
@@ -442,23 +443,21 @@ impl CaretNavigationMap {
 #[cfg(test)]
 mod tests;
 
-/// The unified package spreads the stops in a projection evenly over its box.
+/// The unified package spreads the stops in a projection that is a box evenly.
 /// This moves them to the chars of its text, where the caret is drawn. Text of
 /// several lines keeps them as they are.
 fn place_stops_at_projected_text(
     lines: &mut [CaretVisualLine],
     text_area: &TextArea,
+    package: &TextAreaUnifiedIfcRootPackage,
     arena: &NodeArena,
 ) {
     let mut placed: Vec<(Range<usize>, Vec<CaretStop>)> = Vec::new();
-    for ((range, slot), &key) in text_area
-        .child_char_ranges
-        .iter()
-        .zip(&text_area.child_slots)
-        .zip(&text_area.children)
-    {
+    for (range, &key) in text_area.child_char_ranges.iter().zip(&text_area.children) {
         if range.len() > 1
-            && matches!(slot, ChildSlot::Projection(_))
+            && package
+                .source_for_child(key)
+                .is_some_and(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionBox)
             && let Some(text) = projection_text_lines(arena, key, range.start, range.len())
             && let Ok([line]) = <[CaretVisualLine; 1]>::try_from(text)
         {

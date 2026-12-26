@@ -92,7 +92,7 @@ fn fixture(case: u8) -> (NodeArena, Vec<NodeKey>, [f32; 2]) {
         [9.0, 14.0]
     } else if case == 3 {
         // Above the letter after it, which may be drawn over the caret.
-        [x, y + height * 0.5 - 6.0]
+        [x, y + 1.5]
     } else {
         [x, y + height * 0.5]
     };

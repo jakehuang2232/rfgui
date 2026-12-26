@@ -2,6 +2,7 @@ mod badges;
 mod commands;
 mod field;
 mod frame;
+mod highlights;
 
 use crate::doc::{Code, Note, PageLink, Paragraph, Section};
 use crate::page::Page;
@@ -9,10 +10,12 @@ use crate::rfgui::ui::{RsxNode, component, rsx};
 use badges::Badges;
 use commands::Commands;
 use field::Field;
+use highlights::Highlights;
 
-pub const OUTLINE: [&str; 5] = [
+pub const OUTLINE: [&str; 6] = [
     "Try it",
     "Selecting and scrolling for the user",
+    "Text with a look of its own",
     "Elements in place of text",
     "Things to watch for",
     "Related pages",
@@ -41,17 +44,19 @@ pub fn TextEditingPage() -> RsxNode {
             </Paragraph>
             <Commands />
         </Section>
-        <Section title="Elements in place of text">
+        <Section title="Text with a look of its own">
             <Paragraph>
                 <Code text="on_render" />
-                " can show parts of the text as elements. It is handed the text and names the ranges to replace. Here every name between double braces becomes a badge. It is still text: put the caret next to one and delete it, or type a new one."
-            </Paragraph>
-            <Paragraph>
-                "These use "
-                <Code text="atom" />
-                ", which makes a range count as one character: the caret steps over it and deleting takes all of it. To keep the text and only give it another look, such as a colored word that can be clicked, use "
+                " is handed the text and can give parts of it another look. Name the part with "
                 <Code text="range" />
-                ". The caret goes through that as through any text."
+                " and set a style, and a click handler if you want one. It stays text: the caret goes through it, you can type in it, and it wraps with the words around it."
+            </Paragraph>
+            <Highlights />
+        </Section>
+        <Section title="Elements in place of text">
+            <Paragraph>
+                <Code text="atom" />
+                " shows an element instead of a part of the text, which then counts as one character. The caret steps over it and deleting takes all of it. Here every name between double braces becomes a badge. Put the caret next to one and delete it, or type a new one."
             </Paragraph>
             <Badges />
         </Section>

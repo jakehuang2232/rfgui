@@ -38,9 +38,8 @@ fn assert_generic_artifact_contract(
         );
         assert_eq!(chunk.op_range.start, op_cursor, "{name}: exact-once start");
         assert!(
-            chunk.op_range.end > chunk.op_range.start
-                || chunk.id.role == PaintChunkRole::SelfDecoration,
-            "{name}: every other semantic chunk owns at least one op",
+            chunk.op_range.end > chunk.op_range.start,
+            "{name}: every semantic chunk owns at least one op",
         );
         let ops = &artifact.ops[chunk.op_range.clone()];
         match (chunk.id.role, &chunk.payload_identity) {
@@ -94,7 +93,7 @@ fn assert_generic_artifact_contract(
                         | "focused-atomic-projection"
                         | "atomic-projection-selection",
                         PaintPropertyScope::SelfPaint,
-                    ) => (83, [0.0_f32, 13.475342_f32], [62.0_f32, 27.0_f32]),
+                    ) => (83, [0.0_f32, 13.475342_f32], [62.48242_f32, 27.0_f32]),
                     _ => panic!("{name}: glyph literal contract is not registered"),
                 };
                 assert_eq!(
@@ -174,8 +173,15 @@ fn assert_generic_artifact_contract(
                     "{name}: selection rect values must match the frozen fixture contract",
                 );
             }
-            // An element without a decoration.
-            (PaintChunkRole::SelfDecoration, _) if ops.is_empty() => {}
+            // The box around projected text, one for the line it is on.
+            (
+                PaintChunkRole::SelfDecoration,
+                PaintPayloadIdentity::InlineIfcDecorations(shadows, decorations),
+            ) => {
+                assert!(shadows.is_empty(), "{name}: the box has no shadow");
+                assert_eq!(decorations.len(), 1, "{name}: the text is on one line");
+                assert_eq!(ops.len(), 1, "{name}: decoration payload coverage");
+            }
             _ => panic!("{name}: role and payload identity drifted: {chunk:?}"),
         }
         op_cursor = chunk.op_range.end;

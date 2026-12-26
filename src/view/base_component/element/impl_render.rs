@@ -665,6 +665,15 @@ impl Element {
         paint_offset: [f32; 2],
     ) -> ElementInlineIfcDrawRectPassMetadata {
         let metadata = fragment.metadata;
+        // Not those the box was laid out with: colors change without a layout.
+        let fill_color = self.drawn_background_color().to_rgba_f32();
+        let border_colors = self.drawn_border_colors();
+        let border_colors = [
+            border_colors.left.to_rgba_f32(),
+            border_colors.right.to_rgba_f32(),
+            border_colors.top.to_rgba_f32(),
+            border_colors.bottom.to_rgba_f32(),
+        ];
         let max_bw = metadata.size[0].min(metadata.size[1]) * 0.5;
         let left = if fragment.is_first_for_source {
             metadata.border_widths[0].clamp(0.0, max_bw)
@@ -696,7 +705,7 @@ impl Element {
                     metadata.position[1] + paint_offset[1],
                 ],
                 size: metadata.size,
-                fill_color: metadata.fill_color,
+                fill_color,
                 opacity: 1.0,
                 ..Default::default()
             };
@@ -715,14 +724,14 @@ impl Element {
                 size: metadata.size,
                 fill_color: [0.0, 0.0, 0.0, 0.0],
                 opacity: 1.0,
-                border_color: metadata.border_colors[0],
+                border_color: border_colors[0],
                 ..Default::default()
             };
             params.set_border_side_colors(
-                metadata.border_colors[0],
-                metadata.border_colors[1],
-                metadata.border_colors[2],
-                metadata.border_colors[3],
+                border_colors[0],
+                border_colors[1],
+                border_colors[2],
+                border_colors[3],
             );
             params.set_border_widths(left, right, top, bottom);
             params.set_border_radii(outer_radii.to_array());

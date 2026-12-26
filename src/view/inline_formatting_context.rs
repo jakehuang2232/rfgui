@@ -3907,7 +3907,8 @@ fn lay_out_lines(
 /// does not fit. A line that split an edge from its content is broken
 /// again with its own width limit: one that moves the edge and its content
 /// to the next line, or, when they already start the line, one that keeps
-/// them on it and lets them overflow. Alignment still uses the full width.
+/// them on it and lets them overflow, or as much of a word that no line is
+/// wide enough for as fits. Alignment still uses the full width.
 fn break_lines_keeping_span_edges(
     layout: &mut ParleyLayout<()>,
     max_width: Option<f32>,
@@ -3926,7 +3927,7 @@ fn break_lines_keeping_span_edges(
         return;
     };
 
-    let mut line_limits: Vec<(usize, f32)> = Vec::new();
+    let mut line_limits: Vec<(usize, LineLimit)> = Vec::new();
     let mut attempts_per_line: HashMap<usize, usize> = HashMap::new();
     let mut from_line = 0;
     break_lines_with_limits(layout, max_width, &line_limits);
@@ -3935,7 +3936,7 @@ fn break_lines_keeping_span_edges(
         *attempts += 1;
         let tried = line_limits
             .iter()
-            .any(|&(index, value)| index == line && (value - limit).abs() < 0.01);
+            .any(|&(index, value)| index == line && value.is_same(limit));
         if tried || *attempts > 4 {
             from_line = line + 1;
             continue;
@@ -3946,18 +3947,44 @@ fn break_lines_keeping_span_edges(
     }
 }
 
+#[derive(Clone, Copy)]
+enum LineLimit {
+    Width(f32),
+    /// Characters, with each inline box as one.
+    Length(u32),
+}
+
+impl LineLimit {
+    fn is_same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Width(a), Self::Width(b)) => (a - b).abs() < 0.01,
+            (Self::Length(a), Self::Length(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 fn break_lines_with_limits(
     layout: &mut ParleyLayout<()>,
     max_width: f32,
-    line_limits: &[(usize, f32)],
+    line_limits: &[(usize, LineLimit)],
 ) {
     let mut breaker = layout.break_lines();
     let mut line = 0;
     loop {
-        let limit = line_limits
-            .iter()
-            .find(|&&(index, _)| index == line)
-            .map_or(max_width, |&(_, value)| value);
+        let limit = line_limits.iter().find(|&&(index, _)| index == line);
+        let limit = match limit {
+            Some(&(_, LineLimit::Length(length))) => {
+                if breaker.break_next_with_length(length).is_none() {
+                    break;
+                }
+                breaker.set_prior_line_width(max_width);
+                line += 1;
+                continue;
+            }
+            Some(&(_, LineLimit::Width(width))) => width,
+            None => max_width,
+        };
         let state = breaker.state_mut();
         // Parley requires each line's limit to stay within the layout's.
         state.set_layout_max_advance(limit.max(max_width));
@@ -4080,7 +4107,7 @@ fn first_split_span_edge(
     edges: &HashMap<u64, bool>,
     max_width: f32,
     from_line: usize,
-) -> Option<(usize, f32)> {
+) -> Option<(usize, LineLimit)> {
     // Whether a line's first and last items are start (true) or end edges.
     let boundary_edges = |line: &parley::Line<'_, ()>| {
         let mut items = line.items().map(|item| match item {
@@ -4117,7 +4144,19 @@ fn first_split_span_edge(
                 .rposition(|unit| !matches!(unit, LineUnit::Edge { start: true, .. }))
                 .map_or(0, |index| index + 1);
             let limit = match last_wrap_opportunity(&units[..=chain_start]) {
-                Some(x) => x,
+                Some(x) => LineLimit::Width(x),
+                None if next_line.break_reason() == parley::BreakReason::Emergency
+                    && matches!(
+                        next_units[..],
+                        [LineUnit::Text {
+                            last_word_x: None,
+                            ..
+                        }]
+                    ) =>
+                {
+                    let room = max_width - last.end();
+                    LineLimit::Length(units.len() as u32 + characters_that_fit(&next_line, room))
+                }
                 None => {
                     let content = match next_units.first() {
                         Some(&LineUnit::Text {
@@ -4129,7 +4168,7 @@ fn first_split_span_edge(
                         Some(&LineUnit::InlineBox { width, .. }) => width,
                         _ => 0.0,
                     };
-                    (last.end() + content).max(max_width) + 0.01
+                    LineLimit::Width((last.end() + content).max(max_width) + 0.01)
                 }
             };
             return Some((index, limit));
@@ -4146,12 +4185,24 @@ fn first_split_span_edge(
             continue;
         }
         let limit = match last_wrap_opportunity(&units) {
-            Some(x) => x,
-            None => last.end() + end_edges + 0.01,
+            Some(x) => LineLimit::Width(x),
+            None => LineLimit::Width(last.end() + end_edges + 0.01),
         };
         return Some((index, limit));
     }
     None
+}
+
+/// How many characters at the start of `line` are no wider than `room`, at
+/// least one.
+fn characters_that_fit(line: &parley::Line<'_, ()>, room: f32) -> u32 {
+    let mut end = 0.0;
+    let characters = line.runs().flat_map(|run| run.clusters());
+    let fitting = characters.take_while(|character| {
+        end += character.advance();
+        end <= room
+    });
+    (fitting.count() as u32).max(1)
 }
 
 /// The x of the last soft wrap opportunity inside `units`, excluding the

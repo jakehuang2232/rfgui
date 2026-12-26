@@ -9,8 +9,8 @@
 //!   content into plain text, projections and atoms, and reconciles the
 //!   children against them.
 //!
-//! A projection and an atom are both one box in the line, and that is all they
-//! have in common. A projection is made here, around the text of its range, so
+//! A projection is text that breaks across lines with the text around it, and
+//! an atom is one box in the line. A projection is made here, around the text of its range, so
 //! its text is always the content; what is composed in it reaches that text
 //! with `<Provider<TextAreaImeContext>>`. An atom is a node of the app.
 

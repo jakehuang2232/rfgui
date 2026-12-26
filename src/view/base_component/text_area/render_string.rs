@@ -55,7 +55,10 @@ impl TextAreaRenderString {
     }
 
     /// Gives the text of `range` (char indices) a look of its own. It stays
-    /// text: the caret goes through it, and it is edited as any other.
+    /// text: the caret goes through it, it is edited as any other, and it
+    /// breaks across lines with the text around it. As with any inline
+    /// element, a width, a height or a layout in its style makes it one box
+    /// on a line, and padding above and below it does not move the lines.
     ///
     /// ```ignore
     /// text.range(0..5).style(style! { background: Color::hex("#ffe08a") });
