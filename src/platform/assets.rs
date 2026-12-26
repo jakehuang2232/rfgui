@@ -38,11 +38,15 @@ impl Drop for AssetRequest {
 
 /// A viewport's path resolver. Clones share a cache namespace. Independently
 /// constructed loaders never share path-backed assets, even for identical paths.
-/// The default reads native files only with the filesystem-assets feature.
+/// The default reads native files only with the filesystem-assets feature, and
+/// starts relative paths at the working directory.
 /// Other hosts supply their own byte transport.
 #[derive(Clone, Default)]
 pub struct AssetLoader {
     namespace: u64,
+    /// Where relative paths start, or the working directory.
+    #[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
+    folder: Option<Arc<Path>>,
     load: Option<Rc<Load>>,
 }
 
@@ -70,7 +74,20 @@ impl AssetLoader {
             .expect("asset loader id exhausted");
         Self {
             namespace,
+            #[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
+            folder: None,
             load: Some(Rc::new(load)),
+        }
+    }
+
+    /// Read files like the default loader, but look for relative paths in
+    /// `folder` instead of the working directory. Absolute paths stay as they
+    /// are. All loaders of files share what they have loaded.
+    #[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
+    pub fn in_folder(folder: impl AsRef<Path>) -> Self {
+        Self {
+            folder: Some(absolute_normalized_path(folder.as_ref()).into()),
+            ..Self::default()
         }
     }
 
@@ -79,7 +96,10 @@ impl AssetLoader {
         let normalized;
         #[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
         let path = if self.load.is_none() {
-            normalized = absolute_normalized_path(path);
+            normalized = match &self.folder {
+                Some(folder) => absolute_normalized_path(&folder.join(path)),
+                None => absolute_normalized_path(path),
+            };
             normalized.as_path()
         } else {
             path

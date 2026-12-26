@@ -11,8 +11,8 @@ use super::window::MacWindow;
 use objc2_core_foundation::CFRunLoop;
 use rfgui::app::{App, AppConfig, WindowRef};
 use rfgui::platform::{
-    Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget, PendingDrag, Platform,
-    PlatformInfo, WindowCommand,
+    AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget, PendingDrag,
+    Platform, PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::{DefaultShortcut, Menu};
@@ -28,15 +28,17 @@ pub struct PlatformMacOS {
     accessibility: NativeAdapter,
     window: Rc<MacWindow>,
     clipboard: PasteboardClipboard,
+    assets: AssetLoader,
 }
 
 impl PlatformMacOS {
-    pub(super) fn new(window: Rc<MacWindow>) -> Self {
+    pub(super) fn new(window: Rc<MacWindow>, assets: AssetLoader) -> Self {
         Self {
             #[cfg(feature = "accessibility")]
             accessibility: NativeAdapter::new(window.view(), waker(&window)),
             window,
             clipboard: PasteboardClipboard::general(),
+            assets,
         }
     }
 
@@ -80,6 +82,10 @@ fn waker(window: &MacWindow) -> Arc<dyn Fn() + Send + Sync> {
 impl Platform for PlatformMacOS {
     fn info(&self) -> PlatformInfo {
         self.window.view().info()
+    }
+
+    fn asset_loader(&self) -> AssetLoader {
+        self.assets.clone()
     }
 
     fn default_shortcut(&self) -> DefaultShortcut {

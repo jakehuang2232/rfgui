@@ -338,6 +338,10 @@ pub enum WindowCommand {
     /// Close every window of the app, after asking each. One that stays keeps
     /// them all. A browser keeps its page.
     Quit,
+    /// Quit, and start the app again with the same arguments, for example to
+    /// finish an update. A window that stays calls it off, so send this again
+    /// once the app has settled why. A browser keeps its page.
+    Restart,
     /// Minimize the host window.
     Minimize,
     /// Maximize the host window.

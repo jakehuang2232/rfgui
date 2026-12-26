@@ -21,7 +21,18 @@ macOS is where RFGUI is developed and used. The Windows and Linux hosts compile,
 - [ ] Check moving windows between screens with different scales.
 - [ ] Try the accessibility adapters with the screen readers of each system.
 
-## 3. A settled API
+## 3. Getting an app to its users
+
+RFGUI will not have a packaging tool of its own. Existing ones, such as `cargo-packager`, make app bundles and installers out of a finished build. What is missing is on our side:
+
+- [x] Let an app say which folder its images and SVGs are in, because an installed app does not start in its own folder.
+- [x] Let an app install an update after its windows have saved and closed, and start again.
+- [ ] Package the showcase, which then reads its images from that folder, and open the result the way a user would: `.app` and `.dmg` on macOS, an installer on Windows, `.deb` and AppImage on Linux.
+- [ ] Sign it for release. On macOS that is a Developer ID signature with the hardened runtime, and notarization by Apple. On Windows it is a signature with a timestamp on the app and on its installer.
+- [ ] Update an installed app with an existing updater on each system. RFGUI will not have one of its own either.
+- [ ] Write a guide on icons, file types, the console window on Windows, the desktop file on Linux, updates, and signing on a developer's machine and in CI. Certificates and keys belong to whoever ships the app, and never into a repository.
+
+## 4. A settled API
 
 Breaking changes are still welcome during the alpha. Before a first beta:
 
@@ -30,7 +41,7 @@ Breaking changes are still welcome during the alpha. Before a first beta:
 - [ ] Remove properties that do nothing, or make them work. `margin` is parsed, but no layout reads it.
 - [ ] Translate the reference documents that are only in Traditional Chinese: focus, shortcuts, gestures, accessibility, undo, platform, virtualized lists, state and memoization.
 
-## 4. Text
+## 5. Text
 
 - [x] Italic, underline, strikethrough, letter spacing and ellipsis, through `font_variant`.
 - [ ] Select and copy text in `Text`. For now that takes a read-only `TextArea`.
@@ -38,7 +49,7 @@ Breaking changes are still welcome during the alpha. Before a first beta:
 - [ ] Put the ellipsis at the left end of right-to-left lines.
 - [ ] More editing in `TextArea`: triple-click to select a paragraph, Page Up and Page Down, and deleting to the start of the line.
 
-## 5. Components
+## 6. Components
 
 What common apps would otherwise have to build themselves:
 

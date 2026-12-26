@@ -5,8 +5,8 @@ use rfgui::app::{AppConfig, WindowRef, WindowTheme};
 #[cfg(windows)]
 use rfgui::platform::PendingDrag;
 use rfgui::platform::{
-    Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard, OpenTarget, Platform,
-    PlatformInfo, WindowCommand,
+    AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard, OpenTarget,
+    Platform, PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
@@ -22,6 +22,7 @@ pub struct WinitPlatform {
     info: settings::SharedInfo,
     plane: Plane,
     clipboard: Box<dyn Clipboard>,
+    assets: AssetLoader,
     /// A frame is wanted. winit drops the redraw request of a hidden window on
     /// some systems, so this stays set until the window can draw.
     redraw: Arc<AtomicBool>,
@@ -78,6 +79,7 @@ impl WinitPlatform {
         event_loop: &ActiveEventLoop,
         window: Arc<Window>,
         wake: EventLoopProxy<()>,
+        assets: AssetLoader,
     ) -> Self {
         let mut info = PlatformInfo::default();
         info.theme = window_theme(window.theme());
@@ -89,6 +91,7 @@ impl WinitPlatform {
             info: Arc::new(info.into()),
             plane: Plane::default(),
             clipboard: clipboard(),
+            assets,
             redraw: Arc::default(),
             wake,
             cursor: Cursor::Default,
@@ -210,6 +213,10 @@ impl Platform for WinitPlatform {
         self.info.lock().unwrap().clone()
     }
 
+    fn asset_loader(&self) -> AssetLoader {
+        self.assets.clone()
+    }
+
     fn default_shortcut(&self) -> DefaultShortcut {
         crate::winit_keyboard::default_shortcut()
     }
@@ -248,6 +255,7 @@ impl Platform for WinitPlatform {
             WindowCommand::Close => self.leave = Some(super::Leave::Close),
             WindowCommand::RequestClose => self.leave = Some(super::Leave::Ask),
             WindowCommand::Quit => self.leave = Some(super::Leave::Quit),
+            WindowCommand::Restart => self.leave = Some(super::Leave::Restart),
             WindowCommand::Minimize => window.set_minimized(true),
             WindowCommand::Maximize => window.set_maximized(true),
             WindowCommand::Restore => {

@@ -52,5 +52,5 @@ All of these are on by default except `renderer-test-support`. Depend on `rfgui`
 | `extended-image-formats` | Every format the `image` crate decodes by default | PNG and JPEG only |
 | `renderer-test-support` | Observation hooks for native integration tests | — |
 
-Return an `AssetLoader` from `Platform::asset_loader` to supply encoded image and SVG bytes without a filesystem.
+Return an `AssetLoader` from `Platform::asset_loader` to supply encoded image and SVG bytes without a filesystem. `AssetLoader::in_folder` reads files, with relative paths starting at a folder you choose instead of the working directory. Apps on `rfgui-platform` set either one as `RunConfig::assets`.
 

@@ -10,7 +10,7 @@ use crate::winit_key_map::winit_modifiers_to_rf;
 use crate::{NativeConfig, RunConfig};
 use rfgui::app::{App, AppEvent, WindowMode, WindowRelation};
 use rfgui::platform::{
-    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
+    AssetLoader, PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
 use rfgui::time::Instant;
 use rfgui::ui::{next_timer_deadline, run_due_timers};
@@ -60,24 +60,26 @@ pub fn run_windows<C: Into<NativeConfig>>(windows: impl IntoIterator<Item = (Box
 
 /// Like [`run_windows`], with settings for the app as a whole.
 pub fn run_with<C: Into<NativeConfig>>(
-    config: RunConfig,
+    mut config: RunConfig,
     windows: impl IntoIterator<Item = (Box<dyn App>, C)>,
 ) {
     let event_loop = EventLoop::new().expect("failed to create winit event loop");
     let wake = event_loop.create_proxy();
-    let starts = instance::enter(&config, move || {
+    let starts = instance::enter(&mut config, move || {
         let _ = wake.send_event(());
     });
-    let Some(starts) = starts else { return };
-    let group = WindowGroup::with_starts(&event_loop, windows, starts);
-    run_group(event_loop, group);
-}
-
-fn run_group(event_loop: EventLoop<()>, mut handler: WindowGroup) {
+    let Some((starts, exit)) = starts else {
+        return;
+    };
+    let mut group = WindowGroup::with_starts(&event_loop, windows, starts, config.assets);
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop
-        .run_app(&mut handler)
+        .run_app(&mut group)
         .expect("winit event loop exited with error");
+    let restart = group.restart;
+    // Its windows are closed, but still there.
+    drop(group);
+    exit.finish(restart);
 }
 
 struct Runner {
@@ -89,6 +91,7 @@ struct Runner {
     window: Option<Arc<Window>>,
     viewport: Option<Viewport>,
     wake: EventLoopProxy<()>,
+    assets: AssetLoader,
     /// Last cursor position in logical (scale-factor-adjusted) viewport
     /// coordinates. Used by `DeviceEvent::MouseMotion` to keep drag
     /// tracking alive when the cursor leaves the window.
@@ -118,6 +121,8 @@ enum Leave {
     Ask,
     /// Close every window, or none.
     Quit,
+    /// Quit, and start the app again.
+    Restart,
 }
 
 fn mouse(kind: PlatformPointerEventKind) -> PlatformPointerEvent {
@@ -131,7 +136,12 @@ fn mouse(kind: PlatformPointerEventKind) -> PlatformPointerEvent {
 }
 
 impl Runner {
-    fn new(app: Box<dyn App>, config: NativeConfig, wake: EventLoopProxy<()>) -> Self {
+    fn new(
+        app: Box<dyn App>,
+        config: NativeConfig,
+        wake: EventLoopProxy<()>,
+        assets: AssetLoader,
+    ) -> Self {
         Self {
             #[cfg(feature = "renderer-perf")]
             performance: WindowPerformance::from_env(),
@@ -140,6 +150,7 @@ impl Runner {
             window: None,
             viewport: None,
             wake,
+            assets,
             last_mouse_logical: None,
             cursor_in_window: false,
             edge: None,
@@ -159,7 +170,12 @@ impl Runner {
             return;
         }
         let Some(window) = &self.window else { return };
-        let platform = WinitPlatform::new(event_loop, window.clone(), self.wake.clone());
+        let platform = WinitPlatform::new(
+            event_loop,
+            window.clone(),
+            self.wake.clone(),
+            self.assets.clone(),
+        );
         #[cfg(feature = "accessibility")]
         window.set_visible(true);
         let mut viewport = Viewport::with_platform(platform);

@@ -7,6 +7,8 @@ mod accessibility;
 #[cfg(target_os = "macos")]
 mod config;
 #[cfg(target_os = "macos")]
+mod exit;
+#[cfg(target_os = "macos")]
 mod instance;
 #[cfg(target_os = "macos")]
 mod macos;

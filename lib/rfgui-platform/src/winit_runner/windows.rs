@@ -8,6 +8,8 @@ use std::collections::HashMap;
 /// fall back to the focused window, even while another window is closing.
 pub struct WindowGroup {
     suspended: bool,
+    /// Start the app again once it is over.
+    pub(super) restart: bool,
     /// To open, each with the window that asked for it.
     pending: Vec<(Runner, Option<WindowId>)>,
     live: HashMap<WindowId, Runner>,
@@ -16,6 +18,7 @@ pub struct WindowGroup {
     front: Option<WindowId>,
     starts: Starts,
     wake: EventLoopProxy<()>,
+    assets: AssetLoader,
     // Raw device events carry no WindowId. Only the window that received
     // the press can continue an out-of-bounds drag.
     pointer_owner: Option<WindowId>,
@@ -28,23 +31,26 @@ impl WindowGroup {
         event_loop: &EventLoop<()>,
         apps: impl IntoIterator<Item = (Box<dyn App>, C)>,
     ) -> Self {
-        Self::with_starts(event_loop, apps, Starts::default())
+        Self::with_starts(event_loop, apps, Starts::default(), AssetLoader::default())
     }
 
     pub(super) fn with_starts<C: Into<NativeConfig>>(
         event_loop: &EventLoop<()>,
         apps: impl IntoIterator<Item = (Box<dyn App>, C)>,
         starts: Starts,
+        assets: AssetLoader,
     ) -> Self {
         let wake = event_loop.create_proxy();
         let mut group = Self {
             suspended: false,
+            restart: false,
             pending: Vec::new(),
             live: HashMap::new(),
             family: Family::default(),
             front: None,
             starts,
             wake,
+            assets,
             pointer_owner: None,
         };
         for (app, config) in apps {
@@ -54,7 +60,7 @@ impl WindowGroup {
     }
 
     fn request(&mut self, app: Box<dyn App>, config: NativeConfig, opener: Option<WindowId>) {
-        let runner = Runner::new(app, config, self.wake.clone());
+        let runner = Runner::new(app, config, self.wake.clone(), self.assets.clone());
         self.pending.push((runner, opener));
     }
 
@@ -122,14 +128,16 @@ impl WindowGroup {
     }
 
     /// Close the windows, each with those that belong to it, or none if an app
-    /// speaks against it.
-    fn ask_to_close(&mut self, event_loop: &ActiveEventLoop, ids: Vec<WindowId>) {
+    /// speaks against it, and return whether they closed.
+    fn ask_to_close(&mut self, event_loop: &ActiveEventLoop, ids: Vec<WindowId>) -> bool {
         if let Some(stays) = ids.iter().find_map(|&id| self.first_to_stay(id)) {
-            return self.bring_forward(stays);
+            self.bring_forward(stays);
+            return false;
         }
         for id in ids {
             self.close(event_loop, id);
         }
+        true
     }
 
     /// Do what the app of this window asked for.
@@ -137,8 +145,13 @@ impl WindowGroup {
         let runner = self.live.get_mut(&id);
         match runner.and_then(|runner| runner.leave.take()) {
             Some(Leave::Close) => self.close(event_loop, id),
-            Some(Leave::Ask) => self.ask_to_close(event_loop, vec![id]),
-            Some(Leave::Quit) => self.ask_to_close(event_loop, self.family.roots()),
+            Some(Leave::Ask) => {
+                self.ask_to_close(event_loop, vec![id]);
+            }
+            Some(leave @ (Leave::Quit | Leave::Restart)) => {
+                let quits = self.ask_to_close(event_loop, self.family.roots());
+                self.restart = quits && matches!(leave, Leave::Restart);
+            }
             None => {}
         }
     }
@@ -179,7 +192,7 @@ impl WindowGroup {
         loop {
             for (&id, runner) in &mut self.live {
                 for (app, config) in runner.take_requests() {
-                    let runner = Runner::new(app, config, self.wake.clone());
+                    let runner = Runner::new(app, config, self.wake.clone(), self.assets.clone());
                     self.pending.push((runner, Some(id)));
                 }
             }
@@ -270,7 +283,10 @@ impl ApplicationHandler for WindowGroup {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => return self.ask_to_close(event_loop, vec![id]),
+            WindowEvent::CloseRequested => {
+                self.ask_to_close(event_loop, vec![id]);
+                return;
+            }
             WindowEvent::Destroyed => return self.close(event_loop, id),
             WindowEvent::Focused(true) => self.front = Some(id),
             _ => {}

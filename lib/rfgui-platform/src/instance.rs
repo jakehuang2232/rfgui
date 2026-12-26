@@ -1,13 +1,16 @@
 //! What the user starts the app with, and keeping it to one process that all
 //! of them reach.
 use crate::config::RunConfig;
+use crate::exit::Exit;
 use rfgui::app::Launch;
 use rfgui::platform::FileHandle;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -81,15 +84,20 @@ pub(crate) type Starts = Arc<Mutex<Vec<Start>>>;
 
 /// Returns `None` when the app runs already and has got this start.
 /// `wake` runs on another thread for each later one.
-pub(crate) fn enter(config: &RunConfig, wake: impl Fn() + Send + 'static) -> Option<Starts> {
+pub(crate) fn enter(
+    config: &mut RunConfig,
+    wake: impl Fn() + Send + 'static,
+) -> Option<(Starts, Exit)> {
     let start = Start::of_this_process();
     let starts = Starts::default();
+    let mut name = None;
     if let Some(id) = &config.single_instance {
-        match claim(id, &start) {
+        let id = plain(id);
+        match claim(&id, &start) {
             Ok(Claim::HandedOver) => return None,
             Ok(Claim::Only(listener)) => {
                 let starts = starts.clone();
-                serve(listener, move |start| {
+                name = serve(id, listener, move |start| {
                     starts.lock().unwrap().push(start);
                     wake();
                 });
@@ -100,7 +108,17 @@ pub(crate) fn enter(config: &RunConfig, wake: impl Fn() + Send + 'static) -> Opt
     if !start.args.is_empty() {
         starts.lock().unwrap().push(start);
     }
-    Some(starts)
+    Some((starts, Exit::new(name, config.on_exit.take())))
+}
+
+/// The part of `id` that every system takes as a name.
+fn plain(id: &str) -> String {
+    (id.chars())
+        .map(|c| match c {
+            '.' | '-' | '0'..='9' | 'A'..='Z' | 'a'..='z' => c,
+            _ => '_',
+        })
+        .collect()
 }
 
 enum Claim {
@@ -113,39 +131,77 @@ enum Claim {
 /// Become the one process of the app `id`, or hand `start` to the one that is.
 /// On an error neither happened.
 fn claim(id: &str, start: &Start) -> io::Result<Claim> {
-    let id: String = (id.chars())
-        .map(|c| match c {
-            '.' | '-' | '0'..='9' | 'A'..='Z' | 'a'..='z' => c,
-            _ => '_',
-        })
-        .collect();
-    let deadline = std::time::Instant::now() + PATIENCE;
+    let deadline = Instant::now() + PATIENCE;
     loop {
-        if let Some(listener) = system::listen(&id)? {
+        if let Some(listener) = system::listen(id)? {
             return Ok(Claim::Only(listener));
         }
-        let sent = system::connect(&id).and_then(|mut stream| send(&mut stream, start));
+        let sent = system::connect(id).and_then(|mut stream| send(&mut stream, start));
         match sent {
             Ok(()) => return Ok(Claim::HandedOver),
-            Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+            Err(error) if Instant::now() >= deadline => return Err(error),
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
 }
 
+const ANSWERS: u8 = 0;
+const SILENT: u8 = 1;
+const OVER: u8 = 2;
+
+/// Being the one process of the app, which ends when this is dropped.
+pub(crate) struct Name {
+    id: String,
+    phase: Arc<AtomicU8>,
+    thread: JoinHandle<()>,
+}
+
+impl Name {
+    /// Let other processes wait for the name, instead of taking over starts
+    /// that no window will get.
+    pub(crate) fn stop_answering(&self) {
+        self.phase.store(SILENT, Ordering::Release);
+    }
+}
+
+impl Drop for Name {
+    fn drop(&mut self) {
+        self.phase.store(OVER, Ordering::Release);
+        let deadline = Instant::now() + PATIENCE;
+        while !self.thread.is_finished() && Instant::now() < deadline {
+            // The thread only looks when somebody connects.
+            let _ = system::connect(&self.id);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 /// Call `receive` on another thread for each later start of the app.
-fn serve(listener: system::Listener, receive: impl Fn(Start) + Send + 'static) {
+fn serve(
+    id: String,
+    listener: system::Listener,
+    receive: impl Fn(Start) + Send + 'static,
+) -> Option<Name> {
+    let phase = Arc::new(AtomicU8::new(ANSWERS));
+    let now = phase.clone();
     let run = move || {
         listener.serve(|stream| {
-            if let Ok(start) = take(stream) {
+            if now.load(Ordering::Acquire) == ANSWERS
+                && let Ok(start) = take(stream)
+            {
                 receive(start);
                 let _ = stream.write_all(&[1]).and_then(|()| stream.flush());
             }
+            now.load(Ordering::Acquire) != OVER
         });
     };
     let thread = std::thread::Builder::new().name("rfgui launches".into());
-    if let Err(error) = thread.spawn(run) {
-        eprintln!("[warn] later starts of the app will not arrive: {error}");
+    match thread.spawn(run) {
+        Ok(thread) => Some(Name { id, phase, thread }),
+        Err(error) => {
+            eprintln!("[warn] later starts of the app will not arrive: {error}");
+            None
+        }
     }
 }
 
@@ -168,6 +224,12 @@ fn take(stream: &mut (impl Read + Write)) -> io::Result<Start> {
     let mut bytes = vec![0; length as usize];
     stream.read_exact(&mut bytes)?;
     Ok(Start::decode(&bytes))
+}
+
+#[cfg(test)]
+pub(crate) fn is_answered(id: &str) -> bool {
+    let sent = system::connect(id).and_then(|mut stream| send(&mut stream, &Start::default()));
+    sent.is_ok()
 }
 
 #[cfg(test)]

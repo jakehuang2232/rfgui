@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 pub(crate) struct Listener {
     socket: UnixListener,
-    // Held until the process ends.
+    // Held for as long as this process listens.
     _lock: File,
 }
 
@@ -60,10 +60,15 @@ pub(super) fn connect(id: &str) -> io::Result<UnixStream> {
 }
 
 impl Listener {
-    pub(super) fn serve(self, handle: impl Fn(&mut UnixStream)) {
+    /// Until `handle` returns false.
+    pub(super) fn serve(self, handle: impl Fn(&mut UnixStream) -> bool) {
         for mut stream in self.socket.incoming().flatten() {
-            if stream.set_read_timeout(Some(PATIENCE)).is_ok() {
-                handle(&mut stream);
+            // One that sends nothing must not block the others for long. macOS
+            // refuses the limit when the other side has gone, and then no read
+            // blocks.
+            let _ = stream.set_read_timeout(Some(PATIENCE));
+            if !handle(&mut stream) {
+                return;
             }
         }
     }

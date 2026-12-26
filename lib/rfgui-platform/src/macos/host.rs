@@ -13,7 +13,7 @@ use crate::performance::WindowPerformance;
 use objc2::MainThreadMarker;
 use rfgui::app::{App, AppEvent, WindowRelation};
 use rfgui::platform::{
-    Key, PlatformKeyEvent, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
+    AssetLoader, Key, PlatformKeyEvent, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };
 use rfgui::view::viewport::{RenderFrameResult, Viewport};
 use std::cell::RefCell;
@@ -34,16 +34,17 @@ pub fn run_windows<C: Into<WindowConfigMacOS>>(
 
 /// Like [`run_windows`], with settings for the app as a whole.
 pub fn run_with<C: Into<WindowConfigMacOS>>(
-    config: RunConfig,
+    mut config: RunConfig,
     windows: impl IntoIterator<Item = (Box<dyn App>, C)>,
 ) {
-    let Some(starts) = instance::enter(&config, app::wake) else {
+    let Some((starts, exit)) = instance::enter(&mut config, app::wake) else {
         return;
     };
+    use_assets(config.assets.clone());
     for (app, config) in windows {
         request_open(app, config.into(), None);
     }
-    app::run(config, starts);
+    app::run(config, starts, exit);
 }
 
 /// A window that waits for the end of the event that asked for it.
@@ -55,6 +56,12 @@ struct Request {
 
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+    static ASSETS: RefCell<AssetLoader> = RefCell::default();
+}
+
+/// For the windows that open from now on.
+pub(super) fn use_assets(assets: AssetLoader) {
+    ASSETS.set(assets);
 }
 
 pub(super) fn request_open(
@@ -102,7 +109,8 @@ pub(super) fn open(
 ) -> Rc<MacWindow> {
     let window = Rc::new(MacWindow::new(mtm, config, opener));
     let config = &config.app;
-    let mut viewport = Viewport::with_platform(PlatformMacOS::new(window.clone()));
+    let assets = ASSETS.with_borrow(Clone::clone);
+    let mut viewport = Viewport::with_platform(PlatformMacOS::new(window.clone(), assets));
     viewport.set_wheel_config(config.wheel);
     viewport.set_app(app);
     if let Some(color) = config.clear_color {

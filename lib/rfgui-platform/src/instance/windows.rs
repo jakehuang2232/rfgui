@@ -73,7 +73,8 @@ pub(super) fn connect(id: &str) -> io::Result<File> {
 }
 
 impl Listener {
-    pub(super) fn serve(mut self, handle: impl Fn(&mut File)) {
+    /// Until `handle` returns false.
+    pub(super) fn serve(mut self, handle: impl Fn(&mut File) -> bool) {
         let pipe = self.0.as_raw_handle();
         loop {
             // SAFETY: `self` keeps the handle open.
@@ -83,7 +84,9 @@ impl Listener {
             {
                 return;
             }
-            handle(&mut self.0);
+            if !handle(&mut self.0) {
+                return;
+            }
             // SAFETY: as above. The other side has to read before it closes.
             unsafe {
                 FlushFileBuffers(pipe);

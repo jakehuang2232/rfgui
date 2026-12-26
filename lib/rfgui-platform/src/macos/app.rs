@@ -4,6 +4,7 @@ use super::host;
 use super::menu;
 use super::panic;
 use super::window::MacWindow;
+use crate::exit::Exit;
 use crate::instance::{Start, Starts};
 use crate::{DockWindow, RunConfig};
 use objc2::rc::{Retained, autoreleasepool};
@@ -59,6 +60,16 @@ struct LoopState {
     windows: RefCell<Vec<Rc<MacWindow>>>,
     timer: RefCell<Option<CFRetained<CFRunLoopTimer>>>,
     launched: Cell<bool>,
+    exit: RefCell<Option<Exit>>,
+}
+
+thread_local! {
+    static RESTART: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Start the app again, should it quit now.
+pub(super) fn set_restart(restart: bool) {
+    RESTART.set(restart);
 }
 
 define_class!(
@@ -122,6 +133,7 @@ define_class!(
             let windows = self.ivars().windows.borrow().clone();
             match windows.iter().find(|open| !open.queue().should_close()) {
                 Some(stays) => {
+                    set_restart(false);
                     stays.bring_forward();
                     NSApplicationTerminateReply::TerminateCancel
                 }
@@ -133,6 +145,7 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             self.shutdown();
+            self.finish();
         }
 
         #[unsafe(method(applicationSupportsSecureRestorableState:))]
@@ -143,13 +156,14 @@ define_class!(
 );
 
 impl AppDelegate {
-    fn new(mtm: MainThreadMarker, config: RunConfig, starts: Starts) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, config: RunConfig, starts: Starts, exit: Exit) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(LoopState {
             dock_window: RefCell::new(config.stay_in_dock),
             starts,
             windows: RefCell::default(),
             timer: RefCell::default(),
             launched: Cell::new(false),
+            exit: RefCell::new(Some(exit)),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -292,6 +306,12 @@ impl AppDelegate {
             window.queue().shutdown();
         }
     }
+
+    fn finish(&self) {
+        if let Some(exit) = self.ivars().exit.take() {
+            panic::guard(|| exit.finish(RESTART.get()));
+        }
+    }
 }
 
 pub(super) fn activate(app: &NSApplication) {
@@ -339,7 +359,7 @@ unsafe extern "C-unwind" fn timer_fired(_timer: *mut CFRunLoopTimer, _info: *mut
 }
 
 /// Run until every window has closed. Must be called on the main thread.
-pub(super) fn run(config: RunConfig, starts: Starts) {
+pub(super) fn run(config: RunConfig, starts: Starts, exit: Exit) {
     let mtm = MainThreadMarker::new().expect("AppKit only runs on the main thread");
     // AppKit would open arguments as files. They are among the starts already.
     let (key, value) = ("NSTreatUnknownArgumentsAsOpen", "NO");
@@ -351,7 +371,7 @@ pub(super) fn run(config: RunConfig, starts: Starts) {
     // Creates the shared application as our subclass.
     let app: Retained<NSApplication> =
         unsafe { msg_send![RfguiApplication::class(), sharedApplication] };
-    let delegate = AppDelegate::new(mtm, config, starts);
+    let delegate = AppDelegate::new(mtm, config, starts, exit);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     let main = CFRunLoop::main().expect("the main thread has a run loop");
@@ -396,6 +416,7 @@ pub(super) fn run(config: RunConfig, starts: Starts) {
     observer.invalidate();
     timer.invalidate();
     delegate.shutdown();
+    delegate.finish();
     app.setDelegate(None);
     panic::resume();
 }

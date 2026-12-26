@@ -194,6 +194,19 @@ fn image_decode_preserves_extension_only_formats_and_prefers_known_bytes() {
     }
 }
 
+#[cfg(all(feature = "filesystem-assets", not(target_arch = "wasm32")))]
+#[test]
+fn a_folder_moves_only_relative_paths() {
+    let folder = std::env::temp_dir().join(format!("rfgui-assets-{}", std::process::id()));
+    let loader = AssetLoader::in_folder(folder.join("unused/.."));
+    let files = AssetLoader::default();
+    let logo = folder.join("icons/logo.png");
+    assert_eq!(loader.key("icons/logo.png".as_ref()).path(), logo);
+    // The same file is loaded once, however an app names it.
+    assert_eq!(loader.key("icons/logo.png".as_ref()), files.key(&logo));
+    assert_eq!(loader.key(&logo), files.key(&logo));
+}
+
 #[cfg(not(feature = "filesystem-assets"))]
 #[test]
 fn unresolved_paths_are_terminal_when_file_access_is_disabled() {

@@ -1,6 +1,7 @@
 //! How the app runs as a whole, apart from its windows.
 use crate::NativeConfig;
 use rfgui::app::App;
+use rfgui::platform::AssetLoader;
 
 /// The window that a click on the Dock icon opens.
 pub type DockWindow = Box<dyn FnMut() -> (Box<dyn App>, NativeConfig)>;
@@ -14,6 +15,18 @@ pub struct RunConfig {
     /// arguments to the one that runs, which gets
     /// [`App::on_launch`], and returns from the run function.
     pub single_instance: Option<String>,
+    /// Where the images and SVGs of every window come from. The default starts
+    /// relative paths at the working directory, which is not the app's folder
+    /// when the user opens an installed app. Give the folder that the package
+    /// puts them in, here for an app bundle on macOS:
+    ///
+    /// ```ignore
+    /// let program = std::env::current_exe()?;
+    /// let contents = program.parent().and_then(Path::parent).unwrap();
+    /// // ...
+    /// assets: AssetLoader::in_folder(contents.join("Resources")),
+    /// ```
+    pub assets: AssetLoader,
     /// Keep running in the Dock after the last window closes. Only macOS has
     /// apps without windows. This gives the window for a click on the icon,
     /// or for a file opened with the app:
@@ -22,4 +35,14 @@ pub struct RunConfig {
     /// stay_in_dock: Some(Box::new(|| (Box::new(Notes::new()), config().into())))
     /// ```
     pub stay_in_dock: Option<DockWindow>,
+    /// Called once at the very end: every window has closed, and its app got
+    /// [`App::on_shutdown`]. Quitting on macOS ends the process without
+    /// returning from the run function, so this is the place for what comes
+    /// last on every system, such as installing an update.
+    ///
+    /// No window is left to show progress or to ask, and the user may be
+    /// logging out, so keep it short. After
+    /// [`Restart`](rfgui::platform::WindowCommand::Restart) the app starts
+    /// again once this returns.
+    pub on_exit: Option<Box<dyn FnOnce()>>,
 }

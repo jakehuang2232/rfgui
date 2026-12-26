@@ -13,6 +13,8 @@ mod accessibility;
 #[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
+mod exit;
+#[cfg(not(target_arch = "wasm32"))]
 mod instance;
 #[cfg(all(feature = "renderer-perf", not(target_arch = "wasm32")))]
 mod performance;

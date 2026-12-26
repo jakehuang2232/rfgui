@@ -33,6 +33,8 @@ Web 以 DOM copy、cut 和 paste 事件取得使用者操作。其他時候寫�
 
 `Viewport::new()` 在原生預設設定下保留標準函式庫的背景檔案讀取，預設視窗可共用相同檔案。WASM 上由 Platform 的 `asset_loader` 回傳 `browser_asset_loader()`。`PlatformWeb` 已完成設定。沒有載入器的 WASM host 會收到路徑載入失敗，仍能使用行內 RGBA 和 SVG 內容。
 
+`AssetLoader::in_folder(folder)` 同樣讀取檔案，但從 `folder` 找相對路徑，絕對路徑不變。它需要 `filesystem-assets`，並和預設載入器共用快取。使用 `rfgui-platform` 時，把載入器交給 `RunConfig::assets`。資源的位置由打包工具決定，例如 macOS 的 `.app` 放在執行檔旁邊的 `../Resources`，因此由 App 指定，引擎不會自行尋找。
+
 自訂載入器可從資料包、記憶體或非同步服務提供原始編碼資料。例如以下兩個視窗共用同一份只讀資源。
 
 ```rust
@@ -148,7 +150,7 @@ assert_eq!(view.clipboard_text().as_deref(), Some("hello"));
 - 方法裡不可回頭呼叫 Viewport。系統同步回報的事件要先排隊，等 Viewport 的呼叫返回後再送。
 - `waker` 可能在任何執行緒、也可能在 Viewport 執行中被呼叫，只能喚醒事件迴圈並排一幀。下一幀之前不會重複通知，所以視窗被遮住或沒有 surface 時要記住這次要求，恢復後補畫。即使還不能畫，也要喚醒迴圈並呼叫 `ui::run_due_timers(now)`，背景執行緒的結果才送得到。
 - `request_redraw` 只在 Viewport 所在的執行緒呼叫。
-- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗，不要再問 App。`RequestClose` 和 `Quit` 也先記下來，之後像使用者按下關閉按鈕一樣先詢問。`Quit` 要問完所有視窗，任何一個拒絕就全部保留。
+- 收到 `WindowCommand::Close` 時記下來，等呼叫返回後再關閉視窗，不要再問 App。`RequestClose`、`Quit` 和 `Restart` 也先記下來，之後像使用者按下關閉按鈕一樣先詢問。`Quit` 要問完所有視窗，任何一個拒絕就全部保留。`Restart` 做法相同，全部關閉後再啟動一次程式，有視窗拒絕就取消。
 - `open_window` 也一樣先記下來。設定裡的 `relation` 是相對於這個 Platform 的視窗。只有一個視窗的 host 讓 `PlatformInfo::opens_windows` 保持 `false`，直接丟掉收到的 App。
 - `StartMove` 之後由系統接手指標，Viewport 會自己取消元件的按壓，平台不必通知。
 - `open` 收到的網址已檢查過開頭。`file:`、`javascript:`、`data:` 等會讀取本機檔案或執行程式碼的網址，核心會直接拒絕。
@@ -355,9 +357,40 @@ event.meta.viewport().show_file_dialog(dialog, move |files| {
 | 設定 | 作用 |
 | --- | --- |
 | `single_instance` | 給一個不會和其他 App 重複的名稱，每位使用者只保留一份。再次啟動時，把參數與檔案交給正在執行的那份，然後從 `run_with` 返回 |
+| `assets` | 所有視窗的圖片與 SVG 從哪裡讀取。預設從工作目錄找相對路徑，使用者開啟安裝好的 App 時，工作目錄不是 App 的資料夾，因此要用 `AssetLoader::in_folder` 指定打包工具放置資源的資料夾，見[圖片、SVG 與字型](#f103-圖片svg-與字型) |
 | `stay_in_dock` | 只有 macOS 使用。關閉最後一個視窗後留在 Dock，並提供點擊圖示時要開啟的視窗 |
+| `on_exit` | 所有視窗關閉、每個 App 都執行過 `on_shutdown` 之後，在最後呼叫一次。macOS 結束程式時不會從 `run_with` 返回，所以各平台共通的收尾工作放在這裡，見[更新與重新開啟](#更新與重新開啟) |
 
 App 實作 `on_launch` 接收參數與檔案。第一次啟動有參數時、再次啟動時，以及在 macOS 上用這個 App 開啟檔案或網址時，由最前面的視窗收到。參數裡存在的檔案會一併放進 `files`。macOS 要在 `Info.plist` 登記能開啟的檔案類型或網址，系統才會送來。Wayland 不讓程式把自己的視窗移到最前面。
+
+### 更新與重新開啟
+
+`WindowCommand::Restart` 先像 `Quit` 一樣詢問每個視窗，全部關閉後以相同參數再啟動一次程式。有視窗在 `should_close` 拒絕時就取消，App 處理完要再送一次。
+
+RFGUI 不負責檢查、下載或驗證更新，這些由 App 選用的更新套件處理。安裝要放在 `on_exit`，因為有些套件在 Windows 上會直接結束程式，在事件裡安裝就會跳過 `should_close` 和 `on_shutdown`，未儲存的內容會遺失。
+
+```rust
+// `update` 是背景執行緒下載好、經由 ui_channel 交給 App 的更新。
+let update = Rc::new(RefCell::new(None));
+
+let ready = update.clone();
+let config = RunConfig {
+    on_exit: Some(Box::new(move || {
+        if let Some(update) = ready.take() {
+            install(update);
+        }
+    })),
+    ..Default::default()
+};
+
+// 使用者按下「重新開啟以更新」時，先放入 update，再送出命令。
+viewport.window_command(WindowCommand::Restart);
+```
+
+- 執行順序是詢問每個視窗、各自 `on_shutdown`、`on_exit`、重新開啟。如果安裝程式會結束這個程式並自己開啟新版，就不會執行到最後一步。
+- `on_exit` 執行時已經沒有視窗，無法顯示進度或詢問，使用者也可能正在登出，因此先下載完，這裡只做安裝。
+- 設定 `single_instance` 時，`on_exit` 期間再次啟動的程式會等這份結束，最多約 3 秒。名稱在重新開啟之前就會放開。
+- 在 AppImage 裡會重新開啟 AppImage 檔案本身。
 
 ### 單一輸入入口
 

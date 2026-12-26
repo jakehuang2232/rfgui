@@ -446,10 +446,11 @@ impl MacWindow {
             WindowCommand::Close => self.queue.request_close(),
             // Both ask the app, which is still busy with this event.
             WindowCommand::RequestClose => later(window, sel!(performClose:)),
-            WindowCommand::Quit => later(
-                &NSApplication::sharedApplication(window.mtm()),
-                sel!(terminate:),
-            ),
+            WindowCommand::Quit | WindowCommand::Restart => {
+                super::app::set_restart(command == WindowCommand::Restart);
+                let app = NSApplication::sharedApplication(window.mtm());
+                later(&app, sel!(terminate:));
+            }
             WindowCommand::Minimize => window.miniaturize(None::<&AnyObject>),
             WindowCommand::Maximize => {
                 if !window.isZoomed() {

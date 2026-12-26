@@ -25,15 +25,15 @@ use objc2_app_kit::{
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
 use rfgui::app::{App, AppConfig, AppContext, WindowMode, WindowRelation, WindowTheme};
 use rfgui::platform::{
-    FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform, PlatformPointerButton,
-    WindowCommand,
+    AssetLoader, FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform,
+    PlatformPointerButton, WindowCommand,
 };
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
     Binding, ClickEvent, DataTransfer, DragEffect, DragLeaveEvent, DragOverEvent, DragPayload,
     DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut, StandardItem, rsx,
 };
-use rfgui::view::{Element, TextArea};
+use rfgui::view::{Element, Image, ImageSource, TextArea};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -114,7 +114,7 @@ impl Fixture {
         let events = Rc::new(RefCell::default());
         window.connect(Box::new(Recorder(events.clone())));
         Self {
-            platform: PlatformMacOS::new(window.clone()),
+            platform: PlatformMacOS::new(window.clone(), AssetLoader::default()),
             window,
             events,
         }
@@ -193,6 +193,7 @@ pub(crate) fn run() {
         ("window_options", window_options),
         ("controlling_a_window", controlling_a_window),
         ("screens", screens),
+        ("assets_of_every_window", assets_of_every_window),
         ("windows_of_a_window", windows_of_a_window),
         #[cfg(feature = "accessibility")]
         ("assistive_app_reads_the_view", assistive_app_reads_the_view),
@@ -779,6 +780,30 @@ fn screens() {
     // The menu bar is at the top.
     assert!(main.work_area.y > 0. && main.work_area.height < main.frame.height);
     assert!(main.scale_factor >= 1.);
+}
+
+/// A window that another one opens finds its images in the same place.
+fn assets_of_every_window() {
+    struct Picture;
+    impl App for Picture {
+        fn build(&mut self, _ctx: &mut AppContext<'_>) -> RsxNode {
+            rsx! { <Image source={ImageSource::Path("logo.png".into())} /> }
+        }
+    }
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    host::use_assets(AssetLoader::new(move |path, request| {
+        assert_eq!(path.to_str(), Some("logo.png"));
+        count.set(count.get() + 1);
+        request.fail("not needed");
+    }));
+    let owner = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
+    host::request_open(Box::new(Picture), Default::default(), Some(owner));
+    let window = host::open_requested(mtm).pop().expect("a window");
+    window.queue().render();
+    assert_eq!(asked.get(), 1);
+    host::use_assets(AssetLoader::default());
 }
 
 /// Attached windows close with their owner, and a dialog takes its input.
