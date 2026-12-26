@@ -561,7 +561,8 @@ fn TreeViewView<V: Clone + PartialEq + std::hash::Hash + 'static>(
             return;
         };
         if !matches!(key, Key::ArrowRight | Key::ArrowLeft) {
-            return crate::keyboard::move_group(event, true, false);
+            crate::keyboard::move_group(event, true, false);
+            return;
         }
         let group = event.meta.current_target();
         let Some(index) = group

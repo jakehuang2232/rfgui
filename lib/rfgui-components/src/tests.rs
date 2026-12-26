@@ -285,10 +285,15 @@ fn sample_tree_nodes() -> Vec<TreeNode> {
 }
 
 mod accordion_tests;
+mod choice_tests;
 mod component_composition_tests;
+mod dialog_tests;
+mod driver;
 mod input_tests;
 mod menu_tests;
 mod select_tests;
+mod table_tests;
+mod text_field_tests;
 mod theme_tests;
 mod title_bar_tests;
 mod tree_view_tests;

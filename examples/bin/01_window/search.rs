@@ -249,11 +249,21 @@ fn terms_of(page: Page) -> &'static [&'static str] {
             "Switch",
             "Select",
             "Slider",
+            "Radio",
+            "RadioGroup",
+            "TextField",
             "NumberField",
             "ToggleButton",
         ],
-        Page::Feedback => &["Tooltip", "Alert", "Snackbar"],
-        Page::Containers => &["Accordion", "TreeView", "Window"],
+        Page::Feedback => &[
+            "Tooltip",
+            "Alert",
+            "Snackbar",
+            "ProgressBar",
+            "Spinner",
+            "Dialog",
+        ],
+        Page::Containers => &["Tabs", "Table", "Accordion", "TreeView", "Window", "sort"],
         Page::Licenses => &["crates"],
     }
 }

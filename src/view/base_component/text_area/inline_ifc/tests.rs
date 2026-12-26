@@ -201,3 +201,26 @@ fn text_area_unified_ifc_root_package_uses_effective_text_and_preedit_range() {
         })
         .expect("TextArea root");
 }
+
+#[test]
+fn a_placeholder_does_not_look_like_content() {
+    let brush_of = |is_placeholder: bool| {
+        let (mut arena, root, run) = text_area_with_run("Ada", 200.0);
+        arena.mutate_element_with_invalidation(run, |child, _| {
+            let run = child.as_any_mut().downcast_mut::<TextAreaTextRun>();
+            run.unwrap().is_placeholder = is_placeholder;
+        });
+        let items = arena.with_element_taken_ref(root, |element, arena| {
+            let text_area = element.as_any().downcast_ref::<TextArea>().unwrap();
+            let source = text_area.build_unified_inline_ifc_root_source(arena);
+            source.unwrap().input.items
+        });
+        match items.unwrap().remove(0) {
+            InlineIfcItem::TextSpan { style, .. } => style.unwrap().brush,
+            _ => panic!("the run is text"),
+        }
+    };
+    let text_area = TextArea::new();
+    assert_eq!(brush_of(false), text_area.color.to_rgba_u8());
+    assert_eq!(brush_of(true), text_area.placeholder_color.to_rgba_u8());
+}

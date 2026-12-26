@@ -1,8 +1,9 @@
+use rfgui::app::WindowTheme;
 use rfgui::style::{
     Border, BorderRadius, BoxShadow, Color, ColorLike, FontFamily, FontSize, Length, Padding,
     TransitionTiming,
 };
-use rfgui::ui::global_state;
+use rfgui::ui::{global_state, use_platform};
 use std::rc::Rc;
 
 /// A shared theme snapshot. Clones share one allocation and compare equal,
@@ -209,7 +210,9 @@ pub struct ComponentTheme {
     pub select: SelectTheme,
     pub slider: SliderTheme,
     pub checkbox: CheckboxTheme,
+    pub radio: RadioTheme,
     pub switch: SwitchTheme,
+    pub progress: ProgressTheme,
 }
 
 /// Shared theme for `Button`, `IconButton`, `ToggleButton`.
@@ -289,6 +292,20 @@ pub struct CheckboxTheme {
     pub size: Length,
     pub radius: BorderRadius,
     pub border_width: Length,
+}
+
+#[derive(Clone)]
+pub struct RadioTheme {
+    pub size: Length,
+    /// Of the dot in the middle of a checked radio.
+    pub dot_size: Length,
+    pub border_width: Length,
+}
+
+#[derive(Clone)]
+pub struct ProgressTheme {
+    pub height: Length,
+    pub radius: BorderRadius,
 }
 
 #[derive(Clone)]
@@ -529,6 +546,15 @@ impl Theme {
                     radius: BorderRadius::uniform(Length::px(4.0)),
                     border_width: Length::px(1.0),
                 },
+                radio: RadioTheme {
+                    size: Length::px(18.0),
+                    dot_size: Length::px(8.0),
+                    border_width: Length::px(1.0),
+                },
+                progress: ProgressTheme {
+                    height: Length::px(4.0),
+                    radius: BorderRadius::uniform(Length::px(2.0)),
+                },
                 switch: SwitchTheme {
                     track_width: Length::px(44.0),
                     track_height: Length::px(18.0),
@@ -734,6 +760,15 @@ impl Theme {
                     radius: BorderRadius::uniform(Length::px(4.0)),
                     border_width: Length::px(1.0),
                 },
+                radio: RadioTheme {
+                    size: Length::px(18.0),
+                    dot_size: Length::px(8.0),
+                    border_width: Length::px(1.0),
+                },
+                progress: ProgressTheme {
+                    height: Length::px(4.0),
+                    radius: BorderRadius::uniform(Length::px(2.0)),
+                },
                 switch: SwitchTheme {
                     track_width: Length::px(44.0),
                     track_height: Length::px(18.0),
@@ -748,19 +783,59 @@ impl Theme {
     }
 }
 
+/// Where the theme of an app comes from. See [`use_theme_choice`].
+#[derive(Clone, PartialEq)]
+pub enum ThemeChoice {
+    /// The one that fits the light or dark setting of the system, and the
+    /// other as soon as the user changes the setting. `light` also stands in
+    /// where the system does not tell.
+    System { light: Theme, dark: Theme },
+    /// Always this one.
+    Fixed(Theme),
+}
+
+impl ThemeChoice {
+    /// Follows the system with [`Theme::light`] and [`Theme::dark`]. Apps
+    /// start with this.
+    pub fn system() -> Self {
+        Self::System {
+            light: Theme::light(),
+            dark: Theme::dark(),
+        }
+    }
+}
+
+/// The [`ThemeChoice`] of the app, and a function that sets another one:
+///
+/// ```ignore
+/// let (_, choose_theme) = use_theme_choice();
+/// choose_theme(ThemeChoice::system());
+/// ```
+pub fn use_theme_choice() -> (ThemeChoice, Rc<dyn Fn(ThemeChoice)>) {
+    let state = global_state(ThemeChoice::system);
+    let choice = state.get();
+    (choice, Rc::new(move |next| state.set(next)))
+}
+
 /// React-style theme hook. Returns the current theme snapshot plus a
 /// callable setter — `let (theme, set_theme) = use_theme();` then call
 /// `set_theme(Theme::dark())` to switch.
 ///
+/// The theme follows the light or dark setting of the system until the setter
+/// picks one. [`use_theme_choice`] goes back to following it.
+///
 /// The setter is an `Rc<dyn Fn(Theme)>` so it can be cloned into event
 /// closures and invoked with plain call syntax.
-pub fn use_theme() -> (Theme, std::rc::Rc<dyn Fn(Theme)>) {
-    let state = global_state(Theme::dark);
-    let theme = state.get();
-    let setter_state = state;
-    let set: std::rc::Rc<dyn Fn(Theme)> =
-        std::rc::Rc::new(move |next: Theme| setter_state.set(next));
-    (theme, set)
+pub fn use_theme() -> (Theme, Rc<dyn Fn(Theme)>) {
+    let (choice, choose) = use_theme_choice();
+    let theme = match choice {
+        ThemeChoice::Fixed(theme) => theme,
+        ThemeChoice::System { light, dark } => match use_platform().theme {
+            WindowTheme::Light => light,
+            WindowTheme::Dark => dark,
+        },
+    };
+    (theme, Rc::new(move |next| choose(ThemeChoice::Fixed(next))))
 }
 
 fn hex(hex_string: &str) -> Box<dyn ColorLike> {

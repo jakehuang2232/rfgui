@@ -1,11 +1,13 @@
 //! Deferred tooltip glyphs after nested rounded clipping, through real
 //! components, pointer events, layout and rendering on a native GPU.
 use rfgui::style::{Layout, Length, Padding};
-use rfgui::ui::{PointerEnterHandlerProp, PointerLeaveHandlerProp, RsxNode, rsx};
+use rfgui::ui::{PointerEnterHandlerProp, PointerLeaveHandlerProp, RsxNode, rsx, use_mount};
 use rfgui::view::base_component::BoxModelSnapshot;
 use rfgui::view::{Element, NodeArena, NodeKey, Text, Viewport};
 use rfgui_components::material_symbol::FavoriteIcon;
-use rfgui_components::{Accordion, Button, Tooltip, TooltipPlacement, Window, use_tooltip_ref};
+use rfgui_components::{
+    Accordion, Button, Theme, Tooltip, TooltipPlacement, Window, use_theme, use_tooltip_ref,
+};
 
 #[path = "retained_controls/gpu.rs"]
 mod gpu;
@@ -34,6 +36,9 @@ struct TooltipScene;
 fn scene(placement: TooltipPlacement, rich: bool) -> RsxNode {
     rfgui::ui::render_root(|| {
         rfgui::ui::render_component::<TooltipScene, _>(|| {
+            // The pixel check expects a light bubble on a dark window.
+            let (_, set_theme) = use_theme();
+            use_mount(move || set_theme(Theme::dark()));
             let handle = use_tooltip_ref();
             let enter = handle.clone();
             let leave = handle.clone();

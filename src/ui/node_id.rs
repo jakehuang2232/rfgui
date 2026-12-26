@@ -105,6 +105,8 @@ pub enum AriaRole {
     TextBox,
     Checkbox,
     Radio,
+    /// Holds [`Radio`](Self::Radio)s, of which one is checked at a time.
+    RadioGroup,
     Slider,
     Switch,
     Menu,
@@ -122,6 +124,15 @@ pub enum AriaRole {
     ListItem,
     Group,
     Region,
+    /// How far work has come, as a number in
+    /// [`value`](super::Semantics::value). Without one, nobody knows.
+    ProgressBar,
+    /// Holds [`Row`](Self::Row)s.
+    Table,
+    /// Holds [`Cell`](Self::Cell)s or [`ColumnHeader`](Self::ColumnHeader)s.
+    Row,
+    Cell,
+    ColumnHeader,
 }
 
 /// Stable view of a node as an event target.

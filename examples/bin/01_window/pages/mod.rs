@@ -264,7 +264,7 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Keyboard => rsx! { <KeyboardPage /> },
         Page::TextEditing => rsx! { <TextEditingPage /> },
         Page::Inputs => rsx! { <InputsPage /> },
-        Page::Feedback => rsx! { <FeedbackPage /> },
+        Page::Feedback => rsx! { <FeedbackPage animation_on={animations} /> },
         Page::Containers => rsx! { <ContainersPage /> },
         Page::Transform => rsx! { <TransformPage /> },
         Page::Transitions => rsx! { <TransitionsPage /> },

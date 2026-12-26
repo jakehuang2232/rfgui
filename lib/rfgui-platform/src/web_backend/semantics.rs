@@ -169,7 +169,10 @@ impl Mirror {
     fn attributes(&self, el: &Element, node: &SemanticNode) -> Result<(), JsValue> {
         let p = &node.properties;
         let text = matches!(p.role, AriaRole::StaticText);
-        let range = matches!(p.role, AriaRole::Slider | AriaRole::SpinButton);
+        let range = matches!(
+            p.role,
+            AriaRole::Slider | AriaRole::SpinButton | AriaRole::ProgressBar
+        );
         let toggle = p.role == AriaRole::Button;
         attr(el, "role", role(p.role))?;
         attr(el, "tabindex", node.focusable.then_some("-1"))?;
@@ -283,6 +286,7 @@ fn role(role: AriaRole) -> Option<&'static str> {
         TextBox => "textbox",
         Checkbox => "checkbox",
         Radio => "radio",
+        RadioGroup => "radiogroup",
         Slider => "slider",
         Switch => "switch",
         Menu => "menu",
@@ -299,6 +303,11 @@ fn role(role: AriaRole) -> Option<&'static str> {
         ListItem => "listitem",
         Group => "group",
         Region => "region",
+        ProgressBar => "progressbar",
+        Table => "table",
+        Row => "row",
+        Cell => "cell",
+        ColumnHeader => "columnheader",
         ComboBox => "combobox",
         ListBox => "listbox",
         Option => "option",

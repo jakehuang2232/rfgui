@@ -233,6 +233,7 @@ impl Projection {
             AriaRole::TextBox => Role::TextInput,
             AriaRole::Checkbox => Role::CheckBox,
             AriaRole::Radio => Role::RadioButton,
+            AriaRole::RadioGroup => Role::RadioGroup,
             AriaRole::Slider => Role::Slider,
             AriaRole::Switch => Role::Switch,
             AriaRole::Menu => Role::Menu,
@@ -249,6 +250,11 @@ impl Projection {
             AriaRole::ListItem => Role::ListItem,
             AriaRole::Group => Role::Group,
             AriaRole::Region => Role::Region,
+            AriaRole::ProgressBar => Role::ProgressIndicator,
+            AriaRole::Table => Role::Table,
+            AriaRole::Row => Role::Row,
+            AriaRole::Cell => Role::Cell,
+            AriaRole::ColumnHeader => Role::ColumnHeader,
             AriaRole::Presentation => Role::GenericContainer,
             AriaRole::StaticText => Role::Label,
             AriaRole::ComboBox => Role::ComboBox,
@@ -272,7 +278,10 @@ impl Projection {
         if let Some(value) = &p.value {
             out.set_value(value.as_str());
         }
-        if matches!(role, Role::Slider | Role::SpinButton) {
+        if matches!(
+            role,
+            Role::Slider | Role::SpinButton | Role::ProgressIndicator
+        ) {
             let number =
                 |s: &Option<String>| s.as_ref()?.parse::<f64>().ok().filter(|n| n.is_finite());
             if let Some(value) = number(&p.value) {

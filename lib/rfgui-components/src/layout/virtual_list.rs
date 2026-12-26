@@ -18,10 +18,11 @@ fn VirtualRow(
     count: usize,
     active: bool,
     pitch: &Option<f32>,
+    role: AriaRole,
     render_row: &VirtualRowBuilder,
 ) -> RsxNode {
     let child = render_row(index);
-    let semantics = Semantics::new(AriaRole::ListItem).item(index, count);
+    let semantics = Semantics::new(role).item(index, count);
     let marker = active.then(|| {
         let color = crate::use_theme().0.color.state.focus.clone();
         rsx! { <Element style={{
@@ -47,11 +48,12 @@ fn VirtualRow(
     }
 }
 
-fn build_rows(
+pub(super) fn build_rows(
     indices: Range<usize>,
     count: usize,
     active: Option<usize>,
     pitch: Option<f32>,
+    role: AriaRole,
     row_key: &Option<VirtualRowKey>,
     render_row: &VirtualRowBuilder,
 ) -> Vec<RsxNode> {
@@ -64,21 +66,21 @@ fn build_rows(
         } else {
             index as u64
         };
-        rsx! {<VirtualRow key={key} index={index} count={count} active={active==Some(index)} pitch={pitch} render_row={render_row.clone()}/>}
+        rsx! {<VirtualRow key={key} index={index} count={count} active={active==Some(index)} pitch={pitch} role={role} render_row={render_row.clone()}/>}
     }).collect()
 }
 
 // Focus stays on this list when scrolling unmounts its active row.
 // A request serial also allows Home or End to reveal the same row again.
-struct Navigation {
-    active: Option<usize>,
-    reveal: Option<(usize, u64)>,
-    key: rfgui::ui::KeyDownHandlerProp,
-    focus: rfgui::ui::FocusHandlerProp,
-    blur: rfgui::ui::BlurHandlerProp,
+pub(super) struct Navigation {
+    pub active: Option<usize>,
+    pub reveal: Option<(usize, u64)>,
+    pub key: rfgui::ui::KeyDownHandlerProp,
+    pub focus: rfgui::ui::FocusHandlerProp,
+    pub blur: rfgui::ui::BlurHandlerProp,
 }
 
-fn use_navigation(count: usize, height: f32, pitch: f32) -> Navigation {
+pub(super) fn use_navigation(count: usize, height: f32, pitch: f32) -> Navigation {
     use rfgui::platform::Key;
     use rfgui::ui::{on_blur, on_focus, on_key_down};
     // None means blurred. Some(false) still exposes an active row,
@@ -178,6 +180,7 @@ pub fn VirtualList(
         item_count,
         nav.active,
         Some(row_height),
+        AriaRole::ListItem,
         row_key,
         render_row,
     );
@@ -219,7 +222,15 @@ pub fn DynamicVirtualList(
         revision.unwrap_or(0),
         nav.reveal,
     );
-    let items = build_rows(indices, item_count, nav.active, None, row_key, render_row);
+    let items = build_rows(
+        indices,
+        item_count,
+        nav.active,
+        None,
+        AriaRole::ListItem,
+        row_key,
+        render_row,
+    );
     rsx! {
         <Element focusable={item_count>0} on_focus={nav.focus} on_blur={nav.blur} on_key_down={nav.key}
             scroll_window={window} semantics={Semantics::new(AriaRole::List).collection(item_count)} style={{

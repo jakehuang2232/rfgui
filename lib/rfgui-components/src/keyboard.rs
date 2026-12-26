@@ -1,5 +1,7 @@
 use rfgui::platform::Key;
 use rfgui::ui::{EventTarget, KeyDownEvent, NodeId};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Only a focused control owns unmodified navigation keys.
 pub(crate) fn control_key(event: &KeyDownEvent) -> Option<Key> {
@@ -18,10 +20,29 @@ pub(crate) fn focused_key(event: &KeyDownEvent) -> Option<Key> {
         .then_some(event.key.key)
 }
 
+/// Tells an item that the arrow keys of its group moved the focus to it, so
+/// that it becomes the chosen one. Focus that arrives another way, such as
+/// with Tab, chooses nothing.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct ArrowChoice(Rc<Cell<bool>>);
+
+impl ArrowChoice {
+    /// Move the focus between the items of a group that chooses with it.
+    pub(crate) fn move_group(&self, event: &mut KeyDownEvent, vertical: bool) {
+        self.0.set(move_group(event, vertical, true));
+    }
+
+    /// Call when an item gets the focus.
+    pub(crate) fn take(&self) -> bool {
+        self.0.take()
+    }
+}
+
 /// Shared linear navigation. Content controls and nested groups are not members.
-pub(crate) fn move_group(event: &mut KeyDownEvent, vertical: bool, wrap: bool) {
+/// Returns whether another item gets the focus.
+pub(crate) fn move_group(event: &mut KeyDownEvent, vertical: bool, wrap: bool) -> bool {
     let Some(key) = focused_key(event) else {
-        return;
+        return false;
     };
     let forward = match key {
         Key::ArrowDown if vertical => true,
@@ -30,7 +51,7 @@ pub(crate) fn move_group(event: &mut KeyDownEvent, vertical: bool, wrap: bool) {
         Key::ArrowLeft if !vertical => false,
         Key::Home => true,
         Key::End => false,
-        _ => return,
+        _ => return false,
     };
     let group = event.meta.current_target();
     let target = event.meta.target_id();
@@ -41,12 +62,13 @@ pub(crate) fn move_group(event: &mut KeyDownEvent, vertical: bool, wrap: bool) {
     } else {
         destination(items.rev(), target, edge, wrap)
     };
-    let Some(dest) = dest else { return };
+    let Some(dest) = dest else { return false };
     if target != dest {
         event.meta.node(dest).inspect(EventTarget::focus);
     }
     event.meta.mark_handled();
     event.meta.stop_propagation();
+    target != dest
 }
 
 fn destination(

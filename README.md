@@ -272,12 +272,13 @@ fn main() {
 
 `rfgui-components` builds on the core and adds a theme:
 
-- **Inputs** — `Button`, `IconButton`, `Checkbox`, `Switch`, `Slider`, `NumberField`, `Select`, `ToggleButton`, `ToggleButtonGroup`
-- **Layout and containers** — `Grid`, `Accordion`, `TreeView`, `VirtualList`, `DynamicVirtualList`, `Window`
-- **Feedback** — `Alert`, `Snackbar`, `Tooltip`
-- **Theme** — `Theme` tokens for color, typography, spacing, radius, shadow and motion
+- **Inputs** — `Button`, `IconButton`, `Checkbox`, `Radio`, `Switch`, `Slider`, `TextField`, `NumberField`, `Select`, `ToggleButton`, `ToggleButtonGroup`
+- **Layout and containers** — `Grid`, `Table`, `Tabs`, `Accordion`, `TreeView`, `VirtualList`, `DynamicVirtualList`, `Window`
+- **Menus and title bars** — `MenuBar`, `ContextMenu`, `TitleBar`
+- **Feedback** — `Alert`, `Dialog`, `ProgressBar`, `Spinner`, `Snackbar`, `Tooltip`
+- **Theme** — `Theme` tokens for color, typography, spacing, radius, shadow and motion, following the light or dark setting of the system unless the app picks a theme
 
-`Grid` is a table layout with content-sized, flexible and fixed columns, built on the public layout protocol.
+`Grid` lays out any children in content-sized, flexible and fixed columns, built on the public layout protocol. `Table` shows data in columns that the user can sort and resize, and builds only the rows in view.
 
 ## Documentation
 

@@ -2,10 +2,11 @@ use crate::doc::Navigator;
 use crate::inspector_panel::InspectorPanel;
 use crate::page::Page;
 use crate::pages::{AllSections, PageView};
+use crate::rfgui::app::WindowTheme;
 use crate::rfgui::style::{Color, ColorLike, Layout, Length};
 use crate::rfgui::ui::{
     Provider, RsxNode, ScrollAlignment, ScrollIntoViewOptions, Shortcut, ShortcutMap, component,
-    rsx, use_callback, use_mount, use_node_ref, use_state, use_viewport,
+    rsx, use_callback, use_mount, use_node_ref, use_platform, use_state, use_viewport,
 };
 use crate::rfgui::view::Element;
 use crate::rfgui_components::{Theme, use_theme};
@@ -57,15 +58,19 @@ pub fn MainScene(initial_page: Option<Page>) -> RsxNode {
             field.select_all();
         })
     };
-    let dark_mode = use_state(|| true);
+    let system_theme = use_platform().theme;
+    let dark_mode = use_state(|| system_theme == WindowTheme::Dark);
     let animation_on = use_state(|| true);
     let inspector_open = use_state(|| false);
 
     let (theme, set_theme) = use_theme();
     let viewport = use_viewport();
     let background = theme.color.background.base.clone();
+    let (start, keep_theme) = (theme.clone(), set_theme.clone());
     use_mount(move || {
         viewport.set_clear_color(background.to_style_color().to_color());
+        // From here on the switch decides, not the system.
+        keep_theme(start);
     });
     let on_dark_mode = Rc::new(move |on: bool| {
         if on {

@@ -17,7 +17,9 @@ use rfgui::view::Element;
 #[component]
 pub fn AccordionGroup(children: Vec<RsxNode>) -> RsxNode {
     let theme = use_theme().0;
-    let key_down = on_key_down(|event| crate::keyboard::move_group(event, true, true));
+    let key_down = on_key_down(|event| {
+        crate::keyboard::move_group(event, true, true);
+    });
     rsx! {
         <Element semantics={Semantics::new(AriaRole::Group)} roving={RovingFocus::Group} on_key_down={key_down} style={{
             width:Length::percent(100.0),

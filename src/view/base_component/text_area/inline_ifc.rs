@@ -1522,10 +1522,14 @@ impl TextArea {
                             preedit_caret_backing_byte,
                             span: None,
                         });
+                        let mut style = style.clone();
+                        if run.is_placeholder {
+                            style.brush = self.placeholder_color.to_rgba_u8();
+                        }
                         return Some(InlineIfcItem::TextSpan {
                             source,
                             text: effective_text.into_owned(),
-                            style: Some(style.clone()),
+                            style: Some(style),
                         });
                     }
 

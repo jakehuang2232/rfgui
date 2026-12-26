@@ -203,10 +203,10 @@ impl Page {
             Self::Keyboard => "Which element gets the keys, and how the user gets there.",
             Self::TextEditing => "Fields to type in, from one line to a whole document.",
             Self::Inputs => {
-                "Buttons, toggles, checkboxes, switches, selects, sliders and number fields."
+                "Buttons, toggles, checkboxes, radio buttons, switches, selects, sliders, text and number fields."
             }
-            Self::Feedback => "Tooltips, alerts and snackbars.",
-            Self::Containers => "Accordions, tree views and windows.",
+            Self::Feedback => "Tooltips, alerts, snackbars, progress and dialogs.",
+            Self::Containers => "Windows, tabs, accordions, tables and tree views.",
             Self::Transform => "Elements moved, turned and scaled as they are drawn.",
             Self::Transitions => "A change of style that takes its time.",
             Self::Animation => "Motion that runs by itself, through any number of steps.",
