@@ -269,13 +269,11 @@ fn resolve_signed_px_with_base(
     length.resolve_with_base(base, viewport_width, viewport_height)
 }
 
-fn resolve_px_or_zero(
-    length: Length,
-    base: Option<f32>,
-    viewport_width: f32,
-    viewport_height: f32,
-) -> f32 {
-    resolve_px_with_base(length, base, viewport_width, viewport_height).unwrap_or(0.0)
+/// A padding, border width or gap in px. None of them can be a percentage.
+pub(crate) fn resolve_box_length(length: Length, viewport_width: f32, viewport_height: f32) -> f32 {
+    length
+        .resolve_without_percent_base(viewport_width, viewport_height)
+        .max(0.0)
 }
 
 /// Resolved px insets (border + padding) per side. Used by axis-layout
@@ -313,68 +311,19 @@ impl ResolvedLayoutInsets {
 pub(crate) fn resolve_layout_insets(
     border_widths: &crate::style::EdgeInsets<Length>,
     padding: &crate::style::EdgeInsets<Length>,
-    percent_base_width: Option<f32>,
-    percent_base_height: Option<f32>,
     viewport_width: f32,
     viewport_height: f32,
 ) -> ResolvedLayoutInsets {
-    let bw_l = resolve_px_or_zero(
-        border_widths.left,
-        percent_base_width,
-        viewport_width,
-        viewport_height,
-    );
-    let bw_r = resolve_px_or_zero(
-        border_widths.right,
-        percent_base_width,
-        viewport_width,
-        viewport_height,
-    );
-    let bw_t = resolve_px_or_zero(
-        border_widths.top,
-        percent_base_height,
-        viewport_width,
-        viewport_height,
-    );
-    let bw_b = resolve_px_or_zero(
-        border_widths.bottom,
-        percent_base_height,
-        viewport_width,
-        viewport_height,
-    );
-    let p_l = resolve_px_or_zero(
-        padding.left,
-        percent_base_width,
-        viewport_width,
-        viewport_height,
-    );
-    let p_r = resolve_px_or_zero(
-        padding.right,
-        percent_base_width,
-        viewport_width,
-        viewport_height,
-    );
-    let p_t = resolve_px_or_zero(
-        padding.top,
-        percent_base_height,
-        viewport_width,
-        viewport_height,
-    );
-    let p_b = resolve_px_or_zero(
-        padding.bottom,
-        percent_base_height,
-        viewport_width,
-        viewport_height,
-    );
+    let resolve = |length| resolve_box_length(length, viewport_width, viewport_height);
     ResolvedLayoutInsets {
-        border_l: bw_l,
-        border_r: bw_r,
-        border_t: bw_t,
-        border_b: bw_b,
-        padding_l: p_l,
-        padding_r: p_r,
-        padding_t: p_t,
-        padding_b: p_b,
+        border_l: resolve(border_widths.left),
+        border_r: resolve(border_widths.right),
+        border_t: resolve(border_widths.top),
+        border_b: resolve(border_widths.bottom),
+        padding_l: resolve(padding.left),
+        padding_r: resolve(padding.right),
+        padding_t: resolve(padding.top),
+        padding_b: resolve(padding.bottom),
     }
 }
 

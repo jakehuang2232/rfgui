@@ -200,7 +200,7 @@ fn SnackbarView(
     }
 
     let theme = use_theme().0;
-    let position = placement_position(anchor_origin, theme.spacing.lg);
+    let position = placement_position(anchor_origin, theme.spacing.lg.into());
     let justify = horizontal_justify(anchor_origin);
 
     let body: Vec<RsxNode> = if children.is_empty() {

@@ -153,55 +153,31 @@ impl Element {
 
     fn resolve_lengths_from_parent_inner(&mut self, proposal: LayoutProposal) {
         let lengths = self.box_lengths();
-        let width_base = proposal.percent_base_width;
-        let height_base = proposal.percent_base_height;
-        let resolve = |length, base| {
-            resolve_px_or_zero(
-                length,
-                base,
-                proposal.viewport_width,
-                proposal.viewport_height,
-            )
-        };
+        let resolve =
+            |length| resolve_box_length(length, proposal.viewport_width, proposal.viewport_height);
         let border_widths = EdgeInsets {
-            left: resolve(lengths.border_widths.left, width_base),
-            right: resolve(lengths.border_widths.right, width_base),
-            top: resolve(lengths.border_widths.top, height_base),
-            bottom: resolve(lengths.border_widths.bottom, height_base),
+            left: resolve(lengths.border_widths.left),
+            right: resolve(lengths.border_widths.right),
+            top: resolve(lengths.border_widths.top),
+            bottom: resolve(lengths.border_widths.bottom),
         };
 
         use crate::style::PropertyId;
         let mut padding = self.padding;
         // Only a side that would change asks whether the style may set it.
-        let resolve_side = |side: &mut f32, length, base, property| {
-            let resolved: f32 = resolve(length, base);
+        let resolve_side = |side: &mut f32, length, property| {
+            let resolved = resolve(length);
             if resolved.to_bits() != side.to_bits() && self.style_sets_padding(property) {
                 *side = resolved;
             }
         };
         let of_style = &lengths.padding;
-        resolve_side(
-            &mut padding.left,
-            of_style.left,
-            width_base,
-            PropertyId::PaddingLeft,
-        );
-        resolve_side(
-            &mut padding.right,
-            of_style.right,
-            width_base,
-            PropertyId::PaddingRight,
-        );
-        resolve_side(
-            &mut padding.top,
-            of_style.top,
-            height_base,
-            PropertyId::PaddingTop,
-        );
+        resolve_side(&mut padding.left, of_style.left, PropertyId::PaddingLeft);
+        resolve_side(&mut padding.right, of_style.right, PropertyId::PaddingRight);
+        resolve_side(&mut padding.top, of_style.top, PropertyId::PaddingTop);
         resolve_side(
             &mut padding.bottom,
             of_style.bottom,
-            height_base,
             PropertyId::PaddingBottom,
         );
         self.border_widths = border_widths;
@@ -406,8 +382,6 @@ impl Element {
         let insets = resolve_layout_insets(
             self.box_lengths().border_widths,
             self.box_lengths().padding,
-            proposal.percent_base_width,
-            proposal.percent_base_height,
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -890,12 +864,8 @@ impl Element {
             moved: moved_cull::current_moved_cull(),
             is_in_transform: false,
         });
-        let has_visible_self_paint = self.has_visible_self_paint(
-            frame.width.max(0.0),
-            frame.height.max(0.0),
-            proposal.viewport_width,
-            proposal.viewport_height,
-        );
+        let has_visible_self_paint =
+            self.has_visible_self_paint(proposal.viewport_width, proposal.viewport_height);
 
         self.layout_state.should_render = self.frame_may_show(frame, cull);
         // Padding and border alone paint like any box, as in CSS: an empty
@@ -2329,14 +2299,8 @@ impl Element {
         } else {
             child_inner_width
         };
-        let gap_base = if is_row {
-            child_inner_width
-        } else {
-            child_inner_height
-        };
-        let gap = resolve_px(
+        let gap = resolve_box_length(
             self.box_lengths().gap,
-            gap_base,
             viewport_width,
             viewport_height,
         );

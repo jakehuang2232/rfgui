@@ -1,7 +1,7 @@
 use rfgui::app::WindowTheme;
 use rfgui::style::{
-    Border, BorderRadius, BoxShadow, Color, ColorLike, FontFamily, FontSize, Length, Padding,
-    TransitionTiming,
+    Border, BorderRadius, BoxShadow, Color, ColorLike, FontFamily, FontSize, Length, NoPercent,
+    Padding, TransitionTiming,
 };
 use rfgui::ui::{global_state, use_platform};
 use std::rc::Rc;
@@ -159,12 +159,12 @@ pub struct LineHeightScale {
 
 #[derive(Clone)]
 pub struct SpacingTheme {
-    pub unit: Length,
-    pub xs: Length,
-    pub sm: Length,
-    pub md: Length,
-    pub lg: Length,
-    pub xl: Length,
+    pub unit: Length<NoPercent>,
+    pub xs: Length<NoPercent>,
+    pub sm: Length<NoPercent>,
+    pub md: Length<NoPercent>,
+    pub lg: Length<NoPercent>,
+    pub xl: Length<NoPercent>,
 }
 
 #[derive(Clone)]
@@ -237,7 +237,7 @@ pub struct ButtonSizeSpec {
     pub padding: Padding,
     pub font_size: FontSize,
     pub icon_size: FontSize,
-    pub icon_gap: Length,
+    pub icon_gap: Length<NoPercent>,
     pub icon_button_size: Length,
     pub icon_button_padding: Padding,
     pub toggle_button_padding: Padding,
@@ -291,7 +291,7 @@ pub struct SliderTheme {
 pub struct CheckboxTheme {
     pub size: Length,
     pub radius: BorderRadius,
-    pub border_width: Length,
+    pub border_width: Length<NoPercent>,
 }
 
 #[derive(Clone)]
@@ -299,7 +299,7 @@ pub struct RadioTheme {
     pub size: Length,
     /// Of the dot in the middle of a checked radio.
     pub dot_size: Length,
-    pub border_width: Length,
+    pub border_width: Length<NoPercent>,
 }
 
 #[derive(Clone)]

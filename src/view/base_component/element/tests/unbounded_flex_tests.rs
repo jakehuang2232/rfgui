@@ -149,7 +149,6 @@ fn percentages_have_nothing_to_refer_to_in_a_scrolling_column() {
         rsx! {
             <HostElement style={{
                 width: Length::percent(100.0),
-                gap: Length::percent(10.0),
                 layout: Layout::flex().column(),
             }}>
                 <HostElement style={{ flex: flex().basis(Length::percent(50.0)) }}>

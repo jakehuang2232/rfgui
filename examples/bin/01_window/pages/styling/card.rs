@@ -16,7 +16,7 @@ pub fn Card() -> RsxNode {
         1 => &theme.color.success,
         _ => &theme.color.warning,
     };
-    let px = |amount: f64| Length::px(amount.round() as f32);
+    let px = |amount: f64| amount.round() as f32;
     rsx! {
         <Example>
             <Settings>
@@ -27,11 +27,11 @@ pub fn Card() -> RsxNode {
             </Settings>
             <Container layout={Layout::flow().row()}>
                 <Element style={{
-                    padding: Padding::uniform(px(padding.get())),
+                    padding: Padding::uniform(Length::px(px(padding.get()))),
                     background: set.base.clone(),
                     color: set.on.clone(),
-                    border: Border::uniform(px(border.get()), theme.color.text.primary.as_ref()),
-                    border_radius: BorderRadius::uniform(px(radius.get())),
+                    border: Border::uniform(Length::px(px(border.get())), theme.color.text.primary.as_ref()),
+                    border_radius: BorderRadius::uniform(Length::px(px(radius.get()))),
                 }}>
                     <Text>One element with four properties</Text>
                 </Element>

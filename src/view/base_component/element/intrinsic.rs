@@ -19,8 +19,6 @@ impl Element {
         let insets = resolve_layout_insets(
             self.box_lengths().border_widths,
             self.box_lengths().padding,
-            proposal.percent_base_width,
-            proposal.percent_base_height,
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -32,7 +30,7 @@ impl Element {
             self.computed_style.layout,
             Layout::Flex { .. } | Layout::Flow { .. }
         ) {
-            self.axis_content_widths(arena, proposal, insets)?
+            self.axis_content_widths(arena, proposal)?
         } else if self.computed_style.layout == Layout::Inline
             && self.children.is_empty()
             && !self.inline_ifc_owned_by_root
@@ -111,7 +109,6 @@ impl Element {
         &self,
         arena: &NodeArena,
         proposal: LayoutProposal,
-        insets: ResolvedLayoutInsets,
     ) -> Option<ContentWidths> {
         let is_row = matches!(
             self.computed_style.layout_axis_direction(),
@@ -143,10 +140,8 @@ impl Element {
         if !is_row {
             return Some(widest);
         }
-        let (width, _) = self.measured_size();
-        let gap = resolve_px(
+        let gap = resolve_box_length(
             self.box_lengths().gap,
-            (width - insets.horizontal()).max(0.0),
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -268,9 +263,8 @@ impl Element {
         } else {
             (inner.height, inner.width)
         };
-        let gap = resolve_px(
+        let gap = resolve_box_length(
             self.box_lengths().gap,
-            main_limit,
             proposal.viewport_width,
             proposal.viewport_height,
         );

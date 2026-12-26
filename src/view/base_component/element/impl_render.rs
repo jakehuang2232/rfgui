@@ -185,8 +185,6 @@ impl Element {
         let insets = resolve_layout_insets(
             self.box_lengths().border_widths,
             self.box_lengths().padding,
-            proposal.percent_base_width,
-            proposal.percent_base_height,
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -238,18 +236,14 @@ impl Element {
         } else {
             (self.layout_height(&proposal), inner_h)
         };
-        // A percentage gap has nothing to refer to without a bound.
-        let mut gap_base = main_limit;
         let mut main_min = 0.0;
         if main_size == SizeValue::Auto && main_limit >= crate::view::layout::SCROLL_EXPANDED_LIMIT
         {
             main_limit = f32::INFINITY;
-            gap_base = 0.0;
             main_min = self.min_content_extent(proposal, &insets, is_row);
         }
-        let solver_gap = resolve_px(
+        let solver_gap = resolve_box_length(
             self.box_lengths().gap,
-            gap_base,
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -311,8 +305,6 @@ impl Element {
         let insets = resolve_layout_insets(
             self.box_lengths().border_widths,
             self.box_lengths().padding,
-            proposal.percent_base_width,
-            proposal.percent_base_height,
             proposal.viewport_width,
             proposal.viewport_height,
         );
@@ -927,30 +919,13 @@ impl Element {
             box_shadows,
             self.computed_style.box_shadow.clone()
         );
-        self.border_widths.left = resolve_px(
-            self.box_lengths().border_widths.left,
-            self.core.size.width,
-            0.0,
-            0.0,
-        );
-        self.border_widths.right = resolve_px(
-            self.box_lengths().border_widths.right,
-            self.core.size.width,
-            0.0,
-            0.0,
-        );
-        self.border_widths.top = resolve_px(
-            self.box_lengths().border_widths.top,
-            self.core.size.height,
-            0.0,
-            0.0,
-        );
-        self.border_widths.bottom = resolve_px(
-            self.box_lengths().border_widths.bottom,
-            self.core.size.height,
-            0.0,
-            0.0,
-        );
+        self.border_widths.left =
+            resolve_box_length(self.box_lengths().border_widths.left, 0.0, 0.0);
+        self.border_widths.right =
+            resolve_box_length(self.box_lengths().border_widths.right, 0.0, 0.0);
+        self.border_widths.top = resolve_box_length(self.box_lengths().border_widths.top, 0.0, 0.0);
+        self.border_widths.bottom =
+            resolve_box_length(self.box_lengths().border_widths.bottom, 0.0, 0.0);
         let radius_base = self.core.size.width.min(self.core.size.height).max(0.0);
         self.border_radii = CornerRadii {
             top_left: resolve_px(
@@ -982,30 +957,10 @@ impl Element {
         self.opacity = self.computed_style.opacity.clamp(0.0, 1.0);
         self.update_resolved_transform();
         self.scroll_direction = self.computed_style.scroll_direction;
-        self.padding.left = resolve_px(
-            self.box_lengths().padding.left,
-            self.core.size.width,
-            0.0,
-            0.0,
-        );
-        self.padding.right = resolve_px(
-            self.box_lengths().padding.right,
-            self.core.size.width,
-            0.0,
-            0.0,
-        );
-        self.padding.top = resolve_px(
-            self.box_lengths().padding.top,
-            self.core.size.height,
-            0.0,
-            0.0,
-        );
-        self.padding.bottom = resolve_px(
-            self.box_lengths().padding.bottom,
-            self.core.size.height,
-            0.0,
-            0.0,
-        );
+        self.padding.left = resolve_box_length(self.box_lengths().padding.left, 0.0, 0.0);
+        self.padding.right = resolve_box_length(self.box_lengths().padding.right, 0.0, 0.0);
+        self.padding.top = resolve_box_length(self.box_lengths().padding.top, 0.0, 0.0);
+        self.padding.bottom = resolve_box_length(self.box_lengths().padding.bottom, 0.0, 0.0);
     }
 
     fn update_resolved_transform(&mut self) {

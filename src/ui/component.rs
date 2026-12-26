@@ -287,8 +287,8 @@ impl IntoOptionalProp<String> for &str {
 macro_rules! impl_numeric_into_optional_length {
     ($($ty:ty),* $(,)?) => {
         $(
-            impl IntoOptionalProp<crate::style::Length> for $ty {
-                fn into_optional_prop(self) -> Option<crate::style::Length> {
+            impl<P: crate::style::PercentAmount> IntoOptionalProp<crate::style::Length<P>> for $ty {
+                fn into_optional_prop(self) -> Option<crate::style::Length<P>> {
                     Some(crate::style::Length::px(self as f32))
                 }
             }

@@ -24,7 +24,7 @@ fn scene(toggled: bool) -> RsxNode {
                 height: Length::px(200.0),
                 layout: Layout::flow().column().no_wrap(),
                 padding: if toggled {
-                    Padding::uniform(Length::percent(5.0))
+                    Padding::uniform(Length::vw(5.0))
                 } else {
                     Padding::uniform(Length::px(40.0))
                 },
@@ -40,7 +40,7 @@ fn scene(toggled: bool) -> RsxNode {
                     height: Length::px(100.0),
                     layout: Layout::flow().column().no_wrap(),
                     padding: Padding::new().left(if toggled {
-                        Length::percent(50.0)
+                        Length::vw(50.0)
                     } else {
                         Length::px(0.0)
                     }),
@@ -93,17 +93,16 @@ fn padding_border_width_and_gap_transition_through_nested_layout() {
     frame(&mut viewport, &scene(false), 0.0, 0.0);
     assert_positions("start", positions(&viewport), [40.0, 40.0, 140.0]);
 
-    // Halfway: border 5, padding calc(20px + 2.5%) = 30 left, 27.5 top,
-    // gap 10. The outer content box is 330 wide, so the inner left padding,
-    // calc(25%), is 82.5.
+    // Halfway: border 5, padding calc(20px + 2.5vw) = 30, gap 10, and an
+    // inner left padding of calc(25vw) = 100.
     frame(&mut viewport, &scene(true), 0.0, 0.0);
     assert_positions("first frame", positions(&viewport), [40.0, 40.0, 140.0]);
     frame(&mut viewport, &scene(true), 0.5, 0.5);
-    assert_positions("halfway", positions(&viewport), [117.5, 32.5, 142.5]);
+    assert_positions("halfway", positions(&viewport), [135.0, 35.0, 145.0]);
 
     // Turning back starts from the halfway lengths, not from either end.
     frame(&mut viewport, &scene(false), 0.0, 0.5);
-    assert_positions("turned back", positions(&viewport), [117.5, 32.5, 142.5]);
+    assert_positions("turned back", positions(&viewport), [135.0, 35.0, 145.0]);
 
     frame(&mut viewport, &scene(false), 1.0, 1.5);
     assert_positions("end", positions(&viewport), [40.0, 40.0, 140.0]);

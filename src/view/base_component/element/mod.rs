@@ -4744,9 +4744,8 @@ impl ElementInlineIfcMetadataCollectorState<'_> {
     }
 
     fn resolved_gap(&self, element: &Element) -> f32 {
-        resolve_px(
+        resolve_box_length(
             element.box_lengths().gap,
-            self.max_width,
             self.viewport_width,
             self.viewport_height,
         )

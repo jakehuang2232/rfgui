@@ -5,9 +5,9 @@
 use crate::style::style_props::{AllStyleSet, NoStylePropSchema, StylePropTrait, TextStyleSet};
 use crate::style::{
     Animator, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily, FontSize,
-    FontVariant, FontWeight, IntoAnimationStyle, Layout, Length, Opacity, Padding, Position,
-    ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap, Transform,
-    TransformOrigin, Transitions, VerticalAlign,
+    FontVariant, FontWeight, IntoAnimationStyle, Layout, Length, NoPercent, Opacity, Padding,
+    Position, ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap,
+    Transform, TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::ui::RsxNode;
 use crate::ui::{
@@ -269,14 +269,12 @@ pub struct ElementStylePropSchema {
     /// Space between children. Default 0.
     ///
     /// - [`Layout::Flex`] and [`Layout::Flow`]: between neighbouring
-    ///   children on a line and, in a wrapping `Flow`, between lines. A
-    ///   percent resolves against the content-box size along the main axis.
+    ///   children on a line and, in a wrapping `Flow`, between lines.
     /// - [`Layout::Inline`]: horizontal space between neighbouring children
-    ///   on a line. It adds no space between lines. A percent resolves
-    ///   against the content-box width.
+    ///   on a line. It adds no space between lines.
     ///
     /// `TransitionProperty::Gap` animates it. Not inherited.
-    pub gap: Option<Length>,
+    pub gap: Option<Length<NoPercent>>,
     /// Lets the user scroll the content along the chosen axis, or both, when
     /// it is larger than the element. Default [`ScrollDirection::None`].
     ///
@@ -426,9 +424,7 @@ pub struct ElementStylePropSchema {
     /// Default 0.
     ///
     /// Padding adds to an auto size and shrinks the content box, and
-    /// children that overflow into it are clipped. A percent resolves
-    /// against the parent's content box: left and right against its width,
-    /// top and bottom against its height (CSS uses the width for all four).
+    /// children that overflow into it are clipped.
     ///
     /// `TransitionProperty::Padding` animates it. Not inherited.
     pub padding: Option<Padding>,
@@ -535,7 +531,7 @@ pub struct HoverElementStylePropSchema {
     /// While hovered, replaces [`ElementStylePropSchema::flex`].
     pub flex: Option<Flex>,
     /// While hovered, replaces [`ElementStylePropSchema::gap`].
-    pub gap: Option<Length>,
+    pub gap: Option<Length<NoPercent>>,
     /// While hovered, replaces [`ElementStylePropSchema::scroll_direction`].
     pub scroll_direction: Option<ScrollDirection>,
     /// While hovered, replaces [`ElementStylePropSchema::scrollbar_theme`],
@@ -1816,7 +1812,7 @@ macro_rules! impl_take_element_fields {
                         flex,
                     );
                 }
-                insert_length(&mut style, crate::style::PropertyId::Gap, self.gap);
+                insert_length(&mut style, crate::style::PropertyId::Gap, self.gap.map(Into::into));
                 if let Some(scroll_direction) = self.scroll_direction {
                     style.insert(
                         crate::style::PropertyId::ScrollDirection,

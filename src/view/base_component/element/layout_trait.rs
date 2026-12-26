@@ -218,32 +218,21 @@ impl Element {
             return false;
         }
         let style = &self.computed_style;
-        let lengths = self.box_lengths();
-        let (border, padding) = (&lengths.border_widths, &lengths.padding);
-        let is_relative = |sizes: [SizeValue; 3], edges: [Length; 4]| {
-            let size_is_relative = |size| match size {
+        let is_relative = |sizes: [SizeValue; 3]| {
+            sizes.into_iter().any(|size| match size {
                 SizeValue::Length(length) => length.needs_percent_base(),
                 SizeValue::Auto => false,
-            };
-            sizes.into_iter().any(size_is_relative)
-                || edges.into_iter().any(Length::needs_percent_base)
+            })
         };
         let auto_width = self.layout_width(&a) == SizeValue::Auto;
         let auto_height = self.layout_height(&a) == SizeValue::Auto;
         (a.width == b.width || !(auto_width || a.given.width))
             && (a.height == b.height || !(auto_height || a.given.height))
             && (a.percent_base_width == b.percent_base_width
-                || !(auto_width
-                    || is_relative(
-                        [style.width, style.min_width, style.max_width],
-                        [border.left, border.right, padding.left, padding.right],
-                    )))
+                || !(auto_width || is_relative([style.width, style.min_width, style.max_width])))
             && (a.percent_base_height == b.percent_base_height
                 || !(auto_height && self.intrinsic_size_is_percent_base
-                    || is_relative(
-                        [style.height, style.min_height, style.max_height],
-                        [border.top, border.bottom, padding.top, padding.bottom],
-                    )))
+                    || is_relative([style.height, style.min_height, style.max_height])))
     }
 
     /// Whether nothing below changed since this was measured last. The dirty
@@ -484,8 +473,6 @@ impl Element {
             let insets = resolve_layout_insets(
                 self.box_lengths().border_widths,
                 self.box_lengths().padding,
-                proposal.percent_base_width,
-                proposal.percent_base_height,
                 proposal.viewport_width,
                 proposal.viewport_height,
             );

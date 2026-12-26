@@ -45,15 +45,16 @@ impl RsxComponent<SwitchProps> for Switch {
         let label = props.label.clone();
         let theme = use_theme().0;
         let switch_theme = &theme.component.switch;
+        let track_padding = Length::calc(
+            switch_theme.track_padding.left,
+            Operator::plus,
+            switch_theme.track_padding.right,
+        );
         let thumb_travel = Length::calc(
             Length::calc(
-                Length::calc(
-                    switch_theme.track_width,
-                    Operator::subtract,
-                    switch_theme.track_padding.left,
-                ),
+                switch_theme.track_width,
                 Operator::subtract,
-                switch_theme.track_padding.right,
+                Length::from(track_padding),
             ),
             Operator::subtract,
             switch_theme.thumb_width,

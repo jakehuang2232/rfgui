@@ -6,6 +6,7 @@ use crate::style::background::Background;
 use crate::style::color::{Color, ColorLike, IntoColor, OklchColor, StyleColor};
 use crate::style::gradient::Gradient;
 
+use std::marker::PhantomData;
 use std::ops::Add;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1182,14 +1183,68 @@ impl Default for Position {
     }
 }
 
+/// A distance.
+///
+/// `Length<NoPercent>` is one that cannot be a percentage. Paddings, border
+/// widths and gaps take it, since a percentage of a size that follows from
+/// them has no answer. Which of the two a call such as [`Length::px`] makes
+/// follows from where its result goes:
+///
+/// ```
+/// use rfgui::style::{Length, Padding};
+///
+/// let padding = Padding::uniform(Length::px(8.0));
+/// ```
+///
+/// ```compile_fail,E0308
+/// use rfgui::style::{Length, Padding};
+///
+/// let padding = Padding::uniform(Length::percent(5.0));
+/// ```
+///
+/// `into()` turns a `Length<NoPercent>` into a `Length`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Length {
+pub enum Length<P = f32> {
     Px(f32),
-    Percent(f32),
+    Percent(P),
     Vw(f32),
     Vh(f32),
-    Calc(LengthCalc),
+    Calc(LengthCalc<P>),
     Zero,
+}
+
+/// In place of the percentage of a [`Length`] that cannot have one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoPercent {}
+
+#[doc(hidden)]
+pub trait PercentAmount: Copy {
+    fn amount(self) -> f32;
+}
+
+impl PercentAmount for f32 {
+    fn amount(self) -> f32 {
+        self
+    }
+}
+
+impl PercentAmount for NoPercent {
+    fn amount(self) -> f32 {
+        match self {}
+    }
+}
+
+impl From<Length<NoPercent>> for Length {
+    fn from(length: Length<NoPercent>) -> Self {
+        match length {
+            Length::Px(v) => Self::Px(v),
+            Length::Percent(none) => match none {},
+            Length::Vw(v) => Self::Vw(v),
+            Length::Vh(v) => Self::Vh(v),
+            Length::Calc(calc) => Self::Calc(LengthCalc::new(calc.px, 0.0, calc.vw, calc.vh)),
+            Length::Zero => Self::Zero,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1471,41 +1526,47 @@ impl Operator {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LengthCalc {
+pub struct LengthCalc<P = f32> {
     px: f32,
     percent: f32,
     vw: f32,
     vh: f32,
+    _percent: PhantomData<P>,
 }
 
-impl LengthCalc {
-    pub const fn zero() -> Self {
+impl<P> LengthCalc<P> {
+    const fn new(px: f32, percent: f32, vw: f32, vh: f32) -> Self {
         Self {
-            px: 0.0,
-            percent: 0.0,
-            vw: 0.0,
-            vh: 0.0,
+            px,
+            percent,
+            vw,
+            vh,
+            _percent: PhantomData,
         }
     }
 
-    const fn from_length(length: Length) -> Self {
+    pub const fn zero() -> Self {
+        Self::new(0.0, 0.0, 0.0, 0.0)
+    }
+
+    /// Applies `f` to each unit of the two.
+    fn zip(self, other: Self, f: impl Fn(f32, f32) -> f32) -> Self {
+        Self::new(
+            f(self.px, other.px),
+            f(self.percent, other.percent),
+            f(self.vw, other.vw),
+            f(self.vh, other.vh),
+        )
+    }
+}
+
+impl<P: PercentAmount> LengthCalc<P> {
+    fn from_length(length: Length<P>) -> Self {
         match length {
-            Length::Px(v) => Self {
-                px: v,
-                ..Self::zero()
-            },
-            Length::Percent(v) => Self {
-                percent: v,
-                ..Self::zero()
-            },
-            Length::Vw(v) => Self {
-                vw: v,
-                ..Self::zero()
-            },
-            Length::Vh(v) => Self {
-                vh: v,
-                ..Self::zero()
-            },
+            Length::Px(v) => Self::new(v, 0.0, 0.0, 0.0),
+            Length::Percent(v) => Self::new(0.0, v.amount(), 0.0, 0.0),
+            Length::Vw(v) => Self::new(0.0, 0.0, v, 0.0),
+            Length::Vh(v) => Self::new(0.0, 0.0, 0.0, v),
             Length::Calc(v) => v,
             Length::Zero => Self::zero(),
         }
@@ -1571,21 +1632,23 @@ impl CalcNumber for i32 {
 }
 
 #[doc(hidden)]
-pub trait CalcRule<Op, Rhs> {
-    fn calc(lhs: Length, op: Op, rhs: Rhs) -> Length;
+pub trait CalcRule<Op, Rhs>: Sized {
+    fn calc(lhs: Self, op: Op, rhs: Rhs) -> Self;
 }
 
 impl Length {
-    pub const fn px(value: f32) -> Self {
-        Self::Px(value)
-    }
-
     pub const fn percent(value: f32) -> Self {
         Self::Percent(value)
     }
 
     pub const fn full() -> Self {
         Self::Percent(100.0)
+    }
+}
+
+impl<P: PercentAmount> Length<P> {
+    pub const fn px(value: f32) -> Self {
+        Self::Px(value)
     }
 
     pub const fn vw(value: f32) -> Self {
@@ -1596,7 +1659,7 @@ impl Length {
         Self::Vh(value)
     }
 
-    pub fn calc<Op, Rhs>(lhs: Length, operator: Op, rhs: Rhs) -> Self
+    pub fn calc<Op, Rhs>(lhs: Self, operator: Op, rhs: Rhs) -> Self
     where
         Self: CalcRule<Op, Rhs>,
     {
@@ -1611,7 +1674,7 @@ impl Length {
     ) -> Option<f32> {
         match self {
             Self::Px(v) => Some(v),
-            Self::Percent(v) => percent_base.map(|base| base.max(0.0) * v * 0.01),
+            Self::Percent(v) => percent_base.map(|base| base.max(0.0) * v.amount() * 0.01),
             Self::Vw(v) => Some(viewport_width.max(0.0) * v * 0.01),
             Self::Vh(v) => Some(viewport_height.max(0.0) * v * 0.01),
             Self::Calc(calc) => calc.resolve(percent_base, viewport_width, viewport_height),
@@ -1639,82 +1702,48 @@ impl Length {
     }
 }
 
-impl CalcRule<PlusOp, Length> for Length {
-    fn calc(lhs: Length, _op: PlusOp, rhs: Length) -> Length {
+impl<P: PercentAmount> CalcRule<PlusOp, Length<P>> for Length<P> {
+    fn calc(lhs: Self, _op: PlusOp, rhs: Self) -> Self {
         let left = LengthCalc::from_length(lhs);
-        let right = LengthCalc::from_length(rhs);
-        Length::Calc(LengthCalc {
-            px: left.px + right.px,
-            percent: left.percent + right.percent,
-            vw: left.vw + right.vw,
-            vh: left.vh + right.vh,
-        })
+        Self::Calc(left.zip(LengthCalc::from_length(rhs), |a, b| a + b))
     }
 }
 
-impl<N: CalcNumber> CalcRule<PlusOp, N> for Length {
-    fn calc(lhs: Length, _op: PlusOp, rhs: N) -> Length {
-        let left = LengthCalc::from_length(lhs);
-        Length::Calc(LengthCalc {
-            px: left.px + rhs.into_calc_number(),
-            percent: left.percent,
-            vw: left.vw,
-            vh: left.vh,
-        })
+impl<P: PercentAmount, N: CalcNumber> CalcRule<PlusOp, N> for Length<P> {
+    fn calc(lhs: Self, op: PlusOp, rhs: N) -> Self {
+        Self::calc(lhs, op, Self::Px(rhs.into_calc_number()))
     }
 }
 
-impl CalcRule<SubtractOp, Length> for Length {
-    fn calc(lhs: Length, _op: SubtractOp, rhs: Length) -> Length {
+impl<P: PercentAmount> CalcRule<SubtractOp, Length<P>> for Length<P> {
+    fn calc(lhs: Self, _op: SubtractOp, rhs: Self) -> Self {
         let left = LengthCalc::from_length(lhs);
-        let right = LengthCalc::from_length(rhs);
-        Length::Calc(LengthCalc {
-            px: left.px - right.px,
-            percent: left.percent - right.percent,
-            vw: left.vw - right.vw,
-            vh: left.vh - right.vh,
-        })
+        Self::Calc(left.zip(LengthCalc::from_length(rhs), |a, b| a - b))
     }
 }
 
-impl<N: CalcNumber> CalcRule<SubtractOp, N> for Length {
-    fn calc(lhs: Length, _op: SubtractOp, rhs: N) -> Length {
-        let left = LengthCalc::from_length(lhs);
-        Length::Calc(LengthCalc {
-            px: left.px - rhs.into_calc_number(),
-            percent: left.percent,
-            vw: left.vw,
-            vh: left.vh,
-        })
+impl<P: PercentAmount, N: CalcNumber> CalcRule<SubtractOp, N> for Length<P> {
+    fn calc(lhs: Self, op: SubtractOp, rhs: N) -> Self {
+        Self::calc(lhs, op, Self::Px(rhs.into_calc_number()))
     }
 }
 
-impl<N: CalcNumber> CalcRule<MultiplyOp, N> for Length {
-    fn calc(lhs: Length, _op: MultiplyOp, rhs: N) -> Length {
+impl<P: PercentAmount, N: CalcNumber> CalcRule<MultiplyOp, N> for Length<P> {
+    fn calc(lhs: Self, _op: MultiplyOp, rhs: N) -> Self {
         let left = LengthCalc::from_length(lhs);
         let factor = rhs.into_calc_number();
-        Length::Calc(LengthCalc {
-            px: left.px * factor,
-            percent: left.percent * factor,
-            vw: left.vw * factor,
-            vh: left.vh * factor,
-        })
+        Self::Calc(left.zip(left, |unit, _| unit * factor))
     }
 }
 
-impl<N: CalcNumber> CalcRule<DivideOp, N> for Length {
-    fn calc(lhs: Length, _op: DivideOp, rhs: N) -> Length {
+impl<P: PercentAmount, N: CalcNumber> CalcRule<DivideOp, N> for Length<P> {
+    fn calc(lhs: Self, _op: DivideOp, rhs: N) -> Self {
         let divisor = rhs.into_calc_number();
         if divisor == 0.0 {
-            return Length::Zero;
+            return Self::Zero;
         }
         let left = LengthCalc::from_length(lhs);
-        Length::Calc(LengthCalc {
-            px: left.px / divisor,
-            percent: left.percent / divisor,
-            vw: left.vw / divisor,
-            vh: left.vh / divisor,
-        })
+        Self::Calc(left.zip(left, |unit, _| unit / divisor))
     }
 }
 
@@ -1784,10 +1813,10 @@ impl FontFamily {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Padding {
-    pub top: Length,
-    pub right: Length,
-    pub bottom: Length,
-    pub left: Length,
+    pub top: Length<NoPercent>,
+    pub right: Length<NoPercent>,
+    pub bottom: Length<NoPercent>,
+    pub left: Length<NoPercent>,
 }
 
 impl Padding {
@@ -1800,7 +1829,7 @@ impl Padding {
         }
     }
 
-    pub const fn uniform(value: Length) -> Self {
+    pub const fn uniform(value: Length<NoPercent>) -> Self {
         Self {
             top: value,
             right: value,
@@ -1809,19 +1838,19 @@ impl Padding {
         }
     }
 
-    pub const fn x(mut self, value: Length) -> Self {
+    pub const fn x(mut self, value: Length<NoPercent>) -> Self {
         self.left = value;
         self.right = value;
         self
     }
 
-    pub const fn y(mut self, value: Length) -> Self {
+    pub const fn y(mut self, value: Length<NoPercent>) -> Self {
         self.top = value;
         self.bottom = value;
         self
     }
 
-    pub const fn xy(mut self, x: Length, y: Length) -> Self {
+    pub const fn xy(mut self, x: Length<NoPercent>, y: Length<NoPercent>) -> Self {
         self.left = x;
         self.right = x;
         self.top = y;
@@ -1829,22 +1858,22 @@ impl Padding {
         self
     }
 
-    pub const fn top(mut self, value: Length) -> Self {
+    pub const fn top(mut self, value: Length<NoPercent>) -> Self {
         self.top = value;
         self
     }
 
-    pub const fn right(mut self, value: Length) -> Self {
+    pub const fn right(mut self, value: Length<NoPercent>) -> Self {
         self.right = value;
         self
     }
 
-    pub const fn bottom(mut self, value: Length) -> Self {
+    pub const fn bottom(mut self, value: Length<NoPercent>) -> Self {
         self.bottom = value;
         self
     }
 
-    pub const fn left(mut self, value: Length) -> Self {
+    pub const fn left(mut self, value: Length<NoPercent>) -> Self {
         self.left = value;
         self
     }
@@ -1983,12 +2012,12 @@ impl IntoBorderRadius for i64 {
 
 #[derive(Clone)]
 pub struct Border {
-    pub uniform_width: Length,
+    pub uniform_width: Length<NoPercent>,
     pub uniform_color: Box<dyn ColorLike>,
-    pub top_width: Option<Length>,
-    pub right_width: Option<Length>,
-    pub bottom_width: Option<Length>,
-    pub left_width: Option<Length>,
+    pub top_width: Option<Length<NoPercent>>,
+    pub right_width: Option<Length<NoPercent>>,
+    pub bottom_width: Option<Length<NoPercent>>,
+    pub left_width: Option<Length<NoPercent>>,
     pub top_color: Option<Box<dyn ColorLike>>,
     pub right_color: Option<Box<dyn ColorLike>>,
     pub bottom_color: Option<Box<dyn ColorLike>>,
@@ -2061,11 +2090,11 @@ impl BoxShadow {
 }
 
 impl Border {
-    pub fn all(width: Length, color: &dyn ColorLike) -> Self {
+    pub fn all(width: Length<NoPercent>, color: &dyn ColorLike) -> Self {
         Self::uniform(width, color)
     }
 
-    pub fn uniform(width: Length, color: &dyn ColorLike) -> Self {
+    pub fn uniform(width: Length<NoPercent>, color: &dyn ColorLike) -> Self {
         Self {
             uniform_width: width,
             uniform_color: color.box_clone(),
@@ -2080,7 +2109,7 @@ impl Border {
         }
     }
 
-    pub fn width(mut self, width: Length) -> Self {
+    pub fn width(mut self, width: Length<NoPercent>) -> Self {
         self.uniform_width = width;
         self
     }
@@ -2090,55 +2119,63 @@ impl Border {
         self
     }
 
-    pub fn x(mut self, width: Length) -> Self {
+    pub fn x(mut self, width: Length<NoPercent>) -> Self {
         self.left_width = Some(width);
         self.right_width = Some(width);
         self
     }
 
-    pub fn y(mut self, width: Length) -> Self {
+    pub fn y(mut self, width: Length<NoPercent>) -> Self {
         self.top_width = Some(width);
         self.bottom_width = Some(width);
         self
     }
 
-    pub fn top(mut self, width: Option<Length>, color: Option<&dyn ColorLike>) -> Self {
+    pub fn top(mut self, width: Option<Length<NoPercent>>, color: Option<&dyn ColorLike>) -> Self {
         self.top_width = width;
         self.top_color = color.map(|c| c.box_clone());
         self
     }
 
-    pub fn right(mut self, width: Option<Length>, color: Option<&dyn ColorLike>) -> Self {
+    pub fn right(
+        mut self,
+        width: Option<Length<NoPercent>>,
+        color: Option<&dyn ColorLike>,
+    ) -> Self {
         self.right_width = width;
         self.right_color = color.map(|c| c.box_clone());
         self
     }
 
-    pub fn bottom(mut self, width: Option<Length>, color: Option<&dyn ColorLike>) -> Self {
+    pub fn bottom(
+        mut self,
+        width: Option<Length<NoPercent>>,
+        color: Option<&dyn ColorLike>,
+    ) -> Self {
         self.bottom_width = width;
         self.bottom_color = color.map(|c| c.box_clone());
         self
     }
 
-    pub fn left(mut self, width: Option<Length>, color: Option<&dyn ColorLike>) -> Self {
+    pub fn left(mut self, width: Option<Length<NoPercent>>, color: Option<&dyn ColorLike>) -> Self {
         self.left_width = width;
         self.left_color = color.map(|c| c.box_clone());
         self
     }
 
-    pub fn resolved_top_width(&self) -> Length {
+    pub fn resolved_top_width(&self) -> Length<NoPercent> {
         self.top_width.unwrap_or(self.uniform_width)
     }
 
-    pub fn resolved_right_width(&self) -> Length {
+    pub fn resolved_right_width(&self) -> Length<NoPercent> {
         self.right_width.unwrap_or(self.uniform_width)
     }
 
-    pub fn resolved_bottom_width(&self) -> Length {
+    pub fn resolved_bottom_width(&self) -> Length<NoPercent> {
         self.bottom_width.unwrap_or(self.uniform_width)
     }
 
-    pub fn resolved_left_width(&self) -> Length {
+    pub fn resolved_left_width(&self) -> Length<NoPercent> {
         self.left_width.unwrap_or(self.uniform_width)
     }
 
@@ -2166,22 +2203,22 @@ impl Border {
             .unwrap_or(self.uniform_color.as_ref())
     }
 
-    pub fn top_width(mut self, width: Length) -> Self {
+    pub fn top_width(mut self, width: Length<NoPercent>) -> Self {
         self.top_width = Some(width);
         self
     }
 
-    pub fn right_width(mut self, width: Length) -> Self {
+    pub fn right_width(mut self, width: Length<NoPercent>) -> Self {
         self.right_width = Some(width);
         self
     }
 
-    pub fn bottom_width(mut self, width: Length) -> Self {
+    pub fn bottom_width(mut self, width: Length<NoPercent>) -> Self {
         self.bottom_width = Some(width);
         self
     }
 
-    pub fn left_width(mut self, width: Length) -> Self {
+    pub fn left_width(mut self, width: Length<NoPercent>) -> Self {
         self.left_width = Some(width);
         self
     }
@@ -3118,13 +3155,22 @@ impl Style {
     }
 
     pub fn set_padding(&mut self, padding: Padding) {
-        self.insert(PropertyId::PaddingTop, ParsedValue::Length(padding.top));
-        self.insert(PropertyId::PaddingRight, ParsedValue::Length(padding.right));
+        self.insert(
+            PropertyId::PaddingTop,
+            ParsedValue::Length(padding.top.into()),
+        );
+        self.insert(
+            PropertyId::PaddingRight,
+            ParsedValue::Length(padding.right.into()),
+        );
         self.insert(
             PropertyId::PaddingBottom,
-            ParsedValue::Length(padding.bottom),
+            ParsedValue::Length(padding.bottom.into()),
         );
-        self.insert(PropertyId::PaddingLeft, ParsedValue::Length(padding.left));
+        self.insert(
+            PropertyId::PaddingLeft,
+            ParsedValue::Length(padding.left.into()),
+        );
     }
 
     pub fn with_padding(mut self, padding: Padding) -> Self {
@@ -3271,19 +3317,19 @@ impl Style {
         let [left_r, left_g, left_b, left_a] = border.resolved_left_color().to_rgba_u8();
         self.insert(
             PropertyId::BorderTopWidth,
-            ParsedValue::Length(border.resolved_top_width()),
+            ParsedValue::Length(border.resolved_top_width().into()),
         );
         self.insert(
             PropertyId::BorderRightWidth,
-            ParsedValue::Length(border.resolved_right_width()),
+            ParsedValue::Length(border.resolved_right_width().into()),
         );
         self.insert(
             PropertyId::BorderBottomWidth,
-            ParsedValue::Length(border.resolved_bottom_width()),
+            ParsedValue::Length(border.resolved_bottom_width().into()),
         );
         self.insert(
             PropertyId::BorderLeftWidth,
-            ParsedValue::Length(border.resolved_left_width()),
+            ParsedValue::Length(border.resolved_left_width().into()),
         );
         self.insert(
             PropertyId::BorderTopColor,

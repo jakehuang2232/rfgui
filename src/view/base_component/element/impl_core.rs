@@ -34,48 +34,16 @@ impl Element {
             || self.computed_style.background_image.is_some()
     }
 
-    fn has_visible_border(
-        &self,
-        width_base: f32,
-        height_base: f32,
-        viewport_width: f32,
-        viewport_height: f32,
-    ) -> bool {
-        resolve_px(
-            self.box_lengths().border_widths.left,
-            width_base,
-            viewport_width,
-            viewport_height,
-        ) > 0.0
-            || resolve_px(
-                self.box_lengths().border_widths.right,
-                width_base,
-                viewport_width,
-                viewport_height,
-            ) > 0.0
-            || resolve_px(
-                self.box_lengths().border_widths.top,
-                height_base,
-                viewport_width,
-                viewport_height,
-            ) > 0.0
-            || resolve_px(
-                self.box_lengths().border_widths.bottom,
-                height_base,
-                viewport_width,
-                viewport_height,
-            ) > 0.0
+    fn has_visible_border(&self, viewport_width: f32, viewport_height: f32) -> bool {
+        let widths = self.box_lengths().border_widths;
+        [widths.left, widths.right, widths.top, widths.bottom]
+            .into_iter()
+            .any(|width| resolve_box_length(width, viewport_width, viewport_height) > 0.0)
     }
 
-    fn has_visible_self_paint(
-        &self,
-        width_base: f32,
-        height_base: f32,
-        viewport_width: f32,
-        viewport_height: f32,
-    ) -> bool {
+    fn has_visible_self_paint(&self, viewport_width: f32, viewport_height: f32) -> bool {
         self.has_visible_background()
-            || self.has_visible_border(width_base, height_base, viewport_width, viewport_height)
+            || self.has_visible_border(viewport_width, viewport_height)
             || !self.computed_style.box_shadow.is_empty()
     }
 

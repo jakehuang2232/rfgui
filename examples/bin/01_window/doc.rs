@@ -2,7 +2,7 @@
 //! between pages.
 
 use crate::page::Page;
-use crate::rfgui::style::{Align, Border, Cursor, Layout, Length, Padding, flex};
+use crate::rfgui::style::{Align, Border, Cursor, Layout, Length, NoPercent, Padding, flex};
 use crate::rfgui::ui::{
     Binding, Callback, KeyboardActivation, NodeRef, RsxNode, State, component, rsx, use_context,
     use_context_expect,
@@ -149,7 +149,7 @@ pub fn Settings(children: Vec<RsxNode>) -> RsxNode {
 pub fn Container(
     layout: Layout,
     width: Option<Length>,
-    gap: Option<Length>,
+    gap: Option<Length<NoPercent>>,
     children: Vec<RsxNode>,
 ) -> RsxNode {
     let (theme, _) = use_theme();
