@@ -238,8 +238,10 @@ WebAssembly cannot return freed memory to the OS, so prefer the desktop build fo
 ## Use it in a project
 
 ```bash
-cargo add rfgui
+cargo add rfgui rfgui-platform rfgui-components
 ```
+
+Use the same version of each. `rfgui-components` is optional.
 
 An app implements `App`, whose `build` returns the tree to show:
 
@@ -265,8 +267,6 @@ fn main() {
 ```
 
 [`examples/bin/01_window/main.rs`](examples/bin/01_window/main.rs) is a complete app. To put a `Viewport` into a window of your own, read the [hosting guide](guides/embedding.md), which also lists the Cargo features for reduced builds.
-
-`rfgui-platform` and `rfgui-components` are not on crates.io yet; depend on them by path or git.
 
 ## Component library
 
@@ -300,7 +300,7 @@ fn main() {
 
 ## Status
 
-RFGUI is in alpha and under active development: APIs still change between releases. The current release is `0.1.0-alpha.11`, and each release lists its breaking changes in [`changelogs/`](changelogs/). The project focuses on core architecture, correctness and composability.
+RFGUI is in beta: apps can be built with it, but some APIs will still change before the first stable release. The current release is `0.1.0-beta.1`, and each release lists its breaking changes in [`changelogs/`](changelogs/). macOS is where it is used most; Windows and Linux compile but have not been tried on real machines yet. The [roadmap](ROADMAP.md) has what is left.
 
 ## Development
 

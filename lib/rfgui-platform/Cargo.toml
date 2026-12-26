@@ -1,10 +1,12 @@
 [package]
 name = "rfgui-platform"
-version = "0.1.0-alpha.1"
+version = "0.1.0-beta.1"
 edition = "2024"
 description = "Windows, macOS, Linux and browser hosts for RFGUI"
 license = "MIT"
 repository = "https://github.com/jakehuang2232/rfgui"
+keywords = ["gui", "window", "winit", "appkit", "wasm"]
+categories = ["gui"]
 
 [features]
 default = ["system-fonts", "desktop-clipboard", "file-dialogs"]
@@ -20,7 +22,7 @@ accessibility = ["dep:accesskit", "dep:accesskit_macos", "dep:accesskit_winit"]
 renderer-perf = ["rfgui/renderer-test-support", "dep:wgpu"]
 
 [dependencies]
-rfgui = { version = "0.1.0-alpha.11", path = "../..", default-features = false }
+rfgui = { version = "0.1.0-beta.1", path = "../..", default-features = false }
 smol_str = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

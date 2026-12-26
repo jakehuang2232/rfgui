@@ -11,7 +11,7 @@ RFGUI has to be usable from crates.io alone, without a checkout of this reposito
 - [ ] Publish `rfgui-platform` and `rfgui-components`. Today an app that wants a window has to depend on them by path or git.
 - [ ] Give apps from crates.io the same text segmentation as this repository. It replaces `icu_segmenter` with `rfgui-segmenter` through `[patch.crates-io]`, which does not reach the apps that depend on RFGUI.
 - [ ] Run the tests, and a build of a small app that only uses the packaged crates, on every push. The workflows only deploy the showcase and run the GPU suite by hand.
-- [ ] State the minimum supported Rust version, and add keywords and categories to the packages.
+- [ ] State the minimum supported Rust version.
 
 ## 2. The same on every desktop
 
@@ -34,7 +34,7 @@ RFGUI will not have a packaging tool of its own. Existing ones, such as `cargo-p
 
 ## 4. A settled API
 
-Breaking changes are still welcome during the alpha. Before a first beta:
+The beta still allows breaking changes, and these need some. Before the first stable release:
 
 - [ ] Decide which parts of the renderer are public. Modules such as `frame_graph`, `render_pass`, `node_arena` and `fiber_work` can all be reached from outside today.
 - [ ] Make it possible to add a style property or a window command without breaking apps that match on all of them or write out every field.

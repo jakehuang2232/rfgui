@@ -3077,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui"
-version = "0.1.0-alpha.11"
+version = "0.1.0-beta.1"
 dependencies = [
  "bitflags 2.11.0",
  "bytemuck",
@@ -3103,7 +3103,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui-components"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "pollster",
  "rfgui",
@@ -3112,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui-platform"
-version = "0.1.0-alpha.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui-rsx"
-version = "0.1.0-alpha.6"
+version = "0.1.0-beta.1"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "rfgui-segmenter"
-version = "0.1.0-alpha.3"
+version = "0.1.0-beta.1"
 dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
