@@ -3,7 +3,8 @@ name = "rfgui-components"
 version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/jakehuang2232/rfgui"
-license = "MIT"
+# The bundled Material Symbols font is Apache-2.0.
+license = "MIT AND Apache-2.0"
 build = "build.rs"
 
 [features]

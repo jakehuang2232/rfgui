@@ -328,3 +328,5 @@ A few of them share global state and can fail when run in parallel.
 ## License
 
 [MIT](LICENSE)
+
+`rfgui-components` bundles the Material Symbols font by Google, which is under the Apache License 2.0. An app that uses its icons has to include that license; see [the notice](lib/rfgui-components/THIRD-PARTY-NOTICES.md).
