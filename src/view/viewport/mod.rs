@@ -296,7 +296,6 @@ pub struct Viewport {
     scene: SceneState,
     transitions: TransitionRuntime,
     cursor_override: Option<Cursor>,
-    cursor_override_changed: bool,
     last_recorded_cursor: Option<Cursor>,
     pending_platform_requests: PlatformRequests,
     /// Set inside `render_rsx` whenever any transition or
@@ -855,7 +854,6 @@ impl Viewport {
             scene: SceneState::new(),
             transitions: TransitionRuntime::new(),
             cursor_override: None,
-            cursor_override_changed: false,
             last_recorded_cursor: None,
             pending_platform_requests: PlatformRequests::default(),
             is_animating: false,

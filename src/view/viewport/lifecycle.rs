@@ -85,7 +85,6 @@ impl Viewport {
     /// Show this cursor everywhere, until set to `None`.
     pub fn set_cursor(&mut self, cursor: Option<Cursor>) {
         self.cursor_override = cursor;
-        self.cursor_override_changed = true;
     }
 
     /// Put text on the platform's clipboard, along with its other requests.

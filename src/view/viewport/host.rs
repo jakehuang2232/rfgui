@@ -90,9 +90,9 @@ impl Viewport {
     }
 
     fn apply_platform_requests(&mut self) -> PointerTaken {
-        if std::mem::take(&mut self.cursor_override_changed) {
-            self.notify_cursor_handler();
-        }
+        // Not only after a drawn frame: pointing at something else may change
+        // nothing but the cursor.
+        self.notify_cursor_handler();
         let requests = self.take_platform_requests();
         // The caller reads the clipboard after everything else.
         self.pending_platform_requests.request_paste = requests.request_paste;

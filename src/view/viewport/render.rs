@@ -1587,9 +1587,7 @@ impl Viewport {
         if wants_next_frame && self.abort_retry_delay().is_none() {
             self.request_next_frame(semantic_now);
         }
-        if std::mem::take(&mut self.frame.frame_presented) {
-            self.notify_cursor_handler();
-        }
+        self.frame.frame_presented = false;
         Ok(())
     }
 
