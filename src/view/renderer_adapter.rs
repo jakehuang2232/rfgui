@@ -13,10 +13,12 @@ use crate::style::{
     ComputedStyle, DEFAULT_LINE_HEIGHT, InheritedElementStyle, Style, StyleComputeContext,
     compute_style_with_context,
 };
-use crate::ui::{FromPropValue, PropValue, RsxElementNode, RsxNode, RsxTextNode, use_context};
+use crate::ui::{
+    FromPropValue, PropValue, RsxElementNode, RsxNode, RsxTextNode, TreeOrigin, use_context,
+};
 use crate::view::base_component::text_area::TextAreaProjectionSegment;
 use crate::view::base_component::{
-    Element, ElementTrait, Image, Svg, Text, TextArea, TextAreaImeContext,
+    Element, ElementTrait, Image, Svg, Text, TextArea, TextAreaImeContext, slot_tree,
 };
 use crate::view::node_arena::{Node, NodeArena, NodeKey};
 use crate::view::{ElementStylePropSchema, ImageSource, SvgSource, TextStylePropSchema};
@@ -445,16 +447,27 @@ pub(crate) fn convert_text_area_projection_segment_element_desc(
     })
 }
 
-pub(crate) fn convert_image_slot_desc(
-    value: &PropValue,
+/// Where the content of a slot sits, for the element at `path`.
+pub(crate) fn slot_path(
+    slot_name: &str,
     path: &[u64],
-    global_path: Option<GlobalNodePath>,
+    global_path: Option<&GlobalNodePath>,
+) -> (Vec<u64>, Option<GlobalNodePath>) {
+    let token = stable_node_id_from_parts(slot_name, path, None);
+    let path = path.iter().copied().chain([token]).collect();
+    (path, global_path.map(|parent| parent.child(token)))
+}
+
+/// `tree` is the [`slot_tree`] of what the slot holds.
+pub(crate) fn convert_slot_desc(
+    tree: &RsxNode,
+    path: &[u64],
+    global_path: Option<&GlobalNodePath>,
     style_cascade: &StyleCascadeContext,
     slot_name: &str,
-) -> Result<Vec<ElementDescriptor>, String> {
-    let slot_node = RsxNode::from_prop_value(value.clone())?;
+) -> Result<ElementDescriptor, String> {
     let mut wrapper = Element::new_with_id(
-        stable_node_id_from_parts(slot_name, path, global_path.as_ref()),
+        stable_node_id_from_parts(slot_name, path, global_path),
         0.0,
         0.0,
         0.0,
@@ -473,30 +486,47 @@ pub(crate) fn convert_image_slot_desc(
     );
     wrapper.apply_style(wrapper_style);
 
-    let mut slot_path = Vec::with_capacity(path.len() + 1);
-    slot_path.extend_from_slice(path);
-    slot_path.push(stable_node_id_from_parts(slot_name, path, None));
-    let slot_global_path = child_global_node_path(
-        global_path.as_ref(),
-        &slot_node,
-        slot_path[slot_path.len() - 1],
-    );
-    let mut wrapper_children: Vec<ElementDescriptor> = Vec::new();
-    append_child_nodes_flattening_fragments_desc(
-        &slot_node,
-        &slot_path,
-        slot_global_path,
-        style_cascade,
-        &mut wrapper_children,
-    )?;
+    let (path, global_path) = slot_path(slot_name, path, global_path);
+    let origin = TreeOrigin {
+        path: &path,
+        global_path: global_path.as_ref(),
+    };
+    let children = rsx_subtree_to_descriptors_with_inherited(tree, origin, &[0], style_cascade)?;
 
-    Ok(vec![ElementDescriptor {
+    Ok(ElementDescriptor {
         element: Box::new(wrapper) as Box<dyn ElementTrait>,
-        children: wrapper_children,
+        children,
         side_slots: Vec::new(),
         node_ref: None,
         interaction: Default::default(),
-    }])
+    })
+}
+
+/// The slots among the props of an `<Image>` or `<Svg>`.
+fn convert_side_slots(
+    node: &RsxElementNode,
+    path: &[u64],
+    global_path: Option<&GlobalNodePath>,
+    style_cascade: &StyleCascadeContext,
+) -> Result<Vec<SideSlot>, String> {
+    let mut side_slots = Vec::new();
+    for name in ["loading", "error"] {
+        let Some((_, value)) = node.props.iter().find(|(key, _)| *key == name) else {
+            continue;
+        };
+        let tree = slot_tree(RsxNode::from_prop_value(value.clone())?);
+        side_slots.push(SideSlot {
+            name,
+            descriptors: vec![convert_slot_desc(
+                &tree,
+                path,
+                global_path,
+                style_cascade,
+                name,
+            )?],
+        });
+    }
+    Ok(side_slots)
 }
 
 pub(crate) fn convert_image_element_desc(
@@ -507,33 +537,13 @@ pub(crate) fn convert_image_element_desc(
 ) -> Result<ElementDescriptor, String> {
     let mut source: Option<ImageSource> = None;
     let mut style: Option<Rc<Style>> = None;
-    let mut loading_descs: Vec<ElementDescriptor> = Vec::new();
-    let mut error_descs: Vec<ElementDescriptor> = Vec::new();
 
-    // Cold-path-owned props: required `source` constructor arg,
-    // layered style, and slot subtrees (need cold path / global_path).
+    // Cold-path-owned props: required `source` constructor arg and layered
+    // style. The slot subtrees need the cold path / global_path too.
     for (key, value) in node.props.iter() {
         match *key {
             "source" => source = Some(ImageSource::from_prop_value(value.clone())?),
             "style" => style = Some(as_element_style(value, key)?),
-            "loading" => {
-                loading_descs = convert_image_slot_desc(
-                    value,
-                    path,
-                    global_path.clone(),
-                    style_cascade,
-                    "loading",
-                )?;
-            }
-            "error" => {
-                error_descs = convert_image_slot_desc(
-                    value,
-                    path,
-                    global_path.clone(),
-                    style_cascade,
-                    "error",
-                )?;
-            }
             _ => {}
         }
     }
@@ -542,24 +552,11 @@ pub(crate) fn convert_image_element_desc(
         stable_node_id_from_parts("Image", path, global_path.as_ref()),
         source.ok_or_else(|| "<Image> requires `source`".to_string())?,
     );
-    image.set_slot_inputs_cold(node, path, global_path.clone(), style_cascade);
+    image.set_slot_inputs_cold(node, path, global_path.clone());
     image.ingest_props(node)?;
     image.apply_style(style.map(Rc::unwrap_or_clone).unwrap_or_default());
 
-    let mut side_slots: Vec<SideSlot> = Vec::new();
-    if !loading_descs.is_empty() {
-        side_slots.push(SideSlot {
-            name: "loading",
-            descriptors: loading_descs,
-        });
-    }
-    if !error_descs.is_empty() {
-        side_slots.push(SideSlot {
-            name: "error",
-            descriptors: error_descs,
-        });
-    }
-
+    let side_slots = convert_side_slots(node, path, global_path.as_ref(), style_cascade)?;
     let children = image.build_children(node, path, global_path.as_ref(), style_cascade)?;
 
     Ok(ElementDescriptor {
@@ -579,33 +576,13 @@ pub(crate) fn convert_svg_element_desc(
 ) -> Result<ElementDescriptor, String> {
     let mut source: Option<SvgSource> = None;
     let mut style: Option<Rc<Style>> = None;
-    let mut loading_descs: Vec<ElementDescriptor> = Vec::new();
-    let mut error_descs: Vec<ElementDescriptor> = Vec::new();
 
-    // Cold-path-owned props: required `source` constructor arg,
-    // layered style, and slot subtrees (need cold path / global_path).
+    // Cold-path-owned props: required `source` constructor arg and layered
+    // style. The slot subtrees need the cold path / global_path too.
     for (key, value) in node.props.iter() {
         match *key {
             "source" => source = Some(SvgSource::from_prop_value(value.clone())?),
             "style" => style = Some(as_element_style(value, key)?),
-            "loading" => {
-                loading_descs = convert_image_slot_desc(
-                    value,
-                    path,
-                    global_path.clone(),
-                    style_cascade,
-                    "loading",
-                )?;
-            }
-            "error" => {
-                error_descs = convert_image_slot_desc(
-                    value,
-                    path,
-                    global_path.clone(),
-                    style_cascade,
-                    "error",
-                )?;
-            }
             _ => {}
         }
     }
@@ -614,24 +591,11 @@ pub(crate) fn convert_svg_element_desc(
         stable_node_id_from_parts("Svg", path, global_path.as_ref()),
         source.ok_or_else(|| "<Svg> requires `source`".to_string())?,
     );
-    svg.set_slot_inputs_cold(node, path, global_path.clone(), style_cascade);
+    svg.set_slot_inputs_cold(node, path, global_path.clone());
     svg.ingest_props(node)?;
     svg.apply_style(style.map(Rc::unwrap_or_clone).unwrap_or_default());
 
-    let mut side_slots: Vec<SideSlot> = Vec::new();
-    if !loading_descs.is_empty() {
-        side_slots.push(SideSlot {
-            name: "loading",
-            descriptors: loading_descs,
-        });
-    }
-    if !error_descs.is_empty() {
-        side_slots.push(SideSlot {
-            name: "error",
-            descriptors: error_descs,
-        });
-    }
-
+    let side_slots = convert_side_slots(node, path, global_path.as_ref(), style_cascade)?;
     let children = svg.build_children(node, path, global_path.as_ref(), style_cascade)?;
 
     Ok(ElementDescriptor {
@@ -962,11 +926,12 @@ pub(crate) fn rsx_to_descriptors_scoped_with_context(
 /// would restart sibling ordinals and mint duplicate stable ids.
 pub(crate) fn rsx_subtree_to_descriptors_with_inherited(
     full_root: &RsxNode,
+    origin: TreeOrigin<'_>,
     index_path: &[usize],
     inherited: &StyleCascadeContext,
 ) -> Result<Vec<ElementDescriptor>, String> {
     let (root, path, global_path) =
-        crate::ui::node_with_identity_context_by_index_path(full_root, index_path)?;
+        crate::ui::node_with_identity_context_by_index_path(full_root, origin, index_path)?;
     rsx_to_descriptors_with_identity_context(root, path, global_path, inherited)
 }
 

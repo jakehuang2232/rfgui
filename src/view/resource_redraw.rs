@@ -60,6 +60,11 @@ impl ResourceRedraw {
         self.0.pending.load(Ordering::Acquire) & REQUEST != 0
     }
 
+    /// Whether a resource changed since the last frame.
+    pub(super) fn dirty(&self) -> bool {
+        self.0.pending.load(Ordering::Acquire) & DIRTY != 0
+    }
+
     pub(super) fn take_request(&self) -> bool {
         self.0.pending.fetch_and(!REQUEST, Ordering::AcqRel) & REQUEST != 0
     }

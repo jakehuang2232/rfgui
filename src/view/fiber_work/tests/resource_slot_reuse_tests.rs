@@ -88,7 +88,7 @@ fn update(
 }
 
 #[test]
-fn identical_static_slots_preserve_cold_keys_and_index_revision_for_both_hosts() {
+fn slots_keep_their_nodes_when_their_content_changes() {
     for svg in [false, true] {
         let mut arena = NodeArena::new();
         let key = cold_host(&mut arena, svg, &[17]);
@@ -101,10 +101,7 @@ fn identical_static_slots_preserve_cold_keys_and_index_revision_for_both_hosts()
         assert_eq!(arena.stable_id_index(), &index);
         assert_eq!(arena.stable_id_index_revision(), revision);
         update(&mut arena, key, "loading", 30.0).unwrap();
-        assert_ne!(arena.stable_id_index_revision(), revision);
-        let changed = arena.stable_id_index().clone();
-        update(&mut arena, key, "loading", 30.0).unwrap();
-        assert_eq!(arena.stable_id_index(), &changed);
+        assert_eq!(arena.stable_id_index(), &index);
     }
 }
 
@@ -174,27 +171,5 @@ fn identical_active_slots_survive_resource_state_switches() {
             assert_eq!(arena.children_of(key), children);
             assert_eq!(arena.stable_id_index_revision(), revision);
         }
-    }
-}
-
-#[test]
-fn same_slot_input_with_changed_inherited_context_is_rebuilt() {
-    for svg in [false, true] {
-        let mut arena = NodeArena::new();
-        let key = cold_host(&mut arena, svg, &[5]);
-        let before = arena.stable_id_index_revision();
-        let mut ctx = test_apply_ctx();
-        ctx.viewport_width = 1000.0;
-        apply_fiber_works(
-            &mut arena,
-            ctx,
-            vec![FiberWork::Update {
-                key,
-                changed: vec![("loading", static_slot(10.0).into_prop_value())],
-                removed: vec![],
-            }],
-        )
-        .unwrap();
-        assert_ne!(arena.stable_id_index_revision(), before);
     }
 }

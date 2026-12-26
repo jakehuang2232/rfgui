@@ -84,7 +84,7 @@ pub struct Image {
     loading_slot: Vec<NodeKey>,
     error_slot: Vec<NodeKey>,
     active_slot: ActiveSlot,
-    slot_inputs: super::resource_slot::SlotInputs,
+    slot_inputs: resource_slot::SlotInputs,
     /// Frame-frozen resource truth. The viewport refreshes this once from the
     /// pre-layout arena sync hook; layout and recording both read
     /// the same immutable snapshot for the rest of that frame.
@@ -103,10 +103,8 @@ impl Image {
         node: &crate::ui::RsxElementNode,
         path: &[u64],
         global_path: Option<crate::ui::GlobalNodePath>,
-        inherited: &crate::view::renderer_adapter::StyleCascadeContext,
     ) {
-        self.slot_inputs =
-            super::resource_slot::SlotInputs::cold(node, path, global_path, inherited);
+        self.slot_inputs = resource_slot::SlotInputs::cold(node, path, global_path);
     }
 
     #[cfg(test)]
@@ -138,10 +136,7 @@ impl Image {
             loading_slot: Vec::new(),
             error_slot: Vec::new(),
             active_slot: ActiveSlot::None,
-            slot_inputs: super::resource_slot::SlotInputs {
-                path: vec![id],
-                ..Default::default()
-            },
+            slot_inputs: resource_slot::SlotInputs::at(vec![id], None),
             frozen_snapshot,
             prepared_by_arena_sync: false,
         }
@@ -215,7 +210,7 @@ impl Image {
         owner: NodeKey,
         new_keys: &[NodeKey],
     ) -> Result<(), SlotReplacementError> {
-        self.slot_inputs.loading = None;
+        self.slot_inputs.set_tree(ActiveSlot::Loading, None);
         resource_slot::replace_slot(
             arena,
             owner,
@@ -234,7 +229,7 @@ impl Image {
         owner: NodeKey,
         new_keys: &[NodeKey],
     ) -> Result<(), SlotReplacementError> {
-        self.slot_inputs.error = None;
+        self.slot_inputs.set_tree(ActiveSlot::Error, None);
         resource_slot::replace_slot(
             arena,
             owner,
@@ -290,6 +285,7 @@ impl Image {
             &mut self.active_slot,
             next_slot,
         );
+        self.slot_inputs.report(next_slot);
     }
 
     fn intrinsic_size(snapshot: &ImageSnapshot) -> (f32, f32) {
@@ -753,6 +749,7 @@ impl ElementTrait for Image {
                 // required `source` constructor arg, and slot subtrees
                 // (which need cold-path child path / global path).
                 "key" | "style" | "source" | "loading" | "error" => {}
+                resource_slot::RESOURCE_SLOTS_PROP => {}
                 "fit" => self.set_fit(ImageFit::from_prop_value(value.clone())?),
                 "sampling" => self.set_sampling(ImageSampling::from_prop_value(value.clone())?),
                 _ => return Err(format!("unknown prop `{}` on <Image>", key)),
@@ -796,9 +793,7 @@ impl ElementTrait for Image {
     ) -> crate::view::fiber_work::PropApplyOutcome {
         use crate::ui::FromPropValue;
         use crate::view::fiber_work::PropApplyOutcome;
-        use crate::view::renderer_adapter::{
-            StyleCascadeContext, as_element_style, commit_descriptor_tree, convert_image_slot_desc,
-        };
+        use crate::view::renderer_adapter::as_element_style;
 
         match name {
             // 軌 1 #4: source hot-swap. Dropping the old `ImageHandle`
@@ -820,87 +815,11 @@ impl ElementTrait for Image {
                 PropApplyOutcome::Applied
             }
             "loading" | "error" => {
-                let inherited = match arena.parent_of(self_key) {
-                    Some(parent) => crate::view::renderer_adapter::style_cascade_at_parent(
-                        arena,
-                        parent,
-                        ctx.viewport_style,
-                        ctx.viewport_width,
-                        ctx.viewport_height,
-                    ),
-                    None => StyleCascadeContext::from_viewport_style(
-                        ctx.viewport_style,
-                        ctx.viewport_width,
-                        ctx.viewport_height,
-                    ),
-                };
-                let input = super::resource_slot::StaticSlotNode::from_value(&value)
-                    .map(|node| (node, inherited.clone()));
-                let previous = if name == "loading" {
-                    &self.slot_inputs.loading
-                } else {
-                    &self.slot_inputs.error
-                };
-                if input.is_some() && &input == previous {
-                    let target = if name == "loading" {
-                        ActiveSlot::Loading
-                    } else {
-                        ActiveSlot::Error
-                    };
-                    let roots = if self.active_slot == target {
-                        self.element.children().to_vec()
-                    } else if name == "loading" {
-                        self.loading_slot.clone()
-                    } else {
-                        self.error_slot.clone()
-                    };
-                    // Even exact input equality must pass the existing liveness,
-                    // ownership, alias and active-children mirror validation.
-                    return match super::resource_slot::replace_slot(
-                        arena,
-                        self_key,
-                        &mut self.element,
-                        &mut self.loading_slot,
-                        &mut self.error_slot,
-                        &mut self.active_slot,
-                        target,
-                        &roots,
-                    ) {
-                        Ok(()) => PropApplyOutcome::Applied,
-                        Err(_) => PropApplyOutcome::RequiresColdRebuild(name),
-                    };
-                }
-                let Ok(descriptors) = convert_image_slot_desc(
-                    &value,
-                    &self.slot_inputs.path,
-                    self.slot_inputs.global_path.clone(),
-                    &inherited,
-                    name,
-                ) else {
-                    return PropApplyOutcome::DecodeFailed(name);
-                };
-                let mut new_keys: Vec<NodeKey> = Vec::with_capacity(descriptors.len());
-                for desc in descriptors {
-                    let new_key = commit_descriptor_tree(arena, Some(self_key), desc);
-                    new_keys.push(new_key);
-                }
-                let replacement = match name {
-                    "loading" => self.replace_loading_slot_incremental(arena, self_key, &new_keys),
-                    "error" => self.replace_error_slot_incremental(arena, self_key, &new_keys),
-                    _ => unreachable!(),
-                };
-                if let Err(error) = replacement {
-                    for key in new_keys {
-                        arena.remove_subtree(key);
-                    }
-                    eprintln!("[Image] rejected invalid {name} slot replacement: {error:?}");
-                    return PropApplyOutcome::RequiresColdRebuild(name);
-                }
-                if name == "loading" {
-                    self.slot_inputs.loading = input;
-                } else {
-                    self.slot_inputs.error = input;
-                }
+                resource_slot::apply_slot_prop(self, arena, self_key, ctx, name, Some(value))
+            }
+            resource_slot::RESOURCE_SLOTS_PROP => {
+                self.slot_inputs.set_shown(Some(&value));
+                self.slot_inputs.report(self.active_slot);
                 PropApplyOutcome::Applied
             }
             "fit" => {
@@ -923,9 +842,9 @@ impl ElementTrait for Image {
 
     fn reset_prop(
         &mut self,
-        _arena: &mut NodeArena,
-        _self_key: NodeKey,
-        _ctx: &crate::view::fiber_work::ApplyContext<'_>,
+        arena: &mut NodeArena,
+        self_key: NodeKey,
+        ctx: &crate::view::fiber_work::ApplyContext<'_>,
         name: &'static str,
     ) -> crate::view::fiber_work::PropApplyOutcome {
         use crate::view::fiber_work::PropApplyOutcome;
@@ -938,7 +857,51 @@ impl ElementTrait for Image {
                 self.set_sampling(ImageSampling::Linear);
                 PropApplyOutcome::Applied
             }
+            "loading" | "error" => {
+                resource_slot::apply_slot_prop(self, arena, self_key, ctx, name, None)
+            }
+            resource_slot::RESOURCE_SLOTS_PROP => {
+                self.slot_inputs.set_shown(None);
+                PropApplyOutcome::Applied
+            }
             _ => PropApplyOutcome::CannotReset(name),
+        }
+    }
+}
+
+impl resource_slot::SlotHost for Image {
+    fn active_slot(&self) -> ActiveSlot {
+        self.active_slot
+    }
+
+    fn slot_roots(&self, slot: ActiveSlot) -> &[NodeKey] {
+        match slot {
+            slot if slot == self.active_slot => self.element.children(),
+            ActiveSlot::Loading => &self.loading_slot,
+            ActiveSlot::Error => &self.error_slot,
+            ActiveSlot::None => &[],
+        }
+    }
+
+    fn slot_inputs(&self) -> &resource_slot::SlotInputs {
+        &self.slot_inputs
+    }
+
+    fn slot_inputs_mut(&mut self) -> &mut resource_slot::SlotInputs {
+        &mut self.slot_inputs
+    }
+
+    fn replace_slot(
+        &mut self,
+        arena: &mut NodeArena,
+        owner: NodeKey,
+        slot: ActiveSlot,
+        roots: &[NodeKey],
+    ) -> Result<(), SlotReplacementError> {
+        match slot {
+            ActiveSlot::Loading => self.replace_loading_slot_incremental(arena, owner, roots),
+            ActiveSlot::Error => self.replace_error_slot_incremental(arena, owner, roots),
+            ActiveSlot::None => Ok(()),
         }
     }
 }

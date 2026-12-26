@@ -10,7 +10,7 @@ mod menu;
 mod shortcut;
 pub use focus::{FocusRing, InputModality, KeyboardActivation, RovingFocus};
 pub use host_state::use_platform;
-pub(crate) use host_state::{HostState, ShownMenu};
+pub(crate) use host_state::{HostState, Observed, ShownMenu};
 pub use menu::{Menu, MenuEntry, MenuEvent, MenuItem, StandardItem};
 pub use shortcut::{DefaultShortcut, Shortcut, ShortcutMap};
 mod node_id;

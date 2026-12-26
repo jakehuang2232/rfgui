@@ -18,7 +18,7 @@ pub(crate) struct Observed<T> {
 }
 
 impl<T: Clone + PartialEq> Observed<T> {
-    fn new(value: T) -> Self {
+    pub(crate) fn new(value: T) -> Self {
         Self {
             now: RefCell::new(value),
             changes: Watched::new(0),
@@ -33,6 +33,11 @@ impl<T: Clone + PartialEq> Observed<T> {
             self.changes.watch();
         }
         self.now.borrow().clone()
+    }
+
+    /// For the render that is about to read it: no other has to run again.
+    pub(crate) fn assume(&self, value: T) {
+        self.now.replace(value);
     }
 
     /// Whether this is another value than before.

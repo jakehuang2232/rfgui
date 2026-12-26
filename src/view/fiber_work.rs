@@ -28,6 +28,7 @@ use rustc_hash::FxHashMap;
 
 use crate::style::Style;
 use crate::ui::{Patch, PropValue, RsxElementNode, RsxNode};
+use crate::view::base_component::{hidden_slot_roots, update_slot};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::renderer_adapter::{
     ElementDescriptor, arena_insert_children, arena_move_children, arena_remove_child,
@@ -68,6 +69,8 @@ pub struct DescriptorContext<'a> {
     /// disables the check — callers that don't have an old tree on
     /// hand (unit tests) keep the original happy-path behaviour.
     pub old_rsx_root: Option<&'a RsxNode>,
+    /// Where both roots sit, for a tree that continues the paths of another.
+    pub origin: crate::ui::TreeOrigin<'a>,
     /// Viewport-level base style for the cascade. Currently passed
     /// straight into `rsx_to_descriptors_scoped_with_context`; when
     /// M5 ships inherited-cascade reconstruction this becomes the
@@ -359,6 +362,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
             }
             let all = crate::view::renderer_adapter::rsx_subtree_to_descriptors_with_inherited(
                 ctx.new_rsx_root,
+                ctx.origin,
                 &[],
                 &inherited,
             )
@@ -548,6 +552,7 @@ fn replace_root_descriptors(
     }
     crate::view::renderer_adapter::rsx_subtree_to_descriptors_with_inherited(
         ctx.new_rsx_root,
+        ctx.origin,
         &full_path,
         &inherited,
     )
@@ -733,7 +738,8 @@ impl<'a> InsertionParent<'a> {
         );
         let full_path = full_new_rsx_path(Some(ctx), new_root, parent_path)?;
         let identities =
-            crate::ui::ChildIdentities::by_index_path(ctx.new_rsx_root, &full_path).ok()?;
+            crate::ui::ChildIdentities::by_index_path(ctx.new_rsx_root, ctx.origin, &full_path)
+                .ok()?;
         Some(Self {
             key,
             node,
@@ -792,6 +798,7 @@ fn replacement_descriptors(
     }
     let descriptors = crate::view::renderer_adapter::rsx_subtree_to_descriptors_with_inherited(
         ctx.new_rsx_root,
+        ctx.origin,
         &full_path,
         &inherited,
     )
@@ -1237,7 +1244,10 @@ pub(crate) fn recascade_text_subtree(
                 Some(NodeChange::Mutation)
             }
         });
-        let children = arena.children_of(key);
+        let mut children = arena.children_of(key);
+        if let Some(node) = arena.get(key) {
+            children.extend(hidden_slot_roots(&**node.element));
+        }
         if children.is_empty() {
             return;
         }
@@ -1495,6 +1505,24 @@ fn apply_update_work(
     // Arena-only changes leave the host and its layout untouched.
     if let Err(err) = arena.apply_engine_props(key, &mut changed, &mut removed) {
         eprintln!("[fiber_work] Update skipped {err}");
+    }
+    // What a prop holds reconciles like children do. A slot that this leaves
+    // over is built anew by its host.
+    let mut slot_failure = None;
+    changed.retain(|(name, value)| match value {
+        PropValue::Node(content) if slot_failure.is_none() => {
+            update_slot(arena, ctx, key, name, content).map_or_else(
+                |failure| {
+                    slot_failure = Some(failure);
+                    true
+                },
+                |updated| !updated,
+            )
+        }
+        _ => true,
+    });
+    if let Some(failure) = slot_failure {
+        return Err(failure);
     }
     if changed.is_empty() && removed.is_empty() {
         return Ok(());

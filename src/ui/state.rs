@@ -370,6 +370,9 @@ impl Hash for ComponentKey {
 struct Frame {
     key: ComponentKey,
     child_cursor: usize,
+    /// Counts the elements whose props hold components. Apart from
+    /// `child_cursor`, so that these never shift the components around them.
+    prop_host_cursor: usize,
     /// Monotonic index for keyed hooks (timers, mounts) whose identity is
     /// derived from `(component, hook_index)`. Does NOT track `use_state`
     /// slots — those use `state_cursor` instead so inserting a timer or
@@ -380,9 +383,23 @@ struct Frame {
     state_cursor: usize,
 }
 
+impl Frame {
+    fn new(key: ComponentKey) -> Self {
+        Self {
+            key,
+            child_cursor: 0,
+            prop_host_cursor: 0,
+            hook_cursor: 0,
+            state_cursor: 0,
+        }
+    }
+}
+
 #[derive(Default)]
 struct RenderContext {
     frames: Vec<Frame>,
+    /// [`Frame::prop_host_cursor`] outside of any component.
+    root_prop_host_cursor: usize,
 }
 
 #[derive(Default)]
@@ -744,6 +761,7 @@ pub fn build_scope<R>(f: impl FnOnce() -> R) -> R {
             store.live_global_keys.clear();
             store.active_build_global_keys.clear();
             store.components_rendered_in_build = false;
+            CONTEXT.with(|context| context.borrow_mut().root_prop_host_cursor = 0);
             LIVE_TIMER_HOOKS.with(|hooks| hooks.borrow_mut().clear());
             LIVE_MOUNT_HOOKS.with(|hooks| hooks.borrow_mut().clear());
             LIVE_VIEWPORT_POINTER_HOOKS.with(|hooks| hooks.borrow_mut().clear());
@@ -1248,8 +1266,58 @@ pub fn render_component<T: 'static, R>(f: impl FnOnce() -> R) -> R {
 /// `ComponentNodeInner` — the concrete `T` is lost, so the frame / live
 /// keys / context push machinery is parameterized by `TypeId`.
 pub fn render_component_by_type_id<R>(type_id: TypeId, f: impl FnOnce() -> R) -> R {
-    let key = next_component_key_by_type_id(type_id);
+    render_component_at(next_component_key_by_type_id(type_id), f)
+}
 
+const PROP_HOST_PATH_MARKER: usize = usize::MAX - 2;
+
+/// Renders what the props of one element hold, in a frame of its own that may
+/// keep state. Its place counts only such elements, so that a prop that comes
+/// or goes leaves the state of the components around the element alone.
+pub(crate) fn render_prop_host<R>(f: impl FnOnce() -> R) -> R {
+    struct PropHost;
+    let path = CONTEXT.with(|context| {
+        let mut context = context.borrow_mut();
+        let (parent, cursor): (&[usize], _) = match context.frames.last_mut() {
+            Some(frame) => (&frame.key.path, &mut frame.prop_host_cursor),
+            None => (&[], &mut context.root_prop_host_cursor),
+        };
+        let index = *cursor;
+        *cursor += 1;
+        parent
+            .iter()
+            .copied()
+            .chain([PROP_HOST_PATH_MARKER, index])
+            .collect()
+    });
+    let key = ComponentKey::new(TypeId::of::<PropHost>(), path);
+    // The key of the component around it is not this one's.
+    with_component_key(None, || render_component_at(key, f))
+}
+
+/// Renders the components in one prop, inside of [`render_prop_host`]. Each
+/// prop is a place of its own.
+pub(crate) fn render_prop<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    CONTEXT.with(|context| {
+        let mut context = context.borrow_mut();
+        let host = &context
+            .frames
+            .last()
+            .expect("render_prop() must be called inside render_prop_host()")
+            .key;
+        let step = component_key_token(name) as usize;
+        let path = host.path.iter().copied().chain([step]).collect();
+        let frame = Frame::new(ComponentKey::new(host.type_id, path));
+        context.frames.push(frame);
+    });
+    let out = f();
+    CONTEXT.with(|context| {
+        let _ = context.borrow_mut().frames.pop();
+    });
+    out
+}
+
+fn render_component_at<R>(key: ComponentKey, f: impl FnOnce() -> R) -> R {
     STORE.with(|store| {
         let mut store = store.borrow_mut();
         store.components_rendered_in_build = true;
@@ -1265,12 +1333,7 @@ pub fn render_component_by_type_id<R>(type_id: TypeId, f: impl FnOnce() -> R) ->
     }
 
     CONTEXT.with(|context| {
-        context.borrow_mut().frames.push(Frame {
-            key: key.clone(),
-            child_cursor: 0,
-            hook_cursor: 0,
-            state_cursor: 0,
-        });
+        context.borrow_mut().frames.push(Frame::new(key.clone()));
     });
 
     let out = f();
@@ -1379,12 +1442,7 @@ pub(crate) fn render_memoized_component_by_type_id<P: PartialEq + 'static>(
         });
     });
     CONTEXT.with(|context| {
-        context.borrow_mut().frames.push(Frame {
-            key: key.clone(),
-            child_cursor: 0,
-            hook_cursor: 0,
-            state_cursor: 0,
-        });
+        context.borrow_mut().frames.push(Frame::new(key.clone()));
     });
 
     // P2 (React parity): memo cache stores resolved trees (no

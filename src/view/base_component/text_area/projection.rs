@@ -18,7 +18,7 @@
 
 use std::ops::Range;
 
-use crate::ui::{RsxNode, RsxNodeIdentity};
+use crate::ui::{PropValue, RsxNode, RsxNodeIdentity};
 use crate::view::base_component::{ElementTrait, TextAreaRenderString};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
@@ -1134,7 +1134,17 @@ fn take_segments_in(segments: &mut Vec<Segment>, chars: Range<usize>) -> usize {
 fn holds_host_tags_only(node: &RsxNode) -> bool {
     match node {
         RsxNode::Text(_) => true,
-        RsxNode::Element(element) => element.children.iter().all(holds_host_tags_only),
+        RsxNode::Element(element) => {
+            let in_props = element.props.iter().filter_map(|(_, value)| match value {
+                PropValue::Node(node) => Some(node),
+                _ => None,
+            });
+            element
+                .children
+                .iter()
+                .chain(in_props)
+                .all(holds_host_tags_only)
+        }
         RsxNode::Fragment(fragment) => fragment.children.iter().all(holds_host_tags_only),
         RsxNode::Provider(provider) => holds_host_tags_only(&provider.child),
         RsxNode::Component(component) => {

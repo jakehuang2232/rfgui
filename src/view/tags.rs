@@ -801,7 +801,10 @@ pub struct ImagePropSchema {
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
+    /// Shown until the image is ready. A component in here exists only while
+    /// this shows, so its state starts anew each time.
     pub loading: Option<RsxNode>,
+    /// Shown when the image cannot be loaded; otherwise like `loading`.
     pub error: Option<RsxNode>,
 }
 
@@ -823,7 +826,10 @@ pub struct SvgPropSchema {
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
+    /// Shown until the image is ready. A component in here exists only while
+    /// this shows, so its state starts anew each time.
     pub loading: Option<RsxNode>,
+    /// Shown when the image cannot be loaded; otherwise like `loading`.
     pub error: Option<RsxNode>,
 }
 
@@ -2016,18 +2022,14 @@ impl crate::ui::FromPropValue for SvgSource {
 
 impl crate::ui::IntoPropValue for RsxNode {
     fn into_prop_value(self) -> crate::ui::PropValue {
-        crate::ui::PropValue::Shared(crate::ui::SharedPropValue::new(Rc::new(self)))
+        crate::ui::PropValue::Node(self)
     }
 }
 
 impl crate::ui::FromPropValue for RsxNode {
     fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
         match value {
-            crate::ui::PropValue::Shared(shared) => shared
-                .value()
-                .downcast::<RsxNode>()
-                .map(|value| (*value).clone())
-                .map_err(|_| "expected RsxNode value".to_string()),
+            crate::ui::PropValue::Node(node) => Ok(node),
             _ => Err("expected RsxNode value".to_string()),
         }
     }

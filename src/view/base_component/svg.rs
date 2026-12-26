@@ -136,7 +136,7 @@ pub struct Svg {
     loading_slot: Vec<crate::view::node_arena::NodeKey>,
     error_slot: Vec<crate::view::node_arena::NodeKey>,
     active_slot: ActiveSlot,
-    slot_inputs: super::resource_slot::SlotInputs,
+    slot_inputs: resource_slot::SlotInputs,
     active_raster_key: Option<u64>,
     active_raster_request: Option<SvgRasterRequest>,
     active_device_scale_bits: Option<u32>,
@@ -180,10 +180,8 @@ impl Svg {
         node: &crate::ui::RsxElementNode,
         path: &[u64],
         global_path: Option<crate::ui::GlobalNodePath>,
-        inherited: &crate::view::renderer_adapter::StyleCascadeContext,
     ) {
-        self.slot_inputs =
-            super::resource_slot::SlotInputs::cold(node, path, global_path, inherited);
+        self.slot_inputs = resource_slot::SlotInputs::cold(node, path, global_path);
     }
 
     #[cfg(test)]
@@ -212,10 +210,7 @@ impl Svg {
             loading_slot: Vec::new(),
             error_slot: Vec::new(),
             active_slot: ActiveSlot::None,
-            slot_inputs: super::resource_slot::SlotInputs {
-                path: vec![id],
-                ..Default::default()
-            },
+            slot_inputs: resource_slot::SlotInputs::at(vec![id], None),
             active_raster_key: None,
             active_raster_request: None,
             active_device_scale_bits: None,
@@ -279,7 +274,7 @@ impl Svg {
         owner: crate::view::node_arena::NodeKey,
         new_keys: &[crate::view::node_arena::NodeKey],
     ) -> Result<(), SlotReplacementError> {
-        self.slot_inputs.loading = None;
+        self.slot_inputs.set_tree(ActiveSlot::Loading, None);
         resource_slot::replace_slot(
             arena,
             owner,
@@ -298,7 +293,7 @@ impl Svg {
         owner: crate::view::node_arena::NodeKey,
         new_keys: &[crate::view::node_arena::NodeKey],
     ) -> Result<(), SlotReplacementError> {
-        self.slot_inputs.error = None;
+        self.slot_inputs.set_tree(ActiveSlot::Error, None);
         resource_slot::replace_slot(
             arena,
             owner,
@@ -444,6 +439,7 @@ impl Svg {
             &mut self.active_slot,
             next_slot,
         );
+        self.slot_inputs.report(next_slot);
     }
 
     fn intrinsic_size(snapshot: &SvgDocumentSnapshot) -> (f32, f32) {
@@ -1341,6 +1337,7 @@ impl ElementTrait for Svg {
                 // required `source` constructor arg, and slot subtrees
                 // (which need cold-path child path / global path).
                 "key" | "style" | "source" | "loading" | "error" => {}
+                resource_slot::RESOURCE_SLOTS_PROP => {}
                 "fit" => self.set_fit(ImageFit::from_prop_value(value.clone())?),
                 "sampling" => self.set_sampling(ImageSampling::from_prop_value(value.clone())?),
                 _ => return Err(format!("unknown prop `{}` on <Svg>", key)),
@@ -1388,10 +1385,7 @@ impl ElementTrait for Svg {
     ) -> crate::view::fiber_work::PropApplyOutcome {
         use crate::ui::FromPropValue;
         use crate::view::fiber_work::PropApplyOutcome;
-        use crate::view::node_arena::NodeKey;
-        use crate::view::renderer_adapter::{
-            StyleCascadeContext, as_element_style, commit_descriptor_tree, convert_image_slot_desc,
-        };
+        use crate::view::renderer_adapter::as_element_style;
 
         match name {
             "source" => {
@@ -1409,87 +1403,11 @@ impl ElementTrait for Svg {
                 PropApplyOutcome::Applied
             }
             "loading" | "error" => {
-                let inherited = match arena.parent_of(self_key) {
-                    Some(parent) => crate::view::renderer_adapter::style_cascade_at_parent(
-                        arena,
-                        parent,
-                        ctx.viewport_style,
-                        ctx.viewport_width,
-                        ctx.viewport_height,
-                    ),
-                    None => StyleCascadeContext::from_viewport_style(
-                        ctx.viewport_style,
-                        ctx.viewport_width,
-                        ctx.viewport_height,
-                    ),
-                };
-                let input = super::resource_slot::StaticSlotNode::from_value(&value)
-                    .map(|node| (node, inherited.clone()));
-                let previous = if name == "loading" {
-                    &self.slot_inputs.loading
-                } else {
-                    &self.slot_inputs.error
-                };
-                if input.is_some() && &input == previous {
-                    let target = if name == "loading" {
-                        ActiveSlot::Loading
-                    } else {
-                        ActiveSlot::Error
-                    };
-                    let roots = if self.active_slot == target {
-                        self.element.children().to_vec()
-                    } else if name == "loading" {
-                        self.loading_slot.clone()
-                    } else {
-                        self.error_slot.clone()
-                    };
-                    // Even exact input equality must pass the existing liveness,
-                    // ownership, alias and active-children mirror validation.
-                    return match super::resource_slot::replace_slot(
-                        arena,
-                        self_key,
-                        &mut self.element,
-                        &mut self.loading_slot,
-                        &mut self.error_slot,
-                        &mut self.active_slot,
-                        target,
-                        &roots,
-                    ) {
-                        Ok(()) => PropApplyOutcome::Applied,
-                        Err(_) => PropApplyOutcome::RequiresColdRebuild(name),
-                    };
-                }
-                let Ok(descriptors) = convert_image_slot_desc(
-                    &value,
-                    &self.slot_inputs.path,
-                    self.slot_inputs.global_path.clone(),
-                    &inherited,
-                    name,
-                ) else {
-                    return PropApplyOutcome::DecodeFailed(name);
-                };
-                let mut new_keys: Vec<NodeKey> = Vec::with_capacity(descriptors.len());
-                for desc in descriptors {
-                    let new_key = commit_descriptor_tree(arena, Some(self_key), desc);
-                    new_keys.push(new_key);
-                }
-                let replacement = match name {
-                    "loading" => self.replace_loading_slot_incremental(arena, self_key, &new_keys),
-                    "error" => self.replace_error_slot_incremental(arena, self_key, &new_keys),
-                    _ => unreachable!(),
-                };
-                if let Err(error) = replacement {
-                    for key in new_keys {
-                        arena.remove_subtree(key);
-                    }
-                    eprintln!("[Svg] rejected invalid {name} slot replacement: {error:?}");
-                    return PropApplyOutcome::RequiresColdRebuild(name);
-                }
-                if name == "loading" {
-                    self.slot_inputs.loading = input;
-                } else {
-                    self.slot_inputs.error = input;
-                }
+                resource_slot::apply_slot_prop(self, arena, self_key, ctx, name, Some(value))
+            }
+            resource_slot::RESOURCE_SLOTS_PROP => {
+                self.slot_inputs.set_shown(Some(&value));
+                self.slot_inputs.report(self.active_slot);
                 PropApplyOutcome::Applied
             }
             "fit" => {
@@ -1512,9 +1430,9 @@ impl ElementTrait for Svg {
 
     fn reset_prop(
         &mut self,
-        _arena: &mut crate::view::node_arena::NodeArena,
-        _self_key: crate::view::node_arena::NodeKey,
-        _ctx: &crate::view::fiber_work::ApplyContext<'_>,
+        arena: &mut crate::view::node_arena::NodeArena,
+        self_key: crate::view::node_arena::NodeKey,
+        ctx: &crate::view::fiber_work::ApplyContext<'_>,
         name: &'static str,
     ) -> crate::view::fiber_work::PropApplyOutcome {
         use crate::view::fiber_work::PropApplyOutcome;
@@ -1527,7 +1445,51 @@ impl ElementTrait for Svg {
                 self.set_sampling(ImageSampling::Linear);
                 PropApplyOutcome::Applied
             }
+            "loading" | "error" => {
+                resource_slot::apply_slot_prop(self, arena, self_key, ctx, name, None)
+            }
+            resource_slot::RESOURCE_SLOTS_PROP => {
+                self.slot_inputs.set_shown(None);
+                PropApplyOutcome::Applied
+            }
             _ => PropApplyOutcome::CannotReset(name),
+        }
+    }
+}
+
+impl resource_slot::SlotHost for Svg {
+    fn active_slot(&self) -> ActiveSlot {
+        self.active_slot
+    }
+
+    fn slot_roots(&self, slot: ActiveSlot) -> &[crate::view::node_arena::NodeKey] {
+        match slot {
+            slot if slot == self.active_slot => self.element.children(),
+            ActiveSlot::Loading => &self.loading_slot,
+            ActiveSlot::Error => &self.error_slot,
+            ActiveSlot::None => &[],
+        }
+    }
+
+    fn slot_inputs(&self) -> &resource_slot::SlotInputs {
+        &self.slot_inputs
+    }
+
+    fn slot_inputs_mut(&mut self) -> &mut resource_slot::SlotInputs {
+        &mut self.slot_inputs
+    }
+
+    fn replace_slot(
+        &mut self,
+        arena: &mut crate::view::node_arena::NodeArena,
+        owner: crate::view::node_arena::NodeKey,
+        slot: ActiveSlot,
+        roots: &[crate::view::node_arena::NodeKey],
+    ) -> Result<(), SlotReplacementError> {
+        match slot {
+            ActiveSlot::Loading => self.replace_loading_slot_incremental(arena, owner, roots),
+            ActiveSlot::Error => self.replace_error_slot_incremental(arena, owner, roots),
+            ActiveSlot::None => Ok(()),
         }
     }
 }

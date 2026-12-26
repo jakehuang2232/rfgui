@@ -183,35 +183,35 @@ fn app_frame_captures_flush_build_and_commit_without_stale_direct_samples() {
 }
 
 #[test]
-fn resource_slot_prop_replacement_preserves_scroll_for_both_hosts() {
+fn resource_slot_prop_change_preserves_scroll_for_both_hosts() {
     use crate::ui::{IntoPropValue, RsxTagDescriptor};
     use crate::view::{ImageSource, SvgSource};
     for svg in [false, true] {
         let mut v = Viewport::new();
         let slot_key = GlobalKey::new();
+        let (tag, descriptor, source) = if svg {
+            (
+                "Svg",
+                RsxTagDescriptor::for_tag::<crate::view::Svg>(),
+                SvgSource::Content("<svg xmlns='http://www.w3.org/2000/svg'/>".into())
+                    .into_prop_value(),
+            )
+        } else {
+            (
+                "Image",
+                RsxTagDescriptor::for_tag::<crate::view::Image>(),
+                ImageSource::Rgba {
+                    width: 1,
+                    height: 1,
+                    pixels: std::sync::Arc::from([0, 0, 0, 255]),
+                }
+                .into_prop_value(),
+            )
+        };
         let tree = |text: &str| {
             let slot = host_el().with_key(slot_key).with_child(text_leaf(text));
-            let (tag, descriptor, source) = if svg {
-                (
-                    "Svg",
-                    RsxTagDescriptor::for_tag::<crate::view::Svg>(),
-                    SvgSource::Content("<svg xmlns='http://www.w3.org/2000/svg'/>".into())
-                        .into_prop_value(),
-                )
-            } else {
-                (
-                    "Image",
-                    RsxTagDescriptor::for_tag::<crate::view::Image>(),
-                    ImageSource::Rgba {
-                        width: 1,
-                        height: 1,
-                        pixels: std::sync::Arc::from([0, 0, 0, 255]),
-                    }
-                    .into_prop_value(),
-                )
-            };
             RsxNode::tagged(tag, descriptor)
-                .with_prop("source", source)
+                .with_prop("source", source.clone())
                 .with_prop("loading", slot.into_prop_value())
         };
         v.render_rsx(&tree("before")).unwrap();
@@ -232,14 +232,10 @@ fn resource_slot_prop_replacement_preserves_scroll_for_both_hosts() {
         });
         let slot = v.scene.node_arena.children_of(owner)[0];
         set_scroll(&v, slot);
-        let stable_id = v.scene.node_arena.get(slot).unwrap().element.stable_id();
-        let (_, p) = profile_ui_work(|| v.render_rsx(&tree("after")).unwrap());
-        let replacement = v.scene.node_arena.find_by_stable_id(stable_id).unwrap();
-        assert_ne!(slot, replacement, "slot host was actually replaced");
+        v.render_rsx(&tree("after")).unwrap();
         assert_eq!(v.scene.ui_root_keys[0], owner);
-        assert_eq!(scroll(&v, replacement), (0.0, 37.0));
-        assert!(p.scroll_save_nodes > 0);
-        assert_eq!(p.scroll_restore_nodes, 1);
+        assert_eq!(v.scene.node_arena.children_of(owner), [slot]);
+        assert_eq!(scroll(&v, slot), (0.0, 37.0));
     }
 }
 

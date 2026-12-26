@@ -61,6 +61,8 @@ mod rect_instances;
 pub(crate) use rect_instances::RectTargetId;
 mod render;
 #[cfg(test)]
+mod resource_slot_tests;
+#[cfg(test)]
 mod runtime_isolation_tests;
 mod scene_frame;
 pub(crate) mod scene_helpers;

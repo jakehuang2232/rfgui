@@ -80,6 +80,7 @@ fn incremental_commit_applies_fragment_insert_child_creates_many() {
     let ctx = DescriptorContext {
         new_rsx_root: &new_root,
         old_rsx_root: None,
+        origin: Default::default(),
         inherited_style: &style,
         viewport_width: 800.0,
         viewport_height: 600.0,
@@ -131,6 +132,7 @@ fn incremental_commit_replace_node_with_fragment_expands_to_n_descriptors() {
     let ctx = DescriptorContext {
         new_rsx_root: &new_root,
         old_rsx_root: None,
+        origin: Default::default(),
         inherited_style: &style,
         viewport_width: 800.0,
         viewport_height: 600.0,

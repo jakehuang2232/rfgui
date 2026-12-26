@@ -1358,6 +1358,7 @@ impl Viewport {
                 // can identity-validate parent_path walks for
                 // InsertChild patches.
                 old_rsx_root: Some(previous_root),
+                origin: Default::default(),
                 inherited_style: &self.style,
                 viewport_width: self.logical_width,
                 viewport_height: self.logical_height,
@@ -1652,6 +1653,11 @@ impl Viewport {
         self.tick_gestures(flush_start);
         self.dispatch_scroll_events();
         self.run_undo_requests();
+        // A slot that comes or goes with this frame is there or gone in the
+        // tree this frame builds.
+        if self.resource_redraw.dirty() {
+            self.scene.node_arena.sync_registered_elements();
+        }
         let _state_frame = crate::ui::begin_state_frame();
         let build_start = Instant::now();
         let mut frontend = FrontendProfile {

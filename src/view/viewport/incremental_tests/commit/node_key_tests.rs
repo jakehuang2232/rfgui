@@ -171,6 +171,7 @@ fn incremental_commit_replace_node_rebuilds_child_preserves_parent_key() {
     let ctx = DescriptorContext {
         new_rsx_root: &new_root,
         old_rsx_root: None,
+        origin: Default::default(),
         inherited_style: &viewport_style,
         viewport_width: 800.0,
         viewport_height: 600.0,
@@ -241,6 +242,7 @@ fn incremental_commit_path_drift_identity_check_rejects_misaligned_walk() {
     let ctx = DescriptorContext {
         new_rsx_root: &new_root,
         old_rsx_root: Some(&old_root),
+        origin: Default::default(),
         inherited_style: &style,
         viewport_width: 800.0,
         viewport_height: 600.0,

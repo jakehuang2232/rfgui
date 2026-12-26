@@ -725,7 +725,8 @@ pub fn render_root(build: impl FnOnce() -> RsxNode) -> RsxNode {
 
 /// Top-down walker: invokes `vtable.render` for every `RsxNode::Component`
 /// and dissolves every `RsxNode::Provider` and `RsxNode::ErrorBoundary`, so
-/// the output holds only Element/Text/Fragment nodes.
+/// the output holds only Element/Text/Fragment nodes. That includes the nodes
+/// elements hold in their props.
 ///
 /// Each component render runs inside a `render_component` frame, so the
 /// walk must happen inside a [`build_scope`] (normally [`render_root`])
@@ -742,6 +743,7 @@ pub fn unwrap_components(node: RsxNode) -> RsxNode {
             // recursive call owns its Component Rcs uniquely and can move
             // their children out instead of cloning them.
             let inner = std::rc::Rc::make_mut(&mut element_rc);
+            prop_nodes::unwrap(inner);
             let old_children = std::mem::take(&mut inner.children);
             inner.children = old_children.into_iter().map(unwrap_components).collect();
             RsxNode::Element(element_rc)
@@ -1025,5 +1027,6 @@ impl From<GlobalKey> for RsxKey {
 }
 
 mod memo;
+mod prop_nodes;
 #[doc(hidden)]
 pub use memo::{MemoCompare, MemoCompareValue};

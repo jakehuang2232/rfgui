@@ -504,6 +504,21 @@ impl RsxNode {
         self
     }
 
+    /// Whether anything in here still has to render before it is host tags.
+    pub(crate) fn is_deferred(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Element(node) => {
+                node.children.iter().any(Self::is_deferred)
+                    || node.props.iter().any(
+                        |(_, value)| matches!(value, PropValue::Node(node) if node.is_deferred()),
+                    )
+            }
+            Self::Fragment(node) => node.children.iter().any(Self::is_deferred),
+            Self::Component(_) | Self::Provider(_) | Self::ErrorBoundary(_) => true,
+        }
+    }
+
     pub fn children(&self) -> Option<&[RsxNode]> {
         match self {
             Self::Element(node) => Some(&node.children),
@@ -602,6 +617,10 @@ pub enum PropValue {
     Shared(SharedPropValue),
     /// The `style` of a built-in host tag.
     Style(HostStyleProp),
+    /// A subtree the element shows in a place of its own, such as the
+    /// `loading` of an `<Image>`. The components in it render like those among
+    /// the children.
+    Node(RsxNode),
 }
 
 /// A host tag's `style` prop: the style its host applies, lowered when the
@@ -1275,6 +1294,15 @@ pub struct GlobalNodePath {
 }
 
 impl GlobalNodePath {
+    pub(crate) fn child(&self, token: u64) -> Self {
+        let mut local_path = self.local_path.clone();
+        local_path.push(token);
+        Self {
+            key: self.key,
+            local_path,
+        }
+    }
+
     pub fn key(&self) -> GlobalKey {
         self.key
     }
@@ -1301,17 +1329,26 @@ pub fn rendered_node_id_by_index_path(
     index_path: &[usize],
 ) -> Result<Option<u64>, String> {
     let (node, token_path, global_path) =
-        node_with_identity_context_by_index_path(root, index_path)?;
+        node_with_identity_context_by_index_path(root, TreeOrigin::default(), index_path)?;
     Ok(rendered_node_id(node, &token_path, global_path.as_ref()))
+}
+
+/// Where the root of a tree sits. The default is a tree of its own; a subtree
+/// kept in a prop continues the paths of the element that holds it.
+#[derive(Clone, Copy, Default)]
+pub struct TreeOrigin<'a> {
+    pub path: &'a [u64],
+    pub global_path: Option<&'a GlobalNodePath>,
 }
 
 pub(crate) fn node_with_identity_context_by_index_path<'a>(
     root: &'a RsxNode,
+    origin: TreeOrigin<'_>,
     index_path: &[usize],
 ) -> Result<(&'a RsxNode, Vec<u64>, Option<GlobalNodePath>), String> {
     let mut node = root;
-    let mut token_path = Vec::new();
-    let mut global_path = current_global_node_path(root, None);
+    let mut token_path = origin.path.to_vec();
+    let mut global_path = current_global_node_path(root, origin.global_path);
     for &index in index_path {
         (node, token_path, global_path) =
             ChildIdentities::new(node, token_path, global_path).child(index)?;
@@ -1341,9 +1378,13 @@ impl<'a> ChildIdentities<'a> {
         }
     }
 
-    pub(crate) fn by_index_path(root: &'a RsxNode, index_path: &[usize]) -> Result<Self, String> {
+    pub(crate) fn by_index_path(
+        root: &'a RsxNode,
+        origin: TreeOrigin<'_>,
+        index_path: &[usize],
+    ) -> Result<Self, String> {
         let (parent, token_path, global_path) =
-            node_with_identity_context_by_index_path(root, index_path)?;
+            node_with_identity_context_by_index_path(root, origin, index_path)?;
         Ok(Self::new(parent, token_path, global_path))
     }
 
@@ -1521,13 +1562,7 @@ pub fn child_global_node_path(
             local_path: Vec::new(),
         });
     }
-    let current = current?;
-    let mut local_path = current.local_path.clone();
-    local_path.push(token);
-    Some(GlobalNodePath {
-        key: current.key,
-        local_path,
-    })
+    current.map(|current| current.child(token))
 }
 
 pub fn next_identity_ordinal(

@@ -21,6 +21,9 @@ pub use element::*;
 pub use hit_test::{hit_test, hit_test_roots, hit_test_stacked};
 pub(crate) use hit_test::{hit_test_pointer_target, host_point_before_transform};
 pub use image::*;
+pub(crate) use resource_slot::{
+    RESOURCE_SLOTS_PROP, ResourceSlots, SlotSource, hidden_slot_roots, slot_tree, update_slot,
+};
 pub(crate) use style_consumer::ComputedStyleConsumer;
 pub use svg::*;
 pub use text::*;

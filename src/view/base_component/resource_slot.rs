@@ -1,140 +1,376 @@
 use rustc_hash::FxHashSet;
+use std::any::TypeId;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use super::{DirtyFlags, Element, ElementTrait};
+use super::{DirtyFlags, Element, ElementTrait, Image, Svg};
+use crate::ui::{
+    FromPropValue, GlobalNodePath, Observed, PropValue, RootedPatch, RsxElementNode, RsxNode,
+    TreeOrigin,
+};
+use crate::view::fiber_work::{
+    ApplyContext, DescriptorContext, PropApplyOutcome, UpdateFailure, apply_fiber_works,
+    translate_rooted_patches_all_or_nothing,
+};
+use crate::view::image_resource::{ImageSnapshot, acquire_image_resource, snapshot_image};
 use crate::view::node_arena::{NodeArena, NodeKey};
+use crate::view::renderer_adapter::{
+    commit_descriptor_tree, convert_slot_desc, slot_path, style_cascade_at_parent,
+};
+use crate::view::svg_resource::{
+    SvgDocumentSnapshot, acquire_svg_document, release_svg_document, snapshot_svg_document,
+};
+use crate::view::{ImageSource, SvgSource};
 
-/// Immutable inputs admitted for slot reuse. Unknown hosts, callbacks and shared
-/// mutable props deliberately keep the replacement path. Style is copied by value
-/// here; the global SharedPropValue equality contract stays pointer-based.
+/// Carries the [`ResourceSlots`] of an element to its host.
+pub(crate) const RESOURCE_SLOTS_PROP: &str = "resource_slots";
+
+/// What an `<Image>` or `<Svg>` shows, as far as it decides which slot does.
 #[derive(Clone, PartialEq)]
-pub(super) enum StaticSlotNode {
-    Text(crate::ui::RsxNodeIdentity, String),
-    Fragment(crate::ui::RsxNodeIdentity, Vec<Self>),
-    Host(
-        crate::ui::RsxNodeIdentity,
-        std::any::TypeId,
-        Vec<(&'static str, StaticSlotProp)>,
-        Vec<Self>,
-    ),
+pub(crate) enum SlotSource {
+    Image(Rc<ImageSource>),
+    Svg(Rc<SvgSource>),
 }
 
-#[derive(Clone, PartialEq)]
-pub(super) enum StaticSlotProp {
-    Value(crate::ui::PropValue),
-    Style(std::rc::Rc<crate::style::Style>),
-}
-
-impl StaticSlotNode {
-    pub(super) fn from_value(value: &crate::ui::PropValue) -> Option<Self> {
-        use crate::ui::FromPropValue;
-        Self::from_node(&crate::ui::RsxNode::from_prop_value(value.clone()).ok()?)
+impl SlotSource {
+    /// `None` for an element that decides nothing about the nodes in its props.
+    pub(crate) fn of(element: &RsxElementNode) -> Option<Self> {
+        let tag = element.tag_descriptor?.type_id;
+        let is_image = tag == TypeId::of::<crate::view::tags::Image>();
+        if !is_image && tag != TypeId::of::<crate::view::tags::Svg>() {
+            return None;
+        }
+        let source = element.props.iter().find(|(name, _)| *name == "source");
+        let Some((_, PropValue::Shared(source))) = source else {
+            return None;
+        };
+        if is_image {
+            source.value().downcast().ok().map(Self::Image)
+        } else {
+            source.value().downcast().ok().map(Self::Svg)
+        }
     }
 
-    fn from_node(node: &crate::ui::RsxNode) -> Option<Self> {
-        use crate::ui::{PropValue, RsxNode};
-        use crate::view::renderer_adapter::{as_element_style, as_text_style};
-        use std::any::TypeId;
-        match node {
-            RsxNode::Text(text) => Some(Self::Text(text.identity, text.content.clone())),
-            RsxNode::Fragment(f) => Some(Self::Fragment(
-                f.identity,
-                f.children
-                    .iter()
-                    .map(Self::from_node)
-                    .collect::<Option<_>>()?,
-            )),
-            RsxNode::Element(el) => {
-                let kind = el.tag_descriptor.as_ref()?.type_id;
-                let is_text = kind == TypeId::of::<crate::view::tags::Text>();
-                if !is_text && kind != TypeId::of::<crate::view::tags::Element>() {
-                    return None;
+    /// The slot a host starts with for this source.
+    fn first_slot(&self) -> ActiveSlot {
+        match self {
+            Self::Image(source) => {
+                let image = acquire_image_resource(source);
+                match snapshot_image(image.asset_id()) {
+                    Some(ImageSnapshot::Ready(_)) => ActiveSlot::None,
+                    Some(ImageSnapshot::Error(_)) => ActiveSlot::Error,
+                    Some(ImageSnapshot::Loading) | None => ActiveSlot::Loading,
                 }
-                let props = el
-                    .props
-                    .iter()
-                    .map(|(name, value)| {
-                        let prop = if *name == "style" {
-                            StaticSlotProp::Style(if is_text {
-                                as_text_style(value, name).ok()?
-                            } else {
-                                as_element_style(value, name).ok()?
-                            })
-                        } else {
-                            match value {
-                                PropValue::Bool(_)
-                                | PropValue::I64(_)
-                                | PropValue::F64(_)
-                                | PropValue::FontSize(_)
-                                | PropValue::String(_) => StaticSlotProp::Value(value.clone()),
-                                _ => return None,
-                            }
-                        };
-                        Some((*name, prop))
-                    })
-                    .collect::<Option<_>>()?;
-                Some(Self::Host(
-                    el.identity,
-                    kind,
-                    props,
-                    el.children
-                        .iter()
-                        .map(Self::from_node)
-                        .collect::<Option<_>>()?,
-                ))
             }
-            RsxNode::Component(_) | RsxNode::Provider(_) | RsxNode::ErrorBoundary(_) => None,
+            Self::Svg(source) => {
+                let document = acquire_svg_document(source);
+                let snapshot = snapshot_svg_document(document);
+                release_svg_document(document);
+                match snapshot {
+                    Some(SvgDocumentSnapshot::Error(_)) => ActiveSlot::Error,
+                    // A document that is ready has yet to be rasterized.
+                    _ => ActiveSlot::Loading,
+                }
+            }
         }
     }
 }
 
+/// Which slot shows, between the host that finds out and the render that puts
+/// components in it. The render that reads it runs again when it changes.
+pub(crate) struct ResourceSlots {
+    source: RefCell<SlotSource>,
+    active: Observed<ActiveSlot>,
+}
+
+impl PartialEq for ResourceSlots {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl ResourceSlots {
+    pub(crate) fn new(source: SlotSource) -> Self {
+        Self {
+            active: Observed::new(source.first_slot()),
+            source: RefCell::new(source),
+        }
+    }
+
+    /// The host takes over the source of this render before it next reports.
+    pub(crate) fn follow(&self, source: SlotSource) {
+        if *self.source.borrow() != source {
+            self.active.assume(source.first_slot());
+            self.source.replace(source);
+        }
+    }
+
+    pub(crate) fn shows(&self, name: &str) -> bool {
+        ActiveSlot::of_prop(name) == Some(self.active.get())
+    }
+
+    fn from_prop(value: &PropValue) -> Option<Rc<Self>> {
+        match value {
+            PropValue::Shared(shared) => shared.value().downcast().ok(),
+            _ => None,
+        }
+    }
+}
+
+/// What a host remembers of its slots besides their nodes.
 #[derive(Default)]
-pub(super) struct SlotInputs {
-    pub(super) path: Vec<u64>,
-    pub(super) global_path: Option<crate::ui::GlobalNodePath>,
-    pub(super) loading: Option<(
-        StaticSlotNode,
-        crate::view::renderer_adapter::StyleCascadeContext,
-    )>,
-    pub(super) error: Option<(
-        StaticSlotNode,
-        crate::view::renderer_adapter::StyleCascadeContext,
-    )>,
+pub(crate) struct SlotInputs {
+    path: Vec<u64>,
+    global_path: Option<GlobalNodePath>,
+    /// What the nodes in each slot were built from.
+    loading: Option<RsxNode>,
+    error: Option<RsxNode>,
+    /// Set when a slot holds components.
+    shown: Option<Rc<ResourceSlots>>,
 }
 
 impl SlotInputs {
-    pub(super) fn cold(
-        node: &crate::ui::RsxElementNode,
-        path: &[u64],
-        global_path: Option<crate::ui::GlobalNodePath>,
-        inherited: &crate::view::renderer_adapter::StyleCascadeContext,
-    ) -> Self {
-        let mut inputs = Self {
-            path: path.to_vec(),
+    pub(super) fn at(path: Vec<u64>, global_path: Option<GlobalNodePath>) -> Self {
+        Self {
+            path,
             global_path,
             ..Self::default()
-        };
+        }
+    }
+
+    pub(super) fn cold(
+        node: &RsxElementNode,
+        path: &[u64],
+        global_path: Option<GlobalNodePath>,
+    ) -> Self {
+        let mut inputs = Self::at(path.to_vec(), global_path);
         for (name, value) in node.props.iter() {
-            match *name {
-                "loading" => {
-                    inputs.loading =
-                        StaticSlotNode::from_value(value).map(|node| (node, inherited.clone()))
+            match value {
+                PropValue::Node(node) => {
+                    if let Some(slot) = ActiveSlot::of_prop(name) {
+                        inputs.set_tree(slot, Some(slot_tree(node.clone())));
+                    }
                 }
-                "error" => {
-                    inputs.error =
-                        StaticSlotNode::from_value(value).map(|node| (node, inherited.clone()))
-                }
+                _ if *name == RESOURCE_SLOTS_PROP => inputs.set_shown(Some(value)),
                 _ => {}
             }
         }
         inputs
     }
+
+    fn tree(&self, slot: ActiveSlot) -> Option<&RsxNode> {
+        match slot {
+            ActiveSlot::Loading => self.loading.as_ref(),
+            ActiveSlot::Error => self.error.as_ref(),
+            ActiveSlot::None => None,
+        }
+    }
+
+    pub(super) fn set_tree(&mut self, slot: ActiveSlot, tree: Option<RsxNode>) {
+        match slot {
+            ActiveSlot::Loading => self.loading = tree,
+            ActiveSlot::Error => self.error = tree,
+            ActiveSlot::None => {}
+        }
+    }
+
+    pub(super) fn set_shown(&mut self, value: Option<&PropValue>) {
+        self.shown = value.and_then(ResourceSlots::from_prop);
+    }
+
+    pub(super) fn report(&self, active: ActiveSlot) {
+        if let Some(shown) = &self.shown {
+            shown.active.set(active);
+        }
+    }
+}
+
+/// The content of a slot below a root that stands for its wrapper element, so
+/// that any two of them reconcile.
+pub(crate) fn slot_tree(content: RsxNode) -> RsxNode {
+    RsxNode::element("ResourceSlot").with_child(content)
+}
+
+/// A host with a `loading` and an `error` slot.
+pub(crate) trait SlotHost {
+    fn active_slot(&self) -> ActiveSlot;
+    /// The nodes in a slot, whether it shows or not.
+    fn slot_roots(&self, slot: ActiveSlot) -> &[NodeKey];
+    fn slot_inputs(&self) -> &SlotInputs;
+    fn slot_inputs_mut(&mut self) -> &mut SlotInputs;
+    fn replace_slot(
+        &mut self,
+        arena: &mut NodeArena,
+        owner: NodeKey,
+        slot: ActiveSlot,
+        roots: &[NodeKey],
+    ) -> Result<(), SlotReplacementError>;
+}
+
+/// Builds a slot of a host anew from its prop, or empties it without one.
+pub(super) fn apply_slot_prop(
+    host: &mut impl SlotHost,
+    arena: &mut NodeArena,
+    owner: NodeKey,
+    ctx: &ApplyContext<'_>,
+    name: &'static str,
+    value: Option<PropValue>,
+) -> PropApplyOutcome {
+    let Some(slot) = ActiveSlot::of_prop(name) else {
+        return PropApplyOutcome::UnknownProp;
+    };
+    let mut roots = Vec::new();
+    let mut tree = None;
+    if let Some(value) = value {
+        let Ok(content) = RsxNode::from_prop_value(value) else {
+            return PropApplyOutcome::DecodeFailed(name);
+        };
+        let inherited = style_cascade_at_parent(
+            arena,
+            owner,
+            ctx.viewport_style,
+            ctx.viewport_width,
+            ctx.viewport_height,
+        );
+        let next = slot_tree(content);
+        let inputs = host.slot_inputs();
+        let Ok(descriptor) = convert_slot_desc(
+            &next,
+            &inputs.path,
+            inputs.global_path.as_ref(),
+            &inherited,
+            name,
+        ) else {
+            return PropApplyOutcome::DecodeFailed(name);
+        };
+        roots.push(commit_descriptor_tree(arena, Some(owner), descriptor));
+        tree = Some(next);
+    }
+    if let Err(error) = host.replace_slot(arena, owner, slot, &roots) {
+        for root in roots {
+            arena.remove_subtree(root);
+        }
+        eprintln!("[resource slot] rejected invalid {name} replacement: {error:?}");
+        return PropApplyOutcome::RequiresColdRebuild(name);
+    }
+    host.slot_inputs_mut().set_tree(slot, tree);
+    PropApplyOutcome::Applied
+}
+
+fn slot_host(element: &dyn ElementTrait) -> Option<&dyn SlotHost> {
+    let element = element.as_any();
+    if let Some(image) = element.downcast_ref::<Image>() {
+        return Some(image);
+    }
+    element.downcast_ref::<Svg>().map(|svg| svg as _)
+}
+
+/// The nodes that a host keeps out of its children while their slot is hidden.
+pub(crate) fn hidden_slot_roots(element: &dyn ElementTrait) -> Vec<NodeKey> {
+    let Some(host) = slot_host(element) else {
+        return Vec::new();
+    };
+    [ActiveSlot::Loading, ActiveSlot::Error]
+        .into_iter()
+        .filter(|slot| *slot != host.active_slot())
+        .flat_map(|slot| host.slot_roots(slot).iter().copied())
+        .collect()
+}
+
+/// Brings the nodes in a slot in line with `content`, as reconciling does for
+/// children, so that what stays keeps its node. `false` when the slot has to
+/// be built anew instead.
+pub(crate) fn update_slot(
+    arena: &mut NodeArena,
+    ctx: ApplyContext<'_>,
+    owner: NodeKey,
+    name: &str,
+    content: &RsxNode,
+) -> Result<bool, UpdateFailure> {
+    let Some(slot) = ActiveSlot::of_prop(name) else {
+        return Ok(false);
+    };
+    let next = slot_tree(content.clone());
+    let works = {
+        let Some(node) = arena.get(owner) else {
+            return Ok(false);
+        };
+        let Some(host) = slot_host(&**node.element) else {
+            return Ok(false);
+        };
+        let inputs = host.slot_inputs();
+        let (Some(previous), &[root]) = (inputs.tree(slot), host.slot_roots(slot)) else {
+            return Ok(false);
+        };
+        let children = arena.children_of(owner);
+        let shows_nothing = host.active_slot() == ActiveSlot::None;
+        if children != node.element.children() || (shows_nothing && !children.is_empty()) {
+            return Ok(false);
+        }
+        let patches = crate::ui::reconcile(Some(previous), &next)
+            .into_iter()
+            .map(|patch| RootedPatch {
+                root_index: 0,
+                patch,
+            })
+            .collect();
+        let (path, global_path) = slot_path(name, &inputs.path, inputs.global_path.as_ref());
+        translate_rooted_patches_all_or_nothing(
+            patches,
+            arena.stable_id_index(),
+            arena,
+            &[root],
+            &[previous],
+            &[&next],
+            Some(&DescriptorContext {
+                new_rsx_root: &next,
+                old_rsx_root: Some(previous),
+                origin: TreeOrigin {
+                    path: &path,
+                    global_path: global_path.as_ref(),
+                },
+                inherited_style: ctx.viewport_style,
+                viewport_width: ctx.viewport_width,
+                viewport_height: ctx.viewport_height,
+            }),
+        )
+    };
+    let Some(works) = works.filter(|works| works.iter().all(|work| work.is_committable(arena)))
+    else {
+        return Ok(false);
+    };
+    apply_fiber_works(arena, ctx, works)?;
+    arena.with_element_taken_classified(owner, |element, _| {
+        let element = element.as_any_mut();
+        let inputs = if let Some(image) = element.downcast_mut::<Image>() {
+            image.slot_inputs_mut()
+        } else if let Some(svg) = element.downcast_mut::<Svg>() {
+            svg.slot_inputs_mut()
+        } else {
+            return ((), None);
+        };
+        inputs.set_tree(slot, Some(next));
+        ((), None)
+    });
+    Ok(true)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ActiveSlot {
+pub(crate) enum ActiveSlot {
     None,
     Loading,
     Error,
+}
+
+impl ActiveSlot {
+    /// The slot that a prop of the host fills.
+    pub(super) fn of_prop(name: &str) -> Option<Self> {
+        match name {
+            "loading" => Some(Self::Loading),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

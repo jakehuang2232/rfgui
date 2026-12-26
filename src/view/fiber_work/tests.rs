@@ -110,6 +110,7 @@ fn incremental_insert_children_preserves_full_root_identity_context() {
     let descriptor_context = DescriptorContext {
         new_rsx_root: &new_tree,
         old_rsx_root: Some(&old_tree),
+        origin: Default::default(),
         inherited_style: &style,
         viewport_width: 800.0,
         viewport_height: 600.0,
@@ -180,6 +181,7 @@ fn rooted_replace_root_replaces_one_root_and_keeps_siblings() {
     let descriptor_context = DescriptorContext {
         new_rsx_root: &new_tree,
         old_rsx_root: Some(&old_tree),
+        origin: Default::default(),
         inherited_style: &style,
         viewport_width: 800.0,
         viewport_height: 600.0,
@@ -263,6 +265,7 @@ fn rooted_replace_root_swaps_an_empty_fragment_root_and_keeps_siblings() {
             Some(&DescriptorContext {
                 new_rsx_root: new,
                 old_rsx_root: Some(old),
+                origin: Default::default(),
                 inherited_style: &style,
                 viewport_width: 800.0,
                 viewport_height: 600.0,
