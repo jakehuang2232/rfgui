@@ -201,3 +201,23 @@ fn inset_blur_shadow_is_auto_recordable() {
     assert!(prepared.is_inset());
     assert_eq!(prepared.params.blur_radius.to_bits(), 7.25_f32.to_bits());
 }
+
+#[test]
+fn an_outer_shadow_shrunk_to_nothing_leaves_the_rest_of_the_box() {
+    // The leaf is 80 by 40: the first loses its height, the second both.
+    let shadows = [-20.0, -60.0, -19.0].map(|spread| BoxShadow::new().blur(4.0).spread(spread));
+    let (arena, root, properties, generations) =
+        prepared_shadow_leaf(0x6d22, 1.0, shadows.to_vec(), true);
+    let artifact = whole_frame_artifact(&arena, &[root], &properties, &generations);
+    let [
+        PaintOp::PreparedShadow(shadow),
+        PaintOp::DrawRect(fill),
+        PaintOp::DrawRect(border),
+    ] = artifact.ops.as_slice()
+    else {
+        panic!("the last shadow, fill, border: {:?}", artifact.ops);
+    };
+    assert_eq!([shadow.shape.width, shadow.shape.height], [42.0, 2.0]);
+    assert_eq!(fill.mode, RectRenderMode::FillOnly);
+    assert_eq!(border.mode, RectRenderMode::BorderOnly);
+}

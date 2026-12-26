@@ -703,6 +703,11 @@ impl Element {
                     fragment.height + spread * 2.0,
                     shadow_radii.to_array(),
                 );
+                // As in CSS, a spread that shrinks the shadow to nothing
+                // leaves no shadow, whatever its blur.
+                if mesh.width <= 0.0 || mesh.height <= 0.0 {
+                    continue;
+                }
                 prepared.push(crate::view::paint::PreparedShadowOp::new(
                     mesh,
                     ShadowParams {
