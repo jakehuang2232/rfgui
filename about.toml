@@ -1,3 +1,6 @@
+# Test-only crates are not part of anything that ships.
+ignore-dev-dependencies = true
+
 accepted = [
     "MIT",
     "Apache-2.0",
@@ -10,3 +13,7 @@ accepted = [
     "Unicode-DFS-2016",
     "Unicode-3.0",
 ]
+
+# Only built for fuzzing (image -> ravif -> rav1e), but still in the graph.
+[libfuzzer-sys]
+accepted = ["MIT", "Apache-2.0", "NCSA"]

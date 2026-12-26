@@ -1,5 +1,5 @@
 //! `licenses.txt` comes from cargo-about with the repository's `about.hbs`:
-//! `cargo about generate about.hbs -o examples/bin/01_window/pages/licenses.txt`
+//! `cargo about generate --locked --workspace about.hbs -o examples/bin/01_window/pages/licenses.txt`
 
 use crate::rfgui::ui::{RsxNode, component, rsx};
 use crate::rfgui::view::Text;
