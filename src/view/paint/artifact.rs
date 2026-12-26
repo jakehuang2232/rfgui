@@ -517,6 +517,10 @@ impl PreparedShadowOp {
         })
     }
 
+    pub(crate) fn is_inset(&self) -> bool {
+        self.params.inset.is_some()
+    }
+
     pub(crate) fn frozen_identity(&self) -> PreparedShadowIdentity {
         self.identity.clone()
     }
@@ -526,7 +530,7 @@ impl PreparedShadowOp {
     /// past the shape, as the shadow module pads it, plus a pixel of rounding.
     pub(crate) fn ink_bounds(&self) -> Rect {
         let shape = self.shape;
-        if self.params.clip_to_geometry {
+        if self.is_inset() {
             return Rect {
                 x: shape.x,
                 y: shape.y,
@@ -542,6 +546,40 @@ impl PreparedShadowOp {
             height: shape.height + reach * 2.0,
         }
     }
+}
+
+/// A box's own ops in paint order: outer shadows go under its fill, inset ones
+/// over the fill and under the border. The order of the shadows among
+/// themselves stays, and outer ones already come first.
+pub(crate) fn box_paint_ops(
+    shadows: impl IntoIterator<Item = PreparedShadowOp>,
+    fill: Option<DrawRectOp>,
+    border: Option<DrawRectOp>,
+) -> Vec<PaintOp> {
+    let shadows = shadows.into_iter();
+    let mut ops = Vec::with_capacity(shadows.size_hint().0 + 2);
+    ops.extend(shadows.map(PaintOp::PreparedShadow));
+    let first_inset = |op: &PaintOp| matches!(op, PaintOp::PreparedShadow(op) if op.is_inset());
+    let inset = ops.iter().position(first_inset).unwrap_or(ops.len());
+    if let Some(fill) = fill {
+        ops.insert(inset, PaintOp::DrawRect(fill));
+    }
+    ops.extend(border.map(PaintOp::DrawRect));
+    ops
+}
+
+/// The shadows and the rects among a box's own ops, each in paint order.
+/// `None` when there is anything else.
+fn split_box_paint_ops(ops: &[PaintOp]) -> Option<(Vec<&PreparedShadowOp>, Vec<&DrawRectOp>)> {
+    let (mut shadows, mut rects) = (Vec::new(), Vec::new());
+    for op in ops {
+        match op {
+            PaintOp::PreparedShadow(shadow) => shadows.push(shadow),
+            PaintOp::DrawRect(rect) => rects.push(rect),
+            _ => return None,
+        }
+    }
+    Some((shadows, rects))
 }
 
 /// `bounds` grown to cover everything `shadows` paint. A chunk's bounds are
@@ -570,13 +608,31 @@ pub(crate) struct PreparedShadowIdentity {
     blur_radius_bits: u32,
     color_bits: [u32; 4],
     opacity_bits: u32,
-    clip_to_geometry: bool,
+    /// Spread, then the opening's four corner radii.
+    inset_bits: Option<[u32; 5]>,
     /// Spread, then the caster's four corner radii.
     caster_bits: Option<[u32; 5]>,
 }
 
 impl PreparedShadowIdentity {
+    pub(crate) fn is_inset(&self) -> bool {
+        self.inset_bits.is_some()
+    }
+
     fn from_parts(shape: &ShadowShape, params: ShadowParams) -> Option<Self> {
+        let caster = params.caster.map(|caster| (caster.spread, caster.radii));
+        let inset = params.inset.map(|inset| (inset.spread, inset.radii));
+        let is_invalid = |edge: Option<(f32, [f32; 4])>| {
+            edge.is_some_and(|(spread, radii)| {
+                !spread.is_finite()
+                    || radii
+                        .iter()
+                        .any(|radius| !radius.is_finite() || *radius < 0.0)
+            })
+        };
+        let bits = |edge: Option<(f32, [f32; 4])>| {
+            edge.map(|(spread, [tl, tr, br, bl])| [spread, tl, tr, br, bl].map(f32::to_bits))
+        };
         if !shape.is_valid()
             || !params.offset_x.is_finite()
             || !params.offset_y.is_finite()
@@ -588,13 +644,8 @@ impl PreparedShadowIdentity {
                 .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
             || !params.opacity.is_finite()
             || !(0.0..=1.0).contains(&params.opacity)
-            || params.caster.is_some_and(|caster| {
-                !caster.spread.is_finite()
-                    || caster
-                        .radii
-                        .iter()
-                        .any(|radius| !radius.is_finite() || *radius < 0.0)
-            })
+            || is_invalid(caster)
+            || is_invalid(inset)
         {
             return None;
         }
@@ -606,11 +657,8 @@ impl PreparedShadowIdentity {
             blur_radius_bits: params.blur_radius.to_bits(),
             color_bits: params.color.map(f32::to_bits),
             opacity_bits: params.opacity.to_bits(),
-            clip_to_geometry: params.clip_to_geometry,
-            caster_bits: params.caster.map(|caster| {
-                let [tl, tr, br, bl] = caster.radii;
-                [caster.spread, tl, tr, br, bl].map(f32::to_bits)
-            }),
+            inset_bits: bits(inset),
+            caster_bits: bits(caster),
         })
     }
 }
@@ -1152,14 +1200,16 @@ impl PaintPayloadIdentity {
         match self {
             Self::PreparedRects(rects) => are_rects(rects, ops),
             Self::PreparedShadows(shadows, rects) => {
-                let Some((outer, decoration)) = ops.split_at_checked(shadows.len()) else {
-                    return false;
-                };
-                let is_same = |(shadow, op): (&PreparedShadowIdentity, &PaintOp)| match op {
-                    PaintOp::PreparedShadow(op) => op.identity == *shadow,
+                let (mut shadows, mut rects) = (shadows.iter(), rects.iter());
+                let is_same = |op: &PaintOp| match op {
+                    PaintOp::PreparedShadow(op) => shadows.next() == Some(&op.identity),
+                    PaintOp::DrawRect(op) => {
+                        let identity = PreparedDrawRectIdentity::from_op(op);
+                        identity.is_some() && rects.next() == identity.as_ref()
+                    }
                     _ => false,
                 };
-                shadows.iter().zip(outer).all(is_same) && are_rects(rects, decoration)
+                ops.iter().all(is_same) && shadows.next().is_none() && rects.next().is_none()
             }
             Self::PreparedTexts(texts) => {
                 let is_same = |(text, op): (&PreparedTextIdentity, &PaintOp)| match op {
@@ -1215,19 +1265,11 @@ impl PaintPayloadIdentity {
                 })?
             }
             Self::PreparedShadows(expected_shadows, expected_rects) => {
-                let (shadows, rects) = ops.split_at(expected_shadows.len());
-                if rects.len() != expected_rects.len() {
+                let (shadows, rects) = split_box_paint_ops(ops)?;
+                if shadows.len() != expected_shadows.len() || rects.len() != expected_rects.len() {
                     return None;
                 }
-                let shadows = collect_shared(shadows.iter().map(|op| match op {
-                    PaintOp::PreparedShadow(shadow) => Some(shadow.frozen_identity()),
-                    _ => None,
-                }))?;
-                let rects = collect_shared(rects.iter().map(|op| match op {
-                    PaintOp::DrawRect(rect) => PreparedDrawRectIdentity::from_op(rect),
-                    _ => None,
-                }))?;
-                Some(Self::PreparedShadows(shadows, rects))
+                Self::prepared_shadows_with_decoration(shadows, rects)
             }
             Self::PreparedTexts(expected) => {
                 let texts = ops
@@ -1240,91 +1282,55 @@ impl PaintPayloadIdentity {
                 (texts.len() == expected.len()).then(|| Self::prepared_texts(texts))
             }
             Self::InlineIfcDecorations(expected_shadows, expected_decorations) => {
-                let (shadows, decorations) = ops.split_at(expected_shadows.len());
-                let shadows = shadows
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::PreparedShadow(shadow) => Some(shadow),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let decorations = decorations
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::PreparedInlineIfcDecoration(decoration) => {
-                            Some(decoration.as_ref())
-                        }
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                (decorations.len() == expected_decorations.len())
-                    .then(|| Self::inline_ifc_decorations_with_shadows(shadows, decorations))
+                let (mut shadows, mut decorations) = (Vec::new(), Vec::new());
+                for op in ops {
+                    match op {
+                        PaintOp::PreparedShadow(shadow) => shadows.push(shadow),
+                        PaintOp::PreparedInlineIfcDecoration(op) => decorations.push(op.as_ref()),
+                        _ => return None,
+                    }
+                }
+                (shadows.len() == expected_shadows.len()
+                    && decorations.len() == expected_decorations.len())
+                .then(|| Self::inline_ifc_decorations_with_shadows(shadows, decorations))
             }
             Self::Image(_, expected_rects) | Self::ImageWithShadows(_, _, expected_rects) => {
-                let (image, prefix) = ops.split_last()?;
-                let PaintOp::PreparedImage(image) = image else {
+                let (PaintOp::PreparedImage(image), prefix) = ops.split_last()? else {
                     return None;
                 };
                 let shadow_count = match self {
                     Self::ImageWithShadows(_, shadows, _) => shadows.len(),
-                    Self::Image(_, _) => 0,
-                    _ => unreachable!(),
+                    _ => 0,
                 };
-                let (shadows, rects) = prefix.split_at(shadow_count);
-                let shadows = shadows
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::PreparedShadow(shadow) => Some(shadow),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let rects = rects
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::DrawRect(rect) => Some(rect),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                (rects.len() == expected_rects.len()).then(|| {
-                    Self::image_with_shadows_and_decoration(
-                        PreparedImageIdentity::from_op(image),
-                        shadows,
-                        rects,
-                    )
-                })?
+                let (shadows, rects) = split_box_paint_ops(prefix)?;
+                (shadows.len() == shadow_count && rects.len() == expected_rects.len()).then(
+                    || {
+                        Self::image_with_shadows_and_decoration(
+                            PreparedImageIdentity::from_op(image),
+                            shadows,
+                            rects,
+                        )
+                    },
+                )?
             }
             Self::Svg(_, expected_rects) | Self::SvgWithShadows(_, _, expected_rects) => {
-                let (svg, prefix) = ops.split_last()?;
-                let PaintOp::PreparedSvg(svg) = svg else {
+                let (PaintOp::PreparedSvg(svg), prefix) = ops.split_last()? else {
                     return None;
                 };
                 let shadow_count = match self {
                     Self::SvgWithShadows(_, shadows, _) => shadows.len(),
-                    Self::Svg(_, _) => 0,
-                    _ => unreachable!(),
+                    _ => 0,
                 };
-                let (shadows, rects) = prefix.split_at(shadow_count);
-                let shadows = shadows
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::PreparedShadow(shadow) => Some(shadow),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                let rects = rects
-                    .iter()
-                    .map(|op| match op {
-                        PaintOp::DrawRect(rect) => Some(rect),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                (rects.len() == expected_rects.len()).then(|| {
-                    Self::svg_with_shadows_and_decoration(
-                        PreparedSvgIdentity::from_op(svg)?,
-                        shadows,
-                        rects,
-                    )
-                })?
+                let (shadows, rects) = split_box_paint_ops(prefix)?;
+                (shadows.len() == shadow_count && rects.len() == expected_rects.len()).then(
+                    || {
+                        Self::svg_with_shadows_and_decoration(
+                            PreparedSvgIdentity::from_op(svg)?,
+                            shadows,
+                            rects,
+                        )
+                    },
+                )?
             }
         }
     }

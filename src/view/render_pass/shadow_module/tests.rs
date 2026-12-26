@@ -155,24 +155,29 @@ fn shadows_sharing_a_template_declare_and_produce_it_once() {
 #[test]
 fn blur_and_inset_decide_what_a_template_takes() {
     use crate::view::frame_graph::FrameGraph;
-    for (blur_radius, clip_to_geometry, fills, blurs) in [
-        (0.0005, false, 1, 0),
-        (8.5, false, 1, 2),
-        // The shape itself masks an inset shadow.
-        (7.25, true, 2, 2),
+    let inset = |spread| super::ShadowInset {
+        spread,
+        radii: [0.0; 4],
+    };
+    for (blur_radius, inset, fills, blurs) in [
+        (0.0005, None, 1, 0),
+        (8.5, None, 1, 2),
+        (7.25, Some(inset(4.0)), 1, 2),
+        // An opening closed by its spread has no edge to blur.
+        (7.25, Some(inset(100.0)), 1, 0),
     ] {
         let mut graph = FrameGraph::new();
         let mut spec = spec(20.0);
         spec.scale_factor = 1.0;
         spec.params.blur_radius = blur_radius;
-        spec.params.clip_to_geometry = clip_to_geometry;
+        spec.params.inset = inset;
         assert!(super::build_shadow_module(&mut graph, spec));
         let names = pass_names(&graph);
         let count = |name| names.iter().filter(|&&other| other == name).count();
         assert_eq!(
             (count("ShadowFillPass"), count("BlurStagePass")),
             (fills, blurs),
-            "{blur_radius} {clip_to_geometry}: {names:?}"
+            "{blur_radius} {inset:?}: {names:?}"
         );
     }
 }

@@ -61,34 +61,35 @@ pub struct TextureCompositeParams {
     pub source_is_premultiplied: bool,
     pub opacity: f32,
     pub scissor_rect: Option<[u32; 4]>,
-    /// Reads the source (and mask) as stretched nine-patch templates
-    /// instead of sampling them over `uv_bounds`.
+    /// Reads the source as a stretched nine-patch template instead of
+    /// sampling it over `uv_bounds`. Such a composite takes no mask.
     pub nine_patch: Option<NinePatchComposite>,
 }
 
-/// Texel lookup for a nine-patch template covering `bounds`. Along each axis
-/// a destination layer pixel `p` reads template texel `p` below `split`, the
-/// constant texel `split` for `stretch` pixels, and `p - stretch` after that.
-/// The source alpha is coverage; the output is `tint * coverage`.
+/// Texel lookup for a nine-patch template in `bounds`. Along each axis a
+/// pixel `p` from the template's origin reads template texel `p` below
+/// `split`, the constant texel `split` for `stretch` pixels, and `p - stretch`
+/// after that. The source alpha is coverage, and there is none outside the
+/// template; the output is `tint * coverage`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NinePatchComposite {
     pub split: [u32; 2],
     pub stretch: [u32; 2],
-    pub mask_split: [u32; 2],
-    pub mask_stretch: [u32; 2],
-    /// Mask layer origin relative to the source layer origin, in pixels.
-    pub mask_offset: [i32; 2],
+    /// The template's origin from that of `bounds`, in pixels.
+    pub offset: [i32; 2],
     /// Premultiplied color applied to the coverage.
     pub tint: [f32; 4],
-    /// A rounded rect the coverage is removed from.
-    pub knockout: Option<NinePatchKnockout>,
+    /// Draws what the template leaves uncovered, inside `clip` instead of
+    /// outside it.
+    pub inset: bool,
+    pub clip: Option<NinePatchBox>,
 }
 
 /// A rounded rect relative to the layer origin, in pixels: x, y, width and
 /// height, then the top-left, top-right, bottom-right and bottom-left radii.
 /// Its edge is antialiased as a box's own edge is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct NinePatchKnockout {
+pub struct NinePatchBox {
     pub rect: [f32; 4],
     pub radii: [f32; 4],
 }
@@ -167,15 +168,13 @@ pub(crate) struct TextureCompositeUniform {
     nine_patch: f32,
     /// Layer origin in target pixels, then split.
     nine_patch_origin_split: [f32; 4],
-    /// Stretch, then mask split.
-    nine_patch_stretch_mask_split: [f32; 4],
-    /// Mask stretch, then mask offset.
-    nine_patch_mask_stretch_offset: [f32; 4],
+    /// Stretch, then the template's origin from the layer's.
+    nine_patch_stretch_offset: [f32; 4],
     tint: [f32; 4],
-    /// Knockout corners from the layer origin, in pixels: left, top, right,
-    /// bottom. Empty without a knockout.
-    nine_patch_knockout_rect: [f32; 4],
-    nine_patch_knockout_radii: [f32; 4],
+    /// The clip's corners from the layer origin, in pixels: left, top, right,
+    /// bottom. Empty without a clip.
+    nine_patch_box_rect: [f32; 4],
+    nine_patch_box_radii: [f32; 4],
 }
 
 /// One composite's uniform in the frame's uniform stream, padded to 256
@@ -184,7 +183,7 @@ pub(crate) struct TextureCompositeUniform {
 #[repr(C)]
 pub(crate) struct TextureCompositeDrawUniform {
     params: TextureCompositeUniform,
-    _pad: [f32; 36],
+    _pad: [f32; 40],
 }
 
 const _: () = assert!(std::mem::size_of::<TextureCompositeDrawUniform>() == 256);
@@ -197,40 +196,28 @@ impl TextureCompositeUniform {
     fn new(params: &TextureCompositeParams, layer_origin: [f32; 2]) -> Self {
         let flag = |value: bool| if value { 1.0 } else { 0.0 };
         let nine_patch = params.nine_patch.unwrap_or_default();
-        let pair = |value: [u32; 2]| value.map(|v| v as f32);
-        let [split, stretch, mask_split, mask_stretch] = [
-            nine_patch.split,
-            nine_patch.stretch,
-            nine_patch.mask_split,
-            nine_patch.mask_stretch,
-        ]
-        .map(pair);
-        let mask_offset = nine_patch.mask_offset.map(|v| v as f32);
-        let knockout = nine_patch.knockout.unwrap_or_default();
-        let [x, y, width, height] = knockout.rect;
+        let split = nine_patch.split.map(|v| v as f32);
+        let stretch = nine_patch.stretch.map(|v| v as f32);
+        let offset = nine_patch.offset.map(|v| v as f32);
+        let clip = nine_patch.clip.unwrap_or_default();
+        let [x, y, width, height] = clip.rect;
         Self {
             use_mask: flag(params.use_mask),
             source_is_premultiplied: flag(params.source_is_premultiplied),
             opacity: params.opacity.clamp(0.0, 1.0),
-            nine_patch: flag(params.nine_patch.is_some()),
+            nine_patch: flag(params.nine_patch.is_some()) + flag(nine_patch.inset),
             nine_patch_origin_split: [layer_origin[0], layer_origin[1], split[0], split[1]],
-            nine_patch_stretch_mask_split: [stretch[0], stretch[1], mask_split[0], mask_split[1]],
-            nine_patch_mask_stretch_offset: [
-                mask_stretch[0],
-                mask_stretch[1],
-                mask_offset[0],
-                mask_offset[1],
-            ],
+            nine_patch_stretch_offset: [stretch[0], stretch[1], offset[0], offset[1]],
             tint: nine_patch.tint,
-            nine_patch_knockout_rect: [x, y, x + width, y + height],
-            nine_patch_knockout_radii: knockout.radii,
+            nine_patch_box_rect: [x, y, x + width, y + height],
+            nine_patch_box_radii: clip.radii,
         }
     }
 
     fn padded(self) -> TextureCompositeDrawUniform {
         TextureCompositeDrawUniform {
             params: self,
-            _pad: [0.0; 36],
+            _pad: [0.0; 40],
         }
     }
 }

@@ -198,6 +198,6 @@ fn inset_blur_shadow_is_auto_recordable() {
             _ => None,
         })
         .expect("inset blur shadow must be frozen into the artifact");
-    assert!(prepared.params.clip_to_geometry);
+    assert!(prepared.is_inset());
     assert_eq!(prepared.params.blur_radius.to_bits(), 7.25_f32.to_bits());
 }

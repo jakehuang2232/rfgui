@@ -88,46 +88,41 @@ fn wrapping_inline_span_shadows_preserve_fragment_order() {
     assert_eq!(artifact.chunks[0].owner, span_key);
     assert_eq!(artifact.chunks[1].owner, text_key);
     let span_ops = &artifact.ops[artifact.chunks[0].op_range.clone()];
-    let shadow_count = fragment_count * 2;
+    let (outer, rest) = span_ops.split_at(fragment_count);
+    // Each fragment is complete before the next one, which may overlap it.
+    let (decorations, inset): (Vec<_>, Vec<_>) =
+        rest.chunks(2).map(|pair| (&pair[0], &pair[1])).unzip();
     assert!(
-        span_ops[..shadow_count]
-            .iter()
-            .all(|op| matches!(op, PaintOp::PreparedShadow(_)))
-    );
-    assert!(
-        span_ops[shadow_count..]
+        decorations
             .iter()
             .all(|op| matches!(op, PaintOp::PreparedInlineIfcDecoration(_)))
     );
-    for (fragment, pair) in fragments
-        .iter()
-        .zip(span_ops[..shadow_count].chunks_exact(2))
-    {
-        for op in pair {
+    let outer = outer.iter().collect::<Vec<_>>();
+    // An outer shadow is a spread larger than its fragment. An inset one
+    // falls within the border, whose start is only on the first fragment.
+    for (ops, is_inset) in [(outer, false), (inset, true)] {
+        assert_eq!(ops.len(), fragment_count);
+        for (index, (fragment, op)) in fragments.iter().zip(ops).enumerate() {
             let PaintOp::PreparedShadow(shadow) = op else {
-                unreachable!()
+                panic!("a shadow: {op:?}");
             };
-            let min_x = shadow.shape.x;
-            let min_y = shadow.shape.y;
+            assert_eq!(shadow.is_inset(), is_inset);
+            let within = match (is_inset, index) {
+                (false, _) => [-1.25, -1.25],
+                (true, 0) => [2.0, 2.0],
+                (true, _) => [0.0, 2.0],
+            };
+            let expected = [
+                fragment.x + within[0] + shadow_recording_offset[0],
+                fragment.y + within[1] + shadow_recording_offset[1],
+            ];
             assert!(
-                (min_x - (fragment.x - 1.25 + shadow_recording_offset[0])).abs() < 0.001,
-                "shadow min_x={min_x}, expected={}, fragment={fragment:?}",
-                fragment.x - 1.25 + shadow_recording_offset[0]
-            );
-            assert!(
-                (min_y - (fragment.y - 1.25 + shadow_recording_offset[1])).abs() < 0.001,
-                "shadow min_y={min_y}, expected={}, fragment={fragment:?}",
-                fragment.y - 1.25 + shadow_recording_offset[1]
+                (shadow.shape.x - expected[0]).abs() < 0.001
+                    && (shadow.shape.y - expected[1]).abs() < 0.001,
+                "{:?}, expected {expected:?}, fragment {fragment:?}",
+                shadow.shape
             );
         }
-        let PaintOp::PreparedShadow(outer) = &pair[0] else {
-            unreachable!()
-        };
-        let PaintOp::PreparedShadow(inset) = &pair[1] else {
-            unreachable!()
-        };
-        assert!(!outer.params.clip_to_geometry);
-        assert!(inset.params.clip_to_geometry);
     }
 }
 

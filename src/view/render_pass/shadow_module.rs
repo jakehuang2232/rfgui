@@ -12,8 +12,8 @@ use crate::view::render_pass::composite_layer_pass::LayerIn;
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{GraphicsPassContext, render_target_ref};
 use crate::view::render_pass::texture_composite_pass::{
-    NinePatchComposite, NinePatchKnockout, TextureCompositeInput, TextureCompositeMaskIn,
-    TextureCompositeOutput, TextureCompositeParams, TextureCompositePass, TextureCompositeSourceIn,
+    NinePatchBox, NinePatchComposite, TextureCompositeInput, TextureCompositeOutput,
+    TextureCompositeParams, TextureCompositePass, TextureCompositeSourceIn,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -360,8 +360,8 @@ pub struct ShadowParams {
     pub blur_radius: f32,
     pub color: [f32; 4],
     pub opacity: f32,
-    /// Show the shadow only inside the unshifted shape.
-    pub clip_to_geometry: bool,
+    /// Cast the shadow inward from the edge of the shape.
+    pub inset: Option<ShadowInset>,
     /// Hide the shadow inside the box that casts it.
     pub caster: Option<ShadowCaster>,
 }
@@ -374,7 +374,7 @@ impl Default for ShadowParams {
             blur_radius: 0.0,
             color: [0.0, 0.0, 0.0, 1.0],
             opacity: 1.0,
-            clip_to_geometry: false,
+            inset: None,
             caster: None,
         }
     }
@@ -386,6 +386,15 @@ impl Default for ShadowParams {
 /// background does not show its own shadow through it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowCaster {
+    pub spread: f32,
+    pub radii: [f32; 4],
+}
+
+/// The opening an inset shadow leaves in its shape, `spread` smaller than the
+/// shape on each side and with corner radii of its own. The shadow covers what
+/// of the shape is outside the opening, which moves by the shadow's offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowInset {
     pub spread: f32,
     pub radii: [f32; 4],
 }
@@ -545,67 +554,98 @@ fn shadow_composite(
     if !spec.shape.is_valid() {
         return None;
     }
-    let shadow_shape = spec
-        .shape
-        .translated(spec.params.offset_x, spec.params.offset_y)
-        .scaled(scale);
-    let shadow = TemplatePlan::new(shadow_shape, spec.params.blur_radius.max(0.0) * scale)?;
-    // The caster's box from the layer's top-left, in physical pixels.
-    let knockout = spec.params.caster.map(|caster| {
-        let shape = spec.shape;
-        NinePatchKnockout {
-            rect: [
-                (shape.x + caster.spread) * scale - shadow.x.origin as f32,
-                (shape.y + caster.spread) * scale - shadow.y.origin as f32,
-                (shape.width - caster.spread * 2.0).max(0.0) * scale,
-                (shape.height - caster.spread * 2.0).max(0.0) * scale,
-            ],
-            radii: caster.radii.map(|radius| radius * scale),
+    let blur = spec.params.blur_radius.max(0.0) * scale;
+    let shape = spec.shape.scaled(scale);
+    let offset = [spec.params.offset_x, spec.params.offset_y].map(|offset| offset * scale);
+    let alpha = (spec.params.color[3] * spec.params.opacity).clamp(0.0, 1.0);
+    let [r, g, b, _] = spec.params.color;
+    let tint = [r * alpha, g * alpha, b * alpha, alpha];
+    let (shadow, origin, size, nine_patch) = match spec.params.inset {
+        None => {
+            let shadow = TemplatePlan::new(shape.translated(offset[0], offset[1]), blur)?;
+            // The caster's box from the layer's top-left, in physical pixels.
+            let clip = spec.params.caster.map(|caster| NinePatchBox {
+                rect: [
+                    shape.x + caster.spread * scale - shadow.x.origin as f32,
+                    shape.y + caster.spread * scale - shadow.y.origin as f32,
+                    (shape.width - caster.spread * scale * 2.0).max(0.0),
+                    (shape.height - caster.spread * scale * 2.0).max(0.0),
+                ],
+                radii: caster.radii.map(|radius| radius * scale),
+            });
+            let nine_patch = NinePatchComposite {
+                clip,
+                ..Default::default()
+            };
+            let origin = [shadow.x.origin, shadow.y.origin];
+            (shadow, origin, [shadow.x.layer, shadow.y.layer], nine_patch)
         }
-    });
-    let mask = if spec.params.clip_to_geometry {
-        Some(TemplatePlan::new(spec.shape.scaled(scale), 0.0)?)
-    } else {
-        None
+        Some(inset) => {
+            let origin = [shape.x.floor(), shape.y.floor()];
+            let size = [
+                (shape.x + shape.width).ceil() - origin[0],
+                (shape.y + shape.height).ceil() - origin[1],
+            ];
+            let spread = inset.spread * scale;
+            let opening = ShadowShape::rounded_rect_with_radii(
+                shape.x + spread + offset[0],
+                shape.y + spread + offset[1],
+                shape.width - spread * 2.0,
+                shape.height - spread * 2.0,
+                inset.radii.map(|radius| radius * scale),
+            );
+            let shadow = if opening.is_valid() {
+                TemplatePlan::new(opening, blur)?
+            } else {
+                // Closed: a template past the layer's end leaves all of the
+                // layer uncovered.
+                let [x, y] = [origin[0] + size[0], origin[1] + size[1]];
+                TemplatePlan::new(ShadowShape::rounded_rect(x, y, 1.0, 1.0, 0.0), 0.0)?
+            };
+            let origin = origin.map(|origin| origin as i64);
+            let nine_patch = NinePatchComposite {
+                offset: [
+                    i32::try_from(shadow.x.origin - origin[0]).ok()?,
+                    i32::try_from(shadow.y.origin - origin[1]).ok()?,
+                ],
+                inset: true,
+                clip: Some(NinePatchBox {
+                    rect: [
+                        shape.x - origin[0] as f32,
+                        shape.y - origin[1] as f32,
+                        shape.width,
+                        shape.height,
+                    ],
+                    radii: shape.radii,
+                }),
+                ..Default::default()
+            };
+            (shadow, origin, size.map(|size| size as u32), nine_patch)
+        }
     };
 
     let source = shadow.ensure(graph, spec.pass_context, placement);
-    let mask_source = mask.map(|mask| mask.ensure(graph, spec.pass_context, placement));
-    let alpha = (spec.params.color[3] * spec.params.opacity).clamp(0.0, 1.0);
-    let [r, g, b, _] = spec.params.color;
-    let offset = |mask: i64, source: i64| i32::try_from(mask - source).unwrap_or(0);
     Some(TextureCompositePass::new(
         TextureCompositeParams {
             bounds: [
-                shadow.x.origin as f32 / scale,
-                shadow.y.origin as f32 / scale,
-                shadow.x.layer as f32 / scale,
-                shadow.y.layer as f32 / scale,
+                origin[0] as f32 / scale,
+                origin[1] as f32 / scale,
+                size[0] as f32 / scale,
+                size[1] as f32 / scale,
             ],
-            use_mask: mask.is_some(),
             source_is_premultiplied: true,
             opacity: 1.0,
             nine_patch: Some(NinePatchComposite {
                 split: [shadow.x.split, shadow.y.split],
                 stretch: [shadow.x.stretch, shadow.y.stretch],
-                mask_split: mask.map_or([0; 2], |mask| [mask.x.split, mask.y.split]),
-                mask_stretch: mask.map_or([0; 2], |mask| [mask.x.stretch, mask.y.stretch]),
-                mask_offset: mask.map_or([0; 2], |mask| {
-                    [
-                        offset(mask.x.origin, shadow.x.origin),
-                        offset(mask.y.origin, shadow.y.origin),
-                    ]
-                }),
-                tint: [r * alpha, g * alpha, b * alpha, alpha],
-                knockout,
+                tint,
+                ..nine_patch
             }),
             ..Default::default()
         },
         TextureCompositeInput::from_render_target(
             TextureCompositeSourceIn::with_handle(source),
-            mask_source
-                .map(TextureCompositeMaskIn::with_handle)
-                .unwrap_or_default(),
+            Default::default(),
             spec.pass_context,
         ),
         TextureCompositeOutput {

@@ -11,7 +11,8 @@ use std::sync::Arc;
 pub(super) struct NativeSelfPaintInputs {
     decoration: SelfDecorationPaintOps,
     shadow_rects: Vec<[u32; 4]>,
-    shadow_radii: [u32; 4],
+    /// The border's widths and radii.
+    shadow_border: [[u32; 4]; 2],
     shadow_params: Vec<([u32; 8], bool)>,
     shadow_enabled: bool,
     shadows: Arc<[PreparedShadowOp]>,
@@ -33,6 +34,14 @@ fn shadow_params(shadow: &BoxShadow) -> ([u32; 8], bool) {
         .map(f32::to_bits),
         shadow.inset,
     )
+}
+fn shadow_border(element: &Element) -> [[u32; 4]; 2] {
+    let widths = &element.border_widths;
+    [
+        [widths.left, widths.right, widths.top, widths.bottom],
+        element.border_radii.to_array(),
+    ]
+    .map(|side| side.map(f32::to_bits))
 }
 fn shadow_rects(element: &Element) -> impl Iterator<Item = [u32; 4]> + '_ {
     let fragmented =
@@ -126,7 +135,7 @@ impl NativeSelfPaintInputs {
         self.shadow_enabled
             && element.core.should_paint
             && !element.features.box_shadows.is_empty()
-            && self.shadow_radii == element.border_radii.to_array().map(f32::to_bits)
+            && self.shadow_border == shadow_border(element)
             && self.shadow_rects.iter().copied().eq(shadow_rects(element))
             && self
                 .shadow_params
@@ -136,7 +145,7 @@ impl NativeSelfPaintInputs {
     }
 }
 impl Element {
-    pub(super) fn replay_prepared_outer_shadow_ops(&self) -> Option<Vec<PreparedShadowOp>> {
+    pub(super) fn replay_prepared_shadow_ops(&self) -> Option<Vec<PreparedShadowOp>> {
         let memo = self.paint_recording_inputs.borrow();
         let entry = memo
             .as_ref()
@@ -150,14 +159,14 @@ impl Element {
     ) -> Option<PreparedSelfPaintRecord> {
         let decoration = self.self_decoration_paint_ops([0.0, 0.0]);
         let enabled = self.core.should_paint && !self.features.box_shadows.is_empty();
-        let radii = self.border_radii.to_array().map(f32::to_bits);
+        let border = shadow_border(self);
         let memo = self.paint_recording_inputs.borrow();
         if let Some(old) = memo.as_ref().filter(|old| {
             rect_eq(&old.decoration.fill, &decoration.fill)
                 && rect_eq(&old.decoration.border, &decoration.border)
                 && old.shadow_enabled == enabled
                 && (!enabled
-                    || (old.shadow_radii == radii
+                    || (old.shadow_border == border
                         && old.shadow_rects.iter().copied().eq(shadow_rects(self))
                         && old
                             .shadow_params
@@ -175,10 +184,10 @@ impl Element {
             });
         }
         drop(memo);
-        let shadows: Arc<[PreparedShadowOp]> = self.prepared_outer_shadow_ops()?.into();
+        let shadows: Arc<[PreparedShadowOp]> = self.prepared_shadow_ops()?.into();
         let payload = PaintPayloadIdentity::prepared_shadows_with_decoration(
             shadows.iter(),
-            decoration.fill.iter().chain(&decoration.border),
+            decoration.iter(),
         )?;
         let inputs = NativeSelfPaintInputs {
             decoration: decoration.clone(),
@@ -187,7 +196,7 @@ impl Element {
             } else {
                 Vec::new()
             },
-            shadow_radii: radii,
+            shadow_border: border,
             shadow_params: if enabled {
                 self.features
                     .box_shadows

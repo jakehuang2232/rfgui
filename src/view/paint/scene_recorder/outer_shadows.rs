@@ -102,12 +102,15 @@ impl SceneRecorder {
             return None;
         };
         let count = clipped_shadow_count(&chunk.metadata, properties)?;
-        let is_shadow = |id: &CommandId| {
+        let is_outer_shadow = |id: &CommandId| {
             let command = self.scene.command(*id);
-            command.is_some_and(|command| matches!(command.params, PaintOp::PreparedShadow(_)))
+            command.is_some_and(
+                |command| matches!(&command.params, PaintOp::PreparedShadow(op) if !op.is_inset()),
+            )
         };
         let (shadows, rest) = chunk.commands.split_at_checked(count)?;
-        (count > 0 && shadows.iter().all(is_shadow) && !rest.iter().any(is_shadow)).then_some(count)
+        (count > 0 && shadows.iter().all(is_outer_shadow) && !rest.iter().any(is_outer_shadow))
+            .then_some(count)
     }
 }
 
@@ -145,7 +148,7 @@ fn clipped_shadow_count(
         (PaintChunkRole::SelfDecoration, PaintPayloadIdentity::PreparedShadows(shadows, _))
         | (PaintChunkRole::ImageContent, PaintPayloadIdentity::ImageWithShadows(_, shadows, _))
         | (PaintChunkRole::SvgContent, PaintPayloadIdentity::SvgWithShadows(_, shadows, _)) => {
-            Some(shadows.len())
+            Some(shadows.iter().filter(|shadow| !shadow.is_inset()).count())
         }
         _ => None,
     }

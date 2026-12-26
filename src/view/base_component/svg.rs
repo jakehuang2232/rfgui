@@ -1166,12 +1166,8 @@ impl ElementTrait for Svg {
                     content_revision,
                 )?;
                 metadata.id.role = crate::view::paint::PaintChunkRole::SvgContent;
-                let decoration = self
-                    .element
-                    .self_decoration_paint_ops([0.0, 0.0])
-                    .into_iter()
-                    .collect::<Vec<_>>();
-                let shadows = self.element.prepared_outer_shadow_ops()?;
+                let decoration = self.element.self_decoration_paint_ops([0.0, 0.0]);
+                let shadows = self.element.prepared_shadow_ops()?;
                 metadata.payload_identity =
                     crate::view::paint::PaintPayloadIdentity::svg_with_shadows_and_decoration(
                         identity,
@@ -1204,34 +1200,15 @@ impl ElementTrait for Svg {
                     content_revision,
                 )?;
                 metadata.id.role = crate::view::paint::PaintChunkRole::SvgContent;
-                let mut ops = self
-                    .element
-                    .prepared_outer_shadow_ops()?
-                    .into_iter()
-                    .map(crate::view::paint::PaintOp::PreparedShadow)
-                    .collect::<Vec<_>>();
-                ops.extend(
-                    self.element
-                        .self_decoration_paint_ops([0.0, 0.0])
-                        .into_iter()
-                        .map(crate::view::paint::PaintOp::DrawRect),
-                );
-                let shadow_count = ops
-                    .iter()
-                    .take_while(|op| matches!(op, crate::view::paint::PaintOp::PreparedShadow(_)))
-                    .count();
+                let shadows = self.element.prepared_shadow_ops()?;
+                let decoration = self.element.self_decoration_paint_ops([0.0, 0.0]);
                 metadata.payload_identity =
                     crate::view::paint::PaintPayloadIdentity::svg_with_shadows_and_decoration(
                         identity,
-                        ops[..shadow_count].iter().filter_map(|op| match op {
-                            crate::view::paint::PaintOp::PreparedShadow(shadow) => Some(shadow),
-                            _ => None,
-                        }),
-                        ops[shadow_count..].iter().filter_map(|op| match op {
-                            crate::view::paint::PaintOp::DrawRect(rect) => Some(rect),
-                            _ => None,
-                        }),
+                        shadows.iter(),
+                        decoration.iter(),
                     )?;
+                let mut ops = decoration.into_box_paint_ops(shadows);
                 ops.push(crate::view::paint::PaintOp::PreparedSvg(prepared));
                 crate::view::paint::RecordedChunk { metadata, ops }
             }

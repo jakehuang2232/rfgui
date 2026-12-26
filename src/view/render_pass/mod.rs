@@ -23,7 +23,7 @@ pub mod texture_composite_pass;
 pub use clear_pass::ClearPass;
 pub use draw_rect_pass::{DrawRectPass, RectRenderMode, RectRunPass};
 pub use shadow_module::{
-    ShadowCaster, ShadowModuleSpec, ShadowParams, ShadowShape, build_shadow_module,
+    ShadowCaster, ShadowInset, ShadowModuleSpec, ShadowParams, ShadowShape, build_shadow_module,
 };
 pub use text_pass::prewarm_text_pipeline;
 pub use texture_composite_pass::{

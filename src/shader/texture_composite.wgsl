@@ -8,19 +8,18 @@ var mask_tex: texture_2d<f32>;
 var tex_sampler: sampler;
 
 struct CompositeParams {
-    // use_mask, source_is_premultiplied, opacity, nine_patch
+    // use_mask, source_is_premultiplied, opacity, nine_patch (0 = none,
+    // 1 = the template's coverage, 2 = what the template leaves uncovered)
     data: vec4<f32>,
     // layer origin (target pixels), split
     nine_patch_origin_split: vec4<f32>,
-    // stretch, mask split
-    nine_patch_stretch_mask_split: vec4<f32>,
-    // mask stretch, mask offset
-    nine_patch_mask_stretch_offset: vec4<f32>,
+    // stretch, template origin from the layer origin
+    nine_patch_stretch_offset: vec4<f32>,
     tint: vec4<f32>,
-    // knockout left, top, right, bottom from the layer origin; empty for none
-    nine_patch_knockout_rect: vec4<f32>,
-    // knockout top-left, top-right, bottom-right, bottom-left radii
-    nine_patch_knockout_radii: vec4<f32>,
+    // box left, top, right, bottom from the layer origin; empty for none
+    nine_patch_box_rect: vec4<f32>,
+    // box top-left, top-right, bottom-right, bottom-left radii
+    nine_patch_box_radii: vec4<f32>,
 }
 
 @group(0) @binding(3)
@@ -96,30 +95,23 @@ fn sd_rounded_rect(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>) -> f32 {
 }
 
 fn nine_patch_fragment(position: vec2<f32>) -> vec4<f32> {
-    let p = floor(position - composite.nine_patch_origin_split.xy);
+    let from_origin = position - composite.nine_patch_origin_split.xy;
     var coverage = nine_patch_coverage(
         source_tex,
-        p,
+        floor(from_origin) - composite.nine_patch_stretch_offset.zw,
         composite.nine_patch_origin_split.zw,
-        composite.nine_patch_stretch_mask_split.xy,
+        composite.nine_patch_stretch_offset.xy,
     );
-    if composite.data.x > 0.5 {
-        coverage = coverage * nine_patch_coverage(
-            mask_tex,
-            p - composite.nine_patch_mask_stretch_offset.zw,
-            composite.nine_patch_stretch_mask_split.zw,
-            composite.nine_patch_mask_stretch_offset.xy,
-        );
+    let inset = composite.data.w > 1.5;
+    if inset {
+        coverage = 1.0 - coverage;
     }
-    let knockout = composite.nine_patch_knockout_rect;
-    if knockout.z > knockout.x && knockout.w > knockout.y {
+    let box_rect = composite.nine_patch_box_rect;
+    if box_rect.z > box_rect.x && box_rect.w > box_rect.y {
         // Antialiased over a pixel on either side, as a box's edge is.
-        let d = sd_rounded_rect(
-            position - composite.nine_patch_origin_split.xy,
-            knockout,
-            composite.nine_patch_knockout_radii,
-        );
-        coverage = coverage * (1.0 - smoothstep(1.0, -1.0, d));
+        let d = sd_rounded_rect(from_origin, box_rect, composite.nine_patch_box_radii);
+        let inside = smoothstep(1.0, -1.0, d);
+        coverage = coverage * select(1.0 - inside, inside, inset);
     }
     return composite.tint * (coverage * clamp(composite.data.z, 0.0, 1.0));
 }

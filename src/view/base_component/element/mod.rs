@@ -6428,17 +6428,25 @@ impl ElementTrait for Element {
                     payload.shadows.iter(),
                     payload.ops.iter(),
                 );
-            let mut ops = payload
+            // A fragment's op is its fill and its border, so its inset shadows
+            // go over both. They stay within the border, and under the next
+            // fragment, which may overlap this one.
+            let (inset, outer): (Vec<_>, Vec<_>) = payload
                 .shadows
+                .into_iter()
+                .partition(crate::view::paint::PreparedShadowOp::is_inset);
+            let insets_of_each = inset.len().div_ceil(payload.ops.len().max(1));
+            let mut inset = inset
+                .into_iter()
+                .map(crate::view::paint::PaintOp::PreparedShadow);
+            let mut ops = outer
                 .into_iter()
                 .map(crate::view::paint::PaintOp::PreparedShadow)
                 .collect::<Vec<_>>();
-            ops.extend(
-                payload
-                    .ops
-                    .into_iter()
-                    .map(crate::view::paint::PaintOp::inline_decoration),
-            );
+            for fragment in payload.ops {
+                ops.push(crate::view::paint::PaintOp::inline_decoration(fragment));
+                ops.extend(inset.by_ref().take(insets_of_each));
+            }
             return Some(crate::view::paint::RecordedChunk {
                 metadata: crate::view::paint::PaintChunkMetadata {
                     frame: crate::view::paint::PaintChunkFrame::Viewport,

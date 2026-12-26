@@ -46,6 +46,18 @@ impl SelfDecorationPaintOps {
         }
     }
 
+    pub(super) fn iter(&self) -> impl Iterator<Item = &crate::view::paint::DrawRectOp> {
+        self.fill.iter().chain(&self.border)
+    }
+
+    /// These and the box's shadows, in paint order.
+    pub(super) fn into_box_paint_ops(
+        self,
+        shadows: impl IntoIterator<Item = crate::view::paint::PreparedShadowOp>,
+    ) -> Vec<crate::view::paint::PaintOp> {
+        crate::view::paint::box_paint_ops(shadows, self.fill, self.border)
+    }
+
     #[cfg(test)]
     fn test_len(&self) -> usize {
         usize::from(self.fill.is_some()) + usize::from(self.border.is_some())
@@ -475,24 +487,14 @@ impl Element {
         properties: crate::view::compositor::property_tree::PropertyTreeState,
         content_revision: crate::view::paint::PaintContentRevision,
     ) -> Option<crate::view::paint::RecordedChunk> {
-        use crate::view::paint::{PaintOp, RecordedChunk};
+        use crate::view::paint::RecordedChunk;
         if !self.layout_state.should_render {
             return None;
         }
         let prepared = self.prepared_self_paint_record()?;
         let metadata = Self::self_paint_metadata(owner, properties, content_revision, &prepared);
-        let SelfDecorationPaintOps { fill, border } = prepared.decoration;
-        let rects = usize::from(fill.is_some()) + usize::from(border.is_some());
-        let mut ops = Vec::with_capacity(prepared.shadows.len() + rects);
-        ops.extend(
-            prepared
-                .shadows
-                .iter()
-                .cloned()
-                .map(PaintOp::PreparedShadow),
-        );
-        ops.extend(fill.map(PaintOp::DrawRect));
-        ops.extend(border.map(PaintOp::DrawRect));
+        let shadows = prepared.shadows.iter().cloned();
+        let ops = prepared.decoration.into_box_paint_ops(shadows);
         Some(RecordedChunk { metadata, ops })
     }
 
@@ -557,13 +559,56 @@ impl Element {
         }
     }
 
-    pub(super) fn prepared_outer_shadow_ops(
-        &self,
-    ) -> Option<Vec<crate::view::paint::PreparedShadowOp>> {
+    /// The box an inset shadow falls in, which is `rect` within its border,
+    /// and that box's corner radii. The border at the start and the end of a
+    /// wrapped inline element is only on its first and its last rect.
+    fn inset_shadow_box(&self, rect: Rect, is_first: bool, is_last: bool) -> (Rect, CornerRadii) {
+        let max_width = rect.width.min(rect.height) * 0.5;
+        let border = |width: f32, is_drawn: bool| {
+            if is_drawn {
+                width.clamp(0.0, max_width)
+            } else {
+                0.0
+            }
+        };
+        let left = border(self.border_widths.left, is_first);
+        let right = border(self.border_widths.right, is_last);
+        let top = border(self.border_widths.top, true);
+        let bottom = border(self.border_widths.bottom, true);
+        let mut radii = self.border_radii;
+        if !is_first {
+            (radii.top_left, radii.bottom_left) = (0.0, 0.0);
+        }
+        if !is_last {
+            (radii.top_right, radii.bottom_right) = (0.0, 0.0);
+        }
+        let radii = normalize_corner_radii(radii, rect.width, rect.height);
+        let inner = Rect {
+            x: rect.x + left,
+            y: rect.y + top,
+            width: rect.width - left - right,
+            height: rect.height - top - bottom,
+        };
+        // Under a border with sides that differ, the wider one decides: the
+        // border covers what the shadow has too much there.
+        let radii = CornerRadii {
+            top_left: radii.top_left - left.max(top),
+            top_right: radii.top_right - right.max(top),
+            bottom_right: radii.bottom_right - right.max(bottom),
+            bottom_left: radii.bottom_left - left.max(bottom),
+        };
+        (
+            inner,
+            normalize_corner_radii(radii, inner.width, inner.height),
+        )
+    }
+
+    /// Outer shadows first, then inset ones, each in the order given.
+    pub(super) fn prepared_shadow_ops(&self) -> Option<Vec<crate::view::paint::PreparedShadowOp>> {
         if !self.core.should_paint || self.features.box_shadows.is_empty() {
             return Some(Vec::new());
         }
-        if let Some(prepared) = self.replay_prepared_outer_shadow_ops() {
+        if let Some(prepared) = self.replay_prepared_shadow_ops() {
             return Some(prepared);
         }
         let fragment_rects = if self.is_fragmentable_inline_element()
@@ -589,7 +634,9 @@ impl Element {
         }
         let mut prepared =
             Vec::with_capacity(fragment_rects.len() * self.features.box_shadows.len());
-        for fragment in fragment_rects {
+        let mut inset = Vec::new();
+        let last = fragment_rects.len() - 1;
+        for (index, fragment) in fragment_rects.into_iter().enumerate() {
             let outer_radii =
                 normalize_corner_radii(self.border_radii, fragment.width, fragment.height);
             for shadow in &self.features.box_shadows {
@@ -608,6 +655,41 @@ impl Element {
                     return None;
                 }
                 let spread = shadow.spread;
+                let params = ShadowParams {
+                    offset_x: shadow.offset_x,
+                    offset_y: shadow.offset_y,
+                    blur_radius: shadow.blur.max(0.0),
+                    color,
+                    opacity: 1.0,
+                    inset: None,
+                    caster: None,
+                };
+                if shadow.inset {
+                    let (inner, radii) = self.inset_shadow_box(fragment, index == 0, index == last);
+                    // A box that is all border has no inside.
+                    if inner.width <= 0.0 || inner.height <= 0.0 {
+                        continue;
+                    }
+                    let opening =
+                        expand_corner_radii_for_spread(radii, -spread, inner.width, inner.height);
+                    inset.push(crate::view::paint::PreparedShadowOp::new(
+                        ShadowShape::rounded_rect_with_radii(
+                            inner.x,
+                            inner.y,
+                            inner.width,
+                            inner.height,
+                            radii.to_array(),
+                        ),
+                        ShadowParams {
+                            inset: Some(crate::view::render_pass::ShadowInset {
+                                spread,
+                                radii: opening.to_array(),
+                            }),
+                            ..params
+                        },
+                    )?);
+                    continue;
+                }
                 let shadow_radii = expand_corner_radii_for_spread(
                     outer_radii,
                     spread,
@@ -624,20 +706,16 @@ impl Element {
                 prepared.push(crate::view::paint::PreparedShadowOp::new(
                     mesh,
                     ShadowParams {
-                        offset_x: shadow.offset_x,
-                        offset_y: shadow.offset_y,
-                        blur_radius: shadow.blur.max(0.0),
-                        color,
-                        opacity: 1.0,
-                        clip_to_geometry: shadow.inset,
-                        caster: (!shadow.inset).then_some(crate::view::render_pass::ShadowCaster {
+                        caster: Some(crate::view::render_pass::ShadowCaster {
                             spread,
                             radii: outer_radii.to_array(),
                         }),
+                        ..params
                     },
                 )?);
             }
         }
+        prepared.append(&mut inset);
         Some(prepared)
     }
 
@@ -771,7 +849,7 @@ impl Element {
                 ops: Vec::new(),
             });
         }
-        let shadows = self.prepared_outer_shadow_ops()?;
+        let shadows = self.prepared_shadow_ops()?;
         let package = self
             .inline_span
             .packages
