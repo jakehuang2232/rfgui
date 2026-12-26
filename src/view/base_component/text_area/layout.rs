@@ -76,7 +76,7 @@ impl Layoutable for TextArea {
                         width: 0.0,
                         height: self.font_size.max(1.0) * self.line_height.max(0.8),
                     },
-                    [0.0; 2],
+                    [0.0; 3],
                     FlexLayoutInfo {
                         lines: Vec::new(),
                         line_main_sum: Default::default(),

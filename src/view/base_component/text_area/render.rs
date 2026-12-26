@@ -426,19 +426,20 @@ impl TextArea {
                 self.layout_state.layout_size.width.max(1.0),
                 self.layout_state.layout_size.height.max(1.0),
             ]);
-        let [above, below] = package.overhang(size[1]);
+        let [above, below, beside] = package.overhang(size[1]);
         payload.glyph_op = crate::view::paint::PreparedTextOp::new(TextPassPreparedParams {
             staging_input: staging_input.into(),
             fragments: vec![TextPassPreparedFragment {
                 origin,
                 size,
-                overhang: [above, below],
+                overhang: [above, below, beside],
                 color: UNTINTED,
             }],
             scissor_rect: None,
             stencil_clip_id: None,
         });
-        payload.glyph_bounds.width = size[0];
+        payload.glyph_bounds.x -= beside;
+        payload.glyph_bounds.width = beside + size[0] + beside;
         payload.glyph_bounds.y -= above;
         payload.glyph_bounds.height = size[1] + above + below;
         payload
@@ -888,23 +889,26 @@ impl TextArea {
     }
 
     /// The viewport clip in this TextArea's own layout frame, with room for
-    /// glyphs taller than their line.
+    /// glyphs that reach out of their line.
     pub(super) fn local_viewport_clip_geometry(
         &self,
     ) -> crate::view::compositor::property_tree::ClipGeometry {
-        let height = self.viewport_size.height;
-        // With more content than it can show, that would show some of the
-        // lines scrolled out.
-        let [above, below] = if self.layout_state.content_size.height <= height {
-            self.content_overhang
-        } else {
-            [0.0; 2]
-        };
+        let crate::view::base_component::Size { width, height } = self.viewport_size;
+        let content = self.layout_state.content_size;
+        // With more content than it can show, that would show some of what is
+        // scrolled out.
+        let [mut above, mut below, mut beside] = self.content_overhang;
+        if content.height > height {
+            [above, below] = [0.0; 2];
+        }
+        if content.width > width {
+            beside = 0.0;
+        }
         crate::view::compositor::property_tree::ClipGeometry::OwnerLocal(
             crate::view::base_component::Rect {
-                x: 0.0,
+                x: -beside,
                 y: -above,
-                width: self.viewport_size.width,
+                width: beside + width + beside,
                 height: above + height + below,
             },
         )

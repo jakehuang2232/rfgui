@@ -2,8 +2,8 @@
 
 use crate::rare::set_rare;
 use crate::style::{
-    ColorLike, ComputedStyle, Cursor, StoredColor, Style, StyleComputeContext, TextAlign, TextWrap,
-    compute_style_with_context,
+    ColorLike, ComputedStyle, Cursor, FontVariant, StoredColor, Style, StyleComputeContext,
+    TextAlign, TextWrap, compute_style_with_context,
 };
 use crate::view::base_component::{DirtyFlags, Position, Size};
 use crate::view::inline_formatting_context::InlineIfcAlignment;
@@ -20,6 +20,7 @@ pub(crate) struct TextComputedStyleBridge {
     has_font_family: bool,
     has_font_size: bool,
     has_font_weight: bool,
+    has_font_variant: bool,
     has_color: bool,
     has_cursor: bool,
     has_text_wrap: bool,
@@ -66,6 +67,7 @@ impl TextComputedStyleBridge {
             has_font_family: style.get(PropertyId::FontFamily).is_some(),
             has_font_size: style.get(PropertyId::FontSize).is_some(),
             has_font_weight: style.get(PropertyId::FontWeight).is_some(),
+            has_font_variant: style.get(PropertyId::FontVariant).is_some(),
             has_color: style.get(PropertyId::Color).is_some(),
             has_cursor: style.get(PropertyId::Cursor).is_some(),
             has_text_wrap: style.get(PropertyId::TextWrap).is_some(),
@@ -132,6 +134,7 @@ impl Text {
             font_size: self.font_size,
             line_height: self.line_height,
             font_weight: self.font_weight,
+            font_variant: self.font_variant,
             font_families: self.font_families.clone(),
             vertical_align: self.vertical_align,
         }
@@ -231,6 +234,14 @@ impl Text {
             self.mark_measure_dirty();
         }
         self.explicit_props.insert(TextExplicitProps::FONT_WEIGHT);
+    }
+
+    pub fn set_font_variant(&mut self, font_variant: FontVariant) {
+        if self.font_variant != font_variant {
+            self.font_variant = font_variant;
+            self.mark_measure_dirty();
+        }
+        self.explicit_props.insert(TextExplicitProps::FONT_VARIANT);
     }
 
     pub(crate) fn set_align(&mut self, align: InlineIfcAlignment) {
@@ -420,6 +431,9 @@ impl Text {
         if bridge.has_font_weight {
             self.set_font_weight(bridge.computed.font_weight);
         }
+        if bridge.has_font_variant {
+            self.set_font_variant(bridge.computed.font_variant);
+        }
         if bridge.has_color {
             self.set_color(bridge.computed.color);
         }
@@ -478,6 +492,13 @@ impl Text {
                 .unwrap_or(DEFAULT_FONT_WEIGHT);
             if self.font_weight != next {
                 self.font_weight = next;
+                measure = true;
+            }
+        }
+        if unset(TextExplicitProps::FONT_VARIANT) {
+            let next = inherited.inherited_font_variant().unwrap_or_default();
+            if self.font_variant != next {
+                self.font_variant = next;
                 measure = true;
             }
         }

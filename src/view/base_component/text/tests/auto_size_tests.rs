@@ -183,6 +183,7 @@ fn auto_width_uses_precise_text_width_before_final_pixel_rounding() {
         16.0,
         1.25,
         400,
+        crate::style::FontVariant::NORMAL,
         InlineIfcAlignment::Left,
         &[],
     );
@@ -223,6 +224,7 @@ fn text_measure_does_not_split_word_when_available_width_matches_precise_measure
         16.0,
         1.25,
         400,
+        crate::style::FontVariant::NORMAL,
         InlineIfcAlignment::Left,
         &[],
     );
@@ -257,6 +259,7 @@ fn auto_height_uses_precise_auto_width_to_avoid_spurious_wrap_height() {
         16.0,
         1.25,
         400,
+        crate::style::FontVariant::NORMAL,
         InlineIfcAlignment::Left,
         &[],
     );

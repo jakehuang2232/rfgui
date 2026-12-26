@@ -9,13 +9,14 @@ fn material_symbol_icon_renders_as_typed_element_with_symbol_font() {
     };
     assert_eq!(root.tag, "Element");
 
-    // Only the symbol font and no-wrap: font_size is inherited from the parent.
+    // Only what makes it an icon: font_size is inherited from the parent.
     assert_eq!(
         host_style(&root).expect("missing icon root style"),
         rfgui::view::ElementStylePropSchema {
             font: Some(rfgui::style::FontFamily::new([
                 "Material Symbols Outlined E5CD"
             ])),
+            font_variant: Some(rfgui::style::FontVariant::NORMAL),
             text_wrap: Some(rfgui::style::TextWrap::NoWrap),
             ..Default::default()
         }

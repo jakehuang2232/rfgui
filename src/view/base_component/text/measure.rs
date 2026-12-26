@@ -9,6 +9,7 @@ use super::cache::{
     make_measure_cache_lookup, quantize_milli,
 };
 use super::profile::{record_text_measure_profile, text_measure_profile_enabled};
+use crate::style::FontVariant;
 use crate::time::Instant;
 use crate::view::base_component::DirtyFlags;
 use crate::view::inline_formatting_context::{
@@ -19,6 +20,17 @@ use crate::view::inline_formatting_context::{
 /// Source id for the single text span a standalone Text node shapes into
 /// its own inline formatting context.
 pub(super) const TEXT_SELF_SOURCE: InlineIfcSourceId = InlineIfcSourceId(1);
+
+fn text_layout_options(
+    max_width: Option<f32>,
+    allow_wrap: bool,
+    align: InlineIfcAlignment,
+    font_variant: FontVariant,
+) -> InlineIfcLayoutOptions {
+    InlineIfcLayoutOptions::new(max_width, allow_wrap)
+        .with_align(align)
+        .with_ellipsis_at(max_width.filter(|_| font_variant.has_ellipsis()))
+}
 
 /// Shape one text run into a standalone inline formatting context.
 ///
@@ -31,6 +43,7 @@ fn shape_text_context(
     font_size: f32,
     line_height: f32,
     font_weight: u16,
+    font_variant: FontVariant,
     align: InlineIfcAlignment,
     font_families: &[String],
 ) -> InlineFormattingContext {
@@ -44,12 +57,13 @@ fn shape_text_context(
             font_size,
             line_height,
             font_weight,
+            font_variant,
             brush: super::TextInlineIfcStyleMetadata::BRUSH,
             font_families: Arc::from(font_families),
             vertical_align: crate::style::VerticalAlign::Baseline,
         }),
     }]);
-    let options = InlineIfcLayoutOptions::new(max_width, allow_wrap).with_align(align);
+    let options = text_layout_options(max_width, allow_wrap, align, font_variant);
     InlineFormattingContext::build_with_options(input, options)
 }
 
@@ -127,6 +141,7 @@ impl Text {
             self.font_size,
             self.line_height,
             self.font_weight,
+            self.font_variant,
             self.align,
             self.font_families.as_slice(),
             |options| match natural {
@@ -164,6 +179,7 @@ impl Text {
             self.font_size,
             self.line_height,
             self.font_weight,
+            self.font_variant,
             InlineIfcAlignment::Left,
             self.font_families.as_slice(),
         );
@@ -178,6 +194,7 @@ impl Text {
                     self.font_size,
                     self.line_height,
                     self.font_weight,
+                    self.font_variant,
                     InlineIfcAlignment::Left,
                     self.font_families.as_slice(),
                 );
@@ -240,6 +257,7 @@ impl Text {
             self.font_size,
             self.line_height,
             self.font_weight,
+            self.font_variant,
             self.align,
             self.font_families.as_slice(),
             |_| None,
@@ -269,6 +287,7 @@ pub(in crate::view::base_component) fn measure_text_layout(
     font_size: f32,
     line_height: f32,
     font_weight: u16,
+    font_variant: FontVariant,
     align: InlineIfcAlignment,
     font_families: &[String],
     laid_out: impl FnOnce(InlineIfcLayoutOptions) -> Option<MeasuredTextIfc>,
@@ -289,6 +308,7 @@ pub(in crate::view::base_component) fn measure_text_layout(
         font_size,
         line_height,
         font_weight,
+        font_variant,
         align,
         font_families,
     );
@@ -306,7 +326,7 @@ pub(in crate::view::base_component) fn measure_text_layout(
         return cached;
     }
 
-    let options = InlineIfcLayoutOptions::new(max_width, allow_wrap).with_align(align);
+    let options = text_layout_options(max_width, allow_wrap, align, font_variant);
     let measured = laid_out(options).unwrap_or_else(|| {
         MeasuredTextIfc::of(shape_text_context(
             content,
@@ -315,6 +335,7 @@ pub(in crate::view::base_component) fn measure_text_layout(
             font_size,
             line_height,
             font_weight,
+            font_variant,
             align,
             font_families,
         ))
@@ -344,6 +365,7 @@ pub(crate) fn measure_text_size(
     font_size: f32,
     line_height: f32,
     font_weight: u16,
+    font_variant: FontVariant,
     align: InlineIfcAlignment,
     font_families: &[String],
 ) -> (f32, f32) {
@@ -354,6 +376,7 @@ pub(crate) fn measure_text_size(
         font_size,
         line_height,
         font_weight,
+        font_variant,
         align,
         font_families,
         |_| None,

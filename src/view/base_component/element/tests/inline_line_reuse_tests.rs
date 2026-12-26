@@ -52,9 +52,12 @@ const CASES: [(&str, &[Child]); 10] = [
 ];
 
 fn commit(children: &[Child]) -> (NodeArena, NodeKey) {
+    commit_styled(children, Style::new())
+}
+
+fn commit_styled(children: &[Child], mut style: Style) -> (NodeArena, NodeKey) {
     let mut arena = new_test_arena();
     let mut root = Element::new(0.0, 0.0, 0.0, 0.0);
-    let mut style = Style::new();
     style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Inline));
     style.insert(PropertyId::Width, ParsedValue::Auto);
     style.insert(PropertyId::Height, ParsedValue::Auto);
@@ -75,6 +78,16 @@ fn constraints(width: f32) -> LayoutConstraints {
         percent_base_width: Some(400.0),
         percent_base_height: Some(200.0),
     }
+}
+
+fn one_line_with_ellipsis() -> Style {
+    let mut style = Style::new();
+    style.insert(
+        PropertyId::TextWrap,
+        ParsedValue::TextWrap(crate::style::TextWrap::NoWrap),
+    );
+    style.set_font_variant(crate::style::FontVariant::new().ellipsis());
+    style
 }
 
 /// Measures at `widths` in turn and places at the last.
@@ -127,7 +140,10 @@ fn described(arena: &NodeArena, root: NodeKey) -> Vec<String> {
 fn a_kept_line_is_as_if_laid_out_at_the_final_width() {
     let widths = [400.0, 171.0, 110.0, 64.0, 57.0, 41.0, 31.0, 12.0];
     let mut kept = 0;
-    for (name, children) in CASES {
+    let styles = [Style::new(), one_line_with_ellipsis()];
+    let cases = (styles.iter()).flat_map(|style| CASES.map(|(name, it)| (name, it, style)));
+    for (name, children, style) in cases {
+        let commit = |children| commit_styled(children, style.clone());
         for tried in widths {
             for last in widths {
                 let (mut fresh, fresh_root) = commit(children);

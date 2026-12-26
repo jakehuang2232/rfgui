@@ -40,6 +40,8 @@ pub fn StylingPage() -> RsxNode {
                 ", "
                 <Code text="font_weight" />
                 ", "
+                <Code text="font_variant" />
+                ", "
                 <Code text="line_height" />
                 ", "
                 <Code text="text_wrap" />

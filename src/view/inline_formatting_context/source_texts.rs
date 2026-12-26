@@ -144,6 +144,7 @@ impl InlineFormattingContext {
             lines: into_exact_vec(text.lines),
             glyphs: into_exact_vec(text.glyphs),
             batches: into_exact_vec(text.batches),
+            rules: into_exact_vec(text.rules),
             decorations: text.decorations,
         }))
     }

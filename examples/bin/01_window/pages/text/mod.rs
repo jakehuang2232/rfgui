@@ -1,4 +1,5 @@
 mod aligning;
+mod emphasis;
 mod reading;
 mod wrapping;
 
@@ -6,11 +7,13 @@ use crate::doc::{Code, Note, PageLink, Paragraph, Section};
 use crate::page::Page;
 use crate::rfgui::ui::{RsxNode, component, rsx};
 use aligning::Aligning;
+use emphasis::Emphasis;
 use reading::Reading;
 use wrapping::Wrapping;
 
-pub const OUTLINE: [&str; 6] = [
+pub const OUTLINE: [&str; 7] = [
     "Try it",
+    "Italic, lines and spacing",
     "Where lines break",
     "Left, center and right",
     "Fonts",
@@ -33,11 +36,22 @@ pub fn TextPage() -> RsxNode {
             </Paragraph>
             <Reading />
         </Section>
+        <Section title="Italic, lines and spacing">
+            <Paragraph>
+                <Code text="font_variant" />
+                " makes text italic, draws a line under or through it, and moves its letters apart. A "
+                <Code text="FontVariant" />
+                " holds all of these, and replaces the one the text would inherit as a whole."
+            </Paragraph>
+            <Emphasis />
+        </Section>
         <Section title="Where lines break">
             <Paragraph>
                 "Text breaks where its container ends, at the places its script allows: between words in English, between almost any two characters in Chinese and Japanese. An emoji made of several parts stays whole. With "
                 <Code text="TextWrap::NoWrap" />
-                " everything stays on one line, and what does not fit is cut off."
+                " everything stays on one line, and what does not fit is cut off. Add "
+                <Code text="FontVariant::ellipsis" />
+                " to end that line with an ellipsis."
             </Paragraph>
             <Wrapping />
         </Section>
@@ -67,6 +81,13 @@ pub fn TextPage() -> RsxNode {
                     "Inside an inline container, which is the default, the container lays out the lines, and "
                     <Code text="text_align" />
                     " does nothing. Give the container a flow or flex layout."
+                </Paragraph>
+            </Note>
+            <Note title="The container decides about the ellipsis">
+                <Paragraph>
+                    "It ends a line, and in an inline container the lines are those of the container. Set "
+                    <Code text="text_wrap" />
+                    " and the ellipsis there, not on a text in it."
                 </Paragraph>
             </Note>
             <Note title="Text cannot be selected">

@@ -175,6 +175,7 @@ pub(super) fn text_params(
                 font_size: 12.0,
                 line_height: 1.2,
                 font_weight: 400,
+                font_variant: crate::style::FontVariant::NORMAL,
                 brush: color,
                 font_families: vec!["sans-serif".into()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
@@ -195,7 +196,7 @@ pub(super) fn text_params(
         fragments: vec![TextPassPreparedFragment {
             origin,
             size,
-            overhang: [0.0; 2],
+            overhang: [0.0; 3],
             color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,

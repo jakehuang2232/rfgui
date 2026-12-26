@@ -12,7 +12,9 @@ use swash::scale::image::{Content as SwashRasterContent, Image as SwashRasterIma
 use swash::scale::{
     Render as SwashRender, ScaleContext as SwashScaleContext, Source, StrikeWith as SwashStrikeWith,
 };
-use swash::zeno::{Format as SwashFormat, Vector as SwashVector};
+use swash::zeno::{
+    Angle as SwashAngle, Format as SwashFormat, Transform as SwashTransform, Vector as SwashVector,
+};
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,9 +31,9 @@ pub(crate) struct TextPassPreparedParams {
 pub(crate) struct TextPassPreparedFragment {
     pub(crate) origin: [f32; 2],
     pub(crate) size: [f32; 2],
-    /// How far its glyphs may reach above and below it. They are cut off
-    /// there, and at its sides.
-    pub(crate) overhang: [f32; 2],
+    /// How far its glyphs may reach above, below and beside it. They are cut
+    /// off there.
+    pub(crate) overhang: [f32; 3],
     /// Multiplies the color of each glyph in it. A text of one color says it
     /// here and leaves its glyphs [`UNTINTED`], so they are the same in every
     /// color.
@@ -42,9 +44,12 @@ impl TextPassPreparedFragment {
     /// The top left, from its origin, and the size of what its glyphs are cut
     /// off at, which is at least one pixel in size.
     pub(crate) fn glyph_area(&self) -> [[f32; 2]; 2] {
-        let [above, below] = self.overhang;
+        let [above, below, beside] = self.overhang;
         let [width, height] = self.size.map(|side| side.max(1.0));
-        [[0.0, -above], [width, above + height + below]]
+        [
+            [-beside, -above],
+            [beside + width + beside, above + height + below],
+        ]
     }
 }
 
@@ -147,7 +152,7 @@ struct PersistentAtlas {
     cursor_x: u32,
     cursor_y: u32,
     row_height: u32,
-    slots: FxHashMap<TextRasterKey, PersistentAtlasSlot>,
+    slots: FxHashMap<AtlasImageKey, PersistentAtlasSlot>,
     /// Set when an insert failed; the atlas resets at the next frame
     /// boundary (mid-frame resets would invalidate slots already baked
     /// into the instances of earlier texts).
@@ -234,7 +239,7 @@ impl PersistentAtlas {
         &mut self,
         queue: &wgpu::Queue,
         kind: AtlasKind,
-        key: TextRasterKey,
+        key: AtlasImageKey,
         image: &SwashRasterImage,
     ) -> Option<PersistentAtlasSlot> {
         if let Some(slot) = self.slots.get(&key) {
@@ -395,9 +400,17 @@ impl TextGlyphInstance {
     }
 }
 
+/// What an atlas holds one image of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum AtlasImageKey {
+    Glyph(TextRasterKey),
+    /// Full coverage, which rules are drawn with.
+    Solid,
+}
+
 struct PendingGlyphInstance {
     kind: AtlasKind,
-    raster_key: Option<TextRasterKey>,
+    raster_key: Option<AtlasImageKey>,
     local_pos: [f32; 2],
     size: [f32; 2],
     image: std::sync::Arc<SwashRasterImage>,
@@ -414,6 +427,18 @@ pub(crate) struct TextPassRasterGlyphInput {
     pub(crate) font_data_id: u64,
     pub(crate) font_index: u32,
     pub(crate) normalized_coords_hash: u64,
+    /// What `normalized_coords_hash` is the hash of; `None` for a font at the
+    /// defaults of its axes, or without any.
+    pub(crate) normalized_coords: Option<std::sync::Arc<Vec<i16>>>,
+    /// Degrees the glyph is slanted by.
+    pub(crate) skew: i8,
+}
+
+/// A line under or through glyphs, drawn from `paint.local_pos` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TextPassRuleInput {
+    pub(crate) size: [f32; 2],
+    pub(crate) paint: TextPassGlyphPaintInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -428,12 +453,32 @@ pub(crate) struct TextPassGlyphPaintInput {
 pub(crate) struct TextPassPreparedStagingInput {
     pub(crate) scale_factor: f32,
     pub(crate) glyphs: Vec<TextPassPreparedStagingGlyphInput>,
+    pub(crate) rules: Vec<TextPassRuleInput>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextPassPreparedStagingGlyphInput {
     pub(crate) raster: TextPassRasterGlyphInput,
     pub(crate) paint: TextPassGlyphPaintInput,
+}
+
+impl TextPassGlyphPaintInput {
+    fn bits(&self) -> ([u32; 2], [u32; 4], u32, u32) {
+        (
+            self.local_pos.map(f32::to_bits),
+            self.color.map(f32::to_bits),
+            self.opacity.to_bits(),
+            self.fragment_index,
+        )
+    }
+}
+
+impl TextPassRuleInput {
+    /// Whether `other` draws the same bit for bit.
+    fn is_drawn_as(&self, other: &Self) -> bool {
+        self.size.map(f32::to_bits) == other.size.map(f32::to_bits)
+            && self.paint.bits() == other.paint.bits()
+    }
 }
 
 impl TextPassPreparedStagingGlyphInput {
@@ -446,17 +491,10 @@ impl TextPassPreparedStagingGlyphInput {
                 raster.font_data_id,
                 raster.font_index,
                 raster.normalized_coords_hash,
+                raster.skew,
             )
         };
-        let paint = |paint: &TextPassGlyphPaintInput| {
-            (
-                paint.local_pos.map(f32::to_bits),
-                paint.color.map(f32::to_bits),
-                paint.opacity.to_bits(),
-                paint.fragment_index,
-            )
-        };
-        raster(&self.raster) == raster(&other.raster) && paint(&self.paint) == paint(&other.paint)
+        raster(&self.raster) == raster(&other.raster) && self.paint.bits() == other.paint.bits()
     }
 }
 
@@ -470,6 +508,9 @@ impl TextPassPreparedStagingInput {
                 .iter()
                 .zip(&other.glyphs)
                 .all(|(glyph, other)| glyph.is_drawn_as(other))
+            && self.rules.len() == other.rules.len()
+            && std::iter::zip(&self.rules, &other.rules)
+                .all(|(rule, other)| rule.is_drawn_as(other))
     }
 }
 
@@ -506,6 +547,7 @@ pub(crate) struct TextRasterKey {
     font_size_bits: u32,
     scale_factor_bits: u32,
     normalized_coords_hash: u64,
+    skew: i8,
 }
 
 pub(crate) struct CachedRasterImage {
@@ -777,7 +819,8 @@ fn prepared_text_raster_sources_are_valid(params: &TextPassPreparedParams) -> bo
         glyph_count.is_some_and(|count| glyph.raster.glyph_id < count)
     });
     crate::ui::work_profile::count(|p| p.text_input_glyph_observations += observed);
-    valid
+    let mut rules = params.staging_input.rules.iter();
+    valid && rules.all(|rule| (rule.paint.fragment_index as usize) < params.fragments.len())
 }
 
 #[cfg(test)]
@@ -805,15 +848,67 @@ fn text_glyph_hash(input: &TextPassPreparedStagingInput) -> u64 {
         glyph.raster.glyph_id.hash(&mut hasher);
         glyph.raster.font_size.to_bits().hash(&mut hasher);
         glyph.raster.normalized_coords_hash.hash(&mut hasher);
-        glyph.paint.local_pos[0].to_bits().hash(&mut hasher);
-        glyph.paint.local_pos[1].to_bits().hash(&mut hasher);
-        for channel in glyph.paint.color {
-            channel.to_bits().hash(&mut hasher);
-        }
-        glyph.paint.opacity.to_bits().hash(&mut hasher);
-        glyph.paint.fragment_index.hash(&mut hasher);
+        glyph.raster.skew.hash(&mut hasher);
+        glyph.paint.bits().hash(&mut hasher);
+    }
+    for rule in &input.rules {
+        rule.size.map(f32::to_bits).hash(&mut hasher);
+        rule.paint.bits().hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// An image of full coverage. Only its middle is sampled, away from whatever
+/// is next to it in the atlas.
+fn solid_image() -> std::sync::Arc<SwashRasterImage> {
+    const SIDE: u32 = 3;
+    let mut image = SwashRasterImage::new();
+    image.content = SwashRasterContent::Mask;
+    image.placement.width = SIDE;
+    image.placement.height = SIDE;
+    image.data = vec![u8::MAX; (SIDE * SIDE) as usize];
+    std::sync::Arc::new(image)
+}
+
+/// A rule in whole pixels, at least one of them high.
+fn pending_rule(
+    rule: &TextPassRuleInput,
+    solid: &std::sync::Arc<SwashRasterImage>,
+    scale_factor: f32,
+) -> PendingGlyphInstance {
+    let [width, height] = rule.size.map(|side| side * scale_factor);
+    PendingGlyphInstance {
+        kind: AtlasKind::Mask,
+        raster_key: Some(AtlasImageKey::Solid),
+        local_pos: rule.paint.local_pos.map(|value| value * scale_factor),
+        size: [width.ceil().max(1.0), height.round().max(1.0)],
+        image: solid.clone(),
+        color: rule.paint.color,
+        opacity: rule.paint.opacity,
+        fragment_index: rule.paint.fragment_index,
+    }
+}
+
+impl PendingGlyphInstance {
+    /// This drawn with the image an atlas holds between `uv_min` and
+    /// `uv_max`.
+    fn instance(&self, uv_min: [f32; 2], uv_max: [f32; 2]) -> TextGlyphInstance {
+        let [uv_min, uv_max] = if self.raster_key == Some(AtlasImageKey::Solid) {
+            let middle = [0, 1].map(|axis| (uv_min[axis] + uv_max[axis]) * 0.5);
+            [middle; 2]
+        } else {
+            [uv_min, uv_max]
+        };
+        TextGlyphInstance {
+            local_pos: self.local_pos,
+            size: self.size,
+            uv_min,
+            uv_max,
+            color: self.color,
+            opacity: self.opacity,
+            fragment_index: self.fragment_index,
+        }
+    }
 }
 
 fn collect_prepared_staging_glyphs(
@@ -823,7 +918,12 @@ fn collect_prepared_staging_glyphs(
     input: &TextPassPreparedStagingInput,
     scale_factor: f32,
 ) -> Vec<PendingGlyphInstance> {
-    let mut out = Vec::with_capacity(input.glyphs.len());
+    let mut out = Vec::with_capacity(input.rules.len() + input.glyphs.len());
+    if !input.rules.is_empty() {
+        let solid = solid_image();
+        let rules = input.rules.iter();
+        out.extend(rules.map(|rule| pending_rule(rule, &solid, scale_factor)));
+    }
     for glyph in input.glyphs.iter() {
         let Some(image) = rasterize_text_pass_glyph_input(
             scale_context,
@@ -852,7 +952,8 @@ fn collect_prepared_staging_glyphs(
         ];
         out.push(PendingGlyphInstance {
             kind,
-            raster_key: text_raster_key_for_raster_input(&glyph.raster, scale_factor),
+            raster_key: text_raster_key_for_raster_input(&glyph.raster, scale_factor)
+                .map(AtlasImageKey::Glyph),
             local_pos,
             size: [width, height],
             image,
@@ -964,6 +1065,12 @@ pub(crate) fn rasterize_text_pass_glyph_input(
         .builder(font_ref)
         .size((glyph.font_size * scale_factor).max(1.0))
         .hint(false)
+        .normalized_coords(
+            glyph
+                .normalized_coords
+                .iter()
+                .flat_map(|coords| coords.iter()),
+        )
         .build();
     let sources = [
         Source::ColorBitmap(SwashStrikeWith::BestFit),
@@ -975,6 +1082,12 @@ pub(crate) fn rasterize_text_pass_glyph_input(
     let rendered = SwashRender::new(&sources)
         .format(SwashFormat::Alpha)
         .offset(SwashVector::new(0.0, 0.0))
+        .transform((glyph.skew != 0).then(|| {
+            SwashTransform::skew(
+                SwashAngle::from_degrees(f32::from(glyph.skew)),
+                SwashAngle::ZERO,
+            )
+        }))
         .render_into(&mut scaler, glyph.glyph_id as u16, &mut image);
     if !rendered {
         return None;
@@ -1005,6 +1118,7 @@ pub(crate) fn text_raster_key_for_raster_input(
         glyph.font_size,
         scale_factor,
         glyph.normalized_coords_hash,
+        glyph.skew,
     ))
 }
 
@@ -1015,6 +1129,7 @@ fn text_raster_key_from_parts(
     font_size: f32,
     scale_factor: f32,
     normalized_coords_hash: u64,
+    skew: i8,
 ) -> TextRasterKey {
     TextRasterKey {
         font_blob_id,
@@ -1023,6 +1138,7 @@ fn text_raster_key_from_parts(
         font_size_bits: font_size.to_bits(),
         scale_factor_bits: scale_factor.to_bits(),
         normalized_coords_hash,
+        skew,
     }
 }
 
@@ -1100,15 +1216,7 @@ fn build_persistent_atlas_instances(
         let slot = glyph
             .raster_key
             .and_then(|key| atlas.ensure_slot(queue, atlas_kind, key, &glyph.image))?;
-        instances.push(TextGlyphInstance {
-            local_pos: glyph.local_pos,
-            size: glyph.size,
-            uv_min: slot.uv_min,
-            uv_max: slot.uv_max,
-            color: glyph.color,
-            opacity: glyph.opacity,
-            fragment_index: glyph.fragment_index,
-        });
+        instances.push(glyph.instance(slot.uv_min, slot.uv_max));
     }
     Some(instances)
 }
@@ -1249,15 +1357,7 @@ fn pack_atlas(atlas_kind: AtlasKind, glyphs: &[&PendingGlyphInstance]) -> Packed
             (dst_x + width) as f32 / atlas_width as f32,
             (dst_y + height) as f32 / atlas_height as f32,
         ];
-        instances.push(TextGlyphInstance {
-            local_pos: glyph.local_pos,
-            size: glyph.size,
-            uv_min,
-            uv_max,
-            color: glyph.color,
-            opacity: glyph.opacity,
-            fragment_index: glyph.fragment_index,
-        });
+        instances.push(glyph.instance(uv_min, uv_max));
     }
 
     PackedAtlas {

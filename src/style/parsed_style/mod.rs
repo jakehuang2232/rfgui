@@ -45,6 +45,7 @@ pub(crate) enum PropertyId {
     FontFamily,
     FontSize,
     FontWeight,
+    FontVariant,
     LineHeight,
     TextWrap,
     BorderRadius,
@@ -2266,6 +2267,130 @@ impl FontWeight {
     }
 }
 
+/// How text varies from plain text of its font: slanted, with a line under
+/// or through it, with more or less room between letters, or cut short with
+/// an ellipsis.
+///
+/// ```
+/// use rfgui::style::FontVariant;
+///
+/// let link = FontVariant::new().italic().underline();
+/// let caption = FontVariant::new().letter_spacing(1.5).ellipsis();
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FontVariant {
+    /// The flags in the low bits, and above them the letter spacing in steps
+    /// of `1 / SPACING_STEPS` pixels. Every element and text holds one, so it
+    /// is kept small.
+    bits: i32,
+}
+
+impl FontVariant {
+    const ITALIC: i32 = 1;
+    const UNDERLINE: i32 = 1 << 1;
+    const STRIKETHROUGH: i32 = 1 << 2;
+    const ELLIPSIS: i32 = 1 << 3;
+    const FLAG_BITS: u32 = 4;
+    const FLAGS: i32 = (1 << Self::FLAG_BITS) - 1;
+    const SPACING_STEPS: f32 = 4096.0;
+
+    /// Plain text: undoes whatever the text inherits.
+    pub const NORMAL: Self = Self { bits: 0 };
+
+    /// Plain text, the same as [`FontVariant::NORMAL`].
+    pub const fn new() -> Self {
+        Self::NORMAL
+    }
+
+    const fn with(self, flag: i32) -> Self {
+        Self {
+            bits: self.bits | flag,
+        }
+    }
+
+    const fn has(self, flag: i32) -> bool {
+        self.bits & flag != 0
+    }
+
+    /// Uses the italic face of the font. The glyphs of a font without one
+    /// are slanted.
+    pub const fn italic(self) -> Self {
+        self.with(Self::ITALIC)
+    }
+
+    /// Draws a line under the text, in the color of the text.
+    pub const fn underline(self) -> Self {
+        self.with(Self::UNDERLINE)
+    }
+
+    /// Draws a line through the text, in the color of the text.
+    pub const fn strikethrough(self) -> Self {
+        self.with(Self::STRIKETHROUGH)
+    }
+
+    /// Ends a line that is too wide for its box with `…`, in place of the
+    /// letters that do not fit. Only text that does not wrap has such lines;
+    /// see [`TextWrap::NoWrap`].
+    pub const fn ellipsis(self) -> Self {
+        self.with(Self::ELLIPSIS)
+    }
+
+    /// Adds this many logical pixels after each letter. A negative value
+    /// moves them closer together; one that is not a number counts as 0.
+    pub const fn letter_spacing(self, pixels: f32) -> Self {
+        const LIMIT: f32 = 10_000.0;
+        let pixels = if pixels.is_nan() { 0.0 } else { pixels };
+        let steps = (pixels.clamp(-LIMIT, LIMIT) * Self::SPACING_STEPS).round() as i32;
+        Self {
+            bits: (steps << Self::FLAG_BITS) | (self.bits & Self::FLAGS),
+        }
+    }
+
+    pub const fn is_italic(self) -> bool {
+        self.has(Self::ITALIC)
+    }
+
+    pub const fn has_underline(self) -> bool {
+        self.has(Self::UNDERLINE)
+    }
+
+    pub const fn has_strikethrough(self) -> bool {
+        self.has(Self::STRIKETHROUGH)
+    }
+
+    pub const fn has_ellipsis(self) -> bool {
+        self.has(Self::ELLIPSIS)
+    }
+
+    /// In logical pixels.
+    pub const fn letter_spacing_value(self) -> f32 {
+        (self.bits >> Self::FLAG_BITS) as f32 / Self::SPACING_STEPS
+    }
+
+    /// How far glyphs of `font_size` may reach beside their text.
+    pub(crate) fn side_overhang(self, font_size: f32) -> f32 {
+        /// Of the font size. Fonts slant by up to about 15 degrees.
+        const SLANT: f32 = 0.3;
+        if self.is_italic() {
+            font_size * SLANT
+        } else {
+            0.0
+        }
+    }
+}
+
+impl std::fmt::Debug for FontVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontVariant")
+            .field("italic", &self.is_italic())
+            .field("underline", &self.has_underline())
+            .field("strikethrough", &self.has_strikethrough())
+            .field("ellipsis", &self.has_ellipsis())
+            .field("letter_spacing", &self.letter_spacing_value())
+            .finish()
+    }
+}
+
 pub trait IntoFontWeight {
     fn into_font_weight(self) -> FontWeight;
 }
@@ -2550,6 +2675,7 @@ pub(crate) enum ParsedValue {
     FontSize(FontSize),
     FontFamily(FontFamily),
     FontWeight(FontWeight),
+    FontVariant(FontVariant),
     LineHeight(LineHeight),
     TextWrap(TextWrap),
     Opacity(Opacity),
@@ -3060,6 +3186,18 @@ impl Style {
 
     pub fn with_cursor(mut self, cursor: Cursor) -> Self {
         self.set_cursor(cursor);
+        self
+    }
+
+    pub fn set_font_variant(&mut self, font_variant: FontVariant) {
+        self.insert(
+            PropertyId::FontVariant,
+            ParsedValue::FontVariant(font_variant),
+        );
+    }
+
+    pub fn with_font_variant(mut self, font_variant: FontVariant) -> Self {
+        self.set_font_variant(font_variant);
         self
     }
 

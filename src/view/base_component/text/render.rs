@@ -22,8 +22,8 @@ impl Text {
         with_overhang(bounds, overhang)
     }
 
-    /// The box of this Text, and how far its glyphs reach above and below it.
-    fn standalone_box(&self) -> (super::super::Rect, [f32; 2]) {
+    /// The box of this Text, and how far its glyphs reach out of it.
+    fn standalone_box(&self) -> (super::super::Rect, [f32; 3]) {
         let bounds = super::super::Rect {
             x: self.layout_state.layout_position.x,
             y: self.layout_state.layout_position.y,
@@ -31,7 +31,7 @@ impl Text {
             height: self.size.height.max(self.layout_state.layout_size.height),
         };
         let shaped = self.shaped_context.as_ref();
-        let overhang = shaped.map_or([0.0; 2], |shaped| shaped.overhang(bounds.height));
+        let overhang = shaped.map_or([0.0; 3], |shaped| shaped.overhang(bounds.height));
         (bounds, overhang)
     }
 
@@ -51,8 +51,8 @@ impl Text {
             };
             return Some(ShadowTextPaintSource {
                 bounds,
-                // Taken from the font already.
-                overhang: [0.0; 2],
+                // The height is that of the font already.
+                overhang: [0.0, 0.0, self.font_variant.side_overhang(self.font_size)],
                 input: self.is_paint_visible().then_some(input),
                 color,
             });
@@ -140,17 +140,21 @@ pub(super) struct PreparedShadowTextPayload {
 
 pub(super) struct ShadowTextPaintSource<'a> {
     pub(super) bounds: super::super::Rect,
-    /// How far glyphs reach above and below `bounds`.
-    overhang: [f32; 2],
+    /// How far glyphs reach above, below and beside `bounds`.
+    overhang: [f32; 3],
     input: Option<&'a crate::view::inline_formatting_context::InlineIfcTextPassPaintInput>,
     pub(super) color: [f32; 4],
 }
 
-fn with_overhang(bounds: super::super::Rect, [above, below]: [f32; 2]) -> super::super::Rect {
+fn with_overhang(
+    bounds: super::super::Rect,
+    [above, below, beside]: [f32; 3],
+) -> super::super::Rect {
     super::super::Rect {
+        x: bounds.x - beside,
+        width: beside + bounds.width + beside,
         y: bounds.y - above,
         height: above + bounds.height + below,
-        ..bounds
     }
 }
 

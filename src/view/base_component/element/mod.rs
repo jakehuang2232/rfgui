@@ -4377,6 +4377,10 @@ fn build_inline_ifc_install_plan<'a>(
                     glyph.x -= paint_bounds.x;
                     glyph.y -= paint_bounds.y;
                 }
+                for rule in &mut local_input.rules {
+                    rule.rect.x -= paint_bounds.x;
+                    rule.rect.y -= paint_bounds.y;
+                }
                 plan.push(InlineIfcNodeInstallOp::Text {
                     node_key,
                     lines,
@@ -4462,6 +4466,13 @@ fn text_ifc_owned_lines_for_source(
                 text_rect.x = left;
                 text_rect.width = right - left;
             }
+            if let Some(end) = context.ellipsis_at() {
+                for rect in [&mut rect, &mut text_rect] {
+                    let right = (rect.x + rect.width).min(end);
+                    rect.x = rect.x.min(end);
+                    rect.width = (right - rect.x).max(0.0);
+                }
+            }
             Some(TextIfcOwnedLine {
                 rect,
                 text_rect,
@@ -4495,20 +4506,22 @@ impl ElementInlineIfcMetadataCollector {
         };
         state.sources_by_node.insert(input.root_key, root_source);
 
-        let (allow_wrap, gap) = arena
+        let (allow_wrap, has_ellipsis, gap) = arena
             .get(input.root_key)
             .and_then(|node| {
                 node.element.as_any().downcast_ref::<Element>().map(|root| {
                     (
                         root.computed_style.text_wrap != TextWrap::NoWrap,
+                        root.computed_style.font_variant.has_ellipsis(),
                         state.resolved_gap(root),
                     )
                 })
             })
-            .unwrap_or((true, 0.0));
+            .unwrap_or((true, false, 0.0));
         let mut builder = InlineIfcElementRootSourceBuilder::new()
             .with_max_width(state.max_width)
-            .with_allow_wrap(allow_wrap);
+            .with_allow_wrap(allow_wrap)
+            .with_ellipsis(has_ellipsis);
         for item in state.collect_children(root_children, root_source, gap) {
             builder.push_item(item);
         }
@@ -4552,7 +4565,8 @@ impl ElementInlineIfcMetadataCollector {
         let gap = state.resolved_gap(root);
         let mut builder = InlineIfcElementRootSourceBuilder::new()
             .with_max_width(state.max_width)
-            .with_allow_wrap(allow_wrap);
+            .with_allow_wrap(allow_wrap)
+            .with_ellipsis(root.computed_style.font_variant.has_ellipsis());
         for item in state.collect_children(root.children.iter().copied(), root_source, gap) {
             builder.push_item(item);
         }
@@ -4785,6 +4799,7 @@ pub(crate) fn inline_ifc_style_from_text_metadata(
         font_size: metadata.font_size,
         line_height: metadata.line_height,
         font_weight: metadata.font_weight,
+        font_variant: metadata.font_variant,
         brush: TextInlineIfcStyleMetadata::BRUSH,
         font_families: metadata.font_families.into(),
         vertical_align: metadata.vertical_align,
@@ -5949,6 +5964,10 @@ impl Element {
             (PropertyId::Cursor, old.cursor != next.cursor),
             (PropertyId::TextWrap, old.text_wrap != next.text_wrap),
             (
+                PropertyId::FontVariant,
+                old.font_variant != next.font_variant,
+            ),
+            (
                 PropertyId::ScrollbarTheme,
                 old.scrollbar_theme != next.scrollbar_theme,
             ),
@@ -5991,6 +6010,7 @@ impl Element {
             font_size: self.computed_style.font_size,
             line_height: self.computed_style.line_height,
             font_weight: self.computed_style.font_weight,
+            font_variant: self.computed_style.font_variant,
             brush: self.computed_style.color.to_rgba_u8(),
             font_families: self.computed_style.font_families.clone().into(),
             vertical_align: self.computed_style.vertical_align,

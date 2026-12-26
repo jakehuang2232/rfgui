@@ -21,6 +21,7 @@ fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPrepare
                 font_size: 12.0,
                 line_height: 1.2,
                 font_weight: 400,
+                font_variant: crate::style::FontVariant::NORMAL,
                 brush: color,
                 font_families: vec!["sans-serif".into()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
@@ -49,7 +50,7 @@ fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPrepare
             .map(|column| TextPassPreparedFragment {
                 origin: [(4 + shift + column * 48) as f32, (4 + row * 28) as f32],
                 size: [40.0, 24.0],
-                overhang: [0.0; 2],
+                overhang: [0.0; 3],
                 color: crate::view::render_pass::text_pass::UNTINTED,
             })
             .collect(),

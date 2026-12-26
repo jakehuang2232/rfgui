@@ -11,22 +11,26 @@ use std::sync::Arc;
 
 use parley::{
     Affinity, Alignment as ParleyAlignment, AlignmentOptions, Cursor as ParleyCursor, FontData,
-    FontFamily, FontFamilyName, FontWeight, InlineBox, InlineBoxKind, Layout as ParleyLayout,
-    LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty, TextWrapMode,
+    FontFamily, FontFamilyName, FontStyle, FontWeight, InlineBox, InlineBoxKind,
+    Layout as ParleyLayout, LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty,
+    TextWrapMode,
 };
 
-use crate::style::srgb_to_linear;
+use crate::style::{FontVariant, srgb_to_linear};
 use crate::view::base_component::LAYOUT_FIT_TOLERANCE;
 use crate::view::font_system::with_shared_parley_context;
 
 mod caret_index;
+mod ellipsis;
 mod source_carets;
 mod source_texts;
+mod text_lines;
 
 pub(crate) use source_carets::InlineIfcSourceCarets;
 use source_carets::{InlineIfcCaretCandidate, InlineIfcCaretExtent, InlineIfcPlacedCaret};
 pub(crate) use source_texts::InlineIfcSourceTexts;
 use source_texts::{BySource, InlineIfcGlyphBox};
+pub(crate) use text_lines::InlineIfcTextRule;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InlineIfcSourceId(pub(crate) u64);
@@ -87,6 +91,9 @@ pub(crate) struct InlineIfcLayoutOptions {
     pub(crate) max_width: Option<f32>,
     pub(crate) allow_wrap: bool,
     pub(crate) align: InlineIfcAlignment,
+    /// The width at which lines that do not wrap end in an ellipsis. The
+    /// lines are laid out as without it: only the glyphs differ.
+    pub(crate) ellipsis_at: Option<f32>,
 }
 
 impl InlineIfcLayoutOptions {
@@ -99,7 +106,13 @@ impl InlineIfcLayoutOptions {
             },
             allow_wrap,
             align: InlineIfcAlignment::Left,
+            ellipsis_at: None,
         }
+    }
+
+    pub(crate) fn with_ellipsis_at(mut self, width: Option<f32>) -> Self {
+        self.ellipsis_at = width.filter(|_| !self.allow_wrap);
+        self
     }
 
     pub(crate) fn with_align(mut self, align: InlineIfcAlignment) -> Self {
@@ -118,6 +131,7 @@ impl Default for InlineIfcLayoutOptions {
             max_width: None,
             allow_wrap: true,
             align: InlineIfcAlignment::Left,
+            ellipsis_at: None,
         }
     }
 }
@@ -314,6 +328,7 @@ pub(crate) struct InlineIfcStyle {
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) font_weight: u16,
+    pub(crate) font_variant: FontVariant,
     pub(crate) brush: [u8; 4],
     pub(crate) font_families: Arc<[String]>,
     pub(crate) vertical_align: crate::style::VerticalAlign,
@@ -324,6 +339,7 @@ pub(crate) struct InlineIfcStyleKey {
     pub(crate) font_size_bits: u32,
     pub(crate) line_height_bits: u32,
     pub(crate) font_weight: u16,
+    pub(crate) font_variant: FontVariant,
     pub(crate) font_families: Arc<[String]>,
     pub(crate) vertical_align: crate::style::VerticalAlign,
 }
@@ -334,6 +350,7 @@ impl InlineIfcStyleKey {
             font_size_bits: style.font_size.max(1.0).to_bits(),
             line_height_bits: style.line_height.max(0.1).to_bits(),
             font_weight: style.font_weight,
+            font_variant: style.font_variant,
             font_families: style.font_families.clone(),
             vertical_align: style.vertical_align,
         }
@@ -384,6 +401,7 @@ pub(crate) struct InlineIfcLayoutKey {
     pub(crate) max_width_bits: Option<u32>,
     pub(crate) allow_wrap: bool,
     pub(crate) align: InlineIfcAlignment,
+    pub(crate) ellipsis_at_bits: Option<u32>,
 }
 
 impl InlineIfcLayoutKey {
@@ -392,6 +410,7 @@ impl InlineIfcLayoutKey {
             max_width_bits: options.max_width.map(f32::to_bits),
             allow_wrap: options.allow_wrap,
             align: options.align,
+            ellipsis_at_bits: options.ellipsis_at.map(f32::to_bits),
         }
     }
 }
@@ -726,6 +745,7 @@ impl Default for InlineIfcStyle {
             font_size: 14.0,
             line_height: 1.2,
             font_weight: 400,
+            font_variant: FontVariant::NORMAL,
             brush: [0, 0, 0, 255],
             font_families: Arc::default(),
             vertical_align: crate::style::VerticalAlign::Baseline,
@@ -812,6 +832,7 @@ pub(crate) struct InlineIfcGlyphItem {
     pub(crate) font_data_id: u64,
     pub(crate) font_index: u32,
     pub(crate) normalized_coords_hash: u64,
+    pub(crate) skew: i8,
     pub(crate) style: InlineIfcStyle,
 }
 
@@ -831,7 +852,12 @@ struct VisitedGlyph<'a> {
     bottom: f32,
     font_size: f32,
     font: &'a FontData,
+    normalized_coords: &'a [i16],
     normalized_coords_hash: u64,
+    /// Degrees a font without an italic face is slanted by.
+    skew: i8,
+    metrics: &'a parley::FontMetrics,
+    baseline: f32,
     style: &'a InlineIfcStyle,
 }
 
@@ -859,6 +885,7 @@ pub(crate) struct InlineIfcTextPaintBatchKey {
     pub(crate) normalized_coords_hash: u64,
     pub(crate) font_size_bits: u32,
     pub(crate) font_weight: u16,
+    pub(crate) skew: i8,
 }
 
 impl InlineIfcTextPaintBatchKey {
@@ -870,6 +897,7 @@ impl InlineIfcTextPaintBatchKey {
             normalized_coords_hash: glyph.normalized_coords_hash,
             font_size_bits: glyph.font_size.to_bits(),
             font_weight: glyph.style.font_weight,
+            skew: glyph.skew,
         }
     }
 
@@ -881,6 +909,7 @@ impl InlineIfcTextPaintBatchKey {
             normalized_coords_hash: glyph.normalized_coords_hash,
             font_size_bits: glyph.font_size.to_bits(),
             font_weight: glyph.style.font_weight,
+            skew: glyph.skew,
         }
     }
 
@@ -1164,6 +1193,7 @@ impl InlineIfcElementRootSource {
     pub(crate) fn matches_but_for_width(&self, key: &InlineIfcCacheKey) -> bool {
         let layout = InlineIfcLayoutKey {
             max_width_bits: key.layout.max_width_bits,
+            ellipsis_at_bits: key.layout.ellipsis_at_bits,
             ..InlineIfcLayoutKey::from_options(self.layout_options)
         };
         layout == key.layout
@@ -1189,6 +1219,7 @@ pub(crate) struct InlineIfcElementRootSourceBuilder {
     items: Vec<InlineIfcItem>,
     max_width: Option<f32>,
     allow_wrap: bool,
+    has_ellipsis: bool,
     package_distribution: InlineIfcElementPackageDistributionInput,
 }
 
@@ -1198,6 +1229,7 @@ impl InlineIfcElementRootSourceBuilder {
             items: Vec::new(),
             max_width: None,
             allow_wrap: true,
+            has_ellipsis: false,
             package_distribution: InlineIfcElementPackageDistributionInput::new(),
         }
     }
@@ -1209,6 +1241,11 @@ impl InlineIfcElementRootSourceBuilder {
 
     pub(crate) fn with_allow_wrap(mut self, allow_wrap: bool) -> Self {
         self.allow_wrap = allow_wrap;
+        self
+    }
+
+    pub(crate) fn with_ellipsis(mut self, has_ellipsis: bool) -> Self {
+        self.has_ellipsis = has_ellipsis;
         self
     }
 
@@ -1235,7 +1272,8 @@ impl InlineIfcElementRootSourceBuilder {
         if let Some(max_width) = self.max_width {
             input = input.with_max_width(max_width);
         }
-        let layout_options = InlineIfcLayoutOptions::new(input.max_width, self.allow_wrap);
+        let layout_options = InlineIfcLayoutOptions::new(input.max_width, self.allow_wrap)
+            .with_ellipsis_at(input.max_width.filter(|_| self.has_ellipsis));
         InlineIfcElementRootSource {
             input,
             layout_options,
@@ -1483,6 +1521,7 @@ fn batch_of_glyph(
     source: InlineIfcSourceId,
     batch_key: InlineIfcTextPaintBatchKey,
     font_data: &FontData,
+    normalized_coords: &[i16],
 ) -> u32 {
     let shares = |batch: &InlineIfcTextPassBatchInput| {
         batch.source == source && batch.batch_key == batch_key
@@ -1496,6 +1535,8 @@ fn batch_of_glyph(
                 source,
                 batch_key,
                 font_data: Some(font_data.clone()),
+                normalized_coords: (!normalized_coords.is_empty())
+                    .then(|| Arc::new(normalized_coords.to_vec())),
             });
             batches.len() - 1
         }),
@@ -1509,6 +1550,8 @@ pub(crate) struct InlineIfcTextPassPaintInput {
     pub(crate) glyphs: Vec<InlineIfcTextPassGlyphInput>,
     /// Source, font, size and brush shared by runs of glyphs.
     pub(crate) batches: Vec<InlineIfcTextPassBatchInput>,
+    /// Lines under and through the glyphs.
+    pub(crate) rules: Vec<InlineIfcTextRule>,
     pub(crate) decorations: Vec<InlineIfcDecorationPaintFragment>,
 }
 
@@ -1527,8 +1570,15 @@ impl InlineIfcTextPassPaintInput {
             cluster_start: glyph.cluster_range.start as u32,
             cluster_end: glyph.cluster_range.end as u32,
             line,
-            batch: batch_of_glyph(&mut self.batches, glyph.source, batch_key, glyph.font),
+            batch: batch_of_glyph(
+                &mut self.batches,
+                glyph.source,
+                batch_key,
+                glyph.font,
+                glyph.normalized_coords,
+            ),
         });
+        self.push_rules(glyph);
     }
 
     pub(crate) fn batch_of(
@@ -1590,6 +1640,8 @@ pub(crate) struct InlineIfcTextPassBatchInput {
     pub(crate) source: InlineIfcSourceId,
     pub(crate) batch_key: InlineIfcTextPaintBatchKey,
     pub(crate) font_data: Option<FontData>,
+    /// Where a variable font is on its axes; `None` at its defaults.
+    pub(crate) normalized_coords: Option<Arc<Vec<i16>>>,
 }
 
 impl InlineIfcTextPassBatchInput {
@@ -1781,6 +1833,9 @@ pub(crate) struct InlineFormattingContext {
     // plans retain their source-filtered payloads, so the context does not
     // also keep a duplicate per-source copy.
     paint_input_cache: std::cell::OnceCell<InlineIfcTextPassPaintInput>,
+    /// Where the lines that are too wide are cut off, one entry per line.
+    /// Empty when all lines are shown in full.
+    line_cuts_cache: std::cell::OnceCell<Vec<Option<ellipsis::LineCut>>>,
     /// Per-source per-line rect maps, built in one glyph pass. Queries
     /// like `source_line_rects` used to rescan every glyph per source,
     /// which made per-segment callers (TextArea child placement) O(n²).
@@ -1859,7 +1914,10 @@ impl InlineFormattingContext {
     /// inline root reads: it holds one left-aligned line, which that much
     /// room fits. `None` if another width may change more.
     pub(crate) fn line_stays_from_width(&self) -> Option<f32> {
-        if !self.has_one_line() || self.cache_key.layout.align != InlineIfcAlignment::Left {
+        if !self.has_one_line()
+            || self.cache_key.layout.align != InlineIfcAlignment::Left
+            || self.is_cut_off()
+        {
             return None;
         }
         // A text without an extent is as wide as the room of its line.
@@ -1913,6 +1971,7 @@ impl InlineFormattingContext {
             caret_stops_cache: std::cell::OnceCell::new(),
             caret_index_cache: std::cell::OnceCell::new(),
             paint_input_cache: std::cell::OnceCell::new(),
+            line_cuts_cache: std::cell::OnceCell::new(),
             source_line_rects_cache: std::cell::OnceCell::new(),
             source_text_line_rects_cache: std::cell::OnceCell::new(),
             atomic_placements_cache: std::cell::OnceCell::new(),
@@ -1954,16 +2013,17 @@ impl InlineFormattingContext {
         baseline.is_finite().then_some(baseline)
     }
 
-    /// How far the font reaches above and below a box of `height` around the
-    /// lines. It does where a line is less high than the font, and glyphs
-    /// show there too: the line height only says how far lines are apart. A
-    /// box that cuts the last line off has nothing below it.
-    pub(crate) fn overhang(&self, height: f32) -> [f32; 2] {
+    /// How far glyphs reach above, below and beside a box of `height` around
+    /// the lines. The font reaches above and below where a line is less high
+    /// than it, and glyphs show there too: the line height only says how far
+    /// lines are apart. A box that cuts the last line off has nothing below
+    /// it. Beside the box are the ends of slanted glyphs.
+    pub(crate) fn overhang(&self, height: f32) -> [f32; 3] {
         /// A box takes its height from the lines, give or take rounding.
         const TOLERANCE: f32 = 0.01;
         let last = self.layout.len().saturating_sub(1);
         let (Some(first), Some(last)) = (self.layout.get(0), self.layout.get(last)) else {
-            return [0.0; 2];
+            return [0.0; 3];
         };
         // The line's own metrics are rounded, and may cut a row of pixels off.
         let reach = |line: &parley::Line<'_, ()>, side: fn(&parley::FontMetrics) -> f32| {
@@ -1979,7 +2039,11 @@ impl InlineFormattingContext {
         } else {
             0.0
         };
-        [above, below].map(|side| if side.is_finite() { side.max(0.0) } else { 0.0 })
+        let styles = self.style_ranges.iter().map(|range| &range.style);
+        let beside = styles
+            .map(|style| style.font_variant.side_overhang(style.font_size))
+            .fold(0.0, f32::max);
+        [above, below, beside].map(|side| if side.is_finite() { side.max(0.0) } else { 0.0 })
     }
 
     /// The bottom edge of the first line when it holds no glyphs, only
@@ -2005,6 +2069,7 @@ impl InlineFormattingContext {
             || self.caret_stops_cache.get().is_some()
             || self.caret_index_cache.get().is_some()
             || self.paint_input_cache.get().is_some()
+            || self.line_cuts_cache.get().is_some()
     }
 
     fn clear_derived_caches(&mut self) {
@@ -2016,6 +2081,7 @@ impl InlineFormattingContext {
         self.caret_stops_cache.take();
         self.caret_index_cache.take();
         self.paint_input_cache.take();
+        self.line_cuts_cache.take();
         self.source_line_rects_cache.take();
         self.source_text_line_rects_cache.take();
         self.atomic_placements_cache.take();
@@ -2234,14 +2300,16 @@ impl InlineFormattingContext {
                 font_data_id: glyph.font.data.id(),
                 font_index: glyph.font.index,
                 normalized_coords_hash: glyph.normalized_coords_hash,
+                skew: glyph.skew,
                 style: glyph.style.clone(),
             });
         });
         into_exact_vec(output)
     }
 
-    /// Visits every glyph in line order without keeping any of them.
-    fn visit_glyphs(&self, mut visit: impl FnMut(VisitedGlyph<'_>)) {
+    /// Visits every glyph of the lines as they are laid out, shown or not,
+    /// in line order without keeping any of them.
+    fn visit_laid_out_glyphs(&self, mut visit: impl FnMut(VisitedGlyph<'_>)) {
         let line_ranges = self
             .layout
             .lines()
@@ -2269,12 +2337,17 @@ impl InlineFormattingContext {
                 let item_height = (run_metrics.ascent + run_metrics.descent).max(0.0);
                 let font = run.font();
                 let font_size = run.font_size();
-                let normalized_coords = run.normalized_coords();
+                let normalized_coords = run
+                    .normalized_coords()
+                    .iter()
+                    .map(|coord| coord.to_bits())
+                    .collect::<smallvec::SmallVec<[i16; 4]>>();
                 let normalized_coords_hash = if normalized_coords.is_empty() {
                     0
                 } else {
                     hash_inline_ifc_value(&normalized_coords)
                 };
+                let skew = run.synthesis().skew().map_or(0, |degrees| degrees as i8);
                 if consumed_run.0 != run.index() {
                     consumed_run = (run.index(), 0);
                 }
@@ -2330,7 +2403,11 @@ impl InlineFormattingContext {
                         bottom: top + item_height,
                         font_size,
                         font,
+                        normalized_coords: &normalized_coords,
                         normalized_coords_hash,
+                        skew,
+                        metrics: run_metrics,
+                        baseline: glyph_run.baseline() + vertical_offset,
                         style,
                     });
                 }
@@ -2477,6 +2554,7 @@ impl InlineFormattingContext {
         self.visit_glyphs(|glyph| input.push_glyph(&glyph, glyph.line_index as u32));
         input.glyphs = into_exact_vec(input.glyphs);
         input.batches = into_exact_vec(input.batches);
+        input.rules = into_exact_vec(input.rules);
         input
     }
 
@@ -3850,6 +3928,16 @@ fn build_parley_layout(
                     StyleProperty::FontWeight(FontWeight::new(
                         style_range.style.font_weight as f32,
                     )),
+                    range.clone(),
+                );
+            }
+            let variant = style_range.style.font_variant;
+            if variant.is_italic() {
+                builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+            }
+            if variant.letter_spacing_value() != 0.0 {
+                builder.push(
+                    StyleProperty::LetterSpacing(variant.letter_spacing_value()),
                     range.clone(),
                 );
             }

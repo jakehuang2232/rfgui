@@ -45,16 +45,19 @@ fn expected_texts(context: &InlineFormattingContext) -> BTreeMap<u64, ExpectedTe
                 if input.lines.last().map(|line| line.line_index) != Some(line_index) {
                     input.lines.push(line_input(line_index, &line));
                 }
+                let coords = run.normalized_coords().iter();
+                let coords = coords.map(|coord| coord.to_bits()).collect::<Vec<_>>();
                 let batch_key = InlineIfcTextPaintBatchKey {
                     brush: style.brush,
                     font_data_id: run.font().data.id(),
                     font_index: run.font().index,
-                    normalized_coords_hash: match run.normalized_coords() {
+                    normalized_coords_hash: match coords.as_slice() {
                         [] => 0,
                         coords => hash_inline_ifc_value(&coords),
                     },
                     font_size_bits: run.font_size().to_bits(),
                     font_weight: style.font_weight,
+                    skew: 0,
                 };
                 input.glyphs.push(InlineIfcTextPassGlyphInput {
                     glyph_id: glyph.id,
@@ -64,7 +67,13 @@ fn expected_texts(context: &InlineFormattingContext) -> BTreeMap<u64, ExpectedTe
                     cluster_start: cluster.start as u32,
                     cluster_end: cluster.end as u32,
                     line: input.lines.len() as u32 - 1,
-                    batch: batch_of_glyph(&mut input.batches, source, batch_key, run.font()),
+                    batch: batch_of_glyph(
+                        &mut input.batches,
+                        source,
+                        batch_key,
+                        run.font(),
+                        &coords,
+                    ),
                 });
 
                 let top = metrics.baseline - ascent + shift;

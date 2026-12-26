@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use crate::rare::Rare;
 use crate::style::{
-    BackfaceVisibility, ColorLike, Cursor, StoredColor, TextWrap, TransformKind, TransformStyle,
+    BackfaceVisibility, ColorLike, Cursor, FontVariant, StoredColor, TextWrap, TransformKind,
+    TransformStyle,
 };
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAlignment, InlineIfcSourceCarets, InlineIfcTextPassPaintInput,
@@ -104,6 +105,7 @@ impl TextExplicitProps {
     pub(super) const TEXT_WRAP: u16 = 1 << 5;
     pub(super) const LINE_HEIGHT: u16 = 1 << 6;
     pub(super) const VERTICAL_ALIGN: u16 = 1 << 7;
+    pub(super) const FONT_VARIANT: u16 = 1 << 8;
 
     pub(super) fn contains(self, flag: u16) -> bool {
         self.0 & flag != 0
@@ -140,6 +142,7 @@ pub struct Text {
     pub(super) font_size: f32,
     pub(super) line_height: f32,
     pub(super) font_weight: u16,
+    pub(super) font_variant: FontVariant,
     pub(super) align: InlineIfcAlignment,
     pub(super) opacity: f32,
     opacity_is_animating: bool,
@@ -188,6 +191,7 @@ pub(crate) struct TextInlineIfcStyleMetadata {
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) font_weight: u16,
+    pub(crate) font_variant: FontVariant,
     pub(crate) font_families: Vec<String>,
     pub(crate) vertical_align: crate::style::VerticalAlign,
 }
@@ -248,6 +252,7 @@ impl Text {
             font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
             font_weight: DEFAULT_FONT_WEIGHT,
+            font_variant: FontVariant::NORMAL,
             align: InlineIfcAlignment::Left,
             opacity: 1.0,
             opacity_is_animating: false,
@@ -1010,6 +1015,7 @@ impl ElementTrait for Text {
         self.font_size.to_bits().hash(&mut hasher);
         self.line_height.to_bits().hash(&mut hasher);
         self.font_weight.hash(&mut hasher);
+        self.font_variant.hash(&mut hasher);
         self.align.hash(&mut hasher);
         self.resolved_transform.is_some().hash(&mut hasher);
         if let Some(matrix) = self.resolved_transform.as_deref() {

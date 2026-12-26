@@ -17,6 +17,7 @@ fn shared_measure_cache_separates_wrap_and_nowrap_layouts() {
         font_size,
         line_height,
         font_weight,
+        crate::style::FontVariant::NORMAL,
         align,
         &fonts,
     );
@@ -27,6 +28,7 @@ fn shared_measure_cache_separates_wrap_and_nowrap_layouts() {
         font_size,
         line_height,
         font_weight,
+        crate::style::FontVariant::NORMAL,
         align,
         &fonts,
     );
@@ -43,6 +45,7 @@ fn shared_measure_cache_separates_wrap_and_nowrap_layouts() {
         font_size,
         line_height,
         font_weight,
+        crate::style::FontVariant::NORMAL,
         align,
         &fonts,
     );
@@ -53,6 +56,7 @@ fn shared_measure_cache_separates_wrap_and_nowrap_layouts() {
         font_size,
         line_height,
         font_weight,
+        crate::style::FontVariant::NORMAL,
         align,
         &fonts,
     );

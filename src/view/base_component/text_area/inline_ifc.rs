@@ -342,21 +342,23 @@ impl TextAreaUnifiedIfcRootPackage {
         rect
     }
 
-    /// How far glyphs reach above and below the first `height` of the content.
-    pub(crate) fn overhang(&self, height: f32) -> [f32; 2] {
+    /// How far glyphs reach above, below and beside the first `height` of the
+    /// content.
+    pub(crate) fn overhang(&self, height: f32) -> [f32; 3] {
         self.ifc.overhang(height)
     }
 
     /// The same of glyphs and of the boxes of projections, which the lines do
     /// not make room for.
-    pub(crate) fn paint_overhang(&self, height: f32) -> [f32; 2] {
+    pub(crate) fn paint_overhang(&self, height: f32) -> [f32; 3] {
         self.projection_plans
             .values()
             .flatten()
             .flat_map(InlineIfcNodeInstallOp::span_boxes)
-            .fold(self.overhang(height), |[above, below], fragment| {
+            .fold(self.overhang(height), |[above, below, beside], fragment| {
                 let rect = fragment.rect;
-                [above.max(-rect.y), below.max(rect.y + rect.height - height)]
+                let below = below.max(rect.y + rect.height - height);
+                [above.max(-rect.y), below, beside]
             })
     }
 
@@ -566,6 +568,12 @@ impl TextAreaUnifiedIfcRootPackage {
                     .glyphs
                     .iter()
                     .filter(|glyph| !projected.contains(&paint_input.source_of(glyph)))
+                    .cloned()
+                    .collect(),
+                rules: paint_input
+                    .rules
+                    .iter()
+                    .filter(|rule| !projected.contains(&rule.source))
                     .cloned()
                     .collect(),
                 ..paint_input.clone()
@@ -1339,6 +1347,7 @@ impl TextArea {
         style.font_size == self.font_size
             && style.line_height == self.line_height
             && style.font_weight == self.font_weight
+            && style.font_variant == self.font_variant
             && style.brush == self.color.to_rgba_u8()
             && style.font_families.as_ref() == self.font_families.as_slice()
     }
@@ -1453,6 +1462,7 @@ impl TextArea {
             font_size: self.font_size,
             line_height: self.line_height,
             font_weight: self.font_weight,
+            font_variant: self.font_variant,
             brush: self.color.to_rgba_u8(),
             font_families: Arc::from(self.font_families.as_slice()),
             vertical_align: self.vertical_align,

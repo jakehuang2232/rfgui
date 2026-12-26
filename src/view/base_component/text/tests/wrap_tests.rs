@@ -235,6 +235,7 @@ fn text_stays_on_one_line_in_a_box_of_its_measured_width() {
         16.0,
         1.25,
         400,
+        crate::style::FontVariant::NORMAL,
         InlineIfcAlignment::Left,
         &[],
     );

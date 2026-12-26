@@ -49,6 +49,7 @@ pub(crate) struct TextAreaTextRun {
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) font_weight: u16,
+    pub(crate) font_variant: crate::style::FontVariant,
     pub(crate) color: crate::style::Color,
     pub(crate) cursor: Cursor,
     pub(crate) auto_wrap: bool,
@@ -85,6 +86,7 @@ impl TextAreaTextRun {
             font_size: 14.0,
             line_height: 1.25,
             font_weight: 400,
+            font_variant: crate::style::FontVariant::NORMAL,
             color: crate::style::Color::rgba(17, 17, 17, 255),
             cursor: Cursor::Text,
             auto_wrap: true,
@@ -143,6 +145,7 @@ impl TextAreaTextRun {
             || self.line_height != style.line_height
             || self.vertical_align != style.vertical_align
             || self.font_weight != style.font_weight
+            || self.font_variant != style.font_variant
             || self.color != style.color
             || self.auto_wrap != style.auto_wrap;
         if font_families_changed {
@@ -152,6 +155,7 @@ impl TextAreaTextRun {
         self.line_height = style.line_height;
         self.vertical_align = style.vertical_align;
         self.font_weight = style.font_weight;
+        self.font_variant = style.font_variant;
         self.color = style.color;
         self.cursor = style.cursor;
         self.auto_wrap = style.auto_wrap;
@@ -244,6 +248,7 @@ pub(crate) struct TextAreaRunStyle<'a> {
     pub(crate) line_height: f32,
     pub(crate) vertical_align: crate::style::VerticalAlign,
     pub(crate) font_weight: u16,
+    pub(crate) font_variant: crate::style::FontVariant,
     pub(crate) color: crate::style::Color,
     pub(crate) cursor: Cursor,
     pub(crate) auto_wrap: bool,
@@ -453,6 +458,7 @@ impl TextAreaTextRun {
                 self.font_size,
                 self.line_height,
                 self.font_weight,
+                self.font_variant,
                 InlineIfcAlignment::Left,
                 self.font_families.as_slice(),
                 |_| None,
@@ -661,6 +667,7 @@ impl ElementTrait for TextAreaTextRun {
         self.font_size.to_bits().hash(&mut hasher);
         self.line_height.to_bits().hash(&mut hasher);
         self.font_weight.hash(&mut hasher);
+        self.font_variant.hash(&mut hasher);
         self.color.to_rgba_u8().hash(&mut hasher);
         self.auto_wrap.hash(&mut hasher);
         if let Some(preedit) = &self.inline_preedit {

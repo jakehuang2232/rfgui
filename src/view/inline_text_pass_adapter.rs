@@ -3,7 +3,7 @@ use crate::view::inline_formatting_context::{
 };
 use crate::view::render_pass::text_pass::{
     TextPassGlyphPaintInput, TextPassPreparedStagingGlyphInput, TextPassPreparedStagingInput,
-    TextPassRasterGlyphInput,
+    TextPassRasterGlyphInput, TextPassRuleInput,
 };
 #[cfg(test)]
 use crate::view::render_pass::text_pass::{TextRasterKey, text_raster_key_for_raster_input};
@@ -163,6 +163,19 @@ pub(crate) fn inline_ifc_paint_input_to_text_pass_staging_input(
                 TextPassPreparedStagingGlyphInput { raster, paint }
             })
             .collect(),
+        rules: input
+            .rules
+            .iter()
+            .map(|rule| TextPassRuleInput {
+                size: [rule.rect.width, rule.rect.height],
+                paint: TextPassGlyphPaintInput {
+                    local_pos: [rule.rect.x, rule.rect.y],
+                    color: rule.color(),
+                    opacity,
+                    fragment_index,
+                },
+            })
+            .collect(),
     }
 }
 
@@ -253,6 +266,8 @@ pub(crate) fn inline_ifc_glyph_to_text_pass_raster_input(
         font_data_id: batch.batch_key.font_data_id,
         font_index: batch.batch_key.font_index,
         normalized_coords_hash: batch.batch_key.normalized_coords_hash,
+        normalized_coords: batch.normalized_coords.clone(),
+        skew: batch.batch_key.skew,
     }
 }
 

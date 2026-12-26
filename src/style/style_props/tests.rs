@@ -88,6 +88,7 @@ fn registry_covers_current_property_id_variants() {
         PropertyId::FontFamily,
         PropertyId::FontSize,
         PropertyId::FontWeight,
+        PropertyId::FontVariant,
         PropertyId::LineHeight,
         PropertyId::TextWrap,
         PropertyId::BorderRadius,

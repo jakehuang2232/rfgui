@@ -9,7 +9,9 @@ pub(crate) mod style_props;
 pub use background::*;
 pub use color::*;
 pub use computed_style::*;
-pub(crate) use computed_style::{InheritedElementStyle, TransformStyle, compute_element_style};
+pub(crate) use computed_style::{
+    DEFAULT_LINE_HEIGHT, InheritedElementStyle, TransformStyle, compute_element_style,
+};
 pub use gradient::*;
 pub use interpolate::*;
 pub use parsed_style::*;

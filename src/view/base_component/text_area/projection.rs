@@ -866,6 +866,7 @@ impl TextArea {
             PropertyId::FontWeight,
             ParsedValue::FontWeight(FontWeight::new(self.font_weight)),
         );
+        style.set_font_variant(self.font_variant);
         style.insert(
             PropertyId::LineHeight,
             ParsedValue::LineHeight(LineHeight::new(self.line_height)),

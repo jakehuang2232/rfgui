@@ -1134,13 +1134,14 @@ impl FiberWork {
 }
 
 /// PropertyIds that cascade into descendant text nodes (font_family,
-/// font_size, font_weight, color, cursor, text_wrap — mirrors
+/// font_size, font_weight, font_variant, color, cursor, text_wrap — mirrors
 /// `StyleCascadeContext::merge_style`). Kept in one place so the
 /// boundary gate and the cold-path merger reference the same list.
 const TEXT_CASCADING_PROPS: &[crate::style::PropertyId] = &[
     crate::style::PropertyId::FontFamily,
     crate::style::PropertyId::FontSize,
     crate::style::PropertyId::FontWeight,
+    crate::style::PropertyId::FontVariant,
     crate::style::PropertyId::Color,
     crate::style::PropertyId::Cursor,
     crate::style::PropertyId::TextWrap,

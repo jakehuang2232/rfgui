@@ -14,6 +14,7 @@ fn empty_text_raster_requires_valid_frozen_font_and_fragment_sources() {
                 font_size: 17.0,
                 line_height: 1.2,
                 font_weight: 400,
+                font_variant: crate::style::FontVariant::NORMAL,
                 brush: [255, 0, 0, 255],
                 font_families: vec!["sans-serif".into()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
@@ -37,7 +38,7 @@ fn empty_text_raster_requires_valid_frozen_font_and_fragment_sources() {
         fragments: vec![TextPassPreparedFragment {
             origin: [0.0, 0.0],
             size: [200.0, 40.0],
-            overhang: [0.0; 2],
+            overhang: [0.0; 3],
             color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,

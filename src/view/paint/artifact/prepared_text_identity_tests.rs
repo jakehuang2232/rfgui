@@ -24,7 +24,7 @@ fn params() -> TextPassPreparedParams {
         fragments: vec![TextPassPreparedFragment {
             origin: [3.25, 5.5],
             size: [120.0, 40.0],
-            overhang: [0.0; 2],
+            overhang: [0.0; 3],
             color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,

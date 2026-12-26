@@ -1,4 +1,4 @@
-use rfgui::style::{FontFamily, TextWrap};
+use rfgui::style::{FontFamily, FontVariant, TextWrap};
 use rfgui::ui::{RsxNode, props, rsx};
 use rfgui::view::register_font_bytes;
 use rfgui::view::{Element, ElementStylePropSchema, Text};
@@ -66,6 +66,11 @@ fn material_symbol_icon_style(
     }
     if style.text_wrap.is_none() {
         style.text_wrap = Some(TextWrap::NoWrap);
+    }
+    // An icon is a letter of its font. The slant, lines and spacing of the
+    // text around it are not for an icon.
+    if style.font_variant.is_none() {
+        style.font_variant = Some(FontVariant::NORMAL);
     }
     style
 }

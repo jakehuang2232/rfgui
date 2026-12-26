@@ -4,6 +4,7 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use crate::style::FontVariant;
 use crate::view::inline_formatting_context::{InlineFormattingContext, InlineIfcAlignment};
 
 const TEXT_LAYOUT_CACHE_MAX_ENTRIES: usize = 4;
@@ -200,6 +201,7 @@ pub(super) struct TextMeasureCacheKey {
     pub(super) font_size_milli: i32,
     pub(super) line_height_milli: i32,
     pub(super) font_weight: u16,
+    pub(super) font_variant: FontVariant,
     pub(super) align: InlineIfcAlignment,
     pub(super) font_families: Vec<String>,
 }
@@ -211,6 +213,7 @@ pub(super) struct TextMeasureCacheLookup<'a> {
     font_size_milli: i32,
     line_height_milli: i32,
     font_weight: u16,
+    font_variant: FontVariant,
     align: InlineIfcAlignment,
     font_families: &'a [String],
 }
@@ -224,6 +227,7 @@ impl TextMeasureCacheLookup<'_> {
             self.font_size_milli,
             self.line_height_milli,
             self.font_weight,
+            self.font_variant,
             self.align,
             self.font_families,
         )
@@ -237,6 +241,7 @@ impl TextMeasureCacheLookup<'_> {
             font_size_milli: self.font_size_milli,
             line_height_milli: self.line_height_milli,
             font_weight: self.font_weight,
+            font_variant: self.font_variant,
             align: self.align,
             font_families: self.font_families.to_vec(),
         }
@@ -265,6 +270,7 @@ impl TextMeasureCacheKey {
             && self.font_size_milli == lookup.font_size_milli
             && self.line_height_milli == lookup.line_height_milli
             && self.font_weight == lookup.font_weight
+            && self.font_variant == lookup.font_variant
             && self.align == lookup.align
             && self.font_families == lookup.font_families
     }
@@ -277,6 +283,7 @@ impl TextMeasureCacheKey {
             self.font_size_milli,
             self.line_height_milli,
             self.font_weight,
+            self.font_variant,
             self.align,
             &self.font_families,
         )
@@ -291,6 +298,7 @@ fn measure_cache_fingerprint(
     font_size_milli: i32,
     line_height_milli: i32,
     font_weight: u16,
+    font_variant: FontVariant,
     align: InlineIfcAlignment,
     font_families: &[String],
 ) -> u64 {
@@ -302,6 +310,7 @@ fn measure_cache_fingerprint(
     font_size_milli.hash(&mut hasher);
     line_height_milli.hash(&mut hasher);
     font_weight.hash(&mut hasher);
+    font_variant.hash(&mut hasher);
     align.hash(&mut hasher);
     font_families.hash(&mut hasher);
     hasher.finish()
@@ -318,6 +327,7 @@ pub(super) fn make_measure_cache_lookup<'a>(
     font_size: f32,
     line_height: f32,
     font_weight: u16,
+    font_variant: FontVariant,
     align: InlineIfcAlignment,
     font_families: &'a [String],
 ) -> TextMeasureCacheLookup<'a> {
@@ -328,6 +338,7 @@ pub(super) fn make_measure_cache_lookup<'a>(
         font_size_milli: quantize_milli(font_size),
         line_height_milli: quantize_milli(line_height),
         font_weight,
+        font_variant,
         align,
         font_families,
     }

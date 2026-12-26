@@ -81,6 +81,7 @@ impl StylePropSet for TextStyleSet {
                 | PropertyId::FontFamily
                 | PropertyId::FontSize
                 | PropertyId::FontWeight
+                | PropertyId::FontVariant
                 | PropertyId::LineHeight
                 | PropertyId::TextAlign
                 | PropertyId::TextWrap
@@ -162,6 +163,7 @@ style_prop_registry! {
     FontFamily => { inherited: true, animatable: false },
     FontSize => { inherited: true, animatable: true },
     FontWeight => { inherited: true, animatable: false },
+    FontVariant => { inherited: true, animatable: false },
     LineHeight => { inherited: true, animatable: false },
     TextWrap => { inherited: true, animatable: false },
     BorderRadius => { inherited: false, animatable: true },
@@ -212,6 +214,7 @@ fn apply_inherited_property(
         PropertyId::FontFamily => child.font_families = parent.font_families.clone(),
         PropertyId::FontSize => child.font_size = parent.font_size,
         PropertyId::FontWeight => child.font_weight = parent.font_weight,
+        PropertyId::FontVariant => child.font_variant = parent.font_variant,
         PropertyId::LineHeight => child.line_height = parent.line_height,
         PropertyId::ScrollbarTheme => child.scrollbar_theme = parent.scrollbar_theme,
         PropertyId::TextWrap => child.text_wrap = parent.text_wrap,

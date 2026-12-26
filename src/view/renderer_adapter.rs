@@ -7,10 +7,11 @@ use rustc_hash::FxHashMap;
 
 use crate::style::style_props::{StylePropTrait, property_is_inherited, validate_style};
 use crate::style::{
-    Color, Cursor, Length, ParsedValue, Position, PropertyId, ScrollbarTheme, TextWrap,
+    Color, Cursor, FontVariant, Length, ParsedValue, Position, PropertyId, ScrollbarTheme, TextWrap,
 };
 use crate::style::{
-    ComputedStyle, InheritedElementStyle, Style, StyleComputeContext, compute_style_with_context,
+    ComputedStyle, DEFAULT_LINE_HEIGHT, InheritedElementStyle, Style, StyleComputeContext,
+    compute_style_with_context,
 };
 use crate::ui::{FromPropValue, PropValue, RsxElementNode, RsxNode, RsxTextNode, use_context};
 use crate::view::base_component::text_area::TextAreaProjectionSegment;
@@ -156,6 +157,11 @@ impl StyleCascadeContext {
             .then_some(self.parent.font_weight)
     }
 
+    pub(crate) fn inherited_font_variant(&self) -> Option<FontVariant> {
+        self.has_inherited(PropertyId::FontVariant)
+            .then_some(self.parent.font_variant)
+    }
+
     pub(crate) fn inherited_color(&self) -> Option<Color> {
         self.has_inherited(PropertyId::Color)
             .then_some(self.parent.color)
@@ -189,10 +195,11 @@ impl StyleCascadeContext {
     /// What an Element below takes where its style sets none.
     pub(crate) fn inherited_element_style(&self) -> InheritedElementStyle {
         InheritedElementStyle {
-            line_height: self.inherited_line_height(),
+            line_height: self.inherited_line_height().unwrap_or(DEFAULT_LINE_HEIGHT),
             vertical_align: self.inherited_vertical_align(),
             cursor: self.inherited_cursor(),
             text_wrap: self.inherited_text_wrap(),
+            font_variant: self.inherited_font_variant().unwrap_or_default(),
             scrollbar_theme: self.inherited_scrollbar_theme(),
             has_light_text: self.inherited_color().is_some_and(is_light),
         }

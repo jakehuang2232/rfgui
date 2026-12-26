@@ -18,8 +18,8 @@ use crate::view::render_pass::draw_rect_pass::{
 };
 use crate::view::render_pass::shadow_module::{ShadowParams, ShadowShape};
 use crate::view::render_pass::text_pass::{
-    TextPassPreparedFragment, TextPassPreparedParams, TextPassPreparedStagingGlyphInput,
-    TextPassPreparedStagingInput,
+    TextPassGlyphPaintInput, TextPassPreparedFragment, TextPassPreparedParams,
+    TextPassPreparedStagingGlyphInput, TextPassPreparedStagingInput, TextPassRuleInput,
 };
 use crate::view::render_pass::texture_composite_pass::TextureCompositeParams;
 use crate::view::sampled_texture::{
@@ -1074,10 +1074,10 @@ pub(crate) fn preedit_glyph_identity_is_exact(
     for fragment in text.fragments.iter() {
         let [x, y] = fragment.origin_bits.map(f32::from_bits);
         let [width, height] = fragment.size_bits.map(f32::from_bits);
-        let [above, below] = fragment.overhang_bits.map(f32::from_bits);
-        left = left.min(x);
+        let [above, below, beside] = fragment.overhang_bits.map(f32::from_bits);
+        left = left.min(x - beside);
         top = top.min(y - above);
-        right = right.max(x + width);
+        right = right.max(x + width + beside);
         bottom = bottom.max(y + height + below);
     }
     [left, top, right - left, bottom - top].map(f32::to_bits) == bounds_bits
@@ -1464,7 +1464,7 @@ impl Eq for PreparedTextIdentity {}
 struct PreparedTextFragmentIdentity {
     origin_bits: [u32; 2],
     size_bits: [u32; 2],
-    overhang_bits: [u32; 2],
+    overhang_bits: [u32; 3],
     color_bits: [u32; 4],
     /// The least and greatest local glyph position on each axis, or `None`
     /// when no glyph is in this fragment. Derived from the glyphs, so it adds
@@ -1522,7 +1522,14 @@ fn is_valid_text_glyph(
     }) && raster.glyph_id <= u16::MAX as u32
         && raster.font_size.is_finite()
         && raster.font_size > 0.0
-        && paint.local_pos.iter().all(|value| value.is_finite())
+        && is_valid_text_paint(paint, fragments)
+}
+
+fn is_valid_text_paint(
+    paint: &TextPassGlyphPaintInput,
+    fragments: &[TextPassPreparedFragment],
+) -> bool {
+    paint.local_pos.iter().all(|value| value.is_finite())
         && paint.color.iter().all(is_unit)
         && is_unit(&paint.opacity)
         && fragments
@@ -1580,6 +1587,15 @@ impl PreparedTextIdentity {
             .iter()
             .map(PreparedTextFragmentIdentity::from_fragment)
             .collect::<Option<Vec<_>>>()?;
+        let is_valid_rule = |rule: &TextPassRuleInput| {
+            rule.size
+                .iter()
+                .all(|side| side.is_finite() && *side >= 0.0)
+                && is_valid_text_paint(&rule.paint, &params.fragments)
+        };
+        if !params.staging_input.rules.iter().all(is_valid_rule) {
+            return None;
+        }
         let mut extents = vec![None::<[[f32; 2]; 2]>; fragments.len()];
         for glyph in &params.staging_input.glyphs {
             if !is_valid_text_glyph(glyph, &params.fragments) {

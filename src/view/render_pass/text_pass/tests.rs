@@ -53,6 +53,7 @@ fn first_renderable_raster_input() -> TextPassRasterGlyphInput {
                 font_size: 17.0,
                 line_height: 1.2,
                 font_weight: 500,
+                font_variant: crate::style::FontVariant::NORMAL,
                 brush: [0, 0, 0, 255],
                 font_families: vec!["sans-serif".to_string()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
@@ -159,6 +160,7 @@ fn prepared_staging_probe_uses_existing_raster_and_instance_metadata() {
             raster: raster.clone(),
             paint,
         }],
+        rules: Vec::new(),
     };
 
     let probe = build_text_pass_prepared_staging_probe(&input, [23.0, 29.0]);
@@ -203,11 +205,12 @@ fn cached_input_fixture() -> std::sync::Arc<TextPassPreparedParams> {
                 };
                 1000
             ],
+            rules: Vec::new(),
         }),
         fragments: vec![TextPassPreparedFragment {
             origin: [0.; 2],
             size: [40.; 2],
-            overhang: [0.0; 2],
+            overhang: [0.0; 3],
             color: crate::view::render_pass::text_pass::UNTINTED,
         }],
         scissor_rect: None,

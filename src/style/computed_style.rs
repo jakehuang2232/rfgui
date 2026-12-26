@@ -6,9 +6,9 @@ use crate::rare::{Rare, initial_value};
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 use crate::style::parsed_style::{
-    Align, Animator, BackfaceVisibility, BoxShadow, CrossSize, Cursor, FontSize, Layout, Length,
-    ParsedValue, Position, PropertyId, ScrollDirection, ScrollbarTheme, Style, TextAlign, TextWrap,
-    Transform, TransformOrigin, Transitions, VerticalAlign,
+    Align, Animator, BackfaceVisibility, BoxShadow, CrossSize, Cursor, FontSize, FontVariant,
+    Layout, Length, ParsedValue, Position, PropertyId, ScrollDirection, ScrollbarTheme, Style,
+    TextAlign, TextWrap, Transform, TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::style::style_props::apply_inherited_properties;
 use std::cell::RefCell;
@@ -52,6 +52,8 @@ pub struct ComputedStyle {
     pub rest: SharedStyle,
 }
 
+pub(crate) const DEFAULT_LINE_HEIGHT: f32 = 1.2;
+
 /// The computed values that most elements have in common with others, which
 /// [`ElementStyle`] therefore shares.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +84,7 @@ pub struct SharedStyle {
     pub font_families: Vec<String>,
     pub font_size: f32,
     pub font_weight: u16,
+    pub font_variant: FontVariant,
     pub line_height: f32,
     pub text_wrap: TextWrap,
     /// Cross-axis alignment within the inline line box. Initial
@@ -328,7 +331,8 @@ impl Default for SharedStyle {
             font_families: Vec::new(),
             font_size: 16.0,
             font_weight: 400,
-            line_height: 1.2,
+            font_variant: FontVariant::NORMAL,
+            line_height: DEFAULT_LINE_HEIGHT,
             text_wrap: TextWrap::Wrap,
             vertical_align: VerticalAlign::Baseline,
             text_align: TextAlign::Left,
@@ -385,6 +389,7 @@ impl SharedStyle {
             && self.font_families == other.font_families
             && self.font_size == other.font_size
             && self.font_weight == other.font_weight
+            && self.font_variant == other.font_variant
             && self.line_height == other.line_height
             && self.text_wrap == other.text_wrap
             && self.vertical_align == other.vertical_align
@@ -487,17 +492,33 @@ pub fn compute_style_with_context(parsed: &Style, ctx: StyleComputeContext<'_>) 
 }
 
 /// What an Element takes from its ancestors where its own style sets none:
-/// each field an ancestor sets.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// each field an ancestor sets, or what counts without one. Every Element
+/// holds this, so it is kept small.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct InheritedElementStyle {
-    pub(crate) line_height: Option<f32>,
+    pub(crate) line_height: f32,
     pub(crate) vertical_align: Option<VerticalAlign>,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) text_wrap: Option<TextWrap>,
+    pub(crate) font_variant: FontVariant,
     pub(crate) scrollbar_theme: Option<ScrollbarTheme>,
     /// Whether the text color is light. An Element has no use for the color
     /// itself, and most changes of it leave this as it was.
     pub(crate) has_light_text: bool,
+}
+
+impl Default for InheritedElementStyle {
+    fn default() -> Self {
+        Self {
+            line_height: DEFAULT_LINE_HEIGHT,
+            vertical_align: None,
+            cursor: None,
+            text_wrap: None,
+            font_variant: FontVariant::NORMAL,
+            scrollbar_theme: None,
+            has_light_text: false,
+        }
+    }
 }
 
 /// The computed style of an Element declaring `parsed`.
@@ -507,9 +528,7 @@ pub(crate) fn compute_element_style(
     hovered: bool,
 ) -> ComputedStyle {
     let mut computed = ComputedStyle::default();
-    if let Some(line_height) = inherited.line_height {
-        computed.line_height = line_height.max(0.0);
-    }
+    computed.line_height = inherited.line_height.max(0.0);
     if let Some(vertical_align) = inherited.vertical_align {
         computed.vertical_align = vertical_align;
     }
@@ -519,6 +538,7 @@ pub(crate) fn compute_element_style(
     if let Some(text_wrap) = inherited.text_wrap {
         computed.text_wrap = text_wrap;
     }
+    computed.font_variant = inherited.font_variant;
     if let Some(scrollbar_theme) = inherited.scrollbar_theme {
         computed.scrollbar_theme = scrollbar_theme;
     }
@@ -672,6 +692,11 @@ fn compute_style_over(computed: &mut ComputedStyle, parsed: &Style, ctx: StyleCo
             PropertyId::FontWeight => {
                 if let ParsedValue::FontWeight(value) = &declaration.value {
                     computed.font_weight = value.value().clamp(100, 900);
+                }
+            }
+            PropertyId::FontVariant => {
+                if let ParsedValue::FontVariant(value) = &declaration.value {
+                    computed.font_variant = *value;
                 }
             }
             PropertyId::LineHeight => {

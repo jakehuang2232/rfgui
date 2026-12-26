@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::FontVariant;
 
 #[test]
 fn text_style_cold_path_uses_computed_bridge_for_supported_fields() {
@@ -202,4 +203,26 @@ fn text_style_computed_bridge_resolves_em_from_computed_parent() {
     assert!((text.font_size() - 30.0).abs() < f32::EPSILON);
     assert!((text.line_height_value() - 1.7).abs() < f32::EPSILON);
     assert_eq!(text.vertical_align(), VerticalAlign::Bottom);
+}
+
+#[test]
+fn a_font_variant_replaces_the_inherited_one_as_a_whole() {
+    let mut inherited_style = Style::new();
+    inherited_style.set_font_variant(FontVariant::new().italic().letter_spacing(2.0));
+    let inherited = crate::view::renderer_adapter::StyleCascadeContext::from_viewport_style(
+        &inherited_style,
+        0.0,
+        0.0,
+    );
+
+    let mut text = Text::from_content("inherits");
+    text.apply_inherited(&inherited);
+    assert!(text.font_variant.is_italic());
+    assert_eq!(text.font_variant.letter_spacing_value(), 2.0);
+
+    let mut style = Style::new();
+    style.set_font_variant(FontVariant::new().underline());
+    let mut text = Text::from_content("has its own");
+    text.apply_style_cold(Some(&style), &inherited);
+    assert_eq!(text.font_variant, FontVariant::new().underline());
 }

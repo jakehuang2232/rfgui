@@ -1,6 +1,6 @@
 use super::*;
 use crate::style::style_props::{StylePropSet, validate_style};
-use crate::style::{Color, ParsedValue, PropertyId, Transition, TransitionProperty};
+use crate::style::{Color, FontVariant, ParsedValue, PropertyId, Transition, TransitionProperty};
 use crate::ui::HostStyleTag;
 use std::any::TypeId;
 
@@ -33,6 +33,7 @@ fn text_style() -> TextStylePropSchema {
         font: Some(FontFamily::new(["Inter"])),
         font_size: Some(FontSize::px(17.0)),
         font_weight: Some(FontWeight::new(600)),
+        font_variant: Some(FontVariant::new().italic().letter_spacing(1.0)),
         text_wrap: Some(TextWrap::NoWrap),
         line_height: Some(1.5),
         text_align: Some(TextAlign::Center),

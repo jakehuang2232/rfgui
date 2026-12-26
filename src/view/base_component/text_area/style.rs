@@ -15,6 +15,7 @@ pub(crate) struct TextAreaComputedStyleBridge {
     has_font_family: bool,
     has_font_size: bool,
     has_font_weight: bool,
+    has_font_variant: bool,
     has_color: bool,
     has_cursor: bool,
     has_scrollbar_theme: bool,
@@ -52,6 +53,7 @@ impl TextAreaComputedStyleBridge {
             has_font_family: style.get(PropertyId::FontFamily).is_some(),
             has_font_size: style.get(PropertyId::FontSize).is_some(),
             has_font_weight: style.get(PropertyId::FontWeight).is_some(),
+            has_font_variant: style.get(PropertyId::FontVariant).is_some(),
             has_color: style.get(PropertyId::Color).is_some(),
             has_cursor: style.get(PropertyId::Cursor).is_some(),
             has_scrollbar_theme: style.get(PropertyId::ScrollbarTheme).is_some(),
@@ -100,6 +102,7 @@ pub(crate) struct TextAreaStyledFields {
     font_family: bool,
     font_size: bool,
     font_weight: bool,
+    font_variant: bool,
     color: bool,
     line_height: bool,
     vertical_align: bool,
@@ -158,6 +161,10 @@ impl TextArea {
             self.font_weight = bridge.computed.font_weight;
             styled.font_weight = true;
         }
+        if bridge.has_font_variant {
+            self.font_variant = bridge.computed.font_variant;
+            styled.font_variant = true;
+        }
         if bridge.has_color {
             self.color = bridge.computed.color;
             styled.color = true;
@@ -211,6 +218,10 @@ impl TextArea {
                 .inherited_font_weight()
                 .unwrap_or(DEFAULT_FONT_WEIGHT);
             set(replace(&mut self.font_weight, next));
+        }
+        if !styled.font_variant {
+            let next = inherited.inherited_font_variant().unwrap_or_default();
+            set(replace(&mut self.font_variant, next));
         }
         if !styled.color {
             let next = inherited.inherited_color().unwrap_or(DEFAULT_COLOR);

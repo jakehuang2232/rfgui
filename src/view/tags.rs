@@ -5,9 +5,9 @@
 use crate::style::style_props::{AllStyleSet, NoStylePropSchema, StylePropTrait, TextStyleSet};
 use crate::style::{
     Animator, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily, FontSize,
-    FontWeight, IntoAnimationStyle, Layout, Length, Opacity, Padding, Position, ScrollDirection,
-    ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap, Transform, TransformOrigin,
-    Transitions, VerticalAlign,
+    FontVariant, FontWeight, IntoAnimationStyle, Layout, Length, Opacity, Padding, Position,
+    ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap, Transform,
+    TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::ui::RsxNode;
 use crate::ui::{
@@ -148,13 +148,15 @@ pub struct ElementPropSchema {
 /// inherited field the value of the nearest ancestor that sets it. The
 /// inherited fields are [`color`](Self::color), [`cursor`](Self::cursor),
 /// [`font`](Self::font), [`font_size`](Self::font_size),
-/// [`font_weight`](Self::font_weight), [`line_height`](Self::line_height),
+/// [`font_weight`](Self::font_weight), [`font_variant`](Self::font_variant),
+/// [`line_height`](Self::line_height),
 /// [`selection`](Self::selection), [`text_wrap`](Self::text_wrap) and
 /// [`vertical_align`](Self::vertical_align). All other fields apply to this
 /// element only.
 ///
 /// `<TextArea>` takes this schema but applies only `color`, `cursor`, `font`,
-/// `font_size`, `font_weight`, `line_height`, `selection` and
+/// `font_size`, `font_weight`, `font_variant` (except its ellipsis),
+/// `line_height`, `selection` and
 /// `vertical_align`.
 ///
 /// Children that overflow an element's content box (inside its border and
@@ -357,6 +359,15 @@ pub struct ElementStylePropSchema {
     /// Weight for descendant text, from 100 to 900 (400 normal, 700 bold).
     /// Values outside that range are clamped. Default 400. Inherited.
     pub font_weight: Option<FontWeight>,
+    /// Italic, underline, strikethrough, letter spacing and ellipsis for
+    /// descendant text; see [`FontVariant`]. A value replaces the inherited
+    /// one as a whole: text in an italic element that sets only an underline
+    /// is not italic. Default [`FontVariant::NORMAL`]. Inherited.
+    ///
+    /// The ellipsis needs [`text_wrap`](Self::text_wrap) to be
+    /// [`TextWrap::NoWrap`]. On an element with [`Layout::Inline`], this
+    /// element's own value decides whether its lines end in one.
+    pub font_variant: Option<FontVariant>,
     /// Whether text breaks into lines at the available width
     /// ([`TextWrap::Wrap`], the default) or stays on one line
     /// ([`TextWrap::NoWrap`]). On an element with [`Layout::Inline`], this
@@ -492,7 +503,8 @@ pub struct ElementStylePropSchema {
 ///
 /// - `<Element>`, `<Image>` and `<Svg>` apply hover. `<TextArea>` does not.
 /// - The inherited fields (`color`, `cursor`, `font`, `font_size`,
-///   `font_weight`, `line_height`, `text_wrap` and `vertical_align`) pass
+///   `font_weight`, `font_variant`, `line_height`, `text_wrap` and
+///   `vertical_align`) pass
 ///   down while hovered, as the base values do: a hover `color` recolors
 ///   child text that does not set its own, and a hover `cursor` also shows
 ///   over such a child. When hover ends, the descendants take the base
@@ -555,6 +567,9 @@ pub struct HoverElementStylePropSchema {
     /// While hovered, replaces [`ElementStylePropSchema::font_weight`], also
     /// for descendant text that does not set its own.
     pub font_weight: Option<FontWeight>,
+    /// While hovered, replaces [`ElementStylePropSchema::font_variant`] as a
+    /// whole, also for descendant text that does not set its own.
+    pub font_variant: Option<FontVariant>,
     /// While hovered, replaces [`ElementStylePropSchema::text_wrap`], also
     /// for descendants that do not set their own.
     pub text_wrap: Option<TextWrap>,
@@ -599,7 +614,7 @@ pub struct HoverElementStylePropSchema {
 /// handlers; wrap it in an `<Element>` for those.
 ///
 /// An unset `color`, `cursor`, `font`, `font_size`, `font_weight`,
-/// `line_height` or `text_wrap` takes the value of the nearest ancestor that
+/// `font_variant`, `line_height` or `text_wrap` takes the value of the nearest ancestor that
 /// sets it, as does the vertical alignment, or else the default. Removing a
 /// field from the style on a later update does the same.
 ///
@@ -626,6 +641,15 @@ pub struct TextStylePropSchema {
     /// Weight from 100 to 900 (400 normal, 700 bold); values outside are
     /// clamped. Default: inherited, else 400.
     pub font_weight: Option<FontWeight>,
+    /// Italic, underline, strikethrough, letter spacing and ellipsis; see
+    /// [`FontVariant`]. A value replaces the inherited one as a whole.
+    /// Default: inherited, else [`FontVariant::NORMAL`].
+    ///
+    /// The ellipsis needs [`text_wrap`](Self::text_wrap) to be
+    /// [`TextWrap::NoWrap`]. It has no effect in a [`Layout::Inline`]
+    /// parent: the `font_variant` of the element that lays out those lines
+    /// decides whether they end in one.
+    pub font_variant: Option<FontVariant>,
     /// Whether the text wraps at the box width ([`TextWrap::Wrap`]) or stays
     /// on one line ([`TextWrap::NoWrap`]). Default: inherited, else `Wrap`.
     ///
@@ -1688,6 +1712,9 @@ macro_rules! take_shared_fields {
                 font_weight,
             );
         }
+        if let Some(font_variant) = $schema.font_variant {
+            $style.set_font_variant(font_variant);
+        }
         if let Some(text_wrap) = $schema.text_wrap {
             crate::style::insert_style_text_wrap(
                 &mut $style,
@@ -1748,7 +1775,7 @@ macro_rules! impl_take_element_fields {
                 // colors.
                 let edges = count_set!(self: padding border_radius border border);
                 let single = count_set!(self:
-                    width height color font font_size font_weight text_wrap cursor opacity
+                    width height color font font_size font_weight font_variant text_wrap cursor opacity
                     transition position min_width max_width min_height max_height layout flex gap
                     scroll_direction scrollbar_theme background background_color background_image border_image
                     line_height vertical_align box_shadow transform transform_origin
@@ -1889,7 +1916,7 @@ impl StylePropTrait for TextStylePropSchema {
     fn take_style(&mut self) -> Style {
         let mut style = Style::new();
         style.reserve(count_set!(self:
-            color font font_size font_weight text_wrap cursor opacity transition transform
+            color font font_size font_weight font_variant text_wrap cursor opacity transition transform
             transform_origin backface_visibility line_height text_align));
         take_shared_fields!(style, self);
         if let Some(text_align) = self.text_align {

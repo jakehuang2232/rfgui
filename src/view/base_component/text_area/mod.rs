@@ -863,6 +863,7 @@ pub struct TextArea {
     pub(crate) font_families: Vec<String>,
     pub(crate) font_size: f32,
     pub(crate) font_weight: u16,
+    pub(crate) font_variant: crate::style::FontVariant,
     pub(crate) line_height: f32,
     pub(crate) vertical_align: crate::style::VerticalAlign,
     pub(crate) color: crate::style::Color,
@@ -945,7 +946,7 @@ pub struct TextArea {
     measured_layout_size: crate::view::base_component::Size,
     measured_viewport_size: crate::view::base_component::Size,
     /// How far glyphs reach above and below the measured content.
-    content_overhang: [f32; 2],
+    content_overhang: [f32; 3],
     pub(crate) last_atomic_placement: Option<super::LayoutPlacement>,
     /// (origin_x, origin_y, source revision) of the last child placement
     /// apply; identical values skip the O(children) apply loop and a pure
@@ -996,6 +997,7 @@ impl Default for TextArea {
             font_families: Vec::new(),
             font_size: style::DEFAULT_FONT_SIZE,
             font_weight: style::DEFAULT_FONT_WEIGHT,
+            font_variant: crate::style::FontVariant::NORMAL,
             line_height: style::DEFAULT_LINE_HEIGHT,
             vertical_align: crate::style::VerticalAlign::Baseline,
             color: style::DEFAULT_COLOR,
@@ -1045,7 +1047,7 @@ impl Default for TextArea {
                 width: 0.0,
                 height: 0.0,
             },
-            content_overhang: [0.0; 2],
+            content_overhang: [0.0; 3],
             measured_viewport_size: crate::view::base_component::Size {
                 width: 0.0,
                 height: 0.0,
@@ -1105,6 +1107,7 @@ impl TextArea {
             line_height: self.line_height,
             vertical_align: self.vertical_align,
             font_weight: self.font_weight,
+            font_variant: self.font_variant,
             color,
             cursor: self.cursor,
             auto_wrap: self.auto_wrap,
@@ -1656,6 +1659,7 @@ impl ElementTrait for TextArea {
         self.line_height.to_bits().hash(&mut hasher);
         self.vertical_align.hash(&mut hasher);
         self.font_weight.hash(&mut hasher);
+        self.font_variant.hash(&mut hasher);
         self.multiline.hash(&mut hasher);
         self.auto_wrap.hash(&mut hasher);
         self.read_only.hash(&mut hasher);
