@@ -71,6 +71,6 @@ impl Gpu {
 }
 impl Drop for Gpu {
     fn drop(&mut self) {
-        rfgui::view::render_pass::text_pass::clear_text_resources_cache();
+        rfgui::view::render_pass::clear_text_resources_cache();
     }
 }

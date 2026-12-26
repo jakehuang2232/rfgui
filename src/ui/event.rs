@@ -173,6 +173,7 @@ impl DispatchOutcome {
 /// viewport- or host-level side effect. Applied by the viewport after the
 /// event finishes bubbling.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum EventCommand {
     SetCursor(Option<Cursor>),
     // --- Sprint 5 command additions ---
@@ -951,6 +952,7 @@ pub enum GesturePhase {
 /// start and end of its own. Browsers and Windows report a pinch there as the
 /// wheel with Ctrl held.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Gesture {
     Tap,
     DoubleTap,
@@ -1153,6 +1155,7 @@ pub struct KeyUpEvent<'d> {
 /// (e.g. coalesce into one undo step, trigger autocomplete only on
 /// `Typing`, run a paste-size guard on `Paste`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum InputType {
     /// Keystroke-driven character input (the default path from
     /// platform text events). One char per event on most platforms, but
@@ -1206,6 +1209,7 @@ pub enum TextChangeCause {
 /// subset of IME underline / highlight semantics used on Windows TSF,
 /// macOS NSTextInputClient, and X11 XIM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PreeditStyle {
     /// Solid underline — typical default for the whole preedit.
     Underline,
@@ -1274,6 +1278,7 @@ pub struct ImeDisabledEvent<'d> {
 /// for pointer clicks (no ring) vs keyboard navigation (visible ring),
 /// matching the `:focus-visible` convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum FocusReason {
     /// Cause unknown or not classified — assume programmatic.
     #[default]
@@ -1318,6 +1323,7 @@ pub struct BlurEvent<'d> {
 /// `DataTransfer.items` shape enough for text / file / custom mime
 /// round-trips without being locked into the DOM model.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum DragPayload {
     /// Plain UTF-8 text. Maps to `text/plain` on platform clipboards.
     Text(String),
@@ -1336,6 +1342,7 @@ pub enum DragPayload {
 
 /// A form that the content of a drag or of the clipboard can have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PayloadKind {
     Files,
     Html,

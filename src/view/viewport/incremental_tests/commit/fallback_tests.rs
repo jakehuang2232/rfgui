@@ -73,7 +73,6 @@ fn structural_slot_failure_after_root_create_cold_rebuilds_without_orphans() {
                 parent: None,
                 index: 0,
                 descriptor: extra_descriptor,
-                stable_id: extra_sid,
             },
             FiberWork::Update {
                 key: old_root,

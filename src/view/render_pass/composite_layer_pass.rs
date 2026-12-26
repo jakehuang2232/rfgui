@@ -549,15 +549,8 @@ fn composite_layer_depth_stencil_state(mode: CompositeLayerStencilMode) -> wgpu:
     }
 }
 
-crate::static_resource_cache! {
+crate::view::frame_graph::static_resource_cache! {
     fn with_composite_layer_resources_cache -> ResourceCache<CompositeLayerResources>
-        = stats("composite_layer_pipeline")
-}
-
-pub fn clear_composite_layer_resources_cache() {
-    with_composite_layer_resources_cache(|cache| {
-        cache.clear();
-    });
 }
 
 pub(super) fn release_scope(scope: u64) {

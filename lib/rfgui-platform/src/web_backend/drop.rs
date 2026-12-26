@@ -17,7 +17,7 @@ fn names(kind: PayloadKind) -> &'static [&'static str] {
         PayloadKind::Files => &["Files"],
         PayloadKind::Html => &["text/html"],
         PayloadKind::Text => &["text/plain", "text/uri-list"],
-        PayloadKind::Image => &[],
+        _ => &[],
     }
 }
 
@@ -57,7 +57,7 @@ impl PayloadOffer for Dragged {
             }
             PayloadKind::Html => self.text(kind).map(DragPayload::Html),
             PayloadKind::Text => self.text(kind).map(DragPayload::Text),
-            PayloadKind::Image => None,
+            _ => None,
         }
     }
 }

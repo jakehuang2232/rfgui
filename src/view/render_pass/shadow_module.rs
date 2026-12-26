@@ -521,6 +521,7 @@ impl GraphicsPass for ShadowFillPass {
 /// Draws a shadow as one stretched nine-patch of a cached template. Like
 /// Firefox WebRender and WebKit's tiled shadows, the blur runs once per
 /// template, not per frame: moving or resizing a shadow only redraws it.
+#[cfg(test)]
 pub fn build_shadow_module(graph: &mut FrameGraph, spec: ShadowModuleSpec) -> bool {
     let Some(composite) = shadow_composite(graph, &spec, PassPlacement::InOrder) else {
         return false;
@@ -709,14 +710,8 @@ fn normalize_corner_radii(radii: [f32; 4], width: f32, height: f32) -> [f32; 4] 
     [tl, tr, br, bl]
 }
 
-crate::static_resource_cache! {
-    fn with_shadow_resources_cache -> ResourceCache<ShadowResources> = stats("shadow_pipeline")
-}
-
-pub fn clear_shadow_resources_cache() {
-    with_shadow_resources_cache(|cache| {
-        cache.clear();
-    });
+crate::view::frame_graph::static_resource_cache! {
+    fn with_shadow_resources_cache -> ResourceCache<ShadowResources>
 }
 
 pub(super) fn release_scope(scope: u64) {

@@ -12,6 +12,7 @@ use crate::view::frame_graph::schedule::plan::FinalPlan;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PassPlacement {
     /// Where it was added.
+    #[cfg(test)]
     InOrder,
     /// Right before the first work that reads what it writes.
     Generator,
@@ -220,6 +221,7 @@ impl FrameGraph {
         placement: PassPlacement,
     ) -> PassHandle {
         match placement {
+            #[cfg(test)]
             PassPlacement::InOrder => self.add_graphics_pass(pass),
             PassPlacement::Generator => self.add_generator(pass),
         }

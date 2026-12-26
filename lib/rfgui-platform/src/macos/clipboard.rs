@@ -43,7 +43,8 @@ pub(super) fn writers(items: &[DragPayload]) -> Vec<Writer> {
                 writers.extend(urls);
                 false
             }
-            DragPayload::Custom { .. } => false,
+            // What only this app knows, or this host does not know yet.
+            _ => false,
         };
     }
     if used {
@@ -61,6 +62,7 @@ fn types(kind: PayloadKind) -> Vec<&'static NSPasteboardType> {
             PayloadKind::Html => vec![NSPasteboardTypeHTML],
             PayloadKind::Text => vec![NSPasteboardTypeString, NSPasteboardTypeURL],
             PayloadKind::Image => vec![NSPasteboardTypePNG, NSPasteboardTypeTIFF],
+            _ => Vec::new(),
         }
     }
 }
@@ -153,6 +155,7 @@ impl PayloadOffer for Dragged {
             PayloadKind::Html => html(&self.0).map(DragPayload::Html),
             PayloadKind::Text => text(&self.0).map(DragPayload::Text),
             PayloadKind::Image => image(&self.0).map(DragPayload::Image),
+            _ => None,
         }
     }
 }

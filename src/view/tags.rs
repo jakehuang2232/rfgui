@@ -58,6 +58,7 @@ pub enum ImageSampling {
 
 /// Declares the source backing an [`Image`] host tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageSource {
     Path(PathBuf),
     Rgba {
@@ -69,6 +70,7 @@ pub enum ImageSource {
 
 /// Declares the source backing an [`Svg`] host tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SvgSource {
     Path(PathBuf),
     Content(String),

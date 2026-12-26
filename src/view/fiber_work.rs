@@ -147,14 +147,11 @@ fn walk_rsx_by_index_path_validated<'a>(
 /// and the commit pipeline always consumes works by-move.
 pub enum FiberWork {
     /// Insert `descriptor` as the `index`-th child of `parent` (or as a
-    /// new root when `parent` is `None`). `stable_id` is the expected
-    /// stable id of the freshly-committed root, carried alongside so
-    /// the caller can re-index without re-walking the element.
+    /// new root when `parent` is `None`).
     Create {
         parent: Option<NodeKey>,
         index: usize,
         descriptor: ElementDescriptor,
-        stable_id: u64,
     },
     /// Apply a prop diff to an existing element through the incremental
     /// setter layer.
@@ -251,6 +248,7 @@ pub enum FiberWork {
 ///
 /// `_root` is passed through to `resolve_path`; callers typically pass
 /// `arena.roots()[0]` for single-root scenes.
+#[cfg(test)]
 pub fn patch_to_fiber_work(
     patch: Patch,
     _id_to_key: &FxHashMap<u64, NodeKey>,
@@ -270,6 +268,7 @@ pub fn patch_to_fiber_work(
 ///
 /// When `per_root_old_rsx` is `None`, behaves exactly like the old
 /// entry point (no translation; paths assumed arena-aligned).
+#[cfg(test)]
 pub fn patch_to_fiber_work_with_rsx(
     patch: Patch,
     _id_to_key: &FxHashMap<u64, NodeKey>,
@@ -476,12 +475,10 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 0 => None,
                 1 => {
                     let descriptor = descriptors.pop().unwrap();
-                    let stable_id = descriptor.element.stable_id();
                     Some(FiberWork::Create {
                         parent: Some(parent_key),
                         index,
                         descriptor,
-                        stable_id,
                     })
                 }
                 _ => Some(FiberWork::CreateMany {
@@ -806,43 +803,9 @@ fn replacement_descriptors(
     Some((parent_key, descriptors))
 }
 
-/// Convenience: run `patch_to_fiber_work` over a batch. Skips patches
-/// that translate to `None` (caller decides whether to fall back for
-/// the whole batch or cherry-pick).
-pub fn patches_to_fiber_works(
-    patches: Vec<Patch>,
-    id_to_key: &FxHashMap<u64, NodeKey>,
-    arena: &NodeArena,
-    root: NodeKey,
-    ctx: Option<&DescriptorContext<'_>>,
-) -> Vec<FiberWork> {
-    patches
-        .into_iter()
-        .filter_map(|p| patch_to_fiber_work(p, id_to_key, arena, root, ctx))
-        .collect()
-}
-
-/// Translate `patches` into works, stopping at the first patch that
-/// cannot be faithfully translated. Returns `None` in that case so the
-/// caller knows the whole batch should fall back to the full-rebuild path.
-///
-/// Partial translation is not safe: a skipped patch would leave the arena
-/// inconsistent with the new RSX.
-pub fn translate_patches_all_or_nothing(
-    patches: Vec<Patch>,
-    id_to_key: &FxHashMap<u64, NodeKey>,
-    arena: &NodeArena,
-    root: NodeKey,
-    ctx: Option<&DescriptorContext<'_>>,
-) -> Option<Vec<FiberWork>> {
-    let mut out = Vec::with_capacity(patches.len());
-    for p in patches {
-        out.push(patch_to_fiber_work(p, id_to_key, arena, root, ctx)?);
-    }
-    Some(out)
-}
-
-/// Multi-root variant of `translate_patches_all_or_nothing`. Each
+/// Translate `patches` into works. Returns `None` at the first patch that
+/// cannot be translated: skipping it would leave the arena inconsistent with
+/// the new RSX, so the caller has to rebuild everything instead. Each
 /// `RootedPatch` is dispatched against `roots[root_index]`. Used by the
 /// viewport multi-root incremental path (軌 1 #4 Fragment-at-root).
 ///
@@ -1338,7 +1301,6 @@ pub fn apply_fiber_works(
                 parent,
                 index,
                 descriptor,
-                stable_id: _,
             } => {
                 match parent {
                     Some(parent_key) => {

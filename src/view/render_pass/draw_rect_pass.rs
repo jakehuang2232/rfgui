@@ -1,16 +1,19 @@
 use crate::style::GradientRepeat;
+use crate::view::frame_graph::PrepareContext;
 use crate::view::frame_graph::slot::{InSlot, OutSlot};
 #[cfg(test)]
 use crate::view::frame_graph::texture_resource::TextureHandle;
 use crate::view::frame_graph::texture_resource::TextureResource;
+#[cfg(test)]
 use crate::view::frame_graph::{
-    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy, PrepareContext,
+    GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
 };
 use crate::view::render_pass::rect_pipeline::RectPipeline;
 use crate::view::render_pass::render_target::{
     DrawTarget, GraphicsPassContext as RenderPassContext,
     resolve_graphics_pass_scissor_to_target_physical,
 };
+#[cfg(test)]
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use crate::view::viewport::RectTargetId;
 use rustc_hash::FxHashSet;
@@ -116,11 +119,13 @@ pub struct DrawRectPass {
     scissor_rect: Option<[u32; 4]>,
     stencil_mode: RectStencilMode,
     color_write_enabled: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     clear_target: bool,
     render_mode: RectRenderMode,
     /// Set for an opaque rectangle: its place in the depth order.
     opaque_depth_order: Option<u32>,
     input: DrawRectInput,
+    #[cfg_attr(not(test), allow(dead_code))]
     output: DrawRectOutput,
 }
 
@@ -131,6 +136,7 @@ pub struct DrawRectPass {
 /// stencil reference, recorded in order exactly as separate passes would be.
 /// A run only grows while nothing else was added to the graph, so the
 /// rectangles it holds were adjacent in the same render pass anyway.
+#[cfg(test)]
 pub struct RectRunPass {
     rects: Vec<RunRect>,
     clear_target: bool,
@@ -408,12 +414,14 @@ pub enum RectRenderMode {
 
 #[derive(Default)]
 pub struct DrawRectInput {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub render_target: RenderTargetIn,
     pub pass_context: RenderPassContext,
 }
 
 #[derive(Default)]
 pub struct DrawRectOutput {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub render_target: RenderTargetOut,
 }
 
@@ -434,10 +442,12 @@ impl DrawRectPass {
         }
     }
 
+    #[cfg(test)]
     pub fn set_scissor_rect(&mut self, scissor_rect: Option<[u32; 4]>) {
         self.scissor_rect = scissor_rect;
     }
 
+    #[cfg(test)]
     pub fn set_stencil_test(&mut self, clip_id: u8) {
         self.stencil_mode = RectStencilMode::Test { clip_id };
     }
@@ -450,6 +460,7 @@ impl DrawRectPass {
         self.stencil_mode = RectStencilMode::Decrement { clip_id };
     }
 
+    #[cfg(test)]
     pub fn set_clear_target(&mut self, clear_target: bool) {
         self.clear_target = clear_target;
     }
@@ -462,38 +473,14 @@ impl DrawRectPass {
         self.render_mode = mode;
     }
 
-    pub fn set_input(&mut self, input: RenderTargetIn) {
-        self.input.render_target = input;
-    }
-
-    pub fn set_output(&mut self, output: RenderTargetOut) {
-        self.output.render_target = output;
-    }
-
+    #[cfg(test)]
     pub fn set_border_width(&mut self, width: f32) {
         self.params.set_border_width(width);
     }
 
-    pub fn set_border_widths(&mut self, left: f32, right: f32, top: f32, bottom: f32) {
-        self.params.set_border_widths(left, right, top, bottom);
-    }
-
+    #[cfg(test)]
     pub fn set_border_radius(&mut self, radius: f32) {
         self.params.set_border_radius(radius);
-    }
-
-    pub fn set_border_radii(&mut self, radii: [f32; 4]) {
-        self.params.set_border_radii(radii);
-    }
-
-    pub fn set_border_side_colors(
-        &mut self,
-        left: [f32; 4],
-        right: [f32; 4],
-        top: [f32; 4],
-        bottom: [f32; 4],
-    ) {
-        self.params.set_border_side_colors(left, right, top, bottom);
     }
 
     pub fn is_opaque_candidate(&self) -> bool {
@@ -564,6 +551,7 @@ fn opaque_depth(order: u32) -> f32 {
     (1.0 - t).clamp(0.0, 1.0)
 }
 
+#[cfg(test)]
 impl RectRunPass {
     /// A run that starts with `rect`.
     pub fn new(rect: DrawRectPass) -> Self {
@@ -986,6 +974,7 @@ enum RectStencilClass {
     Decrement,
 }
 
+#[cfg(test)]
 impl GraphicsPass for RectRunPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
@@ -1635,19 +1624,12 @@ fn pixel_to_ndc(x: f32, y: f32, screen_w: f32, screen_h: f32) -> [f32; 2] {
     [nx * 2.0 - 1.0, 1.0 - ny * 2.0]
 }
 
-crate::static_resource_cache! {
+crate::view::frame_graph::static_resource_cache! {
     fn with_draw_rect_resources_cache -> ResourceCache<DrawRectResources>
-        = stats("draw_rect_pipeline")
 }
 
 pub fn begin_draw_rect_resources_frame() {
     with_draw_rect_resources_cache(|_cache| {});
-}
-
-pub fn clear_draw_rect_resources_cache() {
-    with_draw_rect_resources_cache(|cache| {
-        cache.clear();
-    });
 }
 
 pub(super) fn release_scope(scope: u64) {

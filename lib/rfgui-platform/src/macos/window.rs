@@ -399,7 +399,7 @@ impl MacWindow {
         match self.mode {
             WindowMode::Minimized => return self.window.miniaturize(None::<&AnyObject>),
             WindowMode::Maximized => self.apply(WindowCommand::Maximize),
-            WindowMode::Normal | WindowMode::Fullscreen => {}
+            _ => {}
         }
         self.window.makeKeyAndOrderFront(None);
         if self.mode == WindowMode::Fullscreen {
@@ -507,6 +507,8 @@ impl MacWindow {
                 }
             }
             WindowCommand::TitleBarDoubleClick => self.title_bar_double_click(),
+            // One that this host does not know yet.
+            _ => {}
         }
     }
 

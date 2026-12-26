@@ -38,6 +38,7 @@ pub enum WindowTheme {
 /// How a window takes up the screen. Read it with
 /// [`ViewportHandle::window_mode`](crate::ui::ViewportHandle::window_mode).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WindowMode {
     #[default]
     Normal,
@@ -51,6 +52,7 @@ pub enum WindowMode {
 /// `Viewport::dispatch_app_event`; pointer, wheel, key and text events reach
 /// the app through the `Viewport` method for that kind of input.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum AppEvent {
     Pointer(PlatformPointerEvent),
     Wheel(PlatformWheelEvent),

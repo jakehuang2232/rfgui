@@ -296,15 +296,8 @@ fn present_surface_shader_source() -> &'static str {
     include_str!("../../shader/present_surface.wgsl")
 }
 
-crate::static_resource_cache! {
+crate::view::frame_graph::static_resource_cache! {
     fn with_present_surface_resources_cache -> ResourceCache<PresentSurfaceResources>
-        = stats("present_surface_pipeline")
-}
-
-pub fn clear_present_surface_resources_cache() {
-    with_present_surface_resources_cache(|cache| {
-        cache.clear();
-    });
 }
 
 pub(super) fn release_scope(scope: u64) {

@@ -4,8 +4,9 @@
 pub mod base_component;
 pub(crate) mod compositor;
 pub mod debug;
-pub mod fiber_work;
+pub(crate) mod fiber_work;
 pub(crate) mod font_system;
+/// Passes with declared resources, for GPU work written outside of the engine.
 pub mod frame_graph;
 pub mod host_element;
 pub(crate) mod image_resource;
@@ -15,8 +16,9 @@ pub mod layout;
 pub mod node_arena;
 pub(crate) mod node_map;
 pub(crate) mod paint;
-pub mod popup_stack;
+pub(crate) mod popup_stack;
 pub(crate) mod raster_cost;
+/// What a pass written outside of the engine implements and draws with.
 pub mod render_pass;
 mod resource_redraw;
 #[cfg(all(feature = "renderer-test-support", feature = "background-workers", not(target_arch = "wasm32")))]
@@ -35,6 +37,7 @@ pub mod viewport;
 pub(crate) mod test_support;
 
 pub use debug::DebugType;
+pub use fiber_work::{ApplyContext, PropApplyOutcome};
 pub use font_system::register_font_bytes;
 pub use font_system::set_default_font_families;
 pub use font_system::set_emoji_font_family;

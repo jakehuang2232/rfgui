@@ -62,6 +62,7 @@ pub struct PlatformContact {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum PlatformPointerEventKind {
     Down(PlatformPointerButton),
     Up(PlatformPointerButton),
@@ -85,6 +86,7 @@ pub struct PlatformPointerEvent {
 /// Something that the user drags over the window from another app, or from
 /// another window of this one. Positions are logical viewport coordinates.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PlatformIncomingDrag {
     /// Entered or moved. Hand over the same data for as long as the content
     /// stays the same, since it remembers what was read.
@@ -105,6 +107,7 @@ pub enum PlatformIncomingDrag {
 /// [`Platform::start_drag`](super::Platform::start_drag). Positions are logical
 /// viewport coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum PlatformDrag {
     /// Back over the window it came from.
     Over { position: (f32, f32) },
@@ -123,6 +126,7 @@ pub enum PlatformDrag {
 
 /// What two fingers on a trackpad do, each value since the event before.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum PlatformGesture {
     /// How much larger to show things: 0.1 is ten percent.
     Pinch(f32),
@@ -282,6 +286,7 @@ impl Modifiers {
 ///
 /// Follows the W3C UI Events `KeyboardEvent.code` spec where possible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Key {
     // Letters
     KeyA,
@@ -474,6 +479,7 @@ pub struct PlatformKeyEvent {
 /// layer so backends can distinguish paste / drop / IME commit from
 /// plain typing. The ui layer re-exports this as [`crate::ui::InputType`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum PlatformInputType {
     #[default]
     Typing,
@@ -495,6 +501,7 @@ pub struct PlatformTextInput {
 
 /// Style hint for a preedit span (see [`PlatformPreeditAttribute`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PlatformPreeditStyle {
     Underline,
     DottedUnderline,

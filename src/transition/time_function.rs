@@ -3,6 +3,7 @@
 //! Easing and timeline helpers for transition sampling.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TimeFunction {
     Linear,
     EaseIn,

@@ -17,6 +17,7 @@ pub const CHANNEL_LAYOUT_WIDTH: ChannelId = ChannelId(20_003);
 pub const CHANNEL_LAYOUT_HEIGHT: ChannelId = ChannelId(20_004);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LayoutField {
     X,
     Y,

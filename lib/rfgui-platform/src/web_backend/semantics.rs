@@ -280,7 +280,6 @@ fn boolean(value: Option<bool>) -> Option<&'static str> {
 fn role(role: AriaRole) -> Option<&'static str> {
     use AriaRole::*;
     Some(match role {
-        StaticText | Presentation => return None,
         Button => "button",
         Link => "link",
         TextBox => "textbox",
@@ -314,5 +313,7 @@ fn role(role: AriaRole) -> Option<&'static str> {
         Tree => "tree",
         TreeItem => "treeitem",
         SpinButton => "spinbutton",
+        // `StaticText` and `Presentation` have none.
+        _ => return None,
     })
 }

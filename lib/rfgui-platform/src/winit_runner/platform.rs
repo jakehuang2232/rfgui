@@ -299,6 +299,8 @@ impl Platform for WinitPlatform {
                     window.set_maximized(!window.is_maximized());
                 }
             }
+            // One that this host does not know yet.
+            _ => {}
         }
     }
 
@@ -329,7 +331,6 @@ fn winit_cursor_from(cursor: Cursor) -> winit::window::Cursor {
     use rfgui::style::Cursor as C;
     use winit::window::CursorIcon;
     let icon = match cursor {
-        C::Default => CursorIcon::Default,
         C::ContextMenu => CursorIcon::ContextMenu,
         C::Help => CursorIcon::Help,
         C::Pointer => CursorIcon::Pointer,
@@ -365,6 +366,7 @@ fn winit_cursor_from(cursor: Cursor) -> winit::window::Cursor {
         C::ZoomOut => CursorIcon::ZoomOut,
         C::DndAsk => CursorIcon::Alias,
         C::AllResize => CursorIcon::Move,
+        _ => CursorIcon::Default,
     };
     winit::window::Cursor::Icon(icon)
 }

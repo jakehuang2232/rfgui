@@ -1803,18 +1803,6 @@ fn text_depth_stencil_state() -> wgpu::DepthStencilState {
     }
 }
 
-pub fn prewarm_text_pipeline(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    format: wgpu::TextureFormat,
-    sample_count: u32,
-) {
-    // The public standalone helper has no viewport identity. Never retain its
-    // resources across unrelated device calls in the reserved scope.
-    release_scope(0);
-    prewarm_text_pipeline_for_scope(0, device, queue, format, sample_count);
-}
-
 pub(crate) fn prewarm_text_pipeline_for_scope(
     scope: u64,
     device: &wgpu::Device,
@@ -1845,16 +1833,13 @@ pub(crate) fn prewarm_text_pipeline_for_scope(
     });
 }
 
+#[cfg(any(test, feature = "renderer-test-support"))]
 pub fn clear_text_resources_cache() {
     TEXT_RESOURCES.with(|slot| {
         for (_, mut resources) in slot.borrow_mut().drain() {
             resources.destroy();
         }
     });
-}
-
-pub fn begin_text_resources_frame() {
-    begin_text_resources_frame_for_scope(0);
 }
 
 pub(crate) fn begin_text_resources_frame_for_scope(scope: u64) {

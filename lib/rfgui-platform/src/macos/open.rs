@@ -19,6 +19,7 @@ pub(super) fn open(target: &OpenTarget) {
                 .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[file_url(path)]));
             true
         }
+        _ => false,
     };
     if !opened {
         eprintln!("[warn] macOS could not open {target:?}");

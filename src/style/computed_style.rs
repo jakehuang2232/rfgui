@@ -68,7 +68,6 @@ pub struct SharedStyle {
     pub min_height: SizeValue,
     pub max_width: SizeValue,
     pub max_height: SizeValue,
-    pub margin: EdgeInsets<Length>,
     pub padding: EdgeInsets<Length>,
     pub gap: Length,
     pub scroll_direction: ScrollDirection,
@@ -307,12 +306,6 @@ impl Default for SharedStyle {
             min_height: SizeValue::Length(Length::Px(0.0)),
             max_width: SizeValue::Auto,
             max_height: SizeValue::Auto,
-            margin: EdgeInsets {
-                top: Length::Px(0.0),
-                right: Length::Px(0.0),
-                bottom: Length::Px(0.0),
-                left: Length::Px(0.0),
-            },
             padding: EdgeInsets {
                 top: Length::Px(0.0),
                 right: Length::Px(0.0),
@@ -382,7 +375,6 @@ impl SharedStyle {
             && self.min_height == other.min_height
             && self.max_width == other.max_width
             && self.max_height == other.max_height
-            && self.margin == other.margin
             && self.padding == other.padding
             && self.gap == other.gap
             && self.scroll_direction == other.scroll_direction
@@ -621,18 +613,6 @@ fn compute_style_over(computed: &mut ComputedStyle, parsed: &Style, ctx: StyleCo
                 if let Some(value) = parse_size_value(&declaration.value) {
                     computed.max_height = value;
                 }
-            }
-            PropertyId::MarginTop => {
-                computed.margin.top = parse_length(&declaration.value, computed.margin.top)
-            }
-            PropertyId::MarginRight => {
-                computed.margin.right = parse_length(&declaration.value, computed.margin.right)
-            }
-            PropertyId::MarginBottom => {
-                computed.margin.bottom = parse_length(&declaration.value, computed.margin.bottom)
-            }
-            PropertyId::MarginLeft => {
-                computed.margin.left = parse_length(&declaration.value, computed.margin.left)
             }
             PropertyId::PaddingTop => {
                 computed.padding.top = parse_length(&declaration.value, computed.padding.top)

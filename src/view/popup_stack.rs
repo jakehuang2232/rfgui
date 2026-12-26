@@ -15,7 +15,7 @@ use crate::view::node_arena::NodeArena;
 ///
 /// Last entry = top of stack = hit-tested first.
 #[derive(Debug, Default, Clone)]
-pub struct PopupStack {
+pub(crate) struct PopupStack {
     ids: Vec<u64>,
 }
 
@@ -24,16 +24,9 @@ impl PopupStack {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    pub fn contains(&self, id: u64) -> bool {
-        self.ids.contains(&id)
     }
 
     /// Append at the top. No-op if already present.
@@ -60,22 +53,9 @@ impl PopupStack {
         self.ids.push(id);
     }
 
-    pub fn remove(&mut self, id: u64) {
-        self.ids.retain(|x| *x != id);
-    }
-
-    pub fn clear(&mut self) {
-        self.ids.clear();
-    }
-
     /// Drop ids whose stable_id no longer resolves in arena.
     pub fn compact(&mut self, arena: &NodeArena) {
         self.ids.retain(|id| arena.find_by_stable_id(*id).is_some());
-    }
-
-    /// Bottom -> top (paint order).
-    pub fn iter_bottom_up(&self) -> impl Iterator<Item = u64> + '_ {
-        self.ids.iter().copied()
     }
 
     /// Top -> bottom (hit-test priority).
@@ -83,6 +63,7 @@ impl PopupStack {
         self.ids.iter().rev().copied()
     }
 
+    #[cfg(test)]
     pub fn as_slice(&self) -> &[u64] {
         &self.ids
     }

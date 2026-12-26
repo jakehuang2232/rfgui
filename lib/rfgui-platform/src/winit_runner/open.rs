@@ -40,6 +40,7 @@ pub(super) fn open(target: &OpenTarget) {
                 shown
             }
         }
+        _ => false,
     };
     if !opened {
         eprintln!("[warn] Windows could not open {target:?}");
@@ -64,6 +65,7 @@ pub(super) fn open(target: &OpenTarget) {
                         .parent()
                         .is_some_and(|parent| xdg_open(parent.as_ref()))
             }
+            _ => false,
         };
         if !opened {
             eprintln!("[warn] could not open {target:?}");

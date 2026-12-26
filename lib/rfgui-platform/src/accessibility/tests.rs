@@ -41,7 +41,7 @@ fn dispatch(adapter: &Projection, view: &mut Viewport, request: ActionRequest) -
             anchor,
             focus,
         }) => view.set_semantic_selection(&editor, anchor, focus),
-        None => false,
+        _ => false,
     }
 }
 

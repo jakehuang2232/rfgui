@@ -236,9 +236,8 @@ impl DebugOverlayResources {
     }
 }
 
-crate::static_resource_cache! {
+crate::view::frame_graph::static_resource_cache! {
     fn with_debug_overlay_resources_cache -> ResourceCache<DebugOverlayResources>
-        = stats("debug_overlay_pipeline")
 }
 
 pub(super) fn release_scope(scope: u64) {

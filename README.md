@@ -289,18 +289,19 @@ fn main() {
 | Custom paint and host elements | [guides/custom-retained-components.md](guides/custom-retained-components.md) |
 | Hosting a viewport and reduced builds | [guides/embedding.md](guides/embedding.md) |
 | Architecture: style model, rendering pipeline, frame graph | [guides/architecture.md](guides/architecture.md) |
-| Focus and keyboard navigation | [src/view/viewport/FOCUS.md](src/view/viewport/FOCUS.md) (Traditional Chinese) |
-| Keyboard shortcuts and commands | [src/view/viewport/SHORTCUTS.md](src/view/viewport/SHORTCUTS.md) (Traditional Chinese) |
-| Touch and gestures | [src/view/viewport/GESTURES.md](src/view/viewport/GESTURES.md) (Traditional Chinese) |
-| Accessibility | [src/view/viewport/SEMANTICS.md](src/view/viewport/SEMANTICS.md) (Traditional Chinese) |
-| Platform integration | [src/platform/PLATFORM.md](src/platform/PLATFORM.md) (Traditional Chinese) |
-| Virtualized lists, trees and menus | [lib/rfgui-components/src/layout/VIRTUAL_LIST.md](lib/rfgui-components/src/layout/VIRTUAL_LIST.md) (Traditional Chinese) |
-| State updates and render snapshots | [src/ui/state/README.md](src/ui/state/README.md) (Traditional Chinese) |
-| Component memoization | [src/ui/component/MEMO.md](src/ui/component/MEMO.md) (Traditional Chinese) |
+| What is public and how to write code that lasts | [guides/stability.md](guides/stability.md) |
+| Focus and keyboard navigation | [src/view/viewport/FOCUS.md](src/view/viewport/FOCUS.md) |
+| Keyboard shortcuts and commands | [src/view/viewport/SHORTCUTS.md](src/view/viewport/SHORTCUTS.md) |
+| Touch and gestures | [src/view/viewport/GESTURES.md](src/view/viewport/GESTURES.md) |
+| Accessibility | [src/view/viewport/SEMANTICS.md](src/view/viewport/SEMANTICS.md) |
+| Platform integration | [src/platform/PLATFORM.md](src/platform/PLATFORM.md) |
+| Virtualized lists, trees and menus | [lib/rfgui-components/src/layout/VIRTUAL_LIST.md](lib/rfgui-components/src/layout/VIRTUAL_LIST.md) |
+| State updates and render snapshots | [src/ui/state/README.md](src/ui/state/README.md) |
+| Component memoization | [src/ui/component/MEMO.md](src/ui/component/MEMO.md) |
 
 ## Status
 
-RFGUI is in beta: apps can be built with it, but some APIs will still change before the first stable release. The current release is `0.1.0-beta.1`, and each release lists its breaking changes in [`changelogs/`](changelogs/). macOS is where it is used most; Windows and Linux compile but have not been tried on real machines yet. The [roadmap](ROADMAP.md) has what is left.
+RFGUI is in beta: apps can be built with it, but some APIs will still change before the first stable release. The [stability guide](guides/stability.md) says which parts are meant to be used. The current release is `0.1.0-beta.1`, and each release lists its breaking changes in [`changelogs/`](changelogs/). macOS is where it is used most; Windows and Linux compile but have not been tried on real machines yet. The [roadmap](ROADMAP.md) has what is left.
 
 ## Development
 

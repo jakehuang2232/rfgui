@@ -6,20 +6,20 @@ pub(crate) mod execution_failure_test_support;
 use crate::time::Instant;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use super::buffer_resource::{BufferDesc, BufferHandle};
 use super::builder::{PassBuilderState, PassDeclarations};
 use super::render_command::CommandList;
 use super::texture_resource::{TextureDesc, TextureHandle};
-use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RectRunPass};
+use crate::view::render_pass::draw_rect_pass::DrawRectPass;
+#[cfg(test)]
+use crate::view::render_pass::draw_rect_pass::RectRunPass;
 use crate::view::render_pass::render_target::{
     TextureRef, render_target_attachment_view, render_target_ref, render_target_view,
 };
-use crate::view::render_pass::texture_composite_pass::{
-    TextureCompositePass, TextureCompositeRunPass,
-};
+use crate::view::render_pass::texture_composite_pass::TextureCompositePass;
+#[cfg(test)]
+use crate::view::render_pass::texture_composite_pass::TextureCompositeRunPass;
 use crate::view::render_pass::{
     ComputeCtx, ComputePass, ComputePassWrapper, GraphicsCtx, GraphicsPass, GraphicsPassWrapper,
     PassNodeDyn, TransferCtx, TransferPass, TransferPassWrapper,
@@ -536,9 +536,11 @@ pub struct FrameGraph {
     build_errors: Vec<FrameGraphError>,
     /// The last pass while it is a rectangle run that later rectangles may
     /// still join.
+    #[cfg(test)]
     open_rect_run: Option<usize>,
     /// The last pass while it is a texture composite run that later
     /// composites may still join.
+    #[cfg(test)]
     open_texture_composite_run: Option<usize>,
     command_lists: scheduled::lists::CommandLists,
 }
@@ -604,7 +606,9 @@ impl FrameGraph {
             surface_desc: None,
             order: Vec::new(),
             build_errors: Vec::new(),
+            #[cfg(test)]
             open_rect_run: None,
+            #[cfg(test)]
             open_texture_composite_run: None,
             command_lists: Default::default(),
         }
@@ -670,7 +674,8 @@ impl FrameGraph {
     /// Draws `rect` after everything added so far. It joins the rectangle
     /// run that is the last pass when it declares the same target, depth and
     /// stencil use and load; otherwise it starts a new run.
-    pub fn add_draw_rect_pass(&mut self, rect: DrawRectPass) -> PassHandle {
+    #[cfg(test)]
+    pub(crate) fn add_draw_rect_pass(&mut self, rect: DrawRectPass) -> PassHandle {
         let rect = match self.open_rect_run {
             Some(index) if index + 1 == self.passes.len() => {
                 match self.passes[index]
@@ -697,7 +702,11 @@ impl FrameGraph {
     /// Composites a texture after everything added so far. It joins the
     /// composite run that is the last pass when it declares the same target
     /// and depth/stencil use; otherwise it starts a new run.
-    pub fn add_texture_composite_pass(&mut self, composite: TextureCompositePass) -> PassHandle {
+    #[cfg(test)]
+    pub(crate) fn add_texture_composite_pass(
+        &mut self,
+        composite: TextureCompositePass,
+    ) -> PassHandle {
         let composite = match self.open_texture_composite_run {
             Some(index) if index + 1 == self.passes.len() => {
                 match self.passes[index]
@@ -768,9 +777,11 @@ impl FrameGraph {
         }
         // The sink names the pass as it is now: later rectangles start a run
         // of their own.
+        #[cfg(test)]
         if self.open_rect_run == Some(pass.0) {
             self.open_rect_run = None;
         }
+        #[cfg(test)]
         if self.open_texture_composite_run == Some(pass.0) {
             self.open_texture_composite_run = None;
         }
@@ -1680,72 +1691,9 @@ pub enum FrameGraphError {
     SurfaceUnavailable,
 }
 
-/// Counters for a cache's lifetime. Incremented with `Relaxed` atomics so the
-/// overhead is ~2ns per access; kept in every build so stats work in release.
-pub struct CacheStats {
-    pub name: &'static str,
-    pub hits: AtomicU64,
-    pub misses: AtomicU64,
-    pub evictions: AtomicU64,
-}
-
-impl CacheStats {
-    pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
-            evictions: AtomicU64::new(0),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct CacheStatSnapshot {
-    pub name: &'static str,
-    pub hits: u64,
-    pub misses: u64,
-    pub evictions: u64,
-}
-
-impl CacheStatSnapshot {
-    pub fn hit_rate(&self) -> f64 {
-        let total = self.hits + self.misses;
-        if total == 0 {
-            0.0
-        } else {
-            self.hits as f64 / total as f64
-        }
-    }
-}
-
-fn cache_stats_registry() -> &'static Mutex<Vec<&'static CacheStats>> {
-    static REGISTRY: OnceLock<Mutex<Vec<&'static CacheStats>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-pub fn register_cache_stats(stats: &'static CacheStats) {
-    cache_stats_registry().lock().unwrap().push(stats);
-}
-
-pub fn dump_cache_stats() -> Vec<CacheStatSnapshot> {
-    cache_stats_registry()
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|s| CacheStatSnapshot {
-            name: s.name,
-            hits: s.hits.load(Ordering::Relaxed),
-            misses: s.misses.load(Ordering::Relaxed),
-            evictions: s.evictions.load(Ordering::Relaxed),
-        })
-        .collect()
-}
-
 pub struct ResourceCache<T> {
     store: FxHashMap<u64, T>,
     scopes: FxHashMap<u64, ResourceCache<T>>,
-    stats: Option<&'static CacheStats>,
 }
 
 impl<T> ResourceCache<T> {
@@ -1753,15 +1701,6 @@ impl<T> ResourceCache<T> {
         Self {
             store: FxHashMap::default(),
             scopes: FxHashMap::default(),
-            stats: None,
-        }
-    }
-
-    pub fn with_stats(stats: &'static CacheStats) -> Self {
-        Self {
-            store: FxHashMap::default(),
-            scopes: FxHashMap::default(),
-            stats: Some(stats),
         }
     }
 
@@ -1770,33 +1709,14 @@ impl<T> ResourceCache<T> {
             scope.clear();
         }
         self.scopes.clear();
-        if let Some(stats) = self.stats {
-            stats
-                .evictions
-                .fetch_add(self.store.len() as u64, Ordering::Relaxed);
-        }
         self.store.clear();
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&u64, &mut T) -> bool) {
-        let before = self.store.len();
         self.store.retain(|key, value| keep(key, value));
-        if let Some(stats) = self.stats {
-            stats.evictions.fetch_add(
-                before.saturating_sub(self.store.len()) as u64,
-                Ordering::Relaxed,
-            );
-        }
     }
 
     pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, key: u64, create: F) -> &mut T {
-        if let Some(stats) = self.stats {
-            if self.store.contains_key(&key) {
-                stats.hits.fetch_add(1, Ordering::Relaxed);
-            } else {
-                stats.misses.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         self.store.entry(key).or_insert_with(create)
     }
 
@@ -1808,13 +1728,9 @@ impl<T> ResourceCache<T> {
         key: u64,
         create: F,
     ) -> &mut T {
-        let stats = self.stats;
         self.scopes
             .entry(scope)
-            .or_insert_with(|| match stats {
-                Some(stats) => Self::with_stats(stats),
-                None => Self::new(),
-            })
+            .or_default()
             .get_or_insert_with(key, create)
     }
 
@@ -1824,7 +1740,8 @@ impl<T> ResourceCache<T> {
         }
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.store.len() + self.scopes.values().map(Self::len).sum::<usize>()
     }
 }
@@ -1840,28 +1757,19 @@ impl<T> Default for ResourceCache<T> {
 /// Native: `static OnceLock<Mutex<...>>`, shared across threads.
 /// wasm32: `thread_local! RefCell<Option<...>>`, because wgpu resource types
 /// wrap `Rc<RefCell<..>>` on the Web backend and are therefore `!Send`/`!Sync`.
-#[macro_export]
 macro_rules! static_resource_cache {
     (
-        fn $fn_name:ident -> ResourceCache<$cache_ty:ty> = stats($stats_name:literal)
+        fn $fn_name:ident -> ResourceCache<$cache_ty:ty>
     ) => {
         fn $fn_name<__R>(
             f: impl FnOnce(&mut $crate::view::frame_graph::ResourceCache<$cache_ty>) -> __R,
         ) -> __R {
-            static STATS: $crate::view::frame_graph::CacheStats =
-                $crate::view::frame_graph::CacheStats::new($stats_name);
-
             #[cfg(not(target_arch = "wasm32"))]
             {
                 static CACHE: ::std::sync::OnceLock<
                     ::std::sync::Mutex<$crate::view::frame_graph::ResourceCache<$cache_ty>>,
                 > = ::std::sync::OnceLock::new();
-                let cache = CACHE.get_or_init(|| {
-                    $crate::view::frame_graph::register_cache_stats(&STATS);
-                    ::std::sync::Mutex::new($crate::view::frame_graph::ResourceCache::with_stats(
-                        &STATS,
-                    ))
-                });
+                let cache = CACHE.get_or_init(::std::default::Default::default);
                 f(&mut cache.lock().unwrap())
             }
             #[cfg(target_arch = "wasm32")]
@@ -1874,18 +1782,15 @@ macro_rules! static_resource_cache {
                     > = const { ::std::cell::RefCell::new(None) };
                 }
                 CACHE.with(|c| {
-                    let mut borrowed = c.borrow_mut();
-                    if borrowed.is_none() {
-                        $crate::view::frame_graph::register_cache_stats(&STATS);
-                        *borrowed =
-                            Some($crate::view::frame_graph::ResourceCache::with_stats(&STATS));
-                    }
-                    f(borrowed.as_mut().unwrap())
+                    f(c.borrow_mut()
+                        .get_or_insert_with(::std::default::Default::default))
                 })
             }
         }
     };
 }
+
+pub(crate) use static_resource_cache;
 
 #[cfg(test)]
 mod tests;

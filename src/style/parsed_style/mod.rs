@@ -26,10 +26,6 @@ pub(crate) enum PropertyId {
     MinHeight,
     MaxWidth,
     MaxHeight,
-    MarginTop,
-    MarginRight,
-    MarginBottom,
-    MarginLeft,
     PaddingTop,
     PaddingRight,
     PaddingBottom,
@@ -75,6 +71,7 @@ pub(crate) enum PropertyId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransitionProperty {
     All,
     Position,
@@ -528,6 +525,7 @@ impl<const N: usize> From<[Transition; N]> for Transitions {
 /// `Flex` sizes them. Use `Flex` when a child should give up room to its
 /// siblings, such as text that wraps next to an icon or a button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Layout {
     /// The default. Text and inline children run in lines that wrap at the
     /// element's width, like CSS inline formatting. An inline child's
@@ -799,6 +797,7 @@ pub enum ScrollbarTheme {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cursor {
     Default,
     ContextMenu,

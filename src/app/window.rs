@@ -74,6 +74,7 @@ impl Default for AppConfig {
 
 /// What a window is to the one that opened it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WindowRelation {
     #[default]
     Independent,

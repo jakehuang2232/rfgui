@@ -789,7 +789,7 @@ impl NodeArena {
     /// Borrow the full stable-id → NodeKey index. Used by the Phase A
     /// incremental commit path (`fiber_work`) which wants a
     /// `&FxHashMap<u64, NodeKey>` to pass into
-    /// [`crate::view::fiber_work::patch_to_fiber_work`].
+    /// the incremental commit.
     pub(crate) fn stable_id_index(&self) -> &FxHashMap<u64, NodeKey> {
         &self.stable_id_index
     }
@@ -883,7 +883,7 @@ impl NodeArena {
     /// resolve in the arena, then appends every viewport-clip node not yet
     /// present to the top. The stack drives hit-test priority only; paint
     /// records deferred nodes in document order regardless of stack position.
-    pub fn sync_popup_stack(&self, popup_stack: &mut crate::view::popup_stack::PopupStack) {
+    pub(crate) fn sync_popup_stack(&self, popup_stack: &mut crate::view::popup_stack::PopupStack) {
         popup_stack.compact(self);
         for node in self.collect_viewport_clip_nodes() {
             popup_stack.register(node.stable_id);

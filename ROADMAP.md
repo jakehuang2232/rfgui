@@ -36,10 +36,10 @@ RFGUI will not have a packaging tool of its own. Existing ones, such as `cargo-p
 
 The beta still allows breaking changes, and these need some. Before the first stable release:
 
-- [ ] Decide which parts of the renderer are public. Modules such as `frame_graph`, `render_pass`, `node_arena` and `fiber_work` can all be reached from outside today.
-- [ ] Make it possible to add a style property or a window command without breaking apps that match on all of them or write out every field.
-- [ ] Remove properties that do nothing, or make them work. `margin` is parsed, but no layout reads it.
-- [ ] Translate the reference documents that are only in Traditional Chinese: focus, shortcuts, gestures, accessibility, undo, platform, virtualized lists, state and memoization.
+- [x] Decide which parts of the renderer are public: what a custom pass needs, and nothing else. See the [stability guide](guides/stability.md).
+- [x] Make it possible to add a style property or a window command without breaking apps that match on all of them or write out every field.
+- [x] Remove properties that do nothing. `margin` was the only one, and apps could not set it.
+- [x] Translate the reference documents that were only in Traditional Chinese.
 
 ## 5. Text
 

@@ -255,7 +255,6 @@ impl Projection {
             AriaRole::Row => Role::Row,
             AriaRole::Cell => Role::Cell,
             AriaRole::ColumnHeader => Role::ColumnHeader,
-            AriaRole::Presentation => Role::GenericContainer,
             AriaRole::StaticText => Role::Label,
             AriaRole::ComboBox => Role::ComboBox,
             AriaRole::ListBox => Role::ListBox,
@@ -263,6 +262,8 @@ impl Projection {
             AriaRole::Tree => Role::Tree,
             AriaRole::TreeItem => Role::TreeItem,
             AriaRole::SpinButton => Role::SpinButton,
+            // `Presentation` has nothing to say.
+            _ => Role::GenericContainer,
         };
         let mut out = Node::new(role);
         if let Some(label) = &p.label {
@@ -344,6 +345,7 @@ impl Projection {
                 SemanticAction::Activate => Action::Click,
                 SemanticAction::Increment => Action::Increment,
                 SemanticAction::Decrement => Action::Decrement,
+                _ => continue,
             });
         }
         out

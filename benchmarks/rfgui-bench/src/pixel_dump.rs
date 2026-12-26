@@ -466,7 +466,7 @@ impl<'a> SceneRun<'a> {
 /// scenes hashes as it does in a full run.
 fn end(scene_run: SceneRun) {
     drop(scene_run);
-    rfgui::view::render_pass::text_pass::clear_text_resources_cache();
+    rfgui::view::render_pass::clear_text_resources_cache();
 }
 
 /// The host input of `frame`, as `Host::frame` in `main.rs` gives it.

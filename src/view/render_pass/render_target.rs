@@ -23,11 +23,13 @@ pub struct GraphicsPassContext {
 /// scene draws a target with carries `TargetPhysical` values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsPassScissor {
+    #[cfg_attr(not(test), allow(dead_code))]
     Logical([u32; 4]),
     TargetPhysical([u32; 4]),
 }
 
 impl GraphicsPassContext {
+    #[cfg(test)]
     pub fn logical_scissor_rect(self) -> Option<[u32; 4]> {
         match self.scissor_rect {
             None => None,

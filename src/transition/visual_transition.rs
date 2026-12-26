@@ -15,6 +15,7 @@ pub const CHANNEL_VISUAL_X: ChannelId = ChannelId(21_001);
 pub const CHANNEL_VISUAL_Y: ChannelId = ChannelId(21_002);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum VisualField {
     X,
     Y,

@@ -271,6 +271,7 @@ fn formats(kind: PayloadKind) -> Vec<u16> {
         PayloadKind::Html => vec![named(w!("HTML Format"))],
         PayloadKind::Text => vec![CF_UNICODETEXT.0],
         PayloadKind::Image => vec![named(w!("PNG")), CF_DIB.0],
+        _ => Vec::new(),
     }
 }
 
@@ -332,6 +333,7 @@ impl PayloadOffer for Offer {
                     let files = paths.map(|path| PathBuf::from(OsString::from_wide(&path)));
                     DragPayload::Files(files.map(FileHandle::from).collect())
                 }
+                _ => return None,
             })
         })
     }

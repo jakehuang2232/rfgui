@@ -582,6 +582,7 @@ impl IntoRsxNode for Vec<RsxNode> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum PropValue {
     Bool(bool),
     I64(i64),

@@ -8,7 +8,6 @@ use rfgui::style::Cursor;
 
 pub(super) fn native(cursor: Cursor) -> Retained<NSCursor> {
     match cursor {
-        Cursor::Default => NSCursor::arrowCursor(),
         Cursor::Pointer => NSCursor::pointingHandCursor(),
         Cursor::Text => NSCursor::IBeamCursor(),
         Cursor::VerticalText => NSCursor::IBeamCursorForVerticalLayout(),
@@ -37,6 +36,7 @@ pub(super) fn native(cursor: Cursor) -> Retained<NSCursor> {
         Cursor::NwseResize => named(sel!(_windowResizeNorthWestSouthEastCursor)),
         Cursor::Cell => system_image(ns_string!("cell")),
         Cursor::Move | Cursor::AllScroll | Cursor::AllResize => system_image(ns_string!("move")),
+        _ => NSCursor::arrowCursor(),
     }
 }
 

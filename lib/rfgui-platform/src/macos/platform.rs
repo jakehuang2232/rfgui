@@ -121,6 +121,7 @@ impl Platform for PlatformMacOS {
             ImeCommand::SetCursorRect(x, y, width, height) => {
                 view.set_ime_caret(x, y, width, height)
             }
+            _ => {}
         }
     }
 

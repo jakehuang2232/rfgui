@@ -31,6 +31,7 @@ impl Hash for SemanticId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SemanticAction {
     Focus,
     Activate,

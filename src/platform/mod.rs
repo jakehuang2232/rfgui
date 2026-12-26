@@ -113,6 +113,7 @@ pub trait Accessibility {
 
 /// What assistive technology asks of a node.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum AccessibilityRequest {
     Action {
         target: SemanticId,
@@ -292,6 +293,7 @@ pub trait Platform: Any {
 
 /// Something that another app opens, the one the user chose for its kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OpenTarget {
     /// A page, a mail address or whatever else has a scheme, such as
     /// `https:` or `mailto:`. One that points at a file or at code of the page
@@ -328,6 +330,7 @@ impl OpenTarget {
 /// [`EventViewport::window_command`]: crate::ui::EventViewport::window_command
 /// [`WindowRef`]: crate::app::WindowRef
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WindowCommand {
     /// Close the host window, without asking
     /// [`App::should_close`](crate::app::App::should_close).
@@ -408,6 +411,7 @@ impl fmt::Debug for PlatformCall {
 
 /// IME control action.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ImeCommand {
     /// Enable IME composition.
     Enable,

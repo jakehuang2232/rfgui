@@ -32,6 +32,7 @@ pub const CHANNEL_STYLE_BORDER_LEFT_WIDTH: ChannelId = ChannelId(30_019);
 pub const CHANNEL_STYLE_GAP: ChannelId = ChannelId(30_020);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StyleField {
     Opacity,
     BorderRadius,
@@ -281,6 +282,7 @@ impl StyleTransition {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum StyleValue {
     Scalar(f32),
     /// Pixels, clockwise from the top left corner.

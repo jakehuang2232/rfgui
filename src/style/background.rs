@@ -7,6 +7,7 @@ use crate::style::gradient::{ConicBuilder, Gradient, LinearBuilder, RadialBuilde
 
 /// A typed background declaration — accepts either a solid color or a gradient.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Background {
     Color(StyleColor),
     Gradient(Gradient),

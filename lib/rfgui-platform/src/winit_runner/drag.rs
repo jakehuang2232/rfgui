@@ -147,7 +147,8 @@ unsafe fn store(data: &IDataObject, item: &DragPayload) -> Result<()> {
             }
             set(CF_HDROP.0.into(), &drag_formats::files(paths))
         }
-        DragPayload::Custom { .. } => Ok(()),
+        // What only this app knows, or this host does not know yet.
+        _ => Ok(()),
     }
 }
 

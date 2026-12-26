@@ -9,7 +9,7 @@ use rfgui::view::frame_graph::{
     FrameResourceContext, GraphicsColorAttachmentOps, GraphicsPassBuilder, PrepareContext,
     TextureDesc,
 };
-use rfgui::view::render_pass::render_target::TextureRef;
+use rfgui::view::render_pass::TextureRef;
 use rfgui::view::render_pass::{GraphicsCtx, GraphicsPass};
 use std::cell::Cell;
 use std::rc::Rc;

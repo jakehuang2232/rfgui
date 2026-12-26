@@ -163,12 +163,10 @@ impl<'c> ChildSlotTracker<'c> {
                     0 => Vec::new(),
                     1 => {
                         let descriptor = descriptors.pop()?;
-                        let stable_id = descriptor.element.stable_id();
                         vec![FiberWork::Create {
                             parent: Some(parent),
                             index: at,
                             descriptor,
-                            stable_id,
                         }]
                     }
                     _ => vec![FiberWork::CreateMany {

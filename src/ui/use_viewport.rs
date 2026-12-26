@@ -26,6 +26,7 @@ use crate::style::{Color, Cursor};
 /// render pass. Variants map 1:1 to `ViewportControl` setters so the
 /// dispatch site stays mechanical.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ViewportAction {
     SetDebugTraceFps(bool),
     SetDebugTraceRenderTime(bool),

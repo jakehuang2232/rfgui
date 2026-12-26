@@ -242,16 +242,7 @@ pub(crate) fn blur_downsample_factor(blur_radius: f32) -> u32 {
     }
 }
 
-pub fn build_blur_module(
-    graph: &mut FrameGraph,
-    params: BlurModuleParams,
-    input: BlurModuleInput,
-    output: BlurModuleOutput,
-) -> bool {
-    add_blur_passes(graph, params, input, output, PassPlacement::InOrder)
-}
-
-/// [`build_blur_module`] with its passes placed as told.
+/// Blurs the input into the output, with the passes placed as told.
 pub(crate) fn add_blur_passes(
     graph: &mut FrameGraph,
     params: BlurModuleParams,
@@ -573,14 +564,8 @@ fn create_resources(device: &wgpu::Device, format: wgpu::TextureFormat) -> BlurR
     }
 }
 
-crate::static_resource_cache! {
-    fn with_blur_resources_cache -> ResourceCache<BlurResources> = stats("blur_module_pipeline")
-}
-
-pub fn clear_blur_resources_cache() {
-    with_blur_resources_cache(|cache| {
-        cache.clear();
-    });
+crate::view::frame_graph::static_resource_cache! {
+    fn with_blur_resources_cache -> ResourceCache<BlurResources>
 }
 
 pub(super) fn release_scope(scope: u64) {

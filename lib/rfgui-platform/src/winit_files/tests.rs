@@ -16,6 +16,7 @@ fn reports(drag: &mut FileDrag, x: f32) -> Vec<String> {
             PlatformIncomingDrag::Drop { position, data } => {
                 format!("drop {} {}", position.0, names(data))
             }
+            other => format!("{other:?}"),
         })
         .collect()
 }

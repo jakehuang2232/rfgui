@@ -116,6 +116,7 @@ pub enum GradientRepeat {
 
 /// A typed gradient value.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Gradient {
     Linear {
         line: GradientLine,

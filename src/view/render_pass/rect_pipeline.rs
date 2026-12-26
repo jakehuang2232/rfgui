@@ -67,6 +67,7 @@ impl RectPipeline {
     }
 
     /// The pipeline, waiting for its build the first time.
+    #[cfg(test)]
     pub(crate) fn get(&self) -> &wgpu::RenderPipeline {
         match self.wait() {
             Ok(pipeline) => pipeline,

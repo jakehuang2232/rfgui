@@ -6,30 +6,31 @@ use crate::view::frame_graph::{
 use crate::view::viewport::Viewport;
 use wgpu::util::DeviceExt;
 
-pub mod blur_module;
+pub(crate) mod blur_module;
 pub(crate) mod buffer_bindings;
-pub mod clear_pass;
-pub mod composite_layer_pass;
-pub mod debug_overlay_pass;
-pub mod draw_rect_pass;
-pub mod present_surface_pass;
+pub(crate) mod clear_pass;
+pub(crate) mod composite_layer_pass;
+pub(crate) mod debug_overlay_pass;
+pub(crate) mod draw_rect_pass;
+pub(crate) mod present_surface_pass;
 pub(crate) mod rect_batch;
 mod rect_pipeline;
 mod rect_shader;
-pub mod render_target;
-pub mod shadow_module;
-pub mod text_pass;
-pub mod texture_composite_pass;
-pub use clear_pass::ClearPass;
-pub use draw_rect_pass::{DrawRectPass, RectRenderMode, RectRunPass};
-pub use shadow_module::{
-    ShadowCaster, ShadowInset, ShadowModuleSpec, ShadowParams, ShadowShape, build_shadow_module,
-};
-pub use text_pass::prewarm_text_pipeline;
-pub use texture_composite_pass::{
-    TextureCompositeInput, TextureCompositeMaskIn, TextureCompositeOutput, TextureCompositeParams,
-    TextureCompositePass, TextureCompositeRunPass, TextureCompositeSourceIn,
-};
+pub(crate) mod render_target;
+pub(crate) mod shadow_module;
+pub(crate) mod text_pass;
+pub(crate) mod texture_composite_pass;
+pub(crate) use clear_pass::ClearPass;
+#[cfg(test)]
+pub(crate) use draw_rect_pass::DrawRectPass;
+pub(crate) use draw_rect_pass::RectRenderMode;
+pub use render_target::TextureRef;
+pub(crate) use shadow_module::{ShadowCaster, ShadowInset, ShadowParams, ShadowShape};
+#[cfg(any(test, feature = "renderer-test-support"))]
+#[doc(hidden)]
+pub use text_pass::clear_text_resources_cache;
+#[cfg(test)]
+pub(crate) use texture_composite_pass::{TextureCompositeInput, TextureCompositePass};
 
 pub(crate) fn release_scoped_resources(scope: u64) {
     draw_rect_pass::release_scope(scope);
@@ -80,6 +81,7 @@ impl<'a, 'ctx, 'res, 'pass> GraphicsCtx<'a, 'ctx, 'res, 'pass> {
     /// Adds one prepared rectangle to the pending instanced draw, starting a
     /// new run when it cannot extend the current one. Returns false when the
     /// frame's instance storage cannot be bound.
+    #[cfg(test)]
     pub(crate) fn draw_rect_instances(
         &mut self,
         prepared: &draw_rect_pass::PreparedRectPipeline,
@@ -304,6 +306,7 @@ pub(crate) trait PassNodeDyn {
     fn name(&self) -> &'static str;
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any;
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
@@ -395,6 +398,7 @@ impl<P: GraphicsPass + 'static> PassNodeDyn for GraphicsPassWrapper<P> {
         self
     }
 
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -435,6 +439,7 @@ impl<P: ComputePass + 'static> PassNodeDyn for ComputePassWrapper<P> {
         self
     }
 
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -475,6 +480,7 @@ impl<P: TransferPass + 'static> PassNodeDyn for TransferPassWrapper<P> {
         self
     }
 
+    #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

@@ -146,7 +146,8 @@ pub fn hit_test(
     .filter(|key| arena.interactive(*key))
 }
 
-pub fn hit_test_stacked(
+#[cfg(test)]
+pub(crate) fn hit_test_stacked(
     arena: &NodeArena,
     popup_stack: &PopupStack,
     viewport_x: f32,

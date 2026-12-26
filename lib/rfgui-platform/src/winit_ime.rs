@@ -39,6 +39,7 @@ pub(crate) fn apply(window: &Window, command: &ImeCommand) {
         ImeCommand::SetCursorRect(x, y, w, h) => {
             window.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w, h));
         }
+        _ => {}
     }
 }
 

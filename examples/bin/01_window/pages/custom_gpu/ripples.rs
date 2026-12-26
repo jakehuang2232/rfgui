@@ -10,8 +10,8 @@ use crate::rfgui::view::base_component::{
     BoxModelSnapshot, DirtyFlags, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement,
     Layoutable, PaintResourcePreparationContext,
 };
-use crate::rfgui::view::fiber_work::{ApplyContext, PropApplyOutcome};
 use crate::rfgui::view::gpu_paint::{GpuPaintProgram, GpuPaintSource, GpuPaintSourceId};
+use crate::rfgui::view::{ApplyContext, PropApplyOutcome};
 use crate::rfgui::view::{
     BuildCtx, Element, ElementDescriptor, HostBuilder, NodeArena, NodeKey, host_builder_node,
 };

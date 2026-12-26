@@ -25,7 +25,6 @@ use winit::window::{Fullscreen, Window};
 /// mapping in one place so backends, docs, and tests agree.
 pub fn cursor_to_css_name(cursor: Cursor) -> &'static str {
     match cursor {
-        Cursor::Default => "default",
         Cursor::ContextMenu => "context-menu",
         Cursor::Help => "help",
         Cursor::Pointer => "pointer",
@@ -61,6 +60,7 @@ pub fn cursor_to_css_name(cursor: Cursor) -> &'static str {
         Cursor::ZoomOut => "zoom-out",
         Cursor::DndAsk => "alias",
         Cursor::AllResize => "move",
+        _ => "default",
     }
 }
 

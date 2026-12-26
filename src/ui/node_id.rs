@@ -90,6 +90,7 @@ impl NodeState {
 
 /// Platform-neutral roles for hosts and the accessibility tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AriaRole {
     /// Decorative leaf. Focusable nodes always remain exposed.
     Presentation,

@@ -1,10 +1,16 @@
 use crate::view::ImageSampling;
 use crate::view::frame_graph::PrepareContext;
-use crate::view::frame_graph::slot::{InSlot, OutSlot};
+use crate::view::frame_graph::slot::InSlot;
+#[cfg(test)]
+use crate::view::frame_graph::slot::OutSlot;
 use crate::view::frame_graph::texture_resource::TextureResource;
+#[cfg(test)]
 use crate::view::frame_graph::{
     GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
 };
+use crate::view::render_pass::GraphicsCtx;
+#[cfg(test)]
+use crate::view::render_pass::GraphicsPass;
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
     DrawTarget, GraphicsPassContext as RenderPassContext, ResolvedTextureRef,
@@ -12,7 +18,6 @@ use crate::view::render_pass::render_target::{
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
     resolve_texture_ref_with_view,
 };
-use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use crate::view::sampled_texture::SampledTextureUpload;
 use std::borrow::Borrow;
 use std::hash::{Hash, Hasher};
@@ -26,6 +31,7 @@ use wgpu::util::DeviceExt;
 pub struct TextureCompositePass {
     pub(crate) params: TextureCompositeParams,
     pub(crate) input: TextureCompositeInput,
+    #[cfg_attr(not(test), allow(dead_code))]
     output: TextureCompositeOutput,
 }
 
@@ -40,6 +46,7 @@ pub struct TextureCompositePass {
 /// composite records a bind group and one draw. A run only grows while
 /// nothing else was added to the graph, so the composites it holds were
 /// adjacent in the same render pass anyway.
+#[cfg(test)]
 pub struct TextureCompositeRunPass {
     composites: Vec<TextureCompositePass>,
     uses_depth_stencil: bool,
@@ -156,6 +163,7 @@ impl TextureCompositeInput {
 
 #[derive(Default)]
 pub struct TextureCompositeOutput {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub render_target: RenderTargetOut,
 }
 
@@ -540,6 +548,7 @@ impl TextureCompositeRunPass {
     }
 }
 
+#[cfg(test)]
 impl TextureCompositeRunPass {
     /// A run that starts with `composite`.
     pub fn new(composite: TextureCompositePass) -> Self {
@@ -568,6 +577,7 @@ impl TextureCompositeRunPass {
     }
 }
 
+#[cfg(test)]
 impl GraphicsPass for TextureCompositeRunPass {
     fn setup(&mut self, builder: &mut GraphicsPassBuilder<'_, '_>) {
         builder.set_graphics_merge_policy(GraphicsPassMergePolicy::Mergeable);
@@ -1435,9 +1445,8 @@ fn resolve_uv_bounds(
     ]
 }
 
-crate::static_resource_cache! {
+crate::view::frame_graph::static_resource_cache! {
     fn with_texture_composite_resources_cache -> ResourceCache<TextureCompositeResources>
-        = stats("texture_composite_pipeline")
 }
 
 fn texture_composite_resources_key(
