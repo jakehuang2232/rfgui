@@ -372,10 +372,13 @@ impl Element {
     }
 
     /// Keeps the scroll offset inside the content, on the pixel grid of
-    /// `device_scale`.
+    /// `device_scale`. An element that does not scroll goes back to its start.
     fn clamp_scroll_offset(&mut self, device_scale: f32) {
         self.device_scale = device_scale;
-        let (max_x, max_y) = self.scroll_limits();
+        let (max_x, max_y) = match self.scroll_direction {
+            ScrollDirection::None => (0.0, 0.0),
+            _ => self.scroll_limits(),
+        };
         let _ = self.scroll_to(Position {
             x: self.scroll.requested_offset.x.clamp(0.0, max_x),
             y: self.scroll.requested_offset.y.clamp(0.0, max_y),

@@ -6266,19 +6266,6 @@ impl ElementTrait for Element {
             return ScrollGeometryObservation::Inactive;
         }
 
-        // The contents scissor must exist at the owner's current place in
-        // the viewport; the snapshot itself is owner-local.
-        let [dx, dy] = arena.viewport_offset(owner);
-        let inner = self.inner_clip_rect();
-        if rect_to_scissor_rect(Rect {
-            x: inner.x + dx,
-            y: inner.y + dy,
-            ..inner
-        })
-        .is_none()
-        {
-            return ScrollGeometryObservation::Unsupported;
-        }
         let scrollport_rect = self.local_inner_clip_rect();
         let normalize_extent = |raw: f32, scrollport: f32| {
             if raw.is_finite() && raw >= 0.0 && scrollport.is_finite() && scrollport >= 0.0 {

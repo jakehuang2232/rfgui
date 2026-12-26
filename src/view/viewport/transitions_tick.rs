@@ -237,6 +237,15 @@ impl Viewport {
                     ScrollAxis::X => (value, y),
                     ScrollAxis::Y => (x, value),
                 };
+                // The content may have become shorter since the scroll began.
+                let next = arena
+                    .find_by_stable_id(target)
+                    .and_then(|key| arena.get(key))
+                    .and_then(|node| {
+                        let delta = (next.0 - x, next.1 - y);
+                        node.element.scroll_destination((x, y), delta)
+                    })
+                    .unwrap_or(next);
                 return crate::view::viewport::dispatch::set_scroll_offset_by_id(
                     arena, root_key, target, next,
                 );

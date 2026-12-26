@@ -1790,8 +1790,11 @@ impl PropertyTrees {
             .as_ref()
             .is_some_and(|node| node.element.retained_paint_properties().is_scroll_container);
         let applied_scroll = parent_node.as_ref().is_some_and(|node| {
-            // A text area places its content scrolled.
-            if node.element.as_any().is::<TextArea>() {
+            // A text area places its content scrolled. An inactive owner has
+            // nothing to scroll, whatever offset it was asked for.
+            if node.element.as_any().is::<TextArea>()
+                || self.inactive_scroll_owners.contains(&parent)
+            {
                 return false;
             }
             let (x, y) = node.element.get_scroll_offset();
