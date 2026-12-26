@@ -8,7 +8,7 @@ There are no dates here. Sections are in the order they matter for using RFGUI i
 
 RFGUI has to be usable from crates.io alone, without a checkout of this repository.
 
-- [ ] Publish `rfgui-platform` and `rfgui-components`. Today an app that wants a window has to depend on them by path or git.
+- [x] Publish `rfgui-platform` and `rfgui-components`, so that an app that wants a window no longer depends on them by path or git.
 - [ ] Give apps from crates.io the same text segmentation as this repository. It replaces `icu_segmenter` with `rfgui-segmenter` through `[patch.crates-io]`, which does not reach the apps that depend on RFGUI.
 - [ ] Run the tests, and a build of a small app that only uses the packaged crates, on every push. The workflows only deploy the showcase and run the GPU suite by hand.
 - [ ] State the minimum supported Rust version.
