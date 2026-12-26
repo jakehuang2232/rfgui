@@ -173,7 +173,8 @@ pub enum WheelPhase {
     /// Fingers lifted; momentum (if any) begins separately.
     Ended,
     /// Inertial / kinetic scrolling after the fingers lifted. Comes from
-    /// the OS, not user motion.
+    /// the OS, not user motion. It stays with the container the fingers
+    /// scrolled last, and ends at its edge.
     Momentum,
 }
 

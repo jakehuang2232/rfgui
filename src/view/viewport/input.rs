@@ -52,6 +52,7 @@ impl ViewportDebugOptions {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct InputState {
+    pub wheel: WheelGesture,
     pub selects: Vec<u64>,
     pub gestures: super::gestures::GestureState,
     pub contacts: Vec<super::contacts::ActiveContact>,
@@ -90,6 +91,16 @@ pub(super) struct InputState {
     /// [`Viewport::recascade_hover_text`](super::Viewport) recascades their
     /// text.
     pub hover_text_recascade: Vec<crate::view::node_arena::NodeKey>,
+}
+
+/// What the fingers on a trackpad did, which the momentum after them goes on
+/// with.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct WheelGesture {
+    /// The root and the element that last got a wheel event.
+    pub target: Option<(NodeId, NodeId)>,
+    /// The container that last scrolled on each axis.
+    pub scrolled: [Option<NodeId>; 2],
 }
 
 /// Who moves a drag along.

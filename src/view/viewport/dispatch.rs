@@ -527,13 +527,27 @@ impl Viewport {
             modifiers,
             timestamp: now,
         };
-        let wheel_hit = Self::hit_test_pointer_target(
-            &self.scene.node_arena,
-            &self.scene.popup_stack,
-            &wheel_root_keys,
-            x,
-            y,
-        );
+        if phase == WheelPhase::Began {
+            self.input_state.wheel = Default::default();
+        }
+        // What momentum moves under the pointer must not take it over.
+        let wheel_hit = self
+            .input_state
+            .wheel
+            .target
+            .filter(|(_, target)| {
+                phase == WheelPhase::Momentum && self.scene.node_arena.interactive(*target)
+            })
+            .or_else(|| {
+                Self::hit_test_pointer_target(
+                    &self.scene.node_arena,
+                    &self.scene.popup_stack,
+                    &wheel_root_keys,
+                    x,
+                    y,
+                )
+            });
+        self.input_state.wheel.target = wheel_hit;
         let mut wheel_user_handled = false;
         let mut wheel_event_meta = wheel_event.meta.clone();
         self.dispatch_scope(|scene, control| {
@@ -562,9 +576,7 @@ impl Viewport {
             }
             return wheel_user_handled;
         }
-        let Some((_, target)) = wheel_hit else {
-            return false;
-        };
+        let target = wheel_hit.map(|(_, target)| target);
         let delta = match delta_mode {
             WheelDeltaMode::Pixel => (delta_x, delta_y),
             WheelDeltaMode::Line => {
@@ -577,6 +589,12 @@ impl Viewport {
             return false;
         }
         // System momentum is already sampled. Do not add another animation.
+        if phase == WheelPhase::Momentum {
+            return self.scroll_momentum(target, delta);
+        }
+        let Some(target) = target else {
+            return false;
+        };
         let animate = matches!(phase, WheelPhase::Began | WheelPhase::Changed)
             && self.gesture_config.smooth_wheel;
         self.scroll_chain(target, delta, animate)

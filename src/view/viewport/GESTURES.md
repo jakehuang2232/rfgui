@@ -107,6 +107,7 @@ let surface = rsx! {
 - 最高 5,000 邏輯像素／秒，速度大於 40 才開始慣性。預設每秒阻尼係數為 6，每幀以實際經過時間積分指數衰減。速度降至 10、到達捲動邊界、收到新按壓或滾輪、幀間隔超過 250 ms 時停止。取消或停住再放開不啟動慣性。接觸期間可逐軸轉交位移，放開後的慣性只留在原容器。觸碰以停止慣性時不產生 Tap 或 Click。
 - host 傳入的 `PlatformWheelEvent` 自帶位置、修飾鍵和時間。呼叫 `on_wheel` 後才處理預設捲動。可呼叫 `prevent_default()` 攔截。Pixel、Line、Page 分別以邏輯像素、`Viewport::set_wheel_config` 設定的行距和視窗大小換算。
 - winit 的原生和 Web 轉接共用 [winit_wheel.rs](../../../lib/rfgui-platform/src/winit_wheel.rs)，先套用 host 的行距、縮放與死區，再送 Pixel。Started、Moved、Ended 或 Cancelled 對應 Began、Changed、Ended。零位移樣本在轉接層略過。Began 和 Changed 會累加平滑捲動，直接位移只取消實際移動的容器及軸。winit 的這組事件無法區分系統慣性。macOS 原生 host 會明確傳 Momentum，直接套用而不疊加動畫。
+- 手指在觸控板上時，位移可逐軸轉交外層。放開後的 Momentum 只捲動手指最後捲動的容器，到邊界就停，下一次手勢才能捲動外層。如果手指沒有捲動任何容器，由慣性第一個能捲動的容器接手。`on_wheel` 也繼續送給手指最後所在的元素，不受滑到指標下的其他元素影響。無法區分慣性的 winit 原生與 Web 轉接仍會轉交外層。
 
 ## F12.6 巢狀捲動
 
