@@ -239,6 +239,16 @@ pub(crate) fn resolve_px(
         .max(0.0)
 }
 
+/// `size`, or `Auto` for a percentage of a `base` that is not known.
+fn size_or_auto(size: SizeValue, base: Option<f32>) -> SizeValue {
+    match size {
+        SizeValue::Length(length) if base.is_none() && length.needs_percent_base() => {
+            SizeValue::Auto
+        }
+        size => size,
+    }
+}
+
 pub(crate) fn resolve_px_with_base(
     length: Length,
     base: Option<f32>,

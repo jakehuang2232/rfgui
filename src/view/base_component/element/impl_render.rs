@@ -192,19 +192,20 @@ impl Element {
         );
 
         let sizes = self.resolve_layout_sizes(proposal);
-        let measure_w =
-            if self.layout_width() == SizeValue::Auto && proposal.percent_base_width.is_some() {
-                proposal.width.max(0.0)
-            } else {
-                sizes.axis_measure_constraint.width
-            };
-        let measure_h = if self.layout_height() == SizeValue::Auto {
+        let measure_w = if self.layout_width(&proposal) == SizeValue::Auto
+            && proposal.percent_base_width.is_some()
+        {
+            proposal.width.max(0.0)
+        } else {
+            sizes.axis_measure_constraint.width
+        };
+        let measure_h = if self.layout_height(&proposal) == SizeValue::Auto {
             proposal.height.max(0.0)
         } else {
             sizes.axis_measure_constraint.height
         };
-        let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
-        let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
+        let inner_w = self.inner_extent(&proposal, measure_w, insets.horizontal(), true);
+        let inner_h = self.inner_extent(&proposal, measure_h, insets.vertical(), false);
 
         let (child_available_width, child_available_height) = match self.scroll_direction {
             ScrollDirection::None => (inner_w, inner_h),
@@ -233,9 +234,9 @@ impl Element {
         let solver_wrap =
             !is_real_flex && matches!(self.computed_style.layout_flow_wrap(), FlowWrap::Wrap);
         let (main_size, mut main_limit) = if is_row {
-            (self.layout_width(), inner_w)
+            (self.layout_width(&proposal), inner_w)
         } else {
-            (self.layout_height(), inner_h)
+            (self.layout_height(&proposal), inner_h)
         };
         // A percentage gap has nothing to refer to without a bound.
         let mut gap_base = main_limit;
@@ -260,6 +261,7 @@ impl Element {
                 is_row,
                 is_real_flex,
                 solver_wrap,
+                cross_size: self.computed_style.layout_axis_cross_size(),
                 solver_gap,
                 main_limit,
                 main_min,
@@ -273,7 +275,7 @@ impl Element {
             arena,
         );
 
-        if self.layout_width() == SizeValue::Auto {
+        if self.layout_width(&proposal) == SizeValue::Auto {
             let auto_width = if is_row {
                 outputs.flex_info.total_main
             } else {
@@ -281,7 +283,7 @@ impl Element {
             };
             self.core.set_width(auto_width + insets.horizontal());
         }
-        if self.layout_height() == SizeValue::Auto {
+        if self.layout_height(&proposal) == SizeValue::Auto {
             let auto_height = if is_row {
                 outputs.flex_info.total_cross
             } else {
@@ -316,19 +318,20 @@ impl Element {
         );
 
         let sizes = self.resolve_layout_sizes(proposal);
-        let measure_w =
-            if self.layout_width() == SizeValue::Auto && proposal.percent_base_width.is_some() {
-                proposal.width.max(0.0)
-            } else {
-                sizes.axis_measure_constraint.width
-            };
-        let measure_h = if self.layout_height() == SizeValue::Auto {
+        let measure_w = if self.layout_width(&proposal) == SizeValue::Auto
+            && proposal.percent_base_width.is_some()
+        {
+            proposal.width.max(0.0)
+        } else {
+            sizes.axis_measure_constraint.width
+        };
+        let measure_h = if self.layout_height(&proposal) == SizeValue::Auto {
             proposal.height.max(0.0)
         } else {
             sizes.axis_measure_constraint.height
         };
-        let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
-        let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
+        let inner_w = self.inner_extent(&proposal, measure_w, insets.horizontal(), true);
+        let inner_h = self.inner_extent(&proposal, measure_h, insets.vertical(), false);
         let (child_available_width, child_available_height) =
             self.child_layout_limits_for_inner_size(inner_w, inner_h);
         let child_percent_base_width = self.width_is_known(proposal).then_some(inner_w);
@@ -359,7 +362,7 @@ impl Element {
         }
 
         let in_flow = self.in_flow_children(&absolute_mask);
-        let (width_is_definite, height_is_definite) = self.custom_layout_definite_axes();
+        let (width_is_definite, height_is_definite) = self.custom_layout_definite_axes(proposal);
         let mut cache = self.features.make_mut().custom_layout_cache.take();
         let content = crate::view::layout::policy::measure_children(
             &layout,
@@ -378,10 +381,10 @@ impl Element {
         );
         self.features.make_mut().custom_layout_cache = cache;
 
-        if self.layout_width() == SizeValue::Auto {
+        if self.layout_width(&proposal) == SizeValue::Auto {
             self.core.set_width(content.width + insets.horizontal());
         }
-        if self.layout_height() == SizeValue::Auto {
+        if self.layout_height(&proposal) == SizeValue::Auto {
             self.core.set_height(content.height + insets.vertical());
         }
         self.layout_state.content_size = Size {

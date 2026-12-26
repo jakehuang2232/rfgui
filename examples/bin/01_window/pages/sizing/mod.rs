@@ -49,7 +49,7 @@ pub fn SizingPage() -> RsxNode {
             </Note>
             <Note title="A height in percent needs a height around it">
                 <Paragraph>
-                    "If the container is as tall as its content, there is nothing to take a percentage of, and the child ends up with no height at all. Give the container a height, or use flex to fill it."
+                    "If the container is as tall as its content, there is nothing to take a percentage of, and the child is as tall as its own content, as if it had no height set. Give the container a height, or let a flex container around it give it one."
                 </Paragraph>
             </Note>
             <Note title="The smallest size wins">

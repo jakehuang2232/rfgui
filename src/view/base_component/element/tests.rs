@@ -449,6 +449,7 @@ mod box_model_tests;
 mod length_resolution_tests;
 mod flow_layout_tests;
 mod flex_layout_tests;
+mod given_size_tests;
 mod unbounded_flex_tests;
 mod absolute_positioning_tests;
 mod absolute_clip_tests;

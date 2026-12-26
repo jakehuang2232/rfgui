@@ -56,6 +56,16 @@ impl From<LayoutConstraints> for LayoutProposal {
             viewport_height: constraints.viewport_height,
             percent_base_width: constraints.percent_base_width,
             percent_base_height: constraints.percent_base_height,
+            given: GivenAxes::default(),
+        }
+    }
+}
+
+impl From<(LayoutConstraints, GivenAxes)> for LayoutProposal {
+    fn from((constraints, given): (LayoutConstraints, GivenAxes)) -> Self {
+        Self {
+            given,
+            ..constraints.into()
         }
     }
 }
@@ -65,12 +75,12 @@ impl Element {
     /// This is the native early-return contract, before taking mutable access.
     pub(crate) fn measure_is_noop(
         &self,
-        constraints: LayoutConstraints,
+        proposal: impl Into<LayoutProposal>,
         arena: &NodeArena,
     ) -> bool {
         self.layout_assigned_width.is_none()
             && self.layout_assigned_height.is_none()
-            && self.can_reuse_measure_output(constraints, arena)
+            && self.can_reuse_measure_output(proposal, arena)
     }
 
     pub(crate) fn clear_measure_assignment(&mut self) {
@@ -179,13 +189,13 @@ impl Element {
     /// change this element by what it read.
     pub(crate) fn can_reuse_measure_output(
         &self,
-        constraints: LayoutConstraints,
+        proposal: impl Into<LayoutProposal>,
         arena: &NodeArena,
     ) -> bool {
         !self.measure_unsettled
             && self
                 .last_layout_proposal
-                .is_some_and(|last| self.measures_alike(last, constraints.into()))
+                .is_some_and(|last| self.measures_alike(last, proposal.into()))
             && self.subtree_is_measured(arena)
     }
 
@@ -200,6 +210,7 @@ impl Element {
         }
         if a.viewport_width != b.viewport_width
             || a.viewport_height != b.viewport_height
+            || a.given != b.given
             || self.has_width_layout_transition()
             || self.has_height_layout_transition()
             || self.active_layout_transition_runtime_state()
@@ -217,10 +228,10 @@ impl Element {
             sizes.into_iter().any(size_is_relative)
                 || edges.into_iter().any(Length::needs_percent_base)
         };
-        let auto_width = style.width == SizeValue::Auto;
-        let auto_height = style.height == SizeValue::Auto;
-        (a.width == b.width || !auto_width)
-            && (a.height == b.height || !auto_height)
+        let auto_width = self.layout_width(&a) == SizeValue::Auto;
+        let auto_height = self.layout_height(&a) == SizeValue::Auto;
+        (a.width == b.width || !(auto_width || a.given.width))
+            && (a.height == b.height || !(auto_height || a.given.height))
             && (a.percent_base_width == b.percent_base_width
                 || !(auto_width
                     || is_relative(
@@ -244,7 +255,7 @@ impl Element {
                 || !arena.any_dirty(&self.children, DirtyPassMask::LAYOUT))
     }
 
-    fn was_measured_in(&self, pass: Option<u32>) -> bool {
+    fn was_measured_in(&self, pass: Option<std::num::NonZeroU32>) -> bool {
         pass.is_some() && self.measured.map(|measured| measured.pass) == pass
     }
 
@@ -252,14 +263,14 @@ impl Element {
     /// and nothing changed since.
     pub(crate) fn remembered_measured_size(
         &self,
-        constraints: LayoutConstraints,
+        proposal: impl Into<LayoutProposal>,
         arena: &NodeArena,
     ) -> Option<(f32, f32)> {
         let measured = self.measured?;
         if !self.subtree_is_measured(arena) || self.active_layout_transition_runtime_state() {
             return None;
         }
-        let proposal = LayoutProposal::from(constraints);
+        let proposal = proposal.into();
         let size = if self
             .last_layout_proposal
             .is_some_and(|last| self.measures_alike(last, proposal))
@@ -309,7 +320,7 @@ impl Element {
     }
 
     /// A size that moves over time is not one the constraints decide.
-    fn note_measured_size(&mut self, pass: u32) {
+    fn note_measured_size(&mut self, pass: std::num::NonZeroU32) {
         let (width, height) = self.measured_size();
         self.measured = (!self.has_width_layout_transition()
             && !self.has_height_layout_transition()
@@ -384,6 +395,15 @@ impl Element {
         {
             self.measure_in(measured, arena);
         }
+    }
+
+    pub(crate) fn measure_as(
+        &mut self,
+        proposal: LayoutProposal,
+        arena: &mut crate::view::node_arena::NodeArena,
+    ) {
+        self.expect_inset_size(proposal);
+        self.measure_in(proposal, arena);
     }
 
     /// Measures this at `proposal`, in the size its insets are known to leave.
@@ -473,21 +493,22 @@ impl Element {
             let sizes = self.resolve_layout_sizes(proposal);
             let layout_w = sizes.target.width;
             let layout_h = sizes.target.height;
-            let measure_w = if self.layout_width() == SizeValue::Auto
+            let measure_w = if self.layout_width(&proposal) == SizeValue::Auto
                 && proposal.percent_base_width.is_some()
             {
                 proposal.width.max(0.0)
             } else {
                 layout_w
             };
-            let measure_h =
-                if self.layout_height() == SizeValue::Auto && self.height_is_known(proposal) {
-                    proposal.height.max(0.0)
-                } else {
-                    layout_h
-                };
-            let inner_w = self.inner_extent(measure_w, insets.horizontal(), true);
-            let inner_h = self.inner_extent(measure_h, insets.vertical(), false);
+            let measure_h = if self.layout_height(&proposal) == SizeValue::Auto
+                && self.height_is_known(proposal)
+            {
+                proposal.height.max(0.0)
+            } else {
+                layout_h
+            };
+            let inner_w = self.inner_extent(&proposal, measure_w, insets.horizontal(), true);
+            let inner_h = self.inner_extent(&proposal, measure_h, insets.vertical(), false);
 
             let (child_available_width, child_available_height) = match self.scroll_direction {
                 ScrollDirection::None => (inner_w, inner_h),
@@ -534,9 +555,11 @@ impl Element {
                 }
             }
 
-            if self.layout_width() == SizeValue::Auto || self.layout_height() == SizeValue::Auto {
+            if self.layout_width(&proposal) == SizeValue::Auto
+                || self.layout_height(&proposal) == SizeValue::Auto
+            {
                 let mask = self.compute_children_absolute_mask(arena);
-                self.update_size_from_measured_children(arena, &mask);
+                self.update_size_from_measured_children(arena, &mask, proposal);
             }
 
             // Inline IFC root: the shaped line stack, not the per-child
@@ -554,10 +577,10 @@ impl Element {
                         width: content_w,
                         height: content_h,
                     };
-                    if self.layout_width() == SizeValue::Auto {
+                    if self.layout_width(&proposal) == SizeValue::Auto {
                         self.core.set_width(content_w + insets.horizontal());
                     }
-                    if self.layout_height() == SizeValue::Auto {
+                    if self.layout_height(&proposal) == SizeValue::Auto {
                         self.core.set_height(content_h + insets.vertical());
                     }
                 }
@@ -581,9 +604,7 @@ impl Layoutable for Element {
         constraints: LayoutConstraints,
         arena: &mut crate::view::node_arena::NodeArena,
     ) {
-        let proposal = LayoutProposal::from(constraints);
-        self.expect_inset_size(proposal);
-        self.measure_in(proposal, arena);
+        self.measure_as(constraints.into(), arena);
     }
 
     fn place(
@@ -690,6 +711,7 @@ impl Layoutable for Element {
             viewport_height: context.viewport_height,
             percent_base_width: context.percent_base_width,
             percent_base_height: context.percent_base_height,
+            given: GivenAxes::default(),
         };
         self.settle_inset_size(proposal, [placement.parent_x, placement.parent_y], arena);
         self.resolve_lengths_from_parent_inner(proposal);

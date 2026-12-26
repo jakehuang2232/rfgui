@@ -2,7 +2,7 @@ impl Element {
     const LAYOUT_TRANSITION_FINISH_EPSILON: f32 = 0.05;
 
     fn measure_self(&mut self, proposal: LayoutProposal) {
-        if let SizeValue::Length(width) = self.layout_width() {
+        if let SizeValue::Length(width) = self.layout_width(&proposal) {
             if let Some(resolved) = resolve_px_with_base(
                 width,
                 proposal.percent_base_width,
@@ -12,7 +12,7 @@ impl Element {
                 self.core.set_width(resolved);
             }
         }
-        if let SizeValue::Length(height) = self.layout_height() {
+        if let SizeValue::Length(height) = self.layout_height(&proposal) {
             if let Some(resolved) = resolve_px_with_base(
                 height,
                 proposal.percent_base_height,
@@ -38,11 +38,17 @@ impl Element {
     }
 
     /// What `insets` leave of a measured outer size on one axis.
-    fn inner_extent(&self, outer: f32, insets: f32, is_width: bool) -> f32 {
+    fn inner_extent(
+        &self,
+        proposal: &LayoutProposal,
+        outer: f32,
+        insets: f32,
+        is_width: bool,
+    ) -> f32 {
         let size = if is_width {
-            self.layout_width()
+            self.layout_width(proposal)
         } else {
-            self.layout_height()
+            self.layout_height(proposal)
         };
         if size == SizeValue::Auto {
             crate::view::layout::content_extent(outer, insets)
@@ -111,9 +117,11 @@ impl Element {
             max_height = Some(value.max(min_height));
         }
 
-        // Insets on opposite sides decide the size alone.
+        // The parent and insets on opposite sides decide the size alone.
         let [inset_width, inset_height] = self.features.inset_size;
-        if inset_width.is_none() && (include_auto || self.layout_width() != SizeValue::Auto) {
+        let is_width_decided = proposal.given.width || inset_width.is_some();
+        let is_height_decided = proposal.given.height || inset_height.is_some();
+        if !is_width_decided && (include_auto || self.layout_width(&proposal) != SizeValue::Auto) {
             let mut width = self.core.size.width.max(0.0).max(min_width);
             if let Some(max_width) = max_width {
                 width = width.min(max_width);
@@ -121,7 +129,8 @@ impl Element {
             self.core.set_width(width);
         }
 
-        if inset_height.is_none() && (include_auto || self.layout_height() != SizeValue::Auto) {
+        if !is_height_decided && (include_auto || self.layout_height(&proposal) != SizeValue::Auto)
+        {
             let mut height = self.core.size.height.max(0.0).max(min_height);
             if let Some(max_height) = max_height {
                 height = height.min(max_height);
@@ -131,32 +140,15 @@ impl Element {
     }
 
     fn width_is_known(&self, proposal: LayoutProposal) -> bool {
-        match self.layout_width() {
-            SizeValue::Length(length) if length.needs_percent_base() => {
-                proposal.percent_base_width.is_some()
-            }
-            SizeValue::Length(Length::Vw(_)) => true,
-            SizeValue::Length(Length::Vh(_)) => true,
-            SizeValue::Length(_) => true,
-            SizeValue::Auto => proposal.percent_base_width.is_some(),
-        }
+        self.layout_width(&proposal) != SizeValue::Auto || proposal.percent_base_width.is_some()
     }
 
     fn height_is_known(&self, proposal: LayoutProposal) -> bool {
-        match self.layout_height() {
-            SizeValue::Length(length) if length.needs_percent_base() => {
-                proposal.percent_base_height.is_some()
-            }
-            SizeValue::Length(Length::Vw(_)) => true,
-            SizeValue::Length(Length::Vh(_)) => true,
-            SizeValue::Length(_) => true,
-            SizeValue::Auto => {
-                self.layout_assigned_height.is_some()
-                    || (self.intrinsic_size_is_percent_base
-                        && proposal.percent_base_height.is_some()
-                        && self.core.size.height > 0.0)
-            }
-        }
+        self.layout_height(&proposal) != SizeValue::Auto
+            || self.layout_assigned_height.is_some()
+            || (self.intrinsic_size_is_percent_base
+                && proposal.percent_base_height.is_some()
+                && self.core.size.height > 0.0)
     }
 
     fn resolve_lengths_from_parent_inner(&mut self, proposal: LayoutProposal) {
@@ -281,6 +273,7 @@ impl Element {
             viewport_height: 0.0,
             percent_base_width: None,
             percent_base_height: None,
+            given: GivenAxes::default(),
         });
         let radius_base = self
             .layout_state
@@ -389,6 +382,7 @@ impl Element {
         &mut self,
         arena: &crate::view::node_arena::NodeArena,
         absolute_mask: &[bool],
+        proposal: LayoutProposal,
     ) {
         let has_in_flow_children = absolute_mask.iter().any(|is_abs| !*is_abs)
             && absolute_mask.len() == self.children.len();
@@ -409,15 +403,6 @@ impl Element {
             }
         }
 
-        let proposal = self.last_layout_proposal.unwrap_or(LayoutProposal {
-            width: 10_000.0,
-            height: 10_000.0,
-            viewport_width: 0.0,
-            viewport_height: 0.0,
-            percent_base_width: None,
-            percent_base_height: None,
-        });
-
         let insets = resolve_layout_insets(
             self.box_lengths().border_widths,
             self.box_lengths().padding,
@@ -427,29 +412,32 @@ impl Element {
             proposal.viewport_height,
         );
 
-        if self.layout_width() == SizeValue::Auto {
+        if self.layout_width(&proposal) == SizeValue::Auto {
             self.core.set_width(max_w + insets.horizontal());
         }
-        if self.layout_height() == SizeValue::Auto {
+        if self.layout_height(&proposal) == SizeValue::Auto {
             self.core.set_height(max_h + insets.vertical());
         }
     }
 
-    /// The width layout goes by: the one between insets on both sides, or
-    /// else that of the style.
-    fn layout_width(&self) -> SizeValue {
-        let inset = self.features.inset_size[0];
-        inset.map_or(self.computed_style.width, |width| {
-            SizeValue::Length(Length::px(width))
-        })
+    /// The width layout goes by: the one the parent gives, or the one between
+    /// insets on both sides, or else that of the style. A percentage of
+    /// nothing known is none at all.
+    fn layout_width(&self, proposal: &LayoutProposal) -> SizeValue {
+        let given = proposal.given.width.then_some(proposal.width);
+        match given.or(self.features.inset_size[0]) {
+            Some(width) => SizeValue::Length(Length::px(width)),
+            None => size_or_auto(self.computed_style.width, proposal.percent_base_width),
+        }
     }
 
     /// Like [`Self::layout_width`].
-    fn layout_height(&self) -> SizeValue {
-        let inset = self.features.inset_size[1];
-        inset.map_or(self.computed_style.height, |height| {
-            SizeValue::Length(Length::px(height))
-        })
+    fn layout_height(&self, proposal: &LayoutProposal) -> SizeValue {
+        let given = proposal.given.height.then_some(proposal.height);
+        match given.or(self.features.inset_size[1]) {
+            Some(height) => SizeValue::Length(Length::px(height)),
+            None => size_or_auto(self.computed_style.height, proposal.percent_base_height),
+        }
     }
 
     /// Whether insets on opposite sides decide the width or the height.
@@ -2370,6 +2358,7 @@ impl Element {
                         children: &self.children,
                         absolute_mask: &absolute_mask,
                         sizes: &[],
+                        cut: &[],
                         is_row,
                         is_real_flex,
                         wrap: solver_wrap,
@@ -2464,7 +2453,10 @@ impl Element {
         let visual_offset_y =
             self.layout_state.layout_position.y - self.layout_state.layout_flow_position.y;
         let in_flow = self.in_flow_children(absolute_mask);
-        let (width_is_definite, height_is_definite) = self.custom_layout_definite_axes();
+        let (width_is_definite, height_is_definite) =
+            self.last_layout_proposal.map_or((false, false), |last| {
+                self.custom_layout_definite_axes(last)
+            });
         // Measures first only when no measure has left a cache, as the axis
         // layouts solve again without a retained plan.
         let space = crate::view::layout::LayoutSpace::new(
@@ -2529,10 +2521,68 @@ impl Element {
             .collect()
     }
 
+    pub(crate) fn scrolls_along(&self, is_row: bool) -> bool {
+        match self.scroll_direction {
+            ScrollDirection::None => false,
+            ScrollDirection::Horizontal => is_row,
+            ScrollDirection::Vertical => !is_row,
+            ScrollDirection::Both => true,
+        }
+    }
+
+    pub(crate) fn has_children_to_measure(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    /// Whether a flex container in here, sized by its content, fits its
+    /// children into the height this is offered.
+    pub(crate) fn fits_its_height(&self, arena: &crate::view::node_arena::NodeArena) -> bool {
+        if self.scrolls_along(false)
+            || !matches!(self.computed_style.height, SizeValue::Auto)
+            || self.children.is_empty()
+        {
+            return false;
+        }
+        if self.features.custom_layout.is_some() {
+            return true;
+        }
+        let is_column = self.computed_style.layout_axis_direction() == FlowDirection::Column;
+        let (is_flex, wraps) = match self.computed_style.layout {
+            Layout::Flex { .. } => (true, false),
+            Layout::Flow { .. } => (
+                false,
+                matches!(self.computed_style.layout_flow_wrap(), FlowWrap::Wrap),
+            ),
+            _ => (false, false),
+        };
+        if is_column && wraps {
+            return true;
+        }
+        self.children.iter().any(|&key| {
+            let Some(child) = arena.get(key) else {
+                return false;
+            };
+            if is_flex && is_column {
+                let props = child.element.flex_props();
+                if props.grow > 0.0 || props.main_size(false) != SizeValue::Auto {
+                    return true;
+                }
+            }
+            match child.element.as_any().downcast_ref::<Element>() {
+                Some(child) => {
+                    is_flex && is_column && child.scrolls_along(false)
+                        || child.fits_its_height(arena)
+                }
+                // Other hosts do not say what they read.
+                None => !child.element.as_any().is::<Text>(),
+            }
+        })
+    }
+
     /// Whether this container's content width and height are fixed rather
     /// than derived from its content: an explicit size on an axis that does
     /// not scroll.
-    fn custom_layout_definite_axes(&self) -> (bool, bool) {
+    fn custom_layout_definite_axes(&self, proposal: LayoutProposal) -> (bool, bool) {
         let scrolls_x = matches!(
             self.scroll_direction,
             ScrollDirection::Horizontal | ScrollDirection::Both
@@ -2542,8 +2592,8 @@ impl Element {
             ScrollDirection::Vertical | ScrollDirection::Both
         );
         (
-            !scrolls_x && self.layout_width() != SizeValue::Auto,
-            !scrolls_y && self.layout_height() != SizeValue::Auto,
+            !scrolls_x && self.layout_width(&proposal) != SizeValue::Auto,
+            !scrolls_y && self.layout_height(&proposal) != SizeValue::Auto,
         )
     }
 }

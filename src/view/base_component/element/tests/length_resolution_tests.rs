@@ -230,7 +230,9 @@ fn calc_with_percent_falls_back_to_auto_when_containing_size_is_indefinite() {
 
     let mut arena = new_test_arena();
     let parent_key = commit_element(&mut arena, Box::new(parent));
-    let _child_key = commit_child(&mut arena, parent_key, Box::new(child));
+    let child_key = commit_child(&mut arena, parent_key, Box::new(child));
+    let content = Element::new(0.0, 0.0, 30.0, 10.0);
+    let _ = commit_child(&mut arena, child_key, Box::new(content));
 
     measure_and_place(
         &mut arena,
@@ -258,7 +260,7 @@ fn calc_with_percent_falls_back_to_auto_when_containing_size_is_indefinite() {
     );
 
     let snapshot = nth_child_snapshot(&arena, parent_key, 0);
-    assert_eq!(snapshot.width, 77.0);
+    assert_eq!(snapshot.width, 30.0);
 }
 
 #[test]

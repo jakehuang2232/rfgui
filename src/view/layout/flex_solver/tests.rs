@@ -8,6 +8,8 @@ fn plan(idx: usize, base: f32, min: f32, max: Option<f32>, grow: f32, shrink: f3
     FlexItemPlan {
         index: idx,
         flex_base_main: base,
+        natural_main: base,
+        is_auto_main: true,
         hypothetical_main: base,
         used_main: base,
         min_main: min,

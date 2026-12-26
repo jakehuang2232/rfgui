@@ -93,14 +93,23 @@ struct EdgeInsets {
     bottom: f32,
 }
 
+/// The axes on which the constraints a parent measures at are the size it
+/// gives, whatever the style or the content asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct GivenAxes {
+    pub width: bool,
+    pub height: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct LayoutProposal {
+pub(crate) struct LayoutProposal {
     width: f32,
     height: f32,
     viewport_width: f32,
     viewport_height: f32,
     percent_base_width: Option<f32>,
     percent_base_height: Option<f32>,
+    given: GivenAxes,
 }
 
 /// The size an element took, and the layout pass that measured it.
@@ -108,7 +117,7 @@ struct LayoutProposal {
 struct MeasuredSize {
     width: f32,
     height: f32,
-    pass: u32,
+    pass: std::num::NonZeroU32,
 }
 
 /// The size an element took under an earlier proposal, and the one before it.
@@ -5091,22 +5100,21 @@ impl Element {
         intrinsic_size: Option<(f32, f32)>,
     ) -> Option<InlineIfcMeasuredAtomicBox> {
         let proposal = self.last_layout_proposal?;
-        let resolve = |value: SizeValue, percent_base: Option<f32>| match value {
-            SizeValue::Auto => Some(None),
-            SizeValue::Length(length) => resolve_px_with_base(
-                length,
+        // A percentage of nothing known counts for nothing.
+        let resolve = |value: SizeValue, percent_base: Option<f32>| {
+            Self::resolve_size_constraint(
+                value,
                 percent_base,
                 proposal.viewport_width,
                 proposal.viewport_height,
             )
-            .map(|value| Some(value.max(0.0))),
         };
-        let min_width = resolve(self.computed_style.min_width, proposal.percent_base_width)?;
-        let max_width = resolve(self.computed_style.max_width, proposal.percent_base_width)?;
-        let min_height = resolve(self.computed_style.min_height, proposal.percent_base_height)?;
-        let max_height = resolve(self.computed_style.max_height, proposal.percent_base_height)?;
-        let preferred_width = resolve(self.computed_style.width, proposal.percent_base_width)?;
-        let preferred_height = resolve(self.computed_style.height, proposal.percent_base_height)?;
+        let min_width = resolve(self.computed_style.min_width, proposal.percent_base_width);
+        let max_width = resolve(self.computed_style.max_width, proposal.percent_base_width);
+        let min_height = resolve(self.computed_style.min_height, proposal.percent_base_height);
+        let max_height = resolve(self.computed_style.max_height, proposal.percent_base_height);
+        let preferred_width = resolve(self.computed_style.width, proposal.percent_base_width);
+        let preferred_height = resolve(self.computed_style.height, proposal.percent_base_height);
         let intrinsic_size = intrinsic_size.map(|(width, height)| {
             InlineIfcIntrinsicSize::new(
                 width,

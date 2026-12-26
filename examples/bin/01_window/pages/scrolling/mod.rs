@@ -54,9 +54,7 @@ pub fn ScrollingPage() -> RsxNode {
         <Section title="Things to watch for">
             <Note title="A container needs a size">
                 <Paragraph>
-                    "An element without a height grows with its content, so there is never anything to scroll. Give it a height, or let flex decide it with a "
-                    <Code text="min_height" />
-                    " of 0."
+                    "An element without a height grows with its content, so there is never anything to scroll. Give it a height, or put it into a flex column with a height: there it takes the room its siblings leave."
                 </Paragraph>
             </Note>
             <Note title="At the end, the outside scrolls">

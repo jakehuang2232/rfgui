@@ -8,7 +8,7 @@
 //! `measure` recursion).
 
 use crate::style::{Layout, SizeValue};
-use crate::view::base_component::{FlexProps, LayoutConstraints, resolve_px_with_base};
+use crate::view::base_component::{FlexProps, GivenAxes, LayoutConstraints, resolve_px_with_base};
 use crate::view::layout::measure::{flex_child_props, settle_child};
 use crate::view::layout::types::{FlexLayoutInfo, FlexLineItem, LineSizes};
 use crate::view::node_arena::{NodeArena, NodeKey};
@@ -21,6 +21,7 @@ use smallvec::{SmallVec, smallvec};
 ///   children (skipped during line layout).
 /// - `sizes`: what each child measured to, parallel to `children`, or empty
 ///   to read it from the child.
+/// - `cut`: the children whose size there is less than they measured to.
 /// - `is_row` / `is_real_flex` / `wrap`: derived from `layout_kind`.
 /// - `gap`: resolved px.
 /// - `main_limit`: container's main-axis inner size; infinite when nothing
@@ -32,6 +33,7 @@ pub(crate) struct FlexSolverInputs<'a> {
     pub children: &'a [NodeKey],
     pub absolute_mask: &'a [bool],
     pub sizes: &'a [(f32, f32)],
+    pub cut: &'a [usize],
     pub is_row: bool,
     pub is_real_flex: bool,
     pub wrap: bool,
@@ -51,6 +53,9 @@ pub(crate) struct FlexSolverInputs<'a> {
 struct FlexItemPlan {
     index: usize,
     flex_base_main: f32,
+    /// What the item measured to on its own.
+    natural_main: f32,
+    is_auto_main: bool,
     hypothetical_main: f32,
     used_main: f32,
     min_main: f32,
@@ -82,6 +87,7 @@ pub(crate) fn compute_flex_info(
         children,
         absolute_mask,
         sizes,
+        cut,
         is_row,
         is_real_flex,
         wrap,
@@ -118,7 +124,27 @@ pub(crate) fn compute_flex_info(
         let mut line_cross = 0.0_f32;
         let mut final_main_sum = 0.0_f32;
 
+        let main_is_known = main_limit.is_finite()
+            && if is_row {
+                child_percent_base_width.is_some()
+            } else {
+                child_percent_base_height.is_some()
+            };
         for item in &mut items {
+            // Its content decides the size of an item only where the
+            // container leaves it be. Any other is given, so that percentages
+            // below refer to it. An auto width is known as it is.
+            let is_resized =
+                (item.used_main - item.natural_main).abs() > 0.01 || cut.contains(&item.index);
+            let is_given = match (item.is_auto_main, is_row) {
+                (true, true) => main_limit.is_finite() && child_percent_base_width.is_none(),
+                (true, false) => main_is_known || (is_resized && main_limit.is_finite()),
+                (false, _) => is_resized && main_limit.is_finite(),
+            };
+            let given = GivenAxes {
+                width: is_given && is_row,
+                height: is_given && !is_row,
+            };
             let (measured_w, measured_h) = settle_child(
                 arena,
                 children[item.index],
@@ -138,6 +164,7 @@ pub(crate) fn compute_flex_info(
                     percent_base_width: child_percent_base_width,
                     percent_base_height: child_percent_base_height,
                 },
+                given,
             );
             item.cross = if is_row { measured_h } else { measured_w };
             final_main_sum += item.used_main;
@@ -292,6 +319,8 @@ fn build_flex_item_plans(
         items.push(FlexItemPlan {
             index: idx,
             flex_base_main,
+            natural_main: measured_main,
+            is_auto_main: props.main_size(is_row) == SizeValue::Auto,
             hypothetical_main,
             used_main: hypothetical_main,
             min_main,
