@@ -61,6 +61,18 @@ What common apps would otherwise have to build themselves:
 - [x] A table with columns that can be sorted and resized
 - [x] A theme that follows the light or dark setting of the system
 
+## 7. Hot reload while developing
+
+Saving a file should bring the change into the running window, with its state, scroll positions and focus kept. There is a design, and a trial on macOS without a window kept the state of a component across a new build. The engine stays loaded as one shared library, and each build of the app is loaded next to the one before.
+
+- [ ] Try it with real windows: how long `01_window` takes from saving to the new frame, and what is left behind after many reloads. Find out whether Windows and Linux can do the same.
+- [ ] Watch the sources, build and load the new version with nothing to install besides Cargo. A failed build leaves the window as it is. A changed type definition or `Cargo.toml` starts the app again, since old values cannot be read with a new layout.
+- [ ] Release what a reload replaces: callbacks, timers, the cleanup of a changed `use_mount`, and elements with code of the app. Threads, files and GPU textures must not add up.
+- [ ] Reset only the component whose hooks changed, and show build errors in the window.
+- [ ] Load images and SVGs again when their files change.
+
+This is for development only, and a release build has none of it. Browsers cannot load code this way, so web builds keep reloading the page.
+
 ## Later
 
 - An editor component for code. It will be separate from `TextArea`, which stays a field for prose.
