@@ -1270,7 +1270,6 @@ fn prepared_plain_text_area_preedit_tree(
 fn prepared_projection_text_area_tree_with(
     content: &'static str,
     projection_range: std::ops::Range<usize>,
-    projected: fn() -> crate::ui::RsxNode,
 ) -> (NodeArena, Vec<NodeKey>, NodeKey, NodeKey, NodeKey) {
     let width = 132.0;
     let (mut arena, roots, root) =
@@ -1278,7 +1277,9 @@ fn prepared_projection_text_area_tree_with(
     arena.with_element_taken(root, |element, _arena| {
         let text_area = element.as_any_mut().downcast_mut::<TextArea>().unwrap();
         text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-            render.range(projection_range.clone(), move |_text_area| projected())
+            render
+                .range(projection_range.clone())
+                .style(crate::style! {});
         }));
         text_area.children_dirty = true;
         text_area.bump_unified_ifc_source_revision();
@@ -1343,9 +1344,7 @@ fn prepared_projection_text_area_tree_with(
 }
 
 fn prepared_projection_text_area_tree() -> (NodeArena, Vec<NodeKey>, NodeKey, NodeKey, NodeKey) {
-    prepared_projection_text_area_tree_with("before projected after", 7..16, || {
-        crate::ui::RsxNode::text("projected")
-    })
+    prepared_projection_text_area_tree_with("before projected after", 7..16)
 }
 
 fn prepared_projection_text_area_preedit_tree(
@@ -1399,11 +1398,12 @@ fn prepared_projection_text_area_preedit_tree(
                 .is::<TextAreaProjectionSegment>()
         })
         .unwrap();
-    let projection_children = arena.children_of(projection);
-    let [projected_text] = projection_children.as_slice() else {
-        panic!("projection preedit fixture requires one direct Text")
+    let [frame] = arena.children_of(projection)[..] else {
+        panic!("a projection has one box")
     };
-    let projected_text = *projected_text;
+    let [projected_text] = arena.children_of(frame)[..] else {
+        panic!("the box of a projection has one Text")
+    };
     assert!(
         arena
             .get(projected_text)

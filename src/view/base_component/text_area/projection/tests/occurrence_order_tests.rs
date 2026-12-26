@@ -6,7 +6,7 @@ fn install(arena: &mut NodeArena, root: NodeKey, keys: Vec<Option<u64>>) {
         ta.content = "abcdefgh".into();
         ta.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
             for (index, key) in keys.iter().copied().enumerate() {
-                render.range(index * 2..index * 2 + 1, move |_| {
+                render.atom(index * 2..index * 2 + 1, {
                     let node = RsxNode::tagged(
                         "Element",
                         RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),

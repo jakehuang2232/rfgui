@@ -18,6 +18,7 @@ fn text_area_projection_selection_is_path_scoped_and_ordered() {
     };
 
     let (arena, roots, root, projection, projected_text) = selected_fixture();
+    let frame = arena.children_of(projection)[0];
     let root_context = arena
         .get(root)
         .unwrap()
@@ -52,18 +53,6 @@ fn text_area_projection_selection_is_path_scoped_and_ordered() {
             "selection authority must not leak to a TextArea sibling"
         );
     }
-    let wrapper_context = arena
-        .get(projection)
-        .unwrap()
-        .element
-        .shadow_paint_recording_context(&projection_context);
-    let text_context = arena
-        .get(projection)
-        .unwrap()
-        .element
-        .shadow_paint_recording_context_for_child(projected_text, &arena, &wrapper_context);
-    assert_eq!(text_context.text_area_selection, Some(witness));
-
     let (properties, generations) = sync_identity(&arena, &roots);
     let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
     assert_eq!(
@@ -74,6 +63,7 @@ fn text_area_projection_selection_is_path_scoped_and_ordered() {
             .collect::<Vec<_>>(),
         vec![
             (root, 1, PaintChunkRole::TextGlyphs),
+            (frame, 0, PaintChunkRole::SelfDecoration),
             (projected_text, 0, PaintChunkRole::SelectionUnderlay),
             (projected_text, 1, PaintChunkRole::TextGlyphs),
         ]
@@ -123,19 +113,10 @@ fn text_area_projection_selection_is_path_scoped_and_ordered() {
     );
 }
 
-/// A projection may wrap its Text, as a badge does. The selection reaches
-/// that Text through the wrapper, and no other child of it.
+/// The selection reaches the text of a projection through the box around it.
 #[test]
 fn text_area_projection_selection_reaches_a_wrapped_text() {
-    let (arena, roots, root, projection, projected_text) =
-        prepared_projection_text_area_tree_with("before projected after", 7..16, || {
-            crate::ui::rsx! {
-                <crate::view::Element>
-                    <crate::view::Element />
-                    <crate::view::Text>projected</crate::view::Text>
-                </crate::view::Element>
-            }
-        });
+    let (arena, roots, root, projection, projected_text) = prepared_projection_text_area_tree();
     {
         let mut node = arena.get_mut(root).unwrap();
         let text_area = node
@@ -167,13 +148,11 @@ fn text_area_projection_selection_reaches_a_wrapped_text() {
         .text_area_selection
         .expect("the wrapper leads to the selected Text");
     assert_eq!(witness.target_owner, projected_text);
-    for child in arena.children_of(wrapper) {
-        let expected = (child == projected_text).then_some(witness);
-        assert_eq!(
-            context_for_child(wrapper, child, &wrapper_context).text_area_selection,
-            expected
-        );
-    }
+    assert_eq!(arena.children_of(wrapper), [projected_text]);
+    assert_eq!(
+        context_for_child(wrapper, projected_text, &wrapper_context).text_area_selection,
+        Some(witness)
+    );
 }
 
 #[test]
@@ -194,6 +173,7 @@ fn text_area_atomic_projection_disjoint_root_selection_is_ordered() {
     };
 
     let (arena, roots, root, projection, projected_text) = fixture();
+    let frame = arena.children_of(projection)[0];
     let (properties, generations) = sync_identity(&arena, &roots);
     let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
     assert_eq!(
@@ -205,6 +185,7 @@ fn text_area_atomic_projection_disjoint_root_selection_is_ordered() {
         vec![
             (root, 0, PaintChunkRole::SelectionUnderlay),
             (root, 1, PaintChunkRole::TextGlyphs),
+            (frame, 0, PaintChunkRole::SelfDecoration),
             (projected_text, 1, PaintChunkRole::TextGlyphs),
         ],
         "root-owned selection must precede both root and projection glyphs",
@@ -273,9 +254,7 @@ fn text_area_selection_crossing_projection_is_split_between_root_and_child() {
 fn text_area_projection_selection_utf8_local_range_and_metadata_full_identity_are_exact() {
     let utf8_fixture = || {
         let (arena, roots, root, projection, projected_text) =
-            prepared_projection_text_area_tree_with("前🙂投影中文後", 2..6, || {
-                crate::ui::RsxNode::text("投影中文")
-            });
+            prepared_projection_text_area_tree_with("前🙂投影中文後", 2..6);
         {
             let mut node = arena.get_mut(root).unwrap();
             let text_area = node

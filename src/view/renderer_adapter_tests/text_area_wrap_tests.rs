@@ -17,10 +17,7 @@ fn text_area_auto_wrap_false_cascades_nowrap_to_projection_text() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(2..5, |_text_area_node| {
-                        host_element_node()
-                            .with_child(host_text_node().with_child(RsxNode::text("XYZ")))
-                    });
+                    render.range(2..5).style(crate::style! {});
                 },
             ),
         );
@@ -62,11 +59,7 @@ fn text_area_auto_wrap_false_keeps_projection_and_trailing_run_on_same_line() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(20..38, |_text_area_node| {
-                        host_element_node().with_child(
-                            host_text_node().with_child(RsxNode::text("{{LONG_TOKEN_NAME}}")),
-                        )
-                    });
+                    render.range(20..38).style(crate::style! {});
                 },
             ),
         );
@@ -123,11 +116,7 @@ fn text_area_projection_wrap_moves_token_to_next_line_when_remaining_width_is_to
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(70..82, |_text_area_node| {
-                        host_element_node().with_child(host_text_node().with_child(
-                            RsxNode::text("{{API_HOST}}"),
-                        ))
-                    });
+                    render.range(70..82).style(crate::style! {});
                 },
             ),
         );
@@ -191,10 +180,7 @@ fn text_area_auto_wrap_toggle_cascades_to_existing_projection_text() {
                 "on_render",
                 crate::ui::on_text_area_render(
                     |render: &mut crate::view::base_component::TextAreaRenderString| {
-                        render.range(2..5, |_text_area_node| {
-                            host_element_node()
-                                .with_child(host_text_node().with_child(RsxNode::text("XYZ")))
-                        });
+                        render.range(2..5).style(crate::style! {});
                     },
                 ),
             )

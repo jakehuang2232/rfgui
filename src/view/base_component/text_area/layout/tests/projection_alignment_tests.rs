@@ -17,7 +17,8 @@ fn build_placed_text_area(
     text_area.vertical_align = vertical_align;
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(3..10, move |_node| {
+        render.atom(
+            3..10,
             crate::ui::RsxNode::tagged(
                 "Element",
                 crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
@@ -36,8 +37,8 @@ fn build_placed_text_area(
                     crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
                 )
                 .with_child(crate::ui::RsxNode::text("BIG")),
-            )
-        });
+            ),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -175,36 +176,17 @@ fn textarea_test_bottom_aligns_wrapped_plain_fragments_with_projection_segments(
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
         for range in [69..81, 91..102] {
-            let slice: String = content
-                .chars()
-                .skip(range.start)
-                .take(range.len())
-                .collect();
-            render.range(range.clone(), move |_node| {
-                let slice = slice.clone();
-                crate::ui::RsxNode::tagged(
-                    "Element",
-                    crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop(
-                    "style",
-                    crate::view::ElementStylePropSchema {
-                        padding: Some(
-                            crate::style::Padding::uniform(crate::style::Length::px(0.0))
-                                .x(crate::style::Length::px(20.0)),
-                        ),
-                        font_size: Some(crate::style::FontSize::Px(24.0)),
-                        ..Default::default()
-                    },
-                )
-                .with_child(
-                    crate::ui::RsxNode::tagged(
-                        "Text",
-                        crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(crate::ui::RsxNode::text(slice)),
-                )
-            });
+            render.range(range.clone()).style(
+                crate::view::ElementStylePropSchema {
+                    padding: Some(
+                        crate::style::Padding::uniform(crate::style::Length::px(0.0))
+                            .x(crate::style::Length::px(20.0)),
+                    ),
+                    font_size: Some(crate::style::FontSize::Px(24.0)),
+                    ..Default::default()
+                }
+                .to_style(),
+            );
         }
     }));
 

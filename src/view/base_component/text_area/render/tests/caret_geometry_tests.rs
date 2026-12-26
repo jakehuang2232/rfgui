@@ -14,17 +14,6 @@ fn projection_fallback_caret_start_uses_projection_left_edge() {
 }
 
 #[test]
-fn projection_fallback_caret_interpolates_inside_projection() {
-    let (arena, root) = projection_fixture(3, false);
-    let snap = projection_snapshot(&arena, root);
-    let (x, _, height) = caret_position(&arena, root);
-    let expected_x = snap.x + snap.width / 3.0;
-
-    assert!((x - expected_x).abs() < 0.5, "x={x}, expected={expected_x}");
-    assert!((height - snap.height).abs() < 0.01, "height={height}");
-}
-
-#[test]
 fn projection_caret_prefers_inner_text_glyphs_when_descendant_exists() {
     // Interior caret positions align with the chip's rendered text
     // (real glyph coordinates), not the root box's char-fraction —
@@ -168,34 +157,17 @@ fn projection_badge_wrap_caret_affinity() {
         let host_start = render.content().find(host).unwrap();
         let host_end = host_start + host.len();
         for (start, end) in [(host_start, host_end), (usr_start, usr_end)] {
-            let slice: String = render
-                .content()
-                .chars()
-                .skip(start)
-                .take(end - start)
-                .collect();
-            render.range(start..end, move |_node| {
-                let style = ElementStylePropSchema {
+            render.range(start..end).style(
+                ElementStylePropSchema {
                     width: Some(crate::style::Length::px(120.0)),
                     padding: Some(
                         crate::style::Padding::uniform(crate::style::Length::px(0.0))
                             .x(crate::style::Length::px(8.0)),
                     ),
                     ..Default::default()
-                };
-                RsxNode::tagged(
-                    "Element",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop("style", style)
-                .with_child(
-                    RsxNode::tagged(
-                        "Text",
-                        RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(RsxNode::text(slice.clone())),
-                )
-            });
+                }
+                .to_style(),
+            );
         }
     }));
 
@@ -308,25 +280,14 @@ fn projection_caret_inside_wrapped_text_honours_affinity() {
     text_area.line_height = 1.25;
     text_area.cursor_char = 0;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..34, |_text_area_node| {
-            let style = ElementStylePropSchema {
+        render.range(2..34).style(
+            ElementStylePropSchema {
                 width: Some(Length::px(120.0)),
                 height: Some(Length::px(80.0)),
                 ..Default::default()
-            };
-            RsxNode::tagged(
-                "Element",
-                RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop("style", style)
-            .with_child(
-                RsxNode::tagged(
-                    "Text",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                )
-                .with_child(RsxNode::text("/activity/with/a/very/long/path")),
-            )
-        });
+            }
+            .to_style(),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();

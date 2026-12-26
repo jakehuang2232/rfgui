@@ -20,6 +20,7 @@ use crate::view::layout::{FlexLayoutInfo, LayoutState, LineSizes};
 use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::render_pass::text_pass::TextPassPreparedStagingInput;
 
+use super::projection::ChildSlot;
 use super::run::{TextAreaLineBreak, TextAreaTextRun};
 use super::{TextArea, TextAreaProjectionSegment};
 
@@ -27,7 +28,15 @@ use super::{TextArea, TextAreaProjectionSegment};
 pub(crate) enum TextAreaUnifiedIfcSourceKind {
     TextRun,
     LineBreak,
-    ProjectionAtomicBox,
+    Projection,
+    Atom,
+}
+
+impl TextAreaUnifiedIfcSourceKind {
+    /// Whether it is one box in the line, which holds no text of the package.
+    pub(crate) fn is_box(self) -> bool {
+        matches!(self, Self::Projection | Self::Atom)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -177,7 +186,7 @@ impl TextAreaUnifiedIfcRootPackage {
     pub(crate) fn projection_segment_count(&self) -> usize {
         self.source_segments
             .iter()
-            .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+            .filter(|segment| segment.kind.is_box())
             .count()
     }
 
@@ -206,7 +215,7 @@ impl TextAreaUnifiedIfcRootPackage {
         child_key: NodeKey,
     ) -> Option<InlineIfcAtomicBoxPlacementPackage> {
         let source = self.source_for_child(child_key)?;
-        if source.kind != TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox {
+        if !source.kind.is_box() {
             return None;
         }
         Some(self.aligned_atomic_box_placement_package(source.source))
@@ -217,7 +226,7 @@ impl TextAreaUnifiedIfcRootPackage {
         child_key: NodeKey,
     ) -> Option<TextAreaUnifiedIfcProjectionOverlaySource> {
         let segment = self.source_for_child(child_key)?;
-        if segment.kind != TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox {
+        if !segment.kind.is_box() {
             return None;
         }
         let atomic_package = self.aligned_atomic_box_placement_package(segment.source);
@@ -288,7 +297,7 @@ impl TextAreaUnifiedIfcRootPackage {
             return Vec::new();
         };
         match segment.kind {
-            TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox => self
+            TextAreaUnifiedIfcSourceKind::Projection | TextAreaUnifiedIfcSourceKind::Atom => self
                 .aligned_atomic_box_placement_package(segment.source)
                 .placements
                 .into_iter()
@@ -633,7 +642,7 @@ impl TextAreaUnifiedIfcRootPackage {
             let projections: Vec<Range<usize>> = self
                 .source_segments
                 .iter()
-                .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+                .filter(|segment| segment.kind.is_box())
                 .map(|segment| segment.char_range.clone())
                 .collect();
             for segment in self.source_segments.iter().filter(|segment| {
@@ -653,7 +662,7 @@ impl TextAreaUnifiedIfcRootPackage {
             for segment in self
                 .source_segments
                 .iter()
-                .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+                .filter(|segment| segment.kind.is_box())
             {
                 self.push_projection_atomic_caret_stops(segment, &mut lines);
             }
@@ -940,11 +949,11 @@ impl TextAreaUnifiedIfcRootPackage {
             .char_range
             .end
             .saturating_sub(segment.char_range.start);
-        let stop_count = span + 1;
-        if stop_count == 0 {
-            return;
-        }
         for local in 0..=span {
+            // The caret never goes inside an atom.
+            if segment.kind == TextAreaUnifiedIfcSourceKind::Atom && local % span.max(1) != 0 {
+                continue;
+            }
             let fraction = if span == 0 {
                 0.0
             } else {
@@ -1183,7 +1192,7 @@ impl TextArea {
                 .source_segments
                 .iter()
                 .filter(|segment| {
-                    segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
+                    segment.kind.is_box()
                 })
                 .all(|segment| {
                     arena.get(segment.child_key).is_some_and(|node| {
@@ -1333,7 +1342,7 @@ impl TextArea {
         let mut atomic_sources = Vec::new();
         let mut backing_byte_cursor = 0usize;
 
-        for &child_key in &self.children {
+        for (index, &child_key) in self.children.iter().enumerate() {
             let child_item = arena
                 .with_element_taken_ref(child_key, |child, arena| {
                     let source = InlineIfcSourceId(child.stable_id());
@@ -1399,7 +1408,10 @@ impl TextArea {
                         source_segments.push(TextAreaUnifiedIfcSourceSegment {
                             child_key,
                             source,
-                            kind: TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox,
+                            kind: match self.child_slots.get(index) {
+                                Some(ChildSlot::Atom(_)) => TextAreaUnifiedIfcSourceKind::Atom,
+                                _ => TextAreaUnifiedIfcSourceKind::Projection,
+                            },
                             char_range: projection.char_range(),
                             backing_byte_range: backing_byte_cursor..backing_byte_cursor,
                             preedit_backing_byte_range: None,
@@ -1539,9 +1551,10 @@ impl TextArea {
             if last_revision == revision {
                 let dx = origin_x - last_x;
                 let dy = origin_y - last_y;
-                let has_atomic = package.source_segments.iter().any(|segment| {
-                    segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                });
+                let has_atomic = package
+                    .source_segments
+                    .iter()
+                    .any(|segment| segment.kind.is_box());
                 if dx == 0.0 && dy == 0.0 && !has_atomic {
                     return true;
                 }
@@ -1549,9 +1562,7 @@ impl TextArea {
                     package
                         .source_segments
                         .iter()
-                        .filter(|segment| {
-                            segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                        })
+                        .filter(|segment| segment.kind.is_box())
                         .filter_map(|segment| {
                             package
                                 .child_fragment_rects(segment.child_key)
@@ -1565,9 +1576,7 @@ impl TextArea {
                 let shift_keys: Vec<(NodeKey, TextAreaUnifiedIfcSourceKind)> = package
                     .source_segments
                     .iter()
-                    .filter(|segment| {
-                        segment.kind != TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                    })
+                    .filter(|segment| !segment.kind.is_box())
                     .map(|segment| (segment.child_key, segment.kind))
                     .collect();
                 drop(package);
@@ -1604,7 +1613,8 @@ impl TextArea {
                                     }
                                 }
                             }
-                            TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox => {}
+                            TextAreaUnifiedIfcSourceKind::Projection
+                            | TextAreaUnifiedIfcSourceKind::Atom => {}
                         });
                     }
                 }
@@ -1680,7 +1690,7 @@ impl TextArea {
                         );
                     }
                 }
-                TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox => {
+                TextAreaUnifiedIfcSourceKind::Projection | TextAreaUnifiedIfcSourceKind::Atom => {
                     let rect = rects[0];
                     child.set_layout_offset(rect.x, rect.y);
                     child.place(

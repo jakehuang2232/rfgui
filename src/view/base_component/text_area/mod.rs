@@ -9,6 +9,7 @@
 
 #![allow(dead_code)] // P1: stubs; fields wired in later phases.
 
+mod atoms;
 mod caret_map;
 pub(crate) use caret_map::CaretAffinity;
 
@@ -70,7 +71,7 @@ mod style;
 mod undo;
 
 pub use ime_context::TextAreaImeContext;
-pub use render_string::{TextAreaRenderProjection, TextAreaRenderString};
+pub use render_string::{TextAreaProjection, TextAreaRenderString};
 #[allow(unused_imports)] // re-exported for P2+; not yet referenced outside the module.
 pub(crate) use run::{TextAreaLineBreak, TextAreaRunStyle, TextAreaTextRun};
 #[allow(unused_imports)] // P8 M1+: emitted by TextArea schema render.
@@ -918,6 +919,8 @@ pub struct TextArea {
     pub(crate) on_render_handler: Option<TextAreaRenderHandlerProp>,
     pub(crate) children: Vec<NodeKey>,
     pub(crate) child_char_ranges: Vec<Range<usize>>,
+    /// The parts of `content` that count as one character, in order.
+    atoms: Vec<Range<usize>>,
     /// P6 reconcile metadata, parallel to `children` / `child_char_ranges`.
     /// `Run` slots carry no user-state identity (Runs are owned by TextArea);
     /// `Projection` slots remember the projection root's `RsxNodeIdentity`
@@ -1031,6 +1034,7 @@ impl Default for TextArea {
             on_render_handler: None,
             children: Vec::new(),
             child_char_ranges: Vec::new(),
+            atoms: Vec::new(),
             child_slots: Vec::new(),
             next_projection_id: 0,
             self_node_key: None,

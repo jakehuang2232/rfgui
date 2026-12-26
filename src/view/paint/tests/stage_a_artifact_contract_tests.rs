@@ -38,8 +38,9 @@ fn assert_generic_artifact_contract(
         );
         assert_eq!(chunk.op_range.start, op_cursor, "{name}: exact-once start");
         assert!(
-            chunk.op_range.end > chunk.op_range.start,
-            "{name}: every semantic chunk owns at least one op",
+            chunk.op_range.end > chunk.op_range.start
+                || chunk.id.role == PaintChunkRole::SelfDecoration,
+            "{name}: every other semantic chunk owns at least one op",
         );
         let ops = &artifact.ops[chunk.op_range.clone()];
         match (chunk.id.role, &chunk.payload_identity) {
@@ -93,7 +94,7 @@ fn assert_generic_artifact_contract(
                         | "focused-atomic-projection"
                         | "atomic-projection-selection",
                         PaintPropertyScope::SelfPaint,
-                    ) => (83, [0.0_f32, 15.0_f32], [62.48242_f32, 27.0_f32]),
+                    ) => (83, [0.0_f32, 13.475342_f32], [62.0_f32, 27.0_f32]),
                     _ => panic!("{name}: glyph literal contract is not registered"),
                 };
                 assert_eq!(
@@ -173,6 +174,8 @@ fn assert_generic_artifact_contract(
                     "{name}: selection rect values must match the frozen fixture contract",
                 );
             }
+            // An element without a decoration.
+            (PaintChunkRole::SelfDecoration, _) if ops.is_empty() => {}
             _ => panic!("{name}: role and payload identity drifted: {chunk:?}"),
         }
         op_cursor = chunk.op_range.end;
@@ -298,11 +301,13 @@ fn stage_a_text_area_artifact_contract_preserves_generic_chunk_semantics() {
         ("focused-atomic-projection", true, false),
         ("atomic-projection-selection", false, true),
     ] {
-        let (arena, roots, root, _, projected_text) = prepared_projection_text_area_tree();
+        let (arena, roots, root, projection, projected_text) = prepared_projection_text_area_tree();
+        let frame = arena.children_of(projection)[0];
         set_text_area_interaction(&arena, root, focused, selection);
         let (artifact, properties) = record_artifact(&arena, &roots);
         let root_state = properties.node_state_for(root).unwrap().descendants;
         let projection_state = properties.node_state_for(projected_text).unwrap().paint;
+        let frame_state = properties.node_state_for(frame).unwrap().paint;
         let mut expected = Vec::new();
         if selection {
             expected.push((
@@ -322,6 +327,14 @@ fn stage_a_text_area_artifact_contract_preserves_generic_chunk_semantics() {
                 1,
                 PaintChunkRole::TextGlyphs,
                 root_state,
+            ),
+            (
+                frame,
+                PaintPropertyScope::SelfPaint,
+                PaintNodePhase::BeforeChildren,
+                0,
+                PaintChunkRole::SelfDecoration,
+                frame_state,
             ),
             (
                 projected_text,

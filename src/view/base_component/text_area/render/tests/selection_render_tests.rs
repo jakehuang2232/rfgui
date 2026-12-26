@@ -8,25 +8,14 @@ fn projection_selection_uses_text_rects_instead_of_projection_bounds() {
     text_area.line_height = 1.25;
     text_area.select_range(19, 28);
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..34, |_text_area_node| {
-            let style = ElementStylePropSchema {
+        render.range(2..34).style(
+            ElementStylePropSchema {
                 width: Some(Length::px(120.0)),
                 height: Some(Length::px(80.0)),
                 ..Default::default()
-            };
-            RsxNode::tagged(
-                "Element",
-                RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop("style", style)
-            .with_child(
-                RsxNode::tagged(
-                    "Text",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                )
-                .with_child(RsxNode::text("/activity/with/a/very/long/path")),
-            )
-        });
+            }
+            .to_style(),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -103,4 +92,28 @@ fn projection_selection_uses_text_rects_instead_of_projection_bounds() {
             .any(|rect| rect.width < projection_snap.width - 1.0),
         "selection should be narrower than the projection union bounds: rects={rects:?}, projection={projection_snap:?}"
     );
+}
+
+/// The selection paints over the box of an atom, and only when all of it is
+/// selected. Nothing is handed to the text in it.
+#[test]
+fn a_selected_atom_is_covered_as_a_whole() {
+    let (mut arena, root) = projection_fixture(0, false);
+    let atom = projection_snapshot(&arena, root);
+    let mut covered = |start, end| {
+        arena.with_element_taken(root, |el, arena| {
+            let area = el.as_any_mut().downcast_mut::<TextArea>().unwrap();
+            area.select_range(start, end);
+            let witness =
+                area.projection_selection_witness_for_child(projection_key(arena, root), arena);
+            assert!(witness.is_none());
+            area.prepared_plain_shadow_text_payload(arena, [0.0; 2])
+                .decoration
+                .map(|it| [it.bounds.x, it.bounds.y, it.bounds.width, it.bounds.height])
+        })
+    };
+    let whole = Some([atom.x, atom.y, atom.width, atom.height]);
+    assert_eq!(covered(0, 2), Some(None));
+    assert_eq!(covered(1, 6), Some(whole));
+    assert_eq!(covered(5, 7), Some(None));
 }

@@ -4,6 +4,8 @@ use crate::platform::input::Key;
 use crate::view::Text;
 use crate::view::base_component::{TextArea as Editor, TextAreaRenderString};
 
+mod projection_caret_tests;
+
 fn editor_key(view: &Viewport) -> NodeId {
     let arena = view.node_arena();
     let mut stack = vec![root(view)];
@@ -79,9 +81,7 @@ fn with_boxes(content: &str, width: f32, len: usize) -> RsxNode {
                     .filter_map(|(at, ch)| (ch == '#').then_some(at))
                     .collect();
                 for start in starts {
-                    render.range(start..start + len, |node| rsx! {
-                        <Host><Text>{node}</Text></Host>
-                    });
+                    render.range(start..start + len).style(style! {});
                 }
             }} />
         </Host>

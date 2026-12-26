@@ -92,6 +92,7 @@ impl TextArea {
         let end = start + byte_index_at_char(&self.content[start..], range.len());
         let removed = self.content[start..end].to_string();
         self.content.replace_range(start..end, text);
+        self.move_atoms(&range, text.chars().count());
         self.cursor_char = caret.cursor;
         (self.selection_anchor_char, self.selection_focus_char) = caret.selection.unzip();
         self.mark_content_dirty();

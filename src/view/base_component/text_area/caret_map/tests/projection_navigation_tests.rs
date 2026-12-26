@@ -10,7 +10,7 @@ fn projection_with_text_emits_stops_for_inner_chars() {
     let fx = build_projection_fixture(
         "abcXYZdef",
         3..6,
-        Some("XYZ"),
+        true,
         ElementStylePropSchema::default(),
         800.0,
     );
@@ -36,7 +36,7 @@ fn projection_with_text_caret_inside_can_move_up_and_down() {
     let fx = build_projection_fixture(
         "abc\nXYZ\ndef",
         4..7,
-        Some("XYZ"),
+        true,
         ElementStylePropSchema::default(),
         800.0,
     );
@@ -84,7 +84,7 @@ fn vertical_target_lands_inside_projection_when_sticky_x_overlaps() {
     let fx = build_projection_fixture(
         "abc\nXYZ\ndef",
         4..7,
-        Some("XYZ"),
+        true,
         ElementStylePropSchema::default(),
         800.0,
     );
@@ -109,45 +109,26 @@ fn vertical_target_lands_inside_projection_when_sticky_x_overlaps() {
     );
 }
 
-/// Icon-only projection (no `<Text>` descendant) sharing a line
-/// with surrounding Run text. The projection's char range still
-/// needs map entries so caret-inside Up/Down isn't a no-op. Stops
-/// land at the projection's box (per `inline_fragment_rects` /
-/// box-snapshot fallback).
+/// An atom has a stop on each side of its box and none inside, and the caret
+/// leaves from both to the lines around it.
 #[test]
-fn icon_only_projection_caret_inside_can_move_up_and_down() {
-    // chars: 0..3 "abc", 3..4 "\n", 4..7 "XYZ" (icon projection),
+fn an_atom_has_a_stop_on_each_side() {
+    // chars: 0..3 "abc", 3..4 "\n", 4..7 "XYZ" (atom),
     //        7..8 "\n", 8..11 "def".
-    let fx = build_projection_fixture("abc\nXYZ\ndef", 4..7, None, fixed_box_style(), 800.0);
+    let fx = build_projection_fixture("abc\nXYZ\ndef", 4..7, false, fixed_box_style(), 800.0);
     let map = fx.map();
-    let inside = 5;
-    let stop = map
-        .caret_stop_for_char(inside, CaretAffinity::Downstream)
-        .expect("icon projection should still emit stops");
-    let down = map
-        .vertical_target(
-            inside,
-            CaretAffinity::Downstream,
-            stop.x,
-            VerticalDirection::Down,
-        )
-        .expect("Down from inside icon projection");
-    assert!(
-        (8..=11).contains(&down),
-        "Down from icon projection char {inside} should land on the def line, got {down}",
-    );
-    let up = map
-        .vertical_target(
-            inside,
-            CaretAffinity::Downstream,
-            stop.x,
-            VerticalDirection::Up,
-        )
-        .expect("Up from inside icon projection");
-    assert!(
-        up <= 3,
-        "Up from icon projection char {inside} should land on the abc line, got {up}",
-    );
+    let stop = |at| map.caret_stop_for_char(at, CaretAffinity::Downstream);
+    assert!(stop(5).is_none() && stop(6).is_none());
+    assert_eq!(stop(7).unwrap().x - stop(4).unwrap().x, 60.0);
+    for side in [4, 7] {
+        let target = |direction| {
+            let x = stop(side).unwrap().x;
+            map.vertical_target(side, CaretAffinity::Downstream, x, direction)
+                .unwrap()
+        };
+        assert!((8..=11).contains(&target(VerticalDirection::Down)));
+        assert!(target(VerticalDirection::Up) <= 3);
+    }
 }
 
 /// Integration check for the boundary-cursor affinity behavior.
@@ -259,7 +240,7 @@ fn boundary_char_between_run_and_projection_is_deduped_per_line() {
     let fx = build_projection_fixture(
         "abcXYZdef",
         3..6,
-        Some("XYZ"),
+        true,
         ElementStylePropSchema::default(),
         800.0,
     );

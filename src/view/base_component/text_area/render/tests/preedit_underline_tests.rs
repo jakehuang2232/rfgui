@@ -317,27 +317,14 @@ fn projection_preedit_underline_uses_projection_text_rects() {
     text_area.cursor_char = 3;
     text_area.ime_preedit = "\u{4E2D}".to_string();
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..5, |_text_area_node| {
-            RsxNode::tagged(
-                "Element",
-                RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop(
-                "style",
-                ElementStylePropSchema {
-                    width: Some(Length::px(90.0)),
-                    height: Some(Length::px(42.0)),
-                    ..Default::default()
-                },
-            )
-            .with_child(
-                RsxNode::tagged(
-                    "Text",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                )
-                .with_child(RsxNode::text("XYZ")),
-            )
-        });
+        render.range(2..5).style(
+            ElementStylePropSchema {
+                width: Some(Length::px(90.0)),
+                height: Some(Length::px(42.0)),
+                ..Default::default()
+            }
+            .to_style(),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();

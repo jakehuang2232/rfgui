@@ -1,37 +1,48 @@
-//! `TextAreaRenderString` — the user-facing handler argument for `on_render`.
+//! `TextAreaRenderString` — the argument of a TextArea's `on_render` handler,
+//! which tells how parts of the text are shown.
 //!
-//! Built up from inside an `on_render` closure via [`TextAreaRenderString::range`].
-//! Each `range` call records a `(char_range, RsxNode)` projection which the
-//! TextArea consumes during projection rebuild
-//! ([`super::projection::TextArea::collect_normalized_projections`]) to slice
-//! the content into Plain / Projection segments.
-//!
-//! v2 difference vs v1: `range`'s closure receives `RsxNode::text(slice)` —
-//! the projected slice text — rather than a synthetic `<TextArea>` host node.
-//! Users who want to render the slice themselves consume the node; users who
-//! want to render arbitrary content (badge, image, etc.) ignore it.
+//! There are two kinds of parts. A projection is the text itself with a look
+//! of its own: the handler never gets the text to put in, so what is shown is
+//! always all of it, char by char. An atom is one object in place of the text.
 
+use std::cell::Cell;
 use std::ops::{Bound, Range, RangeBounds};
+use std::rc::Rc;
 
-use crate::ui::RsxNode;
+use crate::style::Style;
+use crate::ui::{
+    ClickHandlerProp, ContextMenuHandlerProp, HostStyleProp, PointerDownHandlerProp,
+    PointerEnterHandlerProp, PointerLeaveHandlerProp, PointerMoveHandlerProp, PointerUpHandlerProp,
+    PropValue, RsxNode, RsxTagDescriptor,
+};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextAreaRenderProjection {
-    pub range: Range<usize>,
-    pub node: RsxNode,
+/// A part of the text that is not shown plain.
+#[derive(Clone, Debug)]
+pub(super) struct RenderPart {
+    pub(super) range: Range<usize>,
+    pub(super) kind: RenderPartKind,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
+pub(super) enum RenderPartKind {
+    /// The text, in an element with these props.
+    Projection(Vec<(&'static str, PropValue)>),
+    /// This node instead of the text.
+    Atom(RsxNode),
+}
+
+#[derive(Clone, Debug)]
 pub struct TextAreaRenderString {
     content: String,
-    projections: Vec<TextAreaRenderProjection>,
+    /// In order, and none over another.
+    parts: Vec<RenderPart>,
 }
 
 impl TextAreaRenderString {
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
-            projections: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -39,46 +50,160 @@ impl TextAreaRenderString {
         self.content.as_str()
     }
 
-    pub fn projections(&self) -> &[TextAreaRenderProjection] {
-        self.projections.as_slice()
+    pub(super) fn into_parts(self) -> Vec<RenderPart> {
+        self.parts
     }
 
-    /// Record a projection for `range` (char indices). The closure receives
-    /// the slice text wrapped as `RsxNode::text` and returns the RSX subtree
-    /// that should replace the slice in the TextArea's inline flow.
+    /// Gives the text of `range` (char indices) a look of its own. It stays
+    /// text: the caret goes through it, and it is edited as any other.
     ///
-    /// The subtree may hold host tags only (`Element`, `Text`, ...). The
-    /// handler runs during layout, outside any root render, so a user
-    /// component (`#[component]`) would never render; the TextArea leaves
-    /// out a projection holding one, with a warning.
-    pub fn range<R, F>(&mut self, range: R, render: F)
+    /// ```ignore
+    /// text.range(0..5).style(style! { background: Color::hex("#ffe08a") });
+    /// ```
+    ///
+    /// A range that holds a line break stays plain, and so does one that is
+    /// over an earlier range or atom, with a warning. For something else in
+    /// place of the text, see [`Self::atom`].
+    pub fn range<R>(&mut self, range: R) -> TextAreaProjection<'_>
     where
         R: RangeBounds<usize>,
-        F: FnOnce(RsxNode) -> RsxNode,
     {
-        let Some(range) = clamp_char_range(self.content.as_str(), range) else {
-            return;
-        };
-        let start_byte = byte_index_at_char(self.content.as_str(), range.start);
-        let end_byte = byte_index_at_char(self.content.as_str(), range.end);
-        let slice = &self.content[start_byte..end_byte];
-        let slice_node = RsxNode::text(slice.to_string());
-        self.projections.push(TextAreaRenderProjection {
-            range,
-            node: render(slice_node),
-        });
+        let props = self
+            .add(range, RenderPartKind::Projection(Vec::new()))
+            .and_then(|part| match &mut part.kind {
+                RenderPartKind::Projection(props) => Some(props),
+                RenderPartKind::Atom(_) => None,
+            });
+        TextAreaProjection { props }
+    }
+
+    /// Shows `node` in place of `range` (char indices), which then counts as
+    /// one character: the caret stops before and after it and never inside,
+    /// and deleting takes all of it. Copying still gives the text.
+    ///
+    /// `node` may hold host tags only (`Element`, `Text`, ...). The handler
+    /// runs during layout, outside any root render, so a user component
+    /// (`#[component]`) would never render; the text stays plain then, with a
+    /// warning. It also stays plain as told at [`Self::range`].
+    pub fn atom<R>(&mut self, range: R, node: RsxNode)
+    where
+        R: RangeBounds<usize>,
+    {
+        self.add(range, RenderPartKind::Atom(node));
+    }
+
+    fn add<R>(&mut self, range: R, kind: RenderPartKind) -> Option<&mut RenderPart>
+    where
+        R: RangeBounds<usize>,
+    {
+        let range = clamp_char_range(&self.content, range)?;
+        let mut chars = self.content.chars().skip(range.start).take(range.len());
+        if chars.any(|ch| ch == '\n') {
+            return None;
+        }
+        let index = self
+            .parts
+            .partition_point(|part| part.range.end <= range.start);
+        if let Some(next) = self.parts.get(index)
+            && next.range.start < range.end
+        {
+            warn_overlap(&range, &next.range);
+            return None;
+        }
+        self.parts.insert(index, RenderPart { range, kind });
+        self.parts.get_mut(index)
     }
 }
 
-fn byte_index_at_char(value: &str, char_index: usize) -> usize {
-    if char_index == 0 {
-        return 0;
+/// The look of a part of the text: see [`TextAreaRenderString::range`]. The
+/// pointer events are those of the box around it.
+pub struct TextAreaProjection<'a> {
+    /// `None` when the range stays plain.
+    props: Option<&'a mut Vec<(&'static str, PropValue)>>,
+}
+
+impl TextAreaProjection<'_> {
+    /// The style of the box around the text, which takes over its color and
+    /// font. See the `style!` macro.
+    pub fn style(self, style: Style) -> Self {
+        self.set("style", PropValue::Style(HostStyleProp::element(style)))
     }
-    value
-        .char_indices()
-        .nth(char_index)
-        .map(|(idx, _)| idx)
-        .unwrap_or(value.len())
+
+    pub fn on_click(self, handler: impl Into<ClickHandlerProp>) -> Self {
+        self.set("on_click", PropValue::OnClick(handler.into()))
+    }
+
+    pub fn on_context_menu(self, handler: impl Into<ContextMenuHandlerProp>) -> Self {
+        self.set("on_context_menu", PropValue::OnContextMenu(handler.into()))
+    }
+
+    pub fn on_pointer_down(self, handler: impl Into<PointerDownHandlerProp>) -> Self {
+        self.set("on_pointer_down", PropValue::OnPointerDown(handler.into()))
+    }
+
+    pub fn on_pointer_up(self, handler: impl Into<PointerUpHandlerProp>) -> Self {
+        self.set("on_pointer_up", PropValue::OnPointerUp(handler.into()))
+    }
+
+    pub fn on_pointer_move(self, handler: impl Into<PointerMoveHandlerProp>) -> Self {
+        self.set("on_pointer_move", PropValue::OnPointerMove(handler.into()))
+    }
+
+    pub fn on_pointer_enter(self, handler: impl Into<PointerEnterHandlerProp>) -> Self {
+        self.set(
+            "on_pointer_enter",
+            PropValue::OnPointerEnter(handler.into()),
+        )
+    }
+
+    pub fn on_pointer_leave(self, handler: impl Into<PointerLeaveHandlerProp>) -> Self {
+        self.set(
+            "on_pointer_leave",
+            PropValue::OnPointerLeave(handler.into()),
+        )
+    }
+
+    fn set(mut self, key: &'static str, value: PropValue) -> Self {
+        if let Some(props) = self.props.as_deref_mut() {
+            props.retain(|(set, _)| *set != key);
+            props.push((key, value));
+        }
+        self
+    }
+}
+
+/// The box of a projection with `text` in it, and nothing else.
+pub(super) fn projection_node(props: Vec<(&'static str, PropValue)>, text: String) -> RsxNode {
+    let frame = RsxNode::tagged(
+        "Element",
+        RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
+    );
+    props
+        .into_iter()
+        .fold(frame, |frame, (key, value)| frame.with_prop(key, value))
+        .with_child(RsxNode::text(text))
+}
+
+impl HostStyleProp {
+    fn element(style: Style) -> Self {
+        Self {
+            schema: std::any::TypeId::of::<crate::view::ElementStylePropSchema>(),
+            lowered: Rc::new(style),
+        }
+    }
+}
+
+/// Once, as the handler runs again on every edit.
+fn warn_overlap(range: &Range<usize>, earlier: &Range<usize>) {
+    thread_local! {
+        static WARNED: Cell<bool> = const { Cell::new(false) };
+    }
+    if !WARNED.replace(true) {
+        eprintln!(
+            "[warn] TextArea `on_render` left {range:?} plain: it is over {earlier:?}, which \
+             was added before it"
+        );
+    }
 }
 
 fn clamp_char_range<R>(content: &str, range: R) -> Option<Range<usize>>

@@ -34,9 +34,10 @@ fn record_generic(arena: &NodeArena, roots: &[NodeKey]) -> RecordedFrame {
 fn generic_text_area_records_interactive_commands() {
     for projection in [false, true] {
         let (arena, roots, root, projected) = if projection {
-            let (arena, roots, root, _, child) =
+            let (arena, roots, root, projection, child) =
                 prepared_projection_text_area_preedit_tree(8, "中🙂", Some((0, 7)));
-            (arena, roots, root, Some(child))
+            let frame = arena.children_of(projection)[0];
+            (arena, roots, root, Some((frame, child)))
         } else {
             let (arena, roots, root) = prepared_plain_text_area_preedit_tree(
                 "complete commands",
@@ -49,7 +50,8 @@ fn generic_text_area_records_interactive_commands() {
         };
         let artifact = record_generic(&arena, &roots);
         let mut expected = vec![(root, PaintChunkRole::TextGlyphs)];
-        if let Some(child) = projected {
+        if let Some((frame, child)) = projected {
+            expected.push((frame, PaintChunkRole::SelfDecoration));
             expected.push((child, PaintChunkRole::TextGlyphs));
         }
         expected.extend([
@@ -115,13 +117,15 @@ fn generic_text_area_selection_retains_contents_state_and_caret() {
 fn generic_text_area_projection_spatial_chain_matches_layout_after_internal_scroll() {
     use crate::view::frame_graph::scene::resolve::Resolver;
     use crate::view::paint::scene_recorder::recorded_frame::ArtifactProperties;
-    let (mut arena, roots, root, projection, text) = prepared_projection_text_area_tree();
+    let (mut arena, roots, root, projection, _) = prepared_projection_text_area_tree();
+    // Its text is placed by this box.
+    let frame = arena.children_of(projection)[0];
     for scroll in [0.0, 4.0, 0.0] {
         place_text_area_with_baked_scroll(&mut arena, root, 132.0, 8.0, [0.0, scroll]);
         let artifact = record_generic(&arena, &roots);
         let nodes = ArtifactProperties::new(&artifact);
         let mut resolver = Resolver::new(&nodes, 1.0);
-        for owner in [root, projection, text] {
+        for owner in [root, projection, frame] {
             let resolved = resolver.frame_origin(owner).unwrap();
             let snapshot = arena.get(owner).unwrap().element.box_model_snapshot();
             assert!(

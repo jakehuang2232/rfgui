@@ -1,6 +1,6 @@
-//! `TextAreaImeContext` — pushed to projection child subtree via
-//! `provide_context_node` when the TextArea cursor falls inside a projection.
-//! Projection-internal widgets read it via `use_context::<TextAreaImeContext>()`.
+//! `TextAreaImeContext` — given to the box of a projection via
+//! `provide_context_node`, with what is being composed when the caret is in it.
+//! The text of the projection shows that at the caret.
 //!
 //! See decision A7 in `docs/design/textarea-v2.md`.
 

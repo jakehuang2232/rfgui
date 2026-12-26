@@ -56,11 +56,15 @@ fn text_area_projection_preedit_direct_text_is_path_scoped_and_ordered() {
         .clone()
         .expect("target projection edge must carry preedit authority");
     assert_eq!((witness.local_start_char, witness.local_end_char), (1, 3));
-    let text_context = arena
-        .get(projection)
-        .unwrap()
-        .element
-        .shadow_paint_recording_context_for_child(projected_text, &arena, &projection_context);
+    let frame = arena.children_of(projection)[0];
+    let context_for_child = |parent: NodeKey, child: NodeKey, context: &PaintRecordingContext| {
+        let node = arena.get(parent).unwrap();
+        let own = node.element.shadow_paint_recording_context(context);
+        node.element
+            .shadow_paint_recording_context_for_child(child, &arena, &own)
+    };
+    let frame_context = context_for_child(projection, frame, &projection_context);
+    let text_context = context_for_child(frame, projected_text, &frame_context);
     assert_eq!(text_context.text_area_preedit, Some(witness));
     for sibling in arena
         .children_of(root)
@@ -92,6 +96,12 @@ fn text_area_projection_preedit_direct_text_is_path_scoped_and_ordered() {
                 PaintNodePhase::BeforeChildren,
                 1,
                 PaintChunkRole::TextGlyphs
+            ),
+            (
+                frame,
+                PaintNodePhase::BeforeChildren,
+                0,
+                PaintChunkRole::SelfDecoration,
             ),
             (
                 projected_text,

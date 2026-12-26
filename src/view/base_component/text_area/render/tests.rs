@@ -2,13 +2,10 @@ use super::*;
 use crate::style::{Layout, Length, ParsedValue, PropertyId, ScrollDirection, Style};
 use crate::ui::{RsxNode, RsxTagDescriptor};
 use crate::view::ElementStylePropSchema;
-use crate::view::base_component::text_area::segment::TextAreaProjectionSegment;
 use crate::view::base_component::{
     DirtyPassMask, Element, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement, Size,
     Text,
 };
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// Ops matching `keep` that the frame recorder emits for the subtree at `root`.
 fn recorded_op_count(
@@ -41,29 +38,20 @@ fn projection_fixture(cursor_char: usize, with_text_child: bool) -> (NodeArena, 
     text_area.line_height = 1.25;
     text_area.cursor_char = cursor_char;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..5, |_text_area_node| {
-            let style = ElementStylePropSchema {
-                width: Some(Length::px(90.0)),
-                height: Some(Length::px(42.0)),
-                ..Default::default()
-            };
+        let style = ElementStylePropSchema {
+            width: Some(Length::px(90.0)),
+            height: Some(Length::px(42.0)),
+            ..Default::default()
+        };
+        if with_text_child {
+            render.range(2..5).style(style.to_style());
+        } else {
             let node = RsxNode::tagged(
                 "Element",
                 RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop("style", style);
-            if with_text_child {
-                node.with_child(
-                    RsxNode::tagged(
-                        "Text",
-                        RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(RsxNode::text("XYZ")),
-                )
-            } else {
-                node
-            }
-        });
+            );
+            render.atom(2..5, node.with_prop("style", style));
+        }
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -104,42 +92,13 @@ fn projection_fixture(cursor_char: usize, with_text_child: bool) -> (NodeArena, 
     (arena, root)
 }
 
-fn retained_atomic_projection_fixture_with(
-    content: &str,
-    projection_range: std::ops::Range<usize>,
-    projected_text: &str,
-) -> (NodeArena, NodeKey, NodeKey, NodeKey, Rc<Cell<usize>>) {
-    retained_atomic_projection_fixture_with_selection(
-        content,
-        projection_range,
-        projected_text,
-        None,
-    )
-}
-
-fn retained_atomic_projection_fixture_with_selection(
-    content: &str,
-    projection_range: std::ops::Range<usize>,
-    projected_text: &str,
-    selection: Option<(usize, usize)>,
-) -> (NodeArena, NodeKey, NodeKey, NodeKey, Rc<Cell<usize>>) {
-    let call_count = Rc::new(Cell::new(0));
-    let handler_call_count = Rc::clone(&call_count);
-    let projected_text = projected_text.to_string();
+fn retained_atomic_projection_fixture() -> (NodeArena, NodeKey) {
     let mut text_area = TextArea::new();
-    text_area.content = content.to_string();
+    text_area.content = "before projected after".to_string();
     text_area.font_size = 14.0;
     text_area.line_height = 1.25;
-    if let Some((anchor, focus)) = selection {
-        text_area.selection_anchor_char = Some(anchor);
-        text_area.selection_focus_char = Some(focus);
-    }
-    text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        handler_call_count.set(handler_call_count.get() + 1);
-        let projected_text = projected_text.clone();
-        render.range(projection_range.clone(), move |_text_area_node| {
-            RsxNode::text(projected_text)
-        });
+    text_area.on_render_handler = Some(crate::ui::on_text_area_render(|render| {
+        render.range(7..16).style(Style::new());
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -178,28 +137,6 @@ fn retained_atomic_projection_fixture_with_selection(
             percent_base_height: Some(240.0),
         },
     );
-    let projection = arena
-        .children_of(root)
-        .into_iter()
-        .find(|&child| {
-            arena
-                .get(child)
-                .is_some_and(|node| node.element.as_any().is::<TextAreaProjectionSegment>())
-        })
-        .expect("fixture must realize one projection segment");
-    let projection_children = arena.children_of(projection);
-    let [projection_text] = projection_children.as_slice() else {
-        panic!("fixture projection must own one direct Text leaf")
-    };
-    let projection_text = *projection_text;
-    assert!(
-        arena
-            .get(projection_text)
-            .unwrap()
-            .element
-            .as_any()
-            .is::<Text>()
-    );
     let mut stack = vec![root];
     while let Some(key) = stack.pop() {
         stack.extend(arena.children_of(key));
@@ -211,13 +148,9 @@ fn retained_atomic_projection_fixture_with_selection(
     }
     arena.clear_arena_dirty_subtree(root, DirtyFlags::ALL);
     arena.refresh_subtree_dirty_cache(root);
-    (arena, root, projection, projection_text, call_count)
+    (arena, root)
 }
 
-fn retained_atomic_projection_fixture()
--> (NodeArena, NodeKey, NodeKey, NodeKey, Rc<Cell<usize>>) {
-    retained_atomic_projection_fixture_with("before projected after", 7..16, "projected")
-}
 
 
 
@@ -232,7 +165,7 @@ fn retained_atomic_projection_fixture()
 
 
 fn retained_atomic_projection_scroll_shell() -> (NodeArena, NodeKey, NodeKey, NodeKey) {
-    let (mut arena, text_area, ..) = retained_atomic_projection_fixture();
+    let (mut arena, text_area) = retained_atomic_projection_fixture();
     let outer_scroll_y = 20.0;
     let wrapper = crate::view::test_support::commit_element(
         &mut arena,
@@ -612,27 +545,14 @@ fn projection_fixture_with_preedit_cursor(
     text_area.ime_preedit = "\u{4E2D}".to_string();
     text_area.ime_preedit_cursor = preedit_cursor;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..5, |_text_area_node| {
-            RsxNode::tagged(
-                "Element",
-                RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop(
-                "style",
-                ElementStylePropSchema {
-                    width: Some(Length::px(90.0)),
-                    height: Some(Length::px(42.0)),
-                    ..Default::default()
-                },
-            )
-            .with_child(
-                RsxNode::tagged(
-                    "Text",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                )
-                .with_child(RsxNode::text("XYZ")),
-            )
-        });
+        render.range(2..5).style(
+            ElementStylePropSchema {
+                width: Some(Length::px(90.0)),
+                height: Some(Length::px(42.0)),
+                ..Default::default()
+            }
+            .to_style(),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();

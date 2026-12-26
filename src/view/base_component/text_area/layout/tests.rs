@@ -85,34 +85,21 @@ fn projection_chip_text_area(
     text_area.line_height = 1.25;
     text_area.auto_wrap = auto_wrap;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(range.clone(), move |_node| {
-            crate::ui::RsxNode::tagged(
-                "Element",
-                crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop(
-                "style",
-                crate::view::ElementStylePropSchema {
-                    padding: Some(
-                        crate::style::Padding::uniform(crate::style::Length::px(0.0))
-                            .x(crate::style::Length::px(20.0)),
-                    ),
-                    font_size: Some(crate::style::FontSize::Px(24.0)),
-                    border: Some(crate::style::Border::uniform(
-                        crate::style::Length::px(1.0),
-                        &crate::style::Color::hex("#42566f"),
-                    )),
-                    ..Default::default()
-                },
-            )
-            .with_child(
-                crate::ui::RsxNode::tagged(
-                    "Text",
-                    crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                )
-                .with_child(crate::ui::RsxNode::text(token)),
-            )
-        });
+        render.range(range.clone()).style(
+            crate::view::ElementStylePropSchema {
+                padding: Some(
+                    crate::style::Padding::uniform(crate::style::Length::px(0.0))
+                        .x(crate::style::Length::px(20.0)),
+                ),
+                font_size: Some(crate::style::FontSize::Px(24.0)),
+                border: Some(crate::style::Border::uniform(
+                    crate::style::Length::px(1.0),
+                    &crate::style::Color::hex("#42566f"),
+                )),
+                ..Default::default()
+            }
+            .to_style(),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -257,28 +244,13 @@ fn projection_fixture_text_area(content: String, cursor_char: usize) -> TextArea
             index += 1;
         }
         for range in ranges {
-            let slice: String = chars[range.clone()].iter().collect();
-            render.range(range, move |_node| {
-                let slice = slice.clone();
-                crate::ui::RsxNode::tagged(
-                    "Element",
-                    crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop(
-                    "style",
-                    crate::view::ElementStylePropSchema {
-                        font_size: Some(crate::style::FontSize::Px(24.0)),
-                        ..Default::default()
-                    },
-                )
-                .with_child(
-                    crate::ui::RsxNode::tagged(
-                        "Text",
-                        crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(crate::ui::RsxNode::text(slice)),
-                )
-            });
+            render.range(range).style(
+                crate::view::ElementStylePropSchema {
+                    font_size: Some(crate::style::FontSize::Px(24.0)),
+                    ..Default::default()
+                }
+                .to_style(),
+            );
         }
     }));
     text_area

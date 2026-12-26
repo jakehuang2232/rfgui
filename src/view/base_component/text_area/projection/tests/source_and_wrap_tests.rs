@@ -1,19 +1,6 @@
 use super::*;
 
 #[test]
-fn normalize_rejects_projection_ranges_that_cross_newline() {
-    let projections = vec![super::super::TextAreaRenderProjection {
-        range: 1..4,
-        node: RsxNode::text("a\nb"),
-    }];
-    let normalized = super::super::normalize_projections("xa\nby", &projections);
-    assert!(
-        normalized.is_empty(),
-        "cross-line projections must not swallow hard newline semantics"
-    );
-}
-
-#[test]
 fn text_area_projection_fixed_width_wrap_keeps_plain_run_slicing() {
     let content = concat!(
         "Fetch a long environment URL from {{API_HOST}} while the line wraps automatically\n",
@@ -29,12 +16,8 @@ fn text_area_projection_fixed_width_wrap_keeps_plain_run_slicing() {
     text_area.multiline = true;
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(api_host.clone(), |_text_area_node| {
-            projection_chip_node("API_HOST", 88.0)
-        });
-        render.range(user_id.clone(), |_text_area_node| {
-            projection_chip_node("USER_ID", 72.0)
-        });
+        render.atom(api_host.clone(), projection_chip_node("API_HOST", 88.0));
+        render.atom(user_id.clone(), projection_chip_node("USER_ID", 72.0));
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -159,12 +142,8 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_builds_unified_root_source()
     text_area.multiline = true;
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(api_host.clone(), |_text_area_node| {
-            projection_chip_node("API_HOST", 88.0)
-        });
-        render.range(user_id.clone(), |_text_area_node| {
-            projection_chip_node("USER_ID", 72.0)
-        });
+        render.atom(api_host.clone(), projection_chip_node("API_HOST", 88.0));
+        render.atom(user_id.clone(), projection_chip_node("USER_ID", 72.0));
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -232,11 +211,11 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_builds_unified_root_source()
         source_kinds,
         vec![
             TextAreaUnifiedIfcSourceKind::TextRun,
-            TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox,
+            TextAreaUnifiedIfcSourceKind::Atom,
             TextAreaUnifiedIfcSourceKind::TextRun,
             TextAreaUnifiedIfcSourceKind::LineBreak,
             TextAreaUnifiedIfcSourceKind::TextRun,
-            TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox,
+            TextAreaUnifiedIfcSourceKind::Atom,
             TextAreaUnifiedIfcSourceKind::TextRun,
         ],
         "unified root source should preserve TextArea text/projection/newline sequence"
@@ -245,7 +224,7 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_builds_unified_root_source()
     let projection_ranges = package
         .source_segments
         .iter()
-        .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+        .filter(|segment| segment.kind.is_box())
         .map(|segment| segment.char_range.clone())
         .collect::<Vec<_>>();
     assert_eq!(
@@ -297,9 +276,10 @@ fn text_area_projection_tall_child_keeps_unified_ifc_geometry_height() {
     text_area.multiline = true;
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(tall_range.clone(), move |_text_area_node| {
-            tall_projection_block_node(96.0, tall_height)
-        });
+        render.atom(
+            tall_range.clone(),
+            tall_projection_block_node(96.0, tall_height),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -350,7 +330,7 @@ fn text_area_projection_tall_child_keeps_unified_ifc_geometry_height() {
     let projection_segment = package
         .source_segments
         .iter()
-        .find(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+        .find(|segment| segment.kind.is_box())
         .cloned()
         .expect("projection source segment");
     let atomic_package = package

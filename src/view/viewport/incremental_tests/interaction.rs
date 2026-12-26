@@ -56,28 +56,13 @@ fn projection_caret_probe_at(cursor_char: usize) {
             index += 1;
         }
         for (start, end) in ranges {
-            let slice: String = chars[start..end].iter().collect();
-            render.range(start..end, move |_node| {
-                let slice = slice.clone();
-                RsxNode::tagged(
-                    "Element",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop(
-                    "style",
-                    crate::view::ElementStylePropSchema {
-                        font_size: Some(crate::style::FontSize::Px(24.0)),
-                        ..Default::default()
-                    },
-                )
-                .with_child(
-                    RsxNode::tagged(
-                        "Text",
-                        RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(RsxNode::text(slice)),
-                )
-            });
+            render.range(start..end).style(
+                crate::view::ElementStylePropSchema {
+                    font_size: Some(crate::style::FontSize::Px(24.0)),
+                    ..Default::default()
+                }
+                .to_style(),
+            );
         }
     });
 

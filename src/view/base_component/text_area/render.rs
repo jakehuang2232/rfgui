@@ -21,6 +21,7 @@ use crate::view::render_pass::text_pass::{
 
 use super::TextArea;
 use super::inline_ifc::TextAreaUnifiedIfcSourceKind;
+use super::projection::projection_text;
 use super::run::{TextAreaLineBreak, TextAreaTextRun};
 use crate::view::base_component::Text;
 
@@ -98,12 +99,13 @@ impl TextArea {
         package: &super::inline_ifc::TextAreaUnifiedIfcRootPackage,
     ) -> Option<ProjectionSelectionAuthority> {
         let selection = self.plain_selection_range()?;
-        let segment = package.source_segments.iter().find(|segment| {
-            segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                && segment.child_key == projection_owner
-                && selection.end > segment.char_range.start
-                && selection.start < segment.char_range.end
-        })?;
+        let segment = package
+            .source_for_child(projection_owner)
+            .filter(|segment| {
+                segment.kind == TextAreaUnifiedIfcSourceKind::Projection
+                    && selection.end > segment.char_range.start
+                    && selection.start < segment.char_range.end
+            })?;
         let target_owner = projection_text(arena, projection_owner)?;
         let target_stable_id = arena.get(target_owner)?.element.stable_id();
         Some(ProjectionSelectionAuthority {
@@ -132,9 +134,8 @@ impl TextArea {
         }
         let cursor = self.cursor_char.min(self.content.chars().count());
         let segment = package.source_segments.iter().find(|segment| {
-            segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                && cursor >= segment.char_range.start
-                && cursor < segment.char_range.end
+            segment.kind == TextAreaUnifiedIfcSourceKind::Projection
+                && segment.char_range.contains(&cursor)
         })?;
         let projection_owner = segment.child_key;
         let target_owner = projection_text(arena, projection_owner)?;
@@ -231,6 +232,38 @@ impl TextArea {
             .collect::<Vec<_>>();
         let bounds = draw_rect_union(&ops)?;
         Some(PlainTextAreaSelectionPayload { bounds, ops })
+    }
+
+    /// Covers the atoms in the selection: one is a single object, which may
+    /// hide what is painted behind it.
+    fn selected_atom_ops(
+        &self,
+        package: &super::inline_ifc::TextAreaUnifiedIfcRootPackage,
+        origin: [f32; 2],
+    ) -> Vec<crate::view::paint::DrawRectOp> {
+        let Some(selection) = self.plain_selection_range() else {
+            return Vec::new();
+        };
+        let fill = self.selection_background_color.to_rgba_f32();
+        package
+            .source_segments
+            .iter()
+            .filter(|segment| {
+                segment.kind == TextAreaUnifiedIfcSourceKind::Atom
+                    && selection.start <= segment.char_range.start
+                    && segment.char_range.end <= selection.end
+            })
+            .flat_map(|segment| package.child_layout_rects(segment.child_key))
+            .filter_map(|rect| {
+                fill_rect_op(RectPassParams {
+                    position: [origin[0] + rect.x, origin[1] + rect.y],
+                    size: [rect.width.max(1.0), rect.height.max(1.0)],
+                    fill_color: fill,
+                    opacity: 1.0,
+                    ..Default::default()
+                })
+            })
+            .collect()
     }
 
     fn preedit_decoration_payload(
@@ -371,6 +404,12 @@ impl TextArea {
             }
             None => self.preedit_decoration_payload(&package, origin),
         };
+        let mut atoms = self.selected_atom_ops(&package, origin);
+        if !atoms.is_empty() {
+            atoms.extend(payload.decoration.take().into_iter().flat_map(|it| it.ops));
+            payload.decoration = draw_rect_union(&atoms)
+                .map(|bounds| PlainTextAreaDecorationPayload { bounds, ops: atoms });
+        }
         let staging_input = package.text_pass_staging_input(1.0, 0, 1.0);
         if staging_input.glyphs.is_empty() {
             return payload;
@@ -501,8 +540,12 @@ impl TextArea {
             ));
         }
 
-        let cursor_host_is_projection = self.cursor_host_is_projection(arena);
-        let cursor_inside_projection = self.cursor_strictly_inside_projection(arena);
+        let projection = self.projection_at_cursor();
+        let cursor_host_is_projection = projection.is_some();
+        // The ends belong to the stops of its box.
+        let cursor_inside_projection = projection
+            .as_ref()
+            .is_some_and(|(_, range)| range.start < self.cursor_char);
         let mut has_unified_package = false;
         if let Some(package) = self.unified_inline_ifc_render_package(arena) {
             has_unified_package = true;
@@ -615,9 +658,7 @@ impl TextArea {
             })?;
         }
 
-        // Projection host: prefer real glyph coordinates from the first
-        // text-bearing descendant. For image/icon-only projections, fall
-        // back to proportional positioning inside the projection root box.
+        // Projection host: the glyph coordinates of the text in it.
         //
         // Affinity disambiguation lives at the TextArea layer, not in
         // the inner Text — that's why we *post-process* the projection
@@ -628,9 +669,10 @@ impl TextArea {
         // `CaretNavigationMap` to find the corresponding upper-line
         // tail stop and prefer that. This preserves the Cocoa rule
         // without requiring `Text` to know about caret affinity.
-        let span = range.end.saturating_sub(range.start);
-        let local_char = self.projection_caret_local_char(range.start, span);
-        if let Some(found) = glyph_caret_in_projection(arena, key, local_char, self.cursor_affinity)
+        if let Some((key, range)) = projection
+            && let local_char = self.projection_caret_local_char(range.start, range.len())
+            && let Some(found) =
+                glyph_caret_in_projection(arena, key, local_char, self.cursor_affinity)
         {
             if let Some(override_pos) = self.projection_caret_affinity_override(arena, key, found.1)
             {
@@ -639,14 +681,8 @@ impl TextArea {
             return Some(found);
         }
         let snap = arena.with_element_taken_ref(key, |el, _| el.box_model_snapshot())?;
-        let ratio = if span == 0 {
-            0.0
-        } else {
-            (local_char as f32 / span as f32).clamp(0.0, 1.0)
-        };
-        let x = snap.x + snap.width * ratio;
         let caret_h = snap.height.max(line_h).max(1.0);
-        Some((x, snap.y, caret_h))
+        Some((snap.x, snap.y, caret_h))
     }
 
     /// Post-process the descendant's reported caret position to honour
@@ -751,44 +787,6 @@ impl TextArea {
         base + preedit_cursor_char_offset(self.ime_preedit.as_str(), self.ime_preedit_cursor)
     }
 
-    /// True when the cursor sits strictly inside a projection's char
-    /// range (boundaries belong to the chip head/tail caret stops).
-    fn cursor_strictly_inside_projection(&self, arena: &NodeArena) -> bool {
-        self.child_char_ranges
-            .iter()
-            .enumerate()
-            .find_map(|(idx, range)| {
-                (self.cursor_char > range.start && self.cursor_char < range.end).then_some(idx)
-            })
-            .and_then(|idx| self.children.get(idx).copied())
-            .map(|key| {
-                !arena
-                    .with_element_taken_ref(key, |el, _| {
-                        el.as_any().is::<TextAreaTextRun>() || el.as_any().is::<TextAreaLineBreak>()
-                    })
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
-    }
-
-    fn cursor_host_is_projection(&self, arena: &NodeArena) -> bool {
-        self.child_char_ranges
-            .iter()
-            .enumerate()
-            .find_map(|(idx, range)| {
-                (self.cursor_char >= range.start && self.cursor_char < range.end).then_some(idx)
-            })
-            .and_then(|idx| self.children.get(idx).copied())
-            .map(|key| {
-                !arena
-                    .with_element_taken_ref(key, |el, _| {
-                        el.as_any().is::<TextAreaTextRun>() || el.as_any().is::<TextAreaLineBreak>()
-                    })
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
-    }
-
     /// Walk Run children, collect each Run's preedit underline rects, and
     /// translate to screen coords. When the caret sits inside a projection,
     /// TextArea only draws the IME underline overlay inside the projection;
@@ -826,56 +824,35 @@ impl TextArea {
         if preedit_chars == 0 {
             return None;
         }
-        let cursor = self.cursor_char.min(self.content.chars().count());
-        for (idx, range) in self.child_char_ranges.iter().enumerate() {
-            if cursor < range.start || cursor >= range.end {
-                continue;
-            }
-            let &child_key = self.children.get(idx)?;
-            let is_projection = arena
-                .with_element_taken_ref(child_key, |el, _| {
-                    !el.as_any().is::<TextAreaTextRun>() && !el.as_any().is::<TextAreaLineBreak>()
-                })
-                .unwrap_or(false);
-            if !is_projection {
-                return None;
-            }
-
-            let local_start = cursor.saturating_sub(range.start);
-            let local_end = local_start + preedit_chars;
-            if let Some(rects) =
-                glyph_selection_rects_in_projection(arena, child_key, local_start, local_end)
-            {
-                let underlines = rects
-                    .into_iter()
-                    .map(|rect| Rect {
-                        x: rect.x,
-                        y: rect.y + rect.height.max(1.0) - 1.0,
-                        width: rect.width.max(1.0),
-                        height: 1.0,
-                    })
-                    .collect::<Vec<_>>();
-                if !underlines.is_empty() {
-                    return Some(underlines);
-                }
-            }
-
-            let local_caret = self
-                .projection_caret_local_char(range.start, range.end.saturating_sub(range.start));
-            if let Some((x, y, line_h)) =
-                glyph_caret_in_projection(arena, child_key, local_caret, self.cursor_affinity)
-            {
-                let width = (self.font_size.max(1.0) * 0.6 * preedit_chars as f32).max(1.0);
-                return Some(vec![Rect {
-                    x,
-                    y: y + line_h.max(1.0) - 1.0,
-                    width,
+        let (key, range) = self.projection_at_cursor()?;
+        let local_start = self.clamp_char(self.cursor_char) - range.start;
+        let local_end = local_start + preedit_chars;
+        if let Some(rects) = glyph_selection_rects_in_projection(arena, key, local_start, local_end)
+        {
+            let underlines = rects
+                .into_iter()
+                .map(|rect| Rect {
+                    x: rect.x,
+                    y: rect.y + rect.height.max(1.0) - 1.0,
+                    width: rect.width.max(1.0),
                     height: 1.0,
-                }]);
+                })
+                .collect::<Vec<_>>();
+            if !underlines.is_empty() {
+                return Some(underlines);
             }
-            return None;
         }
-        None
+
+        let local_caret = self.projection_caret_local_char(range.start, range.len());
+        let (x, y, line_h) =
+            glyph_caret_in_projection(arena, key, local_caret, self.cursor_affinity)?;
+        let width = (self.font_size.max(1.0) * 0.6 * preedit_chars as f32).max(1.0);
+        Some(vec![Rect {
+            x,
+            y: y + line_h.max(1.0) - 1.0,
+            width,
+            height: 1.0,
+        }])
     }
 
     pub(super) fn content_paint_anchor(&self, arena: &NodeArena) -> Option<(f32, f32)> {
@@ -933,25 +910,17 @@ fn rect_to_logical_scissor_rect(rect: Rect) -> [u32; 4] {
     .unwrap_or_default()
 }
 
-/// DFS the projection subtree rooted at `root_key` for the first
-/// text-bearing element (a `<Text>` or a `TextAreaTextRun`) and query
-/// its glyph buffer for the screen-space caret position at `local_char`
-/// (0-based char offset into the projected slice).
 /// Resolve the caret position at a wrapped projection's *lower line
 /// head* — the leading edge of the visual line whose top edge matches
-/// `target_y`. DFS the projection subtree for the first text-bearing
-/// descendant, ask it for `visual_line_heads()`, and pick the entry
-/// whose y matches `target_y`. The descendant's heads already include
-/// inline-fragment offsets (Text inline path) or the descendant's own
-/// `layout_position` (Text block path / `TextAreaTextRun`), so the
-/// returned position is screen-space.
+/// `target_y`. The heads of its text already include inline-fragment
+/// offsets (Text inline path) or its own `layout_position` (Text block
+/// path), so the returned position is screen-space.
 fn projection_lower_fragment_head(
     arena: &NodeArena,
     root_key: NodeKey,
     target_y: f32,
 ) -> Option<(f32, f32, f32)> {
-    let heads = collect_projection_visual_line_heads(arena, root_key);
-    heads
+    with_projection_text(arena, root_key, |text| text.visual_line_heads())?
         .into_iter()
         .min_by(|a, b| {
             (a.1 - target_y)
@@ -962,135 +931,44 @@ fn projection_lower_fragment_head(
         .filter(|head| (head.1 - target_y).abs() < head.2)
 }
 
-fn collect_projection_visual_line_heads(
+fn with_projection_text<R>(
     arena: &NodeArena,
-    root_key: NodeKey,
-) -> Vec<(f32, f32, f32)> {
-    fn extract(arena: &NodeArena, key: NodeKey) -> Option<Vec<(f32, f32, f32)>> {
-        arena
-            .with_element_taken_ref(key, |el, _| {
-                if let Some(text) = el.as_any().downcast_ref::<Text>() {
-                    return Some(text.visual_line_heads());
-                }
-                None
-            })
-            .flatten()
-    }
-
-    if let Some(heads) = extract(arena, root_key)
-        && !heads.is_empty()
-    {
-        return heads;
-    }
-    let mut stack: Vec<NodeKey> = arena.children_of(root_key).into_iter().rev().collect();
-    while let Some(key) = stack.pop() {
-        if let Some(heads) = extract(arena, key)
-            && !heads.is_empty()
-        {
-            return heads;
-        }
-        for child in arena.children_of(key).into_iter().rev() {
-            stack.push(child);
-        }
-    }
-    Vec::new()
+    owner: NodeKey,
+    read: impl FnOnce(&Text) -> R,
+) -> Option<R> {
+    arena
+        .with_element_taken_ref(projection_text(arena, owner)?, |el, _| {
+            el.as_any().downcast_ref::<Text>().map(read)
+        })
+        .flatten()
 }
 
 fn glyph_caret_in_projection(
     arena: &NodeArena,
-    root_key: NodeKey,
+    owner: NodeKey,
     local_char: usize,
     affinity: super::caret_map::CaretAffinity,
 ) -> Option<(f32, f32, f32)> {
-    if let Some(found) = query_caret_on(arena, root_key, local_char, affinity) {
-        return Some(found);
-    }
-    let mut stack: Vec<NodeKey> = arena.children_of(root_key).into_iter().rev().collect();
-    while let Some(key) = stack.pop() {
-        if let Some(found) = query_caret_on(arena, key, local_char, affinity) {
-            return Some(found);
-        }
-        for child in arena.children_of(key).into_iter().rev() {
-            stack.push(child);
-        }
-    }
-    None
-}
-
-fn query_caret_on(
-    arena: &NodeArena,
-    key: NodeKey,
-    local_char: usize,
-    affinity: super::caret_map::CaretAffinity,
-) -> Option<(f32, f32, f32)> {
-    arena
-        .with_element_taken_ref(key, |el, _| {
-            if let Some(text) = el.as_any().downcast_ref::<Text>() {
-                let visible = text.content().chars().count();
-                let local = local_char.min(visible);
-                return text.local_char_to_screen_position_with_affinity(
-                    local,
-                    affinity == super::caret_map::CaretAffinity::Upstream,
-                );
-            }
-            None
-        })
-        .flatten()
-}
-
-/// The Text a projection renders, which shows the selection and the
-/// preedit inside it. A projection may wrap it in elements, as a badge
-/// does; with no Text, or several, neither shows.
-fn projection_text(arena: &NodeArena, projection_owner: NodeKey) -> Option<NodeKey> {
-    let mut found = None;
-    let mut stack = arena.children_of(projection_owner);
-    while let Some(key) = stack.pop() {
-        if arena.get(key)?.element.as_any().is::<Text>() && found.replace(key).is_some() {
-            return None;
-        }
-        stack.extend(arena.children_of(key));
-    }
-    found
+    with_projection_text(arena, owner, |text| {
+        let visible = text.content().chars().count();
+        text.local_char_to_screen_position_with_affinity(
+            local_char.min(visible),
+            affinity == super::caret_map::CaretAffinity::Upstream,
+        )
+    })
+    .flatten()
 }
 
 fn glyph_selection_rects_in_projection(
     arena: &NodeArena,
-    root_key: NodeKey,
+    owner: NodeKey,
     local_start: usize,
     local_end: usize,
 ) -> Option<Vec<Rect>> {
-    if let Some(found) = query_selection_on(arena, root_key, local_start, local_end) {
-        return Some(found);
-    }
-    let mut stack: Vec<NodeKey> = arena.children_of(root_key).into_iter().rev().collect();
-    while let Some(key) = stack.pop() {
-        if let Some(found) = query_selection_on(arena, key, local_start, local_end) {
-            return Some(found);
-        }
-        for child in arena.children_of(key).into_iter().rev() {
-            stack.push(child);
-        }
-    }
-    None
-}
-
-fn query_selection_on(
-    arena: &NodeArena,
-    key: NodeKey,
-    local_start: usize,
-    local_end: usize,
-) -> Option<Vec<Rect>> {
-    arena
-        .with_element_taken_ref(key, |el, _| {
-            if let Some(text) = el.as_any().downcast_ref::<Text>() {
-                let visible = text.content().chars().count();
-                let start = local_start.min(visible);
-                let end = local_end.min(visible);
-                return Some(text.local_selection_screen_rects(start, end));
-            }
-            None
-        })
-        .flatten()
+    with_projection_text(arena, owner, |text| {
+        let visible = text.content().chars().count();
+        text.local_selection_screen_rects(local_start.min(visible), local_end.min(visible))
+    })
 }
 
 fn preedit_cursor_char_offset(preedit: &str, cursor: Option<(usize, usize)>) -> usize {

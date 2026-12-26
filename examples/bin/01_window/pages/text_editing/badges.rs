@@ -32,19 +32,17 @@ pub fn Badges() -> RsxNode {
     let radius = theme.radius.sm;
     let show_badges = on_text_area_render(move |text: &mut TextAreaRenderString| {
         for (range, name) in names(text.content()) {
-            let colors = colors.clone();
-            text.range(range, move |_| {
-                rsx! {
-                    <Element style={{
-                        padding: Padding::uniform(Length::Zero).x(Length::px(8.0)),
-                        background: colors.base.clone(),
-                        color: colors.on.clone(),
-                        border_radius: radius,
-                    }}>
-                        <Text>{name}</Text>
-                    </Element>
-                }
-            });
+            let badge = rsx! {
+                <Element style={{
+                    padding: Padding::uniform(Length::Zero).x(Length::px(8.0)),
+                    background: colors.base.clone(),
+                    color: colors.on.clone(),
+                    border_radius: radius,
+                }}>
+                    <Text>{name}</Text>
+                </Element>
+            };
+            text.atom(range, badge);
         }
     });
     rsx! {

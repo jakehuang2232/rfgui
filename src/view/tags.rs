@@ -29,7 +29,7 @@ pub struct Text;
 /// The built-in editable text host tag.
 pub struct TextArea;
 /// Internal host tag emitted by [`TextArea`]'s schema render to wrap
-/// each user projection in the inline child list. Carries the source
+/// each projection and atom in the inline child list. Carries the source
 /// `char_range` for hit-test / caret / IME routing.
 ///
 /// Not intended for direct author use — `<TextArea>` is the only
@@ -743,8 +743,9 @@ pub struct TextAreaPropSchema {
     /// Told where the text is after it scrolled, at most once a frame.
     pub on_scroll: Option<crate::ui::ScrollHandler>,
     pub on_focus: Option<TextAreaFocusHandlerProp>,
-    /// Projects content ranges as RSX built from host tags only; see
-    /// `TextAreaRenderString::range`.
+    /// Tells how parts of the text are shown: `TextAreaRenderString::range`
+    /// gives the text a look, and `TextAreaRenderString::atom` shows a node
+    /// built from host tags in place of it.
     pub on_render: Option<TextAreaRenderHandlerProp>,
     pub on_blur: Option<BlurHandlerProp>,
     pub on_change: Option<TextChangeHandlerProp>,

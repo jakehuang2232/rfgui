@@ -72,40 +72,21 @@ fn projection_badges_do_not_overlap_following_text_runs() {
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
         let ranges = [(69..81), (91..102)];
         for range in ranges {
-            let slice: String = content
-                .chars()
-                .skip(range.start)
-                .take(range.len())
-                .collect();
-            render.range(range.clone(), move |_node| {
-                let slice = slice.clone();
-                crate::ui::RsxNode::tagged(
-                    "Element",
-                    crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop(
-                    "style",
-                    crate::view::ElementStylePropSchema {
-                        padding: Some(
-                            crate::style::Padding::uniform(crate::style::Length::px(0.0))
-                                .x(crate::style::Length::px(20.0)),
-                        ),
-                        font_size: Some(crate::style::FontSize::Px(24.0)),
-                        border: Some(crate::style::Border::uniform(
-                            crate::style::Length::px(1.0),
-                            &crate::style::Color::hex("#42566f"),
-                        )),
-                        ..Default::default()
-                    },
-                )
-                .with_child(
-                    crate::ui::RsxNode::tagged(
-                        "Text",
-                        crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(crate::ui::RsxNode::text(slice)),
-                )
-            });
+            render.range(range.clone()).style(
+                crate::view::ElementStylePropSchema {
+                    padding: Some(
+                        crate::style::Padding::uniform(crate::style::Length::px(0.0))
+                            .x(crate::style::Length::px(20.0)),
+                    ),
+                    font_size: Some(crate::style::FontSize::Px(24.0)),
+                    border: Some(crate::style::Border::uniform(
+                        crate::style::Length::px(1.0),
+                        &crate::style::Color::hex("#42566f"),
+                    )),
+                    ..Default::default()
+                }
+                .to_style(),
+            );
         }
     }));
 
@@ -220,40 +201,21 @@ fn text_area_places_projection_tail_line_below_wrapped_rows() {
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
         let ranges = [(69..81), (91..102)];
         for range in ranges {
-            let slice: String = content
-                .chars()
-                .skip(range.start)
-                .take(range.len())
-                .collect();
-            render.range(range.clone(), move |_node| {
-                let slice = slice.clone();
-                crate::ui::RsxNode::tagged(
-                    "Element",
-                    crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop(
-                    "style",
-                    crate::view::ElementStylePropSchema {
-                        padding: Some(
-                            crate::style::Padding::uniform(crate::style::Length::px(0.0))
-                                .x(crate::style::Length::px(20.0)),
-                        ),
-                        font_size: Some(crate::style::FontSize::Px(24.0)),
-                        border: Some(crate::style::Border::uniform(
-                            crate::style::Length::px(1.0),
-                            &crate::style::Color::hex("#42566f"),
-                        )),
-                        ..Default::default()
-                    },
-                )
-                .with_child(
-                    crate::ui::RsxNode::tagged(
-                        "Text",
-                        crate::ui::RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(crate::ui::RsxNode::text(slice)),
-                )
-            });
+            render.range(range.clone()).style(
+                crate::view::ElementStylePropSchema {
+                    padding: Some(
+                        crate::style::Padding::uniform(crate::style::Length::px(0.0))
+                            .x(crate::style::Length::px(20.0)),
+                    ),
+                    font_size: Some(crate::style::FontSize::Px(24.0)),
+                    border: Some(crate::style::Border::uniform(
+                        crate::style::Length::px(1.0),
+                        &crate::style::Color::hex("#42566f"),
+                    )),
+                    ..Default::default()
+                }
+                .to_style(),
+            );
         }
     }));
 

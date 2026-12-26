@@ -8,6 +8,8 @@
 //! min/max bug) is honored — none of the ops collapse the anchor/focus pair
 //! before clearing.
 
+use std::ops::Range;
+
 use crate::platform::word_segmenter::word_segmenter;
 use crate::ui::{EventMeta, TextChangeCause, TextChangeEvent};
 use crate::view::base_component::DirtyFlags;
@@ -108,6 +110,15 @@ impl TextArea {
         }
     }
 
+    /// An atom is a step of its own to undo.
+    fn delete_chars(&mut self, range: Range<usize>, kind: EditKind) {
+        let kind = match self.holds_atom(&range) {
+            true => EditKind::Single,
+            false => kind,
+        };
+        self.replace_chars(range, "", kind);
+    }
+
     pub(super) fn delete_backspace(&mut self) -> bool {
         if self.delete_selected_text() {
             return true;
@@ -116,7 +127,7 @@ impl TextArea {
             return false;
         }
         let target = self.prev_character_at(self.cursor_char);
-        self.replace_chars(target..self.cursor_char, "", EditKind::DeleteBackward);
+        self.delete_chars(target..self.cursor_char, EditKind::DeleteBackward);
         true
     }
 
@@ -129,7 +140,7 @@ impl TextArea {
             return false;
         }
         let target = self.next_character_at(self.cursor_char);
-        self.replace_chars(self.cursor_char..target, "", EditKind::DeleteForward);
+        self.delete_chars(self.cursor_char..target, EditKind::DeleteForward);
         true
     }
 
@@ -147,7 +158,7 @@ impl TextArea {
         if target >= self.cursor_char {
             return false;
         }
-        self.replace_chars(target..self.cursor_char, "", EditKind::DeleteBackward);
+        self.delete_chars(target..self.cursor_char, EditKind::DeleteBackward);
         true
     }
 
@@ -165,7 +176,7 @@ impl TextArea {
         if target <= self.cursor_char {
             return false;
         }
-        self.replace_chars(self.cursor_char..target, "", EditKind::DeleteForward);
+        self.delete_chars(self.cursor_char..target, EditKind::DeleteForward);
         true
     }
 
@@ -185,6 +196,7 @@ impl TextArea {
             return false;
         }
         self.content = normalized;
+        self.atoms.clear();
         let len = self.content.chars().count();
         self.cursor_char = self.cursor_char.min(len);
         self.clear_selection();
@@ -220,6 +232,7 @@ impl TextArea {
         }
 
         self.content = truncate_to_chars(&self.content, limit);
+        self.atoms.clear();
         self.cursor_char = self.cursor_char.min(limit);
         self.clear_selection();
         self.ime_preedit.clear();

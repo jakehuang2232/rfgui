@@ -16,12 +16,8 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_applies_unified_atomic_place
     text_area.multiline = true;
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(api_host.clone(), |_text_area_node| {
-            projection_chip_node("API_HOST", 88.0)
-        });
-        render.range(user_id.clone(), |_text_area_node| {
-            projection_chip_node("USER_ID", 72.0)
-        });
+        render.atom(api_host.clone(), projection_chip_node("API_HOST", 88.0));
+        render.atom(user_id.clone(), projection_chip_node("USER_ID", 72.0));
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -73,7 +69,7 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_applies_unified_atomic_place
     let projection_segments = package
         .source_segments
         .iter()
-        .filter(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+        .filter(|segment| segment.kind.is_box())
         .cloned()
         .collect::<Vec<_>>();
     assert_eq!(projection_segments.len(), 2);
@@ -127,16 +123,9 @@ fn text_area_inline_ifc_projection_overlay_sources_match_unified_atomic_placemen
     text_area.line_height = 1.25;
     text_area.multiline = true;
     text_area.auto_wrap = true;
-    text_area.cursor_char = api_host.start + 2;
-    text_area.selection_anchor_char = Some(api_host.start + 1);
-    text_area.selection_focus_char = Some(api_host.start + 2);
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(api_host.clone(), |_text_area_node| {
-            projection_chip_node("API_HOST", 88.0)
-        });
-        render.range(user_id.clone(), |_text_area_node| {
-            projection_chip_node("USER_ID", 72.0)
-        });
+        render.atom(api_host.clone(), projection_chip_node("API_HOST", 88.0));
+        render.atom(user_id.clone(), projection_chip_node("USER_ID", 72.0));
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -211,25 +200,6 @@ fn text_area_inline_ifc_projection_overlay_sources_match_unified_atomic_placemen
         overlay_source.backing_byte_range.end
     );
 
-    let selection = arena
-        .with_element_taken_ref(root, |el, arena| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .projection_selection_witness_for_child(projection_key, arena)
-        })
-        .expect("root exists")
-        .expect("projection selection witness should remain available");
-    assert_eq!(selection.local_start, 1);
-    assert_eq!(selection.local_end, 2);
-    assert_eq!(
-        overlay_source.char_range.start + selection.local_start
-            ..overlay_source.char_range.start + selection.local_end,
-        char_range_of(content, "{{API_HOST}}").start + 1
-            ..char_range_of(content, "{{API_HOST}}").start + 2,
-        "projection selection overlay should map through the same TextArea source range as unified IFC"
-    );
-
     let snapshot = arena
         .with_element_taken_ref(projection_key, |child, _| child.box_model_snapshot())
         .expect("projection child snapshot");
@@ -254,9 +224,7 @@ fn text_area_inline_ifc_projection_atomic_placement_honors_vertical_align() {
         text_area.vertical_align = vertical_align;
         text_area.auto_wrap = true;
         text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-            render.range(projection_range.clone(), |_text_area_node| {
-                projection_chip_node("BIG", 88.0)
-            });
+            render.atom(projection_range.clone(), projection_chip_node("BIG", 88.0));
         }));
 
         let mut arena = crate::view::test_support::new_test_arena();
@@ -307,7 +275,7 @@ fn text_area_inline_ifc_projection_atomic_placement_honors_vertical_align() {
         let projection_child = package
             .source_segments
             .iter()
-            .find(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox)
+            .find(|segment| segment.kind.is_box())
             .expect("projection source")
             .child_key;
         let placement_y = package
@@ -366,12 +334,8 @@ fn text_area_inline_ifc_auto_width_projection_keeps_following_text_after_atomic_
     text_area.multiline = true;
     text_area.auto_wrap = true;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(api_host.clone(), |_text_area_node| {
-            auto_projection_chip_node("{{API_HOST}}")
-        });
-        render.range(user_id.clone(), |_text_area_node| {
-            auto_projection_chip_node("{{USER_ID}}")
-        });
+        render.atom(api_host.clone(), auto_projection_chip_node("{{API_HOST}}"));
+        render.atom(user_id.clone(), auto_projection_chip_node("{{USER_ID}}"));
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -423,8 +387,7 @@ fn text_area_inline_ifc_auto_width_projection_keeps_following_text_after_atomic_
         .source_segments
         .iter()
         .find(|segment| {
-            segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionAtomicBox
-                && segment.char_range == char_range_of(content, "{{USER_ID}}")
+            segment.kind.is_box() && segment.char_range == char_range_of(content, "{{USER_ID}}")
         })
         .expect("USER_ID projection segment");
     let following_run = package

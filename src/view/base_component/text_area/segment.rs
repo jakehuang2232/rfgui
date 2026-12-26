@@ -1,9 +1,9 @@
 //! `TextAreaProjectionSegment` — transparent inline-flow host that wraps
-//! a single user projection in a TextArea's inline child list.
+//! a single projection or atom in a TextArea's inline child list.
 //!
 //! Each segment carries the source content `char_range` it covers, used by
-//! TextArea for hit-test, selection, caret, and IME routing. Projection IME
-//! state is supplied to descendants by the stable
+//! TextArea for hit-test, selection, caret, and IME routing. The IME state of
+//! a projection is supplied to its text by the stable
 //! `<Provider<TextAreaImeContext>>` wrapper built in `projection.rs`.
 //!
 //! Layout: forwards measure / place to its children, reporting the
@@ -25,7 +25,7 @@ use super::next_ui_node_id;
 /// Host element backing the `<TextAreaProjectionSegment>` RSX tag.
 ///
 /// `pub(crate)` — emitted exclusively by the `<TextArea>` schema render
-/// when slicing content into Plain / Projection segments. User code
+/// when slicing content into Plain / Projection / Atom segments. User code
 /// should never construct or reference this directly.
 pub(crate) struct TextAreaProjectionSegment {
     char_range: Range<usize>,

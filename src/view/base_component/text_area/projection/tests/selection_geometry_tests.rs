@@ -18,12 +18,8 @@ fn text_area_inline_ifc_selection_rects_follow_unified_text_render() {
     text_area.auto_wrap = true;
     text_area.vertical_align = crate::style::VerticalAlign::Bottom;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(api_host.clone(), |_text_area_node| {
-            auto_projection_chip_node("{{API_HOST}}")
-        });
-        render.range(user_id.clone(), |_text_area_node| {
-            auto_projection_chip_node("{{USER_ID}}")
-        });
+        render.atom(api_host.clone(), auto_projection_chip_node("{{API_HOST}}"));
+        render.atom(user_id.clone(), auto_projection_chip_node("{{USER_ID}}"));
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();

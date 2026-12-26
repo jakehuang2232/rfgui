@@ -117,7 +117,7 @@ impl TextArea {
         let before = &self.content[..end];
         let paragraph = &before[before.rfind('\n').map_or(0, |at| at + 1)..];
         if paragraph.is_ascii() {
-            return from.saturating_sub(1);
+            return self.before_atom(from.saturating_sub(1));
         }
         // What follows may belong to the last character here, but not start it.
         let start = word_segmenter()
@@ -125,7 +125,7 @@ impl TextArea {
             .into_iter()
             .rfind(|&boundary| boundary < paragraph.len())
             .unwrap_or(0);
-        from - paragraph[start..].chars().count()
+        self.before_atom(from - paragraph[start..].chars().count())
     }
 
     /// Where what is seen as one character ends, after `from`.
@@ -133,14 +133,14 @@ impl TextArea {
         let rest = &self.content[byte_index_at_char(&self.content, from)..];
         let paragraph = &rest[..rest.find('\n').unwrap_or(rest.len())];
         if paragraph.is_ascii() {
-            return (from + 1).min(self.content_char_len());
+            return self.after_atom((from + 1).min(self.content_char_len()));
         }
         let end = word_segmenter()
             .grapheme_boundaries_byte_indices(paragraph)
             .into_iter()
             .find(|&boundary| boundary > 0)
             .unwrap_or(paragraph.len());
-        from + paragraph[..end].chars().count()
+        self.after_atom(from + paragraph[..end].chars().count())
     }
 
     /// macOS Option+Left target: nearest word START strictly before
@@ -149,17 +149,21 @@ impl TextArea {
     /// is available for the target, `rfgui-segmenter` falls back to its
     /// Unicode rule based implementation.
     pub(super) fn prev_word_boundary_at(&self, from: usize) -> usize {
-        prev_word_boundary(&self.content, word_segmenter(), from)
+        self.before_atom(prev_word_boundary(&self.content, word_segmenter(), from))
     }
 
     pub(super) fn next_word_boundary_at(&self, from: usize) -> usize {
-        next_word_boundary(&self.content, word_segmenter(), from)
+        self.after_atom(next_word_boundary(&self.content, word_segmenter(), from))
     }
 
     /// The word that holds the char at `at`, or the blanks between two words.
-    /// It never goes past the end of the line of text.
+    /// It never goes past the end of the line of text. An atom is a word.
     pub(super) fn word_range_at(&self, at: usize) -> Range<usize> {
         let at = self.clamp_char(at);
+        let next_atom = self.atoms.partition_point(|atom| atom.end <= at);
+        if let Some(atom) = self.atoms.get(next_atom).filter(|atom| atom.contains(&at)) {
+            return atom.clone();
+        }
         let byte = byte_index_at_char(&self.content, at);
         let (before, after) = self.content.split_at(byte);
         let start = before.rfind('\n').map_or(0, |newline| newline + 1);
@@ -185,7 +189,13 @@ impl TextArea {
             }
         }
         let first = at - paragraph[bounds[from]..byte - start].chars().count();
-        first..first + paragraph[bounds[from]..bounds[to]].chars().count()
+        let last = first + paragraph[bounds[from]..bounds[to]].chars().count();
+        // The word ends where an atom next to it starts.
+        let from = next_atom
+            .checked_sub(1)
+            .map_or(first, |index| self.atoms[index].end);
+        let to = self.atoms.get(next_atom).map_or(last, |atom| atom.start);
+        first.max(from)..last.min(to)
     }
 
     pub(super) fn move_cursor_word_left(&mut self) -> bool {
@@ -315,6 +325,7 @@ impl TextArea {
         let len = self.content_char_len();
         let anchor = anchor.min(len);
         let focus = focus.min(len);
+        let (anchor, focus) = self.selection_around_atoms(anchor, focus);
         self.selection_anchor_char = Some(anchor);
         self.selection_focus_char = Some(focus);
         self.cursor_char = focus;

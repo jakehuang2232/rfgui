@@ -26,17 +26,13 @@ fn projected_area(
     area.on_render_handler = Some(crate::ui::on_text_area_render(|render| {
         for token in ["{{API_HOST}}", "{{USER_ID}}"] {
             let start = CONTENT.find(token).unwrap();
-            render.range(start..start + token.len(), move |_| {
-                crate::ui::rsx! {
-                    <crate::view::Element style={{
-                        font_size: FontSize::Px(24.0),
-                        padding: Padding::uniform(Length::px(0.0)).x(Length::px(20.0)),
-                        border: Border::uniform(Length::px(1.0), &Color::hex("#42566f")),
-                    }}>
-                        <crate::view::Text>{token}</crate::view::Text>
-                    </crate::view::Element>
-                }
-            });
+            render
+                .range(start..start + token.len())
+                .style(crate::style! {
+                    font_size: FontSize::Px(24.0),
+                    padding: Padding::uniform(Length::px(0.0)).x(Length::px(20.0)),
+                    border: Border::uniform(Length::px(1.0), &Color::hex("#42566f")),
+                });
         }
     }));
     let mut arena = new_test_arena();

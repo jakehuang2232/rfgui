@@ -59,10 +59,7 @@ fn text_area_v2_cursor_style_cascades_to_projection_text() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(2..12, |_text_area_node| {
-                        host_element_node()
-                            .with_child(host_text_node().with_child(RsxNode::text("/v1/users/")))
-                    });
+                    render.range(2..12).style(crate::style! {});
                 },
             ),
         );
@@ -98,14 +95,8 @@ fn text_area_v2_plain_run_between_projections_hit_tests_as_text_cursor() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(0..12, |_text_area_node| {
-                        host_element_node()
-                            .with_child(host_text_node().with_child(RsxNode::text("{{API_HOST}}")))
-                    });
-                    render.range(22..33, |_text_area_node| {
-                        host_element_node()
-                            .with_child(host_text_node().with_child(RsxNode::text("{{USER_ID}}")))
-                    });
+                    render.range(0..12).style(crate::style! {});
+                    render.range(22..33).style(crate::style! {});
                 },
             ),
         );
@@ -144,10 +135,7 @@ fn text_area_v2_projection_applies_on_first_measure() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(2..5, |_text_area_node| {
-                        host_element_node()
-                            .with_child(host_text_node().with_child(RsxNode::text("XYZ")))
-                    });
+                    render.range(2..5).style(crate::style! {});
                 },
             ),
         );

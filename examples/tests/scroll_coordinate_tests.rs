@@ -747,13 +747,9 @@ fn long_text(node: &NodeRef, offset: Option<f32>) -> RsxNode {
     let content: String = (0..TEXT_LINES).map(|i| format!("line {i:02}\n")).collect();
     let chips = on_text_area_render(|render: &mut TextAreaRenderString| {
         for line in (0..TEXT_LINES).step_by(3) {
-            render.range(line * 8 + 5..line * 8 + 7, |_| {
-                rsx! {
-                    <Element style={{background: Color::rgb(40,90,160)}}>
-                        <Text>"##"</Text>
-                    </Element>
-                }
-            });
+            render
+                .range(line * 8 + 5..line * 8 + 7)
+                .style(rfgui::style! { background: Color::rgb(40,90,160) });
         }
     });
     let text = rsx! {

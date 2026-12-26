@@ -124,7 +124,7 @@ impl ProjectionFixture {
 fn build_projection_fixture(
     content: &'static str,
     projection_range: std::ops::Range<usize>,
-    inner_text: Option<&'static str>,
+    shows_text: bool,
     projection_style: ElementStylePropSchema,
     max_width: f32,
 ) -> ProjectionFixture {
@@ -134,26 +134,18 @@ fn build_projection_fixture(
     text_area.line_height = 1.25;
     text_area.cursor_char = 0;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        let style = projection_style.clone();
-        let inner = inner_text;
-        render.range(projection_range.clone(), move |_node| {
-            let element = RsxNode::tagged(
+        if shows_text {
+            render
+                .range(projection_range.clone())
+                .style(projection_style.to_style());
+        } else {
+            let icon = RsxNode::tagged(
                 "Element",
                 RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
             )
-            .with_prop("style", style.clone());
-            if let Some(text) = inner {
-                element.with_child(
-                    RsxNode::tagged(
-                        "Text",
-                        RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(RsxNode::text(text)),
-                )
-            } else {
-                element
-            }
-        });
+            .with_prop("style", projection_style.clone());
+            render.atom(projection_range.clone(), icon);
+        }
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();

@@ -17,19 +17,15 @@ fn scene(align: VerticalAlign, wrap: bool) -> (Viewport, NodeKey) {
     area.on_render_handler = Some(crate::ui::on_text_area_render(|render| {
         for token in ["{{API_HOST}}", "{{USER_ID}}"] {
             let start = CONTENT.find(token).unwrap();
-            render.range(start..start + token.len(), move |_| {
-                crate::ui::rsx! {
-                    <crate::view::Element style={{
-                        font_size: FontSize::Px(24.0),
-                        color: Color::rgb(255, 255, 255),
-                        background: Color::rgb(0, 0, 128),
-                        padding: Padding::uniform(Length::px(0.0)).x(Length::px(20.0)),
-                        border: Border::uniform(Length::px(1.0), &Color::rgb(0, 0, 255)),
-                    }}>
-                        <crate::view::Text>{token}</crate::view::Text>
-                    </crate::view::Element>
-                }
-            });
+            render
+                .range(start..start + token.len())
+                .style(crate::style! {
+                    font_size: FontSize::Px(24.0),
+                    color: Color::rgb(255, 255, 255),
+                    background: Color::rgb(0, 0, 128),
+                    padding: Padding::uniform(Length::px(0.0)).x(Length::px(20.0)),
+                    border: Border::uniform(Length::px(1.0), &Color::rgb(0, 0, 255)),
+                });
         }
     }));
     let mut arena = NodeArena::new();

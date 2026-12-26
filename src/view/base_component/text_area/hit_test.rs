@@ -4,10 +4,9 @@
 //!   2. Pick the nearest **stop** by `x` within that line.
 //!   3. Return the stop's **char index**.
 //!
-//! `CaretNavigationMap` already carries every Run / projection child's
-//! caret stops in screen coordinates (Run = real glyph stops, projection
-//! = DFS Text glyph stops, icon-only projection = synthesized fragment
-//! stops). Going through the map keeps caret display, vertical arrows,
+//! `CaretNavigationMap` already carries every child's caret stops in screen
+//! coordinates (Run and projection = the glyph stops of its text, atom = one
+//! stop on each side). Going through the map keeps caret display, vertical arrows,
 //! and pointer hit-test consistent — they all read the same source of
 //! truth.
 //!
@@ -15,10 +14,6 @@
 //! - Empty paragraph Runs (`text=""`, no glyph buffer): contribute one
 //!   synth stop on their own visual line, so a click in that band
 //!   collapses to the empty paragraph's char.
-//! - Wrapped projection fragments: `inline_fragment_rects` → one synth
-//!   line per fragment, char span split across fragments.
-//! - Click in a wrapped-inline fragment gap: nearest-line-by-y rule
-//!   resolves to the fragment above or below, never a stop in the gap.
 
 use crate::view::node_arena::{NodeArena, NodeKey};
 

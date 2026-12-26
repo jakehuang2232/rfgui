@@ -24,7 +24,7 @@ pub use image::*;
 pub(crate) use style_consumer::ComputedStyleConsumer;
 pub use svg::*;
 pub use text::*;
-pub use text_area::{TextArea, TextAreaImeContext, TextAreaRenderProjection, TextAreaRenderString};
+pub use text_area::{TextArea, TextAreaImeContext, TextAreaProjection, TextAreaRenderString};
 
 fn next_ui_node_id() -> u64 {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);

@@ -76,7 +76,7 @@ fn projection_node_key_changes_when_key_mismatches() {
             .downcast_mut::<TextArea>()
             .expect("TextArea root");
         ta.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-            render.range(2..5, |_text_area_node| {
+            render.atom(2..5, {
                 let style = ElementStylePropSchema {
                     width: Some(Length::px(40.0)),
                     height: Some(Length::px(20.0)),
@@ -181,7 +181,8 @@ fn keyed_projection_reorder_preserves_state() {
         let key_b = RsxKey::Local(0xB);
         let key_first = if swapped { key_b } else { key_a };
         let key_second = if swapped { key_a } else { key_b };
-        render.range(1..2, move |_text_area_node| {
+        render.atom(
+            1..2,
             RsxNode::tagged(
                 "Element",
                 RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
@@ -194,9 +195,10 @@ fn keyed_projection_reorder_preserves_state() {
                     height: Some(Length::px(20.0)),
                     ..Default::default()
                 },
-            )
-        });
-        render.range(3..4, move |_text_area_node| {
+            ),
+        );
+        render.atom(
+            3..4,
             RsxNode::tagged(
                 "Element",
                 RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
@@ -209,8 +211,8 @@ fn keyed_projection_reorder_preserves_state() {
                     height: Some(Length::px(20.0)),
                     ..Default::default()
                 },
-            )
-        });
+            ),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();

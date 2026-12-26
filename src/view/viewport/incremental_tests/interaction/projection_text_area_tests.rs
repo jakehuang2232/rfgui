@@ -16,34 +16,14 @@ fn projection_text_area_auto_wrap_toggle_keeps_all_rows_visible() {
     let content = "First line with a long value that can wrap when auto wrap is enabled.{{API_HOST}}/v1/users/{{USER_ID}}/activity/with/a/very/long/path\nTail line";
     let projection_renderer = crate::ui::on_text_area_render(move |render| {
         for range in [69..81, 91..102] {
-            let slice: String = render
-                .content()
-                .chars()
-                .skip(range.start)
-                .take(range.len())
-                .collect();
-            render.range(range, move |_node| {
-                let slice = slice.clone();
-                RsxNode::tagged(
-                    "Element",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-                )
-                .with_prop(
-                    "style",
-                    crate::view::ElementStylePropSchema {
-                        padding: Some(Padding::uniform(Length::px(0.0)).x(Length::px(20.0))),
-                        font_size: Some(crate::style::FontSize::Px(24.0)),
-                        ..Default::default()
-                    },
-                )
-                .with_child(
-                    RsxNode::tagged(
-                        "Text",
-                        RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                    )
-                    .with_child(RsxNode::text(slice)),
-                )
-            });
+            render.range(range).style(
+                crate::view::ElementStylePropSchema {
+                    padding: Some(Padding::uniform(Length::px(0.0)).x(Length::px(20.0))),
+                    font_size: Some(crate::style::FontSize::Px(24.0)),
+                    ..Default::default()
+                }
+                .to_style(),
+            );
         }
     });
     let tree = |wrap: bool| {

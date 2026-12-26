@@ -11,7 +11,9 @@ use crate::style::Length;
 use crate::ui::{RsxKey, RsxNode, RsxTagDescriptor};
 use crate::view::ElementStylePropSchema;
 use crate::view::base_component::text_area::inline_ifc::TextAreaUnifiedIfcSourceKind;
-use crate::view::base_component::text_area::{TextAreaProjectionSegment, TextAreaTextRun};
+use crate::view::base_component::text_area::{
+    TextAreaProjectionSegment, TextAreaRenderString, TextAreaTextRun,
+};
 use crate::view::base_component::{
     DirtyFlags, ElementTrait, LayoutConstraints, LayoutPlacement, Text, TextArea,
 };
@@ -30,25 +32,14 @@ fn fixture_with_caret_in_projection(
     text_area.ime_preedit = ime_preedit.to_string();
     text_area.ime_preedit_cursor = ime_preedit_cursor;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..5, |_text_area_node| {
-            let style = ElementStylePropSchema {
+        render.range(2..5).style(
+            ElementStylePropSchema {
                 width: Some(Length::px(90.0)),
                 height: Some(Length::px(42.0)),
                 ..Default::default()
-            };
-            RsxNode::tagged(
-                "Element",
-                RsxTagDescriptor::for_tag::<crate::view::tags::Element>(),
-            )
-            .with_prop("style", style)
-            .with_child(
-                RsxNode::tagged(
-                    "Text",
-                    RsxTagDescriptor::for_tag::<crate::view::tags::Text>(),
-                )
-                .with_child(RsxNode::text("XYZ")),
-            )
-        });
+            }
+            .to_style(),
+        );
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -276,7 +267,7 @@ fn fixture_with_keyed_projection(content: &str) -> (NodeArena, NodeKey) {
     text_area.font_size = 14.0;
     text_area.line_height = 1.25;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.range(2..5, |_text_area_node| {
+        render.atom(2..5, {
             let style = ElementStylePropSchema {
                 width: Some(Length::px(40.0)),
                 height: Some(Length::px(20.0)),
@@ -334,28 +325,49 @@ fn ProjectionBadge() -> RsxNode {
     RsxNode::text("badge")
 }
 
-#[test]
-fn projection_leaves_out_user_components_and_a_panicking_handler() {
+fn part_ranges(
+    content: &str,
+    handler: impl FnMut(&mut TextAreaRenderString) + 'static,
+) -> Vec<std::ops::Range<usize>> {
     let mut text_area = TextArea::new();
-    text_area.content = "abc".to_string();
-    text_area.on_render_handler = Some(crate::ui::on_text_area_render(|render| {
-        render.range(0..1, |_| crate::ui::rsx! { <ProjectionBadge /> });
-        render.range(1..2, |slice| slice);
-    }));
-    let projections = text_area.collect_normalized_projections();
-    assert_eq!(
-        projections
-            .iter()
-            .map(|p| p.range.clone())
-            .collect::<Vec<_>>(),
-        [1..2]
-    );
+    text_area.content = content.to_string();
+    text_area.on_render_handler = Some(crate::ui::on_text_area_render(handler));
+    let parts = text_area.collect_render_parts();
+    parts.into_iter().map(|part| part.range).collect()
+}
 
-    text_area.on_render_handler = Some(crate::ui::on_text_area_render(|render| {
-        render.range(1..2, |slice| slice);
+#[test]
+fn text_stays_plain_where_a_part_cannot_be_shown() {
+    // A user component would never render.
+    let parts = part_ranges("abc", |render| {
+        render.atom(0..1, crate::ui::rsx! { <ProjectionBadge /> });
+        render.range(1..2).style(style! {});
+        // Nothing sets this one apart.
+        render.range(2..3);
+    });
+    assert_eq!(parts, [1..2]);
+    // Over a line break.
+    let parts = part_ranges("xa\nby", |render| {
+        render.range(1..4).style(style! {});
+        render.atom(1..4, RsxNode::text("tag"));
+    });
+    assert!(parts.is_empty());
+    // Over what was added before, on either side or around it.
+    let parts = part_ranges("abcdefgh", |render| {
+        render.atom(2..5, RsxNode::text("tag"));
+        render.range(4..6).style(style! {});
+        render.atom(0..3, RsxNode::text("tag"));
+        render.range(0..8).style(style! {});
+        render.range(5..6).style(style! {});
+        render.range(0..2).style(style! {});
+    });
+    assert_eq!(parts, [0..2, 2..5, 5..6]);
+
+    let parts = part_ranges("abc", |render| {
+        render.range(1..2).style(style! {});
         panic!("on_render failed");
-    }));
-    assert!(text_area.collect_normalized_projections().is_empty());
+    });
+    assert!(parts.is_empty());
 }
 
 mod atomic_placement_tests;

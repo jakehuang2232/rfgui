@@ -46,6 +46,13 @@ pub fn TextEditingPage() -> RsxNode {
                 <Code text="on_render" />
                 " can show parts of the text as elements. It is handed the text and names the ranges to replace. Here every name between double braces becomes a badge. It is still text: put the caret next to one and delete it, or type a new one."
             </Paragraph>
+            <Paragraph>
+                "These use "
+                <Code text="atom" />
+                ", which makes a range count as one character: the caret steps over it and deleting takes all of it. To keep the text and only give it another look, such as a colored word that can be clicked, use "
+                <Code text="range" />
+                ". The caret goes through that as through any text."
+            </Paragraph>
             <Badges />
         </Section>
         <Section title="Things to watch for">

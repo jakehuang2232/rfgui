@@ -279,15 +279,16 @@ fn node_ref_binds_and_rebinds_inside_text_area_projection() {
     let tree = |node_ref: NodeRef| {
         let renderer = crate::ui::on_text_area_render(move |render| {
             let node_ref = node_ref.clone();
-            render.range(2..5, move |_node| {
+            render.atom(
+                2..5,
                 HostElement::host_node(
                     crate::view::ElementPropSchema {
                         node_ref: Some(node_ref.clone()),
                         ..Default::default()
                     },
                     vec![RsxNode::text("XYZ")],
-                )
-            });
+                ),
+            );
         });
         rsx! { <HostTextArea content={"abXYZcd"} on_render={renderer} /> }
     };

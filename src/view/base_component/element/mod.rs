@@ -5999,6 +5999,7 @@ impl Element {
         InlineIfcElementDecorationPackageSource::new(source, insets, style)
     }
 
+    #[cfg(test)]
     pub(crate) fn inline_fragment_rects(&self) -> &[Rect] {
         self.inline_span.paint_fragments.as_slice()
     }

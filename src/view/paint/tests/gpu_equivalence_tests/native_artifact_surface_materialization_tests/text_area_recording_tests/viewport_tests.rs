@@ -64,7 +64,8 @@ fn run_frames() -> Result<(), String> {
                     let text = node.element.as_any().downcast_ref::<TextArea>().unwrap();
                     let (x, y, height) = text.caret_screen_position(viewport.node_arena()).unwrap();
                     assert!(height > 4.0);
-                    [x, y + height * 0.5]
+                    // Above the letter after it, as in `fixture`.
+                    [x, y + height * 0.5 - if case == 3 { 6.0 } else { 0.0 }]
                 };
                 // Colors and rectangle coverage still come from the same
                 // independent oracle; no recorded op/readback supplies them.
