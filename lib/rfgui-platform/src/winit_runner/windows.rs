@@ -331,6 +331,14 @@ impl ApplicationHandler for WindowGroup {
         self.leave(event_loop, id);
     }
 
+    // An open menu keeps winit from getting to `about_to_wait`.
+    #[cfg(windows)]
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: ()) {
+        if super::menu::is_open() {
+            self.about_to_wait(event_loop);
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.suspended {
             return;

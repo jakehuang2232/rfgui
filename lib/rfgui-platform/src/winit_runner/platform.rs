@@ -2,12 +2,12 @@
 use super::*;
 use crate::winit_screens::Plane;
 use rfgui::app::{AppConfig, WindowRef, WindowTheme};
-#[cfg(windows)]
-use rfgui::platform::PendingDrag;
 use rfgui::platform::{
     AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard, OpenTarget,
     Platform, PlatformInfo, WindowCommand,
 };
+#[cfg(windows)]
+use rfgui::platform::{ContextMenuRequest, PendingDrag};
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +38,8 @@ pub struct WinitPlatform {
     /// To carry on once the event is over.
     #[cfg(windows)]
     pub(super) drag: Option<PendingDrag>,
+    #[cfg(windows)]
+    pub(super) menu_picked: super::menu::Picked,
 }
 
 #[cfg(windows)]
@@ -101,6 +103,8 @@ impl WinitPlatform {
             resized: None,
             #[cfg(windows)]
             drag: None,
+            #[cfg(windows)]
+            menu_picked: Default::default(),
         };
         settings::refresh(&this.info, this.waker(), true);
         this.look_at_screens();
@@ -314,6 +318,12 @@ impl Platform for WinitPlatform {
 
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
         super::dialog::show(&self.window, dialog, reply);
+    }
+
+    #[cfg(windows)]
+    fn show_context_menu(&mut self, menu: &ContextMenuRequest) -> bool {
+        let (picked, wake) = (self.menu_picked.clone(), self.wake.clone());
+        super::menu::show(&self.window, menu, picked, wake)
     }
 
     #[cfg(windows)]

@@ -205,7 +205,7 @@ impl Page {
             Self::Inputs => {
                 "Buttons, toggles, checkboxes, radio buttons, switches, selects, sliders, text and number fields."
             }
-            Self::Feedback => "Tooltips, alerts, snackbars, progress and dialogs.",
+            Self::Feedback => "Tooltips, alerts, snackbars, progress, dialogs and context menus.",
             Self::Containers => "Windows, tabs, accordions, tables and tree views.",
             Self::Transform => "Elements moved, turned and scaled as they are drawn.",
             Self::Transitions => "A change of style that takes its time.",

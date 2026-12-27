@@ -131,6 +131,9 @@ impl Viewport {
         for request in requests.file_dialogs {
             self.show_file_dialog_request(request);
         }
+        if let Some(request) = requests.context_menu {
+            self.open_context_menu(request);
+        }
         taken
     }
 

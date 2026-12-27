@@ -1,13 +1,15 @@
-use crate::{ContextMenu, MenuBar};
-use rfgui::app::{App, AppContext, AppEvent};
-use rfgui::platform::{
+use super::MenuBar;
+use crate::app::{App, AppContext, AppEvent};
+use crate::platform::{
     Key, Modifiers, PlatformKeyEvent, PlatformPointerButton, PlatformPointerEvent,
     PlatformPointerEventKind as Kind, PointerType, RecordingPlatform, WindowCommand,
 };
-use rfgui::style::{Layout, Length, Padding};
-use rfgui::time::Instant;
-use rfgui::ui::{AriaRole, Binding, Menu, MenuItem, RsxNode, Shortcut, StandardItem, rsx};
-use rfgui::view::{Element, SemanticAction, TextArea, Viewport};
+use crate::style::{Layout, Length, Padding};
+use crate::time::Instant;
+use crate::ui::{
+    AriaRole, Binding, ContextMenuEvent, Menu, MenuItem, RsxNode, Shortcut, StandardItem, rsx,
+};
+use crate::view::{Element, SemanticAction, TextArea, Viewport};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -49,12 +51,17 @@ impl App for Page {
         rsx! {
             <Element style={{ layout: Layout::flow().column().no_wrap() }}>
                 <MenuBar style={{ height: Length::px(30.) }}/>
-                <ContextMenu style={{ width: Length::percent(100.) }}>
-                    <TextArea binding={self.text.clone()} multiline={false}/>
-                </ContextMenu>
-                <ContextMenu menu={menu} style={{ padding: Padding::uniform(Length::px(20.)) }}>
+                <TextArea
+                    binding={self.text.clone()}
+                    multiline={false}
+                    style={{ width: Length::percent(100.) }}
+                />
+                <Element
+                    on_context_menu={move |event: &mut ContextMenuEvent| event.show_menu(menu.clone())}
+                    style={{ padding: Padding::uniform(Length::px(20.)) }}
+                >
                     <Element style={{ width: Length::px(360.), height: Length::px(200.) }}/>
-                </ContextMenu>
+                </Element>
             </Element>
         }
     }
@@ -268,11 +275,11 @@ fn a_context_menu_stays_in_the_window_and_waits_before_it_leaves_a_submenu() {
     assert_eq!(page.menus(), "File Edit | Rename *More | Hide");
     page.over("Hide");
     std::thread::sleep(Duration::from_millis(160));
-    rfgui::ui::run_due_timers(Instant::now());
+    crate::ui::run_due_timers(Instant::now());
     assert_eq!(page.menus(), "File Edit | Rename More | *Hide");
     page.over("Rename");
     std::thread::sleep(Duration::from_millis(160));
-    rfgui::ui::run_due_timers(Instant::now());
+    crate::ui::run_due_timers(Instant::now());
     assert_eq!(page.menus(), "File Edit | *Rename More");
     // Assistive technology can pick as well.
     let tree = page.view.semantic_tree();
@@ -300,4 +307,56 @@ fn menus_close_when_the_window_loses_the_focus() {
     assert_eq!(page.menus(), "File Edit");
     page.view.dispatch_app_event(&AppEvent::HostFocus(true));
     assert_eq!(page.menus(), "File Edit");
+}
+
+/// Two boxes in each other, the inner one modal and with a menu that may be
+/// empty.
+struct Nested(Log, bool);
+
+impl App for Nested {
+    fn build(&mut self, _: &mut AppContext<'_>) -> RsxNode {
+        let menu = |label: &'static str| {
+            let log = self.0.clone();
+            let item = MenuItem::new(label).on_select(move |_| log.borrow_mut().push(label));
+            let menu = Menu::new().item(item);
+            move |event: &mut ContextMenuEvent| event.show_menu(menu.clone())
+        };
+        let (outer, inner, empty) = (menu("Outer"), menu("Inner"), self.1);
+        let inner = move |event: &mut ContextMenuEvent| {
+            if empty {
+                event.show_menu(Menu::new());
+            } else {
+                inner(event);
+            }
+        };
+        rsx! {
+            <Element on_context_menu={outer}>
+                <Element modal={!empty} on_context_menu={inner}>
+                    <Element style={{ width: Length::px(200.), height: Length::px(100.) }}/>
+                </Element>
+            </Element>
+        }
+    }
+}
+
+#[test]
+fn the_innermost_menu_shows_even_above_a_modal() {
+    for (empty, label) in [(true, "Outer"), (false, "Inner")] {
+        let mut view = Viewport::with_platform(RecordingPlatform::default());
+        view.set_size(400, 300);
+        let log = Log::default();
+        view.set_app(Box::new(Nested(log.clone(), empty)));
+        let text = Binding::new(String::new());
+        let mut page = Fixture { view, log, text };
+        page.frame();
+        page.click(RIGHT, (20., 20.));
+        assert_eq!(page.menus(), format!("| {label}"));
+        let item = page.center(label);
+        page.click(LEFT, item);
+        assert_eq!(page.log.take(), [label]);
+        assert_eq!(page.menus(), "");
+        page.click(RIGHT, (20., 20.));
+        page.keys(&[Key::ArrowDown, Key::Enter]);
+        assert_eq!(page.log.take(), [label]);
+    }
 }

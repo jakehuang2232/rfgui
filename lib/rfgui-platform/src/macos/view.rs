@@ -27,8 +27,8 @@ use objc2_foundation::{
 };
 use rfgui::app::WindowTheme;
 use rfgui::platform::{
-    Key, Modifiers, PendingDrag, PlatformDrag, PlatformGesture, PlatformGestureEvent,
-    PlatformImePreedit, PlatformIncomingDrag, PlatformInfo, PlatformKeyEvent,
+    ContextMenuRequest, Key, Modifiers, PendingDrag, PlatformDrag, PlatformGesture,
+    PlatformGestureEvent, PlatformImePreedit, PlatformIncomingDrag, PlatformInfo, PlatformKeyEvent,
     PlatformPointerButton, PlatformWheelEvent, WheelDeltaMode, WheelPhase,
 };
 use rfgui::style::Color;
@@ -59,8 +59,12 @@ pub(super) struct ViewState {
     /// offers a press as a shortcut first, and then again as a key.
     offered: RefCell<Option<(Retained<NSEvent>, bool)>>,
     menu: RefCell<Option<(Menu, DefaultShortcut)>>,
+    /// To open once the event is over.
+    context_menu: RefCell<Option<ContextMenuRequest>>,
     /// The left button went down with Ctrl, which makes it the right one.
     ctrl_click: Cell<bool>,
+    /// The host was told of a press of the right button, but not of its end.
+    right_down: Cell<bool>,
     /// Dragged over the view from another app.
     incoming: RefCell<Option<DataTransfer>>,
     /// The press that a move of the window starts from.
@@ -323,6 +327,41 @@ define_class!(
         #[unsafe(method(pickMenuItem:))]
         fn pick_menu_item(&self, item: &NSMenuItem) {
             self.push(HostEvent::MenuPicked(item.tag() as usize));
+        }
+
+        #[unsafe(method(pickContextMenuItem:))]
+        fn pick_context_menu_item(&self, item: &NSMenuItem) {
+            self.push(HostEvent::ContextMenuPicked(item.tag() as usize));
+        }
+
+        #[unsafe(method(openContextMenu:))]
+        fn open_context_menu(&self, _: Option<&AnyObject>) {
+            let Some(request) = self.ivars().context_menu.take() else {
+                return;
+            };
+            // Returns once the menu is closed.
+            menu::pop_up(self, &request);
+            self.after_menu();
+        }
+
+        // Ctrl+Return since macOS 15, and assistive technology.
+        #[unsafe(method(showContextMenuForSelection:))]
+        fn show_context_menu_for_selection(&self, _sender: Option<&AnyObject>) {
+            let _hold = self.ivars().queue.hold();
+            for pressed in [true, false] {
+                self.push(HostEvent::Key {
+                    event: PlatformKeyEvent {
+                        key: Key::ContextMenu,
+                        characters: None,
+                        modifiers: Modifiers::empty(),
+                        repeat: false,
+                        is_composing: self.composing(),
+                        pressed,
+                        timestamp: Instant::now(),
+                    },
+                    text: None,
+                });
+            }
         }
 
         #[unsafe(method(undo:))]
@@ -606,7 +645,9 @@ impl RfguiView {
             turn: RefCell::new(None),
             offered: RefCell::default(),
             menu: RefCell::default(),
+            context_menu: RefCell::default(),
             ctrl_click: Cell::new(false),
+            right_down: Cell::new(false),
             incoming: RefCell::default(),
             press: RefCell::default(),
             drop_effect: Cell::new(None),
@@ -820,7 +861,56 @@ impl RfguiView {
             4 => PlatformPointerButton::Forward,
             other => PlatformPointerButton::Other(other as u16),
         };
+        if button == PlatformPointerButton::Right {
+            self.ivars().right_down.set(pressed);
+        }
         self.push(HostEvent::PointerButton { button, pressed });
+    }
+
+    /// A menu blocks until it closes, which the call that asks for it must not.
+    pub(super) fn show_context_menu(&self, request: ContextMenuRequest) {
+        *self.ivars().context_menu.borrow_mut() = Some(request);
+        // SAFETY: the view implements the method, and AppKit keeps the view
+        // until then.
+        unsafe {
+            msg_send![
+                self,
+                performSelector: sel!(openContextMenu:),
+                withObject: None::<&AnyObject>,
+                afterDelay: 0f64,
+            ]
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_context_menu(&self) -> Option<ContextMenuRequest> {
+        self.ivars().context_menu.take()
+    }
+
+    /// The menu kept the end of the press that opened it, and the moves.
+    fn after_menu(&self) {
+        let state = self.ivars();
+        let _hold = state.queue.hold();
+        self.sync_modifiers(NSEvent::modifierFlags_class());
+        if NSEvent::pressedMouseButtons() != 0 {
+            return;
+        }
+        if let Some(window) = self.window() {
+            let point =
+                self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+            self.push(HostEvent::PointerMoved {
+                x: point.x as f32,
+                y: point.y as f32,
+            });
+        }
+        if state.right_down.take() {
+            state.ctrl_click.set(false);
+            self.take_press();
+            self.push(HostEvent::PointerButton {
+                button: PlatformPointerButton::Right,
+                pressed: false,
+            });
+        }
     }
 
     fn sync_modifiers(&self, flags: NSEventModifierFlags) {

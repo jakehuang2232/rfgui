@@ -329,9 +329,26 @@ fn menu_bar(&mut self, _: &mut AppContext<'_>) -> Option<Menu> {
 | macOS | At the top of the screen, switching with the current window. The app menu is always there. Edit is added when the menu has no Copy, and Window when it has no Minimize |
 | Others | Put the component library's `MenuBar` in the title bar. Alt or F10 opens it, the arrow keys move and Esc closes. On macOS this component shows nothing, so the same UI works everywhere |
 
-For a context menu, wrap the content in the component library's `ContextMenu` and pass the menu as `menu`. Without `menu`, it offers cut, copy, paste and select all on text fields. To handle it yourself, use the element's `on_context_menu`. The right button, the menu key, Shift+F10 and a long touch all trigger it, and so does Ctrl+click on macOS. For now the menu is drawn inside the window, and it opens the other way near an edge. For a complete example, see [menus](../../examples/examples/menus.rs).
+A context menu opens from `on_context_menu` of any element:
+
+```rust,ignore
+<Element on_context_menu={move |event| event.show_menu(file_menu(id))}/>
+```
+
+- The right button, the menu key, Shift+F10 and a long touch all send the event, and so does Ctrl+click on macOS.
+- The innermost element with a menu wins. An empty menu leaves it to the next one outside.
+- Text fields offer cut, copy, paste and select all by themselves. A handler that shows another menu replaces it, and `event.meta.prevent_default()` keeps it away.
+
+| System | Who shows the context menu |
+| --- | --- |
+| macOS, Windows | The system. It can reach beyond the window |
+| Linux, browsers | The engine, inside the window. It follows the light or dark setting of the system, and opens the other way near an edge |
+
+For a complete example, see [menus](../../examples/examples/menus.rs).
 
 If the host shows the menu bar itself, set `PlatformInfo::shows_menu_bar` to `true` and take the menu in `set_menu_bar`. Pass each key to `dispatch_app_key` first, and let the system menu have it only if it was not used. When the user picks an item, call `dispatch_app_menu`, or `dispatch_app_standard_item` for a standard item that the host added itself. When a menu opens, use `menu_item_enabled` and `standard_item_enabled` to decide what to gray out.
+
+If the host shows context menus itself, return `true` from `show_context_menu`. The items that have no effect are grayed out already. When the user picks an item, call `dispatch_app_context_menu` with its place in `Menu::items`. When the menu closes without one, there is nothing to report. A system menu usually blocks until it closes, so open it after the call into the viewport has returned. If menus open with the press of the button on this system, return `true` from `context_menu_on_press`, and report the release that the menu kept for itself.
 
 ### File dialogs
 

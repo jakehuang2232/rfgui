@@ -11,8 +11,8 @@ use super::window::MacWindow;
 use objc2_core_foundation::CFRunLoop;
 use rfgui::app::{App, AppConfig, WindowRef};
 use rfgui::platform::{
-    AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget, PendingDrag,
-    Platform, PlatformInfo, WindowCommand,
+    AssetLoader, Clipboard, ContextMenuRequest, FileDialog, FileDialogReply, ImeCommand,
+    OpenTarget, PendingDrag, Platform, PlatformInfo, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::{DefaultShortcut, Menu};
@@ -139,6 +139,15 @@ impl Platform for PlatformMacOS {
 
     fn set_menu_bar(&mut self, menu: &Menu, keys: &DefaultShortcut) {
         menu::set(self.window.view(), menu, keys);
+    }
+
+    fn show_context_menu(&mut self, menu: &ContextMenuRequest) -> bool {
+        self.window.view().show_context_menu(menu.clone());
+        true
+    }
+
+    fn context_menu_on_press(&self) -> bool {
+        true
     }
 
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {

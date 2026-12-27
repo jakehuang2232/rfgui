@@ -1,6 +1,6 @@
 //! What is open and highlighted, and how the keys change that.
-use rfgui::platform::Key;
-use rfgui::ui::{
+use crate::platform::Key;
+use crate::ui::{
     Binding, EventMeta, EventViewport, KeyDownEvent, Menu, MenuEntry, MenuItem, Modifiers, NodeRef,
     StandardItem, use_node_ref, use_state, use_timeout, use_viewport, use_viewport_pointer_down,
 };
@@ -36,9 +36,10 @@ pub(super) struct Control {
     pub bar: bool,
 }
 
-pub(super) fn use_control(bar: bool) -> Control {
+/// `opened` is what shows from the start.
+pub(super) fn use_control(bar: bool, opened: Option<Opened>) -> Control {
     let control = Control {
-        opened: use_state(|| None).binding(),
+        opened: use_state(|| opened).binding(),
         waiting: use_state(|| None).binding(),
         inside: use_state(Inside::default).get(),
         keys: use_node_ref(),
@@ -76,7 +77,7 @@ impl Control {
         self.opened.set(Some(Opened {
             path,
             idle: Rc::new(idle),
-            focused: use_viewport_focus(),
+            focused: use_viewport().is_focused(),
         }));
         self.keys.capture_keyboard();
     }
@@ -85,6 +86,9 @@ impl Control {
         self.waiting.set(None);
         self.opened.set(None);
         self.keys.release_keyboard();
+        if !self.bar {
+            use_viewport().close_context_menu();
+        }
     }
 
     /// Call for each press on the menu.
@@ -256,10 +260,6 @@ impl Control {
         }
         path
     }
-}
-
-fn use_viewport_focus() -> bool {
-    use_viewport().is_focused()
 }
 
 /// The menu that the last level of `path` highlights an entry of.

@@ -4,10 +4,12 @@ use super::input::PointerSample;
 use super::undo::{OwnHistories, history_for};
 use super::*;
 use crate::app::WindowMode;
-use crate::platform::{FileDialogReply, FileDialogRequest, Key, PlatformContact, WindowCommand};
+use crate::platform::{
+    ContextMenuRequest, FileDialogReply, FileDialogRequest, Key, PlatformContact, WindowCommand,
+};
 use crate::ui::{
-    ContextMenuEvent, FocusReason, Menu, MenuEvent, MenuItem, MenuPick, SemanticText, StandardItem,
-    UndoDirection,
+    ContextMenuEvent, FocusReason, Menu, MenuEvent, MenuItem, MenuPick, OpenContextMenu,
+    SemanticText, StandardItem, UndoDirection,
 };
 use crate::view::node_arena::NodeArena;
 
@@ -201,6 +203,36 @@ impl Viewport {
         self.platform.show_file_dialog(request.dialog, reply);
     }
 
+    pub(super) fn request_context_menu(&mut self, mut request: ContextMenuRequest) {
+        let has_effect = |item| self.standard_item_enabled(item);
+        request.menu = request.menu.disable_idle(&has_effect);
+        self.pending_platform_requests.context_menu = Some(request);
+    }
+
+    pub(super) fn open_context_menu(&mut self, request: ContextMenuRequest) {
+        if self.platform.show_context_menu(&request) {
+            self.native_context_menu = Some(request.menu);
+            return;
+        }
+        self.context_menus += 1;
+        let _runtime = self.runtime.enter();
+        let id = self.context_menus;
+        let open = Some(OpenContextMenu { id, request });
+        self.runtime.host_state().context_menu.set(open);
+        self.platform.request_redraw();
+    }
+
+    /// Report the item the user picked in the last context menu that the
+    /// platform took on, by its place in [`Menu::items`].
+    pub fn dispatch_app_context_menu(&mut self, index: usize) {
+        self.begin_host_call();
+        let menu = self.native_context_menu.take().unwrap_or_default();
+        if let Some(item) = menu.items().get(index) {
+            self.pick_menu_item(MenuPick::Item((*item).clone()));
+        }
+        self.flush_platform();
+    }
+
     /// Returns whether a menu opened.
     pub(super) fn send_context_menu(&mut self, target: NodeId, pointer: PointerEventData) -> bool {
         let mut meta = EventMeta::new(target);
@@ -217,6 +249,11 @@ impl Viewport {
                 &mut event,
                 control,
             );
+            if !event.meta.default_prevented()
+                && let Some(menu) = event.text_menu()
+            {
+                event.show_menu(menu);
+            }
         });
         let actions = meta.take_viewport_listener_actions();
         self.queue_listener_actions(actions, FocusReason::Programmatic);

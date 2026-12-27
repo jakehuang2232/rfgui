@@ -1,4 +1,4 @@
-use crate::{ContextMenu, use_theme};
+use crate::use_theme;
 use rfgui::platform::Key;
 use rfgui::style::{Align, Border, Layout, Length, Padding, flex};
 use rfgui::ui::{
@@ -154,22 +154,20 @@ impl RsxComponent<TextFieldProps> for TextField {
                     },
                 }}>
                     {props.start_icon.clone()}
-                    <ContextMenu style={{ flex: flex().grow(1.0).shrink(1.0).basis(Length::Zero), min_width: Length::Zero }}>
-                        <TextArea
-                            node_ref={node_ref}
-                            semantics={semantics}
-                            focus_ring={FocusRing::NONE}
-                            auto_focus={props.auto_focus.unwrap_or(false)}
-                            style={{ width: Length::percent(100.0) }}
-                            multiline={false}
-                            read_only={disabled || props.read_only.unwrap_or(false)}
-                            max_length={props.max_length}
-                            placeholder={props.placeholder.clone()}
-                            binding={binding}
-                            on_change={change}
-                            on_key_down={key_down}
-                        />
-                    </ContextMenu>
+                    <TextArea
+                        node_ref={node_ref}
+                        semantics={semantics}
+                        focus_ring={FocusRing::NONE}
+                        auto_focus={props.auto_focus.unwrap_or(false)}
+                        style={{ flex: flex().grow(1.0).shrink(1.0).basis(Length::Zero), min_width: Length::Zero }}
+                        multiline={false}
+                        read_only={disabled || props.read_only.unwrap_or(false)}
+                        max_length={props.max_length}
+                        placeholder={props.placeholder.clone()}
+                        binding={binding}
+                        on_change={change}
+                        on_key_down={key_down}
+                    />
                     {props.end_icon.clone()}
                 </Element>
                 {below}

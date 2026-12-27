@@ -67,9 +67,6 @@ impl App for Page {
                     });
                     let (x, y) = (event.pointer.viewport_x, event.pointer.viewport_y);
                     log.borrow_mut().push(format!("menu {menu:?} at {x:.0},{y:.0}"));
-                    if menu.is_some() {
-                        event.meta.mark_handled();
-                    }
                 }}
             >
                 <TextArea
@@ -269,6 +266,35 @@ fn the_right_button_and_keys_ask_for_the_menu_of_a_text_field() {
         assert!(page.log()[0].starts_with("menu Some(\"1111\")"));
     }
     assert!(!page.key(Key::F10, Modifiers::empty()));
+}
+
+#[test]
+fn the_platform_shows_the_menu_of_a_text_field_with_the_press() {
+    use PlatformPointerEventKind::*;
+    let mut page = Fixture::new();
+    page.platform().native_context_menus = true;
+    page.click(PlatformPointerButton::Left, 10., 10.);
+    page.view
+        .dispatch_app_standard_item(StandardItem::SelectAll);
+    for kind in [Move { x: 20., y: 10. }, Down(PlatformPointerButton::Right)] {
+        page.view.dispatch_app_pointer(&PlatformPointerEvent {
+            kind,
+            pointer_id: 0,
+            pointer_type: PointerType::Mouse,
+            pressure: 0.,
+        });
+    }
+    assert_eq!(page.log(), ["menu Some(\"1111\") at 20,10"]);
+    let shown = std::mem::take(&mut page.platform().context_menus);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].position, (20., 10.));
+    page.view.dispatch_app_context_menu(0);
+    assert_eq!(page.text.get_committed(), "");
+    // It answers once, and the release opens no other.
+    page.view.dispatch_app_context_menu(3);
+    page.click(PlatformPointerButton::Right, 10., 60.);
+    assert!(page.platform().context_menus.is_empty());
+    assert_eq!(page.log(), ["menu None at 10,60"]);
 }
 
 #[test]

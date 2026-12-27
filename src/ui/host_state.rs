@@ -2,7 +2,7 @@
 //! read it with [`use_platform`] and [`use_viewport`](super::use_viewport).
 use super::state::{RuntimeId, Watched, current_build_depth};
 use crate::app::WindowMode;
-use crate::platform::PlatformInfo;
+use crate::platform::{ContextMenuRequest, PlatformInfo};
 use crate::ui::{DefaultShortcut, Menu};
 use std::cell::{Cell, RefCell};
 
@@ -64,6 +64,21 @@ pub(crate) struct HostState {
     /// The keys to show for commands.
     pub keys: Observed<DefaultShortcut>,
     pub menu_bar: Observed<ShownMenu>,
+    /// The one that the engine draws, while it is open.
+    pub context_menu: Observed<Option<OpenContextMenu>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct OpenContextMenu {
+    /// Tells it from the one that was open before.
+    pub id: u64,
+    pub request: ContextMenuRequest,
+}
+
+impl PartialEq for OpenContextMenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 /// Handlers are new in each build, and do not make it another menu.
@@ -87,6 +102,7 @@ impl Default for HostState {
             window_mode: Observed::new(WindowMode::default()),
             keys: Observed::new(DefaultShortcut::default()),
             menu_bar: Observed::new(ShownMenu::default()),
+            context_menu: Observed::new(None),
         }
     }
 }

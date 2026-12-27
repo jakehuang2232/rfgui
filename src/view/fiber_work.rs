@@ -559,7 +559,7 @@ fn replace_root_descriptors(
 /// How many arena roots a root of the authored tree commits as: a
 /// Fragment's children are flattened into the root list, so an empty one
 /// commits none.
-fn arena_root_count(node: &RsxNode) -> usize {
+pub(crate) fn arena_root_count(node: &RsxNode) -> usize {
     match node {
         RsxNode::Fragment(fragment) => fragment.children.iter().map(arena_root_count).sum(),
         _ => 1,
@@ -606,10 +606,6 @@ impl<'a> RootRuns<'a> {
 
     fn run(&self, root: usize) -> Option<std::ops::Range<usize>> {
         Some(*self.starts.get(root)?..*self.starts.get(root + 1)?)
-    }
-
-    fn one_to_one(&self) -> bool {
-        self.starts.windows(2).all(|run| run[1] - run[0] == 1)
     }
 
     /// The arena root that holds what is at `path` in `root`. `None` when the
@@ -889,15 +885,24 @@ pub fn translate_rooted_patches_all_or_nothing(
             });
             continue;
         }
-        let (root, mut paths) = match &rp.patch {
+        let (root, mut paths) = match &mut rp.patch {
             Patch::ReplaceAllRoots(_) => (roots.first().copied().unwrap_or_default(), None),
             Patch::ReorderRoots(mapping) => {
                 // The permutation moves whole roots, so every root must
-                // hold exactly one arena root.
-                if !runs.one_to_one() || mapping.iter().any(|&index| index >= old_roots.len()) {
+                // hold exactly one arena root. Those at the end that hold
+                // none may stay there, as the place of a context menu does.
+                let mut moved = mapping.len();
+                while moved > 0 && mapping[moved - 1] == moved - 1 && runs.run(moved - 1)?.is_empty()
+                {
+                    moved -= 1;
+                }
+                if !(0..moved).all(|index| runs.run(index).is_some_and(|run| run.len() == 1))
+                    || mapping.iter().any(|&index| index >= old_roots.len())
+                {
                     return None;
                 }
                 permutation = Some(mapping.clone());
+                mapping.truncate(moved);
                 (roots.first().copied().unwrap_or_default(), None)
             }
             _ => {

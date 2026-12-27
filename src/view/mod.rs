@@ -13,6 +13,7 @@ pub(crate) mod image_resource;
 pub(crate) mod inline_formatting_context;
 pub(crate) mod inline_text_pass_adapter;
 pub mod layout;
+mod menu;
 pub mod node_arena;
 pub(crate) mod node_map;
 pub(crate) mod paint;
@@ -41,6 +42,7 @@ pub use fiber_work::{ApplyContext, PropApplyOutcome};
 pub use font_system::register_font_bytes;
 pub use font_system::set_default_font_families;
 pub use font_system::set_emoji_font_family;
+pub use menu::{MenuBar, MenuLook};
 pub use host_element::{
     BuildCtx, HostBuilder, HostElementDescBox, erased_host_builder, host_builder_descriptor,
     host_builder_node, host_builder_of,

@@ -31,6 +31,8 @@ mod dialog;
 mod drag;
 #[cfg(windows)]
 mod drop;
+#[cfg(windows)]
+mod menu;
 mod open;
 mod platform;
 #[cfg(not(windows))]
@@ -281,6 +283,12 @@ impl Runner {
         let Some(viewport) = self.viewport.as_mut() else {
             return;
         };
+        #[cfg(windows)]
+        if let Some(index) = (viewport.platform_mut::<WinitPlatform>())
+            .and_then(|platform| platform.menu_picked.take())
+        {
+            viewport.dispatch_app_context_menu(index);
+        }
         // For whatever was called besides the `dispatch_app_*` methods, and
         // for timers that ran.
         viewport.flush_platform();

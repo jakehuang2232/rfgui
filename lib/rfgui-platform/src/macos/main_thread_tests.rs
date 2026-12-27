@@ -30,8 +30,9 @@ use rfgui::platform::{
 };
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
-    Binding, ClickEvent, DataTransfer, DragEffect, DragLeaveEvent, DragOverEvent, DragPayload,
-    DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut, StandardItem, rsx,
+    Binding, ClickEvent, ContextMenuEvent, DataTransfer, DragEffect, DragLeaveEvent, DragOverEvent,
+    DragPayload, DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut,
+    StandardItem, rsx,
 };
 use rfgui::view::{Element, Image, ImageSource, TextArea};
 use std::cell::{Cell, RefCell};
@@ -182,6 +183,7 @@ pub(crate) fn run() {
         ("window_mode", window_mode),
         ("ctrl_click", ctrl_click),
         ("menu_bar", menu_bar),
+        ("context_menu", context_menu),
         ("keys_before_the_menu_bar", keys_before_the_menu_bar),
         ("file_panels", file_panels),
         ("closing_without_a_title_bar", closing_without_a_title_bar),
@@ -504,6 +506,76 @@ fn menu_bar() {
     assert_eq!(main(), ["", "File", "Edit", "Window"]);
     window.close();
     assert_eq!(main(), ["", "Edit", "Window"]);
+}
+
+struct WithContextMenu(Rc<RefCell<Vec<&'static str>>>);
+
+impl App for WithContextMenu {
+    fn build(&mut self, _ctx: &mut AppContext<'_>) -> RsxNode {
+        let log = self.0.clone();
+        let open = move |event: &mut ContextMenuEvent| {
+            let item = |label, name: &'static str| {
+                let log = log.clone();
+                MenuItem::new(label).on_select(move |_: &mut MenuEvent| log.borrow_mut().push(name))
+            };
+            let label = Menu::new().item(item("Red", "red").checked(true));
+            event.show_menu(
+                Menu::new()
+                    .item(item("Rename", "rename"))
+                    .submenu("Label", label)
+                    .separator()
+                    .item(item("Delete", "delete").enabled(false))
+                    .item(MenuItem::standard(StandardItem::Copy)),
+            );
+        };
+        rsx! {
+            <Element
+                on_context_menu={open}
+                style={{ width: Length::px(100.), height: Length::px(40.) }}
+            />
+        }
+    }
+}
+
+/// Opens with the press. The test asks for the menu itself, which would block
+/// if it showed.
+fn context_menu() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let app = Box::new(WithContextMenu(log.clone()));
+    let window = host::open(mtm, app, &Default::default(), None);
+    let view = window.view();
+    view.focus_changed(true);
+    window.queue().render();
+    let height = view.frame().size.height;
+    let press = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseDown,
+        NSPoint::new(20., height - 10.),
+        NSEventModifierFlags::Control,
+        0.,
+        0,
+        None,
+        0,
+        1,
+        0.,
+    )
+    .expect("a mouse event");
+    view.mouseDown(&press);
+    let request = view.take_context_menu().expect("a menu");
+    assert_eq!(request.position, (20., 10.));
+    let native = menu::context_menu(view, &request.menu);
+    let names = ["Rename", "Label", "-", "Delete", "Copy"];
+    assert_eq!(titles(&native), names);
+    let items = native.itemArray();
+    let enabled: Vec<_> = items.iter().map(|item| item.isEnabled()).collect();
+    // There is nothing to copy.
+    assert_eq!(enabled[..2], [true, true]);
+    assert_eq!(enabled[3..], [false, false]);
+    let label = submenu(&native, "Label");
+    assert_eq!(label.itemAtIndex(0).expect("Red").state(), 1);
+    label.performActionForItemAtIndex(0);
+    assert_eq!(log.take(), ["red"]);
+    window.close();
 }
 
 fn keys_before_the_menu_bar() {

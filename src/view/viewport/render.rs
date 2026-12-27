@@ -1512,6 +1512,10 @@ impl Viewport {
                 self.request_redraw();
             }
         }
+        let menu = (self.scene.context_menu_open)
+            .then(|| self.scene.ui_root_keys.last().copied())
+            .flatten();
+        self.scene.node_arena.set_context_menu(menu);
         // Both commit paths are done; only now can a ref carried by two
         // elements be told apart from one moving between them.
         self.scene.node_arena.report_node_ref_conflicts();
@@ -1680,10 +1684,11 @@ impl Viewport {
             let rsx = self.with_app(|app, ctx| {
                 crate::ui::render_root(|| {
                     menu = app.menu_bar(ctx);
-                    app.build(ctx)
+                    let slot = crate::ui::rsx! { <crate::view::menu::ContextMenuSlot/> };
+                    RsxNode::fragment(vec![app.build(ctx), slot])
                 })
             });
-            self.cached_rsx = Some(rsx);
+            self.cached_rsx = Some(join_roots(rsx));
             self.set_menu_bar(menu.unwrap_or_default());
             self.needs_rebuild = false;
             scene_start = Instant::now();
@@ -1691,6 +1696,8 @@ impl Viewport {
         }
 
         if let Some(rsx) = self.cached_rsx.clone() {
+            self.scene.context_menu_open = (unpack_root_set(&rsx).last())
+                .is_some_and(|slot| matches!(slot, RsxNode::Element(_)));
             let _ = self.render_rsx_at(
                 &rsx,
                 crate::time::Instant::now(),
@@ -1708,9 +1715,8 @@ impl Viewport {
         });
         // A tree that renders nothing, such as one a render panic unmounted,
         // has no layout to wait for.
-        let renders_something = self.cached_rsx.as_ref().is_some_and(
-            |rsx| !matches!(rsx, crate::ui::RsxNode::Fragment(f) if f.children.is_empty()),
-        );
+        let renders_something = (self.cached_rsx.as_ref())
+            .is_some_and(|rsx| crate::view::fiber_work::arena_root_count(rsx) > 0);
         if renders_something && !has_layout_root {
             super::RenderFrameResult::NeedsRetry
         } else {
@@ -2169,6 +2175,18 @@ mod frame_timing_tests;
 mod incremental_layout_tests;
 #[cfg(test)]
 mod paint_isolation_tests;
+
+/// The roots of the app and the place of the context menu, side by side.
+fn join_roots(root: RsxNode) -> RsxNode {
+    let RsxNode::Fragment(fragment) = &root else {
+        return root;
+    };
+    // A panic unmounts both.
+    let [RsxNode::Fragment(app), slot] = &fragment.children[..] else {
+        return root;
+    };
+    RsxNode::fragment(app.children.iter().chain([slot]).cloned().collect())
+}
 
 /// Flatten a Fragment-at-root into its children so multi-root reconcile
 /// sees the same arity as the arena (Fragment root → N arena roots).

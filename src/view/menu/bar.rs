@@ -1,25 +1,26 @@
+use super::MenuLook;
 use super::control::{first_usable, is_usable, item_count, use_control};
 use super::list::{MenuList, Side};
-use crate::use_theme;
-use rfgui::platform::Key;
-use rfgui::style::{Align, Color, ColorLike, Layout, Length, Padding, TextWrap};
-use rfgui::ui::{
+use crate::platform::Key;
+use crate::style::{Align, Color, Layout, Length, Padding, TextWrap};
+use crate::ui::{
     AriaRole, MenuEntry, PointerButton, RsxNode, Semantics, component, on_click, on_key_down,
     on_pointer_down, on_pointer_enter, rsx, use_platform, use_viewport,
 };
-use rfgui::view::{Element, ElementStylePropSchema, Text};
+use crate::view::{Element, ElementStylePropSchema, Text};
 
-/// The menu bar of the app, see [`App::menu_bar`](rfgui::app::App::menu_bar).
+/// The menu bar of the app, see [`App::menu_bar`](crate::app::App::menu_bar).
 /// Shows nothing where the system draws it, as macOS does, so it can always be
-/// there, for example in a [`TitleBar`](crate::TitleBar).
+/// there. Without `look` it follows the light or dark look of the system.
 ///
 /// Alt or F10 moves the keyboard here, the arrows choose and Escape leaves.
 #[component]
-pub fn MenuBar(style: &Option<ElementStylePropSchema>) -> RsxNode {
-    let control = use_control(true);
-    let theme = use_theme().0;
+pub fn MenuBar(look: &Option<MenuLook>, style: &Option<ElementStylePropSchema>) -> RsxNode {
+    let control = use_control(true, None);
     let menu = use_viewport().menu_bar();
-    if use_platform().shows_menu_bar || menu.is_empty() {
+    let platform = use_platform();
+    let look = (look.clone()).unwrap_or_else(|| MenuLook::of(platform.theme));
+    if platform.shows_menu_bar || menu.is_empty() {
         return RsxNode::fragment(vec![]);
     }
     let opened = control.opened.get();
@@ -101,20 +102,16 @@ pub fn MenuBar(style: &Option<ElementStylePropSchema>) -> RsxNode {
                     on_pointer_enter={enter}
                     style={{
                         padding: Padding::new().y(Length::px(4.)).x(Length::px(8.)),
-                        border_radius: theme.radius.sm,
+                        border_radius: look.item_radius,
                         text_wrap: TextWrap::NoWrap,
-                        color: if enabled {
-                            theme.color.text.primary.clone()
-                        } else {
-                            theme.color.text.disabled.clone()
-                        },
+                        color: if enabled { look.text } else { look.disabled_text },
                         background: if highlighted {
-                            theme.component.select.option_hover_background.clone()
+                            look.highlight
                         } else {
-                            Box::new(Color::transparent()) as Box<dyn ColorLike>
+                            Color::transparent()
                         },
                         hover: {
-                            background: theme.component.select.option_hover_background.clone(),
+                            background: look.highlight,
                         },
                     }}
                 >
@@ -122,7 +119,7 @@ pub fn MenuBar(style: &Option<ElementStylePropSchema>) -> RsxNode {
                     {open.map(|(menu, opened)| rsx! {
                         <MenuList
                             menu={menu.clone()} first={item_at} level={1usize} side={Side::Below}
-                            control={control.clone()} opened={opened.clone()}
+                            control={control.clone()} opened={opened.clone()} look={look.clone()}
                         />
                     })}
                 </Element>
@@ -149,7 +146,7 @@ pub fn MenuBar(style: &Option<ElementStylePropSchema>) -> RsxNode {
                 on_key_down={keys}
                 style={{
                     layout: Layout::flex().row().align(Align::Center),
-                    font_size: theme.typography.size.sm,
+                    font_size: look.font_size,
                 }}
             >
                 {titles}

@@ -59,6 +59,8 @@ pub(crate) enum HostEvent {
     },
     /// An item of the app's menu bar, by its place in the menu.
     MenuPicked(usize),
+    /// An item of the last context menu, by its place in the menu.
+    ContextMenuPicked(usize),
     /// An item that every app has.
     StandardItem(StandardItem),
     ImeEnabled,

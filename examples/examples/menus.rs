@@ -2,9 +2,11 @@
 use rfgui::app::{App, AppContext};
 use rfgui::platform::{FileDialog, FileHandle, Key};
 use rfgui::style::{Border, Color, FontSize, Layout, Length, Padding, flex};
-use rfgui::ui::{Binding, Menu, MenuEvent, MenuItem, RsxNode, Shortcut, StandardItem, rsx};
+use rfgui::ui::{
+    Binding, ContextMenuEvent, Menu, MenuEvent, MenuItem, RsxNode, Shortcut, StandardItem, rsx,
+};
 use rfgui::view::{Element, Text, TextArea};
-use rfgui_components::{ContextMenu, MenuBar};
+use rfgui_components::MenuBar;
 use rfgui_platform::AppConfig;
 
 struct Editor {
@@ -123,6 +125,7 @@ impl App for Editor {
     fn build(&mut self, _: &mut AppContext<'_>) -> RsxNode {
         let now = self.current();
         let size = if now.large.get() { 24. } else { 15. };
+        let view = now.view_menu();
         rsx! {
             <Element style={{
                 width: Length::percent(100.),
@@ -132,7 +135,7 @@ impl App for Editor {
                 background: Color::hex("#1D2432"),
             }}>
                 <MenuBar/>
-                <ContextMenu style={{
+                <Element style={{
                     width: Length::percent(100.),
                     flex: flex().grow(1.).basis(Length::px(0.)),
                     layout: Layout::flex().column(),
@@ -147,9 +150,9 @@ impl App for Editor {
                             font_size: FontSize::px(size),
                         }}
                     />
-                </ContextMenu>
-                <ContextMenu
-                    menu={now.view_menu()}
+                </Element>
+                <Element
+                    on_context_menu={move |event: &mut ContextMenuEvent| event.show_menu(view.clone())}
                     style={{
                         width: Length::percent(100.),
                         padding: Padding::uniform(Length::px(8.)),
@@ -157,7 +160,7 @@ impl App for Editor {
                     }}
                 >
                     <Text>{now.status.get()}</Text>
-                </ContextMenu>
+                </Element>
             </Element>
         }
     }

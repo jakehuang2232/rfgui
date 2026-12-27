@@ -1,15 +1,16 @@
+use super::MenuLook;
 use super::control::{Control, Opened, is_usable, item_count};
-use crate::material_symbol::{CheckIcon, ChevronRightIcon};
-use crate::use_theme;
-use rfgui::style::{
-    Align, Anchor, Border, ClipMode, Collision, CollisionBoundary, Color, ColorLike, CrossSize,
-    JustifyContent, Layout, Length, Padding, Position, ScrollDirection, TextWrap, flex,
+use crate::style::{
+    Align, Anchor, Angle, Border, ClipMode, Collision, CollisionBoundary, Color, CrossSize,
+    JustifyContent, Layout, Length, Padding, Position, Rotate, ScrollDirection, TextWrap,
+    Transform, Translate, flex,
 };
-use rfgui::ui::{
-    AriaRole, ContextMenuEvent, Menu, MenuEntry, PointerButton, RsxNode, Semantics, component,
-    on_click, on_key_down, on_pointer_down, on_pointer_enter, on_pointer_leave, rsx, use_viewport,
+use crate::ui::{
+    AriaRole, ClickEvent, ContextMenuEvent, Menu, MenuEntry, PointerButton, RsxNode, Semantics,
+    component, on_click, on_key_down, on_pointer_down, on_pointer_enter, on_pointer_leave, rsx,
+    use_viewport,
 };
-use rfgui::view::{Element, Text};
+use crate::view::{Element, Text};
 
 /// Space around the entries, so that a menu does not open with the pointer on
 /// one of them.
@@ -22,6 +23,25 @@ pub(super) enum Side {
     Right,
 }
 
+/// Two sides of a box, turned into a check mark or an arrow. A font may have
+/// neither. `up` puts the visible part in the middle.
+fn mark((width, height): (f32, f32), angle: f32, up: f32, color: Color) -> RsxNode {
+    let line = Border::uniform(Length::px(0.), &color)
+        .right_width(Length::px(1.5))
+        .bottom_width(Length::px(1.5));
+    rsx! {
+        <Element style={{
+            width: Length::px(width),
+            height: Length::px(height),
+            border: line,
+            transform: Transform::new([
+                Translate::xy(Length::px(0.), Length::px(-up)),
+                Rotate::z(Angle::deg(angle)),
+            ]),
+        }}/>
+    }
+}
+
 /// The entries of one level, and of the submenus open in it. `first` is how
 /// many items of the whole menu come before.
 #[component]
@@ -32,8 +52,8 @@ pub(super) fn MenuList(
     side: Side,
     control: &Control,
     opened: &Opened,
+    look: &MenuLook,
 ) -> RsxNode {
-    let theme = use_theme().0;
     let keys = use_viewport().default_shortcut();
     let current = opened.path.get(level).copied().flatten();
     let entries = menu.entries();
@@ -57,7 +77,7 @@ pub(super) fn MenuList(
                 }
                 MenuEntry::Submenu { label, menu } => (&**label, None, None, Some(menu)),
                 _ => {
-                    let line = theme.color.border.clone();
+                    let line = look.border;
                     // The list gives a width to its own children only.
                     let space = |key: &str| {
                         rsx! { <Element key={format!("{key}-{i}")} style={{ height: Length::px(INSET) }}/> }
@@ -78,11 +98,7 @@ pub(super) fn MenuList(
                 .label(label);
             semantics.checked = checked;
             semantics.expanded = submenu.map(|_| open.is_some());
-            let color = if enabled {
-                theme.color.text.primary.clone()
-            } else {
-                theme.color.text.disabled.clone()
-            };
+            let color = if enabled { look.text } else { look.disabled_text };
             let click = on_click({
                 let (control, entry) = (control.clone(), entry.clone());
                 move |event| {
@@ -104,19 +120,27 @@ pub(super) fn MenuList(
                 let control = control.clone();
                 move |_| control.leave(level, i)
             });
-            let end_color = if enabled {
-                theme.color.text.secondary.clone()
-            } else {
-                theme.color.text.disabled.clone()
+            let end_color = match enabled {
+                true => look.secondary_text,
+                false => look.disabled_text,
             };
-            let end = shortcut.map(|shortcut| {
-                let quiet = Semantics::new(AriaRole::Presentation);
-                rsx! { <Text semantics={quiet}>{shortcut}</Text> }
-            });
-            let end = end.or_else(|| {
-                let size = theme.typography.size.md;
-                submenu.map(|_| rsx! { <ChevronRightIcon style={{ font_size: size }}/> })
-            });
+            // The row learns its full width too late to push the end to the
+            // edge, so one keeps the space and one shows there.
+            let end = |color| match &shortcut {
+                Some(shortcut) => {
+                    let quiet = Semantics::new(AriaRole::Presentation);
+                    Some(rsx! { <Text semantics={quiet}>{shortcut.clone()}</Text> })
+                }
+                None => submenu.map(|_| {
+                    rsx! {
+                        <Element style={{
+                            layout: Layout::flex().row().align(Align::Center),
+                            width: Length::px(6.),
+                            height: Length::percent(100.),
+                        }}>{mark((6., 6.), -45., 0., color)}</Element>
+                    }
+                }),
+            };
             vec![rsx! {
                 <Element
                     key={i}
@@ -130,13 +154,13 @@ pub(super) fn MenuList(
                         layout: Layout::flex().row().align(Align::Center),
                         gap: Length::px(8.),
                         padding: Padding::new().y(Length::px(INSET)).x(Length::px(8.)),
-                        border_radius: theme.radius.sm,
+                        border_radius: look.item_radius,
                         text_wrap: TextWrap::NoWrap,
-                        color: color.clone(),
+                        color: color,
                         background: if highlighted {
-                            theme.component.select.option_hover_background.clone()
+                            look.highlight
                         } else {
-                            Box::new(Color::transparent()) as Box<dyn ColorLike>
+                            Color::transparent()
                         },
                     }}
                 >
@@ -149,35 +173,32 @@ pub(super) fn MenuList(
                             height: Length::px(16.),
                             flex: flex().shrink(0.),
                         }}>
-                            {(checked == Some(true)).then(|| rsx! {
-                                <CheckIcon style={{ font_size: theme.typography.size.md, color: color.clone() }}/>
-                            })}
+                            {(checked == Some(true)).then(|| mark((5., 10.), 45., 2., color))}
                         </Element>
                     })}
                     <Element style={{ flex: flex().grow(1.).shrink(0.) }}>
                         <Text>{label.to_string()}</Text>
                     </Element>
-                    // The row learns its full width too late to push this to the
-                    // edge, so one keeps the space and one shows there.
-                    {end.clone().map(|end| rsx! {
+                    {end(Color::transparent()).map(|end| rsx! {
                         <Element style={{
                             flex: flex().shrink(0.),
                             padding: Padding::new().left(Length::px(16.)),
                             color: Color::transparent(),
                         }}>{end}</Element>
                     })}
-                    {end.map(|end| rsx! {
+                    {end(end_color).map(|end| rsx! {
                         <Element style={{
                             position: Position::absolute()
                                 .right(Length::px(0.))
-                                .top(Length::px(0.)),
+                                .top(Length::px(0.))
+                                .bottom(Length::px(0.)),
                             color: end_color,
                         }}>{end}</Element>
                     })}
                     {open.map(|menu| rsx! {
                         <MenuList
                             menu={menu.clone()} first={item_at} level={level + 1} side={Side::Right}
-                            control={control.clone()} opened={opened.clone()}
+                            control={control.clone()} opened={opened.clone()} look={look.clone()}
                         />
                     })}
                 </Element>
@@ -218,7 +239,7 @@ pub(super) fn MenuList(
             on_key_down={keys}
             semantics={Semantics::new(AriaRole::Menu).collection(count)}
             on_pointer_down={down}
-            on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
+            on_click={|event: &mut ClickEvent| event.meta.stop_propagation()}
             on_context_menu={|event: &mut ContextMenuEvent| {
                 event.meta.mark_handled();
                 event.meta.stop_propagation();
@@ -228,11 +249,11 @@ pub(super) fn MenuList(
                 max_height: Length::vh(100.),
                 padding: Padding::uniform(Length::px(INSET)),
                 layout: Layout::flow().column().no_wrap().cross_size(CrossSize::Stretch),
-                font_size: theme.typography.size.sm,
-                border_radius: theme.radius.md,
-                border: Border::uniform(Length::px(1.), theme.color.border.as_ref()),
-                background: theme.color.layer.raised.clone(),
-                box_shadow: vec![theme.shadow.level_2.clone()],
+                font_size: look.font_size,
+                border_radius: look.radius,
+                border: Border::uniform(Length::px(1.), &look.border),
+                background: look.background,
+                box_shadow: vec![look.shadow],
                 scroll_direction: ScrollDirection::Vertical,
             }}
         >

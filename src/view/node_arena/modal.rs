@@ -13,6 +13,10 @@ impl NodeArena {
         }
     }
 
+    pub(crate) fn set_context_menu(&mut self, key: Option<NodeKey>) {
+        self.context_menu = key;
+    }
+
     /// Only mounted modal hosts participate. Don't consult the old modal's
     /// input restriction here: a new sibling must be able to cover it.
     /// Disabling all controls (including the dialog itself) during an
@@ -32,7 +36,7 @@ impl NodeArena {
         };
         let mut current = Some(key);
         while let Some(id) = current {
-            if id == modal {
+            if id == modal || Some(id) == self.context_menu {
                 return true;
             }
             current = self.input_parent(id);

@@ -1,7 +1,7 @@
-//! The menu bar at the top of the screen. It shows the menu of the window
-//! that has the keyboard, next to the menus every macOS app is expected to
-//! have. Without those Cmd+Q, Cmd+W, Cmd+M and Cmd+H do nothing, and neither
-//! do the editing keys in the panels of the system.
+//! Context menus, and the menu bar at the top of the screen. The bar shows the
+//! menu of the window that has the keyboard, next to the menus every macOS app
+//! is expected to have. Without those Cmd+Q, Cmd+W, Cmd+M and Cmd+H do nothing,
+//! and neither do the editing keys in the panels of the system.
 use super::view::RfguiView;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -10,8 +10,8 @@ use objc2_app_kit::{
     NSApplication, NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem,
     NSRunningApplication,
 };
-use objc2_foundation::{NSProcessInfo, NSString};
-use rfgui::platform::{Key, Modifiers};
+use objc2_foundation::{NSPoint, NSProcessInfo, NSString};
+use rfgui::platform::{ContextMenuRequest, Key, Modifiers};
 use rfgui::ui::{DefaultShortcut, Menu, MenuEntry, MenuItem, Shortcut, StandardItem};
 use std::cell::Cell;
 
@@ -87,7 +87,9 @@ pub(super) fn install(app: &NSApplication, mtm: MainThreadMarker, view: Option<&
     let holder = NSMenuItem::new(mtm);
     holder.setSubmenu(Some(&app_menu));
     bar.addItem(&holder);
-    fill(&bar, &menu, &keys, view, &mut 0);
+    fill(&bar, &menu, &mut 0, &|item, index| {
+        bar_item(mtm, item, &keys, view, index)
+    });
     if !has(StandardItem::Copy) {
         // After the menu of the app that stands for its files.
         let place = bar.numberOfItems().min(2);
@@ -157,19 +159,61 @@ fn submenu(
     keys: &DefaultShortcut,
 ) -> Retained<NSMenuItem> {
     let native = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
-    fill(&native, menu, keys, None, &mut 0);
+    fill(&native, menu, &mut 0, &|item, index| {
+        bar_item(mtm, item, keys, None, index)
+    });
     let holder = item(mtm, title, None, "");
     holder.setSubmenu(Some(&native));
     holder
 }
 
-/// `index` counts the items as [`Menu::items`] does.
+/// Open a context menu, and return once it is closed.
+pub(super) fn pop_up(view: &RfguiView, request: &ContextMenuRequest) {
+    let (x, y) = request.position;
+    context_menu(view, &request.menu).popUpMenuPositioningItem_atLocation_inView(
+        None,
+        NSPoint::new(x.into(), y.into()),
+        Some(view),
+    );
+}
+
+/// The viewport carries out every item, also those AppKit knows. The keys do
+/// not show here, as in the menus of the system.
+pub(super) fn context_menu(view: &RfguiView, menu: &Menu) -> Retained<NSMenu> {
+    let mtm = view.mtm();
+    let native = NSMenu::new(mtm);
+    native.setAutoenablesItems(false);
+    fill(&native, menu, &mut 0, &|entry, index| {
+        let action = sel!(pickContextMenuItem:);
+        let native = item(mtm, entry.label(), Some(action), "");
+        aim(&native, Some(view), index);
+        native.setEnabled(entry.is_enabled());
+        check(&native, entry);
+        Some(native)
+    });
+    native
+}
+
+/// The view gets the item once the user picks it.
+fn aim(native: &NSMenuItem, view: Option<&RfguiView>, index: usize) {
+    let view = view.map(|view| -> &AnyObject { view.as_ref() });
+    // SAFETY: the view answers the action. The menu goes before the view.
+    unsafe { native.setTarget(view) };
+    native.setTag(index as isize);
+}
+
+fn check(native: &NSMenuItem, entry: &MenuItem) {
+    if entry.is_checked() == Some(true) {
+        native.setState(NSControlStateValueOn);
+    }
+}
+
+/// `index` counts the items as [`Menu::items`] does. `make` may leave one out.
 fn fill(
     native: &NSMenu,
     menu: &Menu,
-    keys: &DefaultShortcut,
-    view: Option<&RfguiView>,
     index: &mut usize,
+    make: &dyn Fn(&MenuItem, usize) -> Option<Retained<NSMenuItem>>,
 ) {
     let mtm = native.mtm();
     // Leaving out an item must not leave two separators or one at an end.
@@ -179,17 +223,18 @@ fn fill(
             MenuEntry::Item(entry) => {
                 let at = *index;
                 *index += 1;
-                // The app menu has it.
-                if entry.standard_item() == Some(StandardItem::Quit) {
-                    continue;
+                match make(entry, at) {
+                    Some(native) => native,
+                    None => continue,
                 }
-                native_item(mtm, entry, keys, view, at)
             }
             MenuEntry::Submenu { label, menu } => {
                 let title = NSString::from_str(label);
                 let inner = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
-                fill(&inner, menu, keys, view, index);
+                inner.setAutoenablesItems(native.autoenablesItems());
+                fill(&inner, menu, index, make);
                 let holder = item(mtm, label, None, "");
+                holder.setEnabled(!menu.is_empty());
                 holder.setSubmenu(Some(&inner));
                 holder
             }
@@ -205,13 +250,17 @@ fn fill(
     }
 }
 
-fn native_item(
+fn bar_item(
     mtm: MainThreadMarker,
     entry: &MenuItem,
     keys: &DefaultShortcut,
     view: Option<&RfguiView>,
     index: usize,
-) -> Retained<NSMenuItem> {
+) -> Option<Retained<NSMenuItem>> {
+    // The app menu has it.
+    if entry.standard_item() == Some(StandardItem::Quit) {
+        return None;
+    }
     // An item that the app always disables is one of the view, which knows.
     let standard = entry.standard_item().filter(|_| entry.is_enabled());
     let edit = (edit_actions().into_iter()).find(|(item, _)| Some(*item) == standard);
@@ -225,21 +274,16 @@ fn native_item(
     };
     let native = item(mtm, entry.label(), action.or(Some(sel!(pickMenuItem:))), "");
     if action.is_none() {
-        let view = view.map(|view| -> &AnyObject { view.as_ref() });
-        // SAFETY: the view answers the action. The menu goes before the view.
-        unsafe { native.setTarget(view) };
-        native.setTag(index as isize);
+        aim(&native, view, index);
     }
-    if entry.is_checked() == Some(true) {
-        native.setState(NSControlStateValueOn);
-    }
+    check(&native, entry);
     let shortcut = entry.shown_shortcut(keys);
     if let Some((shortcut, key)) = shortcut.and_then(|s| Some((s, key_equivalent(s.key(), keys)?)))
     {
         native.setKeyEquivalent(&NSString::from_str(&key));
         native.setKeyEquivalentModifierMask(flags(shortcut.modifiers(keys.primary)));
     }
-    native
+    Some(native)
 }
 
 fn flags(modifiers: Modifiers) -> NSEventModifierFlags {

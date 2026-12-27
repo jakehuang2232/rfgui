@@ -97,6 +97,14 @@ impl ViewportHandle {
         self.owner.host_state(|host| host.menu_bar.get()).0
     }
 
+    pub(crate) fn context_menu(&self) -> Option<super::OpenContextMenu> {
+        self.owner.host_state(|host| host.context_menu.get())
+    }
+
+    pub(crate) fn close_context_menu(&self) {
+        self.owner.host_state(|host| host.context_menu.set(None));
+    }
+
     pub fn set_debug_trace_fps(&self, enabled: bool) {
         self.owner.push(ViewportAction::SetDebugTraceFps(enabled));
     }

@@ -300,6 +300,10 @@ pub struct Viewport {
     cursor_override: Option<Cursor>,
     last_recorded_cursor: Option<Cursor>,
     pending_platform_requests: PlatformRequests,
+    /// What the context menu that the platform showed last offers.
+    native_context_menu: Option<crate::ui::Menu>,
+    /// How many context menus the engine has drawn.
+    context_menus: u64,
     /// Set inside `render_rsx` whenever any transition or
     /// animation plugin reports `keep_running`. Cleared at the start of
     /// every render. Hosts query this via `is_animating()` to decide
@@ -337,6 +341,8 @@ struct SceneState {
     /// this arena via [`SceneState::ui_root_keys`].
     node_arena: super::node_arena::NodeArena,
     ui_root_keys: Vec<super::node_arena::NodeKey>,
+    /// The last root is a context menu that the engine draws.
+    context_menu_open: bool,
     /// Interaction-ordered stack of viewport-clip absolute nodes. Single
     /// source of truth for both deferred render order and pointer
     /// hit-test priority. See [`crate::view::popup_stack::PopupStack`].
@@ -355,6 +361,7 @@ impl SceneState {
         Self {
             node_arena: super::node_arena::NodeArena::new(),
             ui_root_keys: Vec::new(),
+            context_menu_open: false,
             popup_stack: super::popup_stack::PopupStack::new(),
             scroll_offsets: FxHashMap::default(),
             last_rsx_root: None,
@@ -858,6 +865,8 @@ impl Viewport {
             cursor_override: None,
             last_recorded_cursor: None,
             pending_platform_requests: PlatformRequests::default(),
+            native_context_menu: None,
+            context_menus: 0,
             is_animating: false,
             animation_timer: None,
             scheduled_animation_request: super::base_component::AnimationFrameRequest::None,

@@ -197,6 +197,8 @@ pub enum EventCommand {
     FileDialog(crate::platform::FileDialogRequest),
     /// Carry out a menu item.
     Menu(MenuPick),
+    /// Open a context menu.
+    ContextMenu(crate::platform::ContextMenuRequest),
     /// IME control op.
     Ime(crate::platform::ImeCommand),
     // --- Sprint 6 command additions ---
@@ -1100,8 +1102,18 @@ pub struct WheelEvent<'d> {
 /// Fires when the user asks for a context menu: with the right button, Ctrl
 /// and a click on macOS, a long touch, the menu key or Shift+F10. Bubbles.
 ///
-/// Mark it [`handled`](EventMeta::mark_handled) when a menu opens. That ends a
-/// touch, which would otherwise go on and click when it lifts.
+/// Answer with [`Self::show_menu`]:
+///
+/// ```ignore
+/// <Element on_context_menu={move |event| event.show_menu(file_menu(id))}/>
+/// ```
+///
+/// A text field offers to cut, copy, paste and select all when no handler
+/// shows a menu. [`EventMeta::prevent_default`] keeps it from doing so.
+///
+/// A component that opens something else has to mark the event
+/// [`handled`](EventMeta::mark_handled). That also ends a touch, which would
+/// otherwise go on and click when it lifts.
 #[derive(Debug, Clone)]
 pub struct ContextMenuEvent<'d> {
     pub meta: EventMeta<'d>,
@@ -1111,6 +1123,20 @@ pub struct ContextMenuEvent<'d> {
 }
 
 impl ContextMenuEvent<'_> {
+    /// Open `menu` where the event happened, as the system does it where it
+    /// has such menus and drawn in the window elsewhere.
+    ///
+    /// The innermost handler counts. An empty menu leaves it to the next one.
+    pub fn show_menu(&mut self, menu: super::Menu) {
+        if menu.is_empty() || self.meta.handled() {
+            return;
+        }
+        self.meta.mark_handled();
+        let position = (self.pointer.viewport_x, self.pointer.viewport_y);
+        let request = crate::platform::ContextMenuRequest { menu, position };
+        (self.meta.viewport()).push_action(EventCommand::ContextMenu(request));
+    }
+
     /// Cut, copy, paste and select all for the text field the event happened
     /// in. `None` elsewhere.
     pub fn text_menu(&self) -> Option<super::Menu> {

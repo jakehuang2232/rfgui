@@ -20,6 +20,10 @@ pub struct RecordingPlatform {
     /// Take on the drags that leave the window.
     pub carries_drags: bool,
     pub file_dialogs: Vec<(FileDialog, FileDialogReply)>,
+    /// The context menus it was asked to show.
+    pub context_menus: Vec<ContextMenuRequest>,
+    /// Take them on, and open them with the press.
+    pub native_context_menus: bool,
     /// Each menu bar it was told to show.
     pub menu_bars: Vec<Menu>,
     /// What assistive technology asks for before the next frame.
@@ -72,6 +76,13 @@ impl Platform for RecordingPlatform {
     }
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
         self.file_dialogs.push((dialog, reply));
+    }
+    fn show_context_menu(&mut self, menu: &ContextMenuRequest) -> bool {
+        self.context_menus.push(menu.clone());
+        self.native_context_menus
+    }
+    fn context_menu_on_press(&self) -> bool {
+        self.native_context_menus
     }
     fn set_menu_bar(&mut self, menu: &Menu, _keys: &DefaultShortcut) {
         self.menu_bars.push(menu.clone());

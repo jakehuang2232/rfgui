@@ -266,6 +266,24 @@ pub trait Platform: Any {
         reply.send(Vec::new());
     }
 
+    /// Show the context menu of the system. Return `true` to take it on, and
+    /// report the item the user picks with [`dispatch_app_context_menu`].
+    /// Otherwise the viewport draws it in the window.
+    ///
+    /// Most systems block until the menu closes. Remember it there, and begin
+    /// once the call into the viewport returns.
+    ///
+    /// [`dispatch_app_context_menu`]: crate::view::Viewport::dispatch_app_context_menu
+    fn show_context_menu(&mut self, _menu: &ContextMenuRequest) -> bool {
+        false
+    }
+
+    /// Whether context menus open with the press of the button on this system,
+    /// rather than once it is released. Read for each press.
+    fn context_menu_on_press(&self) -> bool {
+        false
+    }
+
     /// Take on what [`App::menu_bar`](App::menu_bar) returned, or an empty menu without one.
     /// The viewport calls this each time the look of it changes, and needs
     /// [`PlatformInfo::shows_menu_bar`] for it.
@@ -433,6 +451,16 @@ pub struct PendingDrag {
     pub effect_allowed: crate::ui::DragEffect,
 }
 
+/// A context menu that a handler asked for.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ContextMenuRequest {
+    /// Items that have nothing to do are disabled.
+    pub menu: Menu,
+    /// Where its corner belongs, in logical pixels of the viewport.
+    pub position: (f32, f32),
+}
+
 /// What the viewport asks of its platform, until
 /// [`Viewport::flush_platform`](crate::view::Viewport::flush_platform).
 #[derive(Debug, Default)]
@@ -447,6 +475,7 @@ pub(crate) struct PlatformRequests {
     pub windows: Vec<NewWindow>,
     pub calls: Vec<PlatformCall>,
     pub file_dialogs: Vec<FileDialogRequest>,
+    pub context_menu: Option<ContextMenuRequest>,
     pub pending_drag: Option<PendingDrag>,
     /// Read the clipboard and dispatch a [`crate::ui::PasteEvent`].
     pub request_paste: bool,

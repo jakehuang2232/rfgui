@@ -280,6 +280,9 @@ impl WindowHost for ViewportHost {
             HostEvent::Modifiers(modifiers) => return self.viewport.set_modifiers(modifiers),
             HostEvent::Key { event, text } => return self.key(&event, text.as_deref()),
             HostEvent::MenuPicked(index) => return self.viewport.dispatch_app_menu(index),
+            HostEvent::ContextMenuPicked(index) => {
+                return self.viewport.dispatch_app_context_menu(index);
+            }
             HostEvent::StandardItem(item) => {
                 return self.viewport.dispatch_app_standard_item(item);
             }

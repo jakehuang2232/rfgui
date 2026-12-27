@@ -172,6 +172,7 @@ fn Settings() -> RsxNode {
 - Scrolling, including nested scroll containers
 - Custom layout algorithms as a `LayoutPolicy` on an ordinary `Element`, without writing a host element
 - Virtualized lists, trees and select menus with fixed or measured row heights
+- Menu bars and context menus, from the system where it has them
 
 **Text**
 
@@ -274,7 +275,7 @@ fn main() {
 
 - **Inputs** — `Button`, `IconButton`, `Checkbox`, `Radio`, `Switch`, `Slider`, `TextField`, `NumberField`, `Select`, `ToggleButton`, `ToggleButtonGroup`
 - **Layout and containers** — `Grid`, `Table`, `Tabs`, `Accordion`, `TreeView`, `VirtualList`, `DynamicVirtualList`, `Window`
-- **Menus and title bars** — `MenuBar`, `ContextMenu`, `TitleBar`
+- **Menus and title bars** — `MenuBar`, `TitleBar`
 - **Feedback** — `Alert`, `Dialog`, `ProgressBar`, `Spinner`, `Snackbar`, `Tooltip`
 - **Theme** — `Theme` tokens for color, typography, spacing, radius, shadow and motion, following the light or dark setting of the system unless the app picks a theme
 

@@ -160,6 +160,13 @@ impl Viewport {
         if handled {
             self.request_redraw();
         }
+        if button == PointerButton::Right
+            && self.platform.context_menu_on_press()
+            && let Some((_, target)) = hit_target
+            && self.scene.node_arena.contains_key(target)
+        {
+            self.send_context_menu(target, dispatched_pointer);
+        }
         handled
     }
 
@@ -403,6 +410,9 @@ impl Viewport {
             timestamp: now,
             ..pointer_data_for_sample(sample, (x, y), self.current_key_modifiers(), buttons)
         };
+        if button == PointerButton::Right && self.platform.context_menu_on_press() {
+            return false;
+        }
         // Right-button clicks surface as `ContextMenuEvent` (matching DOM
         // `contextmenu`) rather than a plain click. Left/middle/back/forward
         // keep firing `ClickEvent`.
@@ -1511,6 +1521,7 @@ impl Viewport {
                     self.pending_platform_requests.file_dialogs.push(request);
                 }
                 EventCommand::Menu(pick) => picks.push(pick),
+                EventCommand::ContextMenu(request) => self.request_context_menu(request),
                 EventCommand::Ime(command) => self.queue_ime_command(command),
                 EventCommand::StartDrag {
                     source_id,

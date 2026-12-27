@@ -8,7 +8,7 @@ mod utils;
 
 pub use inputs::*;
 pub use layout::*;
-pub use menu::{ContextMenu, MenuBar};
+pub use menu::MenuBar;
 pub use theme::*;
 pub use utils::*;
 

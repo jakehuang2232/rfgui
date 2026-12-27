@@ -84,6 +84,23 @@ impl Menu {
         items
     }
 
+    /// The same menu, without the standard items that have nothing to do.
+    pub(crate) fn disable_idle(&self, has_effect: &impl Fn(StandardItem) -> bool) -> Menu {
+        let entries = self.0.iter().map(|entry| match entry {
+            MenuEntry::Item(item) => {
+                let mut item = item.clone();
+                item.enabled &= item.standard.is_none_or(has_effect);
+                MenuEntry::Item(item)
+            }
+            MenuEntry::Submenu { label, menu } => MenuEntry::Submenu {
+                label: label.clone(),
+                menu: menu.disable_idle(has_effect),
+            },
+            MenuEntry::Separator => MenuEntry::Separator,
+        });
+        Self(Rc::new(entries.collect()))
+    }
+
     /// Whether both look the same. `==` also compares the handlers, which are
     /// new in each render.
     pub fn looks_like(&self, other: &Menu) -> bool {

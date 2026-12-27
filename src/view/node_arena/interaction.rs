@@ -372,7 +372,7 @@ impl NodeArena {
             current = owner;
             id = parent;
         }
-        if scoped {
+        if scoped && Some(id) != self.context_menu {
             state.inert |= boundary != self.active_modal;
         }
         state.focusable = state.interactive() && props.accepts_focus(node.default_focusable);
