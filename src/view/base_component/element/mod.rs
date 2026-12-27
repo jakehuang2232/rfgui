@@ -61,6 +61,8 @@ include!("layout_trait.rs");
 include!("impl_core.rs");
 include!("impl_scroll.rs");
 include!("impl_render.rs");
+mod event_handlers;
+use event_handlers::{ElementEventHandlers, ElementHandler, RSX_EVENT_HANDLER_PROPS};
 mod drawn_values;
 use drawn_values::{BoxLengths, BoxLengthsRef, DrawnOverrides};
 mod moved_cull;
@@ -3435,61 +3437,6 @@ pub(crate) struct DebugElementRenderState {
     pub opacity: f32,
 }
 
-type PointerDownHandler = Box<dyn FnMut(&mut PointerDownEvent, &mut ViewportControl<'_>)>;
-type PointerUpHandler = Box<dyn FnMut(&mut PointerUpEvent, &mut ViewportControl<'_>)>;
-type PointerMoveHandler = Box<dyn FnMut(&mut PointerMoveEvent, &mut ViewportControl<'_>)>;
-type PointerEnterHandler = Box<dyn FnMut(&mut PointerEnterEvent)>;
-type PointerLeaveHandler = Box<dyn FnMut(&mut PointerLeaveEvent)>;
-type ClickHandler = Box<dyn FnMut(&mut ClickEvent, &mut ViewportControl<'_>)>;
-type ContextMenuHandler =
-    Box<dyn FnMut(&mut crate::ui::ContextMenuEvent, &mut ViewportControl<'_>)>;
-type WheelHandler = Box<dyn FnMut(&mut crate::ui::WheelEvent, &mut ViewportControl<'_>)>;
-type KeyDownHandler = Box<dyn FnMut(&mut KeyDownEvent, &mut ViewportControl<'_>)>;
-type KeyUpHandler = Box<dyn FnMut(&mut KeyUpEvent, &mut ViewportControl<'_>)>;
-type FocusHandler = Box<dyn FnMut(&mut FocusEvent, &mut ViewportControl<'_>)>;
-type BlurHandler = Box<dyn FnMut(&mut BlurEvent, &mut ViewportControl<'_>)>;
-type ImeCommitHandler = Box<dyn FnMut(&mut crate::ui::ImeCommitEvent, &mut ViewportControl<'_>)>;
-type ImeEnabledHandler = Box<dyn FnMut(&mut crate::ui::ImeEnabledEvent, &mut ViewportControl<'_>)>;
-type ImeDisabledHandler =
-    Box<dyn FnMut(&mut crate::ui::ImeDisabledEvent, &mut ViewportControl<'_>)>;
-type DragStartHandler = Box<dyn FnMut(&mut crate::ui::DragStartEvent, &mut ViewportControl<'_>)>;
-type DragOverHandler = Box<dyn FnMut(&mut crate::ui::DragOverEvent, &mut ViewportControl<'_>)>;
-type DragLeaveHandler = Box<dyn FnMut(&mut crate::ui::DragLeaveEvent, &mut ViewportControl<'_>)>;
-type DropHandler = Box<dyn FnMut(&mut crate::ui::DropEvent, &mut ViewportControl<'_>)>;
-type DragEndHandler = Box<dyn FnMut(&mut crate::ui::DragEndEvent, &mut ViewportControl<'_>)>;
-type CopyHandler = Box<dyn FnMut(&mut crate::ui::CopyEvent, &mut ViewportControl<'_>)>;
-type CutHandler = Box<dyn FnMut(&mut crate::ui::CutEvent, &mut ViewportControl<'_>)>;
-type PasteHandler = Box<dyn FnMut(&mut crate::ui::PasteEvent, &mut ViewportControl<'_>)>;
-
-/// Cold-path storage for event handlers. Boxed and lazily allocated so that
-/// elements without handlers pay only 8 bytes (the `Option<Box<_>>` pointer).
-#[derive(Default)]
-struct ElementEventHandlers {
-    pointer_down: Vec<PointerDownHandler>,
-    pointer_up: Vec<PointerUpHandler>,
-    pointer_move: Vec<PointerMoveHandler>,
-    pointer_enter: Vec<PointerEnterHandler>,
-    pointer_leave: Vec<PointerLeaveHandler>,
-    click: Vec<ClickHandler>,
-    context_menu: Vec<ContextMenuHandler>,
-    wheel: Vec<WheelHandler>,
-    key_down: Vec<KeyDownHandler>,
-    key_up: Vec<KeyUpHandler>,
-    focus: Vec<FocusHandler>,
-    blur: Vec<BlurHandler>,
-    ime_commit: Vec<ImeCommitHandler>,
-    ime_enabled: Vec<ImeEnabledHandler>,
-    ime_disabled: Vec<ImeDisabledHandler>,
-    drag_start: Vec<DragStartHandler>,
-    drag_over: Vec<DragOverHandler>,
-    drag_leave: Vec<DragLeaveHandler>,
-    drop: Vec<DropHandler>,
-    drag_end: Vec<DragEndHandler>,
-    copy: Vec<CopyHandler>,
-    cut: Vec<CutHandler>,
-    paste: Vec<PasteHandler>,
-}
-
 /// Cold-path storage for pending transition/animation requests. Boxed and
 /// lazily allocated so that elements without active transitions pay only
 /// 8 bytes.
@@ -6208,9 +6155,11 @@ impl ElementTrait for Element {
     }
 
     fn supports_activation(&self) -> bool {
-        self.event_handlers
-            .as_ref()
-            .is_some_and(|handlers| !handlers.click.is_empty())
+        self.event_handlers.as_ref().is_some_and(|handlers| {
+            handlers
+                .iter()
+                .any(|handler| matches!(handler, ElementHandler::Click(_)))
+        })
     }
 
     fn supports_retained_command_replay(&self) -> bool {

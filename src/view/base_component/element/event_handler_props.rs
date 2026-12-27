@@ -8,35 +8,6 @@
 
 use crate::ui::PropValue;
 
-/// `&'static str` table of the 23 RSX event handler prop names. Used
-/// by the incremental fiber_work whitelist gate so every `on_*` prop
-/// that the cold path recognises is also committable incrementally.
-pub(crate) const RSX_EVENT_HANDLER_PROPS: &[&str] = &[
-    "on_pointer_down",
-    "on_pointer_up",
-    "on_pointer_move",
-    "on_pointer_enter",
-    "on_pointer_leave",
-    "on_click",
-    "on_context_menu",
-    "on_wheel",
-    "on_key_down",
-    "on_key_up",
-    "on_focus",
-    "on_blur",
-    "on_ime_commit",
-    "on_ime_enabled",
-    "on_ime_disabled",
-    "on_drag_start",
-    "on_drag_over",
-    "on_drag_leave",
-    "on_drop",
-    "on_drag_end",
-    "on_copy",
-    "on_cut",
-    "on_paste",
-];
-
 /// Try to install one of the 23 RSX event-handler props on `element`.
 /// Returns `Ok(true)` if `key` matched a handler prop; `Ok(false)` if
 /// `key` is not a handler prop; `Err` on `PropValue` decode failure.

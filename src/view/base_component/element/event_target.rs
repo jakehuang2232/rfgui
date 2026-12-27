@@ -1,3 +1,19 @@
+/// Runs the handlers of one kind in the order they were registered, until one
+/// of them stops the event.
+macro_rules! run_handlers {
+    ($element:expr, $kind:ident, $event:ident $(, $control:ident)?) => {
+        for handler in $element.event_handlers.iter_mut().flat_map(|h| h.iter_mut()) {
+            let ElementHandler::$kind(handler) = handler else {
+                continue;
+            };
+            crate::ui::run_callback("an event handler", || handler($event $(, $control)?));
+            if $event.meta.immediate_propagation_stopped() {
+                break;
+            }
+        }
+    };
+}
+
 impl EventTarget for Element {
     fn dispatch_pointer_down(
         &mut self,
@@ -11,12 +27,7 @@ impl EventTarget for Element {
             event.meta.stop_propagation();
             return;
         }
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.pointer_down {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, PointerDown, event, control);
     }
 
     fn dispatch_pointer_up(
@@ -30,12 +41,7 @@ impl EventTarget for Element {
             event.meta.stop_propagation();
             return;
         }
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.pointer_up {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, PointerUp, event, control);
     }
 
     fn dispatch_pointer_move(
@@ -49,12 +55,7 @@ impl EventTarget for Element {
             event.meta.stop_propagation();
             return;
         }
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.pointer_move {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, PointerMove, event, control);
     }
 
     fn dispatch_click(
@@ -70,12 +71,7 @@ impl EventTarget for Element {
             event.meta.stop_propagation();
             return;
         }
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.click {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Click, event, control);
     }
 
     fn dispatch_wheel(
@@ -85,12 +81,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.wheel {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Wheel, event, control);
     }
 
     fn dispatch_context_menu(
@@ -104,12 +95,7 @@ impl EventTarget for Element {
             event.meta.stop_propagation();
             return;
         }
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.context_menu {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, ContextMenu, event, control);
     }
 
     fn dispatch_key_down(
@@ -119,12 +105,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.key_down {
-                crate::ui::run_callback("an event handler", || handler(event, _control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, KeyDown, event, _control);
     }
 
     fn dispatch_key_up(
@@ -134,12 +115,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.key_up {
-                crate::ui::run_callback("an event handler", || handler(event, _control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, KeyUp, event, _control);
     }
 
     fn dispatch_focus(
@@ -149,12 +125,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.focus {
-                crate::ui::run_callback("an event handler", || handler(event, _control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Focus, event, _control);
     }
 
     fn dispatch_blur(
@@ -164,12 +135,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.blur {
-                crate::ui::run_callback("an event handler", || handler(event, _control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Blur, event, _control);
     }
 
     fn dispatch_ime_commit(
@@ -179,12 +145,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.ime_commit {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, ImeCommit, event, control);
     }
 
     fn dispatch_ime_enabled(
@@ -194,12 +155,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.ime_enabled {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, ImeEnabled, event, control);
     }
 
     fn dispatch_ime_disabled(
@@ -209,12 +165,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.ime_disabled {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, ImeDisabled, event, control);
     }
 
     fn dispatch_drag_start(
@@ -224,12 +175,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.drag_start {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, DragStart, event, control);
     }
 
     fn dispatch_drag_over(
@@ -239,12 +185,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.drag_over {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, DragOver, event, control);
     }
 
     fn dispatch_drag_leave(
@@ -254,12 +195,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.drag_leave {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, DragLeave, event, control);
     }
 
     fn dispatch_drop(
@@ -269,12 +205,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.drop {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Drop, event, control);
     }
 
     fn dispatch_drag_end(
@@ -284,12 +215,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.drag_end {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, DragEnd, event, control);
     }
 
     fn dispatch_copy(
@@ -299,12 +225,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.copy {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Copy, event, control);
     }
 
     fn dispatch_cut(
@@ -314,12 +235,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.cut {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Cut, event, control);
     }
 
     fn dispatch_paste(
@@ -329,12 +245,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.paste {
-                crate::ui::run_callback("an event handler", || handler(event, control));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, Paste, event, control);
     }
 
     fn cancel_pointer_interaction(&mut self) -> bool {
@@ -363,12 +274,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.pointer_enter {
-                crate::ui::run_callback("an event handler", || handler(event));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, PointerEnter, event);
     }
 
     fn dispatch_pointer_leave(
@@ -377,12 +283,7 @@ impl EventTarget for Element {
         _arena: &crate::view::node_arena::NodeArena,
         _self_key: crate::view::node_arena::NodeKey,
     ) {
-        if let Some(h) = &mut self.event_handlers {
-            for handler in &mut h.pointer_leave {
-                crate::ui::run_callback("an event handler", || handler(event));
-                if event.meta.immediate_propagation_stopped() { break; }
-            }
-        }
+        run_handlers!(self, PointerLeave, event);
     }
 
     fn scroll_destination(&self, from: (f32, f32), delta: (f32, f32)) -> Option<(f32, f32)> {
