@@ -41,4 +41,4 @@ let config = AppConfig {
 
 ## Versions
 
-Use the same version of all RFGUI packages. In Cargo, a requirement on one beta also accepts later ones, so `cargo update` can move an app to a release with breaking changes. Pin a version, for example `=0.1.0-beta.1`, to decide for yourself when to move.
+Use the same version of all RFGUI packages. A release that breaks code raises the second number, as 0.2.0 did after 0.1.0, so `cargo update` does not move an app to it. Betas with the same first three numbers, such as `0.2.0-beta.1` and `0.2.0-beta.2`, only add and fix things, and `cargo update` does move between those.

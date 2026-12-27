@@ -302,7 +302,7 @@ fn main() {
 
 ## Status
 
-RFGUI is in beta: apps can be built with it, but some APIs will still change before the first stable release. The [stability guide](guides/stability.md) says which parts are meant to be used. The current release is `0.1.0-beta.1`, and each release lists its breaking changes in [`changelogs/`](changelogs/). macOS is where it is used most; Windows and Linux compile but have not been tried on real machines yet. The [roadmap](ROADMAP.md) has what is left.
+RFGUI is in beta: apps can be built with it, but some APIs will still change before the first stable release. The [stability guide](guides/stability.md) says which parts are meant to be used. The current release is `0.2.0-beta.1`, and each release lists its breaking changes in [`changelogs/`](changelogs/). macOS is where it is used most; Windows and Linux compile but have not been tried on real machines yet. The [roadmap](ROADMAP.md) has what is left.
 
 ## Development
 

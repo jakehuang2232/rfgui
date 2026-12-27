@@ -1,6 +1,6 @@
 [package]
 name = "rfgui-components"
-version = "0.1.0-beta.1"
+version = "0.2.0-beta.1"
 edition = "2024"
 description = "Buttons, text fields, dialogs, tables and other components for RFGUI"
 repository = "https://github.com/jakehuang2232/rfgui"
@@ -14,7 +14,7 @@ build = "build.rs"
 default = ["rfgui/default"]
 
 [dependencies]
-rfgui = { version = "0.1.0-beta.1", path = "../..", default-features = false }
+rfgui = { version = "0.2.0-beta.1", path = "../..", default-features = false }
 
 [dev-dependencies]
 rfgui = { path = "../..", default-features = false, features = ["renderer-test-support"] }
