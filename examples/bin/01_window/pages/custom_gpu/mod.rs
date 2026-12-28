@@ -77,7 +77,9 @@ pub fn CustomGpuPage(animation_on: &Binding<bool>) -> RsxNode {
             </Note>
             <Note title="One call, and no textures">
                 <Paragraph>
-                    "A source is a single draw with one block of settings and one list of corners or instances. It cannot read a picture or the output of another shader."
+                    "A source with a program is a single draw with one block of settings and one list of corners or instances. For a picture that takes several steps, such as a blur, see "
+                    <PageLink page={Page::RenderPasses} />
+                    "."
                 </Paragraph>
             </Note>
             <Note title="It has no children">

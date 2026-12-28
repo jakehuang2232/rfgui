@@ -5,9 +5,9 @@ use crate::rfgui_components::material_symbol::{
     AccountTreeIcon, AnimationIcon, AspectRatioIcon, BrushIcon, BugReportIcon, DashboardIcon,
     DragPanIcon, EditNoteIcon, GavelIcon, GridOnIcon, HomeIcon, ImageIcon, InterestsIcon, KeyIcon,
     KeyboardIcon, LayersIcon, MemoryIcon, MouseIcon, NotesIcon, NotificationsIcon, PaletteIcon,
-    PushPinIcon, ShareIcon, SkipNextIcon, SpeedIcon, SwapVertIcon, TextFieldsIcon, TimelineIcon,
-    TimerIcon, ToggleOnIcon, TransitionFadeIcon, UndoIcon, ViewAgendaIcon, ViewColumnIcon,
-    ViewInArIcon, WrapTextIcon,
+    PushPinIcon, ShareIcon, SkipNextIcon, SpeedIcon, StadiaControllerIcon, SwapVertIcon,
+    TextFieldsIcon, TimelineIcon, TimerIcon, ToggleOnIcon, TransitionFadeIcon, UndoIcon,
+    ViewAgendaIcon, ViewColumnIcon, ViewInArIcon, WrapTextIcon,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub enum Page {
     Frame,
     Surfaces,
     CustomGpu,
+    RenderPasses,
     Performance,
     ErrorBoundary,
     Licenses,
@@ -116,6 +117,7 @@ pub const PAGE_GROUPS: [PageGroup; 8] = [
             Page::Frame,
             Page::Surfaces,
             Page::CustomGpu,
+            Page::RenderPasses,
             Page::Performance,
         ],
     },
@@ -175,6 +177,7 @@ impl Page {
             Self::Frame => "How a Frame Is Made",
             Self::Surfaces => "What Gets Redrawn",
             Self::CustomGpu => "Custom GPU Paint",
+            Self::RenderPasses => "Custom Render Passes",
             Self::Performance => "Performance",
             Self::ErrorBoundary => "Error Boundary",
             Self::Licenses => "Licenses",
@@ -220,6 +223,7 @@ impl Page {
             Self::Frame => "From changed state to new pixels, in four steps.",
             Self::Surfaces => "Which parts of a frame are drawn again, and which are kept.",
             Self::CustomGpu => "An element that draws itself with its own WGSL shader.",
+            Self::RenderPasses => "Pictures that take several steps, shown with a small 3D game.",
             Self::Performance => "What keeps a window fast, and how to find what does not.",
             Self::ErrorBoundary => {
                 "A component that panics while rendering gives way to a fallback; the rest of \
@@ -264,6 +268,7 @@ impl Page {
             Self::Frame => rsx! { <TimelineIcon /> },
             Self::Surfaces => rsx! { <LayersIcon /> },
             Self::CustomGpu => rsx! { <MemoryIcon /> },
+            Self::RenderPasses => rsx! { <StadiaControllerIcon /> },
             Self::Performance => rsx! { <SpeedIcon /> },
             Self::ErrorBoundary => rsx! { <BugReportIcon /> },
             Self::Licenses => rsx! { <GavelIcon /> },

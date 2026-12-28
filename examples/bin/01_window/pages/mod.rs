@@ -25,6 +25,7 @@ pub mod memo;
 pub mod performance;
 pub mod pointer;
 pub mod positioning;
+pub mod render_passes;
 pub mod scrolling;
 pub mod sharing;
 pub mod sizing;
@@ -71,6 +72,7 @@ use memo::MemoPage;
 use performance::PerformancePage;
 use pointer::PointerPage;
 use positioning::PositioningPage;
+use render_passes::RenderPassesPage;
 use scrolling::ScrollingPage;
 use sharing::SharingPage;
 use sizing::SizingPage;
@@ -100,6 +102,7 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
         Page::Frame => &frame::OUTLINE,
         Page::Surfaces => &surfaces::OUTLINE,
         Page::CustomGpu => &custom_gpu::OUTLINE,
+        Page::RenderPasses => &render_passes::OUTLINE,
         Page::Performance => &performance::OUTLINE,
         Page::State => &state::OUTLINE,
         Page::Layout => &layout::OUTLINE,
@@ -246,7 +249,7 @@ pub fn PageView(
 fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding<bool>) -> RsxNode {
     let animations = animation_on.get();
     match page {
-        Page::Welcome => rsx! { <IntroductionPage /> },
+        Page::Welcome => rsx! { <IntroductionPage animation_on={animation_on.clone()} /> },
         Page::Layout => rsx! { <LayoutPage /> },
         Page::Flex => rsx! { <FlexPage /> },
         Page::Flow => rsx! { <FlowPage /> },
@@ -280,6 +283,7 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Performance => rsx! { <PerformancePage /> },
         Page::Surfaces => rsx! { <SurfacesPage show_surfaces={show_surfaces.clone()} /> },
         Page::CustomGpu => rsx! { <CustomGpuPage animation_on={animation_on.clone()} /> },
+        Page::RenderPasses => rsx! { <RenderPassesPage animation_on={animation_on.clone()} /> },
         Page::ErrorBoundary => rsx! { <ErrorBoundaryPage /> },
         Page::Licenses => rsx! { <LicensesPage /> },
     }

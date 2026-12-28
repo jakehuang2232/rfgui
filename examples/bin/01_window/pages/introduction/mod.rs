@@ -1,28 +1,30 @@
-mod panel;
-
 use crate::doc::{Code, PageLink, Paragraph, Section};
 use crate::page::Page;
-use crate::rfgui::ui::{RsxNode, component, rsx};
-use panel::TiltedPanel;
+use crate::pages::render_passes::breakout::Breakout;
+use crate::rfgui::ui::{Binding, RsxNode, component, rsx};
 
 pub const OUTLINE: [&str; 4] = [
-    "Try the panel",
+    "Play a game",
     "How it is put together",
     "Where to go next",
     "Use it in a project",
 ];
 
 #[component]
-pub fn IntroductionPage() -> RsxNode {
+pub fn IntroductionPage(animation_on: &Binding<bool>) -> RsxNode {
     rsx! {
         <Paragraph>
             RFGUI is a GUI framework for Rust. You describe a window as a tree of components, and the engine works out the layout, the events and what has to be drawn. Everything here, this text included, is drawn by RFGUI.
         </Paragraph>
-        <Section title="Try the panel">
+        <Section title="Play a game">
             <Paragraph>
-                "The panel is turned in 3D and still works: click its buttons, drag the slider, type in the field. Pointer events go through the same transform as the pixels."
+                "The pointer moves the paddle, and a click sends off the ball. RFGUI has no 3D engine: an element draws the field with render passes of its own, and the buttons and the message on top are ordinary components."
             </Paragraph>
-            <TiltedPanel />
+            <Breakout animation_on={animation_on.clone()} />
+            <Paragraph>
+                <PageLink page={Page::RenderPasses} />
+                " explains how the picture is made."
+            </Paragraph>
         </Section>
         <Section title="How it is put together">
             <Paragraph>
