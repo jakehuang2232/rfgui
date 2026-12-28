@@ -2,7 +2,9 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use rfgui::platform::{Clipboard, FileHandle, ImageData};
+#[cfg(feature = "image-codecs")]
+use rfgui::platform::ImageData;
+use rfgui::platform::{Clipboard, FileHandle};
 use rfgui::ui::DragPayload;
 
 /// Clipboard backed by `arboard`. Construction is fallible because the
@@ -21,6 +23,7 @@ impl ArboardClipboard {
 }
 
 impl ArboardClipboard {
+    #[cfg(feature = "image-codecs")]
     fn image(&mut self) -> Option<ImageData> {
         let image = self.inner.get_image().ok()?;
         let size = (image.width.try_into().ok()?, image.height.try_into().ok()?);
@@ -36,6 +39,7 @@ impl ArboardClipboard {
                         return self.inner.set().file_list(&paths);
                     }
                 }
+                #[cfg(feature = "image-codecs")]
                 DragPayload::Image(image) => {
                     return self.inner.set_image(arboard::ImageData {
                         width: image.width() as usize,
@@ -73,7 +77,10 @@ impl Clipboard for ArboardClipboard {
             Some(text) => items.push(DragPayload::Text(text)),
             // Files can come with the picture of an icon.
             None if has_files => {}
+            #[cfg(feature = "image-codecs")]
             None => items.extend(self.image().map(DragPayload::Image)),
+            #[cfg(not(feature = "image-codecs"))]
+            None => {}
         }
         items
     }

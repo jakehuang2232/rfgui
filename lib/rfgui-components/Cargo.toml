@@ -12,6 +12,14 @@ build = "build.rs"
 
 [features]
 default = ["rfgui/default"]
+# The features of `rfgui` with the same names.
+image-codecs = ["rfgui/image-codecs"]
+svg = ["rfgui/svg"]
+dx12 = ["rfgui/dx12"]
+vulkan = ["rfgui/vulkan"]
+gles = ["rfgui/gles"]
+metal = ["rfgui/metal"]
+webgpu = ["rfgui/webgpu"]
 
 [dependencies]
 rfgui = { version = "0.2.0-beta.1", path = "../..", default-features = false }

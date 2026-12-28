@@ -9,13 +9,16 @@ use objc2_app_kit::{
     NSAttributedStringNSStringDrawing, NSColor, NSDragOperation, NSDraggingItem, NSEvent, NSFont,
     NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSWorkspace,
 };
+#[cfg(feature = "image-codecs")]
+use objc2_foundation::NSData;
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use rfgui::platform::PendingDrag;
 use rfgui::ui::{DragEffect, DragPayload};
 
 /// Longest side of the picture under the pointer.
+#[cfg(feature = "image-codecs")]
 const PREVIEW: f64 = 128.;
 const ICON: f64 = 32.;
 
@@ -65,11 +68,11 @@ pub(super) fn begin(view: &RfguiView, press: &NSEvent, drag: &PendingDrag) -> bo
 }
 
 fn preview(payload: &[DragPayload]) -> Option<Retained<NSImage>> {
-    let picture = payload.iter().find_map(|item| match item {
+    #[cfg(feature = "image-codecs")]
+    if let Some(picture) = payload.iter().find_map(|item| match item {
         DragPayload::Image(image) => Some(image),
         _ => None,
-    });
-    if let Some(picture) = picture {
+    }) {
         let data = NSData::with_bytes(&picture.to_png());
         let image = NSImage::initWithData(NSImage::alloc(), &data)?;
         let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));

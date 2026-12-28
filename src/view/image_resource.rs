@@ -291,34 +291,38 @@ fn acquire_source_entry(
     }
 }
 
+#[cfg(feature = "image-codecs")]
+fn decode(source: &AssetPath, bytes: Vec<u8>) -> image::ImageResult<(u32, u32, Vec<u8>)> {
+    // Some formats (notably TGA) need an extension. Prefer a recognized
+    // byte signature for URLs and files with no reliable extension.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    if let Ok(format) = image::ImageFormat::from_path(source.path()) {
+        reader.set_format(format);
+    }
+    let rgba = reader.with_guessed_format()?.decode()?.into_rgba8();
+    Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
+#[cfg(not(feature = "image-codecs"))]
+fn decode(_: &AssetPath, _: Vec<u8>) -> Result<(u32, u32, Vec<u8>), &'static str> {
+    Err("rfgui was built without its `image-codecs` feature")
+}
+
 fn finish_image(asset_id: ImageAssetId, source: &AssetPath, bytes: Result<Vec<u8>, Arc<str>>) {
     let state = match bytes.and_then(|bytes| {
-        // Some formats (notably TGA) need an extension. Prefer a recognized
-        // byte signature for URLs and files with no reliable extension.
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-        if let Ok(format) = image::ImageFormat::from_path(source.path()) {
-            reader.set_format(format);
-        }
-        reader
-            .with_guessed_format()
-            .map_err(image::ImageError::IoError)
-            .and_then(|reader| reader.decode())
-            .map_err(|err| {
-                Arc::<str>::from(format!(
-                    "Failed to decode image {}: {err}",
-                    source.path().display()
-                ))
-            })
+        decode(source, bytes).map_err(|err| {
+            Arc::<str>::from(format!(
+                "Failed to decode image {}: {err}",
+                source.path().display()
+            ))
+        })
     }) {
-        Ok(image) => {
-            let rgba = image.into_rgba8();
-            ImageState::Ready {
-                width: rgba.width(),
-                height: rgba.height(),
-                pixels: rgba.into_raw().into(),
-                generation: next_generation(),
-            }
-        }
+        Ok((width, height, pixels)) => ImageState::Ready {
+            width,
+            height,
+            pixels: pixels.into(),
+            generation: next_generation(),
+        },
         Err(message) => ImageState::Error { message },
     };
     let mut registry = image_registry().lock().unwrap();

@@ -2,17 +2,18 @@ use crate::platform::assets::AssetPath;
 use crate::view::SvgSource;
 use crate::view::image_resource::{ImageSnapshot, ReadyImage};
 use crate::view::sampled_texture::{SampledTextureId, SvgRasterAssetId};
-use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::Tree;
 use rustc_hash::FxHashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg_attr(not(feature = "svg"), path = "svg_resource/no_document.rs")]
+mod document;
+#[cfg(feature = "svg")]
 #[cfg_attr(not(feature = "svg-text"), path = "svg_resource/no_text_fonts.rs")]
 mod text_fonts;
 
-use text_fonts::TextFonts;
+use document::{TextFonts, Tree, parse_svg_intrinsic_size, parse_svg_tree, rasterize_svg};
 
 const SVG_RASTER_BUCKET_SMALL: u32 = 32;
 const SVG_RASTER_BUCKET_LARGE: u32 = 64;
@@ -261,16 +262,6 @@ fn svg_source_lookup_key(source: &SvgSource) -> SvgSourceLookupKey {
     }
 }
 
-fn parse_svg_tree(svg_text: &str, fonts: &TextFonts) -> Result<Tree, Arc<str>> {
-    Tree::from_str(svg_text, &fonts.options())
-        .map_err(|err| Arc::<str>::from(format!("Failed to parse svg: {err}")))
-}
-
-fn parse_svg_intrinsic_size(tree: &Tree) -> (f32, f32) {
-    let size = tree.size();
-    (size.width().max(1.0), size.height().max(1.0))
-}
-
 fn load_svg_source(
     svg_text: &str,
     fonts: &TextFonts,
@@ -318,35 +309,6 @@ pub(crate) fn quantize_svg_uniform_raster_size(
     )
 }
 
-fn rasterize_svg(tree: &Tree, request: SvgRasterRequest) -> Result<Arc<[u8]>, Arc<str>> {
-    let width = request.physical_width;
-    let height = request.physical_height;
-    let mut pixmap = Pixmap::new(width.max(1), height.max(1))
-        .ok_or_else(|| Arc::<str>::from("Failed to allocate svg pixmap"))?;
-    let size = tree.size();
-    let scale_x = width.max(1) as f32 / size.width().max(1.0);
-    let scale_y = height.max(1) as f32 / size.height().max(1.0);
-    let (scale_x, scale_y) = match request.mode {
-        SvgRasterMode::Uniform => {
-            let scale = scale_x.min(scale_y);
-            (scale, scale)
-        }
-        SvgRasterMode::Fill => (scale_x, scale_y),
-    };
-    resvg::render(
-        tree,
-        Transform::from_scale(scale_x, scale_y),
-        &mut pixmap.as_mut(),
-    );
-    // tiny-skia's Pixmap is explicitly an owning container of premultiplied
-    // RGBA pixels in sRGB byte encoding. Rgba8UnormSrgb sampling expects
-    // straight sRGB, so normalize once on the CPU; the composite shader then
-    // premultiplies after the hardware sRGB decode, in linear space.
-    let mut pixels = pixmap.take();
-    unpremultiply_rgba8_in_place(&mut pixels);
-    Ok(Arc::<[u8]>::from(pixels))
-}
-
 #[cfg(test)]
 pub(crate) fn rasterize_svg_text_for_test(
     svg_text: &str,
@@ -354,23 +316,6 @@ pub(crate) fn rasterize_svg_text_for_test(
 ) -> Result<Arc<[u8]>, Arc<str>> {
     let tree = parse_svg_tree(svg_text, &TextFonts::current())?;
     rasterize_svg(&tree, request)
-}
-
-fn unpremultiply_rgba8_in_place(pixels: &mut [u8]) {
-    for rgba in pixels.chunks_exact_mut(4) {
-        let alpha = u32::from(rgba[3]);
-        if alpha == 0 {
-            rgba[0] = 0;
-            rgba[1] = 0;
-            rgba[2] = 0;
-            continue;
-        }
-        for channel in &mut rgba[..3] {
-            let premultiplied = u32::from(*channel).min(alpha);
-            let straight = (premultiplied * 255 + alpha / 2) / alpha;
-            *channel = straight.min(255) as u8;
-        }
-    }
 }
 
 fn total_svg_raster_bytes(rasters: &SvgRasterRegistry) -> u64 {

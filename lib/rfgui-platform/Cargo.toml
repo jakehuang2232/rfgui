@@ -9,8 +9,17 @@ keywords = ["gui", "window", "appkit", "win32", "wasm"]
 categories = ["gui"]
 
 [features]
-default = ["system-fonts", "desktop-clipboard", "file-dialogs"]
+default = ["system-fonts", "image-codecs", "desktop-clipboard", "file-dialogs"]
 system-fonts = ["rfgui/system-fonts", "dep:fontique"]
+# Pictures on the clipboard and in drags to and from other apps.
+image-codecs = ["rfgui/image-codecs", "arboard?/image-data"]
+# The features of `rfgui` with the same names.
+svg = ["rfgui/svg"]
+dx12 = ["rfgui/dx12"]
+vulkan = ["rfgui/vulkan"]
+gles = ["rfgui/gles"]
+metal = ["rfgui/metal"]
+webgpu = ["rfgui/webgpu"]
 # The system clipboard on Windows, Linux and BSD. macOS always has it.
 desktop-clipboard = ["dep:arboard"]
 # Open and save dialogs on Windows, Linux and BSD. macOS and browsers always
@@ -48,7 +57,7 @@ objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-arboard = { version = "3.6.1", optional = true }
+arboard = { version = "3.6.1", optional = true, default-features = false }
 rfd = { version = "0.17", optional = true, default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -143,7 +152,7 @@ web-sys = { version = "0.3.85", features = [
 ] }
 
 [dev-dependencies]
-rfgui = { path = "../..", default-features = false, features = ["renderer-test-support"] }
+rfgui = { path = "../..", default-features = false, features = ["renderer-test-support", "dx12", "vulkan", "gles", "metal", "webgpu"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 accesskit_consumer = "0.39.3"

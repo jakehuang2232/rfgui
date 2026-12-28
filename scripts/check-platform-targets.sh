@@ -35,5 +35,13 @@ cargo check --locked --no-default-features -p rfgui -p rfgui-components --lib "$
 cargo check --locked --no-default-features -p rfgui-platform --lib -p examples --bin 00_hello_world "${linux[@]}"
 forbid aarch64-unknown-linux-gnu 'arboard|yeslogic-fontconfig-sys|rayon|ravif' -p examples --no-default-features
 
-cargo test --locked --no-default-features -p rfgui --lib --test bundled_font -- --test-threads=1
+# An app that decodes its own images needs neither decoders nor the other
+# graphics APIs.
+slim=(--no-default-features -p rfgui -p rfgui-components -p rfgui-platform
+  --features rfgui/dx12,rfgui-platform/system-fonts,rfgui-platform/desktop-clipboard,rfgui-platform/file-dialogs)
+cargo check --locked "${slim[@]}" --lib --target x86_64-pc-windows-msvc
+forbid x86_64-pc-windows-msvc 'image|resvg|usvg|tiny-skia|zune-jpeg|png|gif|image-webp|ash|glow' "${slim[@]}"
+
+cargo test --locked --no-default-features -p rfgui --lib --test bundled_font \
+  --features renderer-test-support,image-codecs,svg,dx12,vulkan,gles,metal -- --test-threads=1
 cargo test --locked -p rfgui-platform

@@ -219,7 +219,7 @@ The clipboard and drags use the same content type, `DragPayload`: `Text`, `Html`
 | Respond to the user's copy, cut and paste | `<Element focusable on_copy on_cut on_paste>`. The event goes to the focused element and then bubbles outward. Use `set_html`, `set_image`, `text()`, `html()`, `image()` and `files()` on `event.data` |
 | Drag to other apps | Call `start_drag` in an event as usual. The system takes over once the mouse leaves the window, and dragging back in turns it into a drag inside the window again. At the end, the source element gets `on_drag_end`. Its `effect` is what the other side did, or `None` if the drag was cancelled |
 
-- Images use `ImageData`, which holds RGBA. `decode` reads PNG and JPEG, and `to_png` writes PNG.
+- Images use `ImageData`, which holds RGBA. `decode` reads PNG and JPEG, and `to_png` writes PNG. Both need the `image-codecs` feature. See [Slim builds](#slim-builds) for what works without it.
 - A paste that has text comes without the image, because programs such as spreadsheets also put a picture of the text on the clipboard.
 - A platform's `Clipboard` implements `read` and `write`. With only `get` and `set`, it supports only text.
 - A platform that can take over a drag returns `true` from `start_drag` and then reports with `dispatch_app_drag`. If it returns `false`, the drag stays inside the window.
@@ -532,11 +532,11 @@ The first embedded target is ARM Linux that can run Rust `std` and has a compati
 
 ### Slim builds
 
-The desktop defaults turn on every feature. If you use bundled fonts, an asset pack and synchronous decoding, turn the default features off on both dependency paths. Otherwise Cargo merges the features and turns system fonts back on.
+The desktop defaults turn on every feature. If you use bundled fonts, an asset pack and synchronous decoding, turn the default features off on every dependency path. Otherwise Cargo merges the features and turns system fonts back on. Name at least one graphics API for each system you build for.
 
 ```toml
 [dependencies]
-rfgui = { path = "../rfgui", default-features = false }
+rfgui = { path = "../rfgui", default-features = false, features = ["dx12", "metal", "vulkan"] }
 rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = false }
 ```
 
@@ -545,7 +545,13 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 | `system-fonts` | System fonts are not discovered automatically. The host should call `register_font_bytes` and `set_default_font_families` before the first layout, with fonts that cover the target languages. The slim native example bundles Noto Sans. If a requested font does not exist, text layout tries the sans-serif family the host set. |
 | `filesystem-assets` | Paths have to be resolved by an `AssetLoader`, and report an error without one. Inline images and SVG still work. |
 | `background-workers` | The core loads files and does its SVG and rect pipeline work synchronously. The host can still fetch large assets asynchronously. This feature does not stop the GPU driver or other packages from starting threads. |
+| `image-codecs` | The `image` crate is left out. `ImageSource::Path` reports an error, and `ImageData` has no `decode` and `to_png`. `ImageSource::Rgba` still works. |
 | `extended-image-formats` | Only PNG and JPEG images are decoded, which leaves out the AVIF encoder and Rayon. SVG is handled separately by resvg. |
+| `svg` | resvg and its own image decoders are left out. Every `<Svg>` reports an error. |
+| `svg-text` | SVGs show without their text. |
+| `dx12`, `vulkan`, `gles`, `metal`, `webgpu` | wgpu cannot use this graphics API. Without any for the system, opening a window panics. |
+
+`image-codecs` is also a feature of `rfgui-platform`, because clipboards hold pictures as PNG. With it off, pictures do not go to the system clipboard or come from it, on any system. Drags to and from other apps still have them on Windows, as bitmaps. In browsers, a pasted picture arrives as a file, which the app can decode itself.
 
 `desktop-clipboard` is a feature of `rfgui-platform` for Windows, Linux and BSD. By default it tries arboard. If that fails to initialize, or the feature is off, each window gets its own clipboard in memory. macOS always uses the system clipboard. `file-dialogs` controls the file dialogs on the same systems. See [File dialogs](#file-dialogs).
 

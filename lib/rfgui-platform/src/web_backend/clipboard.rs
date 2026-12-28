@@ -76,7 +76,10 @@ pub(crate) fn pasted(data: &DataTransfer) -> (Vec<DragPayload>, Option<File>) {
     items.extend(plain.map(DragPayload::Text));
     // Browsers make a file of a copied picture, and give it this name.
     let first = data.files().and_then(|files| files.get(0));
-    let picture = first.filter(|file| file.type_() == "image/png" && file.name() == "image.png");
+    let picture = first
+        // The app gets the file if this cannot read it.
+        .filter(|_| cfg!(feature = "image-codecs"))
+        .filter(|file| file.type_() == "image/png" && file.name() == "image.png");
     if picture.is_none() {
         let files = files::dropped(data);
         if !files.is_empty() {
@@ -86,6 +89,12 @@ pub(crate) fn pasted(data: &DataTransfer) -> (Vec<DragPayload>, Option<File>) {
     (items, picture.filter(|_| !has_text))
 }
 
+#[cfg(not(feature = "image-codecs"))]
+pub(crate) async fn read_picture(_: File) -> Option<ImageData> {
+    None
+}
+
+#[cfg(feature = "image-codecs")]
 pub(crate) async fn read_picture(file: File) -> Option<ImageData> {
     let content = JsFuture::from(file.array_buffer()).await.ok()?;
     ImageData::decode(&Uint8Array::new(&content).to_vec())
@@ -121,6 +130,7 @@ fn system_write(items: &[DragPayload]) -> Result<Option<Promise>, JsValue> {
         let (kind, content): (_, JsValue) = match item {
             DragPayload::Text(text) => ("text/plain", text.into()),
             DragPayload::Html(html) => ("text/html", html.into()),
+            #[cfg(feature = "image-codecs")]
             DragPayload::Image(image) => ("image/png", Uint8Array::from(&*image.to_png()).into()),
             _ => continue,
         };

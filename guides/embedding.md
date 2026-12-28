@@ -42,16 +42,21 @@ An app reaches features only one platform has through `ctx.viewport.platform_mut
 
 ## Cargo features
 
-All of these are on by default except `renderer-test-support`. Depend on `rfgui` with `default-features = false` to choose.
+All of these are on by default except `renderer-test-support`. Depend on `rfgui` with `default-features = false` to choose. Do the same for `rfgui-components` and `rfgui-platform`, as Cargo turns on every feature that any of them asks for. The same goes for your own dependency on `wgpu`, if you have one.
 
 | Feature | With it | Without it |
 | --- | --- | --- |
 | `system-fonts` | Installed fonts are discovered | The host calls `register_font_bytes` and `set_default_font_families` before the first layout, and `set_emoji_font_family` for a font with emoji |
 | `filesystem-assets` | Image and SVG paths load from disk | Paths resolve through the viewport's `AssetLoader`; inline images and SVG still work |
 | `background-workers` | File loading, SVG work and pipeline compilation run on worker threads | The same work runs synchronously |
-| `extended-image-formats` | Every format the `image` crate decodes by default | PNG and JPEG only |
-| `svg-text` | Text in SVGs is drawn with the fonts that `Text` uses | SVGs show without their text, and the program is about 1 MB smaller |
+| `image-codecs` | `ImageSource::Path` reads PNG and JPEG, and `ImageData` has `decode` and `to_png` | `ImageSource::Path` shows its `error`; `ImageSource::Rgba` still works, for apps that decode images themselves |
+| `extended-image-formats` | Every format the `image` crate decodes by default. Includes `image-codecs` | PNG and JPEG only |
+| `svg` | `<Svg>` draws SVGs | `<Svg>` shows its `error` |
+| `svg-text` | Text in SVGs is drawn with the fonts that `Text` uses. Includes `svg` | SVGs show without their text, and the program is about 1 MB smaller |
+| `dx12`, `vulkan`, `gles`, `metal`, `webgpu` | wgpu can use this graphics API, on the systems that have it | It cannot. A program without any for its system panics when it opens a window |
 | `renderer-test-support` | Observation hooks for native integration tests | — |
+
+The smallest build that opens a window on Windows needs `rfgui` with `dx12`, and `system-fonts` unless the app brings its own fonts. Computers without a driver for DirectX 12 then have no other graphics API to fall back on.
 
 Return an `AssetLoader` from `Platform::asset_loader` to supply encoded image and SVG bytes without a filesystem. `AssetLoader::in_folder` reads files, with relative paths starting at a folder you choose instead of the working directory. Apps on `rfgui-platform` set either one as `RunConfig::assets`.
 

@@ -216,6 +216,11 @@ impl Viewport {
             return;
         };
         {
+            assert!(
+                !Instance::enabled_backend_features().is_empty(),
+                "rfgui was built without a graphics API for this system. Turn on one of its \
+                 features `dx12`, `vulkan`, `gles`, `metal` or `webgpu`."
+            );
             let backends = wgpu::Backends::all();
 
             let instance = Instance::new(wgpu::InstanceDescriptor {

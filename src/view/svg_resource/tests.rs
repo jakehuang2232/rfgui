@@ -1,10 +1,10 @@
 use super::{
     SvgDocumentEntry, SvgDocumentOrigin, SvgDocumentRegistry, SvgDocumentState, SvgRasterEntry,
     SvgRasterLookupKey, SvgRasterMode, SvgRasterRegistry, SvgRasterRequest, SvgRasterState,
-    SvgSourceIdentity, SvgSourceLookupKey, TextFonts, evict_svg_documents_under_pressure,
-    evict_svg_rasters_under_pressure, parse_svg_tree, quantize_svg_raster_size,
-    quantize_svg_uniform_raster_size, rasterize_svg, svg_source_lookup_key,
-    unpremultiply_rgba8_in_place,
+    SvgSourceIdentity, SvgSourceLookupKey, TextFonts, document::unpremultiply_rgba8_in_place,
+    evict_svg_documents_under_pressure, evict_svg_rasters_under_pressure, parse_svg_tree,
+    quantize_svg_raster_size, quantize_svg_uniform_raster_size, rasterize_svg,
+    svg_source_lookup_key,
 };
 use crate::view::SvgSource;
 use rustc_hash::FxHashMap;

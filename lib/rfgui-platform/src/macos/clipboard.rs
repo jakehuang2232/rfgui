@@ -1,14 +1,21 @@
 //! What goes on a pasteboard and comes off it, for the clipboard and for drags.
+#[cfg(feature = "image-codecs")]
+use objc2::AnyThread;
+use objc2::ClassType;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, ClassType};
+#[cfg(feature = "image-codecs")]
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardType,
-    NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSPasteboardURLReadingFileURLsOnlyKey,
-    NSPasteboardWriting,
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
 };
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardItem, NSPasteboardType, NSPasteboardTypeFileURL,
+    NSPasteboardTypeHTML, NSPasteboardTypeString, NSPasteboardTypeURL,
+    NSPasteboardURLReadingFileURLsOnlyKey, NSPasteboardWriting,
+};
+#[cfg(feature = "image-codecs")]
+use objc2_foundation::NSData;
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
 use rfgui::platform::{Clipboard, FileHandle, ImageData};
 use rfgui::ui::{DragPayload, PayloadKind, PayloadOffer};
 use std::path::PathBuf;
@@ -32,6 +39,7 @@ pub(super) fn writers(items: &[DragPayload]) -> Vec<Writer> {
                 let html = NSString::from_str(&format!("{HTML_START}{html}"));
                 item.setString_forType(&html, unsafe { NSPasteboardTypeHTML })
             }
+            #[cfg(feature = "image-codecs")]
             DragPayload::Image(image) => {
                 let png = NSData::with_bytes(&image.to_png());
                 item.setData_forType(&png, unsafe { NSPasteboardTypePNG })
@@ -61,6 +69,7 @@ fn types(kind: PayloadKind) -> Vec<&'static NSPasteboardType> {
             PayloadKind::Files => vec![NSPasteboardTypeFileURL],
             PayloadKind::Html => vec![NSPasteboardTypeHTML],
             PayloadKind::Text => vec![NSPasteboardTypeString, NSPasteboardTypeURL],
+            #[cfg(feature = "image-codecs")]
             PayloadKind::Image => vec![NSPasteboardTypePNG, NSPasteboardTypeTIFF],
             _ => Vec::new(),
         }
@@ -122,6 +131,12 @@ fn files(pasteboard: &NSPasteboard) -> Vec<FileHandle> {
         .collect()
 }
 
+#[cfg(not(feature = "image-codecs"))]
+fn image(_: &NSPasteboard) -> Option<ImageData> {
+    None
+}
+
+#[cfg(feature = "image-codecs")]
 fn image(pasteboard: &NSPasteboard) -> Option<ImageData> {
     if let Some(png) = pasteboard.dataForType(unsafe { NSPasteboardTypePNG }) {
         return ImageData::decode(&png.to_vec());

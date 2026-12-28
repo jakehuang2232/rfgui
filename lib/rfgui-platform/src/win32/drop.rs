@@ -4,7 +4,9 @@ use super::drag;
 use super::window::NativeWindow;
 use crate::drag_formats;
 use rfgui::host::WindowInput;
-use rfgui::platform::{FileHandle, ImageData, PlatformIncomingDrag};
+#[cfg(feature = "image-codecs")]
+use rfgui::platform::ImageData;
+use rfgui::platform::{FileHandle, PlatformIncomingDrag};
 use rfgui::ui::{DataTransfer, DragEffect, DragPayload, PayloadKind, PayloadOffer};
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -208,7 +210,11 @@ fn formats(kind: PayloadKind) -> Vec<u16> {
         PayloadKind::Files => vec![CF_HDROP.0],
         PayloadKind::Html => vec![named(w!("HTML Format"))],
         PayloadKind::Text => vec![CF_UNICODETEXT.0],
-        PayloadKind::Image => vec![named(w!("PNG")), CF_DIB.0],
+        PayloadKind::Image => vec![
+            #[cfg(feature = "image-codecs")]
+            named(w!("PNG")),
+            CF_DIB.0,
+        ],
         _ => Vec::new(),
     }
 }
@@ -265,6 +271,7 @@ impl PayloadOffer for Offer {
                 PayloadKind::Image if format == CF_DIB.0 => {
                     DragPayload::Image(drag_formats::read_bitmap(&bytes)?)
                 }
+                #[cfg(feature = "image-codecs")]
                 PayloadKind::Image => DragPayload::Image(ImageData::decode(&bytes)?),
                 PayloadKind::Files => {
                     let paths = drag_formats::read_files(&bytes)?.into_iter();

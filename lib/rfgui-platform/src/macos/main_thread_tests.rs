@@ -1,4 +1,5 @@
 //! Real AppKit events sent to a real view. The window is never shown.
+#![cfg_attr(not(feature = "image-codecs"), allow(unused_imports))]
 #![allow(dead_code)]
 use super::config::{TrafficLights, Vibrancy, WindowConfigMacOS};
 use super::dialog;
@@ -174,7 +175,9 @@ pub(crate) fn run() {
         ("system_theme", system_theme),
         ("apps_in_two_windows", apps_in_two_windows),
         ("files_from_another_app", files_from_another_app),
+        #[cfg(feature = "image-codecs")]
         ("content_from_another_app", content_from_another_app),
+        #[cfg(feature = "image-codecs")]
         ("pasteboard", pasteboard),
         ("window_options", window_options),
         ("controlling_a_window", controlling_a_window),
@@ -971,6 +974,7 @@ impl App for Taker {
     }
 }
 
+#[cfg(feature = "image-codecs")]
 fn content_from_another_app() {
     let mtm = MainThreadMarker::new().expect("runs on the main thread");
     let dropped = Rc::new(RefCell::default());
@@ -1059,6 +1063,7 @@ fn files_from_another_app() {
     window.host().shutdown();
 }
 
+#[cfg(feature = "image-codecs")]
 fn pasteboard() {
     use super::clipboard::PasteboardClipboard;
     use rfgui::platform::Clipboard;

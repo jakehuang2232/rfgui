@@ -1,4 +1,5 @@
 use crate::view::ImageSource;
+#[cfg(feature = "image-codecs")]
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use std::fmt;
 use std::sync::Arc;
@@ -27,13 +28,16 @@ impl ImageData {
     }
 
     /// Reads a PNG, a JPEG or any other format that the `image` crate was
-    /// built with.
+    /// built with. Needs the `image-codecs` feature.
+    #[cfg(feature = "image-codecs")]
     pub fn decode(file: &[u8]) -> Option<Self> {
         let image = image::load_from_memory(file).ok()?.into_rgba8();
         let (width, height) = image.dimensions();
         Self::new(width, height, image.into_raw())
     }
 
+    /// Needs the `image-codecs` feature.
+    #[cfg(feature = "image-codecs")]
     pub fn to_png(&self) -> Vec<u8> {
         let mut file = Vec::new();
         PngEncoder::new(&mut file)

@@ -5,7 +5,20 @@ edition = "2024"
 build = "build.rs"
 
 [features]
-default = ["system-fonts", "desktop-clipboard", "rfgui/filesystem-assets", "rfgui/background-workers", "rfgui/extended-image-formats", "rfgui/svg-text"]
+default = [
+    "system-fonts",
+    "desktop-clipboard",
+    "rfgui/filesystem-assets",
+    "rfgui/background-workers",
+    "rfgui/extended-image-formats",
+    "rfgui/svg-text",
+    "rfgui/dx12",
+    "rfgui/vulkan",
+    "rfgui/gles",
+    "rfgui/metal",
+    "rfgui/webgpu",
+    "rfgui-platform/image-codecs",
+]
 system-fonts = ["rfgui-platform/system-fonts"]
 desktop-clipboard = ["rfgui-platform/desktop-clipboard"]
 accessibility = ["rfgui-platform/accessibility"]

@@ -106,8 +106,11 @@ unsafe fn store(data: &IDataObject, item: &DragPayload) -> Result<()> {
             set(format, &drag_formats::html(html))
         }
         DragPayload::Image(image) => {
-            let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
-            set(format, &image.to_png())?;
+            #[cfg(feature = "image-codecs")]
+            {
+                let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+                set(format, &image.to_png())?;
+            }
             set(CF_DIB.0.into(), &drag_formats::bitmap(image))
         }
         DragPayload::Files(files) => {
