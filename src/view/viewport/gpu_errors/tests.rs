@@ -75,7 +75,7 @@ fn an_uncaptured_error_reaches_the_inbox_instead_of_panicking() -> Result<(), St
     let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))
         .map_err(|error| error.to_string())?;
     let mut errors = GpuErrors::default();
-    errors.watch(&device);
+    errors.receive(DeviceReports::of(&device));
     let _ = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: u64::MAX / 2,
@@ -97,7 +97,7 @@ fn a_viewport_lets_go_of_a_lost_device() -> Result<(), String> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
         .map_err(|error| error.to_string())?;
     let mut viewport = Viewport::new();
-    viewport.gpu.errors.watch(&device);
+    viewport.gpu.errors.receive(DeviceReports::of(&device));
     viewport.gpu.device = Some(device.clone());
     viewport.gpu.queue = Some(queue);
 

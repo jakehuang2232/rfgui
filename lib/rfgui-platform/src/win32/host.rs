@@ -6,7 +6,7 @@ use super::window::NativeWindow;
 use crate::RunConfig;
 use crate::instance;
 use rfgui::app::{App, WindowRelation};
-use rfgui::host::{WindowHost, guard};
+use rfgui::host::{EarlyGraphics, WindowHost, guard};
 use rfgui::platform::AssetLoader;
 use rfgui::view::Viewport;
 use std::cell::RefCell;
@@ -34,6 +34,7 @@ pub fn run_with<C: Into<WindowConfigWindows>>(
     let Some((starts, exit)) = instance::enter(&mut config, app::wake) else {
         return;
     };
+    GRAPHICS.set(Some(EarlyGraphics::start()));
     ASSETS.set(config.assets);
     for (app, config) in windows {
         request_open(app, config.into(), None);
@@ -51,6 +52,8 @@ struct Request {
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
     static ASSETS: RefCell<AssetLoader> = RefCell::default();
+    /// For the first window.
+    static GRAPHICS: RefCell<Option<EarlyGraphics>> = const { RefCell::new(None) };
 }
 
 pub(super) fn request_open(
@@ -119,6 +122,9 @@ fn open(
     let attach = move |viewport: &mut Viewport| {
         pollster::block_on(viewport.attach(attached.surface()));
     };
+    if let Some(graphics) = GRAPHICS.take() {
+        viewport.use_early_graphics(graphics);
+    }
     attach(&mut viewport);
     viewport.set_host_focus(false);
     window.host().connect(viewport, attach);

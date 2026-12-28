@@ -63,6 +63,26 @@ impl Inbox {
     }
 }
 
+/// Collects what a device reports, in place of wgpu's default panic.
+pub(super) struct DeviceReports(Arc<Inbox>);
+
+impl DeviceReports {
+    pub(super) fn of(device: &wgpu::Device) -> Self {
+        let reports = Arc::<Inbox>::default();
+        let inbox = reports.clone();
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| inbox.error(&error)));
+        let inbox = reports.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            inbox.device_lost(reason, &message);
+        });
+        Self(reports)
+    }
+
+    pub(super) fn device_is_lost(&self) -> bool {
+        self.0.reports().device_lost
+    }
+}
+
 /// Limits how often an error may cause a redraw. One the frame itself raises
 /// comes back with every redraw, and nothing else would ever stop them.
 #[derive(Default)]
@@ -109,19 +129,12 @@ pub(super) struct GpuErrors {
 }
 
 impl GpuErrors {
-    /// Handles the errors of a device the viewport is about to use, in place
-    /// of wgpu's default panic. Reports of an earlier device are lost with
-    /// its inbox.
-    pub(super) fn watch(&mut self, device: &wgpu::Device) {
-        self.inbox = Arc::default();
+    /// From now on, acts on the reports of a device the viewport is about to
+    /// use. Those of an earlier device are lost with its inbox.
+    pub(super) fn receive(&mut self, reports: DeviceReports) {
+        self.inbox = reports.0;
         self.retries = ErrorRetries::default();
         self.start_device_generation();
-        let inbox = self.inbox.clone();
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| inbox.error(&error)));
-        let inbox = self.inbox.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            inbox.device_lost(reason, &message);
-        });
     }
 
     fn start_device_generation(&mut self) {

@@ -23,7 +23,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
 use rfgui::app::{App, AppConfig, AppContext, AppEvent, WindowMode, WindowRelation, WindowTheme};
-use rfgui::host::WindowInput;
+use rfgui::host::{EarlyGraphics, WindowInput};
 use rfgui::platform::{
     AssetLoader, FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform,
     PlatformPointerButton, PlatformPointerEventKind, WindowCommand,
@@ -34,7 +34,7 @@ use rfgui::ui::{
     DragPayload, DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut,
     StandardItem, rsx,
 };
-use rfgui::view::{Element, Image, ImageSource, TextArea};
+use rfgui::view::{Element, Image, ImageSource, TextArea, Viewport};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -184,6 +184,7 @@ pub(crate) fn run() {
         ("screens", screens),
         ("assets_of_every_window", assets_of_every_window),
         ("windows_of_a_window", windows_of_a_window),
+        ("early_graphics", early_graphics),
         #[cfg(feature = "accessibility")]
         ("assistive_app_reads_the_view", assistive_app_reads_the_view),
     ];
@@ -1105,6 +1106,20 @@ fn pasteboard() {
         .map(|image| (image.width(), image.height()));
     assert_eq!(size, Some((2, 1)));
     own.clearContents();
+}
+
+/// The first window takes the graphics API that is starting. A start that came
+/// to nothing leaves it to the window.
+fn early_graphics() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    for early in [EarlyGraphics::start(), EarlyGraphics::default()] {
+        host::use_graphics(early);
+        let window = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
+        let attached = |viewport: &mut Viewport| viewport.has_surface();
+        assert_eq!(window.host().with_viewport(attached), Some(true));
+        window.host().render();
+        window.host().shutdown();
+    }
 }
 
 /// The first question starts the exchange. The next frame has the answer.

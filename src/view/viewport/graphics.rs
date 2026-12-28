@@ -1,0 +1,144 @@
+//! Starting the graphics API: for a window, or ahead of the first one.
+
+use super::Window;
+use super::gpu_errors::DeviceReports;
+use crate::view::render_pass::text_pass::TextPipelines;
+
+/// A device and what it was made from.
+pub(super) struct Graphics {
+    pub(super) instance: wgpu::Instance,
+    pub(super) adapter: wgpu::Adapter,
+    pub(super) device: wgpu::Device,
+    pub(super) queue: wgpu::Queue,
+    pub(super) reports: DeviceReports,
+    /// Those requested ahead of the window.
+    pub(super) text_pipelines: TextPipelines,
+}
+
+/// The graphics API, starting in the background while the host sets up its
+/// first window. Hand it to the viewport of that window with
+/// [`Viewport::use_early_graphics`](super::Viewport::use_early_graphics).
+///
+/// It is only a head start. If the start fails, or the window needs another
+/// GPU, the viewport starts the graphics API as it does without this. On the
+/// web and without the feature `background-workers` that is always so.
+#[derive(Default)]
+pub struct EarlyGraphics {
+    thread: Option<std::thread::JoinHandle<Option<Graphics>>>,
+}
+
+impl EarlyGraphics {
+    /// What a window usually has, as `Viewport::pick_surface_format` finds it.
+    /// After a wrong guess the text pipelines are built again.
+    #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
+    const EXPECTED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+
+    #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
+    pub fn start() -> Self {
+        let start = || {
+            // Without a graphics API the viewport says what is missing.
+            if wgpu::Instance::enabled_backend_features().is_empty() {
+                return None;
+            }
+            // Only browsers let these wait.
+            let start = std::pin::pin!(Graphics::start(Graphics::instance(), None));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let std::task::Poll::Ready(Ok(mut graphics)) = start.poll(&mut context) else {
+                return None;
+            };
+            graphics
+                .text_pipelines
+                .prewarm(&graphics.device, Self::EXPECTED_FORMAT, 1);
+            Some(graphics)
+        };
+        let thread = std::thread::Builder::new().name("rfgui-graphics".to_owned());
+        Self {
+            thread: thread.spawn(start).ok(),
+        }
+    }
+
+    #[cfg(any(not(feature = "background-workers"), target_arch = "wasm32"))]
+    pub fn start() -> Self {
+        Self::default()
+    }
+
+    /// Waits for the start. `None` if there is nothing to use.
+    fn finish(self) -> Option<Graphics> {
+        self.thread?.join().ok()?
+    }
+}
+
+impl Graphics {
+    fn instance() -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            flags: wgpu::InstanceFlags::empty(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            backend_options: wgpu::BackendOptions::default(),
+            display: None,
+        })
+    }
+
+    /// Without a surface this takes the first GPU there is. With one, wgpu
+    /// takes the first that can draw to it.
+    async fn start(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, String> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::default(),
+                compatible_surface: surface,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|_| "failed to acquire a GPU adapter".to_owned())?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: None,
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                memory_hints: wgpu::MemoryHints::default(),
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .map_err(|error| format!("device request failed: {error}"))?;
+        let reports = DeviceReports::of(&device);
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            reports,
+            text_pipelines: TextPipelines::default(),
+        })
+    }
+
+    /// The surface of `window` and a device that draws to it, which is the
+    /// early one if that can.
+    pub(super) async fn open(
+        window: Window,
+        early: Option<EarlyGraphics>,
+    ) -> Result<(wgpu::Surface<'static>, Self), String> {
+        assert!(
+            !wgpu::Instance::enabled_backend_features().is_empty(),
+            "rfgui was built without a graphics API for this system. Turn on one of its \
+             features `dx12`, `vulkan`, `gles`, `metal` or `webgpu`."
+        );
+        if let Some(early) = early.and_then(EarlyGraphics::finish)
+            && let Ok(surface) = early.instance.create_surface(window.clone())
+            && early.adapter.is_surface_supported(&surface)
+            && !early.reports.device_is_lost()
+        {
+            return Ok((surface, early));
+        }
+        let instance = Self::instance();
+        let surface = instance
+            .create_surface(window)
+            .map_err(|error| format!("surface creation failed: {error}"))?;
+        let graphics = Self::start(instance, Some(&surface)).await?;
+        Ok((surface, graphics))
+    }
+}

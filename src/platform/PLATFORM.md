@@ -443,6 +443,7 @@ The methods above are all an app needs to embed a Viewport. A host that opens wi
 | `WindowInput` | Everything that can happen to a window, with one variant for each row of the table above. Size, place, focus and the like are an `AppEvent` inside `Window` |
 | `WindowHost` | One for each native window. Owns its Viewport, hands it the input in order, decides when to draw, attaches the surface again when the graphics device is lost, and knows which window belongs to which |
 | `Windows` | All windows of the app. Runs the timers and draws, asks before quitting, and closes windows together with those that belong to them |
+| `EarlyGraphics` | Optional. Starts the graphics API in the background as soon as the program starts. `Viewport::use_early_graphics` hands it to the first Viewport before `attach`, which starts the API itself if there is nothing to use |
 
 ```rust,ignore
 // When a window opens. The callbacks of the native window get a clone of `host`.

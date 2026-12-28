@@ -1,3 +1,4 @@
+use super::graphics::{EarlyGraphics, Graphics};
 use super::*;
 use crate::ui::DragPayload;
 use crate::view::render_pass::render_target::MEMORYLESS_USAGES;
@@ -19,6 +20,12 @@ impl Viewport {
         self.detach_surface();
         self.gpu.window = Some(Arc::new(target));
         self.create_surface().await;
+    }
+
+    /// Have the next [`attach`](Self::attach) use a graphics API that is
+    /// starting already.
+    pub fn use_early_graphics(&mut self, early: EarlyGraphics) {
+        self.gpu.early = Some(early);
     }
 
     /// Release the native surface before the host invalidates its window handle.
@@ -215,127 +222,76 @@ impl Viewport {
         let Some(surface_target) = self.gpu.window.clone() else {
             return;
         };
-        {
-            assert!(
-                !Instance::enabled_backend_features().is_empty(),
-                "rfgui was built without a graphics API for this system. Turn on one of its \
-                 features `dx12`, `vulkan`, `gles`, `metal` or `webgpu`."
-            );
-            let backends = wgpu::Backends::all();
-
-            let instance = Instance::new(wgpu::InstanceDescriptor {
-                backends,
-                flags: wgpu::InstanceFlags::empty(),
-                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-                backend_options: wgpu::BackendOptions::default(),
-                display: None,
-            });
-
-            let surface = match instance.create_surface(surface_target) {
-                Ok(surface) => surface,
-                Err(error) => {
-                    eprintln!("[warn] surface creation failed: {error}");
-                    return;
-                }
-            };
-
-            let Ok(adapter) = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::default(),
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                    apply_limit_buckets: false,
-                })
-                .await
-            else {
-                eprintln!("[warn] failed to acquire a GPU adapter");
+        let early = self.gpu.early.take();
+        let (surface, graphics) = match Graphics::open(surface_target, early).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                eprintln!("[warn] {error}");
                 return;
-            };
-
-            let (device, queue) = match adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    label: None,
-                    required_features: wgpu::Features::empty(),
-                    required_limits: wgpu::Limits::default(),
-                    experimental_features: wgpu::ExperimentalFeatures::default(),
-                    memory_hints: wgpu::MemoryHints::default(),
-                    trace: wgpu::Trace::Off,
-                })
-                .await
-            {
-                Ok(pair) => pair,
-                Err(error) => {
-                    eprintln!("[warn] device request failed: {error}");
-                    return;
-                }
-            };
-
-            let caps = surface.get_capabilities(&adapter);
-            let format = Self::pick_surface_format(
-                &caps.formats,
-                self.gpu.surface_format_preference,
-                self.gpu.surface_config.format,
-            );
-            let Some(format) = format else {
-                eprintln!("[warn] surface reported no supported formats");
-                return;
-            };
-            // On adapters that only expose a non-sRGB canvas format (notably
-            // WebGPU on the browser), we keep the non-sRGB format for storage
-            // but add the sRGB variant to `view_formats` so the per-frame
-            // surface view can perform linear→sRGB encoding on store. Pipelines
-            // that write to the surface compile against `surface_target_format`,
-            // which equals the sRGB variant when we want that encoding.
-            let wants_srgb = matches!(
-                self.gpu.surface_format_preference,
-                SurfaceFormatPreference::PreferSrgb
-            );
-            let (storage_format, target_format) = if wants_srgb && !format.is_srgb() {
-                let srgb = format.add_srgb_suffix();
-                (format, srgb)
-            } else {
-                (format, format)
-            };
-            self.gpu.surface_config.format = storage_format;
-            self.gpu.surface_target_format = target_format;
-            self.gpu.surface_config.alpha_mode =
-                Self::alpha_mode_from_capabilities(&caps.alpha_modes);
-            self.gpu.surface_alpha = SurfaceAlpha::of_surface(
-                self.gpu.surface_config.alpha_mode,
-                adapter.get_info().backend,
-            );
-            self.gpu.surface_config.view_formats = if storage_format == target_format {
-                vec![storage_format]
-            } else {
-                vec![storage_format, target_format]
-            };
-            if let Some((width, height)) = self.pending_size.take() {
-                self.gpu.surface_config.width = width;
-                self.gpu.surface_config.height = height;
             }
+        };
+        let caps = surface.get_capabilities(&graphics.adapter);
+        let format = Self::pick_surface_format(
+            &caps.formats,
+            self.gpu.surface_format_preference,
+            self.gpu.surface_config.format,
+        );
+        let Some(format) = format else {
+            eprintln!("[warn] surface reported no supported formats");
+            return;
+        };
+        // On adapters that only expose a non-sRGB canvas format (notably
+        // WebGPU on the browser), we keep the non-sRGB format for storage
+        // but add the sRGB variant to `view_formats` so the per-frame
+        // surface view can perform linear→sRGB encoding on store. Pipelines
+        // that write to the surface compile against `surface_target_format`,
+        // which equals the sRGB variant when we want that encoding.
+        let wants_srgb = matches!(
+            self.gpu.surface_format_preference,
+            SurfaceFormatPreference::PreferSrgb
+        );
+        let (storage_format, target_format) = if wants_srgb && !format.is_srgb() {
+            let srgb = format.add_srgb_suffix();
+            (format, srgb)
+        } else {
+            (format, format)
+        };
+        self.gpu.surface_config.format = storage_format;
+        self.gpu.surface_target_format = target_format;
+        self.gpu.surface_config.alpha_mode = Self::alpha_mode_from_capabilities(&caps.alpha_modes);
+        self.gpu.surface_alpha = SurfaceAlpha::of_surface(
+            self.gpu.surface_config.alpha_mode,
+            graphics.adapter.get_info().backend,
+        );
+        self.gpu.surface_config.view_formats = if storage_format == target_format {
+            vec![storage_format]
+        } else {
+            vec![storage_format, target_format]
+        };
+        if let Some((width, height)) = self.pending_size.take() {
+            self.gpu.surface_config.width = width;
+            self.gpu.surface_config.height = height;
+        }
 
-            self.gpu.errors.watch(&device);
-            surface.configure(&device, &self.gpu.surface_config);
+        self.gpu.errors.receive(graphics.reports);
+        surface.configure(&graphics.device, &self.gpu.surface_config);
 
-            self.gpu.instance = Some(instance);
-            self.gpu.surface = Some(surface);
-            self.gpu.device = Some(device);
-            self.gpu.queue = Some(queue);
-            self.frame.render_required = true;
-            self.release_render_resource_caches();
-            self.create_frame_attachments();
-            self.needs_reconfigure = false;
-            if let Some(device) = self.gpu.device.as_ref() {
-                if let Some(queue) = self.gpu.queue.as_ref() {
-                    crate::view::render_pass::text_pass::prewarm_text_pipeline_for_scope(
-                        self.render_resource_scope_id(),
-                        device,
-                        queue,
-                        self.gpu.surface_target_format,
-                        1,
-                    );
-                }
-            }
+        self.gpu.instance = Some(graphics.instance);
+        self.gpu.surface = Some(surface);
+        self.gpu.device = Some(graphics.device);
+        self.gpu.queue = Some(graphics.queue);
+        self.frame.render_required = true;
+        self.release_render_resource_caches();
+        self.create_frame_attachments();
+        self.needs_reconfigure = false;
+        if let Some(device) = self.gpu.device.as_ref() {
+            crate::view::render_pass::text_pass::prewarm_text_pipeline_for_scope(
+                self.render_resource_scope_id(),
+                device,
+                graphics.text_pipelines,
+                self.gpu.surface_target_format,
+                1,
+            );
         }
     }
 

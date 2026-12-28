@@ -557,12 +557,18 @@ pub(crate) struct CachedRasterImage {
     last_used_frame: u64,
 }
 
+/// The pipelines that draw text on one device, and what they bind.
 #[derive(Default)]
-struct TextResources {
+pub(crate) struct TextPipelines {
     globals_layout: Option<wgpu::BindGroupLayout>,
     atlas_layout: Option<wgpu::BindGroupLayout>,
     sampler: Option<wgpu::Sampler>,
-    pipelines: FxHashMap<(TextRendererKey, AtlasKind), BackgroundPipeline>,
+    built: FxHashMap<(TextRendererKey, AtlasKind), BackgroundPipeline>,
+}
+
+#[derive(Default)]
+struct TextResources {
+    pipelines: TextPipelines,
     raster_cache: FxHashMap<TextRasterKey, CachedRasterImage>,
     persistent_atlases: FxHashMap<AtlasKind, PersistentAtlas>,
     /// Cross-frame instance cache keyed by glyph content (raster keys,
@@ -745,6 +751,7 @@ impl PreparedTexts {
             // Resolved at record time: a later flush in the same frame may
             // have replaced a buffer since the texts were prepared.
             let Some(globals) = resources
+                .pipelines
                 .globals_layout
                 .as_ref()
                 .and_then(|layout| ctx.viewport().text_globals_bind_group(layout))
@@ -767,7 +774,10 @@ impl PreparedTexts {
                     }
                 };
                 // Waits here, on first use, for a pipeline still building.
-                let pipeline = resources.pipelines.get(&(self.renderer_key, draw.kind));
+                let pipeline = resources
+                    .pipelines
+                    .built
+                    .get(&(self.renderer_key, draw.kind));
                 let pipeline = pipeline.and_then(BackgroundPipeline::try_get);
                 let (Some(buffer), Some(atlas), Some(pipeline)) = (buffer, atlas, pipeline) else {
                     complete = false;
@@ -1198,13 +1208,18 @@ fn build_persistent_atlas_instances(
     atlas_kind: AtlasKind,
     glyphs: &[&PendingGlyphInstance],
 ) -> Option<Vec<TextGlyphInstance>> {
-    resources.ensure_common(device);
+    resources.pipelines.ensure_common(device);
     if !resources.persistent_atlases.contains_key(&atlas_kind) {
         let atlas_layout = resources
+            .pipelines
             .atlas_layout
             .as_ref()
             .expect("atlas bind group layout initialized");
-        let sampler = resources.sampler.as_ref().expect("sampler initialized");
+        let sampler = resources
+            .pipelines
+            .sampler
+            .as_ref()
+            .expect("sampler initialized");
         let atlas = PersistentAtlas::new(device, atlas_layout, sampler, atlas_kind);
         resources.persistent_atlases.insert(atlas_kind, atlas);
     }
@@ -1271,10 +1286,15 @@ fn build_transient_atlas(
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let atlas_layout = resources
+        .pipelines
         .atlas_layout
         .as_ref()
         .expect("atlas bind group layout initialized");
-    let sampler = resources.sampler.as_ref().expect("sampler initialized");
+    let sampler = resources
+        .pipelines
+        .sampler
+        .as_ref()
+        .expect("sampler initialized");
     let atlas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Text Atlas Bind Group"),
         layout: atlas_layout,
@@ -1428,8 +1448,10 @@ impl TextResources {
     ) -> Option<TextGlyphs> {
         let glyph_hash = self.input_glyph_hash(params)?;
         let (device, queue) = (viewport.device()?, viewport.queue()?);
-        self.ensure_pipeline(device, renderer_key, AtlasKind::Mask);
-        self.ensure_pipeline(device, renderer_key, AtlasKind::Color);
+        self.pipelines
+            .ensure_pipeline(device, renderer_key, AtlasKind::Mask);
+        self.pipelines
+            .ensure_pipeline(device, renderer_key, AtlasKind::Color);
         // Instances do not depend on where the text is, so scrolls and moves
         // find the ones of the frame before.
         let key = text_glyph_cache_key(glyph_hash, params.fragments.len(), scale_factor);
@@ -1582,106 +1604,14 @@ impl TextResources {
         }
     }
 
-    fn ensure_common(&mut self, device: &wgpu::Device) {
-        if self.globals_layout.is_none() {
-            self.globals_layout = Some(device.create_bind_group_layout(
-                &wgpu::BindGroupLayoutDescriptor {
-                    label: Some("Text Globals Bind Group Layout"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::VERTEX,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: true,
-                                min_binding_size: wgpu::BufferSize::new(
-                                    TEXT_DRAW_UNIFORM_BINDING_SIZE,
-                                ),
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::VERTEX,
-                            ty: wgpu::BindingType::Buffer {
-                                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                    ],
-                },
-            ));
-        }
-        if self.atlas_layout.is_none() {
-            self.atlas_layout = Some(device.create_bind_group_layout(
-                &wgpu::BindGroupLayoutDescriptor {
-                    label: Some("Text Atlas Bind Group Layout"),
-                    entries: &[
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
-                            },
-                            count: None,
-                        },
-                        wgpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: wgpu::ShaderStages::FRAGMENT,
-                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                            count: None,
-                        },
-                    ],
-                },
-            ));
-        }
-        if self.sampler.is_none() {
-            self.sampler = Some(device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Text Atlas Sampler"),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
-            }));
-        }
-    }
-
-    fn ensure_pipeline(&mut self, device: &wgpu::Device, key: TextRendererKey, kind: AtlasKind) {
-        self.ensure_common(device);
-        if self.pipelines.contains_key(&(key, kind)) {
-            return;
-        }
-        let globals_layout = self.globals_layout.as_ref().expect("globals layout");
-        let atlas_layout = self.atlas_layout.as_ref().expect("atlas layout");
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Text Pipeline Layout"),
-            bind_group_layouts: &[Some(globals_layout), Some(atlas_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = BackgroundPipeline::request(device, move |device| {
-            create_text_pipeline(device, &layout, key, kind)
-        });
-        self.pipelines.insert((key, kind), pipeline);
-    }
-
     fn destroy(&mut self) {
-        self.pipelines.clear();
+        self.pipelines = TextPipelines::default();
         self.raster_cache.clear();
         self.glyph_cache.clear();
         self.input_cache.clear();
         for (_, atlas) in self.persistent_atlases.drain() {
             atlas.texture.destroy();
         }
-        self.globals_layout = None;
-        self.atlas_layout = None;
-        self.sampler = None;
         self.scale_context = SwashScaleContext::new();
     }
 }
@@ -1818,33 +1748,136 @@ fn create_text_pipeline(
     })
 }
 
+impl TextPipelines {
+    fn ensure_common(&mut self, device: &wgpu::Device) {
+        if self.globals_layout.is_none() {
+            self.globals_layout = Some(device.create_bind_group_layout(
+                &wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Text Globals Bind Group Layout"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: true,
+                                min_binding_size: wgpu::BufferSize::new(
+                                    TEXT_DRAW_UNIFORM_BINDING_SIZE,
+                                ),
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::VERTEX,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                    ],
+                },
+            ));
+        }
+        if self.atlas_layout.is_none() {
+            self.atlas_layout = Some(device.create_bind_group_layout(
+                &wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Text Atlas Bind Group Layout"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                },
+            ));
+        }
+        if self.sampler.is_none() {
+            self.sampler = Some(device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Text Atlas Sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Nearest,
+                min_filter: wgpu::FilterMode::Nearest,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            }));
+        }
+    }
+
+    fn ensure_pipeline(&mut self, device: &wgpu::Device, key: TextRendererKey, kind: AtlasKind) {
+        self.ensure_common(device);
+        if self.built.contains_key(&(key, kind)) {
+            return;
+        }
+        let globals_layout = self.globals_layout.as_ref().expect("globals layout");
+        let atlas_layout = self.atlas_layout.as_ref().expect("atlas layout");
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Text Pipeline Layout"),
+            bind_group_layouts: &[Some(globals_layout), Some(atlas_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = BackgroundPipeline::request(device, move |device| {
+            create_text_pipeline(device, &layout, key, kind)
+        });
+        self.built.insert((key, kind), pipeline);
+    }
+
+    /// Requests those that draw to `format`, unless they are there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prewarm(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        for stencil_enabled in [false, true] {
+            let key = TextRendererKey {
+                format,
+                sample_count: sample_count.max(1),
+                stencil_enabled,
+            };
+            self.ensure_pipeline(device, key, AtlasKind::Mask);
+            self.ensure_pipeline(device, key, AtlasKind::Color);
+        }
+    }
+}
+
+/// `pipelines` are those requested on `device` before.
 pub(crate) fn prewarm_text_pipeline_for_scope(
     scope: u64,
     device: &wgpu::Device,
-    _queue: &wgpu::Queue,
+    pipelines: TextPipelines,
     format: wgpu::TextureFormat,
     sample_count: u32,
 ) {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (scope, device, format, sample_count);
+        let _ = (scope, device, pipelines, format, sample_count);
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
     with_text_resources(scope, |resources| {
-        let regular = TextRendererKey {
-            format,
-            sample_count: sample_count.max(1),
-            stencil_enabled: false,
-        };
-        let stencil = TextRendererKey {
-            stencil_enabled: true,
-            ..regular
-        };
-        resources.ensure_pipeline(device, regular, AtlasKind::Mask);
-        resources.ensure_pipeline(device, regular, AtlasKind::Color);
-        resources.ensure_pipeline(device, stencil, AtlasKind::Mask);
-        resources.ensure_pipeline(device, stencil, AtlasKind::Color);
+        resources.pipelines = pipelines;
+        // Those for another format were a wrong guess.
+        let built = &mut resources.pipelines.built;
+        built.retain(|(key, _), _| key.format == format);
+        resources.pipelines.prewarm(device, format, sample_count);
     });
 }
 
@@ -1874,3 +1907,6 @@ mod tests;
 
 #[cfg(test)]
 mod shader_validation_tests;
+
+#[cfg(test)]
+mod pipeline_tests;

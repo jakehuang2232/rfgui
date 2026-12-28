@@ -48,6 +48,7 @@ mod frame;
 mod frame_streams;
 mod gpu_errors;
 mod gpu_resources;
+pub(crate) mod graphics;
 mod host;
 #[cfg(test)]
 mod incremental_tests;
@@ -666,6 +667,8 @@ struct GpuContext {
     device: Option<wgpu::Device>,
     errors: gpu_errors::GpuErrors,
     instance: Option<Instance>,
+    /// For the next attachment.
+    early: Option<graphics::EarlyGraphics>,
     window: Option<Window>,
     surface_format_preference: SurfaceFormatPreference,
     queue: Option<Queue>,
@@ -847,6 +850,7 @@ impl Viewport {
                 device: None,
                 errors: Default::default(),
                 instance: None,
+                early: None,
                 window: None,
                 surface_format_preference: SurfaceFormatPreference::default(),
                 queue: None,
