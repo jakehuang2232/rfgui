@@ -186,6 +186,9 @@ fn hit_test_popup_stack(
         let Some(popup_key) = arena.find_by_stable_id(stable_id) else {
             continue;
         };
+        if arena.is_untouchable(popup_key) {
+            continue;
+        }
         let point = HitTestPoint::at_node(arena, popup_key, viewport_x, viewport_y);
         let Some(target_key) =
             point.and_then(|point| hit_test_subtree(arena, popup_key, point, ParentGate::Open))
@@ -207,7 +210,9 @@ fn hit_test_viewport_roots(
     viewport_x: f32,
     viewport_y: f32,
 ) -> Option<HitTestTarget> {
-    root_keys.iter().rev().find_map(|&root_key| {
+    let roots = root_keys.iter().rev().copied();
+    let mut touchable = roots.filter(|&key| !arena.is_untouchable(key));
+    touchable.find_map(|root_key| {
         let point = HitTestPoint::at_node(arena, root_key, viewport_x, viewport_y)?;
         hit_test_subtree(arena, root_key, point, ParentGate::Open).map(|target_key| HitTestTarget {
             root_key,

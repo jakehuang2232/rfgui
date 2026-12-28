@@ -25,7 +25,7 @@ pub fn ScrollingPage() -> RsxNode {
         </Paragraph>
         <Section title="Try it">
             <Paragraph>
-                "The scrollbars come out while you scroll, or when the mouse goes to their edge. Drag one, or click beside it."
+                "The scrollbars come out while you scroll, or when the mouse goes to their edge. Drag one, or click beside it. With a mouse you can also click the middle button and move away from there."
             </Paragraph>
             <Containers />
         </Section>

@@ -167,6 +167,15 @@ impl Viewport {
         {
             self.send_context_menu(target, dispatched_pointer);
         }
+        if button == PointerButton::Middle
+            && sample.kind != PointerType::Touch
+            && !event_meta.default_prevented()
+            && self.pointer_capture_node_id().is_none()
+            && self.input_state.drag_state.is_none()
+            && let Some((_, target)) = hit_target
+        {
+            self.start_autoscroll(target, (x, y));
+        }
         handled
     }
 
@@ -519,6 +528,11 @@ impl Viewport {
             return false;
         }
         self.input_state.gestures.fling = None;
+        // Momentum goes on without the user, and a finger that rests on the
+        // wheel does not turn it.
+        if phase != WheelPhase::Momentum && (delta_x, delta_y) != (0., 0.) {
+            self.end_autoscroll();
+        }
         // Surface the event to user handlers first. A handler that calls
         // `meta.prevent_default()` suppresses the built-in scroll routing
         // — lets apps trap ctrl+wheel as zoom, implement custom scroll
@@ -1332,6 +1346,14 @@ impl Viewport {
                     return false;
                 }
                 self.input_state.gestures.fling = None;
+                if self.end_autoscroll() {
+                    // The press is for that, and not for what is under it.
+                    self.input_state.pending_click = None;
+                    if sample.kind == PointerType::Mouse {
+                        (self.input_state.cancelled_mouse_buttons).insert((sample.id, button));
+                    }
+                    return true;
+                }
                 self.input_state.pointer_owner = Some(id);
                 self.pointer_down(button, sample)
             }
@@ -1371,10 +1393,14 @@ impl Viewport {
                 {
                     self.input_state.pointer_owner = None;
                 }
+                if button == PointerButton::Middle {
+                    self.release_autoscroll();
+                }
                 self.pointer_up(button, sample)
             }
             PlatformPointerEventKind::Move { x, y } => {
                 self.set_pointer_position_viewport(x, y);
+                self.move_autoscroll(x, y);
                 self.pointer_move(sample)
             }
             PlatformPointerEventKind::Click(button) => self.pointer_click(button, sample),
@@ -1455,6 +1481,9 @@ impl Viewport {
     }
 
     pub(super) fn resolve_cursor(&self) -> Cursor {
+        if self.is_autoscrolling() {
+            return Cursor::AllScroll;
+        }
         if let Some(cursor) = self.cursor_override {
             return cursor;
         }
@@ -1678,6 +1707,7 @@ impl Viewport {
     }
 
     pub(super) fn cancel_pointer_input(&mut self) {
+        self.end_autoscroll();
         self.notify_pointer_cancel();
         self.input_state.pointer_owner = None;
         self.input_state.pending_click = None;

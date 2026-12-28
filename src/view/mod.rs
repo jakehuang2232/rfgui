@@ -1,6 +1,7 @@
 //! Public view-layer APIs, including host tags, low-level base components, and the viewport.
 
 #[allow(missing_docs)]
+pub(crate) mod autoscroll_mark;
 pub mod base_component;
 pub(crate) mod compositor;
 pub mod debug;

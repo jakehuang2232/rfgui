@@ -101,6 +101,10 @@ impl ViewportHandle {
         self.owner.host_state(|host| host.context_menu.get())
     }
 
+    pub(crate) fn autoscroll(&self) -> Option<super::AutoscrollMark> {
+        self.owner.host_state(|host| host.autoscroll.get())
+    }
+
     pub(crate) fn close_context_menu(&self) {
         self.owner.host_state(|host| host.context_menu.set(None));
     }

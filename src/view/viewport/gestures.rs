@@ -20,6 +20,8 @@ pub struct GestureConfig {
     pub double_tap: Duration,
     pub smooth_wheel: bool,
     pub inertia: bool,
+    /// Whether a press of the middle button scrolls.
+    pub autoscroll: bool,
     /// Exponential damping in inverse seconds.
     pub friction: f32,
     /// Lock strongly directional pans to the dominant axis.
@@ -34,6 +36,7 @@ impl Default for GestureConfig {
             double_tap: Duration::from_millis(350),
             smooth_wheel: true,
             inertia: true,
+            autoscroll: true,
             friction: 6.,
             axis_lock: true,
         }
@@ -83,6 +86,7 @@ pub(super) struct GestureState {
     pinch: Option<(NodeId, PlatformContact, Gesture)>,
     rotation: Option<(NodeId, PlatformContact, Gesture)>,
     pub(super) fling: Option<Fling>,
+    pub(super) autoscroll: Option<super::autoscroll::Autoscroll>,
 }
 
 fn sub(a: Point, b: Point) -> Point {
@@ -125,6 +129,9 @@ impl Viewport {
         }
         if !config.inertia {
             self.input_state.gestures.fling = None;
+        }
+        if !config.autoscroll {
+            self.end_autoscroll();
         }
         self.gesture_config = config;
     }
@@ -567,6 +574,7 @@ impl Viewport {
     }
 
     pub(super) fn tick_gestures(&mut self, now: Instant) {
+        self.tick_autoscroll(now);
         if let Some(mut one) = self.input_state.gestures.single
             && self.hold_due(&one, now)
             && self.input_state.drag_state.is_none()
@@ -605,6 +613,7 @@ impl Viewport {
     }
 
     pub(super) fn cancel_gestures(&mut self) {
+        self.end_autoscroll();
         let state = std::mem::take(&mut self.input_state.gestures);
         if let Some(one) = state.single
             && matches!(one.winner, Winner::Pan { .. })

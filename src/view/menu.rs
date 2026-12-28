@@ -6,6 +6,7 @@ mod list;
 mod popup;
 
 pub use bar::MenuBar;
+pub(crate) use list::corner;
 pub(crate) use popup::ContextMenuSlot;
 
 use crate::app::WindowTheme;

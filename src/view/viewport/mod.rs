@@ -4,6 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub(crate) mod allocation_errors;
 #[cfg(test)]
 mod artifact_style_pipeline_test_support;
+mod autoscroll;
 #[cfg(test)]
 pub(crate) use artifact_style_pipeline_test_support::{
     layout_artifact_style_scene_for_test, record_rendered_frame_for_test,
@@ -343,6 +344,9 @@ struct SceneState {
     ui_root_keys: Vec<super::node_arena::NodeKey>,
     /// The last root is a context menu that the engine draws.
     context_menu_open: bool,
+    /// The root before that, or else the last one, marks where the middle
+    /// button scrolls from.
+    autoscroll_mark_shown: bool,
     /// Interaction-ordered stack of viewport-clip absolute nodes. Single
     /// source of truth for both deferred render order and pointer
     /// hit-test priority. See [`crate::view::popup_stack::PopupStack`].
@@ -362,6 +366,7 @@ impl SceneState {
             node_arena: super::node_arena::NodeArena::new(),
             ui_root_keys: Vec::new(),
             context_menu_open: false,
+            autoscroll_mark_shown: false,
             popup_stack: super::popup_stack::PopupStack::new(),
             scroll_offsets: FxHashMap::default(),
             last_rsx_root: None,

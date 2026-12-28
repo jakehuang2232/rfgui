@@ -54,6 +54,16 @@ impl Viewport {
         if !self.has_host_focus() {
             return DispatchOutcome::default();
         }
+        if pressed
+            && !data.repeat
+            && self.end_autoscroll()
+            && data.key == crate::platform::Key::Escape
+        {
+            return DispatchOutcome {
+                handled: true,
+                ..Default::default()
+            };
+        }
         // After a command redirects focus, repeats still belong to that
         // press. Only an explicit repeatable binding may run again.
         if !pressed || !data.repeat {

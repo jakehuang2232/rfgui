@@ -434,6 +434,8 @@ pub struct NodeArena {
     /// The context menu that the engine draws. It is above a modal, whichever
     /// element asked for it.
     context_menu: Option<NodeKey>,
+    /// A root that only shows something. The pointer goes to what is behind.
+    untouchable: Option<NodeKey>,
     mutation_clock: Cell<u64>,
     /// The mutation clock when the last layout pass finished.
     layout_clock: Cell<u64>,

@@ -100,7 +100,7 @@ let surface = rsx! {
 
 When a finger goes down, any horizontal or vertical smooth scrolling in progress on the hit node and its scroll ancestors stops. Animations in other branches continue. If the press stopped inertia or smooth scrolling, releasing it does not produce a Tap or a Click. The next tap activates controls normally.
 
-Get the settings from `Viewport::gesture_config()`, then pass them to `set_gesture_config`. A device can turn off `inertia`, `axis_lock` or `smooth_wheel` as needed, and can change the movement threshold and the long-press and double-tap times.
+Get the settings from `Viewport::gesture_config()`, then pass them to `set_gesture_config`. A device can turn off `inertia`, `axis_lock`, `smooth_wheel` or `autoscroll` as needed, and can change the movement threshold and the long-press and double-tap times.
 
 - The release speed is the net displacement in the 80 ms before the last effective movement, divided by the elapsed time. At most 32 samples are kept. Movements with the same time are merged into the last position. A clear reversal beyond the touch movement threshold restarts the estimate from the turning point. Samples that change only the pressure, or that move only on the locked-out axis, do not update the time used for the estimate. The final displacement of Up is still applied to the content, but only press and move samples count toward the speed.
 - Inertia does not start if the samples span less than 8 ms, or if 80 ms have passed between the last effective movement and the release. The Web adapter records `PointerEvent.timeStamp` in the capture phase on the canvas, and positions coalesced into one batch use the time of that batch. When no match is found, it uses the time the event was received, as native winit does.
@@ -108,6 +108,15 @@ Get the settings from `Viewport::gesture_config()`, then pass them to `set_gestu
 - The `PlatformWheelEvent` that the host passes in carries its own position, modifiers and time. `on_wheel` is called before the default scrolling, and can call `prevent_default()` to intercept it. Pixel, Line and Page are converted using logical pixels, the line distance set with `Viewport::set_wheel_config`, and the window size.
 - The native and Web winit adapters share [winit_wheel.rs](../../../lib/rfgui-platform/src/winit_wheel.rs). It passes line and pixel distances on as they are. The Viewport then applies the line distance, scale and dead zone of its wheel configuration and continues in pixels. Started, Moved, and Ended or Cancelled map to Began, Changed and Ended. The Viewport drops samples that are left without displacement. Began and Changed add to the smooth scroll, and direct displacement cancels it only for the containers and axes that actually move. These winit events cannot tell system inertia apart. The native macOS host sends Momentum explicitly, which is applied directly without another animation on top.
 - While the fingers are on the trackpad, displacement can pass to outer containers on each axis. The Momentum after release scrolls only the container that the fingers scrolled last, and stops at its boundary. The outer container can scroll only with the next gesture. If the fingers did not scroll any container, the first one that inertia can scroll takes it. `on_wheel` also keeps going to the element the fingers were last on, whatever other elements slide under the pointer. The native and Web winit adapters cannot tell inertia apart, so they still pass it to outer containers.
+
+### The middle button
+
+A press of the middle button on content that scrolls puts a mark there. The content then scrolls towards the pointer, faster the further away it is. See [autoscroll.rs](autoscroll.rs).
+
+- After a click it goes on until the next press, a key, a turn of the wheel, or the window loses focus. That press and Escape do nothing else. If the pointer moves more than 15 logical pixels away while the button is held, the release ends it, and no click follows.
+- Each axis scrolls the innermost container under the mark that can move along it, and stays with that one. Within 15 logical pixels of the mark nothing scrolls. At a distance of 100 the speed is about 200 logical pixels per second, and at 300 about 2,300.
+- `on_pointer_down` is called first. `prevent_default()` there, pointer capture, or a drag keeps the button for the app. So does turning off `autoscroll` in the `GestureConfig`. Where nothing scrolls, the button only sends its events.
+- The mark is drawn by the engine above everything else, and the pointer goes to what is behind it. It shows in viewports that run an `App`.
 
 ## F12.6 Nested scrolling
 

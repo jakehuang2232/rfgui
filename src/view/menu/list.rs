@@ -25,7 +25,7 @@ pub(super) enum Side {
 
 /// Two sides of a box, turned into a check mark or an arrow. A font may have
 /// neither. `up` puts the visible part in the middle.
-fn mark((width, height): (f32, f32), angle: f32, up: f32, color: Color) -> RsxNode {
+pub(crate) fn corner((width, height): (f32, f32), angle: f32, up: f32, color: Color) -> RsxNode {
     let line = Border::uniform(Length::px(0.), &color)
         .right_width(Length::px(1.5))
         .bottom_width(Length::px(1.5));
@@ -137,7 +137,7 @@ pub(super) fn MenuList(
                             layout: Layout::flex().row().align(Align::Center),
                             width: Length::px(6.),
                             height: Length::percent(100.),
-                        }}>{mark((6., 6.), -45., 0., color)}</Element>
+                        }}>{corner((6., 6.), -45., 0., color)}</Element>
                     }
                 }),
             };
@@ -173,7 +173,7 @@ pub(super) fn MenuList(
                             height: Length::px(16.),
                             flex: flex().shrink(0.),
                         }}>
-                            {(checked == Some(true)).then(|| mark((5., 10.), 45., 2., color))}
+                            {(checked == Some(true)).then(|| corner((5., 10.), 45., 2., color))}
                         </Element>
                     })}
                     <Element style={{ flex: flex().grow(1.).shrink(0.) }}>

@@ -1179,7 +1179,8 @@ impl Viewport {
 
         let request =
             animation_frame_request(&self.scene.node_arena, &self.scene.ui_root_keys, now)
-                .merge(self.gesture_frame_request());
+                .merge(self.gesture_frame_request())
+                .merge(self.autoscroll_frame_request());
         self.scheduled_animation_request = request;
         // A new frame supersedes any outstanding animation wake-up.
         self.animation_redraw_pending.set(false);
@@ -1516,6 +1517,11 @@ impl Viewport {
             .then(|| self.scene.ui_root_keys.last().copied())
             .flatten();
         self.scene.node_arena.set_context_menu(menu);
+        let behind = usize::from(self.scene.context_menu_open);
+        let mark = (self.scene.autoscroll_mark_shown)
+            .then(|| self.scene.ui_root_keys.iter().rev().nth(behind).copied())
+            .flatten();
+        self.scene.node_arena.set_untouchable(mark);
         // Both commit paths are done; only now can a ref carried by two
         // elements be told apart from one moving between them.
         self.scene.node_arena.report_node_ref_conflicts();
@@ -1684,8 +1690,9 @@ impl Viewport {
             let rsx = self.with_app(|app, ctx| {
                 crate::ui::render_root(|| {
                     menu = app.menu_bar(ctx);
+                    let mark = crate::ui::rsx! { <crate::view::autoscroll_mark::AutoscrollSlot/> };
                     let slot = crate::ui::rsx! { <crate::view::menu::ContextMenuSlot/> };
-                    RsxNode::fragment(vec![app.build(ctx), slot])
+                    RsxNode::fragment(vec![app.build(ctx), mark, slot])
                 })
             });
             self.cached_rsx = Some(join_roots(rsx));
@@ -1696,8 +1703,10 @@ impl Viewport {
         }
 
         if let Some(rsx) = self.cached_rsx.clone() {
-            self.scene.context_menu_open = (unpack_root_set(&rsx).last())
-                .is_some_and(|slot| matches!(slot, RsxNode::Element(_)));
+            let mut slots = (unpack_root_set(&rsx).into_iter().rev())
+                .map(|slot| matches!(slot, RsxNode::Element(_)));
+            self.scene.context_menu_open = slots.next().unwrap_or(false);
+            self.scene.autoscroll_mark_shown = slots.next().unwrap_or(false);
             let _ = self.render_rsx_at(
                 &rsx,
                 crate::time::Instant::now(),
@@ -2181,11 +2190,11 @@ fn join_roots(root: RsxNode) -> RsxNode {
     let RsxNode::Fragment(fragment) = &root else {
         return root;
     };
-    // A panic unmounts both.
-    let [RsxNode::Fragment(app), slot] = &fragment.children[..] else {
+    // A panic unmounts all of them.
+    let [RsxNode::Fragment(app), slots @ ..] = &fragment.children[..] else {
         return root;
     };
-    RsxNode::fragment(app.children.iter().chain([slot]).cloned().collect())
+    RsxNode::fragment(app.children.iter().chain(slots).cloned().collect())
 }
 
 /// Flatten a Fragment-at-root into its children so multi-root reconcile

@@ -17,6 +17,14 @@ impl NodeArena {
         self.context_menu = key;
     }
 
+    pub(crate) fn set_untouchable(&mut self, key: Option<NodeKey>) {
+        self.untouchable = key;
+    }
+
+    pub(crate) fn is_untouchable(&self, root: NodeKey) -> bool {
+        self.untouchable == Some(root)
+    }
+
     /// Only mounted modal hosts participate. Don't consult the old modal's
     /// input restriction here: a new sibling must be able to cover it.
     /// Disabling all controls (including the dialog itself) during an

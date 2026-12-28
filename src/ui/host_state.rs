@@ -66,6 +66,7 @@ pub(crate) struct HostState {
     pub menu_bar: Observed<ShownMenu>,
     /// The one that the engine draws, while it is open.
     pub context_menu: Observed<Option<OpenContextMenu>>,
+    pub autoscroll: Observed<Option<AutoscrollMark>>,
 }
 
 #[derive(Clone)]
@@ -79,6 +80,14 @@ impl PartialEq for OpenContextMenu {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
+}
+
+/// Where the middle button scrolls from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AutoscrollMark {
+    pub position: (f32, f32),
+    /// Those that scroll, x first.
+    pub axes: [bool; 2],
 }
 
 /// Handlers are new in each build, and do not make it another menu.
@@ -103,6 +112,7 @@ impl Default for HostState {
             keys: Observed::new(DefaultShortcut::default()),
             menu_bar: Observed::new(ShownMenu::default()),
             context_menu: Observed::new(None),
+            autoscroll: Observed::new(None),
         }
     }
 }
