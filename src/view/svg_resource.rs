@@ -3,11 +3,16 @@ use crate::view::SvgSource;
 use crate::view::image_resource::{ImageSnapshot, ReadyImage};
 use crate::view::sampled_texture::{SampledTextureId, SvgRasterAssetId};
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::Tree;
 use rustc_hash::FxHashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+#[cfg_attr(not(feature = "svg-text"), path = "svg_resource/no_text_fonts.rs")]
+mod text_fonts;
+
+use text_fonts::TextFonts;
 
 const SVG_RASTER_BUCKET_SMALL: u32 = 32;
 const SVG_RASTER_BUCKET_LARGE: u32 = 64;
@@ -256,8 +261,8 @@ fn svg_source_lookup_key(source: &SvgSource) -> SvgSourceLookupKey {
     }
 }
 
-fn parse_svg_tree(svg_text: &str) -> Result<Tree, Arc<str>> {
-    Tree::from_str(svg_text, &Options::default())
+fn parse_svg_tree(svg_text: &str, fonts: &TextFonts) -> Result<Tree, Arc<str>> {
+    Tree::from_str(svg_text, &fonts.options())
         .map_err(|err| Arc::<str>::from(format!("Failed to parse svg: {err}")))
 }
 
@@ -266,9 +271,12 @@ fn parse_svg_intrinsic_size(tree: &Tree) -> (f32, f32) {
     (size.width().max(1.0), size.height().max(1.0))
 }
 
-fn load_svg_source(svg_text: &str) -> Result<(Arc<Tree>, f32, f32, usize), Arc<str>> {
+fn load_svg_source(
+    svg_text: &str,
+    fonts: &TextFonts,
+) -> Result<(Arc<Tree>, f32, f32, usize), Arc<str>> {
     let source_bytes = svg_text.len();
-    let tree = parse_svg_tree(svg_text)?;
+    let tree = parse_svg_tree(svg_text, fonts)?;
     let (intrinsic_width, intrinsic_height) = parse_svg_intrinsic_size(&tree);
     Ok((
         Arc::new(tree),
@@ -344,7 +352,7 @@ pub(crate) fn rasterize_svg_text_for_test(
     svg_text: &str,
     request: SvgRasterRequest,
 ) -> Result<Arc<[u8]>, Arc<str>> {
-    let tree = parse_svg_tree(svg_text)?;
+    let tree = parse_svg_tree(svg_text, &TextFonts::current())?;
     rasterize_svg(&tree, request)
 }
 
@@ -510,6 +518,7 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
     }
 
     if spawn_loader {
+        let fonts = TextFonts::current();
         match load_source {
             SvgSourceIdentity::Path(path) => {
                 crate::ui::current_asset_loader().request(path, move |bytes| {
@@ -517,19 +526,21 @@ pub fn acquire_svg_document(source: &SvgSource) -> u64 {
                         String::from_utf8(data)
                             .map_err(|err| Arc::<str>::from(format!("Invalid SVG text: {err}")))
                     });
-                    finish_document(key, text.as_deref().map_err(Arc::clone));
+                    finish_document(key, text.as_deref().map_err(Arc::clone), &fonts);
                 });
             }
             SvgSourceIdentity::Content(text) => {
-                crate::platform::assets::spawn_loader(move || finish_document(key, Ok(&text)));
+                crate::platform::assets::spawn_loader(move || {
+                    finish_document(key, Ok(&text), &fonts)
+                });
             }
         }
     }
     key
 }
 
-fn finish_document(key: u64, text: Result<&str, Arc<str>>) {
-    let loaded = text.and_then(load_svg_source);
+fn finish_document(key: u64, text: Result<&str, Arc<str>>, fonts: &TextFonts) {
+    let loaded = text.and_then(|text| load_svg_source(text, fonts));
     let mut documents = svg_documents().lock().unwrap();
     let Some(entry) = documents.entries.get_mut(&key) else {
         return;
@@ -827,7 +838,9 @@ pub(crate) fn prime_svg_document_ready_for_test(
     let svg_text = format!(
         r#"<svg width="{intrinsic_width}" height="{intrinsic_height}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%"/></svg>"#
     );
-    let tree = Arc::new(parse_svg_tree(&svg_text).expect("test SVG document must parse"));
+    let tree = Arc::new(
+        parse_svg_tree(&svg_text, &TextFonts::current()).expect("test SVG document must parse"),
+    );
     let lookup = svg_source_lookup_key(source);
     let key = next_document_key();
     let tick = next_access_tick();

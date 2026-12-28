@@ -12,6 +12,12 @@ thread_local! {
         RefCell::new(create_parley_text_context());
 }
 
+#[cfg(feature = "svg-text")]
+thread_local! {
+    static FONT_SNAPSHOT: RefCell<Option<Arc<Mutex<ParleyTextContext>>>> =
+        const { RefCell::new(None) };
+}
+
 pub(crate) struct ParleyTextContext {
     pub(crate) font: ParleyFontContext,
     /// Layouts carry no brush: text color is paint, resolved after shaping.
@@ -45,6 +51,34 @@ pub(crate) fn with_shared_parley_context<R>(f: impl FnOnce(&mut ParleyTextContex
     })
 }
 
+/// The fonts of this thread, for work that runs on another one.
+///
+/// Every thread has its own font context, and the one of a new thread knows
+/// no default families. The snapshot is kept until the fonts change, so that
+/// asking for it costs nothing.
+#[cfg(feature = "svg-text")]
+pub(crate) fn font_snapshot() -> Arc<Mutex<ParleyTextContext>> {
+    FONT_SNAPSHOT.with_borrow_mut(|snapshot| {
+        snapshot
+            .get_or_insert_with(|| {
+                with_shared_parley_context(|ctx| {
+                    Arc::new(Mutex::new(ParleyTextContext {
+                        font: ctx.font.clone(),
+                        layout: ParleyLayoutContext::new(),
+                    }))
+                })
+            })
+            .clone()
+    })
+}
+
+/// Changes the fonts of this thread.
+fn change_fonts(change: impl FnOnce(&mut ParleyTextContext)) {
+    with_shared_parley_context(change);
+    #[cfg(feature = "svg-text")]
+    FONT_SNAPSHOT.set(None);
+}
+
 pub fn register_font_bytes(bytes: &[u8]) -> bool {
     let font = Arc::new(bytes.to_vec());
     let inserted = {
@@ -60,7 +94,7 @@ pub fn register_font_bytes(bytes: &[u8]) -> bool {
     };
 
     if inserted {
-        with_shared_parley_context(|ctx| {
+        change_fonts(|ctx| {
             ctx.font
                 .collection
                 .register_fonts(Blob::new(font.clone()), None);
@@ -76,7 +110,7 @@ pub fn register_font_bytes(bytes: &[u8]) -> bool {
 /// family names (sans-serif, serif, monospace) resolve to the newly
 /// registered typefaces.
 pub fn set_default_font_families(sans_serif: &str, serif: &str, monospace: &str) {
-    with_shared_parley_context(|ctx| {
+    change_fonts(|ctx| {
         set_parley_default_font_families(ctx, sans_serif, serif, monospace);
     });
 }
@@ -86,7 +120,7 @@ pub fn set_default_font_families(sans_serif: &str, serif: &str, monospace: &str)
 /// The system's fonts bring one. Without them, call this after registering a
 /// font with emoji. It does nothing when no such family is registered.
 pub fn set_emoji_font_family(family: &str) {
-    with_shared_parley_context(|ctx| {
+    change_fonts(|ctx| {
         let fonts = &mut ctx.font.collection;
         if let Some(id) = fonts.family_id(family) {
             fonts.set_generic_families(GenericFamily::Emoji, std::iter::once(id));

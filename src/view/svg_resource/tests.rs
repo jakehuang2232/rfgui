@@ -1,7 +1,7 @@
 use super::{
     SvgDocumentEntry, SvgDocumentOrigin, SvgDocumentRegistry, SvgDocumentState, SvgRasterEntry,
     SvgRasterLookupKey, SvgRasterMode, SvgRasterRegistry, SvgRasterRequest, SvgRasterState,
-    SvgSourceIdentity, SvgSourceLookupKey, evict_svg_documents_under_pressure,
+    SvgSourceIdentity, SvgSourceLookupKey, TextFonts, evict_svg_documents_under_pressure,
     evict_svg_rasters_under_pressure, parse_svg_tree, quantize_svg_raster_size,
     quantize_svg_uniform_raster_size, rasterize_svg, svg_source_lookup_key,
     unpremultiply_rgba8_in_place,
@@ -90,6 +90,7 @@ fn premultiplied_srgb_bytes_are_normalized_to_straight_exhaustively() {
 fn semitransparent_nonprimary_svg_raster_publishes_straight_srgb() {
     let tree = parse_svg_tree(
         r##"<svg width="4" height="4" xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4" fill="#c86432" fill-opacity="0.5"/></svg>"##,
+        &TextFonts::current(),
     )
     .unwrap();
     let pixels = rasterize_svg(&tree, SvgRasterRequest::new(4, 4, SvgRasterMode::Fill)).unwrap();
@@ -98,6 +99,20 @@ fn semitransparent_nonprimary_svg_raster_publishes_straight_srgb() {
     for (actual, expected) in center[..3].iter().zip([200_u8, 100, 50]) {
         assert!(actual.abs_diff(expected) <= 1, "{actual} != {expected}");
     }
+}
+
+#[test]
+fn text_is_drawn_with_svg_text_and_left_out_without_it() {
+    let tree = parse_svg_tree(
+        r#"<svg width="64" height="64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="16"/><text y="56" font-size="32">Hi</text></svg>"#,
+        &TextFonts::current(),
+    )
+    .unwrap();
+    let pixels = rasterize_svg(&tree, SvgRasterRequest::new(64, 64, SvgRasterMode::Fill)).unwrap();
+    let (shape, text) = pixels.split_at(64 * 4 * 24);
+    let has_ink = |pixels: &[u8]| pixels.chunks_exact(4).any(|pixel| pixel[3] > 0);
+    assert!(has_ink(shape));
+    assert_eq!(has_ink(text), cfg!(feature = "svg-text"));
 }
 
 #[test]

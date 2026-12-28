@@ -19,10 +19,12 @@ members = [
 ]
 
 [features]
-default = ["system-fonts", "filesystem-assets", "background-workers", "extended-image-formats"]
+default = ["system-fonts", "filesystem-assets", "background-workers", "extended-image-formats", "svg-text"]
 extended-image-formats = ["image/default-formats"]
 # Hosts with bundled fonts and assets can opt out of discovery and file I/O.
-system-fonts = ["parley/system", "resvg/system-fonts", "resvg/memmap-fonts"]
+system-fonts = ["parley/system"]
+# Draws the text in SVGs, with the fonts that `Text` uses.
+svg-text = ["resvg/text"]
 filesystem-assets = []
 background-workers = []
 # Opt-in native integration-test observation; disabled for normal consumers.
@@ -35,7 +37,7 @@ wgpu = { version = "30.0.0", features = ["naga-ir"] }
 bytemuck = { version = "1.14", features = ["derive"] }
 once_cell = "1.21.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-resvg = { version = "0.47.0", default-features = false, features = ["text", "raster-images"] }
+resvg = { version = "0.47.0", default-features = false, features = ["raster-images"] }
 rfgui-rsx = { version = "0.2.0-beta.1", path = "rsx-macro" }
 rfgui-segmenter = { version = "0.2.0-beta.1", path = "lib/rfgui-segmenter" }
 glam = "0.33.2"

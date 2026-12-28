@@ -66,7 +66,9 @@ pub fn MediaPage() -> RsxNode {
         </Section>
         <Section title="Drawings">
             <Paragraph>
-                "An SVG is drawn anew for the size it is shown at, so its edges stay sharp at any size and on any display."
+                "An SVG is drawn anew for the size it is shown at, so its edges stay sharp at any size and on any display. Text in it uses the same fonts as "
+                <Code text="Text" />
+                "."
             </Paragraph>
             <Drawing />
         </Section>

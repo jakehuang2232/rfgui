@@ -8,6 +8,7 @@ const PICTURE: &str = r##"<svg width="160" height="120" viewBox="0 0 160 120" xm
 <circle cx="48" cy="42" r="18" fill="#99f6e4"/>
 <path d="M38 84 L72 58 L98 80 L122 46" fill="none" stroke="#f0fdfa" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="94" y="72" width="34" height="24" rx="8" fill="#f59e0b"/>
+<text x="78" y="35" font-size="18" font-weight="bold" fill="#f0fdfa">Sales</text>
 </svg>"##;
 
 #[component]

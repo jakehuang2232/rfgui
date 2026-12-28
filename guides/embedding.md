@@ -50,7 +50,10 @@ All of these are on by default except `renderer-test-support`. Depend on `rfgui`
 | `filesystem-assets` | Image and SVG paths load from disk | Paths resolve through the viewport's `AssetLoader`; inline images and SVG still work |
 | `background-workers` | File loading, SVG work and pipeline compilation run on worker threads | The same work runs synchronously |
 | `extended-image-formats` | Every format the `image` crate decodes by default | PNG and JPEG only |
+| `svg-text` | Text in SVGs is drawn with the fonts that `Text` uses | SVGs show without their text, and the program is about 1 MB smaller |
 | `renderer-test-support` | Observation hooks for native integration tests | — |
 
 Return an `AssetLoader` from `Platform::asset_loader` to supply encoded image and SVG bytes without a filesystem. `AssetLoader::in_folder` reads files, with relative paths starting at a folder you choose instead of the working directory. Apps on `rfgui-platform` set either one as `RunConfig::assets`.
+
+Text in an SVG takes its fonts when the SVG loads. Call `register_font_bytes` and `set_default_font_families` before that; an SVG that is already loaded keeps the fonts it has.
 

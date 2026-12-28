@@ -4338,7 +4338,7 @@ fn to_parley_alignment(align: InlineIfcAlignment) -> ParleyAlignment {
     }
 }
 
-fn parley_font_family(font_families: &[String]) -> FontFamily<'_> {
+pub(crate) fn parley_font_family(font_families: &[String]) -> FontFamily<'_> {
     let mut names = font_families
         .iter()
         .map(|family| {
