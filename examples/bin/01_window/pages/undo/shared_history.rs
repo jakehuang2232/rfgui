@@ -106,6 +106,7 @@ pub fn SharedHistory() -> RsxNode {
                 <UndoButtons />
                 <Element style={{
                     width: Length::px(360.0),
+                    max_width: Length::percent(100.0),
                     layout: Layout::flex().column(),
                     gap: theme.spacing.sm,
                     padding: Padding::uniform(theme.spacing.md),

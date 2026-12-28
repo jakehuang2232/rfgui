@@ -1,4 +1,4 @@
-use crate::doc::Example;
+use crate::doc::{Example, use_narrow_window};
 use crate::rfgui::style::{Align, Border, Cursor, JustifyContent, Layout, Length};
 use crate::rfgui::ui::{
     ClickEvent, ContextMenuEvent, PointerDownEvent, PointerMoveEvent, PointerUpEvent, RsxNode,
@@ -11,6 +11,7 @@ use crate::rfgui_components::use_theme;
 #[component]
 pub fn Watching() -> RsxNode {
     let (theme, _) = use_theme();
+    let is_narrow = use_narrow_window();
     let inside = use_state(|| false);
     let at = use_state(|| None::<(i32, i32)>);
     let pressed = use_state(|| String::from("not yet"));
@@ -37,7 +38,7 @@ pub fn Watching() -> RsxNode {
         rsx! {
             <Element key={name} style={{ layout: Layout::flow().row().no_wrap(), gap: theme.spacing.md }}>
                 <Element style={{
-                    width: Length::px(270.0),
+                    width: Length::px(if is_narrow { 170.0 } else { 270.0 }),
                     color: theme.color.text.secondary.clone(),
                 }}>
                     <Text>{name}</Text>

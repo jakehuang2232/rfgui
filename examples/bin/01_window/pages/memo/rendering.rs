@@ -1,5 +1,5 @@
 use super::use_render_count;
-use crate::doc::Example;
+use crate::doc::{Example, use_narrow_window};
 use crate::rfgui::style::{Align, Border, JustifyContent, Layout, Length, Padding, flex};
 use crate::rfgui::ui::{ClickHandlerProp, RsxNode, component, on_click, rsx, use_state};
 use crate::rfgui::view::{Element, Text};
@@ -22,7 +22,7 @@ fn header(theme: &Theme, name: &str, renders: u32, change: ClickHandlerProp) -> 
 }
 
 #[component]
-fn Inner(name: &str) -> RsxNode {
+fn Inner(name: &str, is_narrow: bool) -> RsxNode {
     let (theme, _) = use_theme();
     let renders = use_render_count();
     let value = use_state(|| 0_u32);
@@ -30,7 +30,8 @@ fn Inner(name: &str) -> RsxNode {
     let change = on_click(move |_| value.update(|value| *value += 1));
     rsx! {
         <Element style={{
-            flex: flex().grow(1.0).basis(Length::Zero),
+            width: is_narrow.then_some(Length::percent(100.0)),
+            flex: (!is_narrow).then(|| flex().grow(1.0).basis(Length::Zero)),
             padding: Padding::uniform(theme.spacing.md),
             background: theme.color.layer.surface.clone(),
             border: Border::uniform(Length::px(1.0), theme.color.border.as_ref()),
@@ -45,6 +46,7 @@ fn Inner(name: &str) -> RsxNode {
 #[component]
 fn Outer() -> RsxNode {
     let (theme, _) = use_theme();
+    let is_narrow = use_narrow_window();
     let renders = use_render_count();
     let value = use_state(|| 0_u32);
     value.get();
@@ -62,11 +64,11 @@ fn Outer() -> RsxNode {
             {header(&theme, "Outer", renders, change)}
             <Element style={{
                 width: Length::percent(100.0),
-                layout: Layout::flex().row(),
+                layout: if is_narrow { Layout::flex().column() } else { Layout::flex().row() },
                 gap: theme.spacing.md,
             }}>
-                <Inner name="A" />
-                <Inner name="B" />
+                <Inner name="A" is_narrow={is_narrow} />
+                <Inner name="B" is_narrow={is_narrow} />
             </Element>
         </Element>
     }

@@ -29,6 +29,8 @@ fn native_incremental_demo_frames() -> Result<(), String> {
     })?;
     for dpr in [1, 2] {
         let mut viewport = Viewport::new();
+        viewport.set_size(1280 * dpr, 800 * dpr);
+        viewport.set_scale_factor(dpr as f32);
         let root = viewport.with_ui_runtime(|| rfgui::ui::render_root(|| rsx! { <MainScene /> }));
         let now = Instant::now();
         let mut samples = Vec::new();

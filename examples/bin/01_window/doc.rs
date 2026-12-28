@@ -5,11 +5,20 @@ use crate::page::Page;
 use crate::rfgui::style::{Align, Border, Cursor, Layout, Length, NoPercent, Padding, flex};
 use crate::rfgui::ui::{
     Binding, Callback, KeyboardActivation, NodeRef, RsxNode, State, component, rsx, use_context,
-    use_context_expect,
+    use_context_expect, use_viewport,
 };
 use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::{ButtonSize, Slider, ToggleButton, use_theme};
 use std::rc::Rc;
+
+/// Below this width of the window, the page gets all of it. The table of
+/// contents waits in a drawer.
+const NARROW_WINDOW: f32 = 720.0;
+
+/// Whether the window is narrower than that.
+pub fn use_narrow_window() -> bool {
+    use_viewport().size().0 < NARROW_WINDOW
+}
 
 /// Opens pages from anywhere inside one.
 #[derive(Clone)]

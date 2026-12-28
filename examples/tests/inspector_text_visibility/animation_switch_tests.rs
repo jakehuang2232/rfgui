@@ -33,6 +33,8 @@ fn inspector_animation_switch_stops_and_restarts_demo_styles_and_particle_update
         for dpr in [1_u32, 2] {
             let case = 110 + dpr + 10 * page as u32;
             let mut viewport = Viewport::new();
+            viewport.set_size(1280 * dpr, 800 * dpr);
+            viewport.set_scale_factor(dpr as f32);
             let now = rfgui::time::Instant::now();
             let mut root = None;
             let mut frozen = None;

@@ -19,6 +19,7 @@ pub fn Resizing() -> RsxNode {
             </Button>
             <Element style={{
                 width: Length::px(320.0),
+                max_width: Length::percent(100.0),
                 layout: Layout::flow().column(),
                 padding: Padding::uniform(theme.spacing.md),
                 background: theme.color.primary.base.clone(),

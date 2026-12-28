@@ -34,11 +34,14 @@ use page::Page;
 use scene::MainScene;
 
 const SIZE: [u32; 2] = [1280, 800];
+/// Like a phone.
+const NARROW: [u32; 2] = [360, 800];
 
 /// The complete demo on one page, driven without a window.
 struct Demo {
     gpu: gpu::Gpu,
     viewport: Viewport,
+    size: [u32; 2],
     start: rfgui::time::Instant,
     frame: u64,
     page: Page,
@@ -47,11 +50,16 @@ struct Demo {
 
 impl Demo {
     fn open(page: Page) -> Result<Self, String> {
+        Self::open_in(SIZE, page)
+    }
+
+    fn open_in(size: [u32; 2], page: Page) -> Result<Self, String> {
         let mut viewport = Viewport::new();
-        viewport.set_size(SIZE[0], SIZE[1]);
+        viewport.set_size(size[0], size[1]);
         let mut demo = Self {
             gpu: gpu::Gpu::new()?,
             viewport,
+            size,
             start: rfgui::time::Instant::now(),
             frame: 0,
             page,
@@ -78,7 +86,7 @@ impl Demo {
                 self.root.as_ref().unwrap(),
                 self.gpu.device.clone(),
                 self.gpu.queue.clone(),
-                SIZE,
+                self.size,
                 1.0,
                 now,
             )?;
@@ -204,5 +212,75 @@ fn a_search_leads_to_a_section() -> Result<(), String> {
     let heading = demo.labels("Scrolling from code")[0];
     assert!((0.0..100.0).contains(&heading.y), "it is at {}", heading.y);
     assert_eq!(demo.labels("Getting Started").len(), 1, "the chapters");
+    Ok(())
+}
+
+/// The texts that go past `right`, where an element around them ends and cuts
+/// them off, unless they can be scrolled to.
+fn cut_off(arena: &NodeArena, key: NodeKey, right: f32, found: &mut Vec<String>) {
+    let Some(node) = arena.get(key) else { return };
+    let bounds = node.element.box_model_snapshot();
+    if !bounds.should_render || node.element.can_scroll_by(1.0, 0.0) {
+        return;
+    }
+    let end = bounds.x + bounds.width;
+    if let Some(text) = node.element.as_any().downcast_ref::<Text>()
+        && end > right + 0.5
+    {
+        found.push(format!("{} by {}", text.content(), end - right));
+    }
+    drop(node);
+    for key in arena.children_of(key) {
+        cut_off(arena, key, right.min(end), found);
+    }
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn a_narrow_window_shows_all_of_every_page() -> Result<(), String> {
+    let mut found = Vec::new();
+    // Positioning is about what gets cut off.
+    let pages = Page::in_order().filter(|&page| page != Page::Positioning);
+    for page in pages.chain([Page::Licenses]) {
+        let demo = Demo::open_in(NARROW, page)?;
+        let arena = demo.viewport.node_arena();
+        let mut texts = Vec::new();
+        for &root in arena.roots() {
+            cut_off(arena, root, NARROW[0] as f32, &mut texts);
+        }
+        found.extend(texts.into_iter().map(|text| format!("{page:?}: {text}")));
+    }
+    assert!(found.is_empty(), "{found:#?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn a_narrow_window_keeps_the_chapters_in_a_drawer() -> Result<(), String> {
+    let mut demo = Demo::open_in(NARROW, Page::Welcome)?;
+    let chapters = |demo: &Demo| demo.labels("Getting Started").len();
+    assert_eq!(chapters(&demo), 0);
+    // The shortcut opens the drawer for its field, and the page closes it.
+    let primary = demo.viewport.default_shortcut().primary;
+    demo.press(search::KEY, primary)?;
+    assert_eq!(chapters(&demo), 1);
+    demo.viewport
+        .dispatch_text_input_event(String::from("from code"));
+    demo.settle()?;
+    demo.press(Key::Enter, Modifiers::empty())?;
+    assert_eq!(demo.labels(Page::Scrolling.summary()).len(), 1);
+    assert_eq!(chapters(&demo), 0);
+
+    let menu = BoxModelSnapshot {
+        x: 8.0,
+        y: 4.0,
+        width: 32.0,
+        height: 32.0,
+        ..demo.labels("RFGUI")[0]
+    };
+    demo.click(menu)?;
+    assert_eq!(chapters(&demo), 1);
+    demo.press(Key::Escape, Modifiers::empty())?;
+    assert_eq!(chapters(&demo), 0);
     Ok(())
 }

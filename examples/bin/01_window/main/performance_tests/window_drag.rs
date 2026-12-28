@@ -85,6 +85,8 @@ fn native_demo_window_drag() -> Result<(), String> {
     });
     let mut grab = (0.0, 0.0);
     let mut viewport = Viewport::new();
+    viewport.set_size(1280 * dpr, 800 * dpr);
+    viewport.set_scale_factor(dpr as f32);
     let now = Instant::now();
     let mut input_ms = Vec::new();
     let mut app_build_ms = Vec::new();

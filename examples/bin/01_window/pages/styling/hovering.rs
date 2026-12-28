@@ -13,6 +13,7 @@ pub fn Hovering() -> RsxNode {
             <Container layout={Layout::flow().row()}>
                 <Element style={{
                     width: Length::px(300.0),
+                    max_width: Length::percent(100.0),
                     layout: Layout::flow().column().no_wrap().align(Align::Start),
                     gap: theme.spacing.md,
                     padding: Padding::uniform(theme.spacing.lg),

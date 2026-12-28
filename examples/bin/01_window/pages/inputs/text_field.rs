@@ -23,6 +23,7 @@ pub fn TextFields() -> RsxNode {
         >
             <Element style={{
                 width: Length::px(320.0),
+                max_width: Length::percent(100.0),
                 layout: Layout::flow().column().no_wrap(),
                 gap: theme.spacing.lg,
             }}>

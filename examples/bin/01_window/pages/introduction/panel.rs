@@ -4,7 +4,7 @@ use crate::rfgui::style::{
     Padding, Perspective, Position, Rotate, SideOrCorner, Transform, Transition,
     TransitionProperty,
 };
-use crate::rfgui::ui::{RsxNode, component, rsx, use_state};
+use crate::rfgui::ui::{RsxNode, component, rsx, use_state, use_viewport};
 use crate::rfgui::view::{Element, Text, TextArea};
 use crate::rfgui_components::{Button, ButtonSize, Slider, Switch, ToggleButton, use_theme};
 
@@ -54,6 +54,8 @@ pub fn TiltedPanel() -> RsxNode {
     let canvas = particles
         .get()
         .then(|| rsx! { <ParticleDemo animation_on={particles.binding()} /> });
+    // Leaves the turned panel some room on both sides.
+    let width = WIDTH.min(use_viewport().size().0 - 64.0);
     let centered = |size: f32| {
         Length::calc(
             Length::percent(50.0),
@@ -75,8 +77,8 @@ pub fn TiltedPanel() -> RsxNode {
         }}>
             {canvas}
             <Element style={{
-                position: Position::absolute().left(centered(WIDTH)).top(centered(HEIGHT)),
-                width: Length::px(WIDTH),
+                position: Position::absolute().left(centered(width)).top(centered(HEIGHT)),
+                width: Length::px(width),
                 height: Length::px(HEIGHT),
                 layout: Layout::flow().column().no_wrap(),
                 gap: theme.spacing.md,

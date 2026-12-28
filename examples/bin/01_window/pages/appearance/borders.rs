@@ -43,6 +43,7 @@ pub fn Borders() -> RsxNode {
             <Container layout={Layout::flow().row().justify_content(JustifyContent::Center)}>
                 <Element style={{
                     width: Length::px(280.0),
+                    max_width: Length::percent(100.0),
                     height: Length::px(140.0),
                     layout: Layout::flow().column().no_wrap(),
                     background: theme.color.layer.surface.clone(),

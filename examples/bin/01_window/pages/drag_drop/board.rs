@@ -1,5 +1,5 @@
 use super::use_drag_source;
-use crate::doc::Example;
+use crate::doc::{Example, use_narrow_window};
 use crate::rfgui::style::{Border, Cursor, Layout, Length, Opacity, Padding, Position, flex};
 use crate::rfgui::ui::{
     Callback, DragEffect, DragEndEvent, DragLeaveEvent, DragOverEvent, DropEvent, RsxNode,
@@ -48,10 +48,12 @@ fn Card(task: usize, dragged: bool, on_drag: &Callback<Option<usize>>) -> RsxNod
     }
 }
 
-/// Three columns of cards to drag from one to another.
+/// Three columns of cards to drag from one to another. A narrow window has them
+/// below each other.
 #[component]
 pub fn Board() -> RsxNode {
     let (theme, _) = use_theme();
+    let is_narrow = use_narrow_window();
     // The tasks in the order they are shown, each with its column.
     let tasks = use_state(|| {
         let start = TASKS.iter().enumerate();
@@ -93,9 +95,10 @@ pub fn Board() -> RsxNode {
                 <Element
                     key={name}
                     style={{
-                        flex: flex().grow(1.0).basis(Length::Zero),
+                        width: is_narrow.then_some(Length::percent(100.0)),
+                        flex: (!is_narrow).then(|| flex().grow(1.0).basis(Length::Zero)),
                         min_width: Length::Zero,
-                        height: Length::percent(100.0),
+                        height: (!is_narrow).then_some(Length::percent(100.0)),
                         layout: Layout::flow().column().no_wrap(),
                         gap: theme.spacing.sm,
                         padding: Padding::uniform(theme.spacing.md),
@@ -147,8 +150,8 @@ pub fn Board() -> RsxNode {
             <Element
                 style={{
                     width: Length::percent(100.0),
-                    height: Length::px(236.0),
-                    layout: Layout::flex().row(),
+                    height: (!is_narrow).then_some(Length::px(236.0)),
+                    layout: if is_narrow { Layout::flex().column() } else { Layout::flex().row() },
                     gap: theme.spacing.md,
                 }}
                 on_drag_over={move |event: &mut DragOverEvent| {

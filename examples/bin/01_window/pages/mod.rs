@@ -37,7 +37,7 @@ pub mod transform;
 pub mod transitions;
 pub mod undo;
 
-use crate::doc::{Pager, Sections};
+use crate::doc::{Pager, Sections, use_narrow_window};
 use crate::outline::{Outline, section_in_view};
 use crate::page::Page;
 use crate::rfgui::style::{Layout, Length, Padding, ScrollDirection};
@@ -167,6 +167,11 @@ pub fn PageView(
     let jumped = use_state(|| Rc::new(Cell::new(false))).get();
     let is_document = !sections.0.is_empty();
     let shows_outline = is_document && use_viewport().size().0 >= OUTLINE_MIN_WINDOW;
+    let margin = if use_narrow_window() {
+        theme.spacing.lg
+    } else {
+        theme.spacing.xl
+    };
 
     let follow = {
         let (sections, scroller) = (sections.clone(), scroller.clone());
@@ -209,7 +214,7 @@ pub fn PageView(
                     max_width: is_document.then_some(Length::px(PROSE_WIDTH + 48.0)),
                     layout: Layout::flow().column().no_wrap(),
                     gap: theme.spacing.lg,
-                    padding: Padding::uniform(theme.spacing.xl),
+                    padding: Padding::uniform(margin),
                 }}>
                     <Element style={{
                         width: Length::percent(100.0),

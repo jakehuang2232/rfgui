@@ -84,6 +84,8 @@ fn inspector_labels_survive_enabling_scroll_in_complete_demo() -> Result<(), Str
     for dpr in [1_u32, 2] {
         let case = dpr + 10;
         let mut viewport = Viewport::new();
+        viewport.set_size(1280 * dpr, 800 * dpr);
+        viewport.set_scale_factor(dpr as f32);
         let now = rfgui::time::Instant::now();
         let mut root = None;
         let size = [1280 * dpr, 800 * dpr];

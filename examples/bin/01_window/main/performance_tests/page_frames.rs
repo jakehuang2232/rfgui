@@ -106,6 +106,8 @@ fn native_showcase_page_frames() -> Result<(), String> {
             continue;
         }
         let mut viewport = Viewport::new();
+        viewport.set_size(1280 * DPR, 800 * DPR);
+        viewport.set_scale_factor(DPR as f32);
         let now = Instant::now();
         let mut root = None;
         let mut target = (0.0, 0.0);

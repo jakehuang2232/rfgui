@@ -47,7 +47,7 @@ pub fn IntroductionPage() -> RsxNode {
         </Section>
         <Section title="Where to go next">
             <Paragraph>
-                "Read the chapters in order with the links at the end of each page, or jump to a subject on the left. The chapters on components and on layout are written up, and so is "
+                "Read the chapters in order with the links at the end of each page, or jump to a subject in the table of contents. The chapters on components and on layout are written up, and so is "
                 <PageLink page={Page::Surfaces} />
                 ". The other pages are collections of demos."
             </Paragraph>

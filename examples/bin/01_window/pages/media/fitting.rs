@@ -30,6 +30,7 @@ pub fn Fitting() -> RsxNode {
                     fit={FITS[fit.get()].1}
                     style={{
                         width: Length::px(width.get().round() as f32),
+                        max_width: Length::percent(100.0),
                         height: Length::px(height.get().round() as f32),
                         background: theme.color.layer.surface.clone(),
                         border: Border::uniform(Length::px(1.0), theme.color.border.as_ref()),

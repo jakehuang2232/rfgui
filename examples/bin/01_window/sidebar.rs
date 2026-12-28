@@ -1,14 +1,15 @@
 use crate::page::{PAGE_GROUPS, Page};
 use crate::rfgui::style::{
-    Align, Border, Color, ColorLike, Cursor, JustifyContent, Layout, Length, Padding,
-    ScrollDirection, flex,
+    Align, Anchor, Border, ClipMode, Color, ColorLike, Cursor, JustifyContent, Layout, Length,
+    Padding, Position, ScrollDirection, flex,
 };
 use crate::rfgui::ui::{
-    Binding, Callback, ClickEvent, KeyboardActivation, NodeRef, RsxNode, component, rsx, use_state,
+    AriaRole, Binding, Callback, ClickEvent, FocusRing, KeyboardActivation, NodeRef,
+    PointerDownEvent, RsxNode, Semantics, ShortcutMap, component, rsx, use_state,
 };
 use crate::rfgui::view::{Element, Image, ImageFit, ImageSampling, Text};
-use crate::rfgui_components::material_symbol::{ChevronRightIcon, ExpandMoreIcon};
-use crate::rfgui_components::{Switch, Theme, use_theme};
+use crate::rfgui_components::material_symbol::{ChevronRightIcon, ExpandMoreIcon, MenuIcon};
+use crate::rfgui_components::{IconButton, Switch, Theme, use_theme};
 use crate::search::{Hit, SearchField, SearchResults, find};
 use crate::utils::output_image_source;
 use std::rc::Rc;
@@ -174,6 +175,69 @@ pub fn Sidebar(
                     <Switch label="Inspector" binding={inspector_open.clone()} />
                 </Element>
             </Element>
+        </Element>
+    }
+}
+
+/// Stands in for the sidebar in a narrow window.
+#[component]
+pub fn TopBar(on_menu: &Callback<()>) -> RsxNode {
+    let (theme, _) = use_theme();
+    let on_menu = on_menu.clone();
+    rsx! {
+        <Element style={{
+            width: Length::percent(100.0),
+            flex: flex().shrink(0.0),
+            layout: Layout::flex().row().align(Align::Center),
+            gap: theme.spacing.sm,
+            padding: Padding::uniform(theme.spacing.xs).x(theme.spacing.sm),
+            background: theme.color.layer.surface.clone(),
+            border: Border::uniform(Length::Zero, theme.color.divider.as_ref())
+                .bottom(Some(Length::px(1.0)), None),
+        }}>
+            <IconButton accessible_name="Open the chapters" on_click={move |_| on_menu.call(())}>
+                <MenuIcon />
+            </IconButton>
+            <Text style={{
+                font_size: theme.typography.size.lg,
+                font_weight: theme.typography.weight.bold,
+            }}>RFGUI</Text>
+        </Element>
+    }
+}
+
+/// Holds the sidebar above the page, which it dims. A press on the page hides
+/// it again.
+#[component]
+pub fn Drawer(shortcuts: &ShortcutMap, hide: &Callback<()>, children: Vec<RsxNode>) -> RsxNode {
+    let hide = hide.clone();
+    let on_press = move |event: &mut PointerDownEvent<'_>| {
+        if event.meta.target_id() == event.meta.current_target_id() {
+            hide.call(());
+        }
+    };
+    rsx! {
+        <Element
+            modal
+            focusable
+            tab_index={-1}
+            focus_ring={FocusRing::NONE}
+            semantics={Semantics::new(AriaRole::Dialog).label("Chapters")}
+            shortcuts={shortcuts.clone()}
+            on_pointer_down={on_press}
+            style={{
+                position: Position::absolute()
+                    .anchor(Anchor::Viewport)
+                    .left(Length::Zero)
+                    .top(Length::Zero)
+                    .clip(ClipMode::Viewport),
+                width: Length::vw(100.0),
+                height: Length::vh(100.0),
+                layout: Layout::flex().row(),
+                background: Color::rgba(0, 0, 0, 128),
+            }}
+        >
+            {children}
         </Element>
     }
 }

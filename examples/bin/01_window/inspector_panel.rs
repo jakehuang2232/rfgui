@@ -6,8 +6,10 @@ use crate::rfgui_components::{Checkbox, Switch, Window, on_move, use_theme};
 use rfgui::view::Element;
 use std::rc::Rc;
 
-/// Where the Inspector first opens: the top right of the default window.
-const INITIAL_POSITION: (f32, f32) = (896.0, 24.0);
+const WIDTH: f32 = 360.0;
+
+/// How far from the top right corner of the window the Inspector opens.
+const MARGIN: f32 = 24.0;
 
 /// A floating window of theme, animation and renderer debug switches.
 ///
@@ -21,7 +23,8 @@ pub fn InspectorPanel(
     animation_on: &Binding<bool>,
     show_surfaces: &Binding<bool>,
 ) -> RsxNode {
-    let position = use_state(|| INITIAL_POSITION);
+    // Until it is moved, it keeps to the right edge of the window.
+    let position = use_state(|| None);
     let debug_geometry_overlay = use_state(|| false);
     let debug_render_time = use_state(|| false);
     let detail_layout = use_state(|| false);
@@ -85,15 +88,16 @@ pub fn InspectorPanel(
     }
     let on_window_move = {
         let position = position.clone();
-        on_move(move |x, y| position.set((x, y)))
+        on_move(move |x, y| position.set(Some((x, y))))
     };
+    let start = ((viewport.size().0 - WIDTH - MARGIN).max(0.0), MARGIN);
 
     rsx! {
         <Window
             title="Inspector Panel"
-            width={360.0}
+            width={f64::from(WIDTH)}
             height={240.0}
-            position={position.get()}
+            position={position.get().unwrap_or(start)}
             on_move={on_window_move}
         >
             <Element style={{

@@ -104,12 +104,14 @@ pub fn SurfaceCards(show_surfaces: &Binding<bool>) -> RsxNode {
         .map(|&(color, meaning)| {
             rsx! {
                 <Element key={color} style={{
-                    layout: Layout::flow().row().no_wrap(),
+                    width: Length::percent(100.0),
+                    layout: Layout::flex().row(),
                     gap: theme.spacing.sm,
                 }}>
                     <Element style={{
                         width: Length::px(14.0),
                         height: Length::px(14.0),
+                        flex: flex().shrink(0.0),
                         border: Border::uniform(Length::px(2.0), &Color::hex(color)),
                     }} />
                     <Text>{meaning}</Text>

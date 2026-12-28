@@ -23,7 +23,7 @@ pub fn Progress(animation_on: bool) -> RsxNode {
             title="ProgressBar and Spinner"
             description="A bar with a value shows how far the work is. Without one it keeps moving, as the spinner does. Both stand still for users who want less motion."
         >
-            <Element style={{ width: Length::px(320.0) }}>
+            <Element style={{ width: Length::px(320.0), max_width: Length::percent(100.0) }}>
                 <Slider binding={done.binding()} min=0.0 max=100.0 label="Done" />
             </Element>
             <ProgressBar value={done.get()} max=100.0 label="Download" />

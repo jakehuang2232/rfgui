@@ -1,3 +1,4 @@
+use crate::doc::use_narrow_window;
 use crate::rfgui::style::{Border, Length};
 use crate::rfgui::ui::{RsxNode, component, on_focus, rsx, use_state};
 use crate::rfgui::view::{Element, Text};
@@ -6,11 +7,19 @@ use crate::showcase::Demo;
 
 const TITLES: [&str; 2] = ["Notes", "Preview"];
 const INITIAL_POSITIONS: [(f32, f32); 2] = [(16.0, 16.0), (220.0, 72.0)];
+const NARROW_POSITIONS: [(f32, f32); 2] = [(8.0, 16.0), (24.0, 120.0)];
 
 #[component]
 pub fn Windows() -> RsxNode {
     let (theme, _) = use_theme();
-    let positions = use_state(|| INITIAL_POSITIONS);
+    let is_narrow = use_narrow_window();
+    let positions = use_state(|| {
+        if is_narrow {
+            NARROW_POSITIONS
+        } else {
+            INITIAL_POSITIONS
+        }
+    });
     // Window indices back to front; a focused window moves to the end.
     let order = use_state(|| [0_usize, 1]);
 

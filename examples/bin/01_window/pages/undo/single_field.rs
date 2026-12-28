@@ -43,6 +43,7 @@ pub fn SingleField() -> RsxNode {
             <Element style={{
                 layout: Layout::flex().column(),
                 width: Length::px(360.0),
+                max_width: Length::percent(100.0),
                 height: Length::px(96.0),
                 padding: Padding::uniform(theme.spacing.sm),
                 background: theme.color.background.base.clone(),

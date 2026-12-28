@@ -54,6 +54,8 @@ fn native_complete_demo_warm_frames() -> Result<(), String> {
     let mut over_budget = Vec::new();
     for dpr in [1, 2] {
         let mut viewport = Viewport::new();
+        viewport.set_size(1280 * dpr, 800 * dpr);
+        viewport.set_scale_factor(dpr as f32);
         let root = viewport.with_ui_runtime(|| rfgui::ui::render_root(|| rsx! { <MainScene /> }));
         let now = Instant::now();
         let mut warm_build = Vec::new();
@@ -154,6 +156,7 @@ fn native_complete_demo_viewport_transitions() -> Result<(), String> {
         .map(|v| v.parse::<f64>().expect("finite positive CPU budget"));
     assert!(limit.is_none_or(|v| v.is_finite() && v > 0.0));
     let mut viewport = Viewport::new();
+    viewport.set_size(1280, 800);
     let root = viewport.with_ui_runtime(|| rfgui::ui::render_root(|| rsx! { <MainScene /> }));
     let now = Instant::now();
     let mut over_budget = Vec::new();

@@ -56,7 +56,7 @@ pub fn SelectionInputs() -> RsxNode {
                         value={selected.binding()}
                     />
                 </Element>
-                <Element style={{ width: Length::px(320.0) }}>
+                <Element style={{ width: Length::px(320.0), max_width: Length::percent(100.0) }}>
                     <Slider
                         binding={slider.binding()}
                         min=0.0

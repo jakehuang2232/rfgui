@@ -1,4 +1,4 @@
-use crate::doc::{Choice, Example, Settings, pick};
+use crate::doc::{Choice, Example, Settings, pick, use_narrow_window};
 use crate::rfgui::style;
 use crate::rfgui::style::{
     Align, Animation, Animator, Border, Direction, JustifyContent, Keyframe, Layout, Length,
@@ -108,6 +108,7 @@ fn Changing(change: usize, animation_on: bool) -> RsxNode {
 #[component]
 pub fn Steps(animation_on: bool) -> RsxNode {
     let (theme, _) = use_theme();
+    let is_narrow = use_narrow_window();
     let change = use_state(|| TEXT);
     let (_, reason, works) = CHANGES[change.get()];
     let steps = STEPS
@@ -124,7 +125,8 @@ pub fn Steps(animation_on: bool) -> RsxNode {
             };
             rsx! {
                 <Element key={name} style={{
-                    flex: flex().grow(1.0).basis(Length::Zero),
+                    width: is_narrow.then_some(Length::percent(100.0)),
+                    flex: (!is_narrow).then(|| flex().grow(1.0).basis(Length::Zero)),
                     layout: Layout::flex().row().justify_content(JustifyContent::Center),
                     padding: Padding::uniform(theme.spacing.md),
                     background: background.clone(),
@@ -150,7 +152,7 @@ pub fn Steps(animation_on: bool) -> RsxNode {
             <Changing key={change.get()} change={change.get()} animation_on={animation_on} />
             <Element style={{
                 width: Length::percent(100.0),
-                layout: Layout::flex().row(),
+                layout: if is_narrow { Layout::flex().column() } else { Layout::flex().row() },
                 gap: theme.spacing.sm,
             }}>
                 {steps}

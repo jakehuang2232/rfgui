@@ -1,7 +1,7 @@
 use crate::doc::{Amount, Container, Example, Settings};
 use crate::rfgui::style::{
-    Align, BorderRadius, Layout, Length, Transform, Transition, TransitionProperty,
-    TransitionTiming, Translate,
+    Align, BorderRadius, Layout, Length, Operator, Transform, Transition, TransitionProperty,
+    TransitionTiming, Translate, flex,
 };
 use crate::rfgui::ui::{RsxNode, component, rsx, use_state};
 use crate::rfgui::view::{Element, Text};
@@ -22,11 +22,17 @@ pub fn Curves() -> RsxNode {
     let there = use_state(|| false);
     let duration = use_state(|| 1000.0_f64);
     let delay = use_state(|| 0.0_f64);
-    let across = if there.get() { TRACK - DISC } else { 0.0 };
+    // In percent of the element that moves, which is as wide as the way to go.
+    let across = if there.get() { 100.0 } else { 0.0 };
+    let way = Length::calc(Length::percent(100.0), Operator::subtract, Length::px(DISC));
     let tracks = TIMINGS.map(|(name, timing)| {
         rsx! {
-            <Element key={name} style={{ layout: Layout::flow().row().no_wrap().align(Align::Center), gap: theme.spacing.md }}>
-                <Element style={{ width: Length::px(90.0) }}>
+            <Element key={name} style={{
+                width: Length::percent(100.0),
+                layout: Layout::flex().row().align(Align::Center),
+                gap: theme.spacing.md,
+            }}>
+                <Element style={{ width: Length::px(90.0), flex: flex().shrink(0.0) }}>
                     <Text>{name}</Text>
                 </Element>
                 <Element style={{
@@ -36,17 +42,22 @@ pub fn Curves() -> RsxNode {
                     border_radius: BorderRadius::uniform(Length::px(DISC / 2.0)),
                 }}>
                     <Element style={{
-                        width: Length::px(DISC),
+                        width: way,
                         height: Length::px(DISC),
-                        background: theme.color.primary.base.clone(),
-                        border_radius: BorderRadius::uniform(Length::px(DISC / 2.0)),
-                        transform: Transform::new([Translate::x(Length::px(across))]),
+                        transform: Transform::new([Translate::x(Length::percent(across))]),
                         transition: [
                             Transition::new(TransitionProperty::Transform, duration.get() as u32)
                                 .delay(delay.get() as u32)
                                 .timing(timing),
                         ],
-                    }} />
+                    }}>
+                        <Element style={{
+                            width: Length::px(DISC),
+                            height: Length::px(DISC),
+                            background: theme.color.primary.base.clone(),
+                            border_radius: BorderRadius::uniform(Length::px(DISC / 2.0)),
+                        }} />
+                    </Element>
                 </Element>
             </Element>
         }
