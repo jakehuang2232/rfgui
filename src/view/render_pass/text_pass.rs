@@ -326,7 +326,8 @@ impl AtlasKind {
     fn format(self) -> wgpu::TextureFormat {
         match self {
             Self::Mask => wgpu::TextureFormat::R8Unorm,
-            Self::Color => wgpu::TextureFormat::Rgba8Unorm,
+            // Color glyphs are sRGB, and blending is linear.
+            Self::Color => wgpu::TextureFormat::Rgba8UnormSrgb,
         }
     }
 
