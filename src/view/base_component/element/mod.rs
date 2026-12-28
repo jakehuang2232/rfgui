@@ -255,6 +255,12 @@ impl ScrollbarLook {
     fn thickness(self) -> f32 {
         SCROLLBAR_THICKNESS + (SCROLLBAR_EXPANDED_THICKNESS - SCROLLBAR_THICKNESS) * self.expansion
     }
+
+    /// How wide a strip along the edge takes the pointer: the thumb and the
+    /// margins beside it.
+    fn hit_thickness(self) -> f32 {
+        self.thickness() + SCROLLBAR_MARGIN * 2.0
+    }
 }
 
 /// What the scrollbars of a scroll container look like in one frame.
@@ -278,9 +284,9 @@ pub struct ScrollbarOverlayWitness {
 pub(crate) const SCROLLBAR_THICKNESS: f32 = 6.0;
 const SCROLLBAR_EXPANDED_THICKNESS: f32 = 11.0;
 pub(crate) const SCROLLBAR_MARGIN: f32 = 3.0;
-/// How wide a strip along the edge takes the pointer for a scrollbar that
-/// shows, whether or not it is expanded.
-const SCROLLBAR_HIT_THICKNESS: f32 = SCROLLBAR_EXPANDED_THICKNESS + SCROLLBAR_MARGIN * 2.0;
+/// How near its edge a mouse brings up a scrollbar. One that is not expanded
+/// takes less than that from what is behind it.
+const SCROLLBAR_REVEAL_DISTANCE: f32 = SCROLLBAR_EXPANDED_THICKNESS + SCROLLBAR_MARGIN * 2.0;
 pub(crate) const SCROLLBAR_MIN_THUMB: f32 = 26.0;
 
 /// Where in a track the thumb starts, and its length: `visible` is the share
@@ -1709,7 +1715,7 @@ pub trait EventTarget {
         (0.0, 0.0)
     }
     fn set_scroll_offset(&mut self, _offset: (f32, f32)) {}
-    /// Whether the pointer is on a scrollbar of the host.
+    /// Whether the pointer holds up a scrollbar of the host.
     #[doc(hidden)]
     fn is_scrollbar_pointed_at(&self) -> bool {
         false

@@ -361,11 +361,11 @@ fn dragging_the_scrollbar_of_a_text_area_scrolls_and_leaves_the_focus() {
         v.set_pointer_position_viewport(x, y);
         v.dispatch_pointer_move_event();
     };
-    // No scrollbar shows yet, so what is there is text.
-    point(&mut v, 136., 8.);
+    point(&mut v, 20., 8.);
     assert_eq!(v.resolve_cursor(), Cursor::Text);
-    assert!(v.dispatch_platform_wheel_event(&down(10., WheelPhase::Momentum)));
-    v.run_layout_pass();
+    // The scrollbar comes to the mouse, which has to go on it for its cursor.
+    point(&mut v, 125., 8.);
+    assert_eq!(v.resolve_cursor(), Cursor::Text);
     point(&mut v, 136., 8.);
     assert_eq!(v.resolve_cursor(), Cursor::Default);
 
@@ -424,4 +424,53 @@ fn text_has_the_scrollbars_its_lines_need() {
             "multiline {multiline}, auto_wrap {auto_wrap}"
         );
     }
+}
+
+#[test]
+fn only_a_free_mouse_brings_up_a_scrollbar_by_going_to_its_edge() {
+    let is_up = |v: &Viewport, key, x, y| {
+        let element = &v.node_arena().get(key).unwrap().element;
+        (
+            element.intercepts_pointer_at(x, y),
+            element.is_scrollbar_pointed_at(),
+        )
+    };
+    let move_to = |v: &mut Viewport, pointer_type, x, y| {
+        v.dispatch_platform_pointer_event(&PlatformPointerEvent {
+            kind: PlatformPointerEventKind::Move { x, y },
+            pointer_id: 0,
+            pointer_type,
+            pressure: 0.,
+        });
+    };
+    // The bottom edge, where a child covers the container.
+    let at = (60., 95.);
+    let (mut v, outer, _) = nested();
+    move_to(&mut v, PointerType::Touch, at.0, at.1);
+    assert_eq!(is_up(&v, outer, at.0, at.1), (false, false));
+    v.set_pointer_button_pressed(PointerButton::Left, true);
+    move_to(&mut v, PointerType::Mouse, at.0, at.1);
+    assert_eq!(is_up(&v, outer, at.0, at.1), (false, false));
+    v.set_pointer_button_pressed(PointerButton::Left, false);
+
+    // Near the edge it comes up, but what is behind keeps the pointer.
+    move_to(&mut v, PointerType::Mouse, at.0, 85.);
+    assert_eq!(is_up(&v, outer, at.0, 85.), (false, true));
+    assert_eq!(is_up(&v, outer, at.0, at.1), (true, true));
+    move_to(&mut v, PointerType::Mouse, at.0, at.1);
+    assert_eq!(is_up(&v, outer, at.0, at.1), (true, true));
+    // The other axis stays hidden.
+    assert!(!is_up(&v, outer, 155., 40.).0);
+
+    // A single move that ends outside lets go of it.
+    move_to(&mut v, PointerType::Mouse, 280., 180.);
+    assert_eq!(is_up(&v, outer, at.0, at.1), (true, false));
+
+    // Its thumb can be dragged.
+    move_to(&mut v, PointerType::Mouse, 20., at.1);
+    v.set_pointer_button_pressed(PointerButton::Left, true);
+    v.dispatch_pointer_down_event(PointerButton::Left);
+    move_to(&mut v, PointerType::Mouse, 300., at.1);
+    let max = v.node_arena().scroll_extent(outer).max.0;
+    assert_eq!(offset(&v, outer), (max, 0.));
 }

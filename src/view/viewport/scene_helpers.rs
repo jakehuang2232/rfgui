@@ -6,22 +6,31 @@ use crate::ui::{PointerEnterEvent, PointerLeaveEvent};
 use crate::view::base_component::{BoxModelSnapshot, DirtyFlags, ElementTrait};
 use std::rc::Rc;
 
-/// Tells the previous hover target that the pointer is off its scrollbar.
-/// The next move may never reach it: what it goes to can stop the event.
-fn leave_scrollbar(
+/// Tells the previous hover target and what is around it that the pointer is
+/// off their scrollbars. The next move may never reach them: what it goes to
+/// can stop the event. `next` keeps its scrollbar, which is what was hit.
+fn leave_scrollbars(
     arena: &crate::view::node_arena::NodeArena,
-    key: crate::view::node_arena::NodeKey,
+    left: crate::view::node_arena::NodeKey,
+    next: Option<crate::view::node_arena::NodeKey>,
 ) -> bool {
-    let is_pointed_at = arena
-        .get(key)
-        .is_some_and(|node| node.element.is_scrollbar_pointed_at());
-    is_pointed_at
-        && arena
-            .mutate_element_ref_with_invalidation(key, |element, cx| {
-                element.leave_scrollbar();
-                cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
-            })
-            .is_some()
+    let mut changed = false;
+    let mut at = Some(left);
+    while let Some(key) = at {
+        at = arena.input_parent(key).filter(|&parent| parent != key);
+        let is_pointed_at = Some(key) != next
+            && arena
+                .get(key)
+                .is_some_and(|node| node.element.is_scrollbar_pointed_at());
+        changed |= is_pointed_at
+            && arena
+                .mutate_element_ref_with_invalidation(key, |element, cx| {
+                    element.leave_scrollbar();
+                    cx.invalidate(crate::view::base_component::DirtyPassMask::RUNTIME);
+                })
+                .is_some();
+    }
+    changed
 }
 
 impl Viewport {
@@ -90,7 +99,7 @@ impl Viewport {
     ) -> bool {
         let left = std::mem::replace(hovered_node_id, next_target)
             .filter(|&left| Some(left) != next_target)
-            .is_some_and(|left| leave_scrollbar(arena, left));
+            .is_some_and(|left| leave_scrollbars(arena, left, next_target));
         Self::apply_hover_target(arena, root_keys, next_target, recascade) || left
     }
 

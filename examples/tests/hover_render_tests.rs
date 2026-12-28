@@ -195,7 +195,7 @@ fn hover_transition_from_scrolling_under_a_still_pointer_does_not_flash() -> Res
 }
 
 /// A scroll container shows its scrollbar for a while after it is scrolled,
-/// also when it is nested in another element. Hovering it does not.
+/// also when it is nested in another element. Hovering its contents does not.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn scrolled_nested_scroll_container_paints_its_scrollbar() -> Result<(), String> {
@@ -232,19 +232,25 @@ fn scrolled_nested_scroll_container_paints_its_scrollbar() -> Result<(), String>
             // Smooth scrolling has not moved anything yet.
             ("wheeled", 0, 0),
             ("scrolling", 100, 6),
-            ("on the scrollbar", 300, 6),
-            ("still on it", 5000, 11),
+            ("near the scrollbar", 300, 6),
+            ("still near it", 5000, 6),
+            ("on it", 5000, 6),
+            ("still on it", 9000, 11),
             // The contents keep the move from the scroll container.
-            ("off it", 5000, 11),
-            ("hidden again", 5800, 0),
+            ("off it", 9000, 11),
+            ("hidden again", 9800, 0),
         ] {
             match what {
                 "hovered" | "off it" => {
                     viewport.set_pointer_position_viewport(80., 80.);
                     viewport.dispatch_pointer_move_event();
                 }
-                "on the scrollbar" => {
+                "near the scrollbar" => {
                     viewport.set_pointer_position_viewport(185., 80.);
+                    viewport.dispatch_pointer_move_event();
+                }
+                "on it" => {
+                    viewport.set_pointer_position_viewport(190., 80.);
                     viewport.dispatch_pointer_move_event();
                 }
                 "wheeled" => assert!(viewport.dispatch_pointer_wheel_event(0., 40.)),

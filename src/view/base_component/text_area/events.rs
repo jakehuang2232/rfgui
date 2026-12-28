@@ -399,7 +399,7 @@ impl EventTarget for TextArea {
     }
 
     fn cursor(&self) -> crate::style::Cursor {
-        if self.scrollbars.is_pointed_at() || self.scrollbars.is_dragged() {
+        if self.scrollbars.has_pointer() {
             return crate::style::Cursor::Default;
         }
         self.cursor

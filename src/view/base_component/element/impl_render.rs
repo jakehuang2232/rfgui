@@ -78,7 +78,7 @@ impl Element {
     #[cfg(test)]
     pub(crate) fn hold_vertical_scrollbar_for_test(&mut self, is_held: bool) {
         let mut scrollbars = Scrollbars::HIDDEN;
-        scrollbars.point_at(is_held.then_some(scrollbars::ScrollbarAxis::Vertical));
+        scrollbars.point_at(is_held.then_some((scrollbars::ScrollbarAxis::Vertical, scrollbar_visibility::Hold::On)));
         set_rare!(self.scroll, scrollbars, scrollbars);
     }
 

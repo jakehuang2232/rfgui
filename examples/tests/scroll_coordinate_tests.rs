@@ -681,7 +681,8 @@ fn scroll_into_view_scrolls_the_nearest_container() -> Result<(), String> {
     target.set(Some(inner));
     press(&mut viewport, 350., 10.);
     render(&gpu, &mut viewport, &scene(&log), 1, now)?;
-    let hits = press(&mut viewport, 190., 395.);
+    // Beside the rows, and not yet on the scrollbar.
+    let hits = press(&mut viewport, 184., 395.);
     assert!(
         matches!(hits.as_slice(), [hit] if hit.label == "inner scroller" && close(hit.bounds.y, 250.)),
         "{hits:?}"

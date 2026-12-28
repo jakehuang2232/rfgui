@@ -1,14 +1,17 @@
 //! The scrollbars of a host that scrolls: where they are, when they show and
 //! what the pointer does to them. `Element` and `TextArea` share them.
 
-use super::scrollbar_visibility::ScrollbarVisibility;
+use super::scrollbar_visibility::{Hold, ScrollbarVisibility};
 use super::{
-    AnimationFrameRequest, Position, Rect, SCROLLBAR_HIT_THICKNESS, ScrollbarLook,
+    AnimationFrameRequest, Position, Rect, SCROLLBAR_REVEAL_DISTANCE, ScrollbarLook,
     ScrollbarOverlayWitness, Size, canonical_horizontal_scrollbar_geometry,
     canonical_vertical_scrollbar_geometry, hash_f32,
 };
+use crate::platform::PointerType;
 use crate::time::Instant;
-use crate::ui::{PointerButton, PointerDownEvent, PointerMoveEvent, PointerUpEvent};
+use crate::ui::{
+    PointerButton, PointerButtons, PointerDownEvent, PointerMoveEvent, PointerUpEvent,
+};
 use crate::view::node_arena::NodeKey;
 use crate::view::viewport::ViewportControl;
 use std::hash::{Hash, Hasher};
@@ -85,8 +88,8 @@ impl ScrollPort {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::view::base_component) struct Scrollbars {
     pub(super) drag: Option<ScrollbarDrag>,
-    /// The one the pointer is on.
-    pub(super) pointed: Option<ScrollbarAxis>,
+    /// The one the pointer is on or near.
+    pub(super) pointed: Option<(ScrollbarAxis, Hold)>,
     /// By axis, x first.
     pub(super) visibility: [ScrollbarVisibility; 2],
 }
@@ -103,8 +106,14 @@ impl Scrollbars {
         self.visibility == [ScrollbarVisibility::HIDDEN; 2] && self.drag.is_none()
     }
 
+    /// Whether the pointer holds one up, on it or near it.
     pub(in crate::view::base_component) fn is_pointed_at(&self) -> bool {
         self.pointed.is_some()
+    }
+
+    /// Whether the pointer is for one, instead of for what is behind it.
+    pub(in crate::view::base_component) fn has_pointer(&self) -> bool {
+        self.is_dragged() || self.pointed.is_some_and(|(_, hold)| hold == Hold::On)
     }
 
     pub(in crate::view::base_component) fn is_dragged(&self) -> bool {
@@ -128,9 +137,13 @@ impl Scrollbars {
         }
     }
 
-    /// Whether the scrollbar of `axis` stays up without being used again.
-    fn holds(&self, axis: ScrollbarAxis) -> bool {
-        self.drag.is_some_and(|drag| drag.axis == axis) || self.pointed == Some(axis)
+    fn hold(&self, axis: ScrollbarAxis) -> Hold {
+        if self.drag.is_some_and(|drag| drag.axis == axis) {
+            return Hold::On;
+        }
+        self.pointed
+            .filter(|&(pointed, _)| pointed == axis)
+            .map_or(Hold::None, |(_, hold)| hold)
     }
 
     pub(super) fn look(&self, axis: ScrollbarAxis) -> ScrollbarLook {
@@ -143,11 +156,11 @@ impl Scrollbars {
         port: &ScrollPort,
         now: Instant,
     ) -> bool {
-        self.pointed = self.pointed.filter(|&axis| port.has_scrollbar(axis));
+        self.pointed = self.pointed.filter(|&(axis, _)| port.has_scrollbar(axis));
         let before = self.visibility;
         self.visibility = ScrollbarAxis::BOTH.map(|axis| {
             if port.has_scrollbar(axis) {
-                before[axis as usize].at(now, self.holds(axis))
+                before[axis as usize].at(now, self.hold(axis))
             } else {
                 ScrollbarVisibility::HIDDEN
             }
@@ -160,7 +173,7 @@ impl Scrollbars {
         now: Instant,
     ) -> AnimationFrameRequest {
         ScrollbarAxis::BOTH
-            .map(|axis| self.visibility[axis as usize].next_frame(now, self.holds(axis)))
+            .map(|axis| self.visibility[axis as usize].next_frame(now, self.hold(axis)))
             .into_iter()
             .fold(Default::default(), AnimationFrameRequest::merge)
     }
@@ -260,22 +273,35 @@ impl Scrollbars {
         x: f32,
         y: f32,
     ) -> Option<ScrollbarAxis> {
+        Self::edges(port, x, y)
+            .find(|&(axis, distance)| {
+                let look = self.look(axis);
+                look.opacity > 0.0 && distance <= look.hit_thickness()
+            })
+            .map(|(axis, _)| axis)
+    }
+
+    /// The scrollbar that a mouse at a point brings up, whether or not it
+    /// shows already.
+    fn near(&self, port: &ScrollPort, x: f32, y: f32) -> Option<(ScrollbarAxis, Hold)> {
+        let (axis, distance) = Self::edges(port, x, y)
+            .filter(|&(_, distance)| distance <= SCROLLBAR_REVEAL_DISTANCE)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+        let is_on = distance <= self.look(axis).hit_thickness();
+        Some((axis, if is_on { Hold::On } else { Hold::Near }))
+    }
+
+    /// The axes with a scrollbar, and how far a point inside is from its edge.
+    fn edges(port: &ScrollPort, x: f32, y: f32) -> impl Iterator<Item = (ScrollbarAxis, f32)> {
         let Rect { width, height, .. } = port.view;
         let (x, y) = (x - port.view.x, y - port.view.y);
-        if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
-            return None;
-        }
+        let is_inside = (0.0..width).contains(&x) && (0.0..height).contains(&y);
         [
             (ScrollbarAxis::Vertical, width - x),
             (ScrollbarAxis::Horizontal, height - y),
         ]
         .into_iter()
-        .find(|&(axis, from_edge)| {
-            from_edge <= SCROLLBAR_HIT_THICKNESS
-                && self.look(axis).opacity > 0.0
-                && port.has_scrollbar(axis)
-        })
-        .map(|(axis, _)| axis)
+        .filter(move |&(axis, _)| is_inside && port.has_scrollbar(axis))
     }
 
     /// The offset along `axis` that puts the thumb `grab_offset` before `at`.
@@ -354,7 +380,14 @@ impl Scrollbars {
     ) -> Option<(f32, f32)> {
         let (local_x, local_y) = (event.pointer.local_x, event.pointer.local_y);
         let Some(mut drag) = self.drag else {
-            if self.point_at(self.at(port, local_x, local_y)) {
+            // A mouse brings a hidden one up by going to its edge, as it may
+            // have no wheel for that axis. A finger scrolls the content, and a
+            // pressed button already does something else.
+            let is_free = event.pointer.pointer_type != PointerType::Touch
+                && event.pointer.buttons == PointerButtons::default();
+            let shown = self.at(port, local_x, local_y).map(|axis| (axis, Hold::On));
+            let near = || self.near(port, local_x, local_y);
+            if self.point_at(shown.or_else(|| is_free.then(near).flatten())) {
                 control.request_redraw();
             }
             return None;
@@ -396,7 +429,7 @@ impl Scrollbars {
         let hit = self.at(port, event.pointer.local_x, event.pointer.local_y);
         if self.end_drag() {
             control.release_pointer_capture(key);
-            self.point_at(hit);
+            self.point_at(hit.map(|axis| (axis, Hold::On)));
             return true;
         }
         hit.is_some()
@@ -411,14 +444,14 @@ impl Scrollbars {
         true
     }
 
-    /// The pointer is on the scrollbar of `axis`, which holds it up, or on
-    /// none. Returns whether that is news.
-    pub(super) fn point_at(&mut self, axis: Option<ScrollbarAxis>) -> bool {
-        let before = std::mem::replace(&mut self.pointed, axis);
-        if before == axis {
+    /// The pointer is on or near a scrollbar, which holds it up, or at none.
+    /// Returns whether that is news.
+    pub(super) fn point_at(&mut self, pointed: Option<(ScrollbarAxis, Hold)>) -> bool {
+        let before = std::mem::replace(&mut self.pointed, pointed);
+        if before == pointed {
             return false;
         }
-        for axis in before.into_iter().chain(axis) {
+        for (axis, _) in before.into_iter().chain(pointed) {
             self.note_use(axis);
         }
         true

@@ -395,7 +395,7 @@ fn a_scrollbar_holds_while_dragged_or_pointed_at_but_not_when_hidden() {
     element.scroll_by(0.0, 20.0);
     scrollbars_at(&mut element, start);
     assert!(hit(&element));
-    // A thin one is as easy to reach as a wide one.
+    // It takes no more than its thumb and the margins beside it.
     let thumb = |element: &Element| {
         let port = element.scroll_port((0.0, 0.0));
         element
@@ -406,13 +406,15 @@ fn a_scrollbar_holds_while_dragged_or_pointed_at_but_not_when_hidden() {
             .unwrap()
     };
     assert_eq!((thumb(&element).x, thumb(&element).width), (91.0, 6.0));
-    assert!(element.is_on_scrollbar(83.0, 0.0));
-    assert!(!element.is_on_scrollbar(82.0, 0.0));
+    assert!(element.is_on_scrollbar(88.0, 0.0));
+    assert!(!element.is_on_scrollbar(87.0, 0.0));
     let scrollbars = &mut element.scroll.make_mut().scrollbars;
-    assert!(scrollbars.point_at(Some(ScrollbarAxis::Vertical)));
+    assert!(scrollbars.point_at(Some((ScrollbarAxis::Vertical, Hold::On))));
     scrollbars_at(&mut element, after(1000));
     assert_eq!(scrollbars_at(&mut element, after(5000)), [0.0, 1.0]);
     assert_eq!((thumb(&element).x, thumb(&element).width), (86.0, 11.0));
+    assert!(element.is_on_scrollbar(83.0, 0.0));
+    assert!(!element.is_on_scrollbar(82.0, 0.0));
     element.leave_scrollbar();
     assert_eq!(scrollbars_at(&mut element, after(9000)), [0.0, 1.0]);
     assert_eq!(scrollbars_at(&mut element, after(9750)), [0.0, 0.0]);

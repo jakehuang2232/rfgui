@@ -1,6 +1,7 @@
 //! When a scrollbar shows. As on macOS, scrolling along its axis brings it
-//! up, and it fades out once that has stopped for a while. Pointing at it
-//! before then widens it, for as long as it shows.
+//! up, and it fades out once that has stopped for a while. A mouse also brings
+//! it up by going near its edge. Pointing at it widens it, for as long as it
+//! shows.
 
 use super::{AnimationFrameRequest, ScrollbarLook};
 use crate::time::{Duration, Instant};
@@ -9,6 +10,16 @@ const HOLD: Duration = Duration::from_millis(500);
 const FADE: Duration = Duration::from_millis(250);
 const EXPANSION: Duration = Duration::from_millis(125);
 
+/// What the pointer does to a scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Hold {
+    None,
+    /// Near it, which keeps it up.
+    Near,
+    /// On it, which also widens it.
+    On,
+}
+
 /// Of the scrollbar of one axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ScrollbarVisibility {
@@ -16,7 +27,7 @@ pub(super) struct ScrollbarVisibility {
     last_used: Option<Instant>,
     /// Used since the last frame. Events do not sample time themselves.
     is_used: bool,
-    /// The first frame that saw it held.
+    /// The first frame that saw the pointer on it.
     expanded: Option<Instant>,
     look: ScrollbarLook,
 }
@@ -48,14 +59,13 @@ impl ScrollbarVisibility {
         self.look == other.look
     }
 
-    /// This scrollbar at `now`. `is_held`, by the pointer, keeps it up with no
-    /// further use and widens it.
-    pub(super) fn at(mut self, now: Instant, is_held: bool) -> Self {
-        if self.is_used || is_held {
+    /// This scrollbar at `now`. A hold keeps it up with no further use.
+    pub(super) fn at(mut self, now: Instant, hold: Hold) -> Self {
+        if self.is_used || hold != Hold::None {
             self.last_used = Some(now);
             self.is_used = false;
         }
-        if is_held {
+        if hold == Hold::On {
             self.expanded.get_or_insert(now);
         }
         let since = |start: Instant| now.duration_since(start);
@@ -73,7 +83,8 @@ impl ScrollbarVisibility {
     }
 
     /// When [`Self::at`] next gives something else.
-    pub(super) fn next_frame(&self, now: Instant, is_held: bool) -> AnimationFrameRequest {
+    pub(super) fn next_frame(&self, now: Instant, hold: Hold) -> AnimationFrameRequest {
+        let is_held = hold != Hold::None;
         let is_expanding = self.expanded.is_some() && self.look.expansion < 1.0;
         if self.is_used || is_expanding {
             return AnimationFrameRequest::NextFrame;

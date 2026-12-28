@@ -10,6 +10,7 @@
 
 use super::*;
 use super::super::core::Position as LayoutPosition;
+use super::scrollbar_visibility::Hold;
 use super::scrollbars::{ScrollbarAxis, ScrollbarDrag};
 use super::{
     DirtyFlags, Element, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement, Layoutable,
