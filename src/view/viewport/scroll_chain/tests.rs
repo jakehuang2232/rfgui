@@ -64,52 +64,97 @@ fn event_carries_its_own_position_modifiers_and_time_and_can_veto_scroll() {
 }
 
 #[test]
-fn motion_consumes_five_transfers_twenty_five_and_preserves_horizontal_motion() {
+fn a_finger_passes_on_the_rest_of_a_motion_and_the_wheel_does_not() {
     let (mut v, outer, inner) = nested();
+    assert!(v.scroll_motion(inner, (12., 30.), true));
+    assert_eq!(offset(&v, inner), (0., 5.));
+    assert_eq!(offset(&v, outer), (12., 25.));
+    assert!(v.scroll_motion(inner, (-30., -20.), true));
+    assert_eq!(offset(&v, inner), (0., 0.));
+    assert_eq!(offset(&v, outer), (0., 10.));
+
+    // Each axis has a container of its own.
     v.gesture_config.smooth_wheel = false;
     assert!(v.dispatch_platform_wheel_event(&wheel(WheelPhase::Changed)));
     assert_eq!(offset(&v, inner), (0., 5.));
-    assert_eq!(offset(&v, outer), (12., 25.));
-    assert!(v.scroll_chain(inner, (-30., -20.), false));
-    assert_eq!(offset(&v, inner), (0., 0.));
-    assert_eq!(offset(&v, outer), (0., 10.));
+    assert_eq!(offset(&v, outer), (12., 10.));
 }
 
 #[test]
-fn momentum_stays_with_the_container_the_fingers_scrolled_last() {
+fn a_run_of_the_wheel_stays_with_the_container_it_moved_first() {
+    use WheelPhase::*;
+    for smooth_wheel in [false, true] {
+        let (mut v, outer, inner) = nested();
+        v.gesture_config.smooth_wheel = smooth_wheel;
+        let start = Instant::now();
+        // Where both are headed after an event at `ms` and `x`.
+        let mut send = |ms, x, delta_y, phase| {
+            v.dispatch_platform_wheel_event(&PlatformWheelEvent {
+                position: (x, 22.),
+                timestamp: start + std::time::Duration::from_millis(ms),
+                ..down(delta_y, phase)
+            });
+            [inner, outer].map(|key| {
+                let id = v.node_arena().get(key).unwrap().element.stable_id();
+                let plugin = &v.transitions.scroll_transition_plugin;
+                (plugin.destination(id, ScrollAxis::Y)).unwrap_or(offset(&v, key).1)
+            })
+        };
+        assert_eq!(send(0, 25., 30., Changed), [5., 0.]);
+        // The time counts from the last event, and not from the first.
+        assert_eq!(send(400, 25., 30., Changed), [5., 0.]);
+        assert_eq!(send(800, 34., 30., Changed), [5., 0.]);
+        // It is at its edge when the next run starts, after a pause, further
+        // away, or with a new swipe.
+        assert_eq!(send(1_300, 34., 30., Changed), [5., 30.]);
+        // The inner one can go up again, and leaves this run alone.
+        assert_eq!(send(1_400, 34., -10., Changed), [5., 20.]);
+        assert_eq!(send(1_450, 45., -10., Changed), [0., 20.]);
+        assert_eq!(send(1_500, 45., -10., Began), [0., 10.]);
+        // Momentum is the end of a swipe, also where the pointer moved on.
+        assert_eq!(send(1_550, 45., 10., Began), [5., 10.]);
+        assert_eq!(send(1_600, 45., 0., Ended), [5., 10.]);
+        assert_eq!(send(1_650, 90., 30., Momentum), [5., 10.]);
+    }
+}
+
+#[test]
+fn momentum_alone_keeps_the_first_container_it_moves() {
     let (mut v, outer, inner) = nested();
-    v.gesture_config.smooth_wheel = false;
-    let send =
-        |v: &mut Viewport, delta_y, phase| v.dispatch_platform_wheel_event(&down(delta_y, phase));
-    // It ends at the edge of the inner one.
-    send(&mut v, 0., WheelPhase::Began);
-    send(&mut v, 2., WheelPhase::Changed);
-    send(&mut v, 0., WheelPhase::Ended);
-    assert!(send(&mut v, 30., WheelPhase::Momentum));
-    assert!(!send(&mut v, 30., WheelPhase::Momentum));
+    let mut send = |phase| v.dispatch_platform_wheel_event(&down(30., phase));
+    assert!(send(WheelPhase::Momentum));
+    assert!(!send(WheelPhase::Momentum));
     assert_eq!(offset(&v, inner), (0., 5.));
     assert_eq!(offset(&v, outer), (0., 0.));
-
-    // The next gesture starts at that edge, so it scrolls the outer one. The
-    // inner one comes back under the pointer and does not take over.
-    send(&mut v, 0., WheelPhase::Began);
-    send(&mut v, 80., WheelPhase::Changed);
-    assert_eq!(offset(&v, outer), (0., 80.));
-    send(&mut v, -10., WheelPhase::Changed);
-    assert!(send(&mut v, -70., WheelPhase::Momentum));
-    assert!(!send(&mut v, -30., WheelPhase::Momentum));
-    assert_eq!(offset(&v, inner), (0., 5.));
-    assert_eq!(offset(&v, outer), (0., 0.));
-
-    // Without fingers before it, the first container it moves keeps it.
-    send(&mut v, 0., WheelPhase::Began);
-    assert!(send(&mut v, -30., WheelPhase::Momentum));
-    assert!(!send(&mut v, -30., WheelPhase::Momentum));
-    assert_eq!(offset(&v, inner), (0., 0.));
 }
 
 #[test]
-fn an_element_that_momentum_brings_under_the_pointer_cannot_stop_it() {
+fn a_container_that_is_gone_ends_the_run_but_not_its_momentum() {
+    for (phase, y) in [(WheelPhase::Changed, 30.), (WheelPhase::Momentum, 0.)] {
+        let mut v = Viewport::new();
+        v.set_size(200, 200);
+        v.gesture_config.smooth_wheel = false;
+        let node = [NodeRef::new(), NodeRef::new()];
+        for page in 0..2 {
+            v.render_rsx(&rsx! {
+                <Host style={{layout:Layout::flow().column()}}>
+                    <Host key={page} node_ref={node[page].clone()} style={{width:Length::px(140.),height:Length::px(60.),layout:Layout::flow().column(),scroll_direction:ScrollDirection::Vertical}}>
+                        <Host style={{width:Length::px(130.),height:Length::px(400.)}}/>
+                    </Host>
+                </Host>
+            })
+            .unwrap();
+            v.run_layout_pass();
+            let key = v.node_arena().resolve_node_ref(&node[page]).unwrap();
+            let phase = if page == 0 { WheelPhase::Began } else { phase };
+            v.dispatch_platform_wheel_event(&down(30., phase));
+            assert_eq!(offset(&v, key).1, if page == 0 { 30. } else { y });
+        }
+    }
+}
+
+#[test]
+fn an_element_that_scrolls_under_the_pointer_cannot_stop_a_run() {
     let mut v = Viewport::new();
     v.set_size(200, 200);
     v.gesture_config.smooth_wheel = false;
@@ -123,16 +168,12 @@ fn an_element_that_momentum_brings_under_the_pointer_cannot_stop_it() {
     .unwrap();
     v.run_layout_pass();
     let root = v.node_arena().roots()[0];
-    for phase in [
-        WheelPhase::Began,
-        WheelPhase::Momentum,
-        WheelPhase::Momentum,
-    ] {
-        v.dispatch_platform_wheel_event(&down(40., phase));
+    for _ in 0..3 {
+        v.dispatch_platform_wheel_event(&down(40., WheelPhase::Changed));
         v.run_layout_pass();
     }
     assert_eq!(offset(&v, root), (0., 120.));
-    // The next gesture starts on it.
+    // The next run starts on it.
     v.dispatch_platform_wheel_event(&down(40., WheelPhase::Began));
     assert_eq!(offset(&v, root), (0., 120.));
 }
@@ -152,19 +193,19 @@ fn smooth_bursts_accumulate_before_paint_and_direct_scroll_cancels_the_tracks() 
     };
     assert_eq!(offset(&v, inner), (0., 0.));
     assert_eq!(goal(&v, inner), Some(5.));
-    assert_eq!(goal(&v, outer), Some(55.));
+    assert_eq!(goal(&v, outer), None);
     v.gesture_config.smooth_wheel = false;
     assert!(v.dispatch_platform_wheel_event(&event));
-    assert_eq!(goal(&v, outer), None);
     assert_eq!(goal(&v, inner), None);
+    assert_eq!(offset(&v, inner), (0., 5.));
 }
 
 #[test]
 fn partial_direct_motion_preserves_unrelated_parent_track_and_line_config() {
     let (mut v, outer, inner) = nested();
     let owner = v.node_arena().get(outer).unwrap().element.stable_id();
-    assert!(v.scroll_chain(outer, (0., 50.), true));
-    assert!(v.scroll_chain(inner, (0., 2.), false));
+    assert!(v.scroll_smoothly(outer, (0., 50.)));
+    assert!(v.scroll_motion(inner, (0., 2.), true));
     assert_eq!(
         v.transitions
             .scroll_transition_plugin
@@ -183,7 +224,11 @@ fn partial_direct_motion_preserves_unrelated_parent_track_and_line_config() {
         ..wheel(WheelPhase::Changed)
     }));
     assert_eq!(offset(&v, inner).1, 5.);
-    assert_eq!(offset(&v, outer).1, 10.);
+    v.dispatch_platform_wheel_event(&PlatformWheelEvent {
+        delta_mode: WheelDeltaMode::Line,
+        ..down(1., WheelPhase::Began)
+    });
+    assert_eq!(offset(&v, outer).1, 13.);
 }
 
 #[test]
@@ -223,7 +268,7 @@ fn a_wheel_step_after_an_idle_period_scrolls_smoothly() {
     // Nothing draws between slow wheel steps, longer than a scroll takes.
     for (step, time) in [1_000, 2_000].into_iter().enumerate() {
         let from = step as f32 * 30.;
-        assert!(v.scroll_chain(outer, (0., 30.), true));
+        assert!(v.scroll_smoothly(outer, (0., 30.)));
         assert_eq!(frame(&mut v, outer, at(time)), from);
         let mut last = from;
         for ms in [50, 100, 150, 200] {
@@ -242,7 +287,7 @@ fn wheel_steps_every_frame_keep_scrolling() {
     let start = Instant::now();
     let mut last = 0.;
     for step in 0..10 {
-        assert!(v.scroll_chain(outer, (0., 10.), true));
+        assert!(v.scroll_smoothly(outer, (0., 10.)));
         let next = frame(
             &mut v,
             outer,
@@ -312,6 +357,8 @@ fn wheel_scrolls_text_away_from_its_caret_and_then_the_container() {
     assert!(v.dispatch_platform_wheel_event(&down(max, WheelPhase::Changed)));
     v.run_layout_pass();
     assert_eq!(offset(&v, area), (0., max));
+    assert_eq!(offset(&v, outer), (0., 0.));
+    assert!(v.dispatch_platform_wheel_event(&down(30., WheelPhase::Began)));
     assert_eq!(offset(&v, outer), (0., 30.));
 
     // Typing goes back to the caret.

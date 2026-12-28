@@ -402,8 +402,8 @@ fn touch_brakes_smooth_scroll_once_and_leaves_sibling_tracks_running() {
     let (first, sibling) = (children[0], children[1]);
     let first_id = arena.get(first).unwrap().element.stable_id();
     let sibling_id = arena.get(sibling).unwrap().element.stable_id();
-    assert!(v.scroll_chain(first, (20., 30.), true));
-    assert!(v.scroll_chain(sibling, (0., 40.), true));
+    assert!(v.scroll_smoothly(first, (20., 30.)));
+    assert!(v.scroll_smoothly(sibling, (0., 40.)));
     let t = Instant::now();
     send(&mut v, t, 0, 1, Down, (20., 20.));
     let tracks = &v.transitions.scroll_transition_plugin;

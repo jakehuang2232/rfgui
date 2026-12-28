@@ -472,7 +472,7 @@ impl Viewport {
                         self.emit_gesture(h, s, Gesture::Pan { delta }, Changed);
                     }
                     if let Some(host) = scroll {
-                        self.scroll_chain(host, scale(delta, -1.), false);
+                        self.scroll_motion(host, scale(delta, -1.), true);
                         // Up still contributes its final displacement. Its
                         // position and pressure-only moves cannot set speed.
                         if s.phase == Move {

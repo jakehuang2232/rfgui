@@ -551,17 +551,14 @@ impl Viewport {
             modifiers,
             timestamp: now,
         };
-        if phase == WheelPhase::Began {
-            self.input_state.wheel = Default::default();
-        }
-        // What momentum moves under the pointer must not take it over.
+        let arena = &self.scene.node_arena;
+        self.input_state.wheel.advance(arena, phase, (x, y), now);
+        // What scrolls under the pointer must not take the run over.
         let wheel_hit = self
             .input_state
             .wheel
             .target
-            .filter(|(_, target)| {
-                phase == WheelPhase::Momentum && self.scene.node_arena.interactive(*target)
-            })
+            .filter(|(_, target)| self.scene.node_arena.interactive(*target))
             .or_else(|| {
                 Self::hit_test_pointer_target(
                     &self.scene.node_arena,
@@ -613,15 +610,9 @@ impl Viewport {
             return false;
         }
         // System momentum is already sampled. Do not add another animation.
-        if phase == WheelPhase::Momentum {
-            return self.scroll_momentum(target, delta);
-        }
-        let Some(target) = target else {
-            return false;
-        };
         let animate = matches!(phase, WheelPhase::Began | WheelPhase::Changed)
             && self.gesture_config.smooth_wheel;
-        self.scroll_chain(target, delta, animate)
+        self.scroll_run(target, delta, animate)
     }
 
     #[doc(hidden)]

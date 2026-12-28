@@ -2,7 +2,7 @@
 extern crate rfgui;
 extern crate rfgui_components;
 
-use rfgui::platform::{Key, Modifiers};
+use rfgui::platform::{Key, Modifiers, WheelDeltaMode, WheelPhase};
 use rfgui::ui::{KeyEventData, KeyLocation, PointerButton, RsxNode, rsx};
 use rfgui::view::base_component::{BoxModelSnapshot, Text};
 use rfgui::view::{NodeArena, NodeKey, Viewport};
@@ -183,7 +183,11 @@ fn the_next_links_lead_through_every_page() -> Result<(), String> {
     for next in &pages[1..] {
         demo.viewport.set_pointer_position_viewport(700.0, 400.0);
         demo.viewport.dispatch_pointer_move_event();
-        demo.viewport.dispatch_pointer_wheel_event(0.0, 100_000.0);
+        // The first swipe may be for a list under the pointer.
+        for _ in 0..2 {
+            let (unit, phase) = (WheelDeltaMode::Pixel, WheelPhase::Began);
+            (demo.viewport).dispatch_pointer_wheel_event_full(0.0, 100_000.0, unit, phase);
+        }
         demo.settle()?;
         let link = *demo.labels(next.title()).last().unwrap();
         demo.click(link)?;

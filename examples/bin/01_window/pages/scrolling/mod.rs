@@ -59,7 +59,7 @@ pub fn ScrollingPage() -> RsxNode {
             </Note>
             <Note title="At the end, the outside scrolls">
                 <Paragraph>
-                    "When a list has reached its end, the wheel moves the container around it. Here that is the page."
+                    "A list that has reached its end stops there, so that a swipe does not carry on into the container around it. Scroll again after a short pause, or with the pointer elsewhere, and that one moves. Here that is the page."
                 </Paragraph>
             </Note>
             <Note title="Rows out of view are gone">

@@ -1,4 +1,7 @@
 use super::*;
+use crate::platform::WheelPhase;
+use crate::time::Duration;
+use crate::view::node_arena::NodeArena;
 
 pub use crate::platform::input::PlatformPointerButton as PointerButton;
 
@@ -52,7 +55,7 @@ impl ViewportDebugOptions {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct InputState {
-    pub wheel: WheelGesture,
+    pub wheel: WheelRun,
     pub selects: Vec<u64>,
     pub gestures: super::gestures::GestureState,
     pub contacts: Vec<super::contacts::ActiveContact>,
@@ -93,14 +96,54 @@ pub(super) struct InputState {
     pub hover_text_recascade: Vec<crate::view::node_arena::NodeKey>,
 }
 
-/// What the fingers on a trackpad did, which the momentum after them goes on
-/// with.
+/// Without wheel events for this long, the next one starts a new run.
+const WHEEL_PAUSE: Duration = Duration::from_millis(500);
+/// So does one this far from where the run started, in logical pixels.
+const WHEEL_REACH: f32 = 10.;
+
+/// Wheel events that belong together, such as those of one swipe and the
+/// momentum after it. Most platforms do not tell when either starts, so what
+/// counts is the same for all: the time between events, and the place.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct WheelGesture {
-    /// The root and the element that last got a wheel event.
+pub(super) struct WheelRun {
+    /// The root and the element that get the events.
     pub target: Option<(NodeId, NodeId)>,
-    /// The container that last scrolled on each axis.
-    pub scrolled: [Option<NodeId>; 2],
+    /// What scrolls on each axis, x first, once something did.
+    pub containers: [Option<NodeId>; 2],
+    start: (f32, f32),
+    last: Option<Instant>,
+}
+
+impl WheelRun {
+    /// Takes in an event, which may be the first of a new run.
+    pub fn advance(
+        &mut self,
+        arena: &NodeArena,
+        phase: WheelPhase,
+        (x, y): (f32, f32),
+        now: Instant,
+    ) {
+        let goes_on = match phase {
+            WheelPhase::Began => false,
+            // It belongs to the swipe before it, wherever the pointer is now.
+            WheelPhase::Momentum => true,
+            WheelPhase::Changed | WheelPhase::Ended => {
+                // Such as after a change of the page, which can scroll at once.
+                let is_lost = |key: &NodeId| !arena.interactive(*key);
+                !self.containers.iter().flatten().any(is_lost)
+                    && (x - self.start.0).hypot(y - self.start.1) < WHEEL_REACH
+                    && (self.last)
+                        .is_some_and(|last| now.saturating_duration_since(last) < WHEEL_PAUSE)
+            }
+        };
+        if !goes_on {
+            *self = Self {
+                start: (x, y),
+                ..Self::default()
+            };
+        }
+        self.last = Some(now);
+    }
 }
 
 /// Who moves a drag along.

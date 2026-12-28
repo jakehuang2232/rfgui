@@ -1,4 +1,4 @@
-//! Share one physical (popup-bounded) ancestor chain across input sources.
+//! Which containers scroll, along the physical (popup-bounded) ancestors.
 use super::*;
 use crate::view::{base_component::DirtyPassMask, node_arena::NodeArena};
 
@@ -56,40 +56,28 @@ pub(super) fn apply_direct(arena: &NodeArena, target: NodeId, mut delta: Delta) 
     changed
 }
 
-/// Notes `key` for the axes it took some of `before` on. The first container
-/// to move is the one a single motion counts for.
-fn note(scrolled: &mut [Option<NodeId>; 2], key: NodeId, before: Delta, after: Delta) {
-    let used = [before.0 != after.0, before.1 != after.1];
-    for (by, used) in scrolled.iter_mut().zip(used) {
-        if used {
-            by.get_or_insert(key);
-        }
-    }
-}
-
 impl Viewport {
-    fn remember_scrolled(&mut self, scrolled: [Option<NodeId>; 2]) {
-        for (last, by) in self.input_state.wheel.scrolled.iter_mut().zip(scrolled) {
-            *last = by.or(*last);
-        }
-    }
-
-    /// Momentum stays with the container that the fingers scrolled last, and
-    /// ends at its edge. If they scrolled none, the first one that momentum
-    /// can move keeps it.
-    pub(super) fn scroll_momentum(&mut self, target: Option<NodeId>, delta: Delta) -> bool {
+    /// Scrolls with a run of wheel events. On each axis the first container
+    /// that the run can move keeps it, and it ends at the edge of that one.
+    pub(super) fn scroll_run(
+        &mut self,
+        target: Option<NodeId>,
+        delta: Delta,
+        animate: bool,
+    ) -> bool {
         let mut changed = false;
-        for (axis, delta) in [(0, (delta.0, 0.)), (1, (0., delta.1))] {
+        for (axis, delta) in [(delta.0, 0.), (0., delta.1)].into_iter().enumerate() {
             if delta == (0., 0.) {
                 continue;
             }
-            if let Some(owner) = self.input_state.wheel.scrolled[axis] {
-                changed |= self.scroll_motion(owner, delta, false);
+            if let Some(container) = self.input_state.wheel.containers[axis] {
+                changed |= self.scroll_alone(container, delta, animate);
                 continue;
             }
             let mut current = target;
             while let Some(key) = current {
-                if self.scroll_motion(key, delta, false) {
+                if self.scroll_alone(key, delta, animate) {
+                    self.input_state.wheel.containers[axis] = Some(key);
                     changed = true;
                     break;
                 }
@@ -97,6 +85,14 @@ impl Viewport {
             }
         }
         changed
+    }
+
+    fn scroll_alone(&mut self, key: NodeId, delta: Delta, animate: bool) -> bool {
+        if animate {
+            self.scroll_smoothly(key, delta)
+        } else {
+            self.scroll_motion(key, delta, false)
+        }
     }
 
     pub(super) fn scroll_owner(&self, target: NodeId, delta: Delta) -> Option<NodeId> {
@@ -154,14 +150,12 @@ impl Viewport {
         }
         let mut current = Some(target);
         let mut changed = false;
-        let mut scrolled = [None; 2];
         while let Some(key) = current {
             let arena = &self.scene.node_arena;
             current = arena.scroll_parent(key);
             let before = delta;
             if apply_one(arena, key, &mut delta) {
                 changed = true;
-                note(&mut scrolled, key, before, delta);
                 let id = arena.get(key).unwrap().element.stable_id();
                 for (axis, used) in [
                     (ScrollAxis::X, before.0 != delta.0),
@@ -176,7 +170,6 @@ impl Viewport {
                 break;
             }
         }
-        self.remember_scrolled(scrolled);
         if changed {
             self.frame.pointer_hover_resync_pending = true;
             self.request_redraw();
@@ -184,56 +177,44 @@ impl Viewport {
         changed
     }
 
-    pub(super) fn scroll_chain(&mut self, target: NodeId, mut delta: Delta, animate: bool) -> bool {
-        if !self.scene.node_arena.interactive(target) || delta == (0., 0.) {
+    /// Animates `key` alone. Whatever goes past its edge is left out.
+    pub(super) fn scroll_smoothly(&mut self, key: NodeId, mut delta: Delta) -> bool {
+        let arena = &self.scene.node_arena;
+        if !arena.interactive(key) || delta == (0., 0.) {
             return false;
         }
-        if !animate {
-            return self.scroll_motion(target, delta, true);
-        }
-        let mut current = Some(target);
+        let Some(node) = arena.get(key) else {
+            return false;
+        };
+        let id = node.element.stable_id();
+        let actual = node.element.get_scroll_offset();
+        let plugin = &self.transitions.scroll_transition_plugin;
+        // Account for samples queued between frames without speculative writes.
+        let from = (
+            plugin.destination(id, ScrollAxis::X).unwrap_or(actual.0),
+            plugin.destination(id, ScrollAxis::Y).unwrap_or(actual.1),
+        );
+        let destination = node.element.scroll_destination(from, delta);
+        drop(node);
         let mut changed = false;
-        let mut scrolled = [None; 2];
-        while let Some(key) = current {
-            let before = delta;
-            let arena = &self.scene.node_arena;
-            current = arena.scroll_parent(key);
-            let Some(node) = arena.get(key) else { break };
-            let id = node.element.stable_id();
-            let actual = node.element.get_scroll_offset();
-            let plugin = &self.transitions.scroll_transition_plugin;
-            // Account for samples queued between frames without speculative writes.
-            let from = (
-                plugin.destination(id, ScrollAxis::X).unwrap_or(actual.0),
-                plugin.destination(id, ScrollAxis::Y).unwrap_or(actual.1),
-            );
-            let destination = node.element.scroll_destination(from, delta);
-            drop(node);
-            if let Some(to) = destination {
-                for (axis, now, start, end) in [
-                    (ScrollAxis::X, actual.0, from.0, to.0),
-                    (ScrollAxis::Y, actual.1, from.1, to.1),
-                ] {
-                    if start == end {
-                        continue;
-                    }
-                    if (now - end).abs() <= 0.001 {
-                        self.cancel_scroll_track(id, axis);
-                        changed = true;
-                    } else {
-                        changed |= self.start_scroll_track(id, axis, now, end);
-                    }
+        if let Some(to) = destination {
+            for (axis, now, start, end) in [
+                (ScrollAxis::X, actual.0, from.0, to.0),
+                (ScrollAxis::Y, actual.1, from.1, to.1),
+            ] {
+                if start == end {
+                    continue;
                 }
-                delta = remainder(delta, from, to);
-            } else {
-                changed |= apply_one(&self.scene.node_arena, key, &mut delta);
+                if (now - end).abs() <= 0.001 {
+                    self.cancel_scroll_track(id, axis);
+                    changed = true;
+                } else {
+                    changed |= self.start_scroll_track(id, axis, now, end);
+                }
             }
-            note(&mut scrolled, key, before, delta);
-            if delta == (0., 0.) {
-                break;
-            }
+        } else {
+            changed = apply_one(arena, key, &mut delta);
         }
-        self.remember_scrolled(scrolled);
         if changed {
             self.frame.pointer_hover_resync_pending = true;
             self.request_redraw();
