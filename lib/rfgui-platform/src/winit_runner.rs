@@ -3,26 +3,20 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use crate::instance::{self, Start};
+use crate::instance;
 use crate::winit_key_map::winit_modifiers_to_rf;
 use crate::{NativeConfig, RunConfig};
 use rfgui::app::{App, AppEvent, WindowMode, WindowRelation};
-#[cfg(feature = "renderer-perf")]
-use rfgui::host::WindowPerformance;
-use rfgui::platform::{
-    AssetLoader, PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
-};
+use rfgui::host::{WindowHost, WindowInput};
+use rfgui::platform::{PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind};
 use rfgui::time::Instant;
-use rfgui::ui::{next_timer_deadline, run_due_timers};
-use rfgui::view::viewport::{RenderFrameResult, Viewport};
+use rfgui::view::viewport::Viewport;
+use std::rc::Rc;
 use std::sync::Arc;
-use winit::application::ApplicationHandler;
 use winit::error::OsError;
-use winit::event::{
-    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton as WinitMouseButton, WindowEvent,
-};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{ResizeDirection, Window, WindowId};
+use winit::event::{DeviceEvent, ElementState, MouseButton as WinitMouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{ResizeDirection, Window};
 #[cfg(feature = "accessibility")]
 mod accessibility;
 mod config;
@@ -33,6 +27,7 @@ mod drag;
 mod drop;
 #[cfg(windows)]
 mod menu;
+mod native;
 mod open;
 mod platform;
 #[cfg(not(windows))]
@@ -44,6 +39,7 @@ mod windows;
 pub use config::{Backdrop, Corners, WindowConfigWindows};
 #[cfg(not(windows))]
 pub use config::{WindowConfigUnix, X11WindowType};
+use native::{NativeWindow, Shared};
 pub use platform::WinitPlatform;
 pub use windows::WindowGroup;
 
@@ -84,16 +80,13 @@ pub fn run_with<C: Into<NativeConfig>>(
     exit.finish(restart);
 }
 
+/// Translates what winit reports about one window.
 struct Runner {
-    #[cfg(feature = "renderer-perf")]
-    performance: Option<WindowPerformance>,
-    /// Holds the App until the Viewport is created, then `None`.
-    pending_app: Option<Box<dyn App>>,
-    config: NativeConfig,
-    window: Option<Arc<Window>>,
-    viewport: Option<Viewport>,
-    wake: EventLoopProxy<()>,
-    assets: AssetLoader,
+    native: Rc<NativeWindow>,
+    decorations: bool,
+    is_dialog: bool,
+    /// A dialog is open for this window and takes its input.
+    blocked: bool,
     /// Last cursor position in logical (scale-factor-adjusted) viewport
     /// coordinates. Used by `DeviceEvent::MouseMotion` to keep drag
     /// tracking alive when the cursor leaves the window.
@@ -105,320 +98,117 @@ struct Runner {
     edge: Option<ResizeDirection>,
     touch: crate::winit_touch::TouchDevices,
     #[cfg(windows)]
-    drops: Option<drop::DropTarget>,
+    _drops: Option<drop::DropTarget>,
     #[cfg(not(windows))]
     files: crate::winit_files::FileDrag,
-    /// True while the window is occluded / in background.
-    occluded: bool,
-    /// The app was told that nobody sees the window.
-    covered: bool,
-    leave: Option<Leave>,
-}
-
-/// Something the app asked for that takes its window away.
-#[derive(Clone, Copy)]
-enum Leave {
-    Close,
-    /// Close if no app speaks against it.
-    Ask,
-    /// Close every window, or none.
-    Quit,
-    /// Quit, and start the app again.
-    Restart,
-}
-
-fn mouse(kind: PlatformPointerEventKind) -> PlatformPointerEvent {
-    let pressed = matches!(kind, PlatformPointerEventKind::Down(_));
-    PlatformPointerEvent {
-        kind,
-        pointer_id: 0,
-        pointer_type: PointerType::Mouse,
-        pressure: if pressed { 0.5 } else { 0. },
-    }
 }
 
 impl Runner {
-    fn new(
+    fn open(
+        event_loop: &ActiveEventLoop,
         app: Box<dyn App>,
-        config: NativeConfig,
-        wake: EventLoopProxy<()>,
-        assets: AssetLoader,
-    ) -> Self {
-        Self {
-            #[cfg(feature = "renderer-perf")]
-            performance: WindowPerformance::from_env(),
-            pending_app: Some(app),
-            config,
-            window: None,
-            viewport: None,
-            wake,
-            assets,
+        config: &NativeConfig,
+        host: Rc<WindowHost>,
+        owner: Option<&Window>,
+        shared: Shared,
+    ) -> Result<Self, OsError> {
+        let attributes = config::attributes(event_loop, config, owner);
+        let window = Arc::new(event_loop.create_window(attributes)?);
+        let native = Rc::new(NativeWindow::new(window.clone(), host.clone(), shared));
+        let config = &config.app;
+        let platform = WinitPlatform::new(event_loop, native.clone());
+        #[cfg(feature = "accessibility")]
+        window.set_visible(true);
+        let mut viewport = Viewport::with_platform(platform);
+        viewport.set_wheel_config(config.wheel);
+        viewport.set_app(app);
+        if let Some(color) = config.clear_color {
+            viewport.set_clear_color(Box::new(color));
+        }
+        let attached = window.clone();
+        let attach = move |viewport: &mut Viewport| {
+            let size = attached.inner_size();
+            viewport.set_scale_factor(attached.scale_factor() as f32);
+            viewport.set_size(size.width, size.height);
+            pollster::block_on(viewport.attach(attached.clone()));
+        };
+        attach(&mut viewport);
+        viewport.set_host_focus(window.has_focus());
+        host.connect(viewport, attach);
+        if config.mode == WindowMode::Minimized {
+            window.set_minimized(true);
+        }
+        // winit does not ask for the first frame.
+        host.request_redraw();
+        Ok(Self {
+            #[cfg(windows)]
+            _drops: drop::DropTarget::new(&native),
+            #[cfg(not(windows))]
+            files: Default::default(),
+            native,
+            decorations: config.decorations,
+            is_dialog: config.relation == WindowRelation::Dialog,
+            blocked: false,
             last_mouse_logical: None,
             cursor_in_window: false,
             edge: None,
             touch: Default::default(),
-            #[cfg(windows)]
-            drops: None,
-            #[cfg(not(windows))]
-            files: Default::default(),
-            occluded: false,
-            covered: false,
-            leave: None,
-        }
+        })
     }
 
-    fn ensure_viewport(&mut self, event_loop: &ActiveEventLoop) {
-        if self.viewport.is_some() {
-            return;
-        }
-        let Some(window) = &self.window else { return };
-        let platform = WinitPlatform::new(
-            event_loop,
-            window.clone(),
-            self.wake.clone(),
-            self.assets.clone(),
-        );
-        #[cfg(feature = "accessibility")]
-        window.set_visible(true);
-        let mut viewport = Viewport::with_platform(platform);
-        viewport.set_wheel_config(self.config.app.wheel);
-        if let Some(app) = self.pending_app.take() {
-            viewport.set_app(app);
-        }
-        viewport.set_scale_factor(window.scale_factor() as f32);
-        let size = window.inner_size();
-        viewport.set_size(size.width, size.height);
-        if let Some(color) = self.config.app.clear_color {
-            viewport.set_clear_color(Box::new(color));
-        }
-        pollster::block_on(viewport.attach(window.clone()));
-        viewport.set_host_focus(window.has_focus());
-        self.viewport = Some(viewport);
-        // Kick the first frame. Winit does not emit RedrawRequested on
-        // window creation, so without this the App never renders until
-        // something else pokes the event loop.
-        window.request_redraw();
+    fn push(&self, input: impl Into<WindowInput>) {
+        self.native.host.push(input);
     }
 
-    fn handle_keyboard(&mut self, event: KeyEvent) {
-        let Some(view) = self.viewport.as_mut() else {
-            return;
-        };
-        let (input, outcome) = crate::winit_keyboard::dispatch(view, event);
-        // Leave the diagnostic key available to application shortcuts first.
-        if outcome.allows_default()
-            && view.has_host_focus()
-            && input.pressed
-            && !input.is_composing
-            && !input.repeat
-            && input.key == rfgui::platform::Key::F9
-            && input.modifiers.none()
-        {
-            view.request_retained_auto_report();
-        }
+    fn mouse(&self, kind: PlatformPointerEventKind) {
+        self.push(PlatformPointerEvent::mouse(kind));
     }
 
-    /// Run one build+render cycle, on `RedrawRequested`.
-    fn render_once(&mut self) {
-        #[cfg(feature = "renderer-perf")]
-        if self
-            .performance
-            .as_ref()
-            .is_some_and(|performance| performance.complete())
-        {
-            return;
-        }
-        #[cfg(feature = "renderer-perf")]
-        if let Some(performance) = self.performance.as_mut() {
-            performance.begin_render();
-        }
-        if let Some(viewport) = self.viewport.as_mut() {
-            #[cfg(feature = "renderer-perf")]
-            let performance_start = self
-                .performance
-                .as_ref()
-                .map(|_| rfgui::time::Instant::now());
-            #[cfg(feature = "renderer-perf")]
-            let render = if self.performance.is_some() {
-                Viewport::render_frame_for_performance
-            } else {
-                Viewport::render_frame
-            };
-            #[cfg(not(feature = "renderer-perf"))]
-            let render = Viewport::render_frame;
-            let had_surface = viewport.has_surface();
-            let result = render(viewport);
-            #[cfg(feature = "renderer-perf")]
-            if let (Some(performance), Some(start)) = (&mut self.performance, performance_start) {
-                let wall_ms = start.elapsed().as_secs_f64() * 1000.;
-                let focused = self.window.as_ref().map(|window| window.has_focus());
-                performance.observe(viewport, wall_ms, focused, self.occluded);
-            }
-            let lost_device = had_surface && !viewport.has_surface();
-            if matches!(result, RenderFrameResult::NeedsRetry) {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            if lost_device {
-                self.resume_surface();
-            }
-        }
-        self.apply_requests();
-        #[cfg(feature = "renderer-perf")]
-        if self
-            .performance
-            .as_ref()
-            .is_some_and(|performance| performance.continuous())
-        {
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-    }
-
-    /// Do what is not for the platform to do by itself: ask the window for a
-    /// frame, and retire it.
-    fn apply_requests(&mut self) {
-        let Some(viewport) = self.viewport.as_mut() else {
-            return;
-        };
-        #[cfg(windows)]
-        if let Some(index) = (viewport.platform_mut::<WinitPlatform>())
-            .and_then(|platform| platform.menu_picked.take())
-        {
-            viewport.dispatch_app_context_menu(index);
-        }
-        // For whatever was called besides the `dispatch_app_*` methods, and
-        // for timers that ran.
-        viewport.flush_platform();
-        let resized =
-            (viewport.platform_mut::<WinitPlatform>()).and_then(|platform| platform.resized.take());
-        if let Some(size) = resized {
-            viewport.dispatch_app_event(&AppEvent::Resized {
-                width: size.width,
-                height: size.height,
-                scale: viewport.scale_factor(),
-            });
-        }
-        self.update_covered();
-        let Some(viewport) = self.viewport.as_mut() else {
-            return;
-        };
-        #[cfg(windows)]
-        if let Some(window) = &self.window
-            && let Some(drag) =
-                (viewport.platform_mut::<WinitPlatform>()).and_then(|platform| platform.drag.take())
-        {
-            drag::run(window, viewport, drag);
-        }
-        #[cfg(feature = "renderer-perf")]
-        let animating = viewport.is_animating();
-        let platform = viewport
-            .platform_mut::<WinitPlatform>()
-            .expect("the platform it was created with");
-        #[cfg(feature = "renderer-perf")]
-        if let Some(performance) = self.performance.as_mut() {
-            performance.note_redraw(platform.redraw_wanted(), animating);
-        }
-        self.leave = platform.leave.take().or(self.leave);
-        if !self.covered
-            && let Some(window) = &self.window
-            && platform.take_redraw()
-        {
-            window.request_redraw();
-        }
-    }
-
-    fn open(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        owner: Option<&Window>,
-    ) -> Result<WindowId, OsError> {
-        let attributes = config::attributes(event_loop, &self.config, owner);
-        let window = Arc::new(event_loop.create_window(attributes)?);
-        self.window = Some(window.clone());
-        #[cfg(windows)]
-        {
-            self.drops = drop::DropTarget::new(&window, self.wake.clone());
-        }
-        self.ensure_viewport(event_loop);
-        if self.config.app.mode == WindowMode::Minimized {
-            window.set_minimized(true);
-        }
-        window.request_redraw();
-        Ok(window.id())
-    }
-
-    fn bring_forward(&mut self) {
-        if let Some(platform) = self.platform() {
-            platform.bring_forward();
-        }
-        self.apply_requests();
-    }
-
-    fn platform(&mut self) -> Option<&mut WinitPlatform> {
-        self.viewport.as_mut()?.platform_mut()
-    }
-
-    /// Tell the app when the window goes out of sight or comes back.
-    fn update_covered(&mut self) {
-        let hidden = self.platform().is_some_and(|platform| platform.hidden);
-        let covered = self.occluded || hidden;
-        if std::mem::replace(&mut self.covered, covered) == covered {
-            return;
-        }
-        self.app_event(AppEvent::Occluded(covered));
-        // The system drops a redraw request while the window is hidden.
-        if !covered && let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-
-    fn launch(&mut self, start: Start) {
-        if let Some(viewport) = self.viewport.as_mut() {
-            viewport.dispatch_app_launch(&start.launch());
-        }
-        self.apply_requests();
-    }
-
-    /// Another window takes the input from here on.
-    fn lose_input(&mut self) {
-        self.touch = Default::default();
-        self.cursor_in_window = false;
-        if let Some(viewport) = self.viewport.as_mut() {
-            viewport.dispatch_app_pointer(&mouse(PlatformPointerEventKind::Cancel));
-            viewport.pointer_left_viewport();
-        }
-    }
-
-    /// The windows that the app asked for.
-    fn take_requests(&mut self) -> Vec<(Box<dyn App>, NativeConfig)> {
-        (self.viewport.as_mut())
-            .and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
-            .map(|platform| std::mem::take(&mut platform.windows))
+    /// Ask the viewport. It is only busy if winit reports an event while an app
+    /// handles another, and then the answer is the default.
+    fn ask<R: Default>(&self, question: impl FnOnce(&Viewport) -> R) -> R {
+        (self.native.host)
+            .with_viewport(|viewport| question(viewport))
             .unwrap_or_default()
+    }
+
+    fn has_pressed_button(&self) -> bool {
+        self.ask(|viewport| viewport.pressed_pointer_buttons().next().is_some())
+    }
+
+    /// Another window takes the input from here on, or gives it back. The host
+    /// has told the viewport.
+    fn set_blocked(&mut self, blocked: bool) {
+        self.blocked = blocked;
+        if blocked {
+            self.touch = Default::default();
+            self.cursor_in_window = false;
+        }
+        // Windows then keeps input from the window, title bar included.
+        // Elsewhere `WindowGroup::keep_from` does what it can.
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowExtWindows;
+            self.native.window.set_enable(!blocked);
+        }
     }
 
     /// Resize a window without borders by its edges. Returns whether that is
     /// what the event was for.
     fn handle_edge(&mut self, event: &WindowEvent) -> bool {
-        if self.config.app.decorations {
+        if self.decorations {
             return false;
         }
-        let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
-            return false;
-        };
+        let window = &self.native.window;
         if !window.is_resizable() {
             self.edge = None;
             return false;
         }
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                let held = viewport.pressed_pointer_buttons().next().is_some();
                 let fills = window.is_maximized() || window.fullscreen().is_some();
                 let size = window.inner_size();
-                let edge = (!held && !fills)
+                let edge = (!fills && !self.has_pressed_button())
                     .then(|| {
                         let size = (size.width.into(), size.height.into());
                         crate::winit_edges::at(
@@ -434,14 +224,10 @@ impl Runner {
                 }
                 match edge {
                     Some(edge) => {
-                        viewport.pointer_left_viewport();
+                        self.push(WindowInput::PointerLeft);
                         window.set_cursor(winit::window::CursorIcon::from(edge));
                     }
-                    None => {
-                        if let Some(platform) = viewport.platform_mut::<WinitPlatform>() {
-                            platform.restore_cursor();
-                        }
-                    }
+                    None => self.native.restore_cursor(),
                 }
                 edge.is_some()
             }
@@ -460,182 +246,105 @@ impl Runner {
         }
     }
 
-    fn app_event(&mut self, event: AppEvent) {
-        if let Some(viewport) = self.viewport.as_mut() {
-            viewport.dispatch_app_event(&event);
-        }
-    }
-
-    fn suspend(&mut self) {
-        self.touch = Default::default();
-        self.last_mouse_logical = None;
-        self.cursor_in_window = false;
-        self.app_event(AppEvent::HostFocus(false));
-        if let Some(viewport) = self.viewport.as_mut() {
-            viewport.detach_surface();
-        }
-    }
-
-    fn resume_surface(&mut self) {
-        let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
-            return;
-        };
-        let size = window.inner_size();
-        viewport.set_scale_factor(window.scale_factor() as f32);
-        viewport.set_size(size.width, size.height);
-        pollster::block_on(viewport.attach(window.clone()));
-        viewport.dispatch_app_event(&AppEvent::HostFocus(window.has_focus()));
-        window.request_redraw();
-    }
-
     fn handle_window_event(&mut self, event: WindowEvent) {
         #[cfg(feature = "accessibility")]
-        if let Some(platform) =
-            (self.viewport.as_mut()).and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
-        {
-            platform.process_event(&event);
-        }
+        self.native.host.with_viewport(|viewport| {
+            if let Some(platform) = viewport.platform_mut::<WinitPlatform>() {
+                platform.process_event(&event);
+            }
+        });
         if self.handle_edge(&event) {
-            return self.apply_requests();
+            return;
         }
         let may_change_mode = matches!(
             event,
             WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Occluded(_)
         );
+        let scale = self.native.window.scale_factor();
         match event {
-            WindowEvent::Resized(size) => {
-                if let Some(viewport) = self.viewport.as_mut() {
-                    viewport.dispatch_app_event(&AppEvent::Resized {
-                        width: size.width,
-                        height: size.height,
-                        scale: viewport.scale_factor(),
-                    });
-                }
-            }
+            WindowEvent::Resized(size) => self.push(AppEvent::Resized {
+                width: size.width,
+                height: size.height,
+                scale: scale as f32,
+            }),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if let Some(platform) = self.platform() {
-                    platform.look_at_screens();
-                }
-                self.app_event(AppEvent::ScaleFactorChanged {
+                self.native.look_at_screens();
+                self.push(AppEvent::ScaleFactorChanged {
                     scale: scale_factor as f32,
                     suggested_size: None,
                 });
             }
             WindowEvent::Touch(touch) => {
-                if let Some(viewport) = self.viewport.as_mut() {
-                    self.touch.dispatch(viewport, touch, Instant::now());
+                if let Some(contact) = self.touch.contact(touch, scale, Instant::now()) {
+                    self.push(WindowInput::Contact(contact));
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_in_window = true;
-                let Some(viewport) = self.viewport.as_mut() else {
-                    return;
-                };
-                let (x, y) =
-                    viewport.physical_to_logical_point(position.x as f32, position.y as f32);
+                let (x, y) = position.to_logical::<f32>(scale).into();
                 self.last_mouse_logical = Some((x, y));
-                #[cfg(feature = "renderer-perf")]
-                if let Some(performance) = self.performance.as_mut() {
-                    performance.pointer_event("move", self.last_mouse_logical);
-                }
-                viewport.dispatch_app_pointer(&mouse(PlatformPointerEventKind::Move { x, y }));
+                self.mouse(PlatformPointerEventKind::Move { x, y });
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_in_window = false;
-                if let Some(viewport) = self.viewport.as_mut() {
-                    viewport.pointer_left_viewport();
-                }
+                self.push(WindowInput::PointerLeft);
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let Some(mapped) = winit_button_to_platform(button) else {
+                let Some(button) = winit_button_to_platform(button) else {
                     return;
                 };
-                let pressed = matches!(state, ElementState::Pressed);
-                #[cfg(feature = "renderer-perf")]
-                if let Some(performance) = self.performance.as_mut() {
-                    performance.pointer_event(
-                        if pressed { "down" } else { "up" },
-                        self.last_mouse_logical,
-                    );
+                if state == ElementState::Pressed {
+                    self.mouse(PlatformPointerEventKind::Down(button));
+                    return;
                 }
-                if let Some(viewport) = self.viewport.as_mut() {
-                    // A release outside the window may have come as a device
-                    // event already.
-                    if pressed
-                        || !viewport.has_host_focus()
-                        || viewport.is_pointer_button_pressed(mapped)
-                    {
-                        viewport.dispatch_app_pointer(&mouse(if pressed {
-                            PlatformPointerEventKind::Down(mapped)
-                        } else {
-                            PlatformPointerEventKind::Up(mapped)
-                        }));
-                    }
+                // A release outside the window may have come as a device event
+                // already.
+                let came = self.ask(|viewport| {
+                    viewport.has_host_focus() && !viewport.is_pointer_button_pressed(button)
+                });
+                if !came {
+                    self.mouse(PlatformPointerEventKind::Up(button));
                 }
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
-                if let Some(viewport) = self.viewport.as_mut()
-                    && let Some(position) = self.last_mouse_logical
+                if let Some(position) = self.last_mouse_logical
                     && self.cursor_in_window
                 {
-                    crate::winit_wheel::dispatch(viewport, delta, phase, position);
+                    let modifiers = self.ask(|viewport| viewport.modifiers());
+                    let event = crate::winit_wheel::event(delta, phase, position, scale, modifiers);
+                    self.push(WindowInput::Wheel(event));
                 }
             }
             WindowEvent::Focused(focused) => {
-                if !focused {
+                if focused {
+                    self.native.focused();
+                } else {
                     self.touch = Default::default();
                 }
-                if focused
-                    && let Some(platform) = (self.viewport.as_mut())
-                        .and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
-                {
-                    platform.focused();
-                }
-                self.app_event(AppEvent::HostFocus(focused));
+                self.push(AppEvent::HostFocus(focused));
             }
             WindowEvent::ModifiersChanged(mods) => {
-                if let Some(viewport) = self.viewport.as_mut() {
-                    viewport.set_modifiers(winit_modifiers_to_rf(mods.state()));
-                }
+                self.push(WindowInput::Modifiers(winit_modifiers_to_rf(mods.state())));
             }
-            WindowEvent::KeyboardInput {
-                event: key_event, ..
-            } => {
-                self.handle_keyboard(key_event);
+            WindowEvent::KeyboardInput { event, .. } => {
+                let (modifiers, is_composing) =
+                    self.ask(|viewport| (viewport.modifiers(), viewport.is_ime_composing()));
+                self.push(crate::winit_keyboard::input(event, modifiers, is_composing));
             }
-            WindowEvent::Ime(ime) => {
-                if let Some(viewport) = self.viewport.as_mut() {
-                    crate::winit_ime::dispatch(viewport, ime);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                self.render_once();
-            }
-            WindowEvent::Moved(pos) => {
-                if let Some((x, y)) = self.platform().map(|platform| platform.moved(pos)) {
-                    self.app_event(AppEvent::Moved { x, y });
-                }
-            }
-            WindowEvent::Occluded(occluded) => {
-                self.occluded = occluded;
-            }
-            WindowEvent::ThemeChanged(theme) => {
-                if let Some(platform) = (self.viewport.as_mut())
-                    .and_then(|viewport| viewport.platform_mut::<WinitPlatform>())
-                {
-                    platform.theme_changed(theme);
-                }
-            }
+            WindowEvent::Ime(ime) => self.push(crate::winit_ime::input(ime)),
+            WindowEvent::RedrawRequested => self.native.host.render(),
+            WindowEvent::Moved(corner) => self.native.moved(corner),
+            WindowEvent::Occluded(occluded) => self.native.set_occluded(occluded),
+            WindowEvent::ThemeChanged(theme) => self.native.theme_changed(theme),
             #[cfg(not(windows))]
             other => self.files.event(&other),
             #[cfg(windows)]
             _ => {}
         }
-        if may_change_mode && let Some(window) = &self.window {
-            let mode = crate::winit_window::mode(window);
-            self.app_event(AppEvent::WindowModeChanged(mode));
+        if may_change_mode {
+            let mode = crate::winit_window::mode(&self.native.window);
+            self.push(AppEvent::WindowModeChanged(mode));
         }
-        self.apply_requests();
     }
 
     fn handle_device_event(&mut self, event: DeviceEvent) {
@@ -646,11 +355,10 @@ impl Runner {
         if self.cursor_in_window {
             return;
         }
-        let has_listener = self
-            .viewport
-            .as_ref()
-            .map(|v| v.has_viewport_pointer_listeners() || v.pointer_capture_node_id().is_some())
-            .unwrap_or(false);
+        let has_listener = self.ask(|viewport| {
+            viewport.has_viewport_pointer_listeners()
+                || viewport.pointer_capture_node_id().is_some()
+        });
         if !has_listener {
             return;
         }
@@ -659,53 +367,26 @@ impl Runner {
                 let Some((last_x, last_y)) = self.last_mouse_logical else {
                     return;
                 };
-                let Some(viewport) = self.viewport.as_mut() else {
-                    return;
-                };
-                let (dx, dy) = viewport.physical_to_logical_point(delta.0 as f32, delta.1 as f32);
-                let next = (last_x + dx, last_y + dy);
-                #[cfg(feature = "renderer-perf")]
-                if let Some(performance) = self.performance.as_mut() {
-                    performance.pointer_event("raw_move", Some(next));
-                }
-                self.last_mouse_logical = Some(next);
-                viewport.dispatch_app_pointer(&mouse(PlatformPointerEventKind::Move {
-                    x: next.0,
-                    y: next.1,
-                }));
+                let scale = self.native.window.scale_factor();
+                let (x, y) = (
+                    last_x + (delta.0 / scale) as f32,
+                    last_y + (delta.1 / scale) as f32,
+                );
+                self.last_mouse_logical = Some((x, y));
+                self.mouse(PlatformPointerEventKind::Move { x, y });
             }
-            DeviceEvent::Button { button, state } => {
-                if !matches!(state, ElementState::Released) {
-                    return;
-                }
-                let Some(mapped) = device_button_to_platform(button) else {
-                    return;
-                };
-                if let Some(viewport) = self.viewport.as_mut()
-                    && viewport.is_pointer_button_pressed(mapped)
+            DeviceEvent::Button {
+                button,
+                state: ElementState::Released,
+            } => {
+                if let Some(button) = device_button_to_platform(button)
+                    && self.ask(|viewport| viewport.is_pointer_button_pressed(button))
                 {
-                    viewport.dispatch_app_pointer(&mouse(PlatformPointerEventKind::Up(mapped)));
+                    self.mouse(PlatformPointerEventKind::Up(button));
                 }
             }
             _ => {}
         }
-        self.apply_requests();
-    }
-
-    fn should_close(&mut self) -> bool {
-        let close = (self.viewport.as_mut()).is_none_or(Viewport::app_should_close);
-        self.apply_requests();
-        close
-    }
-
-    /// Report what another app drags over the window. Returns whether to look
-    /// again soon.
-    #[cfg(windows)]
-    fn update_incoming_drag(&mut self) -> bool {
-        if let (Some(drops), Some(viewport)) = (&self.drops, &mut self.viewport) {
-            drops.deliver(viewport);
-        }
-        false
     }
 
     /// Report the files over the window, where the pointer is now. Returns
@@ -715,23 +396,30 @@ impl Runner {
         if !self.files.has_news() {
             return false;
         }
-        let (Some(window), Some(viewport)) = (&self.window, &mut self.viewport) else {
-            return false;
-        };
+        let window = &self.native.window;
         let position = match pointer::position(window) {
-            Some((x, y)) => viewport.physical_to_logical_point(x, y),
+            Some(position) => winit::dpi::PhysicalPosition::<f32>::from(position)
+                .to_logical::<f32>(window.scale_factor())
+                .into(),
             None => self.last_mouse_logical.unwrap_or_default(),
         };
         for report in self.files.take_reports(position) {
-            viewport.dispatch_app_incoming_drag(report);
+            self.push(WindowInput::IncomingDrag(report));
         }
         self.files.is_over()
     }
 
-    fn shutdown(&mut self) {
-        if let Some(viewport) = self.viewport.as_mut() {
-            viewport.app_on_shutdown();
-        }
+    fn suspend(&mut self) {
+        self.touch = Default::default();
+        self.last_mouse_logical = None;
+        self.cursor_in_window = false;
+        self.native.host.suspend();
+    }
+
+    fn resume(&self) {
+        self.native.host.resume();
+        self.push(AppEvent::HostFocus(self.native.window.has_focus()));
+        self.native.request_frame();
     }
 }
 

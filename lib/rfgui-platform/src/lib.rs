@@ -43,9 +43,6 @@ mod linux_settings;
 #[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod winit_edges;
-#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-mod winit_family;
 #[cfg(any(test, not(any(windows, target_os = "macos", target_arch = "wasm32"))))]
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod winit_files;

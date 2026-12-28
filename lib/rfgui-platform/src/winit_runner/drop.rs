@@ -1,21 +1,19 @@
 //! Takes what is dragged here from other apps on Windows. winit only tells
 //! about files, so this stands in for it.
 //!
-//! Windows calls in while the event loop waits for messages, when the viewport
-//! is out of reach. The next turn of the loop passes the news on, and the
-//! answer goes out with the call after that. Those keep coming for as long as
-//! the pointer is over the window.
+//! Windows calls in from outside of winit, so the news goes straight to the
+//! window, and its answer straight back.
 use super::drag;
+use super::native::NativeWindow;
 use crate::drag_formats;
+use rfgui::host::WindowInput;
 use rfgui::platform::{FileHandle, ImageData, PlatformIncomingDrag};
 use rfgui::ui::{DataTransfer, DragEffect, DragPayload, PayloadKind, PayloadOffer};
-use rfgui::view::viewport::Viewport;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
@@ -28,9 +26,7 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows_core::{Ref, Result, implement, w};
-use winit::event_loop::EventLoopProxy;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
 
 /// From `oleidl.h`, which the bindings leave out.
 const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
@@ -38,51 +34,19 @@ const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
 /// Registered for as long as it lives.
 pub(super) struct DropTarget {
     handle: HWND,
-    state: Rc<State>,
     // The registration has to go before the window does.
-    _window: Arc<Window>,
-}
-
-struct State {
-    news: RefCell<Vec<News>>,
-    /// What the viewport made of the last news.
-    effect: Cell<Option<DragEffect>>,
-    wake: EventLoopProxy<()>,
-}
-
-/// Positions are physical pixels from the corner of the content.
-enum News {
-    Over { at: POINT, data: DataTransfer },
-    Left,
-    Dropped { at: POINT, data: DataTransfer },
-}
-
-impl State {
-    /// A place that nobody has looked at yet no longer matters.
-    fn push(&self, news: News) {
-        let mut waiting = self.news.borrow_mut();
-        waiting.retain(|news| !matches!(news, News::Over { .. }));
-        waiting.push(news);
-        drop(waiting);
-        // It only fails once the event loop is gone.
-        let _ = self.wake.send_event(());
-    }
+    _native: Rc<NativeWindow>,
 }
 
 impl DropTarget {
-    pub(super) fn new(window: &Arc<Window>, wake: EventLoopProxy<()>) -> Option<Self> {
-        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+    pub(super) fn new(native: &Rc<NativeWindow>) -> Option<Self> {
+        let RawWindowHandle::Win32(handle) = native.window.window_handle().ok()?.as_raw() else {
             return None;
         };
         let handle = HWND(handle.hwnd.get() as _);
-        let state = Rc::new(State {
-            news: RefCell::default(),
-            effect: Cell::new(None),
-            wake,
-        });
         let target: IDropTarget = Target {
             window: handle,
-            state: state.clone(),
+            native: native.clone(),
             drag: RefCell::new(None),
         }
         .into();
@@ -96,29 +60,8 @@ impl DropTarget {
         }
         Some(Self {
             handle,
-            state,
-            _window: window.clone(),
+            _native: native.clone(),
         })
-    }
-
-    /// Tell the viewport what happened since the last call.
-    pub(super) fn deliver(&self, viewport: &mut Viewport) {
-        for news in self.state.news.take() {
-            let place = |at: POINT| viewport.physical_to_logical_point(at.x as f32, at.y as f32);
-            let drag = match news {
-                News::Over { at, data } => {
-                    let position = place(at);
-                    PlatformIncomingDrag::Over { position, data }
-                }
-                News::Left => PlatformIncomingDrag::Leave,
-                News::Dropped { at, data } => {
-                    let position = place(at);
-                    PlatformIncomingDrag::Drop { position, data }
-                }
-            };
-            let effect = viewport.dispatch_app_incoming_drag(drag);
-            self.state.effect.set(effect);
-        }
     }
 }
 
@@ -132,7 +75,7 @@ impl Drop for DropTarget {
 #[implement(IDropTarget)]
 struct Target {
     window: HWND,
-    state: Rc<State>,
+    native: Rc<NativeWindow>,
     drag: RefCell<Option<Drag>>,
 }
 
@@ -143,32 +86,38 @@ struct Drag {
 }
 
 impl Target {
+    fn report(&self, drag: PlatformIncomingDrag) {
+        self.native.host.push(WindowInput::IncomingDrag(drag));
+        self.native.shared.wake();
+    }
+
     /// Report the place if it is a new one, and answer with what a drop does.
     fn over(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) {
         // SAFETY: OLE passes what the source allows, and takes the answer.
         let effect = unsafe { &mut *effect };
-        let mut drag = self.drag.borrow_mut();
-        let Some(drag) = drag.as_mut() else {
-            *effect = DROPEFFECT_NONE;
-            return;
-        };
         let allowed = wanted(keys, *effect);
         let place = (self.place(at), drag::allowed_effect(allowed));
-        if drag.last.replace(place) != Some(place) {
-            drag.data.set_effect_allowed(place.1);
-            let data = drag.data.clone();
-            self.state.push(News::Over { at: place.0, data });
+        let news = match &mut *self.drag.borrow_mut() {
+            None => {
+                *effect = DROPEFFECT_NONE;
+                return;
+            }
+            Some(drag) if drag.last == Some(place) => None,
+            Some(drag) => {
+                drag.last = Some(place);
+                drag.data.set_effect_allowed(place.1);
+                Some(drag.data.clone())
+            }
+        };
+        if let Some(data) = news {
+            let position = self.native.logical(place.0.x, place.0.y);
+            self.report(PlatformIncomingDrag::Over { position, data });
         }
         *effect = self.answer(allowed);
     }
 
     fn answer(&self, allowed: DROPEFFECT) -> DROPEFFECT {
-        // The drag comes from another window of this app, which waits for the
-        // end of it. This one can only look at it then.
-        if drag::is_carrying() {
-            return DROPEFFECT(allowed.0 & DROPEFFECT_COPY.0);
-        }
-        let effect = match self.state.effect.get() {
+        let effect = match self.native.host.drop_effect() {
             None | Some(DragEffect::None) => DROPEFFECT_NONE,
             Some(DragEffect::Copy | DragEffect::All) => DROPEFFECT_COPY,
             Some(DragEffect::Move) => DROPEFFECT_MOVE,
@@ -206,7 +155,6 @@ impl IDropTarget_Impl for Target_Impl {
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        self.state.effect.set(None);
         let offer = data.cloned().map(Offer);
         *self.drag.borrow_mut() = offer.map(|offer| Drag {
             data: DataTransfer::with_offer(offer),
@@ -228,7 +176,7 @@ impl IDropTarget_Impl for Target_Impl {
 
     fn DragLeave(&self) -> Result<()> {
         self.drag.take();
-        self.state.push(News::Left);
+        self.report(PlatformIncomingDrag::Leave);
         Ok(())
     }
 
@@ -244,18 +192,15 @@ impl IDropTarget_Impl for Target_Impl {
         // SAFETY: `over` has put the answer there.
         let effect = unsafe { &mut *effect };
         let Some(drag) = drag.filter(|_| *effect != DROPEFFECT_NONE) else {
-            self.state.push(News::Left);
+            self.report(PlatformIncomingDrag::Leave);
             return Ok(());
         };
-        // No element has answered for this place yet. The other app must not
-        // delete what may end up nowhere.
-        if *effect == DROPEFFECT_MOVE && !self.state.news.borrow().is_empty() {
-            *effect = DROPEFFECT_NONE;
-        }
         // The other app may be gone by the time an element looks.
         drag.data.items();
-        let (at, data) = (self.place(at), drag.data);
-        self.state.push(News::Dropped { at, data });
+        let at = self.place(at);
+        let (position, data) = (self.native.logical(at.x, at.y), drag.data);
+        self.report(PlatformIncomingDrag::Drop { position, data });
+        *effect = self.answer(*effect);
         Ok(())
     }
 }

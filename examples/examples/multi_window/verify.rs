@@ -1,6 +1,7 @@
 //! Main-thread native regression. Real surfaces and redraws, scripted winit inputs.
 use super::*;
 use rfgui::time::{Duration, Instant};
+use rfgui::view::{NodeKey, Viewport};
 use rfgui_platform::winit_runner::WindowGroup;
 use winit::{
     application::ApplicationHandler,
@@ -47,43 +48,62 @@ struct Check {
 }
 
 impl Check {
-    fn counter(&self, id: WindowId) -> &rfgui::view::Viewport {
+    fn view<R>(&self, id: WindowId, look: impl FnOnce(&mut Viewport) -> R) -> R {
+        let (_, host) = (self.windows.windows())
+            .find(|(window, _)| window.id() == id)
+            .unwrap();
+        host.with_viewport(look).unwrap()
+    }
+
+    fn focused(&self, id: WindowId) -> Option<NodeKey> {
+        self.view(id, |view| view.focused_node_id())
+    }
+
+    fn logical_focus(&self, id: WindowId) -> Option<NodeKey> {
+        self.view(id, |view| view.logical_focus_node_id())
+    }
+
+    fn count(&self, id: WindowId) -> usize {
+        self.view(id, |view| {
+            view.with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get())
+        })
+    }
+
+    fn ids(&self) -> Vec<WindowId> {
         self.windows
             .windows()
-            .find(|(w, _)| w.id() == id)
-            .unwrap()
-            .1
+            .map(|(window, _)| window.id())
+            .collect()
     }
 
     fn activate(&mut self, loop_: &ActiveEventLoop, id: WindowId) {
         // Inject the same activation boundary as an OS click. The remote
         // window server can leave both test windows inactive.
-        let ids: Vec<_> = self
-            .windows
-            .windows()
-            .map(|(window, _)| window.id())
-            .collect();
-        for other in ids.into_iter().filter(|other| *other != id) {
+        for other in self.ids().into_iter().filter(|other| *other != id) {
             self.windows
                 .window_event(loop_, other, WindowEvent::Focused(false));
         }
         self.windows
             .window_event(loop_, id, WindowEvent::Focused(true));
-        for (window, view) in self.windows.windows() {
-            assert_eq!(view.has_host_focus(), window.id() == id);
+        for window in self.ids() {
+            assert_eq!(
+                self.view(window, |view| view.has_host_focus()),
+                window == id
+            );
         }
     }
 
     fn click(&mut self, loop_: &ActiveEventLoop, id: WindowId, index: usize) {
         self.activate(loop_, id);
-        let (window, v) = self.windows.windows().find(|(w, _)| w.id() == id).unwrap();
-        let arena = v.node_arena();
-        let target = arena.children_of(arena.roots()[0])[index];
-        let bounds = arena.get(target).unwrap().element.box_model_snapshot();
-        let position =
-            LogicalPosition::new(bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
-        assert!(position.y > 0. && position.y < v.logical_size().1);
-        let position = position.to_physical::<f64>(window.scale_factor());
+        let position = self.view(id, |view| {
+            let arena = view.node_arena();
+            let target = arena.children_of(arena.roots()[0])[index];
+            let bounds = arena.get(target).unwrap().element.box_model_snapshot();
+            let position =
+                LogicalPosition::new(bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+            assert!(position.y > 0. && position.y < view.logical_size().1);
+            position.to_physical::<f64>(view.scale_factor().into())
+        });
         let device_id = DeviceId::dummy();
         // Exercise the same runner and hit testing after a surface restart.
         // A cancelled tap and its late release must have no effect.
@@ -132,14 +152,19 @@ impl Check {
 
     fn advance(&mut self, loop_: &ActiveEventLoop) {
         let mut views = Vec::new();
-        for (window, v) in self.windows.windows() {
-            let (submits, presents, aborts) = v.renderer_performance_sample().2;
+        for (window, _) in self.windows.windows() {
+            let (submits, presents, aborts) =
+                self.view(window.id(), |view| view.renderer_performance_sample().2);
             if presents == 0 && (!self.routing_only || aborts == 0) {
                 return;
             }
             assert_eq!(submits, presents);
-            let value = v.with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get());
-            views.push((value, window.id(), window.scale_factor(), presents));
+            views.push((
+                self.count(window.id()),
+                window.id(),
+                window.scale_factor(),
+                presents,
+            ));
         }
         views.sort_by_key(|view| view.0);
         let counts: Vec<_> = views.iter().map(|v| v.0).collect();
@@ -156,38 +181,35 @@ impl Check {
                 }
                 assert_eq!(views[1].3, self.before[1], "idle B submitted for A");
                 let (a, b) = (views[0].1, views[1].1);
-                let arena = self.counter(a).node_arena();
-                let target = arena.children_of(arena.roots()[0])[0];
-                assert_eq!(self.counter(a).focused_node_id(), Some(target));
+                let target = self.view(a, |view| {
+                    let arena = view.node_arena();
+                    arena.children_of(arena.roots()[0])[0]
+                });
+                assert_eq!(self.focused(a), Some(target));
                 self.activate(loop_, b);
-                assert_eq!(self.counter(a).logical_focus_node_id(), Some(target));
-                assert_eq!(self.counter(a).focused_node_id(), None);
-                assert_eq!(self.counter(b).logical_focus_node_id(), None);
+                assert_eq!(self.logical_focus(a), Some(target));
+                assert_eq!(self.focused(a), None);
+                assert_eq!(self.logical_focus(b), None);
                 self.activate(loop_, a);
-                assert_eq!(self.counter(a).focused_node_id(), Some(target));
+                assert_eq!(self.focused(a), Some(target));
                 for _ in 0..2 {
                     self.windows.suspended(loop_);
-                    for (_, view) in self.windows.windows() {
-                        assert!(!view.has_surface() && !view.has_host_focus());
+                    for window in self.ids() {
+                        self.view(window, |view| {
+                            assert!(!view.has_surface() && !view.has_host_focus());
+                        });
                     }
                 }
-                assert_eq!(self.counter(a).logical_focus_node_id(), Some(target));
+                assert_eq!(self.logical_focus(a), Some(target));
                 for _ in 0..2 {
                     self.windows.resumed(loop_);
                 }
-                assert!(self.windows.windows().all(|(_, view)| view.has_surface()));
-                assert_eq!(
-                    self.counter(a)
-                        .with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get()),
-                    1
+                assert!(
+                    (self.ids().into_iter()).all(|id| self.view(id, |view| view.has_surface()))
                 );
-                assert_eq!(
-                    self.counter(b)
-                        .with_ui_runtime(|| rfgui::ui::use_global_state::<usize>().get()),
-                    100
-                );
+                assert_eq!((self.count(a), self.count(b)), (1, 100));
                 self.activate(loop_, a);
-                assert_eq!(self.counter(a).focused_node_id(), Some(target));
+                assert_eq!(self.focused(a), Some(target));
                 self.click(loop_, a, 1);
             }
             2 => {
@@ -225,14 +247,18 @@ impl ApplicationHandler for Check {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.windows.about_to_wait(event_loop);
         if Instant::now() >= self.deadline {
-            for (window, view) in self.windows.windows() {
+            for (window, _) in self.windows.windows() {
+                let (acquires, counts) = self.view(window.id(), |view| {
+                    (
+                        view.frame_acquisition_count_for_test(),
+                        view.renderer_performance_sample().2,
+                    )
+                });
                 eprintln!(
-                    "phase={} window={:?} visible={:?} acquires={} (submits, presents, aborts)={:?}",
+                    "phase={} window={:?} visible={:?} acquires={acquires} (submits, presents, aborts)={counts:?}",
                     self.phase,
                     window.id(),
                     window.is_visible(),
-                    view.frame_acquisition_count_for_test(),
-                    view.renderer_performance_sample().2
                 );
             }
             event_loop.exit();

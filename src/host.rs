@@ -27,8 +27,7 @@ mod windows;
 pub use input::WindowInput;
 pub use panic::{guard, has_panicked, resume_panic};
 #[cfg(feature = "renderer-perf")]
-#[doc(hidden)]
-pub use performance::WindowPerformance;
+use performance::WindowPerformance;
 pub use windows::Windows;
 
 /// The engine's side of one native window. It owns the viewport from
@@ -118,6 +117,10 @@ impl WindowHost {
             #[cfg(feature = "renderer-perf")]
             performance: WindowPerformance::from_env(),
         });
+        self.take_pointer_of_owner();
+    }
+
+    fn take_pointer_of_owner(&self) {
         if self.relation == WindowRelation::Dialog
             && let Some(owner) = self.owner()
         {
@@ -126,6 +129,22 @@ impl WindowHost {
             ));
             owner.push(WindowInput::PointerLeft);
         }
+    }
+
+    /// Let go of the surface, because the system takes the window off the
+    /// screen for a while, as phones do. The keys and pointers that are down
+    /// are released. Do not draw until [`resume`](Self::resume).
+    pub fn suspend(&self) {
+        self.push(AppEvent::HostFocus(false));
+        self.with_viewport(Viewport::detach_surface);
+    }
+
+    /// Attach the surface again after [`suspend`](Self::suspend). Report the
+    /// focus after that.
+    pub fn resume(&self) {
+        self.with_connected(|connected| (connected.attach)(&mut connected.viewport));
+        self.request_redraw();
+        self.deliver();
     }
 
     /// Report input. It reaches the viewport before this returns, unless that
@@ -181,6 +200,26 @@ impl WindowHost {
         result
     }
 
+    /// Like [`with_viewport`](Self::with_viewport), for work that has to wait
+    /// for something, such as a new graphics device in a browser. The viewport
+    /// is busy until it is done, and input waits.
+    // Whoever calls meanwhile only tries to borrow.
+    #[allow(clippy::await_holding_refcell_ref)]
+    pub async fn with_viewport_async<R>(
+        &self,
+        call: impl AsyncFnOnce(&mut Viewport) -> R,
+    ) -> Option<R> {
+        let result = match self.connected.try_borrow_mut() {
+            Ok(mut connected) => match connected.as_mut() {
+                Some(connected) => Some(call(&mut connected.viewport).await),
+                None => None,
+            },
+            Err(_) => None,
+        };
+        self.deliver();
+        result
+    }
+
     fn with_connected<R>(&self, call: impl FnOnce(&mut Connected) -> R) -> Option<R> {
         let mut connected = self.connected.try_borrow_mut().ok()?;
         let connected = connected.as_mut()?;
@@ -227,8 +266,8 @@ impl WindowHost {
             && (self.connected.try_borrow()).is_ok_and(|connected| connected.is_some())
     }
 
-    /// Draw now, because the system waits for the new content. Otherwise leave
-    /// it to [`Windows::update`].
+    /// Draw now, because the system asks for the content. Otherwise leave it to
+    /// [`Windows::update`].
     pub fn render(&self) {
         self.with_connected(|connected| {
             // A request made while rendering asks for another frame.
@@ -241,7 +280,9 @@ impl WindowHost {
     /// Tell whether the app hid the window or shows it again. A hidden dialog
     /// leaves the input to its owner.
     pub fn set_visible(&self, visible: bool) {
-        self.hidden.set(!visible);
+        if self.hidden.replace(!visible) && visible {
+            self.take_pointer_of_owner();
+        }
     }
 
     /// Close the window with the next [`Windows::close_finished`], without
@@ -334,8 +375,8 @@ impl WindowHost {
         Some(dialog.dialog_over().unwrap_or(dialog))
     }
 
-    /// Drop the input from before. From here on, it goes to [`take_recorded`](Self::take_recorded)
-    /// instead of the viewport.
+    /// Drop the input from before. From here on, it goes to
+    /// [`take_recorded`](Self::take_recorded) instead of the viewport.
     #[cfg(any(test, feature = "renderer-test-support"))]
     pub fn record(&self) {
         self.inputs.borrow_mut().clear();

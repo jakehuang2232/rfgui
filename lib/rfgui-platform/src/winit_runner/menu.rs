@@ -4,6 +4,8 @@
 //! the app itself until then. winit holds back all events while it reports
 //! one, so the menu opens from a timer, outside of winit. The timer runs on
 //! while the menu is open and keeps the windows alive.
+use super::native::{NativeWindow, Shared};
+use rfgui::host::{WindowHost, WindowInput};
 use rfgui::platform::ContextMenuRequest;
 use rfgui::ui::{Menu, MenuEntry};
 use std::cell::{Cell, RefCell};
@@ -19,27 +21,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx,
 };
 use windows_core::{HSTRING, PCSTR, PCWSTR, Result, w};
-use winit::event_loop::EventLoopProxy;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Theme, Window};
+use winit::window::Theme;
 
-/// The item that the user picked, by its place in the menu.
-pub(super) type Picked = Rc<Cell<Option<usize>>>;
-
+/// It does not keep the window from closing.
 struct Pending {
+    host: Rc<WindowHost>,
+    shared: Shared,
     window: HWND,
     /// In physical pixels of the window.
     at: POINT,
     menu: Menu,
     dark: bool,
-    picked: Picked,
-    wake: EventLoopProxy<()>,
 }
 
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     /// Wakes the loop, which stands still while a menu is open.
-    static OPEN: RefCell<Option<EventLoopProxy<()>>> = const { RefCell::new(None) };
+    static OPEN: RefCell<Option<Shared>> = const { RefCell::new(None) };
     static DARK: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -48,12 +47,8 @@ pub(super) fn is_open() -> bool {
 }
 
 /// Open the menu once the event is over. Returns false if it cannot.
-pub(super) fn show(
-    window: &Window,
-    request: &ContextMenuRequest,
-    picked: Picked,
-    wake: EventLoopProxy<()>,
-) -> bool {
+pub(super) fn show(native: &NativeWindow, request: &ContextMenuRequest) -> bool {
+    let window = &native.window;
     let handle = window.window_handle().map(|handle| handle.as_raw());
     let Ok(RawWindowHandle::Win32(handle)) = handle else {
         return false;
@@ -62,6 +57,8 @@ pub(super) fn show(
     let pixels = |at: f32| (f64::from(at) * scale).round() as i32;
     let (x, y) = request.position;
     let pending = Pending {
+        host: native.host.clone(),
+        shared: native.shared.clone(),
         window: HWND(handle.hwnd.get() as _),
         at: POINT {
             x: pixels(x),
@@ -69,8 +66,6 @@ pub(super) fn show(
         },
         menu: request.menu.clone(),
         dark: window.theme() == Some(Theme::Dark),
-        picked,
-        wake,
     };
     let waits = PENDING.replace(Some(pending)).is_some();
     // The menu that is open looks for the next one itself.
@@ -86,20 +81,21 @@ pub(super) fn show(
 }
 
 unsafe extern "system" fn tick(_: HWND, _: u32, timer: usize, _: u32) {
-    if let Some(wake) = OPEN.with_borrow(Clone::clone) {
-        let _ = wake.send_event(());
+    if let Some(shared) = OPEN.with_borrow(Clone::clone) {
+        shared.wake();
         return;
     }
     while let Some(pending) = PENDING.take() {
-        OPEN.replace(Some(pending.wake.clone()));
+        OPEN.replace(Some(pending.shared.clone()));
         let result = track(&pending);
         OPEN.take();
         let index = result.unwrap_or_else(|error| {
             eprintln!("[warn] could not open a menu: {error}");
             None
         });
-        if PENDING.with_borrow(Option::is_none) {
-            pending.picked.set(index);
+        if let Some(index) = index.filter(|_| PENDING.with_borrow(Option::is_none)) {
+            pending.host.push(WindowInput::ContextMenuItem(index));
+            pending.shared.wake();
         }
     }
     // SAFETY: this is the timer that `show` started.

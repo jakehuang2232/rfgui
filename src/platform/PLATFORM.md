@@ -300,7 +300,7 @@ let toggle = move |event: &mut ClickEvent| match palette.get().filter(WindowRef:
 | `SetSize`, `SetPosition`, `Center` | Do nothing in fullscreen. Changing the size keeps the top-left corner in place |
 | `SetPosition`, `Center`, `SetVisible`, `SetAlwaysOnTop` | Not allowed on Wayland |
 | `BringToFront` | Also shows a hidden or minimized window. While the user works in another program, some systems only show a hint in the task bar |
-| `SetVisible(false)` | The App keeps running, stops drawing and receives `AppEvent::Occluded(true)`. On macOS, when all windows are hidden, clicking the Dock icon shows the frontmost one again |
+| `SetVisible(false)` | The App keeps running, stops drawing and receives `AppEvent::Occluded(true)`. A hidden dialog leaves the input to its owner. On macOS, when all windows are hidden, clicking the Dock icon shows the frontmost one again |
 | Browsers | Only `SetTitle` and `SetFullscreen` have an effect |
 
 For a complete example, see [window_control](../../examples/examples/window_control.rs).
@@ -435,7 +435,7 @@ Of the mouse moves, only the latest is kept. It is sent before the next frame st
 
 ### A host with native windows
 
-The methods above are all an app needs to embed a Viewport. A host that opens windows of its own has more to do, and most of that is the same on every system. It is in [`rfgui::host`](../host.rs), so that a host only has to translate what its system reports. The macOS host uses it. The winit and web hosts still have their own version.
+The methods above are all an app needs to embed a Viewport. A host that opens windows of its own has more to do, and most of that is the same on every system. It is in [`rfgui::host`](../host.rs), so that a host only has to translate what its system reports. All hosts of `rfgui-platform` use it.
 
 | Type | What it does |
 | --- | --- |
@@ -461,6 +461,10 @@ windows.update();
 open_requested_windows();
 windows.close_finished(|native| native.close());
 ```
+
+- Some systems tell a window when to draw, and do so even while the user resizes it and the event loop stands still. Call `run_timers` instead of `update` there. Ask the system for a frame where `needs_frame` returns `true`, and call `WindowHost::render` when it comes.
+- A browser hands out a graphics device only after a while. Connect the Viewport once it has one. When the device is lost, `attach` can only start the work, and do it in `with_viewport_async`. Input waits meanwhile.
+- `suspend` and `resume` are for systems that take the surface away while the app is in the background.
 
 - Callbacks may call `push` at any time, also while the Viewport is at work. The input then waits until that is done. `hold` keeps it back for longer, for example while an input method interprets a key.
 - `Platform::waker` returns `host.waker(..)`, `request_redraw` calls `host.request_redraw()`, and `WindowCommand::Close` calls `host.request_close()`.
@@ -545,16 +549,16 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 
 ### Native async assets
 
-On macOS, `waker` sets a redraw flag and wakes the run loop of the main thread. The rest of this section applies to the systems that use winit. A custom host first creates an `EventLoop<()>`, then the window group with `WindowGroup::new(&event_loop, apps)`, and finally calls `run_app` on the same event loop. A group created this way does not handle `on_launch` or single instances. Only one `EventLoopProxy` is created, during construction, and each window holds a clone. When an asset finishes loading, the loader thread sets the redraw flag through the window's `waker` and wakes the event loop, and the main thread calls `Window::request_redraw`. With `run` or `run_windows`, the runner does this for you.
+On macOS, `waker` sets a redraw flag and wakes the run loop of the main thread. The rest of this section applies to the systems that use winit. A custom host first creates an `EventLoop<()>`, then the window group with `WindowGroup::new(&event_loop, apps)`, and finally calls `run_app` on the same event loop. A group created this way does not handle `on_launch` or single instances. Only one `EventLoopProxy` is created, during construction, and each window holds a clone. When an asset finishes loading, the loader thread sets the redraw flag through the window's `waker` and wakes the event loop, and the main thread calls `Window::request_redraw`. `WindowGroup::windows` returns each window with its [`WindowHost`](../host.rs), whose `with_viewport` gives access to the Viewport. If an app panics, the group ends the event loop, and the panic goes on from there. With `run` or `run_windows`, the runner does this for you.
 
 ### Input and lifecycle
 
 - The [F13 keyboard adapter](../../lib/rfgui-platform/src/winit_keyboard.rs) shares the key conversion and the decision of what text a key types. `dispatch_app_key` runs the default actions. For details, see [Shortcuts and scopes](../view/viewport/SHORTCUTS.md).
 
-- On suspend, the winit runner stops dispatching input, releases keys and pointer captures, and calls `Viewport::detach_surface()`. On resume, it reads the size and scale factor again, calls `attach` and redraws. `has_surface()` tells whether the surface was created.
+- On suspend, the winit runner stops dispatching input and calls `WindowHost::suspend`, which releases keys and pointer captures and calls `Viewport::detach_surface()`. On resume, `WindowHost::resume` reads the size and scale factor again, calls `attach` and redraws. `has_surface()` tells whether the surface was created.
 - The winit and web runners share the [touch adapter](../../lib/rfgui-platform/src/winit_touch.rs). Every contact goes to the Viewport it belongs to. Elements can capture each finger separately with `on_contact`. The first finger still drives the existing pointer events and drag and drop, and no other finger takes its place. For details, see the [F12 input contract](../view/viewport/GESTURES.md).
 - `on_gesture` from F12 handles tap, long press, pan, zoom and rotation. `on_pointer_cancel` lets a control end an unfinished press. Touch scrolling, momentum and the wheel share the same rules for nested scrolling. The host can turn off momentum and smooth wheel scrolling with `GestureConfig`.
-- The [wheel adapter](../../lib/rfgui-platform/src/winit_wheel.rs) converts to logical coordinates, adds the modifier keys and passes the event to `dispatch_app_wheel`. The App and the Viewport get the same converted result. The event carries its own position, so the cursor does not have to move first.
+- The [wheel adapter](../../lib/rfgui-platform/src/winit_wheel.rs) converts to logical coordinates, adds the modifier keys and passes the event on to `dispatch_app_wheel`. The App and the Viewport get the same converted result. The event carries its own position, so the cursor does not have to move first.
 - Elements receive the original pointer ID, the type, the logical coordinates and a pressure from 0 to 1. An existing host that matches `PlatformPointerEventKind` exhaustively has to add a `Cancel` branch. Cancelling a contact triggers no release, click or drop, and keeps the keyboard focus and the IME state.
 
 ### Running the checks again

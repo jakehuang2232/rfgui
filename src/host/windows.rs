@@ -52,13 +52,23 @@ impl<W: Clone> Windows<W> {
 
     /// Run the timers that are due, and draw the windows with something new.
     pub fn update(&self) {
+        self.run_timers();
+        for host in self.hosts() {
+            if host.needs_frame() {
+                host.render();
+            }
+        }
+    }
+
+    /// The part of [`update`](Self::update) before drawing, for a system that
+    /// tells a window when to draw. Where a window
+    /// [`needs_frame`](WindowHost::needs_frame), ask the system for that, and
+    /// then call [`render`](WindowHost::render).
+    pub fn run_timers(&self) {
         guard(|| run_due_timers(Instant::now()));
         for host in self.hosts() {
             // Timers ran without going through any window.
             host.with_viewport(|viewport| viewport.flush_platform());
-            if host.needs_frame() {
-                host.render();
-            }
         }
     }
 

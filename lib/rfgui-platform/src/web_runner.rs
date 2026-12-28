@@ -5,9 +5,8 @@
 //! differences this file owns:
 //!
 //! 1. Viewport setup is unavoidably async on wasm (wgpu adapter +
-//!    surface). We use `wasm_bindgen_futures::spawn_local` and store the
-//!    viewport behind `Rc<RefCell<...>>` so the future can write it back
-//!    after `resumed` returns.
+//!    surface). We use `wasm_bindgen_futures::spawn_local` and connect the
+//!    viewport to its `WindowHost` after `resumed` has returned.
 //! 2. There is no `arboard`; browser copy/cut/paste goes through DOM
 //!    clipboard events. See `web_backend::clipboard` for anything else.
 //!
@@ -22,14 +21,15 @@ use crate::web_backend::{
     PlatformWeb, WindowConfigWeb, clipboard, drop, load_browser_fonts, load_web_font_from_url,
 };
 use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
-use rfgui::app::{App, AppEvent};
+use rfgui::app::{App, AppEvent, WindowRelation};
+use rfgui::host::{WindowHost, WindowInput, Windows};
 use rfgui::platform::{
     PlatformImePreedit, PlatformIncomingDrag, PlatformKeyEvent, PlatformPointerButton,
-    PlatformPointerEvent, PlatformPointerEventKind, PointerType,
+    PlatformPointerEvent, PlatformPointerEventKind,
 };
 use rfgui::time::{Duration, Instant};
-use rfgui::ui::{DragPayload, next_timer_deadline, run_due_timers};
-use rfgui::view::viewport::{RenderFrameResult, SurfaceFormatPreference, Viewport};
+use rfgui::ui::{DragPayload, next_timer_deadline};
+use rfgui::view::viewport::{SurfaceFormatPreference, Viewport};
 use rfgui::view::{set_default_font_families, set_emoji_font_family};
 use smol_str::SmolStr;
 use std::cell::{Cell, RefCell};
@@ -57,11 +57,6 @@ pub fn run<A: App + 'static>(app: A, config: impl Into<WindowConfigWeb>) {
     event_loop.spawn_app(runner);
 }
 
-/// Lightweight shared cell used by the spawn_local closure to hand a
-/// freshly-built `Viewport` back into the runner after surface init
-/// completes.
-type SharedViewport = Rc<RefCell<Option<Viewport>>>;
-
 #[derive(Clone, Copy)]
 struct TouchStamp {
     pointer: u64,
@@ -71,55 +66,53 @@ struct TouchStamp {
 
 struct Runner {
     /// Holds the App until the Viewport is created, then `None`.
-    pending_app: Rc<RefCell<Option<Box<dyn App>>>>,
+    pending_app: Option<Box<dyn App>>,
     config: WindowConfigWeb,
     window: Option<Arc<Window>>,
-    viewport: SharedViewport,
+    /// Has no viewport until the browser hands out a graphics device.
+    host: Rc<WindowHost>,
+    /// The page has only the one.
+    windows: Windows<()>,
+    /// The canvas is out of sight.
+    occluded: bool,
     last_mouse_logical: Option<(f32, f32)>,
     touch: crate::winit_touch::TouchDevices,
     touch_stamp: Rc<Cell<Option<TouchStamp>>>,
     boot_overlay_hidden: bool,
     resize_listener: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
     dom_input_listeners: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
-    /// Set when async viewport init kicks off. Reset once the viewport
-    /// actually appears in the shared cell. Prevents re-entry from a
-    /// second `resumed` call.
-    init_in_flight: bool,
 }
 
 impl Runner {
     fn new(app: Box<dyn App>, config: WindowConfigWeb) -> Self {
+        let host = WindowHost::new(WindowRelation::Independent, None);
+        let windows = Windows::default();
+        windows.add(host.clone(), ());
         Self {
-            pending_app: Rc::new(RefCell::new(Some(app))),
+            pending_app: Some(app),
             config,
             window: None,
-            viewport: Rc::new(RefCell::new(None)),
+            host,
+            windows,
+            occluded: false,
             last_mouse_logical: None,
             touch: Default::default(),
             touch_stamp: Default::default(),
             boot_overlay_hidden: false,
             resize_listener: None,
             dom_input_listeners: Vec::new(),
-            init_in_flight: false,
         }
     }
 
-    fn ensure_viewport(&mut self) {
-        if self.viewport.borrow().is_some() || self.init_in_flight {
-            return;
-        }
-        let Some(window) = self.window.clone() else {
+    fn create_viewport(&mut self, window: Arc<Window>) {
+        let Some(app) = self.pending_app.take() else {
             return;
         };
-        self.init_in_flight = true;
-        let (physical_size, scale) = sync_canvas_size(
-            lookup_app_canvas(&self.config.canvas).as_ref(),
-            window.scale_factor() as f32,
-        );
+        let host = self.host.clone();
+        let canvas = self.config.canvas.clone();
         let clear_color = self.config.app.clear_color;
         let wheel = self.config.app.wheel;
-        let viewport_slot = self.viewport.clone();
-        let pending_app = self.pending_app.clone();
+        sync_canvas_size(&canvas, &window);
         spawn_local(async move {
             let loaded_from_manifest = load_declared_font_urls().await;
             let loaded_from_browser = load_browser_fonts().await.unwrap_or(0);
@@ -131,42 +124,46 @@ impl Runner {
             let mut viewport = Viewport::with_platform(PlatformWeb::new(window.clone()));
             viewport.set_wheel_config(wheel);
             viewport.set_focus_boundary(rfgui::view::FocusBoundary::Release);
-            if let Some(app) = pending_app.borrow_mut().take() {
-                viewport.set_app(app);
-            }
+            viewport.set_app(app);
             viewport.set_msaa_sample_count(1);
-            viewport.set_scale_factor(scale);
-            viewport.set_size(physical_size.0, physical_size.1);
             viewport.set_surface_format_preference(SurfaceFormatPreference::PreferSrgb);
             if let Some(color) = clear_color {
                 viewport.set_clear_color(Box::new(color));
             }
-            viewport.attach(window.clone()).await;
+            attach(&mut viewport, &window, &canvas).await;
             viewport.set_host_focus(window.has_focus());
-            *viewport_slot.borrow_mut() = Some(viewport);
+            let lost = {
+                let (host, window) = (Rc::downgrade(&host), window.clone());
+                // The browser takes a while to come up with another device.
+                move |_: &mut Viewport| {
+                    let (host, window, canvas) = (host.clone(), window.clone(), canvas.clone());
+                    spawn_local(async move {
+                        let Some(host) = host.upgrade() else { return };
+                        host.with_viewport_async(async |viewport| {
+                            attach(viewport, &window, &canvas).await;
+                        })
+                        .await;
+                        window.request_redraw();
+                    });
+                }
+            };
+            host.connect(viewport, lost);
             window.request_redraw();
         });
     }
 
-    fn install_resize_listener(&mut self) {
-        if self.resize_listener.is_some() {
-            return;
-        }
-        let Some(window) = self.window.clone() else {
-            return;
-        };
+    fn install_resize_listener(&mut self, window: Arc<Window>) {
         let Some(web_window) = web_sys::window() else {
             return;
         };
-        let viewport_slot = self.viewport.clone();
-        let canvas_id = self.config.canvas.clone();
+        let host = self.host.clone();
+        let canvas = self.config.canvas.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move || {
-            let canvas = lookup_app_canvas(&canvas_id);
-            let (size, scale) = sync_canvas_size(canvas.as_ref(), window.scale_factor() as f32);
-            if let Some(viewport) = viewport_slot.borrow_mut().as_mut() {
+            let (size, scale) = sync_canvas_size(&canvas, &window);
+            host.with_viewport(|viewport| {
                 viewport.set_scale_factor(scale);
                 viewport.set_size(size.0, size.1);
-            }
+            });
             window.request_redraw();
         }) as Box<dyn FnMut()>);
         let _ =
@@ -174,17 +171,13 @@ impl Runner {
         self.resize_listener = Some(closure);
     }
 
-    fn install_dom_input_listeners(&mut self, canvas: &HtmlCanvasElement, window: Arc<Window>) {
-        if !self.dom_input_listeners.is_empty() {
-            return;
-        }
-
+    fn install_dom_input_listeners(&mut self, canvas: &HtmlCanvasElement) {
         self.install_touch_clock(canvas);
-        self.install_key_listener(canvas, &window);
+        self.install_key_listener(canvas);
         self.install_clipboard_listener(canvas, "copy");
         self.install_clipboard_listener(canvas, "cut");
-        self.install_paste_listener(canvas, &window);
-        self.install_composition_listeners(canvas, &window);
+        self.install_paste_listener(canvas);
+        self.install_composition_listeners(canvas);
         for kind in ["dragenter", "dragover", "dragleave", "drop"] {
             self.install_drag_listener(canvas, kind);
         }
@@ -192,7 +185,7 @@ impl Runner {
     }
 
     fn install_drag_listener(&mut self, canvas: &HtmlCanvasElement, kind: &'static str) {
-        let viewport_slot = self.viewport.clone();
+        let host = self.host.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Ok(event) = event.dyn_into::<web_sys::DragEvent>() else {
                 return;
@@ -209,9 +202,8 @@ impl Runner {
                 "drop" => PlatformIncomingDrag::Drop { position, data },
                 _ => PlatformIncomingDrag::Over { position, data },
             };
-            let effect = (viewport_slot.borrow_mut().as_mut())
-                .and_then(|viewport| viewport.dispatch_app_incoming_drag(drag));
-            native.set_drop_effect(drop::effect_name(effect));
+            host.push(WindowInput::IncomingDrag(drag));
+            native.set_drop_effect(drop::effect_name(host.drop_effect()));
         })
             as Box<dyn FnMut(web_sys::Event)>);
         let _ = canvas.add_event_listener_with_callback(kind, closure.as_ref().unchecked_ref());
@@ -221,11 +213,9 @@ impl Runner {
     /// The browser asks the user when the app wants to stay.
     fn install_leave_listener(&mut self) {
         let Some(page) = window() else { return };
-        let viewport_slot = self.viewport.clone();
+        let host = self.host.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
-            let stays = (viewport_slot.borrow_mut().as_mut())
-                .is_some_and(|viewport| !viewport.app_should_close());
-            if stays {
+            if host.with_viewport(Viewport::app_should_close) == Some(false) {
                 event.prevent_default();
             }
         })
@@ -284,7 +274,7 @@ impl Runner {
     // Winit cancels every keydown before handing the key to the runner.
     // Route Tab and registered commands once, ahead of that listener.
     // Unmatched keys still take the winit path, including text entry.
-    fn install_key_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
+    fn install_key_listener(&mut self, canvas: &HtmlCanvasElement) {
         use rfgui::platform::{Key, Modifiers};
         // Do not deliver an orphaned release when the page owned keydown.
         let blocked = Rc::new(RefCell::new(std::collections::HashSet::<String>::new()));
@@ -300,8 +290,7 @@ impl Runner {
             .add_event_listener_with_callback_and_bool("keyup", up.as_ref().unchecked_ref(), true)
             .expect("install canvas key release filter");
         self.dom_input_listeners.push(up);
-        let slot = self.viewport.clone();
-        let window = window.clone();
+        let host = self.host.clone();
         let listener =
             wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
                 let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
@@ -323,31 +312,33 @@ impl Runner {
                         &winit::keyboard::PhysicalKey::from_key_code_attribute_value(&key.code()),
                     )
                 };
-                let Ok(mut borrowed) = slot.try_borrow_mut() else {
-                    return;
-                };
-                let Some(viewport) = borrowed.as_mut() else {
-                    return;
-                };
                 let mut modifiers = Modifiers::empty();
                 modifiers.set(Modifiers::SHIFT, key.shift_key());
                 modifiers.set(Modifiers::CTRL, key.ctrl_key());
                 modifiers.set(Modifiers::ALT, key.alt_key());
                 modifiers.set(Modifiers::META, key.meta_key());
-                if tab && !viewport.has_host_focus() {
+                let Some((has_focus, has_shortcut, is_composing)) =
+                    host.with_viewport(|viewport| {
+                        (
+                            viewport.has_host_focus(),
+                            viewport.has_shortcut(physical, modifiers),
+                            viewport.is_ime_composing(),
+                        )
+                    })
+                else {
+                    return;
+                };
+                if tab && !has_focus {
                     blocked.borrow_mut().insert(key.code());
                     event.stop_immediate_propagation();
                     return;
                 }
-                if !viewport.has_host_focus()
-                    || (!tab
-                        && !key.get_modifier_state("AltGraph")
-                        && !viewport.has_shortcut(physical, modifiers))
-                {
+                if !has_focus || (!tab && !key.get_modifier_state("AltGraph") && !has_shortcut) {
                     return;
                 }
                 event.stop_immediate_propagation();
-                viewport.set_modifiers(modifiers);
+                host.push(WindowInput::Modifiers(modifiers));
+                let is_composing = is_composing || key.is_composing();
                 let input = PlatformKeyEvent {
                     key: physical,
                     characters: (!tab
@@ -358,25 +349,28 @@ impl Runner {
                     .then(|| SmolStr::new(key.key())),
                     modifiers,
                     repeat: key.repeat(),
-                    is_composing: viewport.is_ime_composing() || key.is_composing(),
+                    is_composing,
                     pressed: true,
                     timestamp: rfgui::time::Instant::now(),
                 };
                 let text =
-                    crate::winit_keyboard::typed_text(&input, key.get_modifier_state("AltGraph"));
-                let outcome = viewport.dispatch_app_key(&input, text);
-                if !tab || input.is_composing || !outcome.allows_default() {
+                    crate::winit_keyboard::typed_text(&input, key.get_modifier_state("AltGraph"))
+                        .map(SmolStr::new);
+                let is_used = host.offer_key(|| {
+                    host.push(WindowInput::Key { event: input, text });
+                });
+                if !tab || is_composing || is_used {
                     event.prevent_default();
                 } else if tab
                     && !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
                 {
                     // Tab at the canvas boundary leaves the form. A later
                     // Shift+Tab should enter from the opposite end.
-                    viewport.set_focused_node_id(None);
-                    viewport.flush_platform();
+                    host.with_viewport(|viewport| {
+                        viewport.set_focused_node_id(None);
+                        viewport.flush_platform();
+                    });
                 }
-                drop(borrowed);
-                window.request_redraw();
             }) as Box<dyn FnMut(web_sys::Event)>);
         canvas
             .add_event_listener_with_callback_and_bool(
@@ -389,7 +383,7 @@ impl Runner {
     }
 
     fn install_clipboard_listener(&mut self, canvas: &HtmlCanvasElement, event_name: &'static str) {
-        let viewport_slot = self.viewport.clone();
+        let host = self.host.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Ok(event) = event.dyn_into::<ClipboardEvent>() else {
                 return;
@@ -397,23 +391,24 @@ impl Runner {
             let Some(data) = event.clipboard_data() else {
                 return;
             };
-            let mut vp = viewport_slot.borrow_mut();
-            let Some(viewport) = vp.as_mut() else {
-                return;
-            };
             fn platform(viewport: &mut Viewport) -> &mut PlatformWeb {
                 (viewport.platform_mut()).expect("the platform it was created with")
             }
-            // Only what this very event writes may go into it.
-            viewport.flush_platform();
-            platform(viewport).lend_clipboard();
-            let handled = match event_name {
-                "copy" => viewport.dispatch_copy_event(),
-                "cut" => viewport.dispatch_cut_event(),
-                _ => false,
+            let copied = host.with_viewport(|viewport| {
+                // Only what this very event writes may go into it.
+                viewport.flush_platform();
+                platform(viewport).lend_clipboard();
+                let handled = match event_name {
+                    "copy" => viewport.dispatch_copy_event(),
+                    "cut" => viewport.dispatch_cut_event(),
+                    _ => false,
+                };
+                viewport.flush_platform();
+                (handled, platform(viewport).take_back_clipboard())
+            });
+            let Some((handled, items)) = copied else {
+                return;
             };
-            viewport.flush_platform();
-            let items = platform(viewport).take_back_clipboard();
             clipboard::fill(&data, &items);
             if handled || !items.is_empty() {
                 event.prevent_default();
@@ -425,9 +420,8 @@ impl Runner {
         self.dom_input_listeners.push(closure);
     }
 
-    fn install_paste_listener(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
-        let viewport_slot = self.viewport.clone();
-        let window = window.clone();
+    fn install_paste_listener(&mut self, canvas: &HtmlCanvasElement) {
+        let host = self.host.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Ok(event) = event.dyn_into::<ClipboardEvent>() else {
                 return;
@@ -436,18 +430,14 @@ impl Runner {
                 return;
             };
             let (mut items, picture) = clipboard::pasted(&data);
-            let (viewport_slot, window) = (viewport_slot.clone(), window.clone());
+            let host = host.clone();
             let paste = move |items: Vec<DragPayload>| {
-                let mut slot = viewport_slot.borrow_mut();
-                let Some(viewport) = slot.as_mut().filter(|_| !items.is_empty()) else {
-                    return false;
-                };
-                let handled = viewport.dispatch_paste_event(items);
-                viewport.flush_platform();
-                if handled {
-                    window.request_redraw();
-                }
-                handled
+                let handled = host.with_viewport(|viewport| {
+                    let handled = !items.is_empty() && viewport.dispatch_paste_event(items);
+                    viewport.flush_platform();
+                    handled
+                });
+                handled.unwrap_or(false)
             };
             if let Some(picture) = picture {
                 event.prevent_default();
@@ -465,49 +455,45 @@ impl Runner {
         self.dom_input_listeners.push(closure);
     }
 
-    fn install_composition_listeners(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
+    fn install_composition_listeners(&mut self, canvas: &HtmlCanvasElement) {
         let session = Rc::new(RefCell::new(None));
         for kind in ["compositionstart", "compositionupdate", "compositionend"] {
-            let viewport_slot = self.viewport.clone();
-            let window = window.clone();
+            let host = self.host.clone();
             let session = session.clone();
             let listener =
                 wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
                     let Ok(event) = event.dyn_into::<CompositionEvent>() else {
                         return;
                     };
-                    let mut slot = viewport_slot.borrow_mut();
-                    let Some(viewport) = slot.as_mut() else {
-                        return;
-                    };
                     let text = event.data().unwrap_or_default();
-                    if kind == "compositionstart" {
-                        *session.borrow_mut() = viewport.begin_ime_session();
-                        if session.borrow().is_some() {
-                            viewport.dispatch_ime_enabled_event();
+                    host.with_viewport(|viewport| {
+                        if kind == "compositionstart" {
+                            *session.borrow_mut() = viewport.begin_ime_session();
+                            if session.borrow().is_some() {
+                                viewport.dispatch_ime_enabled_event();
+                            }
                         }
-                    }
-                    if kind == "compositionend" {
-                        if let Some(token) = session.borrow_mut().take() {
-                            viewport.finish_ime_session(&token, text);
+                        if kind == "compositionend" {
+                            if let Some(token) = session.borrow_mut().take() {
+                                viewport.finish_ime_session(&token, text);
+                            }
+                        } else if let Some(token) = session.borrow().as_ref()
+                            && (kind != "compositionstart" || !text.is_empty())
+                        {
+                            viewport.dispatch_ime_preedit_for_session(
+                                token,
+                                &PlatformImePreedit {
+                                    text,
+                                    cursor_start: None,
+                                    cursor_end: None,
+                                    selection_start: None,
+                                    selection_end: None,
+                                    attributes: Vec::new(),
+                                },
+                            );
                         }
-                    } else if let Some(token) = session.borrow().as_ref()
-                        && (kind != "compositionstart" || !text.is_empty())
-                    {
-                        viewport.dispatch_ime_preedit_for_session(
-                            token,
-                            &PlatformImePreedit {
-                                text,
-                                cursor_start: None,
-                                cursor_end: None,
-                                selection_start: None,
-                                selection_end: None,
-                                attributes: Vec::new(),
-                            },
-                        );
-                    }
-                    viewport.flush_platform();
-                    window.request_redraw();
+                        viewport.flush_platform();
+                    });
                 })
                     as Box<dyn FnMut(web_sys::Event)>);
             canvas
@@ -517,77 +503,29 @@ impl Runner {
         }
     }
 
-    /// The viewport is away until it has a new device, as before it had the
-    /// first one.
-    fn replace_device(&self) {
-        let (Some(window), Some(mut viewport)) = (&self.window, self.viewport.take()) else {
-            return;
-        };
-        let (window, viewport_slot) = (window.clone(), self.viewport.clone());
-        let canvas_id = self.config.canvas.clone();
-        spawn_local(async move {
-            viewport.attach(window.clone()).await;
-            let canvas = lookup_app_canvas(&canvas_id);
-            let (size, scale) = sync_canvas_size(canvas.as_ref(), window.scale_factor() as f32);
-            viewport.set_scale_factor(scale);
-            viewport.set_size(size.0, size.1);
-            *viewport_slot.borrow_mut() = Some(viewport);
-            window.request_redraw();
-        });
-    }
-
-    fn render_once(&mut self) {
-        let lost_device;
-        let result = {
-            let mut viewport_borrow = self.viewport.borrow_mut();
-            let Some(viewport) = viewport_borrow.as_mut() else {
-                return;
-            };
-            let had_surface = viewport.has_surface();
-            let result = viewport.render_frame();
-            lost_device = had_surface && !viewport.has_surface();
-            result
-        };
-        if lost_device {
-            self.replace_device();
-        }
-        let needs_retry = matches!(result, RenderFrameResult::NeedsRetry);
-        if needs_retry {
+    fn render(&mut self) {
+        self.host.render();
+        if self.host.needs_frame() {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-        }
-        self.flush_platform();
-        if !self.boot_overlay_hidden && !needs_retry {
+        } else if !self.boot_overlay_hidden
+            && self.host.with_viewport(|viewport| viewport.has_surface()) == Some(true)
+        {
             hide_boot_overlay();
             self.boot_overlay_hidden = true;
         }
     }
 
-    /// For whatever was called besides the `dispatch_app_*` methods, and for
-    /// timers that ran.
-    fn flush_platform(&self) {
-        if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-            viewport.flush_platform();
-        }
+    fn mouse(&self, kind: PlatformPointerEventKind) {
+        self.host.push(PlatformPointerEvent::mouse(kind));
     }
 
-    fn app_event(&self, event: AppEvent) {
-        if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-            viewport.dispatch_app_event(&event);
-        }
-    }
-
-    fn pointer(&self, kind: PlatformPointerEventKind) {
-        let pressed = matches!(kind, PlatformPointerEventKind::Down(_));
-        if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-            viewport.dispatch_app_pointer(&PlatformPointerEvent {
-                kind,
-                pointer_id: 0,
-                pointer_type: PointerType::Mouse,
-                pressure: if pressed { 0.5 } else { 0. },
-            });
-        }
+    /// Ask the viewport. While there is none, the answer is the default.
+    fn ask<R: Default>(&self, question: impl FnOnce(&Viewport) -> R) -> R {
+        (self.host)
+            .with_viewport(|viewport| question(viewport))
+            .unwrap_or_default()
     }
 }
 
@@ -614,86 +552,69 @@ impl ApplicationHandler for Runner {
         if let Some(canvas) = canvas.or_else(|| window.canvas()) {
             // Let the engine own direct manipulation only inside its canvas.
             let _ = canvas.style().set_property("touch-action", "none");
-            self.install_dom_input_listeners(&canvas, window.clone());
+            self.install_dom_input_listeners(&canvas);
         }
-        self.window = Some(window);
-        self.ensure_viewport();
-        self.install_resize_listener();
+        self.window = Some(window.clone());
+        self.create_viewport(window.clone());
+        self.install_resize_listener(window);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Viewport may not exist yet on the very first events while
-        // async surface init is still in flight; ensure_viewport keeps
-        // trying so the next event will have it.
-        if self.viewport.borrow().is_none() {
-            self.ensure_viewport();
-        }
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let scale = window.scale_factor();
         match event {
             WindowEvent::CloseRequested => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    viewport.app_on_shutdown();
-                }
+                self.windows.shutdown();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    viewport.dispatch_app_event(&AppEvent::Resized {
-                        width: size.width,
-                        height: size.height,
-                        scale: viewport.scale_factor(),
-                    });
-                }
-                if let Some(window) = &self.window {
-                    let mode = crate::winit_window::mode(window);
-                    self.app_event(AppEvent::WindowModeChanged(mode));
-                }
+                self.host.push(AppEvent::Resized {
+                    width: size.width,
+                    height: size.height,
+                    scale: scale as f32,
+                });
+                let mode = crate::winit_window::mode(&window);
+                self.host.push(AppEvent::WindowModeChanged(mode));
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.app_event(AppEvent::ScaleFactorChanged {
+                self.host.push(AppEvent::ScaleFactorChanged {
                     scale: scale_factor as f32,
                     suggested_size: None,
                 });
             }
             WindowEvent::Touch(touch) => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    let timestamp = self
-                        .touch_stamp
-                        .get()
-                        .filter(|s| s.pointer == touch.id && s.phase == touch.phase)
-                        .map_or_else(Instant::now, |s| s.time);
-                    self.touch.dispatch(viewport, touch, timestamp);
+                let timestamp = (self.touch_stamp.get())
+                    .filter(|s| s.pointer == touch.id && s.phase == touch.phase)
+                    .map_or_else(Instant::now, |s| s.time);
+                if let Some(contact) = self.touch.contact(touch, scale, timestamp) {
+                    self.host.push(WindowInput::Contact(contact));
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let (x, y) = self
-                    .viewport
-                    .borrow()
-                    .as_ref()
-                    .map(|v| v.physical_to_logical_point(position.x as f32, position.y as f32))
-                    .unwrap_or((position.x as f32, position.y as f32));
+                let (x, y) = position.to_logical::<f32>(scale).into();
                 self.last_mouse_logical = Some((x, y));
-                self.pointer(PlatformPointerEventKind::Move { x, y });
+                self.mouse(PlatformPointerEventKind::Move { x, y });
             }
             WindowEvent::CursorLeft { .. } => {
                 self.last_mouse_logical = None;
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    viewport.pointer_left_viewport();
-                }
+                self.host.push(WindowInput::PointerLeft);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let Some(mapped) = winit_button_to_platform(button) else {
                     return;
                 };
-                self.pointer(match state {
+                self.mouse(match state {
                     ElementState::Pressed => PlatformPointerEventKind::Down(mapped),
                     ElementState::Released => PlatformPointerEventKind::Up(mapped),
                 });
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut()
-                    && let Some(position) = self.last_mouse_logical
-                {
-                    crate::winit_wheel::dispatch(viewport, delta, phase, position);
+                if let Some(position) = self.last_mouse_logical {
+                    let modifiers = self.ask(|viewport| viewport.modifiers());
+                    let event = crate::winit_wheel::event(delta, phase, position, scale, modifiers);
+                    self.host.push(WindowInput::Wheel(event));
                 }
             }
             WindowEvent::Focused(focused) => {
@@ -701,35 +622,34 @@ impl ApplicationHandler for Runner {
                     self.touch = Default::default();
                     self.touch_stamp.set(None);
                 }
-                self.app_event(AppEvent::HostFocus(focused));
+                self.host.push(AppEvent::HostFocus(focused));
             }
             WindowEvent::ModifiersChanged(mods) => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    viewport.set_modifiers(winit_modifiers_to_rf(mods.state()));
-                }
+                let modifiers = winit_modifiers_to_rf(mods.state());
+                self.host.push(WindowInput::Modifiers(modifiers));
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    crate::winit_keyboard::dispatch(viewport, event);
+                let (modifiers, is_composing) =
+                    self.ask(|viewport| (viewport.modifiers(), viewport.is_ime_composing()));
+                let input = crate::winit_keyboard::input(event, modifiers, is_composing);
+                self.host.push(input);
+            }
+            WindowEvent::Ime(ime) => self.host.push(crate::winit_ime::input(ime)),
+            // The canvas is scrolled away, or the page is in the background.
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.host.push(AppEvent::Occluded(occluded));
+                if !occluded {
+                    window.request_redraw();
                 }
             }
-            WindowEvent::Ime(ime) => {
-                if let Some(viewport) = self.viewport.borrow_mut().as_mut() {
-                    crate::winit_ime::dispatch(viewport, ime);
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                self.render_once();
-            }
+            WindowEvent::RedrawRequested if !self.occluded => self.render(),
             _ => {}
         }
-        self.flush_platform();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let now = Instant::now();
-        run_due_timers(now.into());
-        self.flush_platform();
+        self.windows.run_timers();
         // Browser event loops drive themselves via requestAnimationFrame
         // when the viewport requests another redraw, so we never hold the
         // loop in a tight `Poll`. winit's wasm backend treats `Wait` as
@@ -741,6 +661,18 @@ impl ApplicationHandler for Runner {
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
+}
+
+async fn attach(viewport: &mut Viewport, window: &Arc<Window>, canvas: &str) {
+    let resize = |viewport: &mut Viewport| {
+        let (size, scale) = sync_canvas_size(canvas, window);
+        viewport.set_scale_factor(scale);
+        viewport.set_size(size.0, size.1);
+    };
+    resize(viewport);
+    viewport.attach(window.clone()).await;
+    // The page may have changed meanwhile.
+    resize(viewport);
 }
 
 async fn load_declared_font_urls() -> usize {
@@ -778,11 +710,12 @@ fn lookup_app_canvas(id: &str) -> Option<HtmlCanvasElement> {
 /// is configured at the same physical resolution the browser is composing.
 /// Returns `(physical_size, scale_factor)` for the caller to push into the
 /// viewport.
-fn sync_canvas_size(canvas: Option<&HtmlCanvasElement>, fallback_scale: f32) -> ((u32, u32), f32) {
-    let Some(canvas) = canvas else {
+fn sync_canvas_size(canvas: &str, window: &Window) -> ((u32, u32), f32) {
+    let fallback_scale = window.scale_factor() as f32;
+    let Some(canvas) = lookup_app_canvas(canvas) else {
         return ((1, 1), fallback_scale);
     };
-    let dpr = window()
+    let dpr = web_sys::window()
         .map(|w| w.device_pixel_ratio() as f32)
         .filter(|v| *v > 0.0)
         .unwrap_or(fallback_scale);

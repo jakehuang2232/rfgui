@@ -82,6 +82,30 @@ fn held_input_arrives_after_the_outer_callback() {
 }
 
 #[test]
+fn input_waits_for_a_viewport_that_waits_for_the_system() {
+    use std::task::{Context, Poll, Waker};
+    let window = Window::new(WindowRelation::Independent, None);
+    let answered = Cell::new(false);
+    let work = window.host.with_viewport_async(async |_| {
+        std::future::poll_fn(|_| match answered.get() {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        })
+        .await;
+    });
+    let mut work = std::pin::pin!(work);
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(work.as_mut().poll(&mut context).is_pending());
+    window.host.push(AppEvent::Moved { x: 1, y: 1 });
+    window.host.request_redraw();
+    assert!(!window.host.needs_frame() && window.log.borrow().is_empty());
+    answered.set(true);
+    assert!(work.as_mut().poll(&mut context).is_ready());
+    assert!(window.host.needs_frame());
+    assert_eq!(window.log.take(), ["moved"]);
+}
+
+#[test]
 fn a_hidden_window_keeps_its_redraw_request() {
     let window = Window::new(WindowRelation::Independent, None);
     let windows = Windows::default();
@@ -110,7 +134,9 @@ fn a_dialog_takes_the_input_of_its_owner() {
     assert!(Rc::ptr_eq(&nested.host.root(), &owner.host));
     dialog.host.set_visible(false);
     assert!(over(&owner).is_none());
+    assert!(owner.log.take().is_empty());
     dialog.host.set_visible(true);
+    assert_eq!(owner.log.take(), ["pointer"], "it was cancelled again");
     nested.host.request_close();
     assert!(over(&owner).is_some_and(|top| Rc::ptr_eq(&top, &dialog.host)));
     // It has to go first.

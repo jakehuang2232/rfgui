@@ -3,6 +3,7 @@ use rfgui::app::{App, AppContext, AppEvent};
 use rfgui::platform::{PlatformPointerEvent, PlatformPointerEventKind as Kind};
 use rfgui::time::{Duration, Instant};
 use rfgui::ui::RsxNode;
+use rfgui::view::viewport::Viewport;
 use std::{cell::RefCell, rc::Rc};
 use winit::dpi::PhysicalPosition;
 use winit::event::{Force, TouchPhase::*};
@@ -23,17 +24,17 @@ impl Harness {
         self.send_at(phase, id, x, Instant::now());
     }
     fn send_at(&mut self, phase: TouchPhase, id: u64, x: f64, timestamp: Instant) {
-        self.touch.dispatch(
-            &mut self.view,
-            Touch {
-                device_id: DeviceId::dummy(),
-                phase,
-                location: PhysicalPosition::new(x, 12.),
-                force: Some(Force::Normalized(0.75)),
-                id,
-            },
-            timestamp,
-        );
+        let touch = Touch {
+            device_id: DeviceId::dummy(),
+            phase,
+            location: PhysicalPosition::new(x, 12.),
+            force: Some(Force::Normalized(0.75)),
+            id,
+        };
+        let scale = self.view.scale_factor().into();
+        if let Some(contact) = self.touch.contact(touch, scale, timestamp) {
+            self.view.dispatch_platform_contact(contact);
+        }
     }
 }
 

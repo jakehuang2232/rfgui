@@ -1,18 +1,13 @@
 //! Both winit hosts read a key press the same way.
 use crate::winit_key_map::physical_key_to_rf;
 use rfgui::{
+    host::WindowInput,
     platform::{Modifiers, PlatformKeyEvent},
-    ui::{DefaultShortcut, DispatchOutcome},
-    view::Viewport,
+    ui::DefaultShortcut,
 };
 use winit::event::{ElementState, KeyEvent};
 
-/// Reports the key and returns it with what became of it.
-pub(crate) fn dispatch(
-    view: &mut Viewport,
-    event: KeyEvent,
-) -> (PlatformKeyEvent, DispatchOutcome) {
-    let mods = view.modifiers();
+pub(crate) fn input(event: KeyEvent, mods: Modifiers, is_composing: bool) -> WindowInput {
     // Keep the raw text available to App::on_event. Only derive typing
     // from Ctrl+Alt when the selected keyboard layout changed the glyph.
     let text = event.text.as_deref().filter(|text| !text.is_empty());
@@ -25,17 +20,17 @@ pub(crate) fn dispatch(
         });
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let alt_graph = false;
-    let input = PlatformKeyEvent {
+    let event = PlatformKeyEvent {
         key: physical_key_to_rf(&event.physical_key),
         characters: text.map(Into::into),
         modifiers: mods,
         repeat: event.repeat,
-        is_composing: view.is_ime_composing(),
+        is_composing,
         pressed: event.state == ElementState::Pressed,
         timestamp: rfgui::time::Instant::now(),
     };
-    let outcome = view.dispatch_app_key(&input, typed_text(&input, alt_graph));
-    (input, outcome)
+    let text = typed_text(&event, alt_graph).map(Into::into);
+    WindowInput::Key { event, text }
 }
 
 /// What the key types if nothing else makes use of it.

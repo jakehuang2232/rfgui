@@ -1,28 +1,25 @@
 //! What winit measured, in the direction and units the viewport takes.
-use rfgui::{
-    platform::{PlatformWheelEvent, WheelDeltaMode, WheelPhase},
-    view::Viewport,
-};
+use rfgui::platform::{Modifiers, PlatformWheelEvent, WheelDeltaMode, WheelPhase};
 use winit::event::{MouseScrollDelta, TouchPhase};
 
-pub(crate) fn dispatch(
-    view: &mut Viewport,
+pub(crate) fn event(
     delta: MouseScrollDelta,
     phase: TouchPhase,
     position: (f32, f32),
-) {
+    scale: f64,
+    modifiers: Modifiers,
+) -> PlatformWheelEvent {
     let (delta_mode, (dx, dy)) = match delta {
         MouseScrollDelta::LineDelta(x, y) => (WheelDeltaMode::Line, (x, y)),
-        MouseScrollDelta::PixelDelta(p) => (
-            WheelDeltaMode::Pixel,
-            view.physical_to_logical_point(p.x as f32, p.y as f32),
-        ),
+        MouseScrollDelta::PixelDelta(p) => {
+            (WheelDeltaMode::Pixel, p.to_logical::<f32>(scale).into())
+        }
     };
-    view.dispatch_app_wheel(&PlatformWheelEvent {
+    PlatformWheelEvent {
         delta_x: -dx,
         delta_y: -dy,
         position,
-        modifiers: view.modifiers(),
+        modifiers,
         delta_mode,
         phase: match phase {
             TouchPhase::Started => WheelPhase::Began,
@@ -30,7 +27,7 @@ pub(crate) fn dispatch(
             TouchPhase::Ended | TouchPhase::Cancelled => WheelPhase::Ended,
         },
         timestamp: rfgui::time::Instant::now(),
-    });
+    }
 }
 
 #[cfg(test)]

@@ -12,13 +12,12 @@ pub(super) struct NativeAdapter {
 }
 
 impl NativeAdapter {
-    pub(super) fn new(event_loop: &ActiveEventLoop, window: &Arc<Window>) -> Self {
-        let weak = Arc::downgrade(window);
-        let (bridge, handler) = Bridge::new(Arc::new(move || {
-            if let Some(window) = weak.upgrade() {
-                window.request_redraw();
-            }
-        }));
+    pub(super) fn new(
+        event_loop: &ActiveEventLoop,
+        window: &Window,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let (bridge, handler) = Bridge::new(wake);
         let adapter = Adapter::with_direct_handlers(
             event_loop,
             window,

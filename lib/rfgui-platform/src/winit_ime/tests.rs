@@ -2,46 +2,55 @@
 //! and its candidate window need separate verification on a visible desktop.
 use super::*;
 use rfgui::{
+    app::{AppEvent, WindowRelation},
+    host::WindowHost,
     ui::{Binding, rsx},
-    view::TextArea,
+    view::{TextArea, Viewport},
 };
+use std::rc::Rc;
 
-fn editor() -> (Viewport, Binding<String>) {
+fn editor() -> (Rc<WindowHost>, Binding<String>) {
     let text = Binding::new(String::new());
     let mut v = Viewport::new();
     v.render_rsx(&rsx! {<TextArea auto_focus multiline={false} binding={text.clone()}/>})
         .unwrap();
-    (v, text)
+    let host = WindowHost::new(WindowRelation::Independent, None);
+    host.connect(v, |_| {});
+    (host, text)
 }
 
-fn compose(v: &mut Viewport, reading: &str, result: &str) {
-    dispatch(v, Ime::Enabled);
+fn is_composing(host: &WindowHost) -> bool {
+    host.with_viewport(|v| v.is_ime_composing()).unwrap()
+}
+
+fn compose(v: &WindowHost, reading: &str, result: &str) {
+    v.push(input(Ime::Enabled));
     for text in [reading, result] {
-        dispatch(v, Ime::Preedit(text.into(), Some((0, text.len()))));
-        assert!(v.is_ime_composing());
+        v.push(input(Ime::Preedit(text.into(), Some((0, text.len())))));
+        assert!(is_composing(v));
     }
-    dispatch(v, Ime::Preedit(String::new(), None));
-    dispatch(v, Ime::Commit(result.into()));
-    assert!(!v.is_ime_composing());
-    dispatch(v, Ime::Disabled);
+    v.push(input(Ime::Preedit(String::new(), None)));
+    v.push(input(Ime::Commit(result.into())));
+    assert!(!is_composing(v));
+    v.push(input(Ime::Disabled));
 }
 
 #[test]
 fn untagged_commit_after_a_window_switch_cannot_reach_either_editor() {
-    let (mut a, chinese) = editor();
-    let (mut b, japanese) = editor();
-    b.set_host_focus(false);
-    dispatch(&mut a, Ime::Enabled);
-    dispatch(&mut a, Ime::Preedit("ㄊㄞˊ".into(), None));
-    a.set_host_focus(false);
-    b.set_host_focus(true);
-    compose(&mut b, "にほんご", "日本語");
-    b.set_host_focus(false);
-    a.set_host_focus(true);
-    dispatch(&mut a, Ime::Preedit(String::new(), None));
-    dispatch(&mut a, Ime::Commit("台".into()));
+    let (a, chinese) = editor();
+    let (b, japanese) = editor();
+    b.push(AppEvent::HostFocus(false));
+    a.push(input(Ime::Enabled));
+    a.push(input(Ime::Preedit("ㄊㄞˊ".into(), None)));
+    a.push(AppEvent::HostFocus(false));
+    b.push(AppEvent::HostFocus(true));
+    compose(&b, "にほんご", "日本語");
+    b.push(AppEvent::HostFocus(false));
+    a.push(AppEvent::HostFocus(true));
+    a.push(input(Ime::Preedit(String::new(), None)));
+    a.push(input(Ime::Commit("台".into())));
     assert_eq!(chinese.snapshot().get(), "");
-    compose(&mut a, "ㄊㄞˊㄨㄢ", "臺灣");
+    compose(&a, "ㄊㄞˊㄨㄢ", "臺灣");
     assert_eq!(chinese.snapshot().get(), "臺灣");
     assert_eq!(japanese.snapshot().get(), "日本語");
 }

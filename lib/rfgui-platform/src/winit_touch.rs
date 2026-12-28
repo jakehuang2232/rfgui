@@ -3,7 +3,6 @@
 use rfgui::platform::{
     ContactId, ContactPhase, PlatformContact, PlatformPointerButton::Left, PointerType,
 };
-use rfgui::view::viewport::Viewport;
 use winit::event::{DeviceId, Touch, TouchPhase};
 
 #[derive(Default)]
@@ -29,12 +28,13 @@ fn device_index<D: PartialEq>(
 }
 
 impl TouchDevices {
-    pub(crate) fn dispatch(
+    /// `None` for a finger that came down before the window had the focus.
+    pub(crate) fn contact(
         &mut self,
-        view: &mut Viewport,
         touch: Touch,
+        scale: f64,
         timestamp: rfgui::time::Instant,
-    ) {
+    ) -> Option<PlatformContact> {
         let phase = match touch.phase {
             TouchPhase::Started => ContactPhase::Down,
             TouchPhase::Moved => ContactPhase::Move,
@@ -43,33 +43,29 @@ impl TouchDevices {
         };
         // On Web winit exposes pointerId as both DeviceId and Touch::id.
         // Only the latter identifies a finger, the canvas has one surface.
-        let Some(device) = device_index(
+        let device = device_index(
             &mut self.0,
             touch.device_id,
             phase,
             cfg!(target_arch = "wasm32"),
-        ) else {
-            return;
-        };
-        let position =
-            view.physical_to_logical_point(touch.location.x as f32, touch.location.y as f32);
+        )?;
         let pressure = touch
             .force
             .map(|f| f.normalized() as f32)
             .filter(|p| p.is_finite())
             .unwrap_or(0.5);
-        view.dispatch_platform_contact(PlatformContact {
+        Some(PlatformContact {
             id: ContactId {
                 device: device as u64,
                 pointer_type: PointerType::Touch,
                 pointer_id: touch.id,
             },
             phase,
-            position,
+            position: touch.location.to_logical::<f32>(scale).into(),
             pressure,
             button: Left,
             timestamp,
-        });
+        })
     }
 }
 

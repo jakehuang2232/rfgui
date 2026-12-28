@@ -3,11 +3,14 @@
 //! Windows only returns once the drag is over, so the window stands still
 //! while it is outside. It comes back to the viewport as soon as the pointer
 //! is over the window again.
+use super::native::NativeWindow;
 use crate::drag_formats;
-use rfgui::platform::PlatformPointerEventKind;
-use rfgui::platform::{FileHandle, PendingDrag, PlatformDrag, PlatformPointerButton};
+use rfgui::host::WindowInput;
+use rfgui::platform::{
+    FileHandle, PendingDrag, PlatformDrag, PlatformPointerButton, PlatformPointerEvent,
+    PlatformPointerEventKind,
+};
 use rfgui::ui::{DragEffect, DragPayload};
-use rfgui::view::viewport::Viewport;
 use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
 use std::rc::Rc;
@@ -30,43 +33,33 @@ use windows::Win32::UI::Shell::SHCreateDataObject;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, WindowFromPoint};
 use windows_core::{BOOL, HRESULT, Result, implement, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
-
-thread_local! {
-    static CARRYING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether a window of this app waits for the end of its drag.
-pub(super) fn is_carrying() -> bool {
-    CARRYING.get()
-}
 
 /// Runs the drag to its end, or until it is back over the window.
-pub(super) fn run(window: &Window, viewport: &mut Viewport, drag: PendingDrag) {
-    let handle = window.window_handle().map(|handle| handle.as_raw());
+pub(super) fn run(native: &NativeWindow, drag: PendingDrag) {
+    let host = &native.host;
+    let report = |drag| host.push(WindowInput::OwnDrag(drag));
+    let handle = native.window.window_handle().map(|handle| handle.as_raw());
     let Ok(RawWindowHandle::Win32(handle)) = handle else {
-        viewport.dispatch_app_drag(PlatformDrag::Ended { effect: None });
-        return;
+        return report(PlatformDrag::Ended { effect: None });
     };
     let window = HWND(handle.hwnd.get() as _);
     let returned = Rc::new(Cell::new(None));
-    CARRYING.set(true);
     let result = carry(window, &drag, returned.clone());
-    CARRYING.set(false);
     let Some(back) = returned.get() else {
         let effect = result.unwrap_or_else(|error| {
             eprintln!("[warn] could not drag to another app: {error}");
             None
         });
-        viewport.dispatch_app_drag(PlatformDrag::Ended { effect });
-        return;
+        return report(PlatformDrag::Ended { effect });
     };
-    viewport.dispatch_app_drag(PlatformDrag::Returned);
-    let (x, y) = viewport.physical_to_logical_point(back.at.x as f32, back.at.y as f32);
-    viewport.dispatch_app_pointer(&super::mouse(PlatformPointerEventKind::Move { x, y }));
+    report(PlatformDrag::Returned);
+    let (x, y) = native.logical(back.at.x, back.at.y);
+    host.push(PlatformPointerEvent::mouse(
+        PlatformPointerEventKind::Move { x, y },
+    ));
     if back.released {
         let up = PlatformPointerEventKind::Up(PlatformPointerButton::Left);
-        viewport.dispatch_app_pointer(&super::mouse(up));
+        host.push(PlatformPointerEvent::mouse(up));
     } else {
         // winit had it since the press, and gives it up at the release.
         unsafe { SetCapture(window) };
