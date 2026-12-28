@@ -8,7 +8,7 @@ use crate::view::frame_graph::texture_resource::TextureResource;
 use crate::view::frame_graph::{
     GraphicsColorAttachmentOps, GraphicsPassBuilder, GraphicsPassMergePolicy,
 };
-use crate::view::render_pass::rect_pipeline::RectPipeline;
+use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::render_target::{
     DrawTarget, GraphicsPassContext as RenderPassContext,
     resolve_graphics_pass_scissor_to_target_physical,
@@ -199,7 +199,7 @@ pub(crate) enum PreparedRect {
 /// shared by every rectangle of a run that uses it.
 pub(crate) struct PreparedRectPipeline {
     /// May still be building; execute waits for it on first use.
-    pub(crate) pipeline: RectPipeline,
+    pub(crate) pipeline: BackgroundPipeline,
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) layout_key: u64,
     pub(crate) uses_gradient_stops: bool,
@@ -878,7 +878,7 @@ impl RunRect {
         stencil_class: RectStencilClass,
         shape: RectShaderShape,
         layout_key: u64,
-    ) -> (RectPipeline, wgpu::BindGroupLayout) {
+    ) -> (BackgroundPipeline, wgpu::BindGroupLayout) {
         let (format, sample_count) = (target.format, target.sample_count);
         with_draw_rect_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
@@ -1238,7 +1238,7 @@ pub(crate) struct RectInstance {
 }
 
 pub(crate) struct DrawRectResources {
-    pipeline: RectPipeline,
+    pipeline: BackgroundPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_format: wgpu::TextureFormat,
     pipeline_sample_count: u32,
@@ -1298,7 +1298,7 @@ fn create_draw_rect_resources(
 
     // Composing the shader and compiling the pipeline dominate a variant's
     // first use; the layouts above are cheap and prepare needs them now.
-    let pipeline = RectPipeline::request(device, move |device| {
+    let pipeline = BackgroundPipeline::request(device, move |device| {
         create_rect_pipeline(
             device,
             &pipeline_layout,

@@ -1,15 +1,19 @@
-//! Rect pipelines built off the render thread. A frame's prepare requests
-//! each new variant from resident workers, so the variants it needs compose
-//! and compile side by side; its execute waits for one only when it first
-//! draws with it. Each worker keeps its own naga_oil `Composer` (see
-//! `rect_shader`), which costs about as much to build as a variant does.
+//! Render pipelines built off the render thread by resident workers, so that
+//! several compile side by side. Recording waits for one only when it first
+//! draws with it.
+//!
+//! A frame's prepare requests each new rect variant here. Each worker keeps its
+//! own naga_oil `Composer` for them (see `rect_shader`), which costs about as
+//! much to build as a variant does. The text pipelines are requested as soon as
+//! a window has its device, as the first text would otherwise wait for them.
+//!
 //! On wasm32 or without background-workers a request builds in place.
 
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
-/// A rect pipeline that may still be building.
+/// A pipeline that may still be building.
 #[derive(Clone)]
-pub(crate) struct RectPipeline(Arc<Slot>);
+pub(crate) struct BackgroundPipeline(Arc<Slot>);
 
 struct Slot {
     pipeline: OnceLock<Result<wgpu::RenderPipeline, String>>,
@@ -33,7 +37,7 @@ impl Slot {
     }
 }
 
-impl RectPipeline {
+impl BackgroundPipeline {
     /// Builds the pipeline on a worker, or in place when none can start.
     #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
     pub(crate) fn request(
@@ -71,7 +75,7 @@ impl RectPipeline {
     pub(crate) fn get(&self) -> &wgpu::RenderPipeline {
         match self.wait() {
             Ok(pipeline) => pipeline,
-            Err(message) => panic!("build rect pipeline: {message}"),
+            Err(message) => panic!("build pipeline: {message}"),
         }
     }
 
@@ -136,7 +140,7 @@ mod workers {
         for index in 0..count {
             let receiver = receiver.clone();
             let spawned = std::thread::Builder::new()
-                .name(format!("rfgui-rect-pipeline-{index}"))
+                .name(format!("rfgui-pipeline-{index}"))
                 .spawn(move || {
                     loop {
                         // The lock is held only while waiting for a job.

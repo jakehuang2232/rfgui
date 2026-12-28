@@ -6,6 +6,7 @@ use crate::view::frame_graph::{
 use crate::view::viewport::Viewport;
 use wgpu::util::DeviceExt;
 
+mod background_pipeline;
 pub(crate) mod blur_module;
 pub(crate) mod buffer_bindings;
 pub(crate) mod clear_pass;
@@ -14,7 +15,6 @@ pub(crate) mod debug_overlay_pass;
 pub(crate) mod draw_rect_pass;
 pub(crate) mod present_surface_pass;
 pub(crate) mod rect_batch;
-mod rect_pipeline;
 mod rect_shader;
 pub(crate) mod render_target;
 pub(crate) mod shadow_module;

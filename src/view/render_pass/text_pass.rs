@@ -1,4 +1,5 @@
 use crate::view::render_pass::GraphicsCtx;
+use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::render_target::{
     DrawTarget, GraphicsPassContext as RenderPassContext,
     resolve_graphics_pass_scissor_to_target_physical,
@@ -561,7 +562,7 @@ struct TextResources {
     globals_layout: Option<wgpu::BindGroupLayout>,
     atlas_layout: Option<wgpu::BindGroupLayout>,
     sampler: Option<wgpu::Sampler>,
-    pipelines: FxHashMap<(TextRendererKey, AtlasKind), wgpu::RenderPipeline>,
+    pipelines: FxHashMap<(TextRendererKey, AtlasKind), BackgroundPipeline>,
     raster_cache: FxHashMap<TextRasterKey, CachedRasterImage>,
     persistent_atlases: FxHashMap<AtlasKind, PersistentAtlas>,
     /// Cross-frame instance cache keyed by glyph content (raster keys,
@@ -765,7 +766,9 @@ impl PreparedTexts {
                         (Some(&glyphs.vertex_buffer), instances, own.or(persistent))
                     }
                 };
+                // Waits here, on first use, for a pipeline still building.
                 let pipeline = resources.pipelines.get(&(self.renderer_key, draw.kind));
+                let pipeline = pipeline.and_then(BackgroundPipeline::try_get);
                 let (Some(buffer), Some(atlas), Some(pipeline)) = (buffer, atlas, pipeline) else {
                     complete = false;
                     continue;
@@ -1657,66 +1660,13 @@ impl TextResources {
         }
         let globals_layout = self.globals_layout.as_ref().expect("globals layout");
         let atlas_layout = self.atlas_layout.as_ref().expect("atlas layout");
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Text Pipeline Layout"),
             bind_group_layouts: &[Some(globals_layout), Some(atlas_layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Text Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shader/text.wgsl").into()),
-        });
-        let fragment_entry = match kind {
-            AtlasKind::Mask => "fs_mask",
-            AtlasKind::Color => "fs_color",
-        };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Text Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(text_glyph_vertex_layout())],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fragment_entry),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: key.format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: key.stencil_enabled.then_some(text_depth_stencil_state()),
-            multisample: wgpu::MultisampleState {
-                count: key.sample_count,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
+        let pipeline = BackgroundPipeline::request(device, move |device| {
+            create_text_pipeline(device, &layout, key, kind)
         });
         self.pipelines.insert((key, kind), pipeline);
     }
@@ -1802,6 +1752,70 @@ fn text_depth_stencil_state() -> wgpu::DepthStencilState {
         },
         bias: Default::default(),
     }
+}
+
+fn create_text_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    key: TextRendererKey,
+    kind: AtlasKind,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Text Shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("../../shader/text.wgsl").into()),
+    });
+    let fragment_entry = match kind {
+        AtlasKind::Mask => "fs_mask",
+        AtlasKind::Color => "fs_color",
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Text Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(text_glyph_vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fragment_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: key.format,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: key.stencil_enabled.then_some(text_depth_stencil_state()),
+        multisample: wgpu::MultisampleState {
+            count: key.sample_count,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 pub(crate) fn prewarm_text_pipeline_for_scope(
