@@ -1,8 +1,9 @@
-//! Host for Windows, Linux and BSD, based on winit. Each window owns a separate App, viewport and input state.
+//! Host for Linux and BSD, based on winit. Each window owns a separate App, viewport and input state.
 //! The event loop routes by window ID and services all timer queues together.
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use crate::edges::{self, Edge};
 use crate::instance;
 use crate::winit_key_map::winit_modifiers_to_rf;
 use crate::{NativeConfig, RunConfig};
@@ -20,24 +21,13 @@ use winit::window::{ResizeDirection, Window};
 #[cfg(feature = "accessibility")]
 mod accessibility;
 mod config;
-mod dialog;
-#[cfg(windows)]
-mod drag;
-#[cfg(windows)]
-mod drop;
-#[cfg(windows)]
-mod menu;
 mod native;
 mod open;
 mod platform;
-#[cfg(not(windows))]
 mod pointer;
 mod screens;
 mod settings;
 mod windows;
-#[cfg(windows)]
-pub use config::{Backdrop, Corners, WindowConfigWindows};
-#[cfg(not(windows))]
 pub use config::{WindowConfigUnix, X11WindowType};
 use native::{NativeWindow, Shared};
 pub use platform::WinitPlatform;
@@ -97,9 +87,6 @@ struct Runner {
     /// The edge under the cursor, which then belongs to no element.
     edge: Option<ResizeDirection>,
     touch: crate::winit_touch::TouchDevices,
-    #[cfg(windows)]
-    _drops: Option<drop::DropTarget>,
-    #[cfg(not(windows))]
     files: crate::winit_files::FileDrag,
 }
 
@@ -141,9 +128,6 @@ impl Runner {
         // winit does not ask for the first frame.
         host.request_redraw();
         Ok(Self {
-            #[cfg(windows)]
-            _drops: drop::DropTarget::new(&native),
-            #[cfg(not(windows))]
             files: Default::default(),
             native,
             decorations: config.decorations,
@@ -177,19 +161,12 @@ impl Runner {
     }
 
     /// Another window takes the input from here on, or gives it back. The host
-    /// has told the viewport.
+    /// has told the viewport, and `WindowGroup::keep_from` drops the events.
     fn set_blocked(&mut self, blocked: bool) {
         self.blocked = blocked;
         if blocked {
             self.touch = Default::default();
             self.cursor_in_window = false;
-        }
-        // Windows then keeps input from the window, title bar included.
-        // Elsewhere `WindowGroup::keep_from` does what it can.
-        #[cfg(windows)]
-        {
-            use winit::platform::windows::WindowExtWindows;
-            self.native.window.set_enable(!blocked);
         }
     }
 
@@ -211,11 +188,8 @@ impl Runner {
                 let edge = (!fills && !self.has_pressed_button())
                     .then(|| {
                         let size = (size.width.into(), size.height.into());
-                        crate::winit_edges::at(
-                            (position.x, position.y),
-                            size,
-                            window.scale_factor(),
-                        )
+                        let at = (position.x, position.y);
+                        edges::at(at, size, window.scale_factor()).map(resize_direction)
                     })
                     .flatten();
                 let before = std::mem::replace(&mut self.edge, edge);
@@ -336,10 +310,7 @@ impl Runner {
             WindowEvent::Moved(corner) => self.native.moved(corner),
             WindowEvent::Occluded(occluded) => self.native.set_occluded(occluded),
             WindowEvent::ThemeChanged(theme) => self.native.theme_changed(theme),
-            #[cfg(not(windows))]
             other => self.files.event(&other),
-            #[cfg(windows)]
-            _ => {}
         }
         if may_change_mode {
             let mode = crate::winit_window::mode(&self.native.window);
@@ -391,7 +362,6 @@ impl Runner {
 
     /// Report the files over the window, where the pointer is now. Returns
     /// whether to look again soon, because nothing reports how they move.
-    #[cfg(not(windows))]
     fn update_incoming_drag(&mut self) -> bool {
         if !self.files.has_news() {
             return false;
@@ -420,6 +390,19 @@ impl Runner {
         self.native.host.resume();
         self.push(AppEvent::HostFocus(self.native.window.has_focus()));
         self.native.request_frame();
+    }
+}
+
+fn resize_direction(edge: Edge) -> ResizeDirection {
+    match edge {
+        Edge::Top => ResizeDirection::North,
+        Edge::Bottom => ResizeDirection::South,
+        Edge::Left => ResizeDirection::West,
+        Edge::Right => ResizeDirection::East,
+        Edge::TopLeft => ResizeDirection::NorthWest,
+        Edge::TopRight => ResizeDirection::NorthEast,
+        Edge::BottomLeft => ResizeDirection::SouthWest,
+        Edge::BottomRight => ResizeDirection::SouthEast,
     }
 }
 

@@ -13,6 +13,8 @@ mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod utf16;
+#[cfg(target_os = "macos")]
 use {
     config::{DockWindow, RunConfig},
     macos::WindowConfigMacOS as NativeConfig,

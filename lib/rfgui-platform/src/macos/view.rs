@@ -2,10 +2,11 @@
 //! implements the text input protocol for input methods.
 use super::clipboard;
 use super::drag;
-use super::ime::{KeyOutcome, KeyTurn, utf8_range};
+use super::ime::{KeyOutcome, KeyTurn};
 use super::keys;
 use super::menu;
 use super::screens;
+use crate::utf16::utf8_range;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{

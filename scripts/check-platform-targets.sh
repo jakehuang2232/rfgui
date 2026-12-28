@@ -12,7 +12,7 @@ cargo check --locked -p rfgui-platform --lib -p examples --bin 00_hello_world \
   --target x86_64-pc-windows-msvc --target wasm32-unknown-unknown
 cargo check --locked -p rfgui-platform --lib -p examples --bin 00_hello_world
 
-# macOS talks to AppKit directly, and a browser has its own clipboard.
+# macOS and Windows have windows of their own, and a browser its own clipboard.
 forbid() {
   local target=$1 names=$2
   shift 2
@@ -24,6 +24,7 @@ forbid() {
   fi
 }
 forbid aarch64-apple-darwin 'winit|arboard|accesskit_winit' -p examples --features accessibility
+forbid x86_64-pc-windows-msvc 'winit|accesskit_winit' -p examples --features accessibility
 forbid wasm32-unknown-unknown arboard -p examples
 
 # Exercise the consumer edge too. An implicit rfgui/default in components

@@ -5,7 +5,7 @@ edition = "2024"
 description = "Windows, macOS, Linux and browser hosts for RFGUI"
 license = "MIT"
 repository = "https://github.com/jakehuang2232/rfgui"
-keywords = ["gui", "window", "winit", "appkit", "wasm"]
+keywords = ["gui", "window", "appkit", "win32", "wasm"]
 categories = ["gui"]
 
 [features]
@@ -17,19 +17,25 @@ desktop-clipboard = ["dep:arboard"]
 # have them.
 file-dialogs = ["dep:rfd"]
 # Screen reader support in native windows.
-accessibility = ["dep:accesskit", "dep:accesskit_macos", "dep:accesskit_winit"]
+accessibility = [
+    "dep:accesskit",
+    "dep:accesskit_macos",
+    "dep:accesskit_windows",
+    "dep:accesskit_winit",
+]
 # Frame measurements controlled by RFGUI_WINDOW_PERF_* variables.
 renderer-perf = ["rfgui/renderer-perf"]
 
 [dependencies]
 rfgui = { version = "0.2.0-beta.1", path = "../..", default-features = false }
+raw-window-handle = "0.6"
 smol_str = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 accesskit = { version = "0.25.2", optional = true }
 pollster = "0.4.0"
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 winit = "0.30.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -40,17 +46,17 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
-raw-window-handle = "0.6"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-accesskit_winit = { version = "0.34.3", optional = true }
 arboard = { version = "3.6.1", optional = true }
 rfd = { version = "0.17", optional = true, default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(windows)'.dependencies]
-# Dragging to other apps needs COM objects, which `windows-sys` has not.
+accesskit_windows = { version = "0.35.3", optional = true }
+# Some features need COM objects, which `windows-sys` has not.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -59,7 +65,11 @@ windows = { version = "0.62", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
@@ -81,6 +91,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+accesskit_winit = { version = "0.34.3", optional = true }
 x11-dl = "2.21"
 
 # Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
@@ -91,7 +102,6 @@ fontique = { version = "0.12", optional = true, default-features = false, featur
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
-raw-window-handle = "0.6"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3.85", features = [
@@ -138,8 +148,8 @@ rfgui = { path = "../..", default-features = false, features = ["renderer-test-s
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 accesskit_consumer = "0.39.3"
 
-# The winit input translation has no user on macOS, but its tests run there.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The winit input translation has no user there, but its tests run.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
 winit = "0.30.13"
 
 # AppKit only accepts views and windows on the main thread, and the standard

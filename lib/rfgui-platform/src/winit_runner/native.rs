@@ -1,11 +1,9 @@
 //! One native window, which its platform and the event loop share.
 use super::settings;
 use crate::NativeConfig;
-use crate::winit_screens::Plane;
+use crate::screen_plane::Plane;
 use rfgui::app::{App, AppEvent, WindowTheme};
 use rfgui::host::WindowHost;
-#[cfg(windows)]
-use rfgui::platform::PendingDrag;
 use rfgui::platform::{AssetLoader, PlatformInfo, WindowCommand};
 use rfgui::style::Cursor;
 use std::cell::{Cell, RefCell};
@@ -27,8 +25,6 @@ pub(super) enum Request {
     AskToClose(Rc<WindowHost>),
     /// Close every window, or none.
     Quit { restart: bool },
-    #[cfg(windows)]
-    Drag(Rc<WindowHost>, PendingDrag),
 }
 
 /// What all windows of an event loop have in common.
@@ -97,9 +93,7 @@ impl NativeWindow {
         })
     }
 
-    /// Have the system ask for the frame that the window needs. Windows does
-    /// that even while the user resizes the window, when the event loop stands
-    /// still.
+    /// Have the system ask for the frame that the window needs.
     pub(super) fn request_frame(&self) {
         if self.host.needs_frame() {
             self.window.request_redraw();
@@ -110,9 +104,6 @@ impl NativeWindow {
     pub(super) fn focused(&self) {
         settings::refresh(&self.info, self.waker(), false);
         self.look_at_screens();
-        // The answer of Windows is there already.
-        #[cfg(windows)]
-        self.host.request_redraw();
     }
 
     pub(super) fn theme_changed(&self, theme: Theme) {
@@ -137,14 +128,6 @@ impl NativeWindow {
         self.look_at_screens();
         let (x, y) = self.plane.borrow().to_logical((corner.x, corner.y));
         self.host.push(AppEvent::Moved { x, y });
-    }
-
-    /// A position in the window, from physical pixels.
-    #[cfg(windows)]
-    pub(super) fn logical(&self, x: i32, y: i32) -> (f32, f32) {
-        PhysicalPosition::new(x, y)
-            .to_logical::<f32>(self.window.scale_factor())
-            .into()
     }
 
     pub(super) fn is_hidden(&self) -> bool {

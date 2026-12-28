@@ -2,11 +2,9 @@
 use super::native::{NativeWindow, Request};
 use rfgui::app::{App, AppConfig, WindowRef};
 use rfgui::platform::{
-    AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, NullClipboard, OpenTarget,
-    Platform, PlatformInfo, WindowCommand,
+    AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget, Platform,
+    PlatformInfo, WindowCommand,
 };
-#[cfg(windows)]
-use rfgui::platform::{ContextMenuRequest, PendingDrag};
 use rfgui::style::Cursor;
 use rfgui::ui::DefaultShortcut;
 use std::rc::Rc;
@@ -28,8 +26,7 @@ impl WinitPlatform {
     pub fn open_window(
         &mut self,
         app: impl App + 'static,
-        #[cfg(windows)] config: super::WindowConfigWindows,
-        #[cfg(not(windows))] config: super::WindowConfigUnix,
+        config: super::WindowConfigUnix,
     ) -> WindowRef {
         let (window, app) = WindowRef::link(app);
         self.request_open(Box::new(app), config);
@@ -55,7 +52,7 @@ impl WinitPlatform {
                 native.waker(),
             ),
             native,
-            clipboard: clipboard(),
+            clipboard: crate::system_clipboard::open(),
         }
     }
 
@@ -63,15 +60,6 @@ impl WinitPlatform {
     pub(super) fn process_event(&mut self, event: &winit::event::WindowEvent) {
         self.accessibility.process_event(&self.native.window, event);
     }
-}
-
-/// Falls back to memory where the system has none, as on headless machines.
-fn clipboard() -> Box<dyn Clipboard> {
-    #[cfg(feature = "desktop-clipboard")]
-    if let Some(host) = crate::desktop_backend::ArboardClipboard::new() {
-        return Box::new(host);
-    }
-    Box::new(NullClipboard::default())
 }
 
 impl Platform for WinitPlatform {
@@ -121,19 +109,7 @@ impl Platform for WinitPlatform {
     }
 
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {
-        super::dialog::show(&self.native.window, dialog, reply);
-    }
-
-    #[cfg(windows)]
-    fn show_context_menu(&mut self, menu: &ContextMenuRequest) -> bool {
-        super::menu::show(&self.native, menu)
-    }
-
-    #[cfg(windows)]
-    fn start_drag(&mut self, drag: PendingDrag) -> bool {
-        let host = self.native.host.clone();
-        self.native.shared.request(Request::Drag(host, drag));
-        true
+        crate::file_dialog::show(self.native.window.clone(), dialog, reply);
     }
 
     fn apply_ime(&mut self, command: ImeCommand) {

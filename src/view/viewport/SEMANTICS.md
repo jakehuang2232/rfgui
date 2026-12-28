@@ -78,7 +78,7 @@ cargo test --locked -p rfgui --lib viewport::semantics -- --test-threads=1
 cargo test --locked -p rfgui-components --test semantics -- --test-threads=1
 cargo test --locked -p rfgui-platform --features accessibility
 cargo run --locked -p examples --features accessibility --example focus_navigation
-# Windows or Linux
+# Linux
 cargo run --locked -p examples --features accessibility,renderer-perf --example multi_window -- --verify-routing
 cargo test --locked --release -p rfgui --lib semantic_tree_scale -- --ignored --nocapture --test-threads=1
 ```

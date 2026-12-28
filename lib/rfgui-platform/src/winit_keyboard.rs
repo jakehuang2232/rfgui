@@ -11,14 +11,14 @@ pub(crate) fn input(event: KeyEvent, mods: Modifiers, is_composing: bool) -> Win
     // Keep the raw text available to App::on_event. Only derive typing
     // from Ctrl+Alt when the selected keyboard layout changed the glyph.
     let text = event.text.as_deref().filter(|text| !text.is_empty());
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     let alt_graph = mods.ctrl()
         && mods.alt()
         && text.is_some_and(|value| {
             use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
             distinct_layout_text(value, event.key_without_modifiers().to_text())
         });
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(not(target_os = "linux"))]
     let alt_graph = false;
     let event = PlatformKeyEvent {
         key: physical_key_to_rf(&event.physical_key),
@@ -64,7 +64,7 @@ fn apple_keyboard() -> bool {
     }
 }
 
-#[cfg(any(test, target_os = "windows", target_os = "linux"))]
+#[cfg(any(test, target_os = "linux"))]
 fn distinct_layout_text(text: &str, base: Option<&str>) -> bool {
     base.is_some_and(|plain| !plain.eq_ignore_ascii_case(text))
 }

@@ -61,7 +61,7 @@ impl App for Counter {
 
 #[cfg(all(
     feature = "renderer-perf",
-    not(any(target_os = "macos", target_arch = "wasm32"))
+    not(any(windows, target_os = "macos", target_arch = "wasm32"))
 ))]
 #[path = "multi_window/verify.rs"]
 mod verify;
@@ -83,9 +83,9 @@ fn main() {
     });
     if let Some(mode) = std::env::args().find(|arg| arg == "--verify" || arg == "--verify-routing")
     {
-        #[cfg(all(feature = "renderer-perf", not(target_os = "macos")))]
+        #[cfg(all(feature = "renderer-perf", not(any(windows, target_os = "macos"))))]
         return verify::run(apps, shutdowns, mode == "--verify-routing");
-        #[cfg(any(target_os = "macos", not(feature = "renderer-perf")))]
+        #[cfg(any(windows, target_os = "macos", not(feature = "renderer-perf")))]
         panic!("{mode} requires a winit window and --features renderer-perf");
     }
     examples::register_fonts();

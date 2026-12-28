@@ -2,8 +2,8 @@
 //!
 //! The engine stays free of window systems. This crate translates native
 //! events into the engine's input types and carries out its platform requests.
-//! macOS talks to AppKit directly. Windows, Linux, BSD and browsers go through
-//! winit.
+//! macOS talks to AppKit and Windows to Win32 directly. Linux, BSD and browsers
+//! go through winit.
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 compile_error!("rfgui-platform has no mobile host yet");
@@ -20,12 +20,19 @@ mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(windows)]
+mod win32;
+
 #[cfg(all(
     feature = "desktop-clipboard",
     not(any(target_os = "macos", target_arch = "wasm32"))
 ))]
 pub mod desktop_backend;
 #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+mod file_dialog;
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+mod system_clipboard;
+#[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
 pub mod winit_runner;
 
 #[cfg(target_arch = "wasm32")]
@@ -33,35 +40,44 @@ pub mod web_backend;
 #[cfg(target_arch = "wasm32")]
 pub mod web_runner;
 
-// The tests of these also run on macOS, where no window uses them.
+// These need no window, so their tests run on every system.
 #[cfg(any(test, windows))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod drag_formats;
+#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod edges;
 #[cfg(any(test, not(any(windows, target_os = "macos", target_arch = "wasm32"))))]
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod linux_settings;
 #[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-mod winit_edges;
+mod screen_plane;
+#[cfg(any(test, windows, target_os = "macos"))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod utf16;
+#[cfg(any(test, windows))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod win32_composition;
+#[cfg(any(test, windows))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod win32_keys;
 #[cfg(any(test, not(any(windows, target_os = "macos", target_arch = "wasm32"))))]
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod winit_files;
-#[cfg(any(test, not(target_os = "macos")))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod winit_ime;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
 pub mod winit_key_map;
-#[cfg(any(test, not(target_os = "macos")))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 mod winit_keyboard;
-#[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-mod winit_screens;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
 mod winit_touch;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
 mod winit_wheel;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod winit_window;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,17 +94,15 @@ pub use macos::{
 pub use web_backend::{PlatformWeb, WindowConfigWeb};
 #[cfg(target_arch = "wasm32")]
 pub use web_runner::run;
+#[cfg(windows)]
+pub(crate) use win32::WindowConfigWindows as NativeConfig;
+#[cfg(windows)]
+pub use win32::{
+    Backdrop, Corners, PlatformWindows, WindowConfigWindows, run, run_windows, run_with,
+};
 #[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
 pub(crate) use winit_runner::WindowConfigUnix as NativeConfig;
-#[cfg(target_os = "windows")]
-pub(crate) use winit_runner::WindowConfigWindows as NativeConfig;
-#[cfg(target_os = "windows")]
-pub use winit_runner::WinitPlatform as PlatformWindows;
 #[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
-pub use winit_runner::WinitPlatform as PlatformUnix;
-#[cfg(target_os = "windows")]
-pub use winit_runner::{Backdrop, Corners, WindowConfigWindows};
-#[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
-pub use winit_runner::{WindowConfigUnix, X11WindowType};
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-pub use winit_runner::{run, run_windows, run_with};
+pub use winit_runner::{
+    WindowConfigUnix, WinitPlatform as PlatformUnix, X11WindowType, run, run_windows, run_with,
+};

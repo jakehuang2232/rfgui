@@ -4,16 +4,8 @@ use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Fullscreen, Icon, Window, WindowAttributes, WindowButtons, WindowLevel};
 
-#[cfg(windows)]
-#[path = "config/windows.rs"]
-mod system;
-#[cfg(not(windows))]
-#[path = "config/unix.rs"]
-mod system;
-#[cfg(windows)]
-pub use system::{Backdrop, Corners, WindowConfigWindows};
-#[cfg(not(windows))]
-pub use system::{WindowConfigUnix, X11WindowType};
+mod unix;
+pub use unix::{WindowConfigUnix, X11WindowType};
 
 pub(super) fn attributes(
     event_loop: &ActiveEventLoop,
@@ -52,7 +44,7 @@ pub(super) fn attributes(
     } else if let Some(place) = owner.and_then(|owner| centered(app, owner)) {
         attributes = attributes.with_position(place);
     }
-    system::extend(attributes, config, owner)
+    unix::extend(attributes, config, owner)
 }
 
 /// `None` on Wayland, which decides itself.
@@ -61,7 +53,7 @@ fn centered(app: &AppConfig, owner: &Window) -> Option<PhysicalPosition<i32>> {
     let outer = owner.outer_size();
     let (width, height) = app.initial_size;
     let own = LogicalSize::new(width, height).to_physical::<u32>(owner.scale_factor());
-    let area = crate::winit_screens::Area {
+    let area = crate::screen_plane::Area {
         x: corner.x,
         y: corner.y,
         width: outer.width,

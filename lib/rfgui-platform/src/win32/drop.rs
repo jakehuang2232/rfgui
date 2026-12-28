@@ -1,10 +1,7 @@
-//! Takes what is dragged here from other apps on Windows. winit only tells
-//! about files, so this stands in for it.
-//!
-//! Windows calls in from outside of winit, so the news goes straight to the
-//! window, and its answer straight back.
+//! Takes what is dragged here from other apps.
+use super::app;
 use super::drag;
-use super::native::NativeWindow;
+use super::window::NativeWindow;
 use crate::drag_formats;
 use rfgui::host::WindowInput;
 use rfgui::platform::{FileHandle, ImageData, PlatformIncomingDrag};
@@ -21,61 +18,45 @@ use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
     CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK,
-    DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize,
-    RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop,
+    ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows_core::{Ref, Result, implement, w};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// From `oleidl.h`, which the bindings leave out.
 const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
 
 /// Registered for as long as it lives.
-pub(super) struct DropTarget {
-    handle: HWND,
-    // The registration has to go before the window does.
-    _native: Rc<NativeWindow>,
-}
+pub(super) struct DropTarget(HWND);
 
 impl DropTarget {
-    pub(super) fn new(native: &Rc<NativeWindow>) -> Option<Self> {
-        let RawWindowHandle::Win32(handle) = native.window.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        let handle = HWND(handle.hwnd.get() as _);
+    pub(super) fn new(window: HWND) -> Option<Self> {
         let target: IDropTarget = Target {
-            window: handle,
-            native: native.clone(),
+            window,
             drag: RefCell::new(None),
         }
         .into();
-        // SAFETY: the window is alive and belongs to this thread. Drags that
-        // start here need OLE as well.
-        let registered =
-            unsafe { OleInitialize(None).and_then(|()| RegisterDragDrop(handle, &target)) };
-        if let Err(error) = registered {
+        // SAFETY: the window is alive and belongs to this thread, where the
+        // message loop has set up OLE.
+        if let Err(error) = unsafe { RegisterDragDrop(window, &target) } {
             eprintln!("[warn] the window takes nothing from other apps: {error}");
             return None;
         }
-        Some(Self {
-            handle,
-            _native: native.clone(),
-        })
+        Some(Self(window))
     }
 }
 
 impl Drop for DropTarget {
     fn drop(&mut self) {
-        // SAFETY: the window is still alive, because this holds on to it.
-        let _ = unsafe { RevokeDragDrop(self.handle) };
+        // SAFETY: a window that is gone only makes the call fail.
+        let _ = unsafe { RevokeDragDrop(self.0) };
     }
 }
 
 #[implement(IDropTarget)]
 struct Target {
     window: HWND,
-    native: Rc<NativeWindow>,
     drag: RefCell<Option<Drag>>,
 }
 
@@ -86,9 +67,21 @@ struct Drag {
 }
 
 impl Target {
+    /// `None` once it is gone, or while a dialog takes its input.
+    fn window(&self) -> Option<Rc<NativeWindow>> {
+        NativeWindow::find(self.window).filter(|window| window.host().dialog_over().is_none())
+    }
+
     fn report(&self, drag: PlatformIncomingDrag) {
-        self.native.host.push(WindowInput::IncomingDrag(drag));
-        self.native.shared.wake();
+        if let Some(window) = self.window() {
+            window.push(WindowInput::IncomingDrag(drag));
+        }
+        // Another app runs the drag, and our loop may not know of the news.
+        app::wake();
+    }
+
+    fn logical(&self, at: POINT) -> (f32, f32) {
+        self.window().map_or((0., 0.), |window| window.logical(at))
     }
 
     /// Report the place if it is a new one, and answer with what a drop does.
@@ -110,14 +103,14 @@ impl Target {
             }
         };
         if let Some(data) = news {
-            let position = self.native.logical(place.0.x, place.0.y);
+            let position = self.logical(place.0);
             self.report(PlatformIncomingDrag::Over { position, data });
         }
         *effect = self.answer(allowed);
     }
 
     fn answer(&self, allowed: DROPEFFECT) -> DROPEFFECT {
-        let effect = match self.native.host.drop_effect() {
+        let effect = match self.window().and_then(|window| window.host().drop_effect()) {
             None | Some(DragEffect::None) => DROPEFFECT_NONE,
             Some(DragEffect::Copy | DragEffect::All) => DROPEFFECT_COPY,
             Some(DragEffect::Move) => DROPEFFECT_MOVE,
@@ -198,7 +191,7 @@ impl IDropTarget_Impl for Target_Impl {
         // The other app may be gone by the time an element looks.
         drag.data.items();
         let at = self.place(at);
-        let (position, data) = (self.native.logical(at.x, at.y), drag.data);
+        let (position, data) = (self.logical(at), drag.data);
         self.report(PlatformIncomingDrag::Drop { position, data });
         *effect = self.answer(*effect);
         Ok(())

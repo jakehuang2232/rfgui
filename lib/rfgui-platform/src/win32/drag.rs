@@ -1,15 +1,11 @@
 //! Drags that leave the window for other apps.
 //!
-//! Windows only returns once the drag is over, so the window stands still
-//! while it is outside. It comes back to the viewport as soon as the pointer
-//! is over the window again.
-use super::native::NativeWindow;
+//! Windows only returns once the drag is over. It comes back to the viewport as
+//! soon as the pointer is over the window again.
+use super::window::NativeWindow;
 use crate::drag_formats;
 use rfgui::host::WindowInput;
-use rfgui::platform::{
-    FileHandle, PendingDrag, PlatformDrag, PlatformPointerButton, PlatformPointerEvent,
-    PlatformPointerEventKind,
-};
+use rfgui::platform::{FileHandle, PendingDrag, PlatformDrag};
 use rfgui::ui::{DragEffect, DragPayload};
 use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
@@ -28,23 +24,18 @@ use windows::Win32::System::Ole::{
     DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
 use windows::Win32::UI::Shell::SHCreateDataObject;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, WindowFromPoint};
 use windows_core::{BOOL, HRESULT, Result, implement, w};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// Runs the drag to its end, or until it is back over the window.
-pub(super) fn run(native: &NativeWindow, drag: PendingDrag) {
-    let host = &native.host;
-    let report = |drag| host.push(WindowInput::OwnDrag(drag));
-    let handle = native.window.window_handle().map(|handle| handle.as_raw());
-    let Ok(RawWindowHandle::Win32(handle)) = handle else {
-        return report(PlatformDrag::Ended { effect: None });
-    };
-    let window = HWND(handle.hwnd.get() as _);
+pub(super) fn run(window: &NativeWindow, drag: PendingDrag) {
+    let report = |drag| window.push(WindowInput::OwnDrag(drag));
+    // The host has given up the press, and Windows takes the mouse now.
+    window.lend_mouse();
     let returned = Rc::new(Cell::new(None));
-    let result = carry(window, &drag, returned.clone());
+    let result = carry(window.native(), &drag, returned.clone());
+    window.keyboard_is_back();
     let Some(back) = returned.get() else {
         let effect = result.unwrap_or_else(|error| {
             eprintln!("[warn] could not drag to another app: {error}");
@@ -53,17 +44,7 @@ pub(super) fn run(native: &NativeWindow, drag: PendingDrag) {
         return report(PlatformDrag::Ended { effect });
     };
     report(PlatformDrag::Returned);
-    let (x, y) = native.logical(back.at.x, back.at.y);
-    host.push(PlatformPointerEvent::mouse(
-        PlatformPointerEventKind::Move { x, y },
-    ));
-    if back.released {
-        let up = PlatformPointerEventKind::Up(PlatformPointerButton::Left);
-        host.push(PlatformPointerEvent::mouse(up));
-    } else {
-        // winit had it since the press, and gives it up at the release.
-        unsafe { SetCapture(window) };
-    }
+    window.mouse_is_back(back.at, back.released);
 }
 
 /// Where the drag came back over the window, in physical pixels.
@@ -78,7 +59,7 @@ fn carry(
     drag: &PendingDrag,
     returned: Rc<Cell<Option<Return>>>,
 ) -> Result<Option<DragEffect>> {
-    // SAFETY: the drop target has set up OLE on this thread, and the data and
+    // SAFETY: the message loop has set up OLE on this thread, and the data and
     // the source live until the call returns.
     unsafe {
         let data: IDataObject = SHCreateDataObject(None, None, None)?;

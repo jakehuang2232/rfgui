@@ -1,12 +1,16 @@
 //! Open and save dialogs, on a thread of their own since they wait.
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use rfgui::platform::{FileDialog, FileDialogReply};
-use std::sync::Arc;
-use winit::window::Window;
 
+/// `window` lives until the dialog is closed, because that belongs to it.
 #[cfg(feature = "file-dialogs")]
-pub(super) fn show(window: &Arc<Window>, dialog: FileDialog, reply: FileDialogReply) {
+pub(crate) fn show(
+    window: impl HasWindowHandle + HasDisplayHandle + Send + 'static,
+    dialog: FileDialog,
+    reply: FileDialogReply,
+) {
     use rfgui::platform::FileDialogKind;
-    let mut native = rfd::FileDialog::new().set_parent(window);
+    let mut native = rfd::FileDialog::new().set_parent(&window);
     if let Some(title) = dialog.title {
         native = native.set_title(title);
     }
@@ -16,8 +20,7 @@ pub(super) fn show(window: &Arc<Window>, dialog: FileDialog, reply: FileDialogRe
     for filter in dialog.filters {
         native = native.add_filter(filter.name, &filter.extensions);
     }
-    // The dialog belongs to the window, so it must not outlive it.
-    let (window, reply) = (window.clone(), reply.into_path_sender());
+    let reply = reply.into_path_sender();
     let worker = std::thread::Builder::new().spawn(move || {
         let one = |path: Option<_>| path.into_iter().collect();
         reply.send(match dialog.kind {
@@ -34,7 +37,11 @@ pub(super) fn show(window: &Arc<Window>, dialog: FileDialog, reply: FileDialogRe
 }
 
 #[cfg(not(feature = "file-dialogs"))]
-pub(super) fn show(_: &Arc<Window>, _: FileDialog, reply: FileDialogReply) {
+pub(crate) fn show(
+    _: impl HasWindowHandle + HasDisplayHandle + Send + 'static,
+    _: FileDialog,
+    reply: FileDialogReply,
+) {
     eprintln!("[warn] file dialogs need the `file-dialogs` feature of rfgui-platform");
     reply.send(Vec::new());
 }

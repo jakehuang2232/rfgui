@@ -142,13 +142,6 @@ impl WindowGroup {
                         return;
                     }
                 },
-                #[cfg(windows)]
-                Request::Drag(host, drag) => {
-                    let runner = self.windows.get(&host).and_then(|id| self.live.get(&id));
-                    if let Some(runner) = runner {
-                        super::drag::run(&runner.native, drag);
-                    }
-                }
             }
         }
     }
@@ -322,22 +315,11 @@ impl ApplicationHandler for WindowGroup {
         }
     }
 
-    // An open menu keeps winit from getting to `about_to_wait`.
-    #[cfg(windows)]
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: ()) {
-        if super::menu::is_open() {
-            self.about_to_wait(event_loop);
-        }
-    }
-
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.suspended {
             return;
         }
         self.windows.run_timers();
-        #[cfg(windows)]
-        let look_soon = false;
-        #[cfg(not(windows))]
         let look_soon = (self.live.values_mut())
             .fold(false, |soon, runner| runner.update_incoming_drag() | soon);
         // Before the check for the last window, which may have asked for another.

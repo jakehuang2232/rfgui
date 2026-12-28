@@ -1,5 +1,5 @@
 //! The screens of the system, as winit lists them.
-use crate::winit_screens::{Area, Plane};
+use crate::screen_plane::{Area, Plane};
 use rfgui::platform::Screen;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::MonitorHandle;
@@ -15,30 +15,7 @@ fn area(monitor: &MonitorHandle) -> Area {
     }
 }
 
-/// Without the task bar.
-#[cfg(windows)]
-pub(super) fn work_area(monitor: &MonitorHandle) -> Area {
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
-    use winit::platform::windows::MonitorHandleExtWindows;
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the structure tells its size.
-    if unsafe { GetMonitorInfoW(monitor.hmonitor() as _, &mut info) } == 0 {
-        return area(monitor);
-    }
-    let work = info.rcWork;
-    Area {
-        x: work.left,
-        y: work.top,
-        width: (work.right - work.left) as u32,
-        height: (work.bottom - work.top) as u32,
-    }
-}
-
 /// winit does not tell what panels and docks take.
-#[cfg(not(windows))]
 pub(super) fn work_area(monitor: &MonitorHandle) -> Area {
     area(monitor)
 }

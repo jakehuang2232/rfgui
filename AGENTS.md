@@ -8,7 +8,7 @@
 
 - `Platform` trait 定義在 `rfgui`，實作住 `lib/rfgui-platform` 或下游 consumer crate。依賴方向是 App → platform → core
 - 換一個視窗系統就要重寫的部分放 platform，收到事實後怎麼反應放 core
-- macOS 直接使用 AppKit，Windows、Linux、BSD 與瀏覽器使用 winit。macOS 的正式依賴不可含 winit
+- macOS 直接使用 AppKit，Windows 直接使用 Win32，Linux、BSD 與瀏覽器使用 winit。macOS 與 Windows 的正式依賴不可含 winit
 - 寫新 code 前先驗要加的 dep 不污染 rfgui/Cargo.toml
 - 意圖：rfgui 可嵌進任何 host（非 winit event loop、embedded、headless、其他 framework）而不拖入無關依賴
 

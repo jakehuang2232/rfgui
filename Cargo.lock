@@ -3106,6 +3106,7 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "accesskit_macos",
+ "accesskit_windows",
  "accesskit_winit",
  "arboard",
  "block2 0.6.2",

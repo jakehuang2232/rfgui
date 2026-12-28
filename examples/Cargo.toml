@@ -38,8 +38,8 @@ bytemuck = { version = "1.14", features = ["derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = "0.4.0"
 
-# The two-window check scripts winit events. macOS windows do not use winit.
-[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
+# The two-window check scripts winit events, which only Linux and BSD windows use.
+[target.'cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))'.dependencies]
 winit = "0.30.13"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

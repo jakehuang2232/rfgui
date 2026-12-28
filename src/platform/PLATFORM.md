@@ -7,7 +7,7 @@
 | System | Type | Implementation |
 | --- | --- | --- |
 | macOS | `PlatformMacOS` | [AppKit](../../lib/rfgui-platform/src/macos.rs), without winit |
-| Windows | `PlatformWindows` | [winit](../../lib/rfgui-platform/src/winit_runner.rs) |
+| Windows | `PlatformWindows` | [Win32](../../lib/rfgui-platform/src/win32.rs), without winit |
 | Linux, BSD | `PlatformUnix` | [winit](../../lib/rfgui-platform/src/winit_runner.rs) |
 | Browsers | `PlatformWeb` | [winit and DOM events](../../lib/rfgui-platform/src/web_runner.rs) |
 
@@ -124,7 +124,7 @@ A platform tells the engine about two kinds of state. Components can only read t
 | System | Light or dark, high contrast, reduced motion | Accent color | Languages | Window mode | When a setting changes |
 | --- | --- | --- | --- | --- | --- |
 | macOS | Yes | Yes | Yes | Yes | Updates at once, except languages |
-| Windows | Yes | Yes | Yes | Yes | Light or dark updates at once, the rest when the window gets focus again |
+| Windows | Yes | Yes | Yes | Yes | Updates at once, except languages |
 | Linux, BSD | Only if the desktop's settings portal (`org.freedesktop.portal.Settings`) provides them, read with `dbus-send` | Same as left | From `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` | Yes. Wayland does not report the minimized state | Updates when the window gets focus again |
 | Browsers | Yes | No | Yes | Only normal and fullscreen | Updates at once |
 
@@ -133,8 +133,8 @@ A platform tells the engine about two kinds of state. Components can only read t
 | System | Screen list | Work area | When it updates |
 | --- | --- | --- | --- |
 | macOS | Yes | Yes | At once |
-| Windows | Yes | Yes | When the window gets focus, moves or changes scale. winit does not report screen changes |
-| Linux, BSD | Yes | No, same as the whole screen | Same as Windows |
+| Windows | Yes | Yes | At once |
+| Linux, BSD | Yes | No, same as the whole screen | When the window gets focus, moves or changes scale. winit does not report screen changes |
 | Browsers | Empty | | |
 
 Languages are listed in the user's order of preference, in a form like `zh-TW`. Anything that cannot be read keeps its default value, which is `None` for the accent color.
@@ -204,6 +204,7 @@ Differences between systems:
 | System | Differences |
 | --- | --- |
 | macOS | The close button, Cmd+Q and logging out all ask first. A window that refuses moves to the front |
+| Windows | The close button, Alt+F4, logging out and shutting down all ask first |
 | X11 | winit does not report the drag position, so it is queried about every 16 ms during a drag. winit also does not let the program choose the cursor, so it still shows that a drop is possible where it is refused |
 | Linux, BSD | Uses `xdg-open`. `Reveal` tries `org.freedesktop.FileManager1` first, and opens the containing folder if that is missing |
 | Browsers | On leaving, only the browser's own question can be shown. Only URLs can be opened, and only after a click or key press. File names are not known before the drop. While the tab is hidden, background results wait until it is shown again |
@@ -226,7 +227,7 @@ The clipboard and drags use the same content type, `DragPayload`: `Text`, `Html`
 | System | Clipboard | Drag to other apps |
 | --- | --- | --- |
 | macOS | All formats, which can be present together | Yes |
-| Windows | One of these: text with HTML, files, or one image | Yes. While the drag is outside the window, the app's own display stops updating |
+| Windows | One of these: text with HTML, files, or one image | Yes |
 | Linux, BSD | Same as Windows | No. winit does not provide this |
 | Browsers | Text, HTML and images. Writing has to follow a click or key press, and the page must use https. Pasting from a button only gets what this page wrote itself | No |
 
@@ -462,7 +463,7 @@ open_requested_windows();
 windows.close_finished(|native| native.close());
 ```
 
-- Some systems tell a window when to draw, and do so even while the user resizes it and the event loop stands still. Call `run_timers` instead of `update` there. Ask the system for a frame where `needs_frame` returns `true`, and call `WindowHost::render` when it comes.
+- Some hosts leave it to the system to tell a window when to draw. Call `run_timers` instead of `update` there. Ask the system for a frame where `needs_frame` returns `true`, and call `WindowHost::render` when it comes.
 - A browser hands out a graphics device only after a while. Connect the Viewport once it has one. When the device is lost, `attach` can only start the work, and do it in `with_viewport_async`. Input waits meanwhile.
 - `suspend` and `resume` are for systems that take the surface away while the app is in the background.
 
@@ -471,6 +472,7 @@ windows.close_finished(|native| native.close());
 - Some callbacks have to answer the system at once. `drop_effect` tells what the last reported drag would do, and `offer_key` whether something used a key.
 - For the close button, call `ask_to_close`, and for quitting, `Windows::ask_to_quit`. Both return the window that stays, if there is one. Bring that to the front.
 - While `dialog_over` returns a window, keep the pointer and the keyboard from this one, and bring the dialog to the front when the user clicks here. Call `set_visible` when the app hides a window or shows it again, because a hidden dialog does not count.
+- Some systems run an event loop of their own while the user resizes a window or a menu is open. Keep calling `update` there, for example from a timer.
 - A panic must not unwind into code of the system, so `WindowHost` keeps it. Once `has_panicked` is true, stop the event loop, and call `resume_panic` after it has returned. Run other code of the app inside `guard`.
 
 ## F10.5 Dependency and regression checks
@@ -496,7 +498,7 @@ node scripts/test-browser-focus.mjs target/browser-focus --assets
 bash scripts/test-browser-renderer-acceptance.sh
 cargo test --locked -p examples --test render_scheduling_tests -- --ignored --test-threads=1
 cargo test --locked -p rfgui --lib native_portable_renderer_acceptance -- --ignored --nocapture --test-threads=1
-# Windows or Linux
+# Linux
 cargo run --locked -p examples --features accessibility,renderer-perf --example multi_window -- --verify-routing
 ```
 
@@ -521,7 +523,7 @@ The first embedded target is ARM Linux that can run Rust `std` and has a compati
 | Target | Checked in this round | Still to be accepted on real devices |
 | --- | --- | --- |
 | macOS | Default native build, offscreen Metal, presentation in two separate windows, physical keyboard and Chinese composition events | Window behavior with automatic tabs, the system's Japanese IME and assistive technology |
-| Windows x86_64 | Cross-compile check of the default runner | Windows, DPI, IME, clipboard |
+| Windows x86_64 | Cross-compile check of the default runner and its tests | Windows, DPI, touch and pen, IME, clipboard, assistive technology |
 | Linux x86_64 and ARM64 | Cross-compile checks of the regular and slim runner with 00_hello_world, and of the slim core and component library | X11/Wayland, Fontconfig, GPU, touch and memory use |
 | Android ARM64, iOS ARM64 | Cross-compile check of the core and the component library. `rfgui-platform` has no host for them | App packaging, launch, rotation, switching between foreground and background, on-screen keyboard and touch |
 | Browsers | WASM build and automated acceptance in Chrome | Mobile browsers, physical touch and system IMEs |
@@ -549,7 +551,7 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 
 ### Native async assets
 
-On macOS, `waker` sets a redraw flag and wakes the run loop of the main thread. The rest of this section applies to the systems that use winit. A custom host first creates an `EventLoop<()>`, then the window group with `WindowGroup::new(&event_loop, apps)`, and finally calls `run_app` on the same event loop. A group created this way does not handle `on_launch` or single instances. Only one `EventLoopProxy` is created, during construction, and each window holds a clone. When an asset finishes loading, the loader thread sets the redraw flag through the window's `waker` and wakes the event loop, and the main thread calls `Window::request_redraw`. `WindowGroup::windows` returns each window with its [`WindowHost`](../host.rs), whose `with_viewport` gives access to the Viewport. If an app panics, the group ends the event loop, and the panic goes on from there. With `run` or `run_windows`, the runner does this for you.
+On macOS and Windows, `waker` sets a redraw flag and wakes the event loop of the main thread. The rest of this section applies to the systems that use winit. A custom host first creates an `EventLoop<()>`, then the window group with `WindowGroup::new(&event_loop, apps)`, and finally calls `run_app` on the same event loop. A group created this way does not handle `on_launch` or single instances. Only one `EventLoopProxy` is created, during construction, and each window holds a clone. When an asset finishes loading, the loader thread sets the redraw flag through the window's `waker` and wakes the event loop, and the main thread calls `Window::request_redraw`. `WindowGroup::windows` returns each window with its [`WindowHost`](../host.rs), whose `with_viewport` gives access to the Viewport. If an app panics, the group ends the event loop, and the panic goes on from there. With `run` or `run_windows`, the runner does this for you.
 
 ### Input and lifecycle
 

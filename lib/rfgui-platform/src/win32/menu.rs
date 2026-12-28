@@ -1,122 +1,60 @@
-//! Native context menus on Windows.
+//! Native context menus.
 //!
 //! Windows only returns once the menu is closed, and hands out the messages of
-//! the app itself until then. winit holds back all events while it reports
-//! one, so the menu opens from a timer, outside of winit. The timer runs on
-//! while the menu is open and keeps the windows alive.
-use super::native::{NativeWindow, Shared};
-use rfgui::host::{WindowHost, WindowInput};
+//! the app itself until then. So the menu opens from the message loop, outside
+//! of any event.
+use super::app;
+use super::window::NativeWindow;
+use rfgui::host::WindowInput;
 use rfgui::platform::ContextMenuRequest;
 use rfgui::ui::{Menu, MenuEntry};
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use windows::Win32::Foundation::{HWND, POINT};
+use std::cell::Cell;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetSystemMetrics, HMENU, KillTimer, MF_CHECKED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_MENUDROPALIGNMENT, SetTimer, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetSystemMetrics, HMENU, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, SM_MENUDROPALIGNMENT, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx,
 };
 use windows_core::{HSTRING, PCSTR, PCWSTR, Result, w};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Theme;
 
-/// It does not keep the window from closing.
-struct Pending {
-    host: Rc<WindowHost>,
-    shared: Shared,
-    window: HWND,
-    /// In physical pixels of the window.
-    at: POINT,
-    menu: Menu,
-    dark: bool,
-}
-
-thread_local! {
-    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
-    /// Wakes the loop, which stands still while a menu is open.
-    static OPEN: RefCell<Option<Shared>> = const { RefCell::new(None) };
-    static DARK: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(super) fn is_open() -> bool {
-    OPEN.with_borrow(Option::is_some)
-}
-
-/// Open the menu once the event is over. Returns false if it cannot.
-pub(super) fn show(native: &NativeWindow, request: &ContextMenuRequest) -> bool {
-    let window = &native.window;
-    let handle = window.window_handle().map(|handle| handle.as_raw());
-    let Ok(RawWindowHandle::Win32(handle)) = handle else {
-        return false;
-    };
-    let scale = window.scale_factor();
-    let pixels = |at: f32| (f64::from(at) * scale).round() as i32;
-    let (x, y) = request.position;
-    let pending = Pending {
-        host: native.host.clone(),
-        shared: native.shared.clone(),
-        window: HWND(handle.hwnd.get() as _),
-        at: POINT {
-            x: pixels(x),
-            y: pixels(y),
-        },
-        menu: request.menu.clone(),
-        dark: window.theme() == Some(Theme::Dark),
-    };
-    let waits = PENDING.replace(Some(pending)).is_some();
-    // The menu that is open looks for the next one itself.
-    if waits || is_open() {
-        return true;
-    }
-    // SAFETY: the timer belongs to this thread, which runs the event loop.
-    let started = unsafe { SetTimer(None, 0, 10, Some(tick)) } != 0;
-    if !started {
-        PENDING.take();
-    }
-    started
-}
-
-unsafe extern "system" fn tick(_: HWND, _: u32, timer: usize, _: u32) {
-    if let Some(shared) = OPEN.with_borrow(Clone::clone) {
-        shared.wake();
+pub(super) fn run(window: &NativeWindow, request: &ContextMenuRequest) {
+    if window.is_closed() {
         return;
     }
-    while let Some(pending) = PENDING.take() {
-        OPEN.replace(Some(pending.shared.clone()));
-        let result = track(&pending);
-        OPEN.take();
-        let index = result.unwrap_or_else(|error| {
-            eprintln!("[warn] could not open a menu: {error}");
-            None
-        });
-        if let Some(index) = index.filter(|_| PENDING.with_borrow(Option::is_none)) {
-            pending.host.push(WindowInput::ContextMenuItem(index));
-            pending.shared.wake();
-        }
+    let index = track(window, request).unwrap_or_else(|error| {
+        eprintln!("[warn] could not open a menu: {error}");
+        None
+    });
+    // The app has asked for another one meanwhile.
+    if let Some(index) = index.filter(|_| !app::has_waiting_menu()) {
+        window.push(WindowInput::ContextMenuItem(index));
     }
-    // SAFETY: this is the timer that `show` started.
-    let _ = unsafe { KillTimer(None, timer) };
 }
 
-fn track(pending: &Pending) -> Result<Option<usize>> {
-    follow_dark_mode(pending.dark);
-    let menu = Popup::new(&pending.menu, &mut 0)?;
-    let mut at = pending.at;
+fn track(window: &NativeWindow, request: &ContextMenuRequest) -> Result<Option<usize>> {
+    follow_dark_mode(window.is_dark());
+    let menu = Popup::new(&request.menu, &mut 0)?;
+    let pixels = |at: f32| (f64::from(at) * window.scale()).round() as i32;
+    let (x, y) = request.position;
+    let mut at = POINT {
+        x: pixels(x),
+        y: pixels(y),
+    };
     // SAFETY: the window belongs to this thread, and the menu outlives the
-    // call. If the window is gone by now, the call fails.
+    // call.
     let id = unsafe {
-        let _ = ClientToScreen(pending.window, &mut at);
+        let _ = ClientToScreen(window.native(), &mut at);
         // Tablets can ask for menus on the other side of the hand.
         let side = match GetSystemMetrics(SM_MENUDROPALIGNMENT) {
             0 => TPM_LEFTALIGN,
             _ => TPM_RIGHTALIGN,
         };
         let flags = side | TPM_RETURNCMD | TPM_RIGHTBUTTON;
-        TrackPopupMenuEx(menu.0, flags.0, at.x, at.y, pending.window, None).0
+        TrackPopupMenuEx(menu.0, flags.0, at.x, at.y, window.native(), None).0
     };
     // 0 stands for no item.
     Ok(usize::try_from(id).ok().and_then(|id| id.checked_sub(1)))
@@ -185,12 +123,14 @@ impl Popup {
 /// uxtheme.dll that Microsoft does not document. Where they are missing, the
 /// menu is light.
 fn follow_dark_mode(dark: bool) {
-    // winit reports a dark window only where Windows has the functions. Once
-    // allowed, the menus must hear of the change back to light.
-    DARK.set(DARK.get() || dark);
-    if !DARK.get() {
+    thread_local! {
+        static ALLOWED: Cell<bool> = const { Cell::new(false) };
+    }
+    // Once allowed, the menus must hear of the change back to light.
+    if !dark && !ALLOWED.get() {
         return;
     }
+    ALLOWED.set(true);
     const SET_PREFERRED_APP_MODE: usize = 135;
     const FLUSH_MENU_THEMES: usize = 136;
     /// Dark if the system is. The first Windows with a dark mode reads it as

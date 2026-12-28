@@ -1,0 +1,92 @@
+//! The screens of the system.
+use crate::screen_plane::{Area, Plane};
+use rfgui::platform::Screen;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows_core::BOOL;
+
+/// What Windows calls a scale of 1.
+pub(super) const BASE_DPI: f64 = 96.;
+
+pub(super) fn area(rect: RECT) -> Area {
+    Area {
+        x: rect.left,
+        y: rect.top,
+        width: (rect.right - rect.left).max(0) as u32,
+        height: (rect.bottom - rect.top).max(0) as u32,
+    }
+}
+
+fn info(monitor: HMONITOR) -> Option<MONITORINFOEXW> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: the structure tells its size, which is that of the longer kind.
+    let known = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) };
+    known.as_bool().then_some(info)
+}
+
+/// The whole screen, and what the task bar leaves of it.
+fn areas(monitor: HMONITOR) -> Option<(RECT, RECT)> {
+    let info = info(monitor)?.monitorInfo;
+    Some((info.rcMonitor, info.rcWork))
+}
+
+/// Those of the screen that has most of the window.
+pub(super) fn of_window(window: HWND) -> Option<(RECT, RECT)> {
+    // SAFETY: it accepts any handle.
+    areas(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) })
+}
+
+pub(super) fn of_rect(rect: &RECT) -> Option<(RECT, RECT)> {
+    // SAFETY: the rectangle is valid for the call.
+    areas(unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn scale(monitor: HMONITOR) -> f64 {
+    let (mut dpi, mut same) = (0, 0);
+    // SAFETY: both pointers are valid for the call.
+    let known = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same) };
+    known.map_or(1., |()| f64::from(dpi) / BASE_DPI)
+}
+
+unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+    // SAFETY: `all` passes its list, and waits for this.
+    unsafe { &mut *(list.0 as *mut Vec<HMONITOR>) }.push(monitor);
+    true.into()
+}
+
+fn all() -> Vec<HMONITOR> {
+    let mut list = Vec::<HMONITOR>::new();
+    // SAFETY: the callback only runs during the call.
+    let _ =
+        unsafe { EnumDisplayMonitors(None, None, Some(collect), LPARAM((&raw mut list) as isize)) };
+    list
+}
+
+pub(super) fn read() -> (Plane, Vec<Screen>) {
+    let mut screens: Vec<_> = (all().into_iter())
+        .filter_map(|monitor| Some((info(monitor)?, scale(monitor))))
+        .collect();
+    let is_main = |info: &MONITORINFOEXW| info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
+    screens.sort_by_key(|(info, _)| !is_main(info));
+    let plane = Plane::new(
+        (screens.iter()).map(|(info, scale)| (area(info.monitorInfo.rcMonitor), *scale)),
+    );
+    let screens = screens.iter().map(|(info, scale)| {
+        let own = area(info.monitorInfo.rcMonitor);
+        let mut screen = Screen::default();
+        let name = info.szDevice.split(|unit| *unit == 0).next();
+        screen.name = String::from_utf16_lossy(name.unwrap_or_default());
+        screen.frame = plane.part(own, own);
+        screen.work_area = plane.part(own, area(info.monitorInfo.rcWork));
+        screen.scale_factor = *scale as f32;
+        screen
+    });
+    let screens = screens.collect();
+    (plane, screens)
+}

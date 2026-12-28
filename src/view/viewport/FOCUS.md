@@ -146,7 +146,7 @@ Query the position for the candidate window with `focused_ime_cursor_rect()`. Th
 ```sh
 cargo test --locked -p rfgui --lib viewport::host_focus_tests -- --test-threads=1
 cargo test --locked -p examples --test caret_blink_tests --test scroll_coordinate_tests -- --ignored --test-threads=1
-# Windows or Linux
+# Linux
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 ```
 
@@ -407,7 +407,7 @@ cargo test --locked -p rfgui --test focus_navigation
 cargo test --locked -p rfgui-platform --lib winit_ime
 # Native macOS windows
 cargo test --locked -p rfgui-platform --test macos_main_thread
-# Run the next two on Windows or Linux
+# Run the next two on Linux
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify-routing
 cargo run --locked -p examples --example multi_window --features renderer-perf -- --verify
 cargo run --locked -p examples --example focus_navigation
