@@ -164,12 +164,13 @@ The core does not know the accessibility service of any system. It talks to them
 | --- | --- | --- |
 | `take_requests` | Before each frame | Hands over the actions and text selections the system asked for since the last call, in the order they arrived |
 | `is_active` | After each frame | Answers whether an assistive tool is listening. If not, no semantic tree is built |
+| `focus_changed` | When the window gets or loses the keyboard, reported with `HostFocus` | Tells the system, if it wants to know. Does nothing by default |
 | `update` | After each frame, when `is_active` is true | Takes the whole semantic tree, compares it with the previous one and sends only the differences to the system |
 
 - The system may make requests on another thread. Put them in a queue and schedule a frame, and `take_requests` picks them up. Also schedule a frame when the system starts or stops listening.
 - Name a target by its `SemanticId` from the previous semantic tree. A text selection must include the node as it was when the offsets were calculated. It is ignored if the content has changed since.
 - `SemanticTree` comes with `logical_size()` and `scale_factor()`, for converting to system coordinates.
-- System-specific notifications, such as window focus and key presses, do not go through the core. The host passes them directly to the platform type.
+- Other notifications that only one system needs do not go through the core. The host passes them directly to the platform type.
 
 ### Closing, background work, opening files and receiving drops
 
@@ -431,6 +432,42 @@ Each kind of input takes a single method call. The Viewport tells the App first,
 Of the mouse moves, only the latest is kept. It is sent before the next frame starts or before the next event of another kind. Update the modifier keys with `set_modifiers`, before keys and wheel events. When the window gets focus, send `HostFocus(true)` first and the modifier keys after it.
 
 `App::on_ready` is called once automatically, before the first event or frame, so the host must finish `attach` before that.
+
+### A host with native windows
+
+The methods above are all an app needs to embed a Viewport. A host that opens windows of its own has more to do, and most of that is the same on every system. It is in [`rfgui::host`](../host.rs), so that a host only has to translate what its system reports. The macOS host uses it. The winit and web hosts still have their own version.
+
+| Type | What it does |
+| --- | --- |
+| `WindowInput` | Everything that can happen to a window, with one variant for each row of the table above. Size, place, focus and the like are an `AppEvent` inside `Window` |
+| `WindowHost` | One for each native window. Owns its Viewport, hands it the input in order, decides when to draw, attaches the surface again when the graphics device is lost, and knows which window belongs to which |
+| `Windows` | All windows of the app. Runs the timers and draws, asks before quitting, and closes windows together with those that belong to them |
+
+```rust,ignore
+// When a window opens. The callbacks of the native window get a clone of `host`.
+let host = WindowHost::new(config.relation, opener);
+let mut viewport = Viewport::with_platform(MyPlatform::new(host.clone()));
+viewport.set_app(app);
+attach(&mut viewport); // scale, size and surface
+host.connect(viewport, attach);
+windows.add(host.clone(), native);
+
+// In a callback of the system
+host.push(AppEvent::Moved { x, y });
+host.push(PlatformPointerEvent::mouse(PlatformPointerEventKind::Move { x, y }));
+
+// With each turn of the event loop
+windows.update();
+open_requested_windows();
+windows.close_finished(|native| native.close());
+```
+
+- Callbacks may call `push` at any time, also while the Viewport is at work. The input then waits until that is done. `hold` keeps it back for longer, for example while an input method interprets a key.
+- `Platform::waker` returns `host.waker(..)`, `request_redraw` calls `host.request_redraw()`, and `WindowCommand::Close` calls `host.request_close()`.
+- Some callbacks have to answer the system at once. `drop_effect` tells what the last reported drag would do, and `offer_key` whether something used a key.
+- For the close button, call `ask_to_close`, and for quitting, `Windows::ask_to_quit`. Both return the window that stays, if there is one. Bring that to the front.
+- While `dialog_over` returns a window, keep the pointer and the keyboard from this one, and bring the dialog to the front when the user clicks here. Call `set_visible` when the app hides a window or shows it again, because a hidden dialog does not count.
+- A panic must not unwind into code of the system, so `WindowHost` keeps it. Once `has_panicked` is true, stop the event loop, and call `resume_panic` after it has returned. Run other code of the app inside `guard`.
 
 ## F10.5 Dependency and regression checks
 

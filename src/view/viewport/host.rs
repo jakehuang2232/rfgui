@@ -244,6 +244,11 @@ impl Viewport {
     /// methods of their own; here they would only reach the app.
     pub fn dispatch_app_event(&mut self, event: &AppEvent) {
         self.begin_host_call();
+        if let AppEvent::HostFocus(focused) = *event
+            && let Some(system) = self.platform.accessibility()
+        {
+            system.focus_changed(focused);
+        }
         {
             let _batch = self.runtime.begin_batch();
             let mut news = true;

@@ -2,12 +2,9 @@
 //! implements the text input protocol for input methods.
 use super::clipboard;
 use super::drag;
-use super::event::{HostEvent, Incoming};
 use super::ime::{KeyOutcome, KeyTurn, utf8_range};
 use super::keys;
 use super::menu;
-use super::native::dialog_over;
-use super::queue::{EventQueue, MenuTarget};
 use super::screens;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -25,11 +22,13 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSLocale, NSNotFound, NSObject,
     NSObjectProtocol, NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
 };
-use rfgui::app::WindowTheme;
+use rfgui::app::{AppEvent, WindowTheme};
+use rfgui::host::{WindowHost, WindowInput};
 use rfgui::platform::{
     ContextMenuRequest, Key, Modifiers, PendingDrag, PlatformDrag, PlatformGesture,
     PlatformGestureEvent, PlatformImePreedit, PlatformIncomingDrag, PlatformInfo, PlatformKeyEvent,
-    PlatformPointerButton, PlatformWheelEvent, WheelDeltaMode, WheelPhase,
+    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PlatformWheelEvent,
+    WheelDeltaMode, WheelPhase,
 };
 use rfgui::style::Color;
 use rfgui::time::Instant;
@@ -38,7 +37,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub(super) struct ViewState {
-    queue: Rc<EventQueue>,
+    host: Rc<WindowHost>,
     cursor: RefCell<Retained<NSCursor>>,
     pointer_inside: Cell<bool>,
     modifiers: Cell<Modifiers>,
@@ -69,7 +68,6 @@ pub(super) struct ViewState {
     incoming: RefCell<Option<DataTransfer>>,
     /// The press that a move of the window starts from.
     press: RefCell<Option<Retained<NSEvent>>>,
-    drop_effect: Cell<Option<DragEffect>>,
     /// The system carries a drag that started here, which allows this.
     own_drag: Cell<Option<DragEffect>>,
 }
@@ -114,7 +112,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            self.ivars().queue.render();
+            self.ivars().host.render();
         }
 
         #[unsafe(method(setFrameSize:))]
@@ -130,8 +128,11 @@ define_class!(
                 return;
             };
             if self.ivars().scale.replace(scale) != scale {
-                let _hold = self.ivars().queue.hold();
-                self.push(HostEvent::ScaleFactorChanged(scale as f32));
+                let _hold = self.ivars().host.hold();
+                self.push(AppEvent::ScaleFactorChanged {
+                    scale: scale as f32,
+                    suggested_size: None,
+                });
                 self.report_size();
             }
         }
@@ -211,12 +212,12 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
             self.ivars().pointer_inside.set(false);
-            self.push(HostEvent::PointerLeft);
+            self.push(WindowInput::PointerLeft);
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            let _hold = self.ivars().queue.hold();
+            let _hold = self.ivars().host.hold();
             self.pointer_moved(event);
             let point = self.point(event);
             // Momentum events carry no ordinary phase.
@@ -227,7 +228,7 @@ define_class!(
                 (NSEventPhase::Ended | NSEventPhase::Cancelled, _) => WheelPhase::Ended,
                 _ => WheelPhase::Changed,
             };
-            self.push(HostEvent::Wheel(PlatformWheelEvent {
+            self.push(WindowInput::Wheel(PlatformWheelEvent {
                 // AppKit moves the content. The engine moves the scroll offset.
                 delta_x: -event.scrollingDeltaX() as f32,
                 delta_y: -event.scrollingDeltaY() as f32,
@@ -282,7 +283,7 @@ define_class!(
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
-            let _hold = self.ivars().queue.hold();
+            let _hold = self.ivars().host.hold();
             self.sync_modifiers(event.modifierFlags());
             let code = event.keyCode();
             let mut down = self.ivars().keys_down.borrow_mut();
@@ -296,7 +297,7 @@ define_class!(
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            let _hold = self.ivars().queue.hold();
+            let _hold = self.ivars().host.hold();
             let flags = event.modifierFlags();
             self.sync_modifiers(flags);
             let code = event.keyCode();
@@ -326,12 +327,12 @@ define_class!(
     impl RfguiView {
         #[unsafe(method(pickMenuItem:))]
         fn pick_menu_item(&self, item: &NSMenuItem) {
-            self.push(HostEvent::MenuPicked(item.tag() as usize));
+            self.push(WindowInput::MenuItem(item.tag() as usize));
         }
 
         #[unsafe(method(pickContextMenuItem:))]
         fn pick_context_menu_item(&self, item: &NSMenuItem) {
-            self.push(HostEvent::ContextMenuPicked(item.tag() as usize));
+            self.push(WindowInput::ContextMenuItem(item.tag() as usize));
         }
 
         #[unsafe(method(openContextMenu:))]
@@ -347,9 +348,9 @@ define_class!(
         // Ctrl+Return since macOS 15, and assistive technology.
         #[unsafe(method(showContextMenuForSelection:))]
         fn show_context_menu_for_selection(&self, _sender: Option<&AnyObject>) {
-            let _hold = self.ivars().queue.hold();
+            let _hold = self.ivars().host.hold();
             for pressed in [true, false] {
-                self.push(HostEvent::Key {
+                self.push(WindowInput::Key {
                     event: PlatformKeyEvent {
                         key: Key::ContextMenu,
                         characters: None,
@@ -366,49 +367,38 @@ define_class!(
 
         #[unsafe(method(undo:))]
         fn undo(&self, _sender: Option<&AnyObject>) {
-            self.push(HostEvent::StandardItem(StandardItem::Undo));
+            self.push(WindowInput::StandardItem(StandardItem::Undo));
         }
 
         #[unsafe(method(redo:))]
         fn redo(&self, _sender: Option<&AnyObject>) {
-            self.push(HostEvent::StandardItem(StandardItem::Redo));
+            self.push(WindowInput::StandardItem(StandardItem::Redo));
         }
 
         #[unsafe(method(cut:))]
         fn cut(&self, _sender: Option<&AnyObject>) {
-            self.push(HostEvent::StandardItem(StandardItem::Cut));
+            self.push(WindowInput::StandardItem(StandardItem::Cut));
         }
 
         #[unsafe(method(copy:))]
         fn copy(&self, _sender: Option<&AnyObject>) {
-            self.push(HostEvent::StandardItem(StandardItem::Copy));
+            self.push(WindowInput::StandardItem(StandardItem::Copy));
         }
 
         #[unsafe(method(paste:))]
         fn paste(&self, _sender: Option<&AnyObject>) {
-            self.push(HostEvent::StandardItem(StandardItem::Paste));
+            self.push(WindowInput::StandardItem(StandardItem::Paste));
         }
 
         #[unsafe(method(selectAll:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
-            self.push(HostEvent::StandardItem(StandardItem::SelectAll));
+            self.push(WindowInput::StandardItem(StandardItem::SelectAll));
         }
 
         // AppKit asks each time it opens a menu or matches a key.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            let edit = menu::edit_actions();
-            let target = match item.action() {
-                Some(action) if action == sel!(pickMenuItem:) => {
-                    Some(MenuTarget::Item(item.tag() as usize))
-                }
-                action => (edit.into_iter())
-                    .find(|(_, edit)| Some(*edit) == action)
-                    .map(|(item, _)| MenuTarget::Standard(item)),
-            };
-            let blocked = (self.window()).is_some_and(|window| dialog_over(&window).is_some());
-            let queue = &self.ivars().queue;
-            target.is_none_or(|target| !blocked && queue.menu_item_enabled(target))
+            self.can_pick(item)
         }
     }
 
@@ -435,10 +425,10 @@ define_class!(
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         fn set_marked_text(&self, string: &AnyObject, selected: NSRange, _replacement: NSRange) {
             let text = plain_text(string);
-            let _hold = self.ivars().queue.hold();
+            let _hold = self.ivars().host.hold();
             *self.ivars().marked.borrow_mut() = text.clone();
             if !self.ivars().ime_active.replace(true) {
-                self.push(HostEvent::ImeEnabled);
+                self.push(WindowInput::ImeEnabled);
             }
             let cursor =
                 (!text.is_empty()).then(|| utf8_range(&text, selected.location, selected.length));
@@ -519,7 +509,7 @@ define_class!(
             if self.is_own_drag(info) {
                 return self.own_drag_over(info);
             }
-            let blocked = (self.window()).is_some_and(|window| dialog_over(&window).is_some());
+            let blocked = self.ivars().host.dialog_over().is_some();
             let offer = || DataTransfer::with_offer(clipboard::Dragged(info.draggingPasteboard()));
             *self.ivars().incoming.borrow_mut() = (!blocked).then(offer);
             self.incoming_over(info)
@@ -542,10 +532,10 @@ define_class!(
         #[unsafe(method(draggingExited:))]
         fn dragging_exited(&self, info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
             if info.is_some_and(|info| self.is_own_drag(info)) {
-                self.push(HostEvent::OwnDrag(PlatformDrag::Leave));
+                self.push(WindowInput::OwnDrag(PlatformDrag::Leave));
             } else if self.ivars().incoming.take().is_some() {
-                let left = Incoming(PlatformIncomingDrag::Leave);
-                self.push(HostEvent::IncomingDrag(left));
+                let left = PlatformIncomingDrag::Leave;
+                self.push(WindowInput::IncomingDrag(left));
             }
         }
 
@@ -553,8 +543,8 @@ define_class!(
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
             if self.is_own_drag(info) {
                 let position = self.drag_position(info);
-                self.push(HostEvent::OwnDrag(PlatformDrag::Drop { position }));
-                self.ivars().drop_effect.get().is_some()
+                self.push(WindowInput::OwnDrag(PlatformDrag::Drop { position }));
+                self.ivars().host.drop_effect().is_some()
             } else {
                 self.incoming_dropped(info)
             }
@@ -581,7 +571,7 @@ define_class!(
         ) {
             self.ivars().own_drag.set(None);
             let effect = drag::effect(operation);
-            self.push(HostEvent::OwnDrag(PlatformDrag::Ended { effect }));
+            self.push(WindowInput::OwnDrag(PlatformDrag::Ended { effect }));
         }
     }
 );
@@ -625,11 +615,11 @@ fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
 impl RfguiView {
     pub(super) fn new(
         mtm: MainThreadMarker,
-        queue: Rc<EventQueue>,
+        host: Rc<WindowHost>,
         frame: NSRect,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ViewState {
-            queue,
+            host,
             cursor: RefCell::new(NSCursor::arrowCursor()),
             pointer_inside: Cell::new(false),
             modifiers: Cell::new(Modifiers::empty()),
@@ -650,7 +640,6 @@ impl RfguiView {
             right_down: Cell::new(false),
             incoming: RefCell::default(),
             press: RefCell::default(),
-            drop_effect: Cell::new(None),
             own_drag: Cell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -675,8 +664,8 @@ impl RfguiView {
         this
     }
 
-    fn push(&self, event: HostEvent) {
-        self.ivars().queue.push(event);
+    fn push(&self, input: impl Into<WindowInput>) {
+        self.ivars().host.push(input);
     }
 
     pub(super) fn scale(&self) -> f64 {
@@ -696,9 +685,10 @@ impl RfguiView {
     fn report_size(&self) {
         let size = self.physical_size();
         if self.ivars().size.replace(size) != size {
-            self.push(HostEvent::Resized {
+            self.push(AppEvent::Resized {
                 width: size.0,
                 height: size.1,
+                scale: self.scale() as f32,
             });
         }
     }
@@ -712,7 +702,7 @@ impl RfguiView {
         let info = system_info(self.mtm());
         if self.info() != info {
             self.ivars().info.replace(info);
-            self.ivars().queue.request_redraw();
+            self.ivars().host.request_redraw();
         }
     }
 
@@ -738,11 +728,6 @@ impl RfguiView {
         self.ivars().press.take()
     }
 
-    /// What a drop does at the place that was last reported.
-    pub(super) fn set_drop_effect(&self, effect: Option<DragEffect>) {
-        self.ivars().drop_effect.set(effect);
-    }
-
     fn drag_position(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> (f32, f32) {
         let point = self.convertPoint_fromView(info.draggingLocation(), None);
         (point.x as f32, point.y as f32)
@@ -755,9 +740,9 @@ impl RfguiView {
         let allowed = info.draggingSourceOperationMask();
         data.set_effect_allowed(drag::allowed_effect(allowed));
         let position = self.drag_position(info);
-        let over = Incoming(PlatformIncomingDrag::Over { position, data });
-        self.push(HostEvent::IncomingDrag(over));
-        drag::operation(self.ivars().drop_effect.get(), allowed)
+        let over = PlatformIncomingDrag::Over { position, data };
+        self.push(WindowInput::IncomingDrag(over));
+        drag::operation(self.ivars().host.drop_effect(), allowed)
     }
 
     /// Let the system carry a drag that started with the button still held.
@@ -781,9 +766,9 @@ impl RfguiView {
 
     fn own_drag_over(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
         let position = self.drag_position(info);
-        self.push(HostEvent::OwnDrag(PlatformDrag::Over { position }));
+        self.push(WindowInput::OwnDrag(PlatformDrag::Over { position }));
         let allowed = info.draggingSourceOperationMask();
-        drag::operation(self.ivars().drop_effect.get(), allowed)
+        drag::operation(self.ivars().host.drop_effect(), allowed)
     }
 
     /// Whether an element took it.
@@ -792,9 +777,9 @@ impl RfguiView {
             return false;
         };
         let position = self.drag_position(info);
-        let dropped = Incoming(PlatformIncomingDrag::Drop { position, data });
-        self.push(HostEvent::IncomingDrag(dropped));
-        self.ivars().drop_effect.get().is_some()
+        let dropped = PlatformIncomingDrag::Drop { position, data };
+        self.push(WindowInput::IncomingDrag(dropped));
+        self.ivars().host.drop_effect().is_some()
     }
 
     fn point(&self, event: &NSEvent) -> NSPoint {
@@ -810,7 +795,7 @@ impl RfguiView {
             _ => return,
         };
         let point = self.point(event);
-        self.push(HostEvent::Gesture(PlatformGestureEvent {
+        self.push(WindowInput::Gesture(PlatformGestureEvent {
             gesture,
             phase,
             position: (point.x as f32, point.y as f32),
@@ -830,16 +815,18 @@ impl RfguiView {
 
     fn report_point(&self, event: &NSEvent) {
         let point = self.point(event);
-        let _hold = self.ivars().queue.hold();
+        let _hold = self.ivars().host.hold();
         self.sync_modifiers(event.modifierFlags());
-        self.push(HostEvent::PointerMoved {
-            x: point.x as f32,
-            y: point.y as f32,
-        });
+        self.push(PlatformPointerEvent::mouse(
+            PlatformPointerEventKind::Move {
+                x: point.x as f32,
+                y: point.y as f32,
+            },
+        ));
     }
 
     fn pointer_button(&self, event: &NSEvent, pressed: bool) {
-        let _hold = self.ivars().queue.hold();
+        let _hold = self.ivars().host.hold();
         // A drag can end outside the window, after the last button is up.
         self.report_point(event);
         let button = match event.buttonNumber() {
@@ -864,7 +851,11 @@ impl RfguiView {
         if button == PlatformPointerButton::Right {
             self.ivars().right_down.set(pressed);
         }
-        self.push(HostEvent::PointerButton { button, pressed });
+        self.push(PlatformPointerEvent::mouse(if pressed {
+            PlatformPointerEventKind::Down(button)
+        } else {
+            PlatformPointerEventKind::Up(button)
+        }));
     }
 
     /// A menu blocks until it closes, which the call that asks for it must not.
@@ -890,7 +881,7 @@ impl RfguiView {
     /// The menu kept the end of the press that opened it, and the moves.
     fn after_menu(&self) {
         let state = self.ivars();
-        let _hold = state.queue.hold();
+        let _hold = state.host.hold();
         self.sync_modifiers(NSEvent::modifierFlags_class());
         if NSEvent::pressedMouseButtons() != 0 {
             return;
@@ -898,41 +889,56 @@ impl RfguiView {
         if let Some(window) = self.window() {
             let point =
                 self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
-            self.push(HostEvent::PointerMoved {
-                x: point.x as f32,
-                y: point.y as f32,
-            });
+            self.push(PlatformPointerEvent::mouse(
+                PlatformPointerEventKind::Move {
+                    x: point.x as f32,
+                    y: point.y as f32,
+                },
+            ));
         }
         if state.right_down.take() {
             state.ctrl_click.set(false);
             self.take_press();
-            self.push(HostEvent::PointerButton {
-                button: PlatformPointerButton::Right,
-                pressed: false,
-            });
+            let released = PlatformPointerEventKind::Up(PlatformPointerButton::Right);
+            self.push(PlatformPointerEvent::mouse(released));
         }
     }
 
     fn sync_modifiers(&self, flags: NSEventModifierFlags) {
         let modifiers = keys::modifiers(flags);
         if self.ivars().modifiers.replace(modifiers) != modifiers {
-            self.push(HostEvent::Modifiers(modifiers));
+            self.push(WindowInput::Modifiers(modifiers));
         }
     }
 
     /// AppKit sends key releases to the key window only. Forget what was held
     /// when focus leaves, and read the real state when it comes back.
     pub(super) fn focus_changed(&self, focused: bool) {
-        let _hold = self.ivars().queue.hold();
+        let _hold = self.ivars().host.hold();
         self.ivars().keys_down.borrow_mut().clear();
         if focused {
             // The engine ignores modifiers until it has focus.
-            self.push(HostEvent::Focused(true));
+            self.push(AppEvent::HostFocus(true));
             self.sync_modifiers(NSEvent::modifierFlags_class());
         } else {
             self.sync_modifiers(NSEventModifierFlags::empty());
-            self.push(HostEvent::Focused(false));
+            self.push(AppEvent::HostFocus(false));
         }
+    }
+
+    fn can_pick(&self, item: &NSMenuItem) -> bool {
+        let action = item.action();
+        let standard = (menu::edit_actions().into_iter())
+            .find_map(|(item, edit)| (Some(edit) == action).then_some(item));
+        let host = &self.ivars().host;
+        let enabled = if let Some(item) = standard {
+            host.with_viewport(|viewport| viewport.standard_item_enabled(item))
+        } else if action == Some(sel!(pickMenuItem:)) {
+            host.with_viewport(|viewport| viewport.menu_item_enabled(item.tag() as usize))
+        } else {
+            return true;
+        };
+        enabled.unwrap_or(false) && host.dialog_over().is_none()
     }
 
     /// The menu bar of the app, for while this window has the keyboard.
@@ -957,14 +963,14 @@ impl RfguiView {
         {
             return *used;
         }
-        let used = state.queue.offer_key(|| self.press_key(event));
+        let used = state.host.offer_key(|| self.press_key(event));
         *state.offered.borrow_mut() = Some((event.retain(), used));
         used
     }
 
     fn press_key(&self, event: &NSEvent) {
         let state = self.ivars();
-        let _hold = state.queue.hold();
+        let _hold = state.host.hold();
         self.sync_modifiers(event.modifierFlags());
         self.sync_input_source();
         let raw = event.characters().map(|text| text.to_string());
@@ -988,7 +994,7 @@ impl RfguiView {
         };
         match outcome {
             KeyOutcome::Consumed => {}
-            KeyOutcome::Commit(text) => self.push(HostEvent::ImeCommit(text)),
+            KeyOutcome::Commit(text) => self.push(WindowInput::ImeCommit(text)),
             KeyOutcome::Forward(text) => {
                 let code = event.keyCode();
                 let mut down = state.keys_down.borrow_mut();
@@ -1028,7 +1034,7 @@ impl RfguiView {
         text: Option<smol_str::SmolStr>,
     ) {
         let key: Key = keys::physical_key(code);
-        self.push(HostEvent::Key {
+        self.push(WindowInput::Key {
             event: PlatformKeyEvent {
                 key,
                 characters,
@@ -1047,12 +1053,12 @@ impl RfguiView {
     }
 
     fn commit(&self, text: String) {
-        let _hold = self.ivars().queue.hold();
+        let _hold = self.ivars().host.hold();
         if let Some(turn) = self.ivars().turn.borrow_mut().as_mut() {
             turn.committed = true;
         }
         self.push(preedit(String::new(), None));
-        self.push(HostEvent::ImeCommit(text));
+        self.push(WindowInput::ImeCommit(text));
     }
 
     /// Another input source starts a new input method session.
@@ -1067,7 +1073,7 @@ impl RfguiView {
         *state.input_source.borrow_mut() = source;
         if state.ime_active.replace(false) {
             state.marked.borrow_mut().clear();
-            self.push(HostEvent::ImeDisabled);
+            self.push(WindowInput::ImeDisabled);
         }
     }
 
@@ -1083,7 +1089,7 @@ impl RfguiView {
             context.discardMarkedText();
         }
         if state.ime_active.replace(false) {
-            self.push(HostEvent::ImeDisabled);
+            self.push(WindowInput::ImeDisabled);
         }
     }
 
@@ -1099,8 +1105,8 @@ impl RfguiView {
     }
 }
 
-fn preedit(text: String, cursor: Option<(usize, usize)>) -> HostEvent {
-    HostEvent::ImePreedit(PlatformImePreedit {
+fn preedit(text: String, cursor: Option<(usize, usize)>) -> WindowInput {
+    WindowInput::ImePreedit(PlatformImePreedit {
         text,
         cursor_start: cursor.map(|(start, _)| start),
         cursor_end: cursor.map(|(_, end)| end),

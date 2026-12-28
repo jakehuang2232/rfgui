@@ -83,6 +83,19 @@ pub struct PlatformPointerEvent {
     pub pressure: f32,
 }
 
+impl PlatformPointerEvent {
+    /// For a mouse, which cannot tell how hard it is pressed.
+    pub fn mouse(kind: PlatformPointerEventKind) -> Self {
+        let pressed = matches!(kind, PlatformPointerEventKind::Down(_));
+        Self {
+            kind,
+            pointer_id: 0,
+            pointer_type: PointerType::Mouse,
+            pressure: if pressed { 0.5 } else { 0. },
+        }
+    }
+}
+
 /// Something that the user drags over the window from another app, or from
 /// another window of this one. Positions are logical viewport coordinates.
 #[derive(Debug, Clone)]

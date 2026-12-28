@@ -2,12 +2,10 @@
 #![allow(dead_code)]
 use super::config::{TrafficLights, Vibrancy, WindowConfigMacOS};
 use super::dialog;
-use super::event::HostEvent;
 use super::host;
 use super::menu;
-use super::native::first_to_stay;
+use super::native;
 use super::platform::PlatformMacOS;
-use super::queue::{MenuTarget, WindowHost};
 use super::view::RfguiView;
 use super::window::MacWindow;
 use objc2::rc::Retained;
@@ -23,10 +21,11 @@ use objc2_app_kit::{
     NSPasteboardTypeURL, NSTextInputClient, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
-use rfgui::app::{App, AppConfig, AppContext, WindowMode, WindowRelation, WindowTheme};
+use rfgui::app::{App, AppConfig, AppContext, AppEvent, WindowMode, WindowRelation, WindowTheme};
+use rfgui::host::WindowInput;
 use rfgui::platform::{
     AssetLoader, FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform,
-    PlatformPointerButton, WindowCommand,
+    PlatformPointerButton, PlatformPointerEventKind, WindowCommand,
 };
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
@@ -85,44 +84,24 @@ impl App for Form {
     }
 }
 
-struct Recorder(Rc<RefCell<Vec<HostEvent>>>);
-
-impl WindowHost for Recorder {
-    fn event(&mut self, event: HostEvent) {
-        self.0.borrow_mut().push(event);
-    }
-    fn render(&mut self) {}
-    fn flush(&mut self) {}
-    fn menu_item_enabled(&self, _: MenuTarget) -> bool {
-        true
-    }
-    fn should_close(&mut self) -> bool {
-        true
-    }
-    fn shutdown(&mut self) {}
-}
-
 struct Fixture {
     window: Rc<MacWindow>,
     platform: PlatformMacOS,
-    events: Rc<RefCell<Vec<HostEvent>>>,
 }
 
 impl Fixture {
     fn new() -> Self {
         let mtm = MainThreadMarker::new().expect("runs on the main thread");
         let window = Rc::new(MacWindow::new(mtm, &Default::default(), None));
-        let events = Rc::new(RefCell::default());
-        window.connect(Box::new(Recorder(events.clone())));
+        window.host().record();
         Self {
             platform: PlatformMacOS::new(window.clone(), AssetLoader::default()),
             window,
-            events,
         }
     }
 
-    fn take(&self) -> Vec<HostEvent> {
-        self.events.take()
+    fn take(&self) -> Vec<WindowInput> {
+        self.window.host().take_recorded()
     }
 
     fn marked(&self, text: &str, caret: usize) {
@@ -144,6 +123,11 @@ impl Fixture {
 
 fn insert(view: &RfguiView, text: &str) {
     unsafe { view.insertText_replacementRange(&NSString::from_str(text), NSRange::new(0, 0)) };
+}
+
+/// `WindowInput` cannot be compared, as some of it has no value to compare.
+fn assert_same(seen: Vec<WindowInput>, expected: impl Into<WindowInput>) {
+    assert_eq!(format!("{seen:?}"), format!("{:?}", [expected.into()]));
 }
 
 fn key(
@@ -223,12 +207,12 @@ fn typed_keys() {
     ));
     let events = fixture.take();
     let [
-        HostEvent::Key { event: down, text },
-        HostEvent::Key {
+        WindowInput::Key { event: down, text },
+        WindowInput::Key {
             event: up,
             text: None,
         },
-        HostEvent::Key {
+        WindowInput::Key {
             event: arrow,
             text: None,
         },
@@ -251,8 +235,8 @@ fn shortcut_keys() {
     view.keyDown(&key(NSEventType::KeyDown, command, "z", "z", 0x06));
     let events = fixture.take();
     let [
-        HostEvent::Modifiers(modifiers),
-        HostEvent::Key { event, text },
+        WindowInput::Modifiers(modifiers),
+        WindowInput::Key { event, text },
     ] = &events[..]
     else {
         panic!("{events:?}")
@@ -279,16 +263,17 @@ fn drag_released_outside() {
     )
     .expect("a mouse event");
     fixture.window.view().mouseUp(&event);
-    assert_eq!(
-        fixture.take(),
-        [
-            HostEvent::PointerMoved { x: -20., y: -10. },
-            HostEvent::PointerButton {
-                button: PlatformPointerButton::Left,
-                pressed: false,
-            },
-        ]
-    );
+    use PlatformPointerEventKind::{Move, Up};
+    let kinds: Vec<_> = pointer(fixture.take()).collect();
+    let expected = [Move { x: -20., y: -10. }, Up(PlatformPointerButton::Left)];
+    assert_eq!(kinds, expected);
+}
+
+fn pointer(seen: Vec<WindowInput>) -> impl Iterator<Item = PlatformPointerEventKind> {
+    (seen.into_iter()).filter_map(|input| match input {
+        WindowInput::Pointer(event) => Some(event.kind),
+        _ => None,
+    })
 }
 
 fn composition() {
@@ -301,10 +286,10 @@ fn composition() {
     assert!(!view.hasMarkedText());
     let events = fixture.take();
     let [
-        HostEvent::ImeEnabled,
-        HostEvent::ImePreedit(shown),
-        HostEvent::ImePreedit(cleared),
-        HostEvent::ImeCommit(text),
+        WindowInput::ImeEnabled,
+        WindowInput::ImePreedit(shown),
+        WindowInput::ImePreedit(cleared),
+        WindowInput::ImeCommit(text),
     ] = &events[..]
     else {
         panic!("{events:?}")
@@ -319,7 +304,7 @@ fn text_from_outside_the_keyboard() {
     let fixture = Fixture::new();
     // The emoji panel and dictation insert text without a key press.
     fixture.insert("🎉");
-    assert!(matches!(fixture.take().last(), Some(HostEvent::ImeCommit(text)) if text == "🎉"));
+    assert!(matches!(fixture.take().last(), Some(WindowInput::ImeCommit(text)) if text == "🎉"));
     // Commands outside a key press have nothing to act on.
     unsafe {
         fixture
@@ -336,7 +321,7 @@ fn leaving_a_text_field() {
     fixture.marked("ㄋㄧ", 2);
     fixture.take();
     fixture.platform.apply_ime(ImeCommand::Disable);
-    assert_eq!(fixture.take(), [HostEvent::ImeDisabled]);
+    assert_same(fixture.take(), WindowInput::ImeDisabled);
     assert!(!fixture.window.view().hasMarkedText());
 }
 
@@ -346,17 +331,18 @@ fn window_size_and_close() {
     let scale = view.scale();
     assert_eq!(scale, view.window().expect("a window").backingScaleFactor());
     view.setFrameSize(NSSize::new(300., 200.));
-    assert_eq!(
+    assert_same(
         fixture.take(),
-        [HostEvent::Resized {
+        AppEvent::Resized {
             width: (300. * scale) as u32,
             height: (200. * scale) as u32,
-        }]
+            scale: scale as f32,
+        },
     );
     view.setFrameSize(NSSize::new(300., 200.));
     assert!(fixture.take().is_empty());
     fixture.platform.apply_window(WindowCommand::Close);
-    assert!(fixture.window.queue().is_closing());
+    assert!(fixture.window.host().is_closing());
 }
 
 fn ctrl_click() {
@@ -377,18 +363,12 @@ fn ctrl_click() {
     view.mouseUp(&mouse(NSEventType::LeftMouseUp, none));
     view.mouseDown(&mouse(NSEventType::LeftMouseDown, none));
     view.mouseUp(&mouse(NSEventType::LeftMouseUp, none));
-    let events = fixture.take().into_iter();
-    let buttons: Vec<_> = events
-        .filter_map(|event| match event {
-            HostEvent::PointerButton { button, pressed } => Some((button, pressed)),
-            _ => None,
-        })
+    use PlatformPointerEventKind::{Down, Move, Up};
+    let buttons: Vec<_> = pointer(fixture.take())
+        .filter(|kind| !matches!(kind, Move { .. }))
         .collect();
     use PlatformPointerButton::{Left, Right};
-    assert_eq!(
-        buttons,
-        [(Right, true), (Right, false), (Left, true), (Left, false)]
-    );
+    assert_eq!(buttons, [Down(Right), Up(Right), Down(Left), Up(Left)]);
 }
 
 /// An app with a menu of its own and a text field that starts with focus.
@@ -452,7 +432,7 @@ fn menu_bar() {
     let window = host::open(mtm, Box::new(own), &Default::default(), None);
     let view = window.view();
     view.focus_changed(true);
-    window.queue().render();
+    window.host().render();
     // As when the window gets the keyboard.
     menu::show(view);
 
@@ -494,7 +474,7 @@ fn menu_bar() {
     };
     assert_eq!(enabled(), [false, false, false, false, true, true]);
     let _: () = unsafe { msg_send![view, selectAll: None::<&NSObject>] };
-    window.queue().render();
+    window.host().render();
     assert_eq!(enabled(), [false, false, true, true, true, true]);
 
     // Another window without a menu, and then none.
@@ -546,7 +526,7 @@ fn context_menu() {
     let window = host::open(mtm, app, &Default::default(), None);
     let view = window.view();
     view.focus_changed(true);
-    window.queue().render();
+    window.host().render();
     let height = view.frame().size.height;
     let press = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         NSEventType::LeftMouseDown,
@@ -592,7 +572,7 @@ fn keys_before_the_menu_bar() {
         .expect("a window")
         .makeFirstResponder(Some(view));
     view.focus_changed(true);
-    window.queue().render();
+    window.host().render();
     let command = NSEventModifierFlags::Command;
     let press = |text, code| key(NSEventType::KeyDown, command, text, text, code);
     let offer =
@@ -646,7 +626,7 @@ fn closing_without_a_title_bar() {
     let window = host::open(mtm, Box::new(form.clone()), &config.into(), None);
     window.view().window().expect("a window").performClose(None);
     assert_eq!(*form.events.borrow(), ["should close"]);
-    assert!(!window.queue().is_closing());
+    assert!(!window.host().is_closing());
     window.close();
 }
 
@@ -657,7 +637,7 @@ fn window_mode() {
         fixture.platform.apply_window(command);
         let events = fixture.take().into_iter();
         let modes = events.filter_map(|event| match event {
-            HostEvent::ModeChanged(mode) => Some(mode),
+            WindowInput::Window(AppEvent::WindowModeChanged(mode)) => Some(mode),
             _ => None,
         });
         modes.collect::<Vec<_>>()
@@ -671,8 +651,10 @@ fn system_theme() {
     let app = NSApplication::sharedApplication(MainThreadMarker::new().expect("the main thread"));
     let look = |name| app.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
     look(unsafe { NSAppearanceNameAqua });
-    let fixture = Fixture::new();
-    let info = fixture.platform.info();
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let window = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
+    window.host().render();
+    let info = window.view().info();
     assert_eq!(info.theme, WindowTheme::Light);
     assert!(info.accent_color.is_some() && !info.languages.is_empty());
     for (name, theme) in [
@@ -680,9 +662,9 @@ fn system_theme() {
         (unsafe { NSAppearanceNameAqua }, WindowTheme::Light),
     ] {
         look(name);
-        assert_eq!(fixture.platform.info().theme, theme);
-        assert!(fixture.window.queue().needs_frame());
-        fixture.window.queue().render();
+        assert_eq!(window.view().info().theme, theme);
+        assert!(window.host().needs_frame());
+        window.host().render();
     }
     app.setAppearance(None);
 }
@@ -696,7 +678,7 @@ fn apps_in_two_windows() {
         .map(|form| host::open(mtm, Box::new(form.clone()), &Default::default(), None));
     for window in &windows {
         window.view().focus_changed(true);
-        window.queue().render();
+        window.host().render();
     }
     let view = windows[0].view();
     let none = NSEventModifierFlags::empty();
@@ -723,8 +705,8 @@ fn apps_in_two_windows() {
     let view = windows[1].view();
     let text = || {
         // The frame that the edit asked for.
-        assert!(windows[1].queue().needs_frame());
-        windows[1].queue().render();
+        assert!(windows[1].host().needs_frame());
+        windows[1].host().render();
         forms[1]
             .text
             .borrow()
@@ -741,11 +723,11 @@ fn apps_in_two_windows() {
 
     let native = windows[1].view().window().expect("a window");
     native.performClose(None);
-    assert!(!windows[1].queue().is_closing());
+    assert!(!windows[1].host().is_closing());
     native.performClose(None);
-    assert!(windows[1].queue().is_closing());
-    assert!(windows[1].queue().shutdown());
-    assert!(windows[0].queue().shutdown());
+    assert!(windows[1].host().is_closing());
+    assert!(windows[1].host().shutdown());
+    assert!(windows[0].host().shutdown());
     let asked_twice = ["should close", "should close", "shutdown"];
     assert_eq!(*forms[1].events.borrow(), asked_twice);
     assert_eq!(*forms[0].events.borrow(), ["shutdown"]);
@@ -772,10 +754,12 @@ fn window_options() {
     assert_eq!(native.level(), NSFloatingWindowLevel);
     assert_eq!(native.contentMinSize(), NSSize::new(100., 50.));
     assert_eq!(native.frame().size, NSSize::new(300., 200.));
-    let events = Rc::new(RefCell::default());
-    bare.connect(Box::new(Recorder(events.clone())));
+    bare.host().record();
     native.setFrameOrigin(NSPoint::new(31., native.frame().origin.y));
-    assert_eq!(events.take(), [HostEvent::Moved { x: 31, y: 40 }]);
+    assert_same(
+        bare.host().take_recorded(),
+        AppEvent::Moved { x: 31, y: 40 },
+    );
 
     let styled = open(WindowConfigMacOS {
         content_under_titlebar: true,
@@ -814,15 +798,15 @@ fn controlling_a_window() {
         fixture.take()
     };
     apply(WindowCommand::SetPosition(60, 90));
-    let moves = |event: &HostEvent| matches!(event, HostEvent::Moved { .. });
+    let moves = |input: &WindowInput| matches!(input, WindowInput::Window(AppEvent::Moved { .. }));
     // The corner that the user sees stays, although AppKit counts from below.
     let events = apply(WindowCommand::SetSize(300, 200));
     assert!(!events.is_empty() && !events.iter().any(moves));
     let content = native.contentRectForFrameRect(native.frame()).size;
     assert_eq!(content, NSSize::new(300., 200.));
-    assert_eq!(
+    assert_same(
         apply(WindowCommand::SetPosition(61, 90)),
-        [HostEvent::Moved { x: 61, y: 90 }]
+        AppEvent::Moved { x: 61, y: 90 },
     );
 
     let (min, max) = (Some((100, 50)), Some((800, 600)));
@@ -873,7 +857,7 @@ fn assets_of_every_window() {
     let owner = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
     host::request_open(Box::new(Picture), Default::default(), Some(owner));
     let window = host::open_requested(mtm).pop().expect("a window");
-    window.queue().render();
+    window.host().render();
     assert_eq!(asked.get(), 1);
     host::use_assets(AssetLoader::default());
 }
@@ -890,40 +874,42 @@ fn windows_of_a_window() {
         };
         host::request_open(Box::new(form.clone()), config.into(), Some(owner.clone()));
         let window = host::open_requested(mtm).pop().expect("a window");
-        window.join_owner();
+        native::join(window.native());
         assert!(!window.native().isVisible());
         window
     };
     let attached = open(&palette, WindowRelation::Attached);
-    assert!(Rc::ptr_eq(&attached.owner().expect("an owner"), &owner));
+    let above = attached.native().parentWindow();
+    assert_eq!(above.as_deref(), Some(owner.native()));
     assert!(owner.native().canBecomeKeyWindow());
 
     let dialog = open(&Form::default(), WindowRelation::Dialog);
     assert!(!owner.native().canBecomeKeyWindow());
     assert!(attached.native().canBecomeKeyWindow());
-    let events = Rc::new(RefCell::default());
-    owner.connect(Box::new(Recorder(events.clone())));
+    owner.host().record();
     let typed = |text| {
         let none = NSEventModifierFlags::empty();
         owner
             .native()
             .sendEvent(&key(NSEventType::KeyDown, none, text, text, 0x0c));
-        !events.take().is_empty()
+        !owner.host().take_recorded().is_empty()
     };
     assert!(!typed("q"));
-    dialog.queue().request_close();
+    dialog.apply(WindowCommand::SetVisible(false));
+    assert!(typed("q"), "a hidden dialog is not in the way");
+    dialog.host().set_visible(true);
+    dialog.host().request_close();
     assert!(typed("q"));
     dialog.close();
 
-    assert_eq!(
-        first_to_stay(owner.native()).as_deref(),
-        Some(attached.native())
-    );
+    // Each app stays the first time.
+    let stays = || (owner.host().ask_to_close()).and_then(|host| native::find(mtm, &host));
+    assert_eq!(stays().as_deref(), Some(owner.native()));
+    assert_eq!(stays().as_deref(), Some(attached.native()));
     // Hiding it does not take it away from its owner.
     attached.apply(WindowCommand::SetVisible(false));
-    assert_eq!(first_to_stay(owner.native()), None);
+    assert_eq!(stays(), None);
     assert_eq!(palette.events.take(), ["should close", "should close"]);
-    owner.queue().request_close();
     let config = AppConfig {
         relation: WindowRelation::Attached,
         ..Default::default()
@@ -990,7 +976,7 @@ fn content_from_another_app() {
     let dropped = Rc::new(RefCell::default());
     let app = Box::new(Taker(dropped.clone()));
     let window = host::open(mtm, app, &Default::default(), None);
-    window.queue().render();
+    window.host().render();
     let view = window.view();
     let image = ImageData::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
     let drag = |allowed, fill: &dyn Fn(&NSPasteboard)| {
@@ -1038,7 +1024,7 @@ fn content_from_another_app() {
     assert_eq!(dropped[1].text().as_deref(), Some(address));
     assert_eq!(dropped[2].image(), Some(image));
     assert_eq!(dropped.len(), 3);
-    window.queue().shutdown();
+    window.host().shutdown();
 }
 
 fn files_from_another_app() {
@@ -1058,7 +1044,7 @@ fn files_from_another_app() {
 
     let form = Form::default();
     let window = host::open(mtm, Box::new(form.clone()), &Default::default(), None);
-    window.queue().render();
+    window.host().render();
     let view = window.view();
     assert_eq!(view.draggingEntered(at(20., 780.)), NSDragOperation::Link);
     assert_eq!(view.draggingUpdated(at(300., 780.)), NSDragOperation::None);
@@ -1070,7 +1056,7 @@ fn files_from_another_app() {
     view.draggingEntered(at(20., 780.));
     assert!(view.performDragOperation(at(20., 780.)));
     assert_eq!(form.events.take(), ["dropped"]);
-    window.queue().shutdown();
+    window.host().shutdown();
 }
 
 fn pasteboard() {
@@ -1123,7 +1109,7 @@ fn assistive_app_reads_the_view() {
     use objc2_foundation::NSArray;
     let mtm = MainThreadMarker::new().expect("runs on the main thread");
     let window = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
-    window.queue().render();
+    window.host().render();
     // The roles of the window's content, below the root that AccessKit adds.
     let roles = || -> Vec<String> {
         let below = |object: &AnyObject| -> Vec<Retained<AnyObject>> {
@@ -1143,8 +1129,8 @@ fn assistive_app_reads_the_view() {
     };
     let field = String::from("AXTextArea");
     assert!(!roles().contains(&field));
-    assert!(window.queue().needs_frame());
-    window.queue().render();
+    assert!(window.host().needs_frame());
+    window.host().render();
     assert!(roles().contains(&field), "{:?}", roles());
-    window.queue().shutdown();
+    window.host().shutdown();
 }

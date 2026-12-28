@@ -16,8 +16,6 @@ mod config;
 mod exit;
 #[cfg(not(target_arch = "wasm32"))]
 mod instance;
-#[cfg(all(feature = "renderer-perf", not(target_arch = "wasm32")))]
-mod performance;
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -2,10 +2,8 @@
 use super::app::activate;
 use super::appearance;
 use super::config::{TrafficLights, WindowConfigMacOS};
-use super::event::HostEvent;
 use super::menu;
-use super::native::{self, dialog_over, first_to_stay};
-use super::queue::{EventQueue, WindowHost};
+use super::native;
 use super::screens::primary_height;
 use super::view::RfguiView;
 use dispatch2::MainThreadBound;
@@ -26,14 +24,15 @@ use raw_window_handle::{
     AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
     RawWindowHandle, WindowHandle,
 };
-use rfgui::app::{WindowMode, WindowRelation};
+use rfgui::app::{AppEvent, WindowMode, WindowRelation};
+use rfgui::host::WindowHost;
 use rfgui::platform::WindowCommand;
 use std::cell::Cell;
 use std::ptr::NonNull;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 pub(super) struct DelegateState {
-    queue: Rc<EventQueue>,
+    host: Rc<WindowHost>,
     view: Retained<RfguiView>,
     position: Cell<Option<(i32, i32)>>,
     fullscreen: Cell<Fullscreen>,
@@ -60,10 +59,10 @@ define_class!(
 
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowShouldClose:))]
-        fn should_close(&self, window: &NSWindow) -> bool {
-            match first_to_stay(window) {
-                Some(stays) => native::show(&stays, true),
-                None => self.ivars().queue.request_close(),
+        fn should_close(&self, _window: &NSWindow) -> bool {
+            let stays = self.ivars().host.ask_to_close();
+            if let Some(stays) = stays.and_then(|host| native::find(self.mtm(), &host)) {
+                native::show(&stays, true);
             }
             // The loop shuts the host down before it closes the window.
             false
@@ -111,7 +110,7 @@ define_class!(
             let visible = window
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible);
-            self.ivars().queue.push(HostEvent::Occluded(!visible));
+            self.ivars().host.push(AppEvent::Occluded(!visible));
         }
 
         #[unsafe(method(windowWillEnterFullScreen:))]
@@ -203,7 +202,7 @@ impl Delegate {
         let top = height - frame.origin.y - frame.size.height;
         let position = (frame.origin.x.round() as i32, top.round() as i32);
         if self.ivars().position.replace(Some(position)) != Some(position) {
-            self.ivars().queue.push(HostEvent::Moved {
+            self.ivars().host.push(AppEvent::Moved {
                 x: position.0,
                 y: position.1,
             });
@@ -226,7 +225,7 @@ impl Delegate {
             WindowMode::Normal
         };
         if self.ivars().mode.replace(mode) != mode {
-            self.ivars().queue.push(HostEvent::ModeChanged(mode));
+            self.ivars().host.push(AppEvent::WindowModeChanged(mode));
         }
     }
 
@@ -267,10 +266,8 @@ pub(super) struct MacWindow {
     window: Retained<NSWindow>,
     view: Retained<RfguiView>,
     delegate: Retained<Delegate>,
-    queue: Rc<EventQueue>,
+    host: Rc<WindowHost>,
     mode: WindowMode,
-    /// Set for a window that belongs to another one.
-    owner: Option<Weak<MacWindow>>,
 }
 
 fn size((width, height): (u32, u32)) -> NSSize {
@@ -309,18 +306,9 @@ impl MacWindow {
         opener: Option<&Rc<MacWindow>>,
     ) -> Self {
         let app = &config.app;
-        let owner = opener.filter(|_| app.relation != WindowRelation::Independent);
-        let relation = owner.map_or(WindowRelation::Independent, |_| app.relation);
         let frame = NSRect::new(NSPoint::ZERO, size(app.initial_size));
-        let queue = Rc::new(EventQueue::default());
-        let window = native::create(
-            mtm,
-            frame,
-            style(config),
-            config.panel,
-            queue.clone(),
-            relation,
-        );
+        let host = WindowHost::new(app.relation, opener.map(|opener| opener.host()));
+        let window = native::create(mtm, frame, style(config), config.panel, host.clone());
         // `Retained` owns the window. AppKit must not release it as well.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(&app.title));
@@ -329,7 +317,7 @@ impl MacWindow {
             window.setLevel(NSFloatingWindowLevel);
         }
 
-        let view = RfguiView::new(mtm, queue.clone(), frame);
+        let view = RfguiView::new(mtm, host.clone(), frame);
         match config.vibrancy {
             Some(vibrancy) => {
                 let blur = appearance::blurred(mtm, frame, vibrancy, &view);
@@ -340,11 +328,11 @@ impl MacWindow {
         window.setInitialFirstResponder(Some(&view));
         window.makeFirstResponder(Some(&view));
         appearance::apply(&window, config);
-        place(&window, app.position, opener, owner.is_some());
+        place(&window, app.position, opener, host.owner().is_some());
         let delegate = Delegate::new(
             mtm,
             DelegateState {
-                queue: queue.clone(),
+                host: host.clone(),
                 view: view.clone(),
                 position: Cell::new(None),
                 fullscreen: Cell::default(),
@@ -357,45 +345,26 @@ impl MacWindow {
             window,
             view,
             delegate,
-            queue,
+            host,
             mode: app.mode,
-            owner: owner.map(Rc::downgrade),
         }
     }
 
-    pub(super) fn queue(&self) -> &EventQueue {
-        &self.queue
+    pub(super) fn host(&self) -> &Rc<WindowHost> {
+        &self.host
     }
 
     pub(super) fn view(&self) -> &RfguiView {
         &self.view
     }
 
-    pub(super) fn connect(&self, host: Box<dyn WindowHost>) {
-        self.queue.connect(host);
-    }
-
-    /// The window that this one belongs to.
-    pub(super) fn owner(&self) -> Option<Rc<MacWindow>> {
-        self.owner.as_ref()?.upgrade()
-    }
-
     pub(super) fn native(&self) -> &NSWindow {
         &self.window
     }
 
-    /// AppKit then keeps this window above its owner.
-    pub(super) fn join_owner(&self) {
-        let Some(owner) = self.owner() else { return };
-        native::join(&self.window, &owner.window);
-        if dialog_over(&owner.window).is_some() {
-            owner.queue.push(HostEvent::PointerCancelled);
-        }
-    }
-
     pub(super) fn show(&self) {
-        self.queue.request_redraw();
-        self.join_owner();
+        self.host.request_redraw();
+        native::join(&self.window);
         match self.mode {
             WindowMode::Minimized => return self.window.miniaturize(None::<&AnyObject>),
             WindowMode::Maximized => self.apply(WindowCommand::Maximize),
@@ -443,7 +412,7 @@ impl MacWindow {
     pub(super) fn apply(&self, command: WindowCommand) {
         let window = &self.window;
         match command {
-            WindowCommand::Close => self.queue.request_close(),
+            WindowCommand::Close => self.host.request_close(),
             // Both ask the app, which is still busy with this event.
             WindowCommand::RequestClose => later(window, sel!(performClose:)),
             WindowCommand::Quit | WindowCommand::Restart => {

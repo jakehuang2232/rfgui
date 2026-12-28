@@ -1,8 +1,6 @@
 //! The application object and the loop that drives every window.
-use super::event::HostEvent;
 use super::host;
 use super::menu;
-use super::panic;
 use super::window::MacWindow;
 use crate::exit::Exit;
 use crate::instance::{Start, Starts};
@@ -23,8 +21,9 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSString, NSURL,
     NSUserDefaults,
 };
+use rfgui::host::{WindowInput, Windows, guard, has_panicked, resume_panic};
 use rfgui::time::Instant;
-use rfgui::ui::{next_timer_deadline, run_due_timers};
+use rfgui::ui::next_timer_deadline;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -57,7 +56,7 @@ define_class!(
 struct LoopState {
     dock_window: RefCell<Option<DockWindow>>,
     starts: Starts,
-    windows: RefCell<Vec<Rc<MacWindow>>>,
+    windows: Windows<Rc<MacWindow>>,
     timer: RefCell<Option<CFRetained<CFRunLoopTimer>>>,
     launched: Cell<bool>,
     exit: RefCell<Option<Exit>>,
@@ -101,7 +100,7 @@ define_class!(
         // itself brings back a window that is minimized.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _app: &NSApplication, visible: bool) -> bool {
-            if self.ivars().windows.borrow().is_empty() {
+            if self.ivars().windows.is_empty() {
                 self.open_dock_window();
             } else if !visible {
                 self.show_hidden();
@@ -130,8 +129,7 @@ define_class!(
         // Cmd+Q and logging out ask every window before any of them closes.
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            let windows = self.ivars().windows.borrow().clone();
-            match windows.iter().find(|open| !open.queue().should_close()) {
+            match self.ivars().windows.ask_to_quit() {
                 Some(stays) => {
                     set_restart(false);
                     stays.bring_forward();
@@ -144,7 +142,7 @@ define_class!(
         // It ends the process without returning from `run`.
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
-            self.shutdown();
+            self.ivars().windows.shutdown();
             self.finish();
         }
 
@@ -160,7 +158,7 @@ impl AppDelegate {
         let this = Self::alloc(mtm).set_ivars(LoopState {
             dock_window: RefCell::new(config.stay_in_dock),
             starts,
-            windows: RefCell::default(),
+            windows: Windows::default(),
             timer: RefCell::default(),
             launched: Cell::new(false),
             exit: RefCell::new(Some(exit)),
@@ -186,14 +184,15 @@ impl AppDelegate {
 
     fn open_requested(&self) {
         for window in host::open_requested(self.mtm()) {
-            self.ivars().windows.borrow_mut().push(window.clone());
+            let host = window.host().clone();
+            self.ivars().windows.add(host, window.clone());
             window.show();
         }
     }
 
     /// Otherwise the user could not get back to an app that hid its windows.
     fn show_hidden(&self) {
-        let windows = self.ivars().windows.borrow().clone();
+        let windows = self.ivars().windows.all();
         if !windows.iter().any(|open| open.native().isMiniaturized())
             && let Some(front) = self.front_window()
         {
@@ -202,8 +201,8 @@ impl AppDelegate {
     }
 
     fn open_dock_window(&self) {
-        let window = (self.ivars().dock_window.borrow_mut().as_mut())
-            .and_then(|window| panic::guard(|| window()));
+        let window =
+            (self.ivars().dock_window.borrow_mut().as_mut()).and_then(|window| guard(|| window()));
         if let Some((app, config)) = window {
             host::request_open(app, config, None);
             wake();
@@ -227,22 +226,18 @@ impl AppDelegate {
         activate(&NSApplication::sharedApplication(self.mtm()));
         front.bring_forward();
         for start in starts {
-            front.queue().push(HostEvent::Launched(start));
+            front.host().push(WindowInput::Launch(start.launch()));
         }
     }
 
     /// The front one of those that belong to no other.
     fn front_window(&self) -> Option<Rc<MacWindow>> {
-        let windows = self.ivars().windows.borrow();
+        let windows = self.ivars().windows.all();
         let order = NSApplication::sharedApplication(self.mtm()).orderedWindows();
-        let mut front = (order.iter())
+        let front = (order.iter())
             .find_map(|native| windows.iter().find(|window| *window.native() == *native))
-            .or(windows.first())?
-            .clone();
-        while let Some(owner) = front.owner() {
-            front = owner;
-        }
-        Some(front)
+            .or(windows.first())?;
+        self.ivars().windows.get(&front.host().root())
     }
 
     /// Runs each time the loop is about to sleep, including while AppKit
@@ -252,38 +247,15 @@ impl AppDelegate {
         if !state.launched.get() {
             return;
         }
-        panic::guard(|| run_due_timers(Instant::now()));
         self.deliver_starts();
-        let windows = state.windows.borrow().clone();
-        for window in &windows {
-            window.queue().flush();
-            window.queue().render_if_needed();
-        }
+        state.windows.update();
         // Before the check for the last window, which may have asked for another.
         self.open_requested();
-        let windows = state.windows.borrow().clone();
-        // A window comes after its owner, so that this reaches all below it.
-        for window in &windows {
-            if window
-                .owner()
-                .is_some_and(|owner| owner.queue().is_closing())
-            {
-                window.queue().request_close();
-            }
-        }
-        for window in windows.iter().rev() {
-            if window.queue().is_closing() && window.queue().shutdown() {
-                state
-                    .windows
-                    .borrow_mut()
-                    .retain(|open| !Rc::ptr_eq(open, window));
-                window.close();
-            }
-        }
-        let over = state.windows.borrow().is_empty()
+        state.windows.close_finished(|window| window.close());
+        let over = state.windows.is_empty()
             && state.dock_window.borrow().is_none()
             && !host::has_requests();
-        if panic::pending() || over {
+        if has_panicked() || over {
             stop(&NSApplication::sharedApplication(self.mtm()));
             return;
         }
@@ -296,20 +268,14 @@ impl AppDelegate {
             timer.set_next_fire_date(CFAbsoluteTimeGetCurrent() + delay);
         }
         // A frame can ask for the next one, as animations do.
-        if host::has_requests() || windows.iter().any(|window| window.queue().needs_frame()) {
+        if host::has_requests() || state.windows.needs_frame() {
             wake();
-        }
-    }
-
-    fn shutdown(&self) {
-        for window in self.ivars().windows.take() {
-            window.queue().shutdown();
         }
     }
 
     fn finish(&self) {
         if let Some(exit) = self.ivars().exit.take() {
-            panic::guard(|| exit.finish(RESTART.get()));
+            guard(|| exit.finish(RESTART.get()));
         }
     }
 }
@@ -415,8 +381,8 @@ pub(super) fn run(config: RunConfig, starts: Starts, exit: Exit) {
 
     observer.invalidate();
     timer.invalidate();
-    delegate.shutdown();
+    delegate.ivars().windows.shutdown();
     delegate.finish();
     app.setDelegate(None);
-    panic::resume();
+    resume_panic();
 }

@@ -20,12 +20,6 @@ impl NativeAdapter {
         let adapter = unsafe { SubclassingAdapter::new(view, handler.clone(), handler) };
         Self { adapter, bridge }
     }
-
-    pub(super) fn focus_changed(&mut self, focused: bool) {
-        if let Some(events) = self.adapter.update_view_focus_state(focused) {
-            events.raise();
-        }
-    }
 }
 
 impl Accessibility for NativeAdapter {
@@ -39,6 +33,12 @@ impl Accessibility for NativeAdapter {
 
     fn update(&mut self, tree: SemanticTree) {
         if let Some(events) = self.adapter.update_if_active(|| self.bridge.update(tree)) {
+            events.raise();
+        }
+    }
+
+    fn focus_changed(&mut self, focused: bool) {
+        if let Some(events) = self.adapter.update_view_focus_state(focused) {
             events.raise();
         }
     }

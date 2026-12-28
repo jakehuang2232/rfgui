@@ -4,11 +4,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use crate::instance::{self, Start};
-#[cfg(feature = "renderer-perf")]
-use crate::performance::WindowPerformance;
 use crate::winit_key_map::winit_modifiers_to_rf;
 use crate::{NativeConfig, RunConfig};
 use rfgui::app::{App, AppEvent, WindowMode, WindowRelation};
+#[cfg(feature = "renderer-perf")]
+use rfgui::host::WindowPerformance;
 use rfgui::platform::{
     AssetLoader, PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
 };

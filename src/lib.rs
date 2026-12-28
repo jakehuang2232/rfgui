@@ -99,6 +99,9 @@ macro_rules! style {
 /// `App` trait + supporting types — contract between user code and host
 /// runners. The engine itself never drives an event loop.
 pub mod app;
+/// The part of a host that does not depend on the system: input in order, when
+/// to draw, and which window belongs to which.
+pub mod host;
 /// Platform abstraction traits (surface target, clipboard, cursor sink, ...).
 /// OS and browser adapters live in the host crate.
 pub mod platform;

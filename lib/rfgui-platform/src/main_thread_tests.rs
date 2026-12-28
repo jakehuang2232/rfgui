@@ -12,8 +12,6 @@ mod exit;
 mod instance;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(all(target_os = "macos", feature = "renderer-perf"))]
-mod performance;
 #[cfg(target_os = "macos")]
 use {
     config::{DockWindow, RunConfig},

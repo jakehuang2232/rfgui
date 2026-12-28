@@ -1,21 +1,15 @@
-//! Runs one app: native events go into its viewport, frames come out.
+//! Starts apps: each gets a window and a viewport.
 use super::app;
 use super::config::WindowConfigMacOS;
-use super::event::HostEvent;
-use super::panic;
 use super::platform::PlatformMacOS;
-use super::queue::{MenuTarget, WindowHost};
 use super::window::MacWindow;
 use crate::RunConfig;
 use crate::instance;
-#[cfg(feature = "renderer-perf")]
-use crate::performance::WindowPerformance;
 use objc2::MainThreadMarker;
-use rfgui::app::{App, AppEvent, WindowRelation};
-use rfgui::platform::{
-    AssetLoader, Key, PlatformKeyEvent, PlatformPointerEvent, PlatformPointerEventKind, PointerType,
-};
-use rfgui::view::viewport::{RenderFrameResult, Viewport};
+use rfgui::app::{App, WindowRelation};
+use rfgui::host::guard;
+use rfgui::platform::AssetLoader;
+use rfgui::view::Viewport;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -89,12 +83,10 @@ pub(super) fn open_requested(mtm: MainThreadMarker) -> Vec<Rc<MacWindow>> {
         let belongs = request.config.app.relation != WindowRelation::Independent;
         let opener = request.opener.as_ref();
         // It would close with its owner at once.
-        if belongs && opener.is_some_and(|opener| opener.queue().is_closing()) {
+        if belongs && opener.is_some_and(|opener| opener.host().is_closing()) {
             continue;
         }
-        windows.extend(panic::guard(|| {
-            open(mtm, request.app, &request.config, opener)
-        }));
+        windows.extend(guard(|| open(mtm, request.app, &request.config, opener)));
     }
     windows
 }
@@ -116,227 +108,16 @@ pub(super) fn open(
     if let Some(color) = config.clear_color {
         viewport.set_clear_color(Box::new(color));
     }
-    let mut host = ViewportHost {
-        #[cfg(feature = "renderer-perf")]
-        performance: WindowPerformance::from_env(),
-        window: window.clone(),
-        viewport,
+    let view = window.view();
+    let (width, height) = view.physical_size();
+    viewport.set_scale_factor(view.scale() as f32);
+    viewport.set_size(width, height);
+    let attached = window.clone();
+    let attach = move |viewport: &mut Viewport| {
+        pollster::block_on(viewport.attach(attached.surface()));
     };
-    host.attach();
-    host.viewport.set_host_focus(false);
-    window.connect(Box::new(host));
+    attach(&mut viewport);
+    viewport.set_host_focus(false);
+    window.host().connect(viewport, attach);
     window
-}
-
-struct ViewportHost {
-    #[cfg(feature = "renderer-perf")]
-    performance: Option<WindowPerformance>,
-    window: Rc<MacWindow>,
-    viewport: Viewport,
-}
-
-impl ViewportHost {
-    fn attach(&mut self) {
-        let view = self.window.view();
-        let (width, height) = view.physical_size();
-        self.viewport.set_scale_factor(view.scale() as f32);
-        self.viewport.set_size(width, height);
-        pollster::block_on(self.viewport.attach(self.window.surface()));
-    }
-
-    fn pointer(&mut self, kind: PlatformPointerEventKind) {
-        #[cfg(feature = "renderer-perf")]
-        if let Some(performance) = &mut self.performance {
-            match kind {
-                PlatformPointerEventKind::Move { x, y } => {
-                    performance.pointer_event("move", Some((x, y)))
-                }
-                PlatformPointerEventKind::Down(_) => performance.pointer_event("down", None),
-                _ => performance.pointer_event("up", None),
-            }
-        }
-        let pressed = matches!(kind, PlatformPointerEventKind::Down(_));
-        self.viewport.dispatch_app_pointer(&PlatformPointerEvent {
-            kind,
-            pointer_id: 0,
-            pointer_type: PointerType::Mouse,
-            pressure: if pressed { 0.5 } else { 0. },
-        });
-    }
-
-    fn key(&mut self, event: &PlatformKeyEvent, text: Option<&str>) {
-        let outcome = self.viewport.dispatch_app_key(event, text);
-        if outcome.allows_default() {
-            self.window.queue().key_unused();
-        }
-        // Leave the diagnostic key available to application shortcuts first.
-        if outcome.allows_default()
-            && self.viewport.has_host_focus()
-            && event.pressed
-            && !event.is_composing
-            && !event.repeat
-            && event.key == Key::F9
-            && event.modifiers.none()
-        {
-            self.viewport.request_retained_auto_report();
-        }
-    }
-
-    #[cfg(not(feature = "renderer-perf"))]
-    fn render_frame(&mut self) -> RenderFrameResult {
-        self.viewport.render_frame()
-    }
-
-    #[cfg(feature = "renderer-perf")]
-    fn render_frame(&mut self) -> RenderFrameResult {
-        let Some(performance) = &mut self.performance else {
-            return self.viewport.render_frame();
-        };
-        performance.begin_render();
-        let start = rfgui::time::Instant::now();
-        let result = self.viewport.render_frame_for_performance();
-        let wall_ms = start.elapsed().as_secs_f64() * 1000.;
-        let focused = Some(self.viewport.has_host_focus());
-        let occluded = self.window.queue().is_occluded();
-        performance.observe(&mut self.viewport, wall_ms, focused, occluded);
-        result
-    }
-
-    #[cfg(feature = "renderer-perf")]
-    fn after_render(&mut self) {
-        let Some(performance) = &mut self.performance else {
-            return;
-        };
-        let queue = self.window.queue();
-        performance.note_redraw(queue.redraw_requested(), self.viewport.is_animating());
-        if performance.complete() {
-            queue.request_close();
-        } else if performance.continuous() {
-            queue.request_redraw();
-        }
-    }
-}
-
-impl WindowHost for ViewportHost {
-    fn event(&mut self, event: HostEvent) {
-        let app_event = match event {
-            HostEvent::Resized { width, height } => AppEvent::Resized {
-                width,
-                height,
-                scale: self.viewport.scale_factor(),
-            },
-            HostEvent::ScaleFactorChanged(scale) => AppEvent::ScaleFactorChanged {
-                scale,
-                suggested_size: None,
-            },
-            HostEvent::Moved { x, y } => AppEvent::Moved { x, y },
-            HostEvent::Focused(focused) => {
-                #[cfg(feature = "accessibility")]
-                if let Some(platform) = self.viewport.platform_mut::<PlatformMacOS>() {
-                    platform.focus_changed(focused);
-                }
-                AppEvent::HostFocus(focused)
-            }
-            HostEvent::Occluded(occluded) => AppEvent::Occluded(occluded),
-            HostEvent::ModeChanged(mode) => AppEvent::WindowModeChanged(mode),
-            HostEvent::IncomingDrag(drag) => {
-                let effect = self.viewport.dispatch_app_incoming_drag(drag.0);
-                return self.window.view().set_drop_effect(effect);
-            }
-            HostEvent::Launched(start) => {
-                return self.viewport.dispatch_app_launch(&start.launch());
-            }
-            HostEvent::PointerCancelled => {
-                self.pointer(PlatformPointerEventKind::Cancel);
-                self.viewport.pointer_left_viewport();
-                return;
-            }
-            HostEvent::PointerMoved { x, y } => {
-                return self.pointer(PlatformPointerEventKind::Move { x, y });
-            }
-            HostEvent::PointerButton { button, pressed } => {
-                return self.pointer(if pressed {
-                    PlatformPointerEventKind::Down(button)
-                } else {
-                    PlatformPointerEventKind::Up(button)
-                });
-            }
-            HostEvent::PointerLeft => {
-                self.viewport.pointer_left_viewport();
-                return self.flush();
-            }
-            HostEvent::Wheel(event) => {
-                self.viewport.dispatch_app_wheel(&event);
-                return;
-            }
-            HostEvent::Gesture(event) => {
-                self.viewport.dispatch_app_gesture(&event);
-                return;
-            }
-            HostEvent::OwnDrag(drag) => {
-                let effect = self.viewport.dispatch_app_drag(drag);
-                return self.window.view().set_drop_effect(effect);
-            }
-            HostEvent::Modifiers(modifiers) => return self.viewport.set_modifiers(modifiers),
-            HostEvent::Key { event, text } => return self.key(&event, text.as_deref()),
-            HostEvent::MenuPicked(index) => return self.viewport.dispatch_app_menu(index),
-            HostEvent::ContextMenuPicked(index) => {
-                return self.viewport.dispatch_app_context_menu(index);
-            }
-            HostEvent::StandardItem(item) => {
-                return self.viewport.dispatch_app_standard_item(item);
-            }
-            HostEvent::ImeEnabled => {
-                self.viewport.dispatch_ime_enabled_event();
-                return self.flush();
-            }
-            HostEvent::ImeDisabled => {
-                self.viewport.dispatch_ime_disabled_event();
-                return self.flush();
-            }
-            HostEvent::ImePreedit(preedit) => {
-                self.viewport.dispatch_app_ime_preedit(&preedit);
-                return;
-            }
-            HostEvent::ImeCommit(text) => {
-                self.viewport.dispatch_app_ime_commit(text);
-                return;
-            }
-        };
-        self.viewport.dispatch_app_event(&app_event);
-    }
-
-    fn render(&mut self) {
-        let had_surface = self.viewport.has_surface();
-        let result = self.render_frame();
-        let lost_device = had_surface && !self.viewport.has_surface();
-        if lost_device {
-            self.attach();
-        }
-        if lost_device || matches!(result, RenderFrameResult::NeedsRetry) {
-            self.window.queue().request_redraw();
-        }
-        self.flush();
-        #[cfg(feature = "renderer-perf")]
-        self.after_render();
-    }
-
-    fn flush(&mut self) {
-        self.viewport.flush_platform();
-    }
-
-    fn menu_item_enabled(&self, item: MenuTarget) -> bool {
-        match item {
-            MenuTarget::Item(index) => self.viewport.menu_item_enabled(index),
-            MenuTarget::Standard(item) => self.viewport.standard_item_enabled(item),
-        }
-    }
-
-    fn should_close(&mut self) -> bool {
-        self.viewport.app_should_close()
-    }
-
-    fn shutdown(&mut self) {
-        self.viewport.app_on_shutdown();
-    }
 }

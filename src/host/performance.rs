@@ -1,6 +1,7 @@
 //! Frame samples of one native window, printed when it closes.
-use rfgui::time::Instant;
-use rfgui::view::Viewport;
+use crate::platform::PlatformPointerEventKind;
+use crate::time::Instant;
+use crate::view::Viewport;
 use std::fmt::Write;
 
 struct FrameSample {
@@ -20,7 +21,7 @@ struct FrameSample {
     drain_ms: Option<f64>,
 }
 
-pub(crate) struct WindowPerformance {
+pub struct WindowPerformance {
     limit: usize,
     samples: Vec<FrameSample>,
     counts: (u64, u64, u64),
@@ -37,7 +38,7 @@ pub(crate) struct WindowPerformance {
     aborts: Vec<(f64, (u64, u64, u64))>,
 }
 impl WindowPerformance {
-    pub(crate) fn from_env() -> Option<Self> {
+    pub fn from_env() -> Option<Self> {
         let limit = std::env::var("RFGUI_WINDOW_PERF_FRAMES")
             .ok()?
             .parse()
@@ -60,13 +61,20 @@ impl WindowPerformance {
             drain_gpu: std::env::var("RFGUI_WINDOW_PERF_DRAIN_GPU").is_ok_and(|v| v == "1"),
         })
     }
-    pub(crate) fn continuous(&self) -> bool {
+    pub fn continuous(&self) -> bool {
         self.continuous
     }
-    pub(crate) fn begin_render(&mut self) {
+    pub fn begin_render(&mut self) {
         self.frame_started = Some(Instant::now());
     }
-    pub(crate) fn pointer_event(&mut self, kind: &str, position: Option<(f32, f32)>) {
+    pub(super) fn pointer(&mut self, kind: PlatformPointerEventKind) {
+        match kind {
+            PlatformPointerEventKind::Move { x, y } => self.pointer_event("move", Some((x, y))),
+            PlatformPointerEventKind::Down(_) => self.pointer_event("down", None),
+            _ => self.pointer_event("up", None),
+        }
+    }
+    pub fn pointer_event(&mut self, kind: &str, position: Option<(f32, f32)>) {
         self.pointer_sequence += 1;
         self.input.push((
             self.started.elapsed().as_secs_f64() * 1000.,
@@ -74,7 +82,7 @@ impl WindowPerformance {
             position,
         ));
     }
-    pub(crate) fn observe(
+    pub fn observe(
         &mut self,
         viewport: &mut Viewport,
         wall_ms: f64,
@@ -157,7 +165,7 @@ impl WindowPerformance {
         });
         self.pending_redraw_observation = true;
     }
-    pub(crate) fn note_redraw(&mut self, requested: bool, animating: bool) {
+    pub fn note_redraw(&mut self, requested: bool, animating: bool) {
         if !std::mem::take(&mut self.pending_redraw_observation) {
             return;
         }
@@ -174,7 +182,7 @@ impl WindowPerformance {
             );
         }
     }
-    pub(crate) fn complete(&self) -> bool {
+    pub fn complete(&self) -> bool {
         self.samples.len() >= self.limit
     }
 }

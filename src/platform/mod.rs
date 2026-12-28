@@ -109,6 +109,9 @@ pub trait Accessibility {
     /// [`SemanticTree::changes_since`] finds, and to answer the system between
     /// frames.
     fn update(&mut self, tree: SemanticTree);
+
+    /// The window got the keyboard or lost it, for systems that want to know.
+    fn focus_changed(&mut self, _focused: bool) {}
 }
 
 /// What assistive technology asks of a node.

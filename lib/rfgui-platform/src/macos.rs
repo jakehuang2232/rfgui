@@ -1,8 +1,9 @@
-//! AppKit host. The view and window delegate translate native events, the
-//! queue hands them to the window's host, and the run loop drives frames.
+//! AppKit host. The view and the window delegate translate native events for
+//! the engine's [`WindowHost`](rfgui::host::WindowHost), and the run loop
+//! drives frames.
 //!
 //! Everything here runs on the main thread. AppKit can call back into the view
-//! while the host is still handling an event, so callbacks only queue.
+//! while the viewport is still handling an event, which `WindowHost` allows.
 
 #[cfg(feature = "accessibility")]
 mod accessibility;
@@ -13,16 +14,13 @@ mod config;
 mod cursor;
 mod dialog;
 mod drag;
-mod event;
 mod host;
 mod ime;
 mod keys;
 mod menu;
 mod native;
 mod open;
-mod panic;
 mod platform;
-mod queue;
 mod screens;
 mod view;
 mod window;
