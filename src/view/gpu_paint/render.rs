@@ -12,6 +12,8 @@ use crate::view::render_pass::texture_composite_pass::{
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 
+use passes::add_passes;
+
 impl GpuPaintSource {
     /// Draws the source into `target`'s command list. Its texture is
     /// generated before the list needs it, unless an earlier frame's is still
@@ -23,15 +25,7 @@ impl GpuPaintSource {
         params: TextureCompositeParams,
         pass_context: GraphicsPassContext,
     ) {
-        let (output, producer) = self.declare_output(graph);
-        if let Some(producer) = producer
-            && !graph.reuses_gpu_paint_source(self.id.get())
-        {
-            graph.add_generator(SourcePass {
-                may_reuse: false,
-                ..producer
-            });
-        }
+        let output = self.declare_output(graph);
         let source = output.handle().map(InSlot::with_handle).unwrap_or_default();
         graph.draw_texture(
             target,
@@ -43,50 +37,66 @@ impl GpuPaintSource {
         );
     }
 
-    /// The texture every consumer of this id shows, and the pass producing it
-    /// for the first of them.
-    fn declare_output(&self, graph: &mut FrameGraph) -> (RenderTargetOut, Option<SourcePass>) {
+    /// The texture every consumer of this id shows. The first of them adds
+    /// what draws it, unless an earlier frame did.
+    fn declare_output(&self, graph: &mut FrameGraph) -> RenderTargetOut {
         let id = self.id.get();
         if let Some(handle) = graph.gpu_paint_sources.get(&id) {
-            return (OutSlot::with_handle(*handle), None);
+            return OutSlot::with_handle(*handle);
         }
         // Every consumer of an id shows the source the plan chose for it.
         // Without a plan, the first source emitted for the id stands.
         let source = graph.planned_gpu_paint_source(id).unwrap_or(self).clone();
         let descriptor = source.descriptor(graph.max_texture_dimension_2d());
         let transient = graph.gpu_paint_source_is_transient(id);
-        let output = if transient {
-            graph.declare_texture(descriptor.with_exact_extent())
+        let mut output: RenderTargetOut = if transient {
+            graph.declare_texture(descriptor.clone().with_exact_extent())
         } else {
-            graph.declare_persistent_texture_internal(descriptor, source.key())
+            graph.declare_persistent_texture_internal(descriptor.clone(), source.key())
         };
+        if !graph.reuses_gpu_paint_source(id) {
+            match &source.content {
+                Content::Draw(draw) => {
+                    graph.add_generator(SourcePass {
+                        draw: draw.clone(),
+                        source,
+                        output,
+                        transient,
+                        uniform: Default::default(),
+                        vertices: Default::default(),
+                        uploaded: false,
+                        resources: None,
+                    });
+                }
+                Content::Passes(passes) => {
+                    let shared = output.handle().map(OutSlot::with_handle);
+                    match add_passes(passes, graph, shared.unwrap_or_default()) {
+                        Ok(()) => graph.note_gpu_paint_passes(source, !transient),
+                        Err(reason) => {
+                            graph.refuse_gpu_paint_passes(reason);
+                            // Nothing draws this one, so what shows it is
+                            // left out. The kept texture may hold an earlier
+                            // picture.
+                            output = graph.declare_texture(descriptor.with_exact_extent());
+                        }
+                    }
+                }
+            }
+        }
         graph.gpu_paint_sources.insert(id, output.handle().unwrap());
-        let producer = SourcePass {
-            source,
-            output,
-            transient,
-            uniform: Default::default(),
-            vertices: Default::default(),
-            uploaded: false,
-            may_reuse: !transient,
-            reuse: false,
-            resources: None,
-        };
-        (output, Some(producer))
+        output
     }
 }
 struct SourcePass {
     source: GpuPaintSource,
+    /// The source's.
+    draw: DrawCall,
     output: RenderTargetOut,
     /// Produced into a frame-local texture the cache does not keep.
     transient: bool,
     uniform: OutSlot<BufferResource, ()>,
     vertices: OutSlot<BufferResource, ()>,
     uploaded: bool,
-    /// Its texture can turn out to be good still. Once it is scheduled its
-    /// texture exists anyway, so that says nothing.
-    may_reuse: bool,
-    reuse: bool,
     resources: Option<Arc<SourceResources>>,
 }
 
@@ -105,12 +115,12 @@ impl GraphicsPass for SourcePass {
         builder.order_by_declared_resources();
         builder.write_color(&self.output, GraphicsColorAttachmentOps::load());
         self.uniform = builder.create_buffer(BufferDesc {
-            size: self.source.uniforms.len() as u64,
+            size: self.draw.uniforms.len() as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
             label: Some("GPU Paint Uniform"),
         });
         self.vertices = builder.create_buffer(BufferDesc {
-            size: vertex_buffer_capacity(self.source.vertices.len()),
+            size: vertex_buffer_capacity(self.draw.vertices.len()),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX,
             label: Some("GPU Paint Vertices"),
         });
@@ -118,24 +128,13 @@ impl GraphicsPass for SourcePass {
         builder.read_buffer(&self.vertices, BufferReadUsage::Vertex);
     }
     fn prepare(&mut self, ctx: &mut PrepareContext<'_, '_>) {
-        let (reuse, resources) = ctx
-            .viewport()
-            .prepare_gpu_paint_source(&self.source, self.may_reuse);
-        self.reuse = reuse;
-        self.resources = Some(resources);
-        if reuse {
-            return;
-        }
-        self.uploaded = ctx.upload_buffer(self.uniform.handle().unwrap(), 0, &self.source.uniforms)
-            && (self.source.vertices.is_empty()
-                || ctx.upload_buffer(self.vertices.handle().unwrap(), 0, &self.source.vertices));
+        let viewport = ctx.viewport();
+        self.resources = Some(viewport.prepare_gpu_paint_source(&self.source, &self.draw.program));
+        self.uploaded = ctx.upload_buffer(self.uniform.handle().unwrap(), 0, &self.draw.uniforms)
+            && (self.draw.vertices.is_empty()
+                || ctx.upload_buffer(self.vertices.handle().unwrap(), 0, &self.draw.vertices));
     }
     fn execute(&mut self, ctx: &mut GraphicsCtx<'_, '_, '_, '_>) {
-        if self.reuse {
-            ctx.viewport()
-                .note_gpu_paint_source_reused(self.source.id.get());
-            return;
-        }
         if !self.uploaded {
             ctx.mark_execution_failed();
             return;
@@ -145,7 +144,7 @@ impl GraphicsPass for SourcePass {
         // by a full-target overwrite before producer blending; no stale trails.
         ctx.set_pipeline(&resources.clear);
         ctx.draw(0..3, 0..1);
-        if self.source.instance_count == 0 || self.source.vertex_count == 0 {
+        if self.draw.instance_count == 0 || self.draw.vertex_count == 0 {
             ctx.viewport()
                 .note_gpu_paint_source_written(self.source.id.get(), !self.transient);
             return;
@@ -178,7 +177,7 @@ impl GraphicsPass for SourcePass {
         ctx.set_pipeline(&resources.pipeline);
         ctx.set_bind_group(0, &binding, &[]);
         ctx.set_vertex_buffer(0, vertices.slice(..));
-        ctx.draw(0..self.source.vertex_count, 0..self.source.instance_count);
+        ctx.draw(0..self.draw.vertex_count, 0..self.draw.instance_count);
         ctx.viewport()
             .note_gpu_paint_source_written(self.source.id.get(), !self.transient);
     }

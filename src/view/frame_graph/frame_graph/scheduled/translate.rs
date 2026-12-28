@@ -148,7 +148,7 @@ impl FrameGraph {
             .collect()
     }
 
-    fn pass_work(&self, index: usize, node: &PassNode) -> Work {
+    pub(super) fn pass_work(&self, index: usize, node: &PassNode) -> Work {
         let graphics = match &node.descriptor.details {
             PassDetails::Graphics(graphics) => Some(graphics),
             PassDetails::Compute(_) | PassDetails::Transfer(_) => None,

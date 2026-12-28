@@ -57,5 +57,5 @@ Key files:
 - `texture_resource.rs`, `buffer_resource.rs` (resources)
 - `slot.rs` (node input/output slots)
 
-A pass written outside RFGUI can declare textures and buffers and bind them through `FrameResourceContext`. [`tests/external_graphics_pass.rs`](../tests/external_graphics_pass.rs) is a complete example that uses only the public API.
+An element adds passes of its own through `GpuPaintSource::from_passes`. They declare textures and buffers like the engine's passes, join the same graph, and draw the texture that the element shows. See [Several passes](custom-retained-components.md#several-passes) in the guide to custom components.
 

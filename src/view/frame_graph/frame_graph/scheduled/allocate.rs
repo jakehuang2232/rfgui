@@ -304,7 +304,7 @@ impl FrameGraph {
         }
     }
 
-    fn texture(&self, handle: TextureHandle) -> Option<&TextureDesc> {
+    pub(super) fn texture(&self, handle: TextureHandle) -> Option<&TextureDesc> {
         self.textures.get(handle.0 as usize)
     }
 }

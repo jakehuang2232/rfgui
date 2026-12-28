@@ -1,7 +1,8 @@
 use super::*;
 use crate::view::frame_graph::PersistentTextureKey;
 use crate::view::gpu_paint::{
-    GpuPaintObservation, GpuPaintPlan, GpuPaintSource, GpuPaintWork, render::SourceResources,
+    Content, GpuPaintObservation, GpuPaintPlan, GpuPaintProgram, GpuPaintSource, GpuPaintWork,
+    passes::PassResourcesByType, render::SourceResources,
 };
 use std::sync::Arc;
 
@@ -14,7 +15,8 @@ pub(super) struct ShadowTemplateResidency {
 
 pub(super) struct CachedSource {
     source: GpuPaintSource,
-    resources: Arc<SourceResources>,
+    /// Only of sources that are a single draw call.
+    resources: Option<Arc<SourceResources>>,
     valid: bool,
     pending: bool,
     written: bool,
@@ -85,44 +87,75 @@ impl Viewport {
         kept.map(|(&id, _)| id).collect()
     }
 
-    /// Whether `source`'s kept output can be reused, and its pipeline. A
-    /// source the cache does not `retain` this frame is always produced.
+    /// Starts drawing `source`, whose content is a call of `program`, and
+    /// returns its pipeline.
     pub(crate) fn prepare_gpu_paint_source(
         &mut self,
         source: &GpuPaintSource,
-        retain: bool,
-    ) -> (bool, Arc<SourceResources>) {
-        // Prepare runs before this source's output attachment is acquired.
-        if retain
-            && self.gpu_paint_source_reusable(source)
-            && let Some(entry) = self.frame.gpu_paint_sources.get(&source.id.get())
-        {
-            return (true, entry.resources.clone());
-        }
-        let resources = self
-            .frame
-            .gpu_paint_sources
-            .get(&source.id.get())
-            .filter(|entry| entry.source.program == source.program)
-            .map(|entry| entry.resources.clone())
+        program: &GpuPaintProgram,
+    ) -> Arc<SourceResources> {
+        let last = self.frame.gpu_paint_sources.get(&source.id.get());
+        let resources = last
+            .filter(|last| match &last.source.content {
+                Content::Draw(last) => *last.program == *program,
+                Content::Passes(_) => false,
+            })
+            .and_then(|last| last.resources.clone())
             .unwrap_or_else(|| {
-                Arc::new(SourceResources::new(
-                    self.device().expect("active GPU frame"),
-                    &source.program,
-                ))
+                let device = self.device().expect("active GPU frame");
+                Arc::new(SourceResources::new(device, program))
             });
+        self.begin_gpu_paint_source(source, Some(resources.clone()));
+        resources
+    }
+
+    /// From here on the kept output is no longer that of an earlier frame.
+    pub(crate) fn begin_gpu_paint_source(
+        &mut self,
+        source: &GpuPaintSource,
+        resources: Option<Arc<SourceResources>>,
+    ) {
         self.frame.gpu_paint_sources.insert(
             source.id.get(),
             CachedSource {
                 source: source.clone(),
-                resources: resources.clone(),
+                resources,
                 valid: false,
                 pending: true,
                 written: false,
                 work: None,
             },
         );
-        (false, resources)
+    }
+
+    /// The resources of all passes that `plan` may have to run.
+    pub(crate) fn gpu_paint_pass_resources(
+        &mut self,
+        plan: &GpuPaintPlan,
+        reusable: &FxHashSet<u64>,
+    ) -> PassResourcesByType {
+        let mut result = PassResourcesByType::default();
+        for (id, source) in &plan.sources {
+            let Content::Passes(passes) = &source.content else {
+                continue;
+            };
+            let passes_type = passes.passes_type();
+            if reusable.contains(id) || result.contains_key(&passes_type) {
+                continue;
+            }
+            let kept = self.frame.gpu_paint_pass_resources.get(&passes_type);
+            let resources = match (kept, self.device()) {
+                (Some(kept), _) => Ok(kept.clone()),
+                (None, Some(device)) => passes.create_resources(device),
+                (None, None) => continue,
+            };
+            if let Ok(resources) = &resources {
+                let kept = &mut self.frame.gpu_paint_pass_resources;
+                kept.insert(passes_type, resources.clone());
+            }
+            result.insert(passes_type, resources);
+        }
+        result
     }
     /// A produced output becomes reusable only if it was `kept`; a frame-local
     /// output leaves the source to be produced again and frees its old backing.

@@ -478,6 +478,7 @@ impl Viewport {
 
     pub fn release_render_resource_caches(&mut self) {
         self.frame.gpu_paint_sources.clear();
+        self.frame.gpu_paint_pass_resources.clear();
         self.frame.scene_targets = Default::default();
         self.frame.shown_background = None;
         crate::view::render_pass::release_scoped_resources(self.render_resource_scope_id());

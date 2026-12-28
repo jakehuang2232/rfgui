@@ -1,12 +1,17 @@
 //! Immutable, engine-scheduled GPU paint. A source owns only its declared
 //! offscreen output. Scene clips, transforms and effects belong to the scene.
-//! The initial protocol supports one triangle-list draw, one vertex stream and
-//! one uniform block. External textures, queues, callbacks and storage writes
-//! are deliberately outside this protocol: they need explicit dependencies.
+//! It is drawn by a single call, with one triangle list, one vertex stream and
+//! one uniform block, or by render passes of its author, which declare what
+//! they depend on; see [`GpuPaintPasses`].
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use passes::AnyPasses;
+pub use passes::{GpuPaintGraph, GpuPaintPasses, GpuPaintTexture};
+
+const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// Process-unique source namespace, independent of any consumer's node ID.
 /// Copy this identity when multiple paint owners sample the same producer.
@@ -201,12 +206,12 @@ pub struct GpuPaintObservation {
 /// Frozen input for one GPU paint output.
 ///
 /// `revision` is the change signal, managed by the caller: the same
-/// (id, revision) must describe the same uniforms and vertices. The engine
+/// (id, revision) must describe the same picture. The engine
 /// trusts it and never compares payload bytes, so a caller that changes the
 /// payload without bumping the revision keeps seeing the old picture until
 /// the next bump. Equality compares the id, the revision and the fixed-size
-/// facts (extent, scale, program, draw counts), so a texture of the wrong
-/// size is never reused.
+/// facts (extent, scale, program, draw counts, the type of the passes), so a
+/// texture of the wrong size is never reused.
 ///
 /// Several nodes may hold sources with the same id. In one frame every
 /// consumer of an id shows a single source: the one with the highest
@@ -215,31 +220,56 @@ pub struct GpuPaintObservation {
 ///
 /// Cloning keeps immutable input alive until graph work finishes; no user
 /// callback can mutate it during recording or execution.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuPaintSource {
     pub(crate) id: GpuPaintSourceId,
     pub(crate) revision: u64,
     pub(crate) extent: [u32; 2],
     pub(crate) scale_bits: u32,
+    pub(crate) content: Content,
+}
+
+/// How a source is drawn.
+#[derive(Clone)]
+pub(crate) enum Content {
+    Draw(DrawCall),
+    Passes(Arc<dyn AnyPasses>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DrawCall {
     pub(crate) program: Arc<GpuPaintProgram>,
     pub(crate) uniforms: Arc<[u8]>,
     pub(crate) vertices: Arc<[u8]>,
     pub(crate) vertex_count: u32,
     pub(crate) instance_count: u32,
 }
-impl PartialEq for GpuPaintSource {
+
+impl PartialEq for Content {
+    /// Leaves out what the revision stands for.
     fn eq(&self, other: &Self) -> bool {
-        // Payload lengths are fixed by the program and the draw counts.
-        self.id == other.id
-            && self.revision == other.revision
-            && self.extent == other.extent
-            && self.scale_bits == other.scale_bits
-            && self.vertex_count == other.vertex_count
-            && self.instance_count == other.instance_count
-            && self.program == other.program
+        match (self, other) {
+            // Payload lengths are fixed by the program and the draw counts.
+            (Self::Draw(this), Self::Draw(other)) => {
+                this.vertex_count == other.vertex_count
+                    && this.instance_count == other.instance_count
+                    && this.program == other.program
+            }
+            (Self::Passes(this), Self::Passes(other)) => this.passes_type() == other.passes_type(),
+            _ => false,
+        }
     }
 }
-impl Eq for GpuPaintSource {}
+impl Eq for Content {}
+
+impl std::fmt::Debug for Content {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Draw(draw) => draw.fmt(f),
+            Self::Passes(_) => f.write_str("Passes"),
+        }
+    }
+}
 
 impl GpuPaintSource {
     /// Freeze a source. `revision` must change whenever `uniforms` or
@@ -260,11 +290,7 @@ impl GpuPaintSource {
             wgpu::VertexStepMode::Vertex => vertex_count,
             wgpu::VertexStepMode::Instance => instance_count,
         };
-        if revision == 0
-            || extent.contains(&0)
-            || !scale.is_finite()
-            || scale <= 0.0
-            || uniforms.len() as u64 != program.uniform_size
+        if uniforms.len() as u64 != program.uniform_size
             || vertex_count % 3 != 0
             || vertex_count > 1_000_000
             || instance_count > 1_000_000
@@ -273,16 +299,45 @@ impl GpuPaintSource {
         {
             return Err("invalid frozen GPU paint source");
         }
-        Ok(Self {
-            id,
-            revision,
-            extent,
-            scale_bits: scale.to_bits(),
+        let draw = DrawCall {
             program,
             uniforms,
             vertices,
             vertex_count,
             instance_count,
+        };
+        Self::with_content(id, revision, extent, scale, Content::Draw(draw))
+    }
+
+    /// Freeze a source that render passes of your own draw. `revision` must
+    /// change whenever `passes` would draw a different picture.
+    pub fn from_passes(
+        id: GpuPaintSourceId,
+        revision: u64,
+        extent: [u32; 2],
+        scale: f32,
+        passes: impl GpuPaintPasses,
+    ) -> Result<Self, &'static str> {
+        let passes = Content::Passes(Arc::new(passes));
+        Self::with_content(id, revision, extent, scale, passes)
+    }
+
+    fn with_content(
+        id: GpuPaintSourceId,
+        revision: u64,
+        extent: [u32; 2],
+        scale: f32,
+        content: Content,
+    ) -> Result<Self, &'static str> {
+        if revision == 0 || extent.contains(&0) || !scale.is_finite() || scale <= 0.0 {
+            return Err("invalid frozen GPU paint source");
+        }
+        Ok(Self {
+            id,
+            revision,
+            extent,
+            scale_bits: scale.to_bits(),
+            content,
         })
     }
     pub fn revision(&self) -> u64 {
@@ -313,9 +368,11 @@ impl GpuPaintSource {
     }
     pub(crate) fn allocated_bytes(&self, max_dimension: u32) -> u64 {
         let [width, height] = self.resident_extent(max_dimension);
-        u64::from(width) * u64::from(height) * 4
-            + self.uniforms.len() as u64
-            + self.vertices.len() as u64
+        let payload = match &self.content {
+            Content::Draw(draw) => draw.uniforms.len() + draw.vertices.len(),
+            Content::Passes(_) => 0,
+        };
+        u64::from(width) * u64::from(height) * 4 + payload as u64
     }
     pub(crate) fn matches_size(&self, size: [f32; 2]) -> bool {
         size.into_iter()
@@ -337,7 +394,7 @@ impl GpuPaintSource {
         crate::view::frame_graph::texture_resource::TextureDesc::new(
             width,
             height,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
+            OUTPUT_FORMAT,
             wgpu::TextureDimension::D2,
         )
         .with_label("GPU Paint Source")
@@ -386,6 +443,7 @@ impl GpuPaintPlan {
 }
 
 mod interface;
+pub(crate) mod passes;
 pub(crate) mod render;
 #[cfg(test)]
 mod tests;

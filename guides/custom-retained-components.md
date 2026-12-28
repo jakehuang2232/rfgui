@@ -8,9 +8,9 @@ Use the first class that fits:
 
 1. **Native composition** — compose built-in nodes and styles. This gives the broadest retained coverage with the least custom paint code.
 2. **Custom retained leaf/wrapper** — use the narrow typed rectangle recorder when custom self-paint is property-neutral.
-3. **Custom GPU leaf** — freeze one shader draw as a `GpuPaintSource` during paint preparation. The engine renders it into its own texture and composites that texture like any other retained content.
+3. **Custom GPU leaf** — freeze one shader draw, or a set of your own render passes, as a `GpuPaintSource` during paint preparation. The engine renders it into its own texture and composites that texture like any other retained content.
 
-`RetainedAuto` is the only renderer. If none of the classes above expresses the effect exactly, the effect needs a new engine-owned typed operation; do not approximate a shader, texture, clip, or multi-pass operation with an unrelated retained command.
+`RetainedAuto` is the only renderer. If none of the classes above expresses the effect exactly, the effect needs a new engine-owned typed operation; do not approximate a shader, texture, or clip operation with an unrelated retained command.
 
 There is no layer promotion to opt into: the engine decides surfaces from the property trees. Implement one of the typed contracts above.
 
@@ -138,7 +138,7 @@ fn program() -> Arc<GpuPaintProgram> {
 - the vertex layout has at most 16 `Float32`–`Float32x4` attributes, 4-byte aligned, with a stride that is a multiple of 4 and at most 2048, and `vs_main` reads every attribute;
 - `fs_main` writes one premultiplied linear-RGBA color. The engine converts to the sRGB target and blends premultiplied.
 
-Textures, storage buffers, multiple draws, callbacks, and queue access are outside this protocol. They need explicit dependencies that the engine does not model yet.
+A program has no textures, storage buffers, or further draws. A picture that needs them is drawn by [several passes](#several-passes).
 
 ### Frozen source
 
@@ -227,6 +227,57 @@ A hidden host (`should_render` false) has no paint work and needs no source. A v
 Ancestor transforms, clips, scrolling, and opacity groups are fine. A host that returns `true` from `is_deferred_to_root_viewport_render()` records in the late phase, over the rest of the scene and clipped to the viewport rather than its ancestors. A visible host that breaks a rule, or has no source, paints nothing; its children still paint.
 
 `examples/bin/01_window/pages/custom_gpu/particle_demo.rs` is a complete GPU leaf.
+
+### Several passes
+
+A blur, a glow, or anything else that reads what was drawn a step earlier takes more than one pass. `GpuPaintSource::from_passes` makes a source from a type that adds them. Everything else in this chapter stays the same: when to build the source, how to raise its revision, and where it records.
+
+```rust
+use rfgui::view::gpu_paint::{GpuPaintGraph, GpuPaintPasses};
+use std::rc::Rc;
+
+struct Glow {
+    shapes: Arc<[Shape]>,
+}
+
+impl GpuPaintPasses for Glow {
+    type Resources = Pipelines;
+
+    fn create_resources(device: &wgpu::Device) -> Pipelines {
+        Pipelines::new(device, GpuPaintGraph::OUTPUT_FORMAT)
+    }
+
+    fn build(&self, pipelines: &Rc<Pipelines>, graph: &mut GpuPaintGraph<'_>) {
+        let full = graph.output_desc();
+        let half = full.clone().with_size(full.width().div_ceil(2), full.height().div_ceil(2));
+        let shapes = graph.declare_texture(full);
+        let blurred = graph.declare_texture(half);
+        let output = graph.output();
+        graph.add_graphics_pass(DrawShapes::new(pipelines, &self.shapes, shapes));
+        graph.add_graphics_pass(Blur::new(pipelines, shapes, blurred));
+        graph.add_graphics_pass(Combine::new(pipelines, [shapes, blurred], output));
+    }
+}
+
+// In prepare_paint_resources():
+self.source = GpuPaintSource::from_passes(self.source_id, self.revision, extent, scale, glow).ok();
+```
+
+- `create_resources` runs once per viewport for all sources of the type, and again after the viewport lost its device. Keep pipelines and samplers there.
+- `build` runs only in frames that draw the source again.
+- Each pass implements `GraphicsPass`. Its `setup` declares what it reads and writes, `prepare` uploads buffers, and `execute` records the draw calls.
+- The output holds premultiplied colors in `GpuPaintGraph::OUTPUT_FORMAT`.
+- A texture from `declare_texture` lasts for the frame and has exactly the declared size. It can have any format that the device can draw to, including depths, and several samples per pixel. A pass that reads a multisampled texture gets the resolved one.
+
+The frame graph orders the passes by what they read and write, whichever was added first, and leaves out a pass that nothing reads from. It expects that:
+
+- every texture is written by exactly one pass, which clears it instead of loading what is there;
+- nothing reads a texture that no pass writes, and no two passes wait for each other;
+- one pass writes the output, and none draws to the window.
+
+If the passes break one of these rules, or one of them fails or panics, the element shows nothing and the reason is logged. The rest of the frame is drawn. The passes cannot read what is behind the element, and there are no compute passes in a source yet.
+
+`examples/bin/01_window/pages/render_passes` is a complete example: a small 3D game with depth buffers, a shadow map, a reflection, multisampling and a glow.
 
 ## Resource-backed components
 

@@ -14,6 +14,7 @@
 //! what shows its output. Only without anything to present does the frame
 //! itself fail.
 
+mod adopt;
 mod allocate;
 mod cache;
 pub(crate) mod lists;
@@ -36,6 +37,7 @@ use crate::view::frame_graph::schedule::input::{ResourceId, TargetId, Unit, Work
 use crate::view::frame_graph::schedule::order::ExecuteStep;
 use crate::view::frame_graph::schedule::plan::FinalPlan;
 use crate::view::frame_graph::schedule::values::ClearValues;
+use crate::view::gpu_paint::GpuPaintSource;
 use crate::view::render_pass::buffer_bindings::GraphicsBufferBindings;
 use crate::view::render_pass::rect_batch::RectDrawBatch;
 use crate::view::render_pass::render_target::{DrawTarget, render_target_bundle};
@@ -299,6 +301,10 @@ impl FrameGraph {
         viewport: &mut Viewport,
         scheduled: &mut ScheduledGraph,
     ) -> Result<(), FrameGraphError> {
+        let drawn_by_passes = self.scheduled_gpu_paint_passes(&scheduled.schedule);
+        for (source, ..) in &drawn_by_passes {
+            viewport.begin_gpu_paint_source(source, None);
+        }
         let textures = std::mem::take(&mut self.textures);
         let buffers = std::mem::take(&mut self.buffers);
         let compiled = Rc::clone(&scheduled.compiled);
@@ -316,7 +322,12 @@ impl FrameGraph {
         self.command_lists = lists;
         self.textures = textures;
         self.buffers = buffers;
-        result?;
+        let missing = result?;
+        for (source, is_kept, output) in drawn_by_passes {
+            if !missing.contains(&output) {
+                viewport.note_gpu_paint_source_written(source.id.get(), is_kept);
+            }
+        }
 
         let schedule = &scheduled.schedule;
         self.note_reused_gpu_paint_sources(viewport, schedule);
@@ -332,13 +343,14 @@ impl FrameGraph {
         Ok(())
     }
 
+    /// Returns what was to be written and is not.
     fn execute_scheduled_steps(
         &mut self,
         scheduled: &mut ScheduledGraph,
         lists: &mut CommandLists,
         ctx: &mut RecordContext<'_, '_>,
         timings: &mut PassTimingCollector,
-    ) -> Result<(), FrameGraphError> {
+    ) -> Result<FxHashSet<ResourceId>, FrameGraphError> {
         let ScheduledGraph {
             schedule,
             list_passes,
@@ -383,7 +395,7 @@ impl FrameGraph {
                 "nothing was drawn to the surface".into(),
             ));
         }
-        Ok(())
+        Ok(missing)
     }
 
     /// Leaves out what shows something that was not drawn.
@@ -425,6 +437,28 @@ impl FrameGraph {
         if missing.len() != before {
             lists.leave_out_prepared(plan, list_passes, missing, ctx.viewport);
         }
+    }
+
+    /// The sources that passes of their author draw in this schedule, whether
+    /// their output is kept, and the output.
+    fn scheduled_gpu_paint_passes(
+        &self,
+        schedule: &Schedule,
+    ) -> Vec<(GpuPaintSource, bool, ResourceId)> {
+        if self.gpu_paint_passes.is_empty() {
+            return Vec::new();
+        }
+        let spans = schedule.plan.resource_spans.iter();
+        let used: FxHashSet<_> = spans.map(|span| span.resource).collect();
+        let sources = self.gpu_paint_passes.iter();
+        sources
+            .filter_map(|(source, is_kept)| {
+                let output = *self.gpu_paint_sources.get(&source.id.get())?;
+                let output = self.resource_id(ResourceHandle::Texture(output));
+                used.contains(&output)
+                    .then(|| (source.clone(), *is_kept, output))
+            })
+            .collect()
     }
 
     /// Reused sources have no pass that could note it.

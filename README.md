@@ -29,7 +29,7 @@
 - 🧠 **A frame graph instead of a list of draw calls.** Each pass declares the textures and buffers it reads and writes. Execution order and resource lifetimes come from the graph, so rendering order is deterministic.
 - 🛡 **The cache cannot break a frame.** Kept surfaces are only a cache. A miss draws the content again, and a surface the cache cannot keep is drawn into a frame-local texture. Nothing falls back to a second renderer or skips a frame.
 - 🔍 **You can watch it decide.** A debug overlay outlines every surface in green (reused), orange (drawn again and kept) or red (drawn and not kept). Turn it on in the showcase's Inspector, or set `RFGUI_DEBUG_RETAINED_AUTO=1`.
-- 🎨 **Your shader joins the scene.** A `GpuPaintSource` is one WGSL draw that the engine schedules, renders into its own texture, and composites with the scene's transforms, clips and effects. Passes written outside RFGUI can join the frame graph too.
+- 🎨 **Your shader joins the scene.** A `GpuPaintSource` is one WGSL draw, or a set of your own render passes that read each other's textures. The frame graph orders them with the engine's passes, and the result is composited with the scene's transforms, clips and effects.
 - 📉 **Work follows what is visible and what changed.** A component whose props, state and context did not change skips its render. Virtualized lists build only the rows in view. Frames are produced on demand, so an idle window does not redraw.
 
 RFGUI is **not** an immediate-mode GUI like egui or imgui. It is closer in spirit to retained UI frameworks combined with engine-style render pipelines.

@@ -1,7 +1,7 @@
 //! Draws the scene's commands into the frame graph's command lists.
 
 use crate::view::frame_graph::FrameGraph;
-use crate::view::frame_graph::render_command::DrawText;
+use crate::view::frame_graph::render_command::{DrawText, report_left_out};
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::{self, Brush, SceneCommand};
@@ -58,11 +58,16 @@ pub(crate) fn draw_scene(
     };
     let root_target = (format, is_kept);
     let uses = viewport.plan_scene_targets(scene, targets, view, root_target, &mut claim, input)?;
-    graph.set_reusable_gpu_paint_sources(viewport.reusable_gpu_paint_sources(&plan));
+    let reusable = viewport.reusable_gpu_paint_sources(&plan);
+    graph.set_gpu_paint_pass_resources(viewport.gpu_paint_pass_resources(&plan, &reusable));
+    graph.set_reusable_gpu_paint_sources(reusable);
     graph.set_gpu_paint_source_plan(plan.sources, plan.transient);
     let drawn = viewport.drawn_lists();
     draw::draw(graph, scene, (targets, &uses), view, root, format, drawn);
     graph.place_target(root);
+    for reason in graph.take_refused_gpu_paint_passes() {
+        report_left_out(viewport, "GPU paint", &reason);
+    }
     Some(uses)
 }
 

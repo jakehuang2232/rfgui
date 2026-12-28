@@ -10,7 +10,7 @@ Everything in the documentation of `rfgui`, `rfgui-platform` and `rfgui-componen
 | --- | --- | --- |
 | Apps and components | `ui`, `style`, `transition`, `app`, `view` with its host tags, `rfgui-components`, `rfgui_platform::run` | Few changes, mostly additions |
 | Hosts, custom elements and custom layouts | `platform`, `view::viewport`, `view::host_element`, `view::base_component`, `view::node_arena`, `view::layout`, `view::gpu_paint` | Changes when the engine gains a feature. `Platform` and `ElementTrait` get new methods |
-| Custom passes | `view::frame_graph` and `view::render_pass`: the pass traits, their contexts and builders, and the resources a pass declares | Changes with the renderer, and with the version of wgpu |
+| Custom passes | `view::frame_graph` and `view::render_pass`: the pass traits, their contexts and builders, and the resources a pass declares. An element adds its passes through `GpuPaintPasses` in `view::gpu_paint` | Changes with the renderer, and with the version of wgpu |
 
 The passes that the engine draws with, its caches, and the code that applies updates to the tree are internal and cannot be reached from outside. Items hidden from the documentation, and the Cargo feature `renderer-test-support`, are for the tests of this repository.
 

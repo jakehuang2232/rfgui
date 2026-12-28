@@ -11,6 +11,7 @@ mod inline_atomic_tests;
 mod lifecycle_tests;
 mod mixed_changes_tests;
 mod oversized_tests;
+mod passes_tests;
 mod scene_tests;
 mod vertex_growth_tests;
 
@@ -76,6 +77,8 @@ struct GpuHost {
     dirty: DirtyFlags,
     triangles: usize,
     deferred: bool,
+    /// Draw the source instead of a call in `color`.
+    passes: Option<passes_tests::Sum>,
 }
 impl GpuHost {
     fn new(id: u64) -> Self {
@@ -91,6 +94,7 @@ impl GpuHost {
             dirty: DirtyFlags::ALL,
             triangles: 2,
             deferred: false,
+            passes: None,
         }
     }
 }
@@ -100,6 +104,17 @@ impl Layoutable for GpuHost {
     }
     fn prepare_paint_resources(&mut self, c: PaintResourcePreparationContext) {
         self.source = self.visible.then(|| {
+            if let Some(passes) = &self.passes {
+                let extent = self.size.map(|n| (n * c.device_scale).ceil() as u32);
+                return GpuPaintSource::from_passes(
+                    self.source_id,
+                    self.revision,
+                    extent,
+                    c.device_scale,
+                    passes.clone(),
+                )
+                .unwrap();
+            }
             source(
                 self.source_id,
                 self.revision,

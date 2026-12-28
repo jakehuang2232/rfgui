@@ -20,7 +20,9 @@ pub use frame_graph::{
     PersistentTextureKey, PrepareContext, ResourceLifetime, SampleCountPolicy, SurfaceDesc,
     TransferRecordContext,
 };
-pub(crate) use frame_graph::{FrameGraphError, ResourceCache, static_resource_cache};
+pub(crate) use frame_graph::{
+    FrameGraphError, ResourceCache, panic_message, static_resource_cache,
+};
 pub use texture_resource::TextureDesc;
 
 #[cfg(test)]

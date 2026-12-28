@@ -106,7 +106,7 @@ The [custom layouts guide](custom-layouts.md) walks through a complete policy. `
 A host element that paints content of its own implements a retained paint hook on `ElementTrait` instead of building render passes:
 
 - `record_custom_leaf_paint` / `record_custom_wrapper_paint` record typed fill commands covering the engine-provided bounds, before or after the children the engine traverses.
-- `prepared_gpu_paint_source` returns a `GpuPaintSource` frozen in `Layoutable::prepare_paint_resources`: one validated WGSL draw that the engine renders into its own texture and composites with the scene's transforms, clips, and effects. `examples/bin/01_window/pages/custom_gpu/particle_demo.rs` is a complete example.
+- `prepared_gpu_paint_source` returns a `GpuPaintSource` frozen in `Layoutable::prepare_paint_resources`: one validated WGSL draw, or a set of render passes, that the engine renders into its own texture and composites with the scene's transforms, clips, and effects. `examples/bin/01_window/pages/custom_gpu/particle_demo.rs` is a complete example with one draw, and `examples/bin/01_window/pages/render_passes` one with passes.
 
 Prefer composing built-in elements when they can express the content. The [custom retained components guide](custom-retained-components.md) lists what each kind of host must keep coherent.
 

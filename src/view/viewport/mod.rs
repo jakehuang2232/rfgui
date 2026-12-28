@@ -413,6 +413,9 @@ struct FrameRuntime {
     #[cfg(feature = "renderer-test-support")]
     last_diagnostics: Option<render::downstream_test_support::RendererTestDiagnostics>,
     gpu_paint_sources: FxHashMap<u64, gpu_paint::CachedSource>,
+    /// Created on `gpu.device`, by the type of the passes.
+    gpu_paint_pass_resources:
+        FxHashMap<std::any::TypeId, crate::view::gpu_paint::passes::PassResources>,
     /// Shadow templates and whether a submitted frame wrote them.
     shadow_templates: FxHashMap<
         crate::view::render_pass::shadow_module::ShadowTemplateKey,
@@ -509,6 +512,7 @@ impl FrameRuntime {
             sampled_texture_cache: FxHashMap::default(),
             sampled_texture_upload_count: 0,
             gpu_paint_sources: FxHashMap::default(),
+            gpu_paint_pass_resources: FxHashMap::default(),
             shadow_templates: FxHashMap::default(),
             scene_targets: RetainedTargets::default(),
             surface_diagnostics: Vec::new(),

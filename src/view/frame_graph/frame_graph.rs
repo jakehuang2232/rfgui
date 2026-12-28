@@ -11,6 +11,7 @@ use super::buffer_resource::{BufferDesc, BufferHandle};
 use super::builder::{PassBuilderState, PassDeclarations};
 use super::render_command::CommandList;
 use super::texture_resource::{TextureDesc, TextureHandle};
+use crate::view::gpu_paint::passes::{PassResources, PassResourcesByType};
 use crate::view::render_pass::draw_rect_pass::DrawRectPass;
 #[cfg(test)]
 use crate::view::render_pass::draw_rect_pass::RectRunPass;
@@ -477,6 +478,8 @@ struct PassNode {
     descriptor: PassDescriptor,
     declarations: PassDeclarations,
     usages: Vec<PassResourceUsage>,
+    /// `setup` ran already, before the graph compiles.
+    is_set_up: bool,
 }
 
 /// A resource the schedule uses.
@@ -518,6 +521,12 @@ pub struct FrameGraph {
     /// GPU sources the cache does not keep this frame: their output lives in
     /// a frame-local texture and is produced again next frame.
     transient_gpu_paint_sources: FxHashSet<u64>,
+    gpu_paint_pass_resources: PassResourcesByType,
+    /// The sources that passes of their author draw this frame, and whether
+    /// their output is kept.
+    gpu_paint_passes: Vec<(crate::view::gpu_paint::GpuPaintSource, bool)>,
+    /// Why others could not be.
+    refused_gpu_paint_passes: Vec<String>,
     pub(crate) shadow_templates: crate::view::render_pass::shadow_module::ShadowTemplateFrame,
     /// The device's longest texture side, which every texture sized from
     /// content rather than a fixed target must fit.
@@ -594,6 +603,9 @@ impl FrameGraph {
             gpu_paint_sources: FxHashMap::default(),
             planned_gpu_paint_sources: FxHashMap::default(),
             transient_gpu_paint_sources: FxHashSet::default(),
+            gpu_paint_pass_resources: PassResourcesByType::default(),
+            gpu_paint_passes: Vec::new(),
+            refused_gpu_paint_passes: Vec::new(),
             shadow_templates: Default::default(),
             max_texture_dimension_2d: wgpu::Limits::default().max_texture_dimension_2d,
             passes: Vec::new(),
@@ -649,6 +661,34 @@ impl FrameGraph {
         self.transient_gpu_paint_sources = transient;
     }
 
+    pub(crate) fn set_gpu_paint_pass_resources(&mut self, resources: PassResourcesByType) {
+        self.gpu_paint_pass_resources = resources;
+    }
+
+    pub(crate) fn gpu_paint_pass_resources(
+        &self,
+        passes_type: std::any::TypeId,
+    ) -> Option<&Result<PassResources, String>> {
+        self.gpu_paint_pass_resources.get(&passes_type)
+    }
+
+    /// The passes drawing `source` were added.
+    pub(crate) fn note_gpu_paint_passes(
+        &mut self,
+        source: crate::view::gpu_paint::GpuPaintSource,
+        is_kept: bool,
+    ) {
+        self.gpu_paint_passes.push((source, is_kept));
+    }
+
+    pub(crate) fn refuse_gpu_paint_passes(&mut self, reason: String) {
+        self.refused_gpu_paint_passes.push(reason);
+    }
+
+    pub(crate) fn take_refused_gpu_paint_passes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refused_gpu_paint_passes)
+    }
+
     /// Shadow templates this frame may read without producing them: written
     /// by an earlier submitted frame and still resident.
     pub(crate) fn set_resident_shadow_templates(
@@ -660,14 +700,21 @@ impl FrameGraph {
 
     pub fn add_graphics_pass<P: GraphicsPass + 'static>(&mut self, pass: P) -> PassHandle {
         let name = std::any::type_name::<P>();
-        let node = PassNode {
-            pass: Box::new(GraphicsPassWrapper { pass }),
-            descriptor: PassDescriptor::graphics(name),
+        self.add_pass(
+            Box::new(GraphicsPassWrapper { pass }),
+            PassDescriptor::graphics(name),
+        )
+    }
+
+    fn add_pass(&mut self, pass: Box<dyn PassNodeDyn>, descriptor: PassDescriptor) -> PassHandle {
+        let handle = PassHandle(self.passes.len());
+        self.passes.push(PassNode {
+            pass,
+            descriptor,
             declarations: PassDeclarations::default(),
             usages: Vec::new(),
-        };
-        let handle = PassHandle(self.passes.len());
-        self.passes.push(node);
+            is_set_up: false,
+        });
         handle
     }
 
@@ -732,28 +779,18 @@ impl FrameGraph {
 
     pub fn add_compute_pass<P: ComputePass + 'static>(&mut self, pass: P) -> PassHandle {
         let name = std::any::type_name::<P>();
-        let node = PassNode {
-            pass: Box::new(ComputePassWrapper { pass }),
-            descriptor: PassDescriptor::compute(name),
-            declarations: PassDeclarations::default(),
-            usages: Vec::new(),
-        };
-        let handle = PassHandle(self.passes.len());
-        self.passes.push(node);
-        handle
+        self.add_pass(
+            Box::new(ComputePassWrapper { pass }),
+            PassDescriptor::compute(name),
+        )
     }
 
     pub fn add_transfer_pass<P: TransferPass + 'static>(&mut self, pass: P) -> PassHandle {
         let name = std::any::type_name::<P>();
-        let node = PassNode {
-            pass: Box::new(TransferPassWrapper { pass }),
-            descriptor: PassDescriptor::transfer(name),
-            declarations: PassDeclarations::default(),
-            usages: Vec::new(),
-        };
-        let handle = PassHandle(self.passes.len());
-        self.passes.push(node);
-        handle
+        self.add_pass(
+            Box::new(TransferPassWrapper { pass }),
+            PassDescriptor::transfer(name),
+        )
     }
 
     pub(crate) fn pair_texture_attachment(
@@ -886,46 +923,40 @@ impl FrameGraph {
     /// Returns the milliseconds that took.
     fn set_up_passes(&mut self) -> Result<f64, FrameGraphError> {
         self.order.clear();
-
-        for node in &mut self.passes {
-            node.declarations = PassDeclarations::default();
-            node.usages.clear();
-        }
-
-        let mut textures = std::mem::take(&mut self.textures);
-        let mut buffers = std::mem::take(&mut self.buffers);
-        let mut texture_metadata = std::mem::take(&mut self.texture_metadata);
-        let mut buffer_metadata = std::mem::take(&mut self.buffer_metadata);
-        let mut build_errors: Vec<FrameGraphError> = Vec::new();
-
         let setup_started_at = Instant::now();
-        for node in &mut self.passes {
-            let mut builder = PassBuilderState {
-                descriptor: &mut node.descriptor,
-                declarations: &mut node.declarations,
-                textures: &mut textures,
-                texture_attachment_pairs: &self.texture_attachment_pairs,
-                buffers: &mut buffers,
-                texture_metadata: &mut texture_metadata,
-                buffer_metadata: &mut buffer_metadata,
-                usages: &mut node.usages,
-                build_errors: &mut build_errors,
-            };
-            node.pass.setup(&mut builder);
-        }
+        self.build_errors = self.set_up(0..self.passes.len());
         let setup_passes_ms = setup_started_at.elapsed().as_secs_f64() * 1000.0;
-
-        self.textures = textures;
-        self.buffers = buffers;
-        self.texture_metadata = texture_metadata;
-        self.buffer_metadata = buffer_metadata;
-        self.build_errors = build_errors;
 
         if let Some(err) = self.build_errors.pop() {
             return Err(err);
         }
         self.validate_unique_persistent_texture_keys()?;
         Ok(setup_passes_ms)
+    }
+
+    /// Runs the setup of some passes, and returns what they got wrong.
+    fn set_up(&mut self, passes: std::ops::Range<usize>) -> Vec<FrameGraphError> {
+        let mut build_errors = Vec::new();
+        for node in &mut self.passes[passes] {
+            if node.is_set_up {
+                continue;
+            }
+            node.declarations = PassDeclarations::default();
+            node.usages.clear();
+            let mut builder = PassBuilderState {
+                descriptor: &mut node.descriptor,
+                declarations: &mut node.declarations,
+                textures: &mut self.textures,
+                texture_attachment_pairs: &self.texture_attachment_pairs,
+                buffers: &mut self.buffers,
+                texture_metadata: &mut self.texture_metadata,
+                buffer_metadata: &mut self.buffer_metadata,
+                usages: &mut node.usages,
+                build_errors: &mut build_errors,
+            };
+            node.pass.setup(&mut builder);
+        }
+        build_errors
     }
 
     pub fn pass_descriptors(&self) -> Vec<&PassDescriptor> {
@@ -1056,7 +1087,7 @@ impl PassTimingCollector {
     }
 }
 
-pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     if let Some(message) = payload.downcast_ref::<&str>() {
         message
     } else if let Some(message) = payload.downcast_ref::<String>() {
