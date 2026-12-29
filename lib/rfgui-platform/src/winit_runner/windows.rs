@@ -2,7 +2,6 @@ use super::native::Request;
 use super::*;
 use crate::instance::Starts;
 use rfgui::host::{Windows, guard, has_panicked, resume_panic};
-use rfgui::platform::AssetLoader;
 use rfgui::time::Duration;
 use rfgui::ui::next_timer_deadline;
 use std::cell::RefCell;
@@ -35,19 +34,20 @@ impl WindowGroup {
         event_loop: &EventLoop<()>,
         apps: impl IntoIterator<Item = (Box<dyn App>, C)>,
     ) -> Self {
-        Self::with_starts(event_loop, apps, Starts::default(), AssetLoader::default())
+        Self::with_config(event_loop, apps, Starts::default(), RunConfig::default())
     }
 
-    pub(super) fn with_starts<C: Into<NativeConfig>>(
+    pub(super) fn with_config<C: Into<NativeConfig>>(
         event_loop: &EventLoop<()>,
         apps: impl IntoIterator<Item = (Box<dyn App>, C)>,
         starts: Starts,
-        assets: AssetLoader,
+        config: RunConfig,
     ) -> Self {
         let shared = Shared {
             requests: Rc::default(),
             wake: event_loop.create_proxy(),
-            assets,
+            assets: config.assets,
+            gpu_memory: config.gpu_memory,
         };
         for (app, config) in apps {
             shared.request(Request::Open {

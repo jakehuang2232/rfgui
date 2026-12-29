@@ -124,6 +124,7 @@ use self::frame::{
     LayoutPassResult,
 };
 pub use self::frame::{FrameParts, FrontendProfile};
+pub use self::graphics::GpuMemory;
 use self::input::{DragState, InputState, PendingClick, is_valid_click_candidate};
 pub use self::input::{PointerButton, ViewportDebugOptions};
 use self::transitions_tick::active_channels_by_node;
@@ -663,7 +664,8 @@ struct GpuContext {
     device: Option<wgpu::Device>,
     errors: gpu_errors::GpuErrors,
     instance: Option<Instance>,
-    transparent: bool,
+    /// For the next attachment.
+    settings: graphics::GraphicsSettings,
     /// For the next attachment.
     early: Option<graphics::EarlyGraphics>,
     window: Option<Window>,
@@ -847,7 +849,7 @@ impl Viewport {
                 device: None,
                 errors: Default::default(),
                 instance: None,
-                transparent: false,
+                settings: Default::default(),
                 early: None,
                 window: None,
                 surface_format_preference: SurfaceFormatPreference::default(),

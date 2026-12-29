@@ -2,6 +2,7 @@
 use crate::NativeConfig;
 use rfgui::app::App;
 use rfgui::platform::AssetLoader;
+use rfgui::view::GpuMemory;
 
 /// The window that a click on the Dock icon opens.
 pub type DockWindow = Box<dyn FnMut() -> (Box<dyn App>, NativeConfig)>;
@@ -27,6 +28,11 @@ pub struct RunConfig {
     /// assets: AssetLoader::in_folder(contents.join("Resources")),
     /// ```
     pub assets: AssetLoader,
+    /// How much memory of the GPU each window sets aside.
+    /// [`GpuMemory::Low`] suits a small tool, or an app that stays open in the
+    /// background. It makes a difference with DX12 and Vulkan, so on Windows
+    /// and Linux.
+    pub gpu_memory: GpuMemory,
     /// Keep running in the Dock after the last window closes. Only macOS has
     /// apps without windows. This gives the window for a click on the icon,
     /// or for a file opened with the app:

@@ -1,4 +1,4 @@
-use super::graphics::{EarlyGraphics, Graphics};
+use super::graphics::{EarlyGraphics, GpuMemory, Graphics};
 use super::*;
 use crate::ui::DragPayload;
 use crate::view::render_pass::render_target::MEMORYLESS_USAGES;
@@ -51,7 +51,17 @@ impl Viewport {
     /// what a window on Windows uses, see
     /// [`uses_direct_composition`](crate::host::uses_direct_composition).
     pub fn set_transparent(&mut self, transparent: bool) {
-        self.gpu.transparent = transparent;
+        self.gpu.settings.transparent = transparent;
+    }
+
+    /// How much memory of the GPU to set aside. Takes effect with the next
+    /// [`attach`](Self::attach).
+    pub fn set_gpu_memory(&mut self, memory: GpuMemory) {
+        self.gpu.settings.memory = memory;
+    }
+
+    pub fn gpu_memory(&self) -> GpuMemory {
+        self.gpu.settings.memory
     }
 
     /// Release the native surface before the host invalidates its window handle.
@@ -249,7 +259,7 @@ impl Viewport {
             return;
         };
         let early = self.gpu.early.take();
-        let opened = Graphics::open(surface_target, self.gpu.transparent, early);
+        let opened = Graphics::open(surface_target, self.gpu.settings, early);
         let (surface, graphics) = match opened.await {
             Ok(opened) => opened,
             Err(error) => {

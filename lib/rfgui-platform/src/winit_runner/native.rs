@@ -6,6 +6,7 @@ use rfgui::app::{App, AppEvent, WindowTheme};
 use rfgui::host::WindowHost;
 use rfgui::platform::{AssetLoader, PlatformInfo, WindowCommand};
 use rfgui::style::Cursor;
+use rfgui::view::GpuMemory;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub(super) struct Shared {
     pub(super) requests: Rc<RefCell<Vec<Request>>>,
     pub(super) wake: EventLoopProxy<()>,
     pub(super) assets: AssetLoader,
+    pub(super) gpu_memory: GpuMemory,
 }
 
 impl Shared {

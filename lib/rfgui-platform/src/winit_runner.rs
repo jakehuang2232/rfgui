@@ -59,7 +59,7 @@ pub fn run_with<C: Into<NativeConfig>>(
     let Some((starts, exit)) = starts else {
         return;
     };
-    let mut group = WindowGroup::with_starts(&event_loop, windows, starts, config.assets);
+    let mut group = WindowGroup::with_config(&event_loop, windows, starts, config);
     event_loop.set_control_flow(ControlFlow::Wait);
     event_loop
         .run_app(&mut group)
@@ -108,6 +108,7 @@ impl Runner {
         window.set_visible(true);
         let mut viewport = Viewport::with_platform(platform);
         viewport.set_wheel_config(config.wheel);
+        viewport.set_gpu_memory(native.shared.gpu_memory);
         viewport.set_app(app);
         if let Some(color) = config.clear_color {
             viewport.set_clear_color(Box::new(color));

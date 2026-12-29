@@ -9,8 +9,8 @@ use objc2::MainThreadMarker;
 use rfgui::app::{App, WindowRelation};
 use rfgui::host::{EarlyGraphics, guard};
 use rfgui::platform::AssetLoader;
-use rfgui::view::Viewport;
-use std::cell::RefCell;
+use rfgui::view::{GpuMemory, Viewport};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Run an `App` until the user closes its window. Call it on the main thread,
@@ -35,6 +35,7 @@ pub fn run_with<C: Into<WindowConfigMacOS>>(
         return;
     };
     use_assets(config.assets.clone());
+    use_gpu_memory(config.gpu_memory);
     for (app, config) in windows {
         request_open(app, config.into(), None);
     }
@@ -42,7 +43,7 @@ pub fn run_with<C: Into<WindowConfigMacOS>>(
         let first = requests.first()?;
         Some(first.config.app.transparent)
     }) {
-        use_graphics(EarlyGraphics::start(transparent, || ()));
+        use_graphics(EarlyGraphics::start(transparent, config.gpu_memory, || ()));
     }
     app::run(config, starts, exit);
 }
@@ -57,12 +58,18 @@ struct Request {
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
     static ASSETS: RefCell<AssetLoader> = RefCell::default();
+    static GPU_MEMORY: Cell<GpuMemory> = Cell::default();
     static GRAPHICS: RefCell<Option<EarlyGraphics>> = const { RefCell::new(None) };
 }
 
 /// For the windows that open from now on.
 pub(super) fn use_assets(assets: AssetLoader) {
     ASSETS.set(assets);
+}
+
+/// For the windows that open from now on.
+pub(super) fn use_gpu_memory(memory: GpuMemory) {
+    GPU_MEMORY.set(memory);
 }
 
 /// For the next window that opens.
@@ -117,6 +124,7 @@ pub(super) fn open(
     let mut viewport = Viewport::with_platform(PlatformMacOS::new(window.clone(), assets));
     viewport.set_wheel_config(config.wheel);
     viewport.set_transparent(config.transparent);
+    viewport.set_gpu_memory(GPU_MEMORY.get());
     viewport.set_app(app);
     if let Some(color) = config.clear_color {
         viewport.set_clear_color(Box::new(color));

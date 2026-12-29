@@ -377,10 +377,32 @@ event.meta.viewport().show_file_dialog(dialog, move |files| {
 | --- | --- |
 | `single_instance` | Takes a name that no other app uses, and keeps one running copy per user. Starting the app again hands the arguments and files to the running copy, then returns from `run_with` |
 | `assets` | Where the images and SVG of all windows are read from. By default, relative paths start at the working directory. When the user opens an installed app, that is not the app's folder, so use `AssetLoader::in_folder` to name the folder where the packaging tool puts the assets. See [Images, SVG and fonts](#f103-images-svg-and-fonts) |
+| `gpu_memory` | How much memory of the graphics card each window sets aside. `GpuMemory::Low` takes smaller blocks, see [Graphics memory](#graphics-memory) |
 | `stay_in_dock` | Used only on macOS. Stays in the Dock after the last window closes, and provides the window to open when the icon is clicked |
 | `on_exit` | Called once at the very end, after all windows have closed and every App has run `on_shutdown`. On macOS, quitting does not return from `run_with`, so cleanup shared by all platforms belongs here. See [Updating and restarting](#updating-and-restarting) |
 
 An App implements `on_launch` to receive arguments and files. The frontmost window gets them on the first start if there are arguments, when the app is started again, and when a file or URL is opened with the app on macOS. Arguments that name existing files are also put in `files`. On macOS, the file types or URLs the app can open must be registered in `Info.plist`, or the system does not send them. Wayland does not let a program move its own windows to the front.
+
+### Graphics memory
+
+DX12 and Vulkan hand out graphics memory in blocks, and a block stays with the window even when little of it is in use. By default the blocks are large, so memory is seldom asked for. `GpuMemory::Low` takes small ones:
+
+```rust
+let config = RunConfig {
+    gpu_memory: GpuMemory::Low,
+    ..Default::default()
+};
+```
+
+| | `Standard` | `Low` |
+| --- | --- | --- |
+| Blocks on the graphics card | 128 to 256 MB | 8 to 64 MB |
+| Blocks for uploads | 64 to 128 MB | 4 to 32 MB |
+
+- Measured once, in an image viewer on Windows with DX12: one open image took 128 MB instead of 200 MB on the graphics card, and 210 MB instead of 331 MB of the process. After a 6000x4000 image was closed, it was 128 MB instead of 456 MB on the card.
+- The price is that new content, such as a large image or a page that opens, asks for memory more often, and a frame may take longer then. How much longer has not been measured.
+- It applies to every window, including the first. It has no effect with Metal, OpenGL and WebGPU, so none on macOS and in browsers.
+- A host of its own calls `Viewport::set_gpu_memory` before `attach`, and passes the same value to `EarlyGraphics::start`.
 
 ### Updating and restarting
 
@@ -443,7 +465,7 @@ The methods above are all an app needs to embed a Viewport. A host that opens wi
 | `WindowInput` | Everything that can happen to a window, with one variant for each row of the table above. Size, place, focus and the like are an `AppEvent` inside `Window` |
 | `WindowHost` | One for each native window. Owns its Viewport, hands it the input in order, decides when to draw, attaches the surface again when the graphics device is lost, and knows which window belongs to which |
 | `Windows` | All windows of the app. Runs the timers and draws, asks before quitting, and closes windows together with those that belong to them |
-| `EarlyGraphics` | Optional. Starts the graphics API in the background as soon as the program starts. `Viewport::use_early_graphics` hands it to the first Viewport before `attach`. It has to be told the same as `Viewport::set_transparent`. `attach` starts the API itself if there is nothing to use |
+| `EarlyGraphics` | Optional. Starts the graphics API in the background as soon as the program starts. `Viewport::use_early_graphics` hands it to the first Viewport before `attach`. It has to be told the same as `Viewport::set_transparent` and `Viewport::set_gpu_memory`. `attach` starts the API itself if there is nothing to use |
 | `uses_direct_composition` | Whether a transparent window on Windows needs `WS_EX_NOREDIRECTIONBITMAP` when it is created. Without that, the title bar that Windows draws shows through |
 
 ```rust,ignore

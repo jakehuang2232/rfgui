@@ -21,7 +21,7 @@ fn main() {
 }
 ```
 
-`run_with` takes a `RunConfig` for the app as a whole: a single instance, where images come from, and what to do at the end. `WindowConfigMacOS`, `WindowConfigWindows`, `WindowConfigUnix` and `WindowConfigWeb` have the settings that only one system has.
+`run_with` takes a `RunConfig` for the app as a whole: a single instance, where images come from, how much graphics memory to set aside, and what to do at the end. `WindowConfigMacOS`, `WindowConfigWindows`, `WindowConfigUnix` and `WindowConfigWeb` have the settings that only one system has.
 
 | Feature | Default | |
 | --- | --- | --- |

@@ -6,6 +6,49 @@ use crate::view::render_pass::text_pass::TextPipelines;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// How much memory of the GPU to set aside, and with it that of the system
+/// through which data gets there.
+///
+/// The graphics API asks for memory in blocks, and rarely gives back the last
+/// one of a kind. It makes a difference with DX12 and Vulkan. Metal, OpenGL
+/// and WebGPU have no such setting.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GpuMemory {
+    /// Large blocks, which are seldom asked for: 128 MB and more.
+    #[default]
+    Standard,
+    /// Blocks of 8 MB and more. New content asks for memory more often, which
+    /// can hold up a frame.
+    Low,
+}
+
+/// What a window needs of a device. An early one with other settings is of no
+/// use to it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GraphicsSettings {
+    /// Whether the instance can give a window an alpha channel.
+    pub(super) transparent: bool,
+    pub(super) memory: GpuMemory,
+}
+
+impl GraphicsSettings {
+    fn device(self) -> wgpu::DeviceDescriptor<'static> {
+        wgpu::DeviceDescriptor {
+            label: None,
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            default_queue: wgpu::QueueDescriptor::default(),
+            experimental_features: wgpu::ExperimentalFeatures::default(),
+            memory_hints: match self.memory {
+                GpuMemory::Standard => wgpu::MemoryHints::Performance,
+                GpuMemory::Low => wgpu::MemoryHints::MemoryUsage,
+            },
+            trace: wgpu::Trace::Off,
+        }
+    }
+}
+
 /// A device and what it was made from.
 pub(super) struct Graphics {
     pub(super) instance: wgpu::Instance,
@@ -13,8 +56,7 @@ pub(super) struct Graphics {
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
     pub(super) reports: DeviceReports,
-    /// Whether the instance can give a window an alpha channel.
-    transparent: bool,
+    settings: GraphicsSettings,
     /// Those requested ahead of the window.
     pub(super) text_pipelines: TextPipelines,
 }
@@ -72,12 +114,21 @@ impl EarlyGraphics {
     #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
     const EXPECTED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 
-    /// `transparent` is what
-    /// [`Viewport::set_transparent`](super::Viewport::set_transparent) will
-    /// say about the window. `done` runs on another thread once there is
+    /// `transparent` and `memory` are what
+    /// [`Viewport::set_transparent`](super::Viewport::set_transparent) and
+    /// [`Viewport::set_gpu_memory`](super::Viewport::set_gpu_memory) will say
+    /// about the window. `done` runs on another thread once there is
     /// nothing left to wait for, unless that is so from the beginning.
     #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
-    pub fn start(transparent: bool, done: impl FnOnce() + Send + 'static) -> Self {
+    pub fn start(
+        transparent: bool,
+        memory: GpuMemory,
+        done: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let settings = GraphicsSettings {
+            transparent,
+            memory,
+        };
         let ready = Arc::<AtomicBool>::default();
         let finished = Finished(ready.clone(), Some(done));
         let start = move || {
@@ -87,11 +138,8 @@ impl EarlyGraphics {
                 return None;
             }
             // Only browsers let these wait.
-            let start = std::pin::pin!(Graphics::start(
-                Graphics::instance(transparent),
-                transparent,
-                None
-            ));
+            let instance = Graphics::instance(transparent);
+            let start = std::pin::pin!(Graphics::start(instance, settings, None));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             let std::task::Poll::Ready(Ok(mut graphics)) = start.poll(&mut context) else {
                 return None;
@@ -110,7 +158,11 @@ impl EarlyGraphics {
     }
 
     #[cfg(any(not(feature = "background-workers"), target_arch = "wasm32"))]
-    pub fn start(_transparent: bool, _done: impl FnOnce() + Send + 'static) -> Self {
+    pub fn start(
+        _transparent: bool,
+        _memory: GpuMemory,
+        _done: impl FnOnce() + Send + 'static,
+    ) -> Self {
         Self::default()
     }
 
@@ -157,7 +209,7 @@ impl Graphics {
     /// takes the first that can draw to it.
     async fn start(
         instance: wgpu::Instance,
-        transparent: bool,
+        settings: GraphicsSettings,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, String> {
         let adapter = instance
@@ -170,15 +222,7 @@ impl Graphics {
             .await
             .map_err(|_| "failed to acquire a GPU adapter".to_owned())?;
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: None,
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                default_queue: wgpu::QueueDescriptor::default(),
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                memory_hints: wgpu::MemoryHints::default(),
-                trace: wgpu::Trace::Off,
-            })
+            .request_device(&settings.device())
             .await
             .map_err(|error| format!("device request failed: {error}"))?;
         let reports = DeviceReports::of(&device);
@@ -188,7 +232,7 @@ impl Graphics {
             device,
             queue,
             reports,
-            transparent,
+            settings,
             text_pipelines: TextPipelines::default(),
         })
     }
@@ -197,7 +241,7 @@ impl Graphics {
     /// early one if that can.
     pub(super) async fn open(
         window: Window,
-        transparent: bool,
+        settings: GraphicsSettings,
         early: Option<EarlyGraphics>,
     ) -> Result<(wgpu::Surface<'static>, Self), String> {
         assert!(
@@ -206,18 +250,21 @@ impl Graphics {
              features `dx12`, `vulkan`, `gles`, `metal` or `webgpu`."
         );
         if let Some(early) = early.and_then(EarlyGraphics::finish)
-            && early.transparent == transparent
+            && early.settings == settings
             && let Ok(surface) = early.instance.create_surface(window.clone())
             && early.adapter.is_surface_supported(&surface)
             && !early.reports.device_is_lost()
         {
             return Ok((surface, early));
         }
-        let instance = Self::instance(transparent);
+        let instance = Self::instance(settings.transparent);
         let surface = instance
             .create_surface(window)
             .map_err(|error| format!("surface creation failed: {error}"))?;
-        let graphics = Self::start(instance, transparent, Some(&surface)).await?;
+        let graphics = Self::start(instance, settings, Some(&surface)).await?;
         Ok((surface, graphics))
     }
 }
+
+#[cfg(test)]
+mod tests;

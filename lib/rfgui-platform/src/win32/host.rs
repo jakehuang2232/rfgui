@@ -8,8 +8,8 @@ use crate::instance;
 use rfgui::app::{App, WindowRelation};
 use rfgui::host::{EarlyGraphics, WindowHost, guard};
 use rfgui::platform::AssetLoader;
-use rfgui::view::Viewport;
-use std::cell::RefCell;
+use rfgui::view::{GpuMemory, Viewport};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows_core::Result;
 
@@ -35,6 +35,7 @@ pub fn run_with<C: Into<WindowConfigWindows>>(
         return;
     };
     ASSETS.set(config.assets);
+    GPU_MEMORY.set(config.gpu_memory);
     for (app, config) in windows {
         request_open(app, config.into(), None);
     }
@@ -42,7 +43,8 @@ pub fn run_with<C: Into<WindowConfigWindows>>(
         let first = requests.first()?;
         Some(first.config.app.transparent)
     }) {
-        GRAPHICS.set(Some(EarlyGraphics::start(transparent, app::wake)));
+        let early = EarlyGraphics::start(transparent, config.gpu_memory, app::wake);
+        GRAPHICS.set(Some(early));
     }
     app::run(starts, exit);
 }
@@ -57,6 +59,7 @@ struct Request {
 thread_local! {
     static REQUESTS: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
     static ASSETS: RefCell<AssetLoader> = RefCell::default();
+    static GPU_MEMORY: Cell<GpuMemory> = Cell::default();
     /// For the first window.
     static GRAPHICS: RefCell<Option<EarlyGraphics>> = const { RefCell::new(None) };
 }
@@ -119,6 +122,7 @@ fn open(
     let mut viewport = Viewport::with_platform(PlatformWindows::new(window.clone(), assets));
     viewport.set_wheel_config(config.wheel);
     viewport.set_transparent(config.transparent);
+    viewport.set_gpu_memory(GPU_MEMORY.get());
     viewport.set_app(app);
     if let Some(color) = config.clear_color {
         viewport.set_clear_color(Box::new(color));

@@ -34,7 +34,7 @@ use rfgui::ui::{
     DragPayload, DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut,
     StandardItem, rsx,
 };
-use rfgui::view::{Element, Image, ImageSource, TextArea, Viewport};
+use rfgui::view::{Element, GpuMemory, Image, ImageSource, TextArea, Viewport};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -185,6 +185,7 @@ pub(crate) fn run() {
         ("assets_of_every_window", assets_of_every_window),
         ("windows_of_a_window", windows_of_a_window),
         ("early_graphics", early_graphics),
+        ("gpu_memory", gpu_memory),
         #[cfg(feature = "accessibility")]
         ("assistive_app_reads_the_view", assistive_app_reads_the_view),
     ];
@@ -1113,8 +1114,9 @@ fn pasteboard() {
 fn early_graphics() {
     let mtm = MainThreadMarker::new().expect("runs on the main thread");
     for early in [
-        EarlyGraphics::start(false, || ()),
-        EarlyGraphics::start(true, || ()),
+        EarlyGraphics::start(false, GpuMemory::Standard, || ()),
+        EarlyGraphics::start(true, GpuMemory::Standard, || ()),
+        EarlyGraphics::start(false, GpuMemory::Low, || ()),
         EarlyGraphics::default(),
     ] {
         host::use_graphics(early);
@@ -1123,6 +1125,20 @@ fn early_graphics() {
         assert_eq!(window.host().with_viewport(attached), Some(true));
         window.host().render();
         window.host().shutdown();
+    }
+}
+
+/// What the app says about memory is for all of its windows.
+fn gpu_memory() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    for memory in [GpuMemory::Low, GpuMemory::Standard] {
+        host::use_gpu_memory(memory);
+        for _ in 0..2 {
+            let window = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
+            let asked = |viewport: &mut Viewport| viewport.gpu_memory();
+            assert_eq!(window.host().with_viewport(asked), Some(memory));
+            window.host().shutdown();
+        }
     }
 }
 
