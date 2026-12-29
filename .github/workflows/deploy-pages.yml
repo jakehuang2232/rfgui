@@ -49,7 +49,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/trunk
-          key: ${{ runner.os }}-trunk-tools-${{ hashFiles('examples/bin/01_window/Trunk.toml') }}
+          key: ${{ runner.os }}-trunk-tools-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-trunk-tools-
 
