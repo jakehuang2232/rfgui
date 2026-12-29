@@ -62,10 +62,6 @@ impl Timer {
             .revision
             .set(self.entry.revision.get().wrapping_add(1));
     }
-
-    pub(crate) fn is_scheduled(&self) -> bool {
-        self.entry.deadline.get().is_some()
-    }
 }
 
 impl Drop for Timer {

@@ -509,6 +509,8 @@ type TimerCallback = Rc<RefCell<dyn FnMut()>>;
 
 struct TimerEntry {
     mode: TimerMode,
+    /// As of the last render. A timeout that has fired is still enabled.
+    enabled: bool,
     duration: Duration,
     timer: crate::time::timers::Timer,
     callback: Rc<RefCell<TimerCallback>>,
@@ -1595,8 +1597,9 @@ where
         match timers.get_mut(&key) {
             Some(entry) => {
                 let should_reset =
-                    entry.mode != mode || entry.duration != duration || !entry.timer.is_scheduled();
+                    entry.mode != mode || entry.duration != duration || !entry.enabled;
                 entry.mode = mode;
+                entry.enabled = enabled;
                 entry.duration = duration;
                 *entry.callback.borrow_mut() = callback;
                 if !enabled {
@@ -1620,6 +1623,7 @@ where
                     key,
                     TimerEntry {
                         mode,
+                        enabled,
                         duration,
                         timer,
                         callback,
@@ -1630,6 +1634,11 @@ where
     });
 }
 
+/// Calls `callback` once, `delay` after a render first has `enabled` set.
+///
+/// Later renders neither restart the wait nor fire it again. It starts anew
+/// when a render has another `delay`, or has `enabled` set after one that had
+/// it off. Turning it off and on between two renders does not count.
 pub fn use_timeout<F>(enabled: bool, delay: Duration, callback: F)
 where
     F: FnMut() + 'static,
@@ -1637,6 +1646,8 @@ where
     use_timer(TimerMode::Timeout, enabled, delay, callback);
 }
 
+/// Calls `callback` every `interval` while `enabled`. The wait starts anew as
+/// that of [`use_timeout`] does.
 pub fn use_interval<F>(enabled: bool, interval: Duration, callback: F)
 where
     F: FnMut() + 'static,

@@ -205,26 +205,38 @@ fn global_key_component_keeps_state_when_parent_changes() {
 }
 
 #[test]
-fn use_timeout_fires_once_and_disables_itself() {
+fn use_timeout_fires_once_until_reenabled_or_its_delay_changes() {
     clear_test_timers();
     let fired = Rc::new(Cell::new(0));
-    let fired_for_hook = fired.clone();
+    let build = |enabled: bool, delay_ms: u64| {
+        let fired = fired.clone();
+        build_scope(|| {
+            crate::ui::render_component::<u32, _>(|| {
+                use_timeout(enabled, Duration::from_millis(delay_ms), move || {
+                    fired.set(fired.get() + 1);
+                });
+            })
+        });
+    };
 
-    build_scope(|| {
-        crate::ui::render_component::<u32, _>(|| {
-            use_timeout(true, Duration::from_millis(10), move || {
-                fired_for_hook.set(fired_for_hook.get() + 1);
-            });
-        })
-    });
-
-    let deadline = next_timer_deadline().expect("timeout should schedule a deadline");
-    run_due_timers(deadline);
-    assert_eq!(fired.get(), 1);
-    assert!(next_timer_deadline().is_none());
-
-    run_due_timers(deadline + Duration::from_millis(10));
-    assert_eq!(fired.get(), 1);
+    // What it is given in turn, and how often it has fired after each.
+    let renders = [
+        ((true, 10), 1),
+        ((true, 10), 1),
+        ((true, 20), 2),
+        ((true, 20), 2),
+        ((false, 20), 2),
+        ((true, 20), 3),
+        ((true, 20), 3),
+    ];
+    for (step, ((enabled, delay_ms), expected)) in renders.into_iter().enumerate() {
+        build(enabled, delay_ms);
+        if let Some(deadline) = next_timer_deadline() {
+            run_due_timers(deadline);
+        }
+        assert_eq!(fired.get(), expected, "render {step}");
+        assert!(next_timer_deadline().is_none(), "render {step}");
+    }
     clear_test_timers();
 }
 

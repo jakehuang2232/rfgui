@@ -34,7 +34,7 @@ description: rfgui state management reference — use_state / Binding / GlobalSt
 | `provide_context<T>(value, \|\| f)` | subtree | 對後裔暴露 `T`（TypeId stack，支援 nesting / shadowing） |
 | `use_context<T>() -> Option<T>` | — | 讀最近祖先提供值 |
 | `use_context_expect<T>() -> T` | — | 缺 provider 即 panic（根組件用） |
-| `use_timeout(enabled, dur, cb)` | effect | 單次 |
+| `use_timeout(enabled, dur, cb)` | effect | 單次；觸發後要等 `enabled` 經過一次 false 的 render，或 `dur` 改變，才重新計時 |
 | `use_interval(enabled, dur, cb)` | effect | 重複 |
 | `use_mount(|| cleanup)` | effect | 首掛 / unmount cleanup |
 
