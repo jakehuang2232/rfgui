@@ -1701,6 +1701,10 @@ impl Viewport {
             scene_start = Instant::now();
             frontend.rsx_build_ms = (scene_start - build_start).as_secs_f64() * 1000.0;
         }
+        // The rest waits, or animations would run before anyone sees them.
+        if self.has_early_graphics() {
+            return super::RenderFrameResult::Ok;
+        }
 
         if let Some(rsx) = self.cached_rsx.clone() {
             let mut slots = (unpack_root_set(&rsx).into_iter().rev())

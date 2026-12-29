@@ -24,7 +24,7 @@ mod panic;
 #[cfg(feature = "renderer-perf")]
 mod performance;
 mod windows;
-pub use crate::view::viewport::graphics::EarlyGraphics;
+pub use crate::view::viewport::graphics::{EarlyGraphics, uses_direct_composition};
 pub use input::WindowInput;
 pub use panic::{guard, has_panicked, resume_panic};
 #[cfg(feature = "renderer-perf")]
@@ -47,6 +47,8 @@ pub struct WindowHost {
     occluded: Cell<bool>,
     hidden: Cell<bool>,
     closing: Cell<bool>,
+    /// The viewport has no surface yet, because the graphics API is starting.
+    opening: Cell<bool>,
     key_unused: Cell<bool>,
     drop_effect: Cell<Option<DragEffect>>,
     // Shared with the waker, which any thread may call.
@@ -61,6 +63,8 @@ pub struct WindowHost {
 struct Connected {
     viewport: Viewport,
     attach: Box<dyn FnMut(&mut Viewport)>,
+    /// The app has built its content ahead of the first frame.
+    built: bool,
     #[cfg(feature = "renderer-perf")]
     performance: Option<WindowPerformance>,
 }
@@ -88,6 +92,7 @@ impl WindowHost {
             occluded: Cell::new(false),
             hidden: Cell::new(false),
             closing: Cell::new(false),
+            opening: Cell::new(false),
             key_unused: Cell::new(false),
             drop_effect: Cell::new(None),
             redraw: Arc::default(),
@@ -110,11 +115,19 @@ impl WindowHost {
     ///
     /// Attach the surface first. `attach` runs when the graphics device got
     /// lost, and has to do that again.
+    ///
+    /// Or give the viewport [`EarlyGraphics`] and leave the surface to
+    /// `attach`, which runs once these are ready. Show the window right away.
+    /// Meanwhile the app builds its content, and the pointer and the keyboard
+    /// wait for the first frame. The callback of the early graphics has to wake
+    /// the event loop.
     pub fn connect(&self, viewport: Viewport, attach: impl FnMut(&mut Viewport) + 'static) {
         self.inputs.borrow_mut().clear();
+        self.opening.set(viewport.has_early_graphics());
         *self.connected.borrow_mut() = Some(Connected {
             viewport,
             attach: Box::new(attach),
+            built: false,
             #[cfg(feature = "renderer-perf")]
             performance: WindowPerformance::from_env(),
         });
@@ -143,6 +156,7 @@ impl WindowHost {
     /// Attach the surface again after [`suspend`](Self::suspend). Report the
     /// focus after that.
     pub fn resume(&self) {
+        self.opening.set(false);
         self.with_connected(|connected| (connected.attach)(&mut connected.viewport));
         self.request_redraw();
         self.deliver();
@@ -184,7 +198,15 @@ impl WindowHost {
             return;
         };
         loop {
-            let Some(input) = self.inputs.borrow_mut().pop_front() else {
+            let input = {
+                let mut inputs = self.inputs.borrow_mut();
+                let waits = |input: &WindowInput| self.opening.get() && input.needs_content();
+                match inputs.front() {
+                    Some(input) if !waits(input) => inputs.pop_front(),
+                    _ => None,
+                }
+            };
+            let Some(input) = input else {
                 return;
             };
             if guard(|| connected.dispatch(self, input)).is_none() {
@@ -264,7 +286,17 @@ impl WindowHost {
         self.redraw.load(Ordering::Acquire)
             && !self.occluded.get()
             && !self.closing.get()
-            && (self.connected.try_borrow()).is_ok_and(|connected| connected.is_some())
+            && (self.connected.try_borrow()).is_ok_and(|connected| {
+                connected.as_ref().is_some_and(|connected| {
+                    !self.opening.get() || !connected.built || connected.can_attach()
+                })
+            })
+    }
+
+    /// Whether the window still waits for the graphics API. Until then the host
+    /// may fill it with the background color of the app.
+    pub fn is_opening(&self) -> bool {
+        self.opening.get()
     }
 
     /// Draw now, because the system asks for the content. Otherwise leave it to
@@ -340,7 +372,10 @@ impl WindowHost {
             return false;
         };
         if let Some(mut connected) = connected.take() {
-            guard(move || connected.viewport.app_on_shutdown());
+            guard(move || {
+                connected.viewport.app_on_shutdown();
+                connected.viewport.drop_early_graphics();
+            });
         }
         true
     }
@@ -460,7 +495,22 @@ impl Connected {
         }
     }
 
+    fn can_attach(&self) -> bool {
+        self.viewport.early_graphics_are_ready()
+    }
+
     fn render(&mut self, host: &WindowHost) {
+        if host.opening.get() {
+            if !self.can_attach() {
+                if !std::mem::replace(&mut self.built, true) {
+                    self.viewport.render_frame();
+                }
+                // The first frame is still to come.
+                return host.request_redraw();
+            }
+            host.opening.set(false);
+            (self.attach)(&mut self.viewport);
+        }
         let had_surface = self.viewport.has_surface();
         let result = self.render_frame(host);
         let lost_device = had_surface && !self.viewport.has_surface();

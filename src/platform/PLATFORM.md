@@ -444,6 +444,7 @@ The methods above are all an app needs to embed a Viewport. A host that opens wi
 | `WindowHost` | One for each native window. Owns its Viewport, hands it the input in order, decides when to draw, attaches the surface again when the graphics device is lost, and knows which window belongs to which |
 | `Windows` | All windows of the app. Runs the timers and draws, asks before quitting, and closes windows together with those that belong to them |
 | `EarlyGraphics` | Optional. Starts the graphics API in the background as soon as the program starts. `Viewport::use_early_graphics` hands it to the first Viewport before `attach`. It has to be told the same as `Viewport::set_transparent`. `attach` starts the API itself if there is nothing to use |
+| `uses_direct_composition` | Whether a transparent window on Windows needs `WS_EX_NOREDIRECTIONBITMAP` when it is created. Without that, the title bar that Windows draws shows through |
 
 ```rust,ignore
 // When a window opens. The callbacks of the native window get a clone of `host`.
@@ -466,6 +467,7 @@ windows.close_finished(|native| native.close());
 
 - Some hosts leave it to the system to tell a window when to draw. Call `run_timers` instead of `update` there. Ask the system for a frame where `needs_frame` returns `true`, and call `WindowHost::render` when it comes.
 - A browser hands out a graphics device only after a while. Connect the Viewport once it has one. When the device is lost, `attach` can only start the work, and do it in `with_viewport_async`. Input waits meanwhile.
+- The first window does not have to wait for the graphics API. Give its Viewport `EarlyGraphics`, leave `attach` to `connect`, and show the window. Until `is_opening` returns `false`, the host may fill the window with the clear color of the app. The app builds its content meanwhile, and the pointer and the keyboard wait for the first frame. The callback of `EarlyGraphics::start` has to wake the event loop. The Windows host does this.
 - `suspend` and `resume` are for systems that take the surface away while the app is in the background.
 
 - Callbacks may call `push` at any time, also while the Viewport is at work. The input then waits until that is done. `hold` keeps it back for longer, for example while an input method interprets a key.

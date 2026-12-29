@@ -3,6 +3,8 @@
 use super::Window;
 use super::gpu_errors::DeviceReports;
 use crate::view::render_pass::text_pass::TextPipelines;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A device and what it was made from.
 pub(super) struct Graphics {
@@ -17,6 +19,17 @@ pub(super) struct Graphics {
     pub(super) text_pipelines: TextPipelines,
 }
 
+/// Whether the content of a window reaches the screen through DirectComposition
+/// if [`Viewport::set_transparent`](super::Viewport::set_transparent) says
+/// `transparent`. That is so on Windows with the feature `dx12`, which such a
+/// window then uses even if there are other graphics APIs.
+///
+/// Create the window with `WS_EX_NOREDIRECTIONBITMAP` in that case. Otherwise
+/// what Windows itself draws there, such as a title bar, shows through.
+pub fn uses_direct_composition(transparent: bool) -> bool {
+    transparent && wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::DX12)
+}
+
 /// The graphics API, starting in the background while the host sets up its
 /// first window. Hand it to the viewport of that window with
 /// [`Viewport::use_early_graphics`](super::Viewport::use_early_graphics).
@@ -24,9 +37,33 @@ pub(super) struct Graphics {
 /// It is only a head start. If the start fails, or does not suit the window,
 /// the viewport starts the graphics API as it does without this. On the
 /// web and without the feature `background-workers` that is always so.
-#[derive(Default)]
 pub struct EarlyGraphics {
     thread: Option<std::thread::JoinHandle<Option<Graphics>>>,
+    ready: Arc<AtomicBool>,
+}
+
+/// Nothing to wait for, and nothing to use.
+impl Default for EarlyGraphics {
+    fn default() -> Self {
+        Self {
+            thread: None,
+            ready: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+/// Reports the end of the start, also if that panics.
+#[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
+struct Finished<F: FnOnce()>(Arc<AtomicBool>, Option<F>);
+
+#[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
+impl<F: FnOnce()> Drop for Finished<F> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+        if let Some(done) = self.1.take() {
+            done();
+        }
+    }
 }
 
 impl EarlyGraphics {
@@ -37,10 +74,14 @@ impl EarlyGraphics {
 
     /// `transparent` is what
     /// [`Viewport::set_transparent`](super::Viewport::set_transparent) will
-    /// say about the window.
+    /// say about the window. `done` runs on another thread once there is
+    /// nothing left to wait for, unless that is so from the beginning.
     #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
-    pub fn start(transparent: bool) -> Self {
+    pub fn start(transparent: bool, done: impl FnOnce() + Send + 'static) -> Self {
+        let ready = Arc::<AtomicBool>::default();
+        let finished = Finished(ready.clone(), Some(done));
         let start = move || {
+            let _finished = finished;
             // Without a graphics API the viewport says what is missing.
             if wgpu::Instance::enabled_backend_features().is_empty() {
                 return None;
@@ -62,17 +103,32 @@ impl EarlyGraphics {
         };
         let thread = std::thread::Builder::new().name("rfgui-graphics".to_owned());
         Self {
+            // Without a thread, `finished` is dropped right here.
             thread: thread.spawn(start).ok(),
+            ready,
         }
     }
 
     #[cfg(any(not(feature = "background-workers"), target_arch = "wasm32"))]
-    pub fn start(_transparent: bool) -> Self {
+    pub fn start(_transparent: bool, _done: impl FnOnce() + Send + 'static) -> Self {
         Self::default()
     }
 
+    /// One that is ready as soon as `ready` says so.
+    #[cfg(test)]
+    pub(crate) fn pending(ready: Arc<AtomicBool>) -> Self {
+        Self {
+            thread: None,
+            ready,
+        }
+    }
+
+    pub(super) fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
     /// Waits for the start. `None` if there is nothing to use.
-    fn finish(self) -> Option<Graphics> {
+    pub(super) fn finish(self) -> Option<Graphics> {
         self.thread?.join().ok()?
     }
 }
@@ -80,13 +136,16 @@ impl EarlyGraphics {
 impl Graphics {
     fn instance(transparent: bool) -> wgpu::Instance {
         let mut backend_options = wgpu::BackendOptions::default();
-        if transparent {
+        let mut backends = wgpu::Backends::all();
+        if uses_direct_composition(transparent) {
             // DX12 leaves out alpha when it draws to the window itself. This
-            // goes through DirectComposition, which RenderDoc cannot capture.
+            // way RenderDoc cannot capture it. The other graphics APIs cannot
+            // draw to a window that is made for this.
+            backends = wgpu::Backends::DX12;
             backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
         }
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            backends,
             flags: wgpu::InstanceFlags::empty(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options,

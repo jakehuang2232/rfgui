@@ -28,9 +28,28 @@ impl Viewport {
         self.gpu.early = Some(early);
     }
 
+    /// Whether the next [`attach`](Self::attach) has early graphics. Until
+    /// then a frame only builds the app.
+    pub(crate) fn has_early_graphics(&self) -> bool {
+        self.gpu.early.is_some()
+    }
+
+    /// Whether [`attach`](Self::attach) no longer waits for early graphics.
+    pub(crate) fn early_graphics_are_ready(&self) -> bool {
+        (self.gpu.early.as_ref()).is_none_or(EarlyGraphics::is_ready)
+    }
+
+    /// Wait for early graphics that nothing will use. A program should not end
+    /// while the driver starts.
+    pub(crate) fn drop_early_graphics(&mut self) {
+        self.gpu.early.take().map(EarlyGraphics::finish);
+    }
+
     /// Whether what is behind the window shows through where the content is
     /// transparent. The window itself has to allow it too. Takes effect with
-    /// the next [`attach`](Self::attach). Only DX12 needs to know.
+    /// the next [`attach`](Self::attach). Only DX12 needs to know, and is then
+    /// what a window on Windows uses, see
+    /// [`uses_direct_composition`](crate::host::uses_direct_composition).
     pub fn set_transparent(&mut self, transparent: bool) {
         self.gpu.transparent = transparent;
     }

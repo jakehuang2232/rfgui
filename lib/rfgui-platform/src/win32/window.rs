@@ -16,16 +16,19 @@ use raw_window_handle::{
     Win32WindowHandle, WindowHandle,
 };
 use rfgui::app::{AppEvent, WindowMode, WindowTheme};
-use rfgui::host::{WindowHost, WindowInput, guard};
+use rfgui::host::{WindowHost, WindowInput, guard, uses_direct_composition};
 use rfgui::platform::{PlatformInfo, WindowCommand};
 use rfgui::style::Cursor;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{InvalidateRect, PtInRect, SC_SCREENSAVE, ScreenToClient};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect, PtInRect, SC_SCREENSAVE, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -41,6 +44,9 @@ struct Look {
     is_owned: bool,
     above: bool,
     fullscreen: bool,
+    /// Windows keeps no picture of its own for the window. What it draws into
+    /// that, such as a title bar, would show through.
+    composed: bool,
 }
 
 impl Look {
@@ -69,6 +75,9 @@ impl Look {
         }
         if self.above {
             style |= WS_EX_TOPMOST;
+        }
+        if self.composed {
+            style |= WS_EX_NOREDIRECTIONBITMAP;
         }
         style
     }
@@ -110,6 +119,8 @@ pub(super) struct NativeWindow {
     plane: RefCell<Plane>,
     cursor: Cell<HCURSOR>,
     skip_taskbar: bool,
+    /// Until the first frame. A transparent window has nothing to show.
+    background: Option<COLORREF>,
     icons: OnceCell<Icons>,
     drops: RefCell<Option<DropTarget>>,
     pub(super) pointer: Pointer,
@@ -203,6 +214,7 @@ impl NativeWindow {
             is_owned: owner.is_some(),
             above: app.always_on_top,
             fullscreen: false,
+            composed: uses_direct_composition(app.transparent),
         };
         let (plane, screens) = screens::read();
         // Windows knows a good place for what nobody has an opinion on.
@@ -259,6 +271,7 @@ impl NativeWindow {
             plane: RefCell::new(plane),
             cursor: Cell::new(cursor::native(Cursor::Default)),
             skip_taskbar: config.skip_taskbar,
+            background: (!app.transparent).then(|| appearance::background(app)),
             icons: OnceCell::new(),
             drops: RefCell::default(),
             pointer: Pointer::default(),
@@ -969,12 +982,20 @@ impl NativeWindow {
             WM_QUERYENDSESSION => return Some(LRESULT(app::may_end_session().into())),
             WM_ENDSESSION => app::session_ended(wparam.0 != 0),
             WM_PAINT => {
-                self.host.render();
+                // The background does not wait for the app.
+                if !self.host.is_opening() {
+                    self.host.render();
+                }
                 // It marks the content as drawn.
                 return None;
             }
-            // The next frame covers everything.
-            WM_ERASEBKGND => return Some(LRESULT(1)),
+            // The next frame covers everything, but the first takes a while.
+            WM_ERASEBKGND => {
+                if let Some(color) = self.background.filter(|_| self.host.is_opening()) {
+                    appearance::fill(self.window, HDC(wparam.0 as *mut c_void), color);
+                }
+                return Some(LRESULT(1));
+            }
             WM_NCCALCSIZE if wparam.0 != 0 && !self.look.get().decorations => {
                 // SAFETY: Windows passes these parameters with the message.
                 let parameters = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };

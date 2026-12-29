@@ -50,6 +50,14 @@ pub enum WindowInput {
     Launch(Launch),
 }
 
+impl WindowInput {
+    /// Whether it is meant for something in the window, which has to be there
+    /// first.
+    pub(super) fn needs_content(&self) -> bool {
+        !matches!(self, Self::Window(_) | Self::Modifiers(_) | Self::Launch(_))
+    }
+}
+
 impl From<AppEvent> for WindowInput {
     fn from(event: AppEvent) -> Self {
         Self::Window(event)

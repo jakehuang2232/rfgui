@@ -1,9 +1,9 @@
 //! How Windows draws the frame of a window and shows it in the task bar.
 use super::config::{Backdrop, Corners, WindowConfigWindows};
-use rfgui::app::WindowIcon;
+use rfgui::app::{AppConfig, WindowIcon};
 use rfgui::style::{Color, ColorLike};
 use std::ffi::c_void;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DWMSBT_MAINWINDOW, DWMSBT_NONE,
     DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
@@ -11,11 +11,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
     DWMWINDOWATTRIBUTE, DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateSolidBrush, DeleteObject, FillRect, HDC};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{ITaskbarList, ITaskbarList2, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, DestroyIcon, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+    CreateIcon, DestroyIcon, GetClientRect, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
 };
 
 fn set<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: T) {
@@ -62,6 +62,33 @@ pub(super) fn apply(window: HWND, config: &WindowConfigWindows) {
 fn native_color(color: &Color) -> COLORREF {
     let [red, green, blue, _] = color.to_rgba_u8();
     COLORREF(u32::from_le_bytes([red, green, blue, 0]))
+}
+
+/// What an empty frame of the app looks like. The viewport starts with black.
+pub(super) fn background(config: &AppConfig) -> COLORREF {
+    let color = config.clear_color.as_ref();
+    let [red, green, blue, alpha] = color.map_or([0; 4], |color| color.to_rgba_u8());
+    let shade = |channel: u8| (u16::from(channel) * u16::from(alpha) / 255) as u8;
+    COLORREF(u32::from_le_bytes([
+        shade(red),
+        shade(green),
+        shade(blue),
+        0,
+    ]))
+}
+
+/// Paint the content without the graphics API.
+pub(super) fn fill(window: HWND, context: HDC, color: COLORREF) {
+    let mut content = RECT::default();
+    // SAFETY: Windows passed the context to draw with, and the brush lives
+    // until it is no longer used.
+    unsafe {
+        if GetClientRect(window, &mut content).is_ok() {
+            let brush = CreateSolidBrush(color);
+            FillRect(context, &content, brush);
+            let _ = DeleteObject(brush.into());
+        }
+    }
 }
 
 /// The title bar follows the theme of the system.

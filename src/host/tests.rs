@@ -121,6 +121,42 @@ fn a_hidden_window_keeps_its_redraw_request() {
 }
 
 #[test]
+fn a_window_opens_before_its_graphics() {
+    let host = WindowHost::new(WindowRelation::Independent, None);
+    let (log, ready) = (Log::default(), Arc::<AtomicBool>::default());
+    let mut viewport = Viewport::with_platform(RecordingPlatform::default());
+    viewport.set_app(Box::new(Notes {
+        host: host.clone(),
+        log: log.clone(),
+        stays: Rc::default(),
+    }));
+    viewport.use_early_graphics(EarlyGraphics::pending(ready.clone()));
+    let attached = log.clone();
+    host.connect(viewport, move |viewport| {
+        viewport.drop_early_graphics();
+        attached.borrow_mut().push("attach");
+    });
+    host.request_redraw();
+    host.push(AppEvent::Moved { x: 1, y: 1 });
+    host.push(PlatformPointerEvent::mouse(
+        PlatformPointerEventKind::Cancel,
+    ));
+    assert_eq!(log.take(), ["moved"], "the pointer waits for the content");
+    assert!(host.needs_frame());
+    host.render();
+    assert_eq!(log.take(), ["build"]);
+    assert!(host.is_opening() && !host.needs_frame());
+    host.render();
+    assert!(log.take().is_empty());
+
+    ready.store(true, Ordering::Release);
+    assert!(host.needs_frame());
+    host.render();
+    assert_eq!(log.take(), ["attach", "pointer"]);
+    assert!(!host.is_opening());
+}
+
+#[test]
 fn a_dialog_takes_the_input_of_its_owner() {
     let owner = Window::new(WindowRelation::Independent, None);
     let palette = Window::new(WindowRelation::Attached, Some(&owner));

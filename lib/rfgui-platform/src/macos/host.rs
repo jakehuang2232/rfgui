@@ -42,7 +42,7 @@ pub fn run_with<C: Into<WindowConfigMacOS>>(
         let first = requests.first()?;
         Some(first.config.app.transparent)
     }) {
-        use_graphics(EarlyGraphics::start(transparent));
+        use_graphics(EarlyGraphics::start(transparent, || ()));
     }
     app::run(config, starts, exit);
 }

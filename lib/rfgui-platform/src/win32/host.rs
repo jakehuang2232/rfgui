@@ -42,7 +42,7 @@ pub fn run_with<C: Into<WindowConfigWindows>>(
         let first = requests.first()?;
         Some(first.config.app.transparent)
     }) {
-        GRAPHICS.set(Some(EarlyGraphics::start(transparent)));
+        GRAPHICS.set(Some(EarlyGraphics::start(transparent, app::wake)));
     }
     app::run(starts, exit);
 }
@@ -105,12 +105,14 @@ pub(super) fn open_requested() -> Vec<Rc<NativeWindow>> {
 }
 
 /// The window stays hidden, so that everything is connected before Windows
-/// reports focus and asks for the first frame.
+/// reports focus and asks for the first frame. The first window does not wait
+/// for the graphics API.
 fn open(
     app: Box<dyn App>,
     config: &WindowConfigWindows,
     opener: Option<&Rc<WindowHost>>,
 ) -> Result<Rc<NativeWindow>> {
+    let graphics = GRAPHICS.take();
     let window = NativeWindow::new(config, opener)?;
     let config = &config.app;
     let assets = ASSETS.with_borrow(Clone::clone);
@@ -128,10 +130,10 @@ fn open(
     let attach = move |viewport: &mut Viewport| {
         pollster::block_on(viewport.attach(attached.surface()));
     };
-    if let Some(graphics) = GRAPHICS.take() {
-        viewport.use_early_graphics(graphics);
+    match graphics {
+        Some(graphics) => viewport.use_early_graphics(graphics),
+        None => attach(&mut viewport),
     }
-    attach(&mut viewport);
     viewport.set_host_focus(false);
     window.host().connect(viewport, attach);
     Ok(window)

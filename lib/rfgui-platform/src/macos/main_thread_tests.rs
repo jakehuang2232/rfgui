@@ -1113,8 +1113,8 @@ fn pasteboard() {
 fn early_graphics() {
     let mtm = MainThreadMarker::new().expect("runs on the main thread");
     for early in [
-        EarlyGraphics::start(false),
-        EarlyGraphics::start(true),
+        EarlyGraphics::start(false, || ()),
+        EarlyGraphics::start(true, || ()),
         EarlyGraphics::default(),
     ] {
         host::use_graphics(early);
