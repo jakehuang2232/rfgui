@@ -28,6 +28,13 @@ impl Viewport {
         self.gpu.early = Some(early);
     }
 
+    /// Whether what is behind the window shows through where the content is
+    /// transparent. The window itself has to allow it too. Takes effect with
+    /// the next [`attach`](Self::attach). Only DX12 needs to know.
+    pub fn set_transparent(&mut self, transparent: bool) {
+        self.gpu.transparent = transparent;
+    }
+
     /// Release the native surface before the host invalidates its window handle.
     /// The scene, application, scale and logical focus survive reattachment.
     pub fn detach_surface(&mut self) {
@@ -223,7 +230,8 @@ impl Viewport {
             return;
         };
         let early = self.gpu.early.take();
-        let (surface, graphics) = match Graphics::open(surface_target, early).await {
+        let opened = Graphics::open(surface_target, self.gpu.transparent, early);
+        let (surface, graphics) = match opened.await {
             Ok(opened) => opened,
             Err(error) => {
                 eprintln!("[warn] {error}");

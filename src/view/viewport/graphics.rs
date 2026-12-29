@@ -11,6 +11,8 @@ pub(super) struct Graphics {
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
     pub(super) reports: DeviceReports,
+    /// Whether the instance can give a window an alpha channel.
+    transparent: bool,
     /// Those requested ahead of the window.
     pub(super) text_pipelines: TextPipelines,
 }
@@ -19,8 +21,8 @@ pub(super) struct Graphics {
 /// first window. Hand it to the viewport of that window with
 /// [`Viewport::use_early_graphics`](super::Viewport::use_early_graphics).
 ///
-/// It is only a head start. If the start fails, or the window needs another
-/// GPU, the viewport starts the graphics API as it does without this. On the
+/// It is only a head start. If the start fails, or does not suit the window,
+/// the viewport starts the graphics API as it does without this. On the
 /// web and without the feature `background-workers` that is always so.
 #[derive(Default)]
 pub struct EarlyGraphics {
@@ -33,15 +35,22 @@ impl EarlyGraphics {
     #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
     const EXPECTED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 
+    /// `transparent` is what
+    /// [`Viewport::set_transparent`](super::Viewport::set_transparent) will
+    /// say about the window.
     #[cfg(all(feature = "background-workers", not(target_arch = "wasm32")))]
-    pub fn start() -> Self {
-        let start = || {
+    pub fn start(transparent: bool) -> Self {
+        let start = move || {
             // Without a graphics API the viewport says what is missing.
             if wgpu::Instance::enabled_backend_features().is_empty() {
                 return None;
             }
             // Only browsers let these wait.
-            let start = std::pin::pin!(Graphics::start(Graphics::instance(), None));
+            let start = std::pin::pin!(Graphics::start(
+                Graphics::instance(transparent),
+                transparent,
+                None
+            ));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             let std::task::Poll::Ready(Ok(mut graphics)) = start.poll(&mut context) else {
                 return None;
@@ -58,7 +67,7 @@ impl EarlyGraphics {
     }
 
     #[cfg(any(not(feature = "background-workers"), target_arch = "wasm32"))]
-    pub fn start() -> Self {
+    pub fn start(_transparent: bool) -> Self {
         Self::default()
     }
 
@@ -69,20 +78,27 @@ impl EarlyGraphics {
 }
 
 impl Graphics {
-    fn instance() -> wgpu::Instance {
+    fn instance(transparent: bool) -> wgpu::Instance {
+        let mut backend_options = wgpu::BackendOptions::default();
+        if transparent {
+            // DX12 leaves out alpha when it draws to the window itself. This
+            // goes through DirectComposition, which RenderDoc cannot capture.
+            backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        }
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
             flags: wgpu::InstanceFlags::empty(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options: wgpu::BackendOptions::default(),
+            backend_options,
             display: None,
         })
     }
 
-    /// Without a surface this takes the first GPU there is. With one, wgpu
+    /// Without a window this takes the first GPU there is. With one, wgpu
     /// takes the first that can draw to it.
     async fn start(
         instance: wgpu::Instance,
+        transparent: bool,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, String> {
         let adapter = instance
@@ -112,6 +128,7 @@ impl Graphics {
             device,
             queue,
             reports,
+            transparent,
             text_pipelines: TextPipelines::default(),
         })
     }
@@ -120,6 +137,7 @@ impl Graphics {
     /// early one if that can.
     pub(super) async fn open(
         window: Window,
+        transparent: bool,
         early: Option<EarlyGraphics>,
     ) -> Result<(wgpu::Surface<'static>, Self), String> {
         assert!(
@@ -128,17 +146,18 @@ impl Graphics {
              features `dx12`, `vulkan`, `gles`, `metal` or `webgpu`."
         );
         if let Some(early) = early.and_then(EarlyGraphics::finish)
+            && early.transparent == transparent
             && let Ok(surface) = early.instance.create_surface(window.clone())
             && early.adapter.is_surface_supported(&surface)
             && !early.reports.device_is_lost()
         {
             return Ok((surface, early));
         }
-        let instance = Self::instance();
+        let instance = Self::instance(transparent);
         let surface = instance
             .create_surface(window)
             .map_err(|error| format!("surface creation failed: {error}"))?;
-        let graphics = Self::start(instance, Some(&surface)).await?;
+        let graphics = Self::start(instance, transparent, Some(&surface)).await?;
         Ok((surface, graphics))
     }
 }

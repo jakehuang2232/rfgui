@@ -34,10 +34,15 @@ pub fn run_with<C: Into<WindowConfigWindows>>(
     let Some((starts, exit)) = instance::enter(&mut config, app::wake) else {
         return;
     };
-    GRAPHICS.set(Some(EarlyGraphics::start()));
     ASSETS.set(config.assets);
     for (app, config) in windows {
         request_open(app, config.into(), None);
+    }
+    if let Some(transparent) = REQUESTS.with_borrow(|requests| {
+        let first = requests.first()?;
+        Some(first.config.app.transparent)
+    }) {
+        GRAPHICS.set(Some(EarlyGraphics::start(transparent)));
     }
     app::run(starts, exit);
 }
@@ -111,6 +116,7 @@ fn open(
     let assets = ASSETS.with_borrow(Clone::clone);
     let mut viewport = Viewport::with_platform(PlatformWindows::new(window.clone(), assets));
     viewport.set_wheel_config(config.wheel);
+    viewport.set_transparent(config.transparent);
     viewport.set_app(app);
     if let Some(color) = config.clear_color {
         viewport.set_clear_color(Box::new(color));

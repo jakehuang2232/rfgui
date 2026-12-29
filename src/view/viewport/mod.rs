@@ -667,6 +667,7 @@ struct GpuContext {
     device: Option<wgpu::Device>,
     errors: gpu_errors::GpuErrors,
     instance: Option<Instance>,
+    transparent: bool,
     /// For the next attachment.
     early: Option<graphics::EarlyGraphics>,
     window: Option<Window>,
@@ -850,6 +851,7 @@ impl Viewport {
                 device: None,
                 errors: Default::default(),
                 instance: None,
+                transparent: false,
                 early: None,
                 window: None,
                 surface_format_preference: SurfaceFormatPreference::default(),

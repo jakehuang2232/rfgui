@@ -1108,11 +1108,15 @@ fn pasteboard() {
     own.clearContents();
 }
 
-/// The first window takes the graphics API that is starting. A start that came
-/// to nothing leaves it to the window.
+/// The first window takes the graphics API that is starting. A start for
+/// another kind of window, or that came to nothing, leaves it to the window.
 fn early_graphics() {
     let mtm = MainThreadMarker::new().expect("runs on the main thread");
-    for early in [EarlyGraphics::start(), EarlyGraphics::default()] {
+    for early in [
+        EarlyGraphics::start(false),
+        EarlyGraphics::start(true),
+        EarlyGraphics::default(),
+    ] {
         host::use_graphics(early);
         let window = host::open(mtm, Box::new(Form::default()), &Default::default(), None);
         let attached = |viewport: &mut Viewport| viewport.has_surface();
