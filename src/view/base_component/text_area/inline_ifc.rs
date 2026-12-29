@@ -15,7 +15,7 @@ use crate::view::inline_formatting_context::{
     InlineIfcCaretGeometry, InlineIfcElementDecorationDrawRect,
     InlineIfcElementPackageDistributionInput, InlineIfcInput, InlineIfcItem,
     InlineIfcLayoutOptions, InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcSize,
-    InlineIfcSourceId, InlineIfcStyle, InlineIfcTextPassPaintInput,
+    InlineIfcSourceId, InlineIfcStyle, InlineIfcTextPassPaintInput, span_edge_backing_len,
 };
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::layout::{FlexLayoutInfo, LayoutState, LineSizes};
@@ -132,7 +132,7 @@ pub(crate) struct TextAreaUnifiedIfcRootPackage {
     /// stops (O(lines)), and per-segment callers (child_layout_rects for
     /// every line break) made that O(lines²) per measure/place.
     visual_caret_lines_cache: std::cell::OnceCell<Vec<TextAreaUnifiedIfcCaretLine>>,
-    /// The bytes of each line that has text, in their order, and its index.
+    /// The bytes of each line, in their order, and its index.
     text_lines_cache: std::cell::OnceCell<Vec<(Range<usize>, usize)>>,
     pub(super) caret_navigation_map_cache:
         std::cell::RefCell<Option<super::caret_map::CaretNavigationMapCache>>,
@@ -853,13 +853,10 @@ impl TextAreaUnifiedIfcRootPackage {
             .char_range
             .end
             .saturating_sub(segment.char_range.start);
-        // Atomic boxes are zero-width slots in the backing text, so a
-        // committed run's boundary byte resolves THROUGH the slot to the
-        // text on the atomic's far side. The atomic pushes its own head
-        // and tail stops from its placement rect; leaking the run's
-        // cross-slot geometry onto the shared char index would override
-        // them (e.g. the chip-head stop inheriting the chip-tail x). A
-        // projection has its own too, at the edges of its box.
+        // A run and an atomic next to it share a char index. The atomic pushes
+        // its own head and tail stops from its placement rect, which those of
+        // the run at the same place must not override (e.g. at the end of the
+        // line above). A projection has its own too, at the edges of its box.
         let is_projection = segment.kind == TextAreaUnifiedIfcSourceKind::Projection;
         let atomic_starts_at_end = projections
             .binary_search_by_key(&segment.char_range.end, |range| range.start)
@@ -993,13 +990,11 @@ impl TextAreaUnifiedIfcRootPackage {
         byte_index: usize,
         affinity: InlineIfcCaretAffinity,
     ) -> Option<usize> {
-        // Lines may share a boundary. One that only has boxes has no bytes,
-        // and is not in the order of the others.
+        // Lines may share a boundary.
         let lines = self.text_lines_cache.get_or_init(|| {
             let lines = &self.ifc.text_layout_snapshot_ref().lines;
             lines
                 .iter()
-                .filter(|line| line.range.start <= line.range.end)
                 .map(|line| (line.range.clone(), line.line_index))
                 .collect()
         });
@@ -1495,7 +1490,7 @@ impl TextArea {
                     &mut projection_boxes,
                 )
             {
-                backing_byte_cursor = segment.backing_byte_range.end;
+                backing_byte_cursor += item.backing_len();
                 source_segments.push(segment);
                 items.push(item);
                 continue;
@@ -1510,8 +1505,7 @@ impl TextArea {
                             run.effective_preedit_backing_byte_range(start);
                         let preedit_caret_backing_byte =
                             run.effective_preedit_caret_backing_byte(start);
-                        backing_byte_cursor += effective_text.len();
-                        let end = backing_byte_cursor;
+                        let end = start + effective_text.len();
                         source_segments.push(TextAreaUnifiedIfcSourceSegment {
                             child_key,
                             source,
@@ -1535,8 +1529,7 @@ impl TextArea {
 
                     if let Some(line_break) = child.as_any().downcast_ref::<TextAreaLineBreak>() {
                         let start = backing_byte_cursor;
-                        backing_byte_cursor += "\n".len();
-                        let end = backing_byte_cursor;
+                        let end = start + "\n".len();
                         source_segments.push(TextAreaUnifiedIfcSourceSegment {
                             child_key,
                             source,
@@ -1593,6 +1586,7 @@ impl TextArea {
                 .flatten();
 
             if let Some(item) = child_item {
+                backing_byte_cursor += item.backing_len();
                 items.push(item);
             }
         }
@@ -1652,7 +1646,8 @@ impl TextArea {
         })
     }
 
-    /// The text of a projection in its frame, `start` bytes into the package.
+    /// The text of a projection in its frame, which starts `start` bytes into
+    /// the package.
     fn projection_source(
         &self,
         arena: &NodeArena,
@@ -1674,15 +1669,17 @@ impl TextArea {
         let text = text.element.as_any().downcast_ref::<Text>()?;
 
         let char_range = segment.char_range();
+        let decoration = frame.inline_ifc_decoration_package_source(frame_source);
+        let edge_insets = [decoration.slice_insets.left, decoration.slice_insets.right];
+        boxes.decoration_sources.push(decoration);
+        let start = start + span_edge_backing_len(edge_insets[0]);
+
         // The text already holds what is composed in it.
         let content = text.content();
         let preedit = (!self.ime_preedit.is_empty() && char_range.contains(&self.cursor_char))
             .then(|| byte_index_at_char(content, self.cursor_char - char_range.start))
             .filter(|&at| content[at..].starts_with(&self.ime_preedit))
             .map(|at| start + at);
-        let decoration = frame.inline_ifc_decoration_package_source(frame_source);
-        let edge_insets = [decoration.slice_insets.left, decoration.slice_insets.right];
-        boxes.decoration_sources.push(decoration);
 
         let item = InlineIfcItem::Span {
             source: frame_source,

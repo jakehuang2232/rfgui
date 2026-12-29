@@ -207,3 +207,26 @@ fn atomic_placements_group_each_source_in_line_order() {
     // Repeated queries read the same grouped placements.
     assert_eq!(ifc.atomic_box_placement_package(BOX_NODE), first);
 }
+
+#[test]
+fn a_typed_object_replacement_character_is_text() {
+    let ifc = InlineFormattingContext::build(InlineIfcInput::new(vec![
+        InlineIfcItem::TextSpan {
+            source: OUTER,
+            text: "a\u{FFFC}b".into(),
+            style: None,
+        },
+        InlineIfcItem::AtomicInlineBox {
+            source: BOX_NODE,
+            measurement: measured_box(30.0, 10.0),
+        },
+    ]));
+
+    let glyphs = ifc.glyph_items_ref();
+    assert_eq!(glyphs.len(), 3);
+    assert!(glyphs.iter().all(|glyph| glyph.source == OUTER));
+    let end = glyphs[2].x + glyphs[2].advance;
+    let boxes = ifc.inline_box_placements();
+    assert_eq!(boxes.len(), 1);
+    assert!((boxes[0].x - end).abs() < 0.01);
+}

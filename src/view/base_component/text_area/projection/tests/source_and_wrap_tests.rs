@@ -239,8 +239,8 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_builds_unified_root_source()
     assert_eq!(
         package.ifc.backing_text(),
         concat!(
-            "Fetch a long environment URL from  while the line wraps automatically\n",
-            "/v1/users//profiles/preferences/activity/export/sessions"
+            "Fetch a long environment URL from \u{FFFC} while the line wraps automatically\n",
+            "/v1/users/\u{FFFC}/profiles/preferences/activity/export/sessions"
         ),
         "projection tokens should be represented by atomic boxes, not glyph text"
     );

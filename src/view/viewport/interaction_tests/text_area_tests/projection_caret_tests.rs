@@ -164,11 +164,12 @@ fn the_caret_is_never_left_inside_an_atom() {
 
 #[test]
 fn what_is_composed_next_to_an_atom_shows_next_to_it() {
+    // An atom is one character of three bytes in the line.
     for (content, at, expected) in [
         ("#123", 0, 0),
         ("a#123b", 1, 1),
-        ("#123#456", 4, 0),
-        ("#123", 4, 0),
+        ("#123#456", 4, 3),
+        ("#123", 4, 3),
         ("a\n#123b", 2, 2),
     ] {
         let mut view = tags(content);

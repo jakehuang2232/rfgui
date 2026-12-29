@@ -106,7 +106,7 @@ x11-dl = "2.21"
 # Select runtime Fontconfig loading for Parley's Linux adapter. Cross builds
 # then need no host-side Fontconfig installation for the target architecture.
 [target.'cfg(target_os = "linux")'.dependencies]
-fontique = { version = "0.12", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
+fontique = { version = "0.14", optional = true, default-features = false, features = ["fontconfig-dlopen"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"

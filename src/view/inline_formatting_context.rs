@@ -11,9 +11,8 @@ use std::sync::Arc;
 
 use parley::{
     Affinity, Alignment as ParleyAlignment, AlignmentOptions, Cursor as ParleyCursor, FontData,
-    FontFamily, FontFamilyName, FontStyle, FontWeight, InlineBox, InlineBoxKind,
-    Layout as ParleyLayout, LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty,
-    TextWrapMode,
+    FontFamily, FontFamilyName, FontStyle, FontWeight, InlineBox, Layout as ParleyLayout,
+    LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty, TextWrapMode,
 };
 
 use crate::style::{FontVariant, srgb_to_linear};
@@ -136,6 +135,10 @@ impl Default for InlineIfcLayoutOptions {
     }
 }
 
+/// Stands for an inline box in the backing text. Parley lays each box out
+/// where a character of its own is.
+const INLINE_BOX_CHAR: char = '\u{FFFC}';
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum InlineIfcItem {
     TextSpan {
@@ -163,6 +166,35 @@ pub(crate) enum InlineIfcItem {
         source: InlineIfcSourceId,
         width: f32,
     },
+}
+
+impl InlineIfcItem {
+    /// How many bytes of the backing text the item takes.
+    pub(crate) fn backing_len(&self) -> usize {
+        match self {
+            Self::TextSpan { text, .. } => text.len(),
+            Self::Span {
+                children,
+                edge_insets,
+                ..
+            } => {
+                let edges = edge_insets.map(span_edge_backing_len);
+                let children = children.iter().map(Self::backing_len);
+                edges[0] + children.sum::<usize>() + edges[1]
+            }
+            Self::AtomicInlineBox { .. } | Self::GapSpacer { .. } => INLINE_BOX_CHAR.len_utf8(),
+        }
+    }
+}
+
+/// How many bytes of the backing text the edge of a span with this inset
+/// takes: those of its spacer, if it has one.
+pub(crate) fn span_edge_backing_len(inset: f32) -> usize {
+    if inset > 0.0 {
+        INLINE_BOX_CHAR.len_utf8()
+    } else {
+        0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2109,6 +2141,10 @@ impl InlineFormattingContext {
     ) -> Self {
         let mut builder = InlineIfcBuilder::new();
         builder.push_items(&input.items, &input.default_style, 0);
+        debug_assert_eq!(
+            (input.items.iter().map(InlineIfcItem::backing_len)).sum::<usize>(),
+            builder.backing_text.len(),
+        );
 
         let layout = build_parley_layout(
             &builder.backing_text,
@@ -2198,16 +2234,11 @@ impl InlineFormattingContext {
                 .iter()
                 .filter(|source| source.kind == InlineIfcSourceKind::Span)
             {
-                // A line holding only inline boxes reports an inverted text
-                // range; the span's fragment there is empty at its own start.
-                let (start, end) = if line_range.start <= line_range.end {
-                    (
-                        source.range.start.max(line_range.start),
-                        source.range.end.min(line_range.end),
-                    )
-                } else {
-                    (source.range.start, source.range.start)
-                };
+                let start = source.range.start.max(line_range.start);
+                let end = source.range.end.min(line_range.end);
+                if start >= end {
+                    continue;
+                }
                 let mut horizontal_extent: Option<(f32, f32)> = None;
                 let mut vertical_extent: Option<(f32, f32)> = None;
                 let mut include = |left: f32, right: f32| {
@@ -2227,14 +2258,12 @@ impl InlineFormattingContext {
                     });
                 };
 
-                if start < end {
-                    for glyph in line_glyphs.iter().filter(|glyph| {
-                        (glyph.cluster_start as usize) < source.range.end
-                            && glyph.cluster_end as usize > source.range.start
-                    }) {
-                        include(glyph.left, glyph.right.max(glyph.left));
-                        include_vertical(glyph.top, glyph.bottom);
-                    }
+                for glyph in line_glyphs.iter().filter(|glyph| {
+                    (glyph.cluster_start as usize) < source.range.end
+                        && glyph.cluster_end as usize > source.range.start
+                }) {
+                    include(glyph.left, glyph.right.max(glyph.left));
+                    include_vertical(glyph.top, glyph.bottom);
                 }
 
                 if let Some(ids) = self.span_inline_box_ids.get(&source.source) {
@@ -2256,13 +2285,8 @@ impl InlineFormattingContext {
                 fragments.push(InlineIfcDecorationFragment {
                     line_index,
                     source: source.source,
-                    range: start..end.max(start),
-                    style: source.style.clone().or_else(|| {
-                        (start < end)
-                            .then(|| self.style_at_byte(start))
-                            .flatten()
-                            .cloned()
-                    }),
+                    range: start..end,
+                    style: (source.style.clone()).or_else(|| self.style_at_byte(start).cloned()),
                     x0,
                     x1,
                     y0,
@@ -2351,7 +2375,8 @@ impl InlineFormattingContext {
                 if consumed_run.0 != run.index() {
                     consumed_run = (run.index(), 0);
                 }
-                // A glyph run ends where the style of the run changes. Its
+                // A glyph run ends where the style of the run changes. No run
+                // holds text and boxes, which differ in their font size. Its
                 // glyphs are read with their clusters, and placed the way
                 // `GlyphRun::positioned_glyphs` does it.
                 let glyphs = run
@@ -3000,8 +3025,15 @@ impl InlineFormattingContext {
             .collect::<Vec<_>>();
         for (line_index, line) in self.layout.lines().enumerate() {
             let line_range = line.text_range();
-            if line_range.is_empty() {
-                self.visit_empty_line_caret_candidates(&mut visit, line_index, line_range.start);
+            let text_range = self.without_outer_boxes(line_range.clone());
+            if text_range.is_empty() {
+                if line_range.is_empty() {
+                    self.visit_empty_line_caret_candidates(
+                        &mut visit,
+                        line_index,
+                        line_range.start,
+                    );
+                }
                 for placement in inline_box_placements
                     .iter()
                     .filter(|placement| placement.line_index == line_index)
@@ -3014,14 +3046,14 @@ impl InlineFormattingContext {
             // Parley consumes whitespace at a word-wrap boundary: it has
             // no glyph and must not create a second, invisible caret stop.
             // Keep the upper-line tail before that whitespace; the lower
-            // line starts after it at `line_range.end`.
+            // line starts after it.
             let trailing_wrap_whitespace_start = is_soft_wrap
                 .then(|| self.trailing_whitespace_start(line_range.clone()))
                 .flatten();
             let mandatory_line_break_start = self.mandatory_line_break_start(&line_range);
             visit(InlineIfcCaretCandidate {
                 line_index,
-                byte_index: line_range.start,
+                byte_index: text_range.start,
                 affinity: InlineIfcCaretAffinity::Downstream,
                 is_line_head: true,
                 is_line_tail: false,
@@ -3035,7 +3067,7 @@ impl InlineFormattingContext {
                     line_index,
                     byte_index: cluster_range.start,
                     affinity: InlineIfcCaretAffinity::Downstream,
-                    is_line_head: cluster_range.start == line_range.start,
+                    is_line_head: cluster_range.start == text_range.start,
                     is_line_tail: false,
                     is_soft_wrap_boundary: false,
                     placed: None,
@@ -3045,7 +3077,7 @@ impl InlineFormattingContext {
                     byte_index: cluster_range.end,
                     affinity: InlineIfcCaretAffinity::Upstream,
                     is_line_head: false,
-                    is_line_tail: cluster_range.end == line_range.end,
+                    is_line_tail: cluster_range.end == text_range.end,
                     is_soft_wrap_boundary: false,
                     placed: None,
                 });
@@ -3055,35 +3087,53 @@ impl InlineFormattingContext {
                 line_index,
                 byte_index: trailing_wrap_whitespace_start
                     .or(mandatory_line_break_start)
-                    .unwrap_or(line_range.end),
+                    .unwrap_or(text_range.end),
                 affinity: InlineIfcCaretAffinity::Upstream,
                 is_line_head: false,
                 is_line_tail: true,
                 is_soft_wrap_boundary: trailing_wrap_whitespace_start.is_none() && is_soft_wrap,
                 placed: None,
             });
-            if is_soft_wrap {
+            let next_text = is_soft_wrap
+                .then(|| line_text_ranges.get(line_index + 1).cloned())
+                .flatten()
+                .map(|next_range| self.without_outer_boxes(next_range))
+                .filter(|next_text| !next_text.is_empty());
+            if let Some(next_text) = next_text {
                 visit(InlineIfcCaretCandidate {
                     line_index: line_index + 1,
-                    byte_index: line_range.end,
+                    byte_index: next_text.start,
                     affinity: InlineIfcCaretAffinity::Downstream,
                     is_line_head: true,
                     is_line_tail: false,
                     is_soft_wrap_boundary: true,
                     placed: None,
                 });
-                if line_text_ranges
-                    .get(line_index + 1)
-                    .is_some_and(|next_range| next_range.is_empty())
-                {
-                    self.visit_empty_line_caret_candidates(
-                        &mut visit,
-                        line_index + 1,
-                        line_range.end,
-                    );
-                }
             }
         }
+    }
+
+    /// The inline box whose character in the backing text is at `byte_index`.
+    fn inline_box_at(&self, byte_index: usize) -> Option<&InlineIfcBoxMapping> {
+        self.inline_boxes
+            .binary_search_by_key(&byte_index, |inline_box| inline_box.insertion_byte)
+            .ok()
+            .map(|index| &self.inline_boxes[index])
+    }
+
+    /// `range` without the inline boxes it starts and ends with: empty if it
+    /// holds nothing else.
+    fn without_outer_boxes(&self, mut range: Range<usize>) -> Range<usize> {
+        const BOX_LEN: usize = INLINE_BOX_CHAR.len_utf8();
+        while range.start < range.end && self.inline_box_at(range.start).is_some() {
+            range.start += BOX_LEN;
+        }
+        while range.end >= range.start + BOX_LEN
+            && self.inline_box_at(range.end - BOX_LEN).is_some()
+        {
+            range.end -= BOX_LEN;
+        }
+        range
     }
 
     fn compute_visual_caret_stops(&self) -> Vec<InlineIfcCaretStop> {
@@ -3121,10 +3171,22 @@ impl InlineFormattingContext {
     /// Returns the byte position before whitespace that Parley consumed at
     /// the end of a soft-wrapped visual line. The source text retains those
     /// characters for editing; they simply have no visual/caret position.
+    /// The edges of spans show nothing either, and are looked past.
     fn trailing_whitespace_start(&self, range: Range<usize>) -> Option<usize> {
         let text = self.backing_text.get(range.clone())?;
-        let visible_len = text.trim_end_matches(char::is_whitespace).len();
-        (visible_len < text.len()).then_some(range.start + visible_len)
+        let mut whitespace_start = None;
+        for (offset, ch) in text.char_indices().rev() {
+            let byte_index = range.start + offset;
+            if ch.is_whitespace() {
+                whitespace_start = Some(byte_index);
+            } else if ch != INLINE_BOX_CHAR
+                || (self.inline_box_at(byte_index))
+                    .is_none_or(|inline_box| inline_box.role == InlineIfcInlineBoxRole::Atomic)
+            {
+                break;
+            }
+        }
+        whitespace_start
     }
 
     fn is_soft_wrap_after(&self, line_ranges: &[Range<usize>], line_index: usize) -> bool {
@@ -3784,7 +3846,7 @@ impl InlineIfcBuilder {
             } => {
                 let resolved_style = style.clone().unwrap_or_else(|| inherited_style.clone());
                 if edge_insets[0] > 0.0 {
-                    self.push_edge_spacer(
+                    self.push_spacer(
                         *source,
                         edge_insets[0],
                         InlineIfcInlineBoxRole::SpanStartEdge,
@@ -3811,40 +3873,36 @@ impl InlineIfcBuilder {
                     self.span_inline_box_ids.insert(*source, descendant_box_ids);
                 }
                 if edge_insets[1] > 0.0 {
-                    self.push_edge_spacer(
-                        *source,
-                        edge_insets[1],
-                        InlineIfcInlineBoxRole::SpanEndEdge,
-                    );
+                    self.push_spacer(*source, edge_insets[1], InlineIfcInlineBoxRole::SpanEndEdge);
                 }
             }
             InlineIfcItem::AtomicInlineBox {
                 source,
                 measurement,
             } => {
-                let id = self.next_inline_box_id;
-                self.next_inline_box_id += 1;
-                self.inline_boxes.push(InlineIfcBoxMapping {
-                    id,
-                    source: *source,
-                    insertion_byte: self.backing_text.len(),
-                    measurement: measurement.clone(),
-                    role: InlineIfcInlineBoxRole::Atomic,
-                });
+                self.push_inline_box(*source, measurement.clone(), InlineIfcInlineBoxRole::Atomic);
             }
             InlineIfcItem::GapSpacer { source, width } => {
-                self.push_gap_spacer(*source, *width);
+                self.push_spacer(*source, *width, InlineIfcInlineBoxRole::GapSpacer);
             }
         }
     }
 
-    /// Reserve a span's horizontal border+padding as a zero-height inline
-    /// box: it participates in line advance and wrapping but leaves the
+    /// Reserve a span's horizontal border+padding, or a gap, as a zero-height
+    /// inline box: it participates in line advance and wrapping but leaves the
     /// line height untouched (matching CSS inline-box semantics).
-    fn push_edge_spacer(
+    fn push_spacer(&mut self, source: InlineIfcSourceId, width: f32, role: InlineIfcInlineBoxRole) {
+        let measurement = InlineIfcMeasuredAtomicBox::new(
+            InlineIfcSize::new(width.max(0.0), 0.0),
+            InlineIfcAtomicMeasureConstraints::new(None),
+        );
+        self.push_inline_box(source, measurement, role);
+    }
+
+    fn push_inline_box(
         &mut self,
         source: InlineIfcSourceId,
-        width: f32,
+        measurement: InlineIfcMeasuredAtomicBox,
         role: InlineIfcInlineBoxRole,
     ) {
         let id = self.next_inline_box_id;
@@ -3853,27 +3911,10 @@ impl InlineIfcBuilder {
             id,
             source,
             insertion_byte: self.backing_text.len(),
-            measurement: InlineIfcMeasuredAtomicBox::new(
-                InlineIfcSize::new(width.max(0.0), 0.0),
-                InlineIfcAtomicMeasureConstraints::new(None),
-            ),
+            measurement,
             role,
         });
-    }
-
-    fn push_gap_spacer(&mut self, source: InlineIfcSourceId, width: f32) {
-        let id = self.next_inline_box_id;
-        self.next_inline_box_id += 1;
-        self.inline_boxes.push(InlineIfcBoxMapping {
-            id,
-            source,
-            insertion_byte: self.backing_text.len(),
-            measurement: InlineIfcMeasuredAtomicBox::new(
-                InlineIfcSize::new(width.max(0.0), 0.0),
-                InlineIfcAtomicMeasureConstraints::new(None),
-            ),
-            role: InlineIfcInlineBoxRole::GapSpacer,
-        });
+        self.backing_text.push(INLINE_BOX_CHAR);
     }
 }
 
@@ -3953,7 +3994,6 @@ fn build_parley_layout(
         for inline_box in inline_boxes {
             builder.push_inline_box(InlineBox {
                 id: inline_box.id,
-                kind: InlineBoxKind::InFlow,
                 index: inline_box.insertion_byte,
                 width: inline_box.measurement.measured_size.width,
                 height: inline_box.measurement.measured_size.height,
@@ -3982,11 +4022,12 @@ fn lay_out_lines(
 ) {
     // A box as wide as its text was measured must not wrap it.
     let max_width = options.max_width.map(|width| width + LAYOUT_FIT_TOLERANCE);
-    break_lines_keeping_span_edges(layout, max_width, inline_boxes);
-    layout.align(
+    // Parley aligns each line as it breaks it.
+    layout.set_alignment(
         to_parley_alignment(options.align),
         AlignmentOptions::default(),
     );
+    break_lines_keeping_span_edges(layout, max_width, inline_boxes);
 }
 
 /// Breaks lines like `break_all_lines`, but never between a span's edge
@@ -4127,9 +4168,11 @@ impl LineUnit {
     }
 }
 
+/// What is on `line`, from where it starts on, wherever it is aligned to.
 fn line_units(line: &parley::Line<'_, ()>, edges: &HashMap<u64, bool>) -> Vec<LineUnit> {
     let mut units = Vec::new();
     let mut last_run = None;
+    let line_x = line.metrics().offset;
     for item in line.items() {
         match item {
             PositionedLayoutItem::InlineBox(inline_box) => {
@@ -4137,11 +4180,11 @@ fn line_units(line: &parley::Line<'_, ()>, edges: &HashMap<u64, bool>) -> Vec<Li
                 units.push(match edges.get(&inline_box.id) {
                     Some(&start) => LineUnit::Edge {
                         start,
-                        x: inline_box.x,
+                        x: inline_box.x - line_x,
                         width: inline_box.width,
                     },
                     None => LineUnit::InlineBox {
-                        x: inline_box.x,
+                        x: inline_box.x - line_x,
                         width: inline_box.width,
                     },
                 });
@@ -4156,7 +4199,7 @@ fn line_units(line: &parley::Line<'_, ()>, edges: &HashMap<u64, bool>) -> Vec<Li
                     continue;
                 }
                 last_run = Some(run.index());
-                let x = glyph_run.offset();
+                let x = glyph_run.offset() - line_x;
                 let mut cursor = x;
                 let mut first_word_end = None;
                 let mut last_word_x = None;

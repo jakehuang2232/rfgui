@@ -112,6 +112,30 @@ fn span_decoration_horizontal_insets_do_not_overlap_following_text() {
 }
 
 #[test]
+fn the_edges_of_a_span_are_on_both_sides_of_right_to_left_text() {
+    let ifc = InlineFormattingContext::build(InlineIfcInput::new(vec![InlineIfcItem::Span {
+        source: OUTER,
+        style: None,
+        children: vec![InlineIfcItem::TextSpan {
+            source: INNER,
+            text: "שלום".into(),
+            style: None,
+        }],
+        edge_insets: [6.0, 6.0],
+    }]));
+
+    let mut edges = ifc.inline_box_placements();
+    edges.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let glyphs = ifc.glyph_items_ref();
+    let left = glyphs.iter().map(|glyph| glyph.x).fold(f32::MAX, f32::min);
+    let right = (glyphs.iter())
+        .map(|glyph| glyph.x + glyph.advance)
+        .fold(0.0, f32::max);
+    assert!((edges[0].x + 6.0 - left).abs() < 0.01);
+    assert!((edges[1].x - right).abs() < 0.01);
+}
+
+#[test]
 fn atomic_only_span_still_produces_decoration_geometry() {
     const SPAN: InlineIfcSourceId = InlineIfcSourceId(211);
     const ATOMIC: InlineIfcSourceId = InlineIfcSourceId(212);

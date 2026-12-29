@@ -6,7 +6,7 @@ fn ifc_builder_flattens_nested_styled_text_into_one_backing_string() {
 
     assert_eq!(
         ifc.backing_text(),
-        "plain outer strong tail wraps after  box"
+        "plain outer strong tail wraps after \u{FFFC} box"
     );
     let strong = ifc.backing_text().find("strong").unwrap();
     assert_eq!(ifc.source_for_byte(strong + 1), Some(INNER));

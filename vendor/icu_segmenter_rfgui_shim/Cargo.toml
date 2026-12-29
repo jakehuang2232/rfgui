@@ -11,4 +11,5 @@ compiled_data = []
 
 [dependencies]
 icu_locale_core = { version = "2.2", default-features = false }
+icu_provider = { version = "2.4", default-features = false }
 rfgui-segmenter = { path = "../../lib/rfgui-segmenter" }

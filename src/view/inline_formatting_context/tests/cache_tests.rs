@@ -208,7 +208,7 @@ fn cache_lookup_reuses_same_input() {
         panic!("same input should reuse cached IFC entry");
     };
     assert_eq!(entry.cache_key(), &expected_key);
-    assert_eq!(entry.context().backing_text(), "cache me ");
+    assert_eq!(entry.context().backing_text(), "cache me \u{FFFC}");
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn cache_update_reuses_same_input_without_rebuild() {
         assert_eq!(update.invalidation, InlineIfcInvalidation::Reuse);
         assert!(!update.rebuilt);
         assert_eq!(update.entry.cache_key(), &expected_key);
-        assert_eq!(update.entry.context().backing_text(), "cache me ");
+        assert_eq!(update.entry.context().backing_text(), "cache me \u{FFFC}");
     }
     assert_eq!(cache.len(), 1);
 }
@@ -441,7 +441,7 @@ fn cache_update_api_stays_within_ifc_boundary() {
 
     assert_eq!(update.invalidation, InlineIfcInvalidation::Reshape);
     assert!(update.rebuilt);
-    assert_eq!(update.entry.context().backing_text(), "cache me ");
+    assert_eq!(update.entry.context().backing_text(), "cache me \u{FFFC}");
     assert_eq!(update.entry.context().inline_boxes().len(), 1);
     assert!(!update.entry.context().text_paint_runs().is_empty());
     assert!(
@@ -459,7 +459,7 @@ fn cache_api_stores_ifc_context_without_render_dependencies() {
     let input = cache_fixture_input();
     let entry = cache.put(input);
 
-    assert_eq!(entry.context().backing_text(), "cache me ");
+    assert_eq!(entry.context().backing_text(), "cache me \u{FFFC}");
     assert_eq!(entry.context().inline_boxes().len(), 1);
     assert!(!entry.context().text_paint_runs().is_empty());
     assert!(!entry.context().decoration_paint_fragments().is_empty());

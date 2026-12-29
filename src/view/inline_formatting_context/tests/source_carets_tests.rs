@@ -132,6 +132,42 @@ fn carets_of_each_text_stay_with_it_around_a_box() {
 }
 
 #[test]
+fn a_text_before_a_span_is_not_on_the_line_the_span_wraps_to() {
+    // The text of the span starts with a space, so its edge ends the first
+    // line, or else the second line starts with the edge.
+    for (inner, edge_line) in [(" bbbb", 0), ("bbbb", 1)] {
+        let text = |source, text: &str| InlineIfcItem::TextSpan {
+            source,
+            text: text.into(),
+            style: None,
+        };
+        let context = InlineFormattingContext::build_with_options(
+            InlineIfcInput::new(vec![
+                text(OUTER, "aaaa "),
+                InlineIfcItem::Span {
+                    source: ROOT,
+                    style: None,
+                    children: vec![text(INNER, inner)],
+                    edge_insets: [6.0, 0.0],
+                },
+            ]),
+            InlineIfcLayoutOptions::new(Some(50.0), true),
+        );
+        assert_eq!(context.inline_box_placements()[0].line_index, edge_line);
+
+        let lines = |source| {
+            (context.caret_extents_for_source(source))
+                .map(|extent| extent.line_index)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(OUTER), [0]);
+        assert_eq!(lines(INNER).last(), Some(&1));
+        // No space at the end of the first line is drawn.
+        assert_eq!(context.glyph_items_ref().len(), 8, "{inner:?}");
+    }
+}
+
+#[test]
 fn caret_extents_match_the_stops_among_nested_sources_and_boxes() {
     for width in [1.0, 50.0, 150.0, 400.0] {
         assert_extents_match_stops(&fixture(width));

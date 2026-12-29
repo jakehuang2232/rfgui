@@ -67,11 +67,6 @@ impl CaretIndex {
                     x += advance;
                 }
             }
-            // A line of boxes alone has an inverted byte range, which would
-            // hide the text after it from the search below.
-            if visual.len() == first_cluster {
-                continue;
-            }
             let first_logical = logical.len();
             logical.extend(first_cluster..visual.len());
             logical[first_logical..].sort_by_key(|&i| visual[i].bytes.start);
@@ -136,8 +131,6 @@ impl CaretIndex {
         byte: usize,
     ) -> Option<usize> {
         // Preserve Parley's line-range lookup before considering clusters.
-        // Atomic-only lines can share insertion boundaries with adjacent text;
-        // searching all clusters globally changes cursor normalization there.
         let line = lines
             .binary_search_by(|line| {
                 if byte < line.bytes.start {

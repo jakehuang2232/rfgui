@@ -1,12 +1,13 @@
 //! Minimal `icu_segmenter` compatibility shim for Parley.
 //!
 //! This crate intentionally implements only the API surface that Parley
-//! 0.12.x uses (`complex-scripts` feature off). It delegates segmentation
+//! 0.14.x uses (`complex-scripts` feature off). It delegates segmentation
 //! to `rfgui-segmenter`, which uses platform text services where available
 //! and Unicode rule fallbacks elsewhere.
 
 use std::marker::PhantomData;
 
+use icu_provider::{DataError, DataProvider};
 use rfgui_segmenter::TextSegmenter;
 
 thread_local! {
@@ -81,7 +82,15 @@ pub mod options {
     }
 }
 
+/// The dictionaries an app can hand to Parley. They hold nothing here: the
+/// platform brings its own, and loading one changes nothing.
+pub mod provider {
+    icu_provider::data_marker!(SegmenterDictionaryAutoV2, ());
+    icu_provider::data_marker!(SegmenterDictionaryExtendedV2, ());
+}
+
 use options::{LineBreakOptions, LineBreakWordOption, WordBreakInvariantOptions};
+use provider::{SegmenterDictionaryAutoV2, SegmenterDictionaryExtendedV2};
 
 #[derive(Clone, Copy, Debug)]
 pub struct GraphemeClusterSegmenter;
@@ -149,11 +158,32 @@ impl WordSegmenter {
             _marker: PhantomData,
         }
     }
+
+    pub const fn as_borrowed(&self) -> WordSegmenterBorrowed<'_> {
+        WordSegmenterBorrowed {
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn load_dictionary_unstable<D>(&mut self, _provider: &D) -> Result<(), DataError>
+    where
+        D: DataProvider<SegmenterDictionaryAutoV2>
+            + DataProvider<SegmenterDictionaryExtendedV2>
+            + ?Sized,
+    {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct WordSegmenterBorrowed<'data> {
     _marker: PhantomData<&'data ()>,
+}
+
+impl WordSegmenterBorrowed<'static> {
+    pub const fn static_to_owned(self) -> WordSegmenter {
+        WordSegmenter
+    }
 }
 
 impl WordSegmenterBorrowed<'_> {
@@ -165,7 +195,9 @@ impl WordSegmenterBorrowed<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct LineSegmenter;
+pub struct LineSegmenter {
+    word_option: Option<LineBreakWordOption>,
+}
 
 impl LineSegmenter {
     pub const fn new_for_non_complex_scripts(
@@ -176,12 +208,34 @@ impl LineSegmenter {
             _marker: PhantomData,
         }
     }
+
+    pub const fn as_borrowed(&self) -> LineSegmenterBorrowed<'_> {
+        LineSegmenterBorrowed {
+            word_option: self.word_option,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn load_dictionary_unstable<D>(&mut self, _provider: &D) -> Result<(), DataError>
+    where
+        D: DataProvider<SegmenterDictionaryExtendedV2> + ?Sized,
+    {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct LineSegmenterBorrowed<'data> {
     word_option: Option<LineBreakWordOption>,
     _marker: PhantomData<&'data ()>,
+}
+
+impl LineSegmenterBorrowed<'static> {
+    pub const fn static_to_owned(self) -> LineSegmenter {
+        LineSegmenter {
+            word_option: self.word_option,
+        }
+    }
 }
 
 impl LineSegmenterBorrowed<'_> {
