@@ -214,7 +214,7 @@ fn incremental_commit_replace_node_rebuilds_child_preserves_parent_key() {
 
 /// 軌 1 #6: when the OLD tree's structure higher up no longer
 /// matches the NEW tree at the InsertChild parent_path, the
-/// identity-validated walk aborts and the translator returns `None`
+/// path has no counterpart there and the translator returns `None`
 /// (forcing the all-or-nothing batch to fall back to full rebuild).
 #[test]
 fn incremental_commit_path_drift_identity_check_rejects_misaligned_walk() {
@@ -229,9 +229,8 @@ fn incremental_commit_path_drift_identity_check_rejects_misaligned_walk() {
     // OLD tree (matches what reconcile would have walked):
     let old_root = host_el().with_child(host_el());
     // NEW tree: the child at path [0] has a different identity
-    // (Text leaf instead of Element host) — `walk_rsx_by_index_path
-    // _validated` should detect the mismatch when validating
-    // `parent_path = [0]` and abort.
+    // (Text leaf instead of Element host), so nothing there is what
+    // `parent_path = [0]` names.
     let new_root = host_el().with_child(text_leaf("drifted"));
     let patch = crate::ui::Patch::InsertChild {
         parent_path: vec![0],

@@ -62,12 +62,11 @@ pub struct DescriptorContext<'a> {
     /// The RSX root *after* this reconcile step — so the translator
     /// can walk `parent_path` to find the freshly-authored child.
     pub new_rsx_root: &'a RsxNode,
-    /// 軌 1 #6: the RSX root *before* this reconcile step. When
-    /// present, descriptor-producing translators run an
-    /// identity-validated walk along `parent_path` (both trees
-    /// stepped in lockstep, abort on identity mismatch). `None`
-    /// disables the check — callers that don't have an old tree on
-    /// hand (unit tests) keep the original happy-path behaviour.
+    /// 軌 1 #6: the RSX root *before* this reconcile step. Patches name
+    /// nodes by their path in it, so descriptor-producing translators
+    /// follow `parent_path` through both trees, and give up where the
+    /// old node has no counterpart. With `None`, for callers without an
+    /// old tree on hand (unit tests), paths are taken to be the same.
     pub old_rsx_root: Option<&'a RsxNode>,
     /// Where both roots sit, for a tree that continues the paths of another.
     pub origin: crate::ui::TreeOrigin<'a>,
@@ -81,6 +80,7 @@ pub struct DescriptorContext<'a> {
 }
 
 mod arena_paths;
+mod new_paths;
 pub(crate) use arena_paths::ArenaPathIndex;
 
 #[cfg(test)]
@@ -106,38 +106,20 @@ fn walk_rsx_by_index_path<'a>(root: &'a RsxNode, index_path: &[usize]) -> Option
     Some(node)
 }
 
-/// 軌 1 #6: identity-validated lockstep walk of OLD and NEW trees
-/// along `index_path`. At each step the OLD child's identity is
-/// compared with the NEW child's identity; any mismatch returns
-/// `None` so the caller drops the patch and falls back to a full
-/// rebuild instead of authoring against a misaligned subtree.
-///
-/// Returns the NEW node at the path (the OLD node is only used for
-/// the identity comparison and discarded).
-fn walk_rsx_by_index_path_validated<'a>(
-    old_root: &RsxNode,
-    new_root: &'a RsxNode,
-    index_path: &[usize],
-) -> Option<&'a RsxNode> {
-    // Root identity must match for the path to be meaningful — a
-    // root-type swap would otherwise be silently accepted.
-    if old_root.identity() != new_root.identity() {
-        return None;
+/// The path in the new tree of the node a patch names by its path in the old
+/// one. Without an old tree the two coincide.
+fn new_rsx_path(
+    ctx: &DescriptorContext<'_>,
+    paths: Option<&mut ArenaPathIndex<'_>>,
+    per_root_new_rsx: Option<&RsxNode>,
+    old_path: &[usize],
+) -> Option<Vec<usize>> {
+    let new_root = per_root_new_rsx.unwrap_or(ctx.new_rsx_root);
+    match (paths, ctx.old_rsx_root) {
+        (Some(paths), _) => paths.in_new(new_root, old_path),
+        (None, Some(old_root)) => ArenaPathIndex::new(old_root).in_new(new_root, old_path),
+        (None, None) => Some(old_path.to_vec()),
     }
-    let mut old_node = old_root;
-    let mut new_node = new_root;
-    for &i in index_path {
-        let old_children = old_node.children()?;
-        let new_children = new_node.children()?;
-        let old_child = old_children.get(i)?;
-        let new_child = new_children.get(i)?;
-        if old_child.identity() != new_child.identity() {
-            return None;
-        }
-        old_node = old_child;
-        new_node = new_child;
-    }
-    Some(new_node)
 }
 
 /// A single unit of reconciliation work, keyed on arena handles rather
@@ -263,8 +245,7 @@ pub fn patch_to_fiber_work(
 /// the per-root OLD rsx tree so the dispatcher can:
 /// (a) translate rsx-space paths to arena-space via
 ///     `ArenaPathIndex` before `resolve_path`, and
-/// (b) keep the rsx-space path for `walk_rsx_by_index_path*`
-///     (which walks the rsx tree, not the arena).
+/// (b) find where the nodes on rsx-space paths are in the new tree.
 ///
 /// When `per_root_old_rsx` is `None`, behaves exactly like the old
 /// entry point (no translation; paths assumed arena-aligned).
@@ -302,8 +283,8 @@ fn patch_to_fiber_work_with_rsx_at_root(
     new_root: Option<&[usize]>,
 ) -> Option<FiberWork> {
     // When per-root rsx is available, map rsx paths → arena paths for
-    // the `resolve_path` calls below. rsx-path is still passed to
-    // `walk_rsx_by_index_path*` which needs rsx-space indices.
+    // the `resolve_path` calls below. Finding a node in the new tree
+    // still takes the rsx path.
     match patch {
         Patch::ReplaceRoot(new_node) => {
             // Need DescriptorContext — without it we can't build the
@@ -382,6 +363,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 root,
                 ctx,
                 paths.as_deref_mut(),
+                per_root_new_rsx,
                 new_root,
             )?;
             // 軌 1 #5: Fragment new-node → N descriptors at the replaced
@@ -685,7 +667,7 @@ impl<'a> InsertionParent<'a> {
         arena: &NodeArena,
         root: NodeKey,
         ctx: Option<&DescriptorContext<'a>>,
-        paths: Option<&mut ArenaPathIndex<'_>>,
+        mut paths: Option<&mut ArenaPathIndex<'_>>,
         per_root_new_rsx: Option<&'a RsxNode>,
         new_root: Option<&[usize]>,
     ) -> Option<Self> {
@@ -695,28 +677,21 @@ impl<'a> InsertionParent<'a> {
         // wrapper `patches_to_fiber_works`) thus keep the pre-M5 behaviour.
         let ctx = ctx?;
 
-        let walk_old_root = paths.as_ref().map(|index| index.root).or(ctx.old_rsx_root);
-
         // 1) Resolve the arena parent. parent_path is rsx-space from the
         //    reconciler; translate it so Fragment mid-tree parents land on the
         //    right arena key.
-        let parent_arena_path = old_rsx_arena_path(paths, parent_path)?;
+        let parent_arena_path = old_rsx_arena_path(paths.as_deref_mut(), parent_path)?;
         let key = resolve_path(arena, root, parent_arena_path)?;
 
-        // 2) Walk the NEW rsx tree along the SAME OLD rsx-space path to find
-        //    the parent node. 軌 1 #6: when an old-tree snapshot is available,
-        //    run the identity-validated lockstep walk instead — any structural
-        //    drift higher up aborts the translation so the caller falls back.
+        // 2) Find the parent in the NEW rsx tree.
         //    Track 1 #10 fix: walk the per-root rsx when the caller provided
         //    it. ctx.{old,new}_rsx_root is the FULL (fragment-at-root) tree,
         //    but reconcile_multi emits paths relative to each root_index
         //    subtree; walking from the full root misaligns by one level for
         //    root_index > 0.
+        let new_path = new_rsx_path(ctx, paths, per_root_new_rsx, parent_path)?;
         let walk_new_root = per_root_new_rsx.unwrap_or(ctx.new_rsx_root);
-        let node = match walk_old_root {
-            Some(old) => walk_rsx_by_index_path_validated(old, walk_new_root, parent_path)?,
-            None => walk_rsx_by_index_path(walk_new_root, parent_path)?,
-        };
+        let node = walk_rsx_by_index_path(walk_new_root, &new_path)?;
 
         // 3) M6 cascade: rebuild the `StyleCascadeContext` at the arena
         //    parent by replaying its ancestors' authored style, as
@@ -729,7 +704,7 @@ impl<'a> InsertionParent<'a> {
             ctx.viewport_width,
             ctx.viewport_height,
         );
-        let full_path = full_new_rsx_path(Some(ctx), new_root, parent_path)?;
+        let full_path = full_new_rsx_path(Some(ctx), new_root, &new_path)?;
         let identities =
             crate::ui::ChildIdentities::by_index_path(ctx.new_rsx_root, ctx.origin, &full_path)
                 .ok()?;
@@ -767,13 +742,14 @@ fn replacement_descriptors(
     arena: &NodeArena,
     root: NodeKey,
     ctx: Option<&DescriptorContext<'_>>,
-    paths: Option<&mut ArenaPathIndex<'_>>,
+    mut paths: Option<&mut ArenaPathIndex<'_>>,
+    per_root_new_rsx: Option<&RsxNode>,
     new_root: Option<&[usize]>,
 ) -> Option<(NodeKey, Vec<ElementDescriptor>)> {
     let ctx = ctx?;
     // Non-empty path: reconciler emits ReplaceRoot for path==[].
     let (_, parent_path) = path.split_last()?;
-    let parent_arena_path = old_rsx_arena_path(paths, parent_path)?;
+    let parent_arena_path = old_rsx_arena_path(paths.as_deref_mut(), parent_path)?;
     let parent_key = resolve_path(arena, root, parent_arena_path)?;
     // Rebuild the inherited cascade at the arena parent so the new subtree
     // sees the same ancestor style the cold path would.
@@ -784,7 +760,8 @@ fn replacement_descriptors(
         ctx.viewport_width,
         ctx.viewport_height,
     );
-    let full_path = full_new_rsx_path(Some(ctx), new_root, path)?;
+    let new_path = new_rsx_path(ctx, paths, per_root_new_rsx, path)?;
+    let full_path = full_new_rsx_path(Some(ctx), new_root, &new_path)?;
     let target = walk_rsx_by_index_path(ctx.new_rsx_root, &full_path)?;
     if target.identity() != new_node.identity() {
         return None;
@@ -835,6 +812,8 @@ pub fn translate_rooted_patches_all_or_nothing(
     let mut permutation: Option<Vec<usize>> = None;
     let mut slots = child_slots::ChildSlotTracker::default();
     let mut path_indices = FxHashMap::<usize, ArenaPathIndex<'_>>::default();
+    // The arena root and path of each subtree that a fallback builds anew.
+    let mut rebuilt: Vec<(NodeKey, Vec<usize>)> = Vec::new();
     for mut rp in patches {
         let old_index = |root_index: usize| match &permutation {
             Some(perm) => perm.get(root_index).copied(),
@@ -923,8 +902,15 @@ pub fn translate_rooted_patches_all_or_nothing(
         // children for any subtree whose ancestors contain mid-tree
         // Fragments.
         let per_root_old_rsx = paths.as_ref().map(|index| index.root);
-        // NEW-side per-root tree (post-reorder index). InsertChild walks
-        // NEW rsx by parent_path; patch paths are root_index-relative,
+        // The new subtree already has what later patches for it change.
+        if rebuilt
+            .iter()
+            .any(|(at, path)| *at == root && patch_path(&rp.patch).starts_with(path))
+        {
+            continue;
+        }
+        // NEW-side per-root tree (post-reorder index). InsertChild finds
+        // its parent there; patch paths are root_index-relative,
         // so use per-root NEW subtree, not ctx.new_rsx_root (full root).
         let per_root_new_rsx: Option<&RsxNode> = match &rp.patch {
             Patch::ReplaceAllRoots(_) | Patch::ReorderRoots(_) | Patch::ReplaceRoot(_) => None,
@@ -974,10 +960,10 @@ pub fn translate_rooted_patches_all_or_nothing(
                 // Per-patch fallback: convert to `ReplaceNode` at the
                 // failing subtree. Keeps other roots / siblings on the
                 // incremental path; only the one subtree rebuilds.
-                let works =
-                    fallback_replace_node_patch(&rp.patch, per_root_old_rsx, per_root_new_rsx)
-                        .and_then(|fallback| translate(&fallback))?;
-                out.extend(works);
+                let fallback =
+                    fallback_replace_node_patch(&rp.patch, per_root_old_rsx, per_root_new_rsx)?;
+                out.extend(translate(&fallback)?);
+                rebuilt.push((root, patch_path(&fallback).to_vec()));
             }
         }
     }
@@ -998,21 +984,11 @@ fn fallback_replace_node_patch(
         | Patch::MoveChild { parent_path, .. } => parent_path.clone(),
         _ => return None,
     };
-    // The fallback rewrites the patch as `ReplaceNode { path, NEW[path] }`.
-    // That only round-trips when `OLD[path]` and `NEW[path]` describe the
-    // same arena slot — e.g. a shape-change at a stable position. If a
-    // keyed sibling reorder above this path made `NEW[path]` a different
-    // keyed node than `OLD[path]`, replacing the OLD slot with NEW's
-    // contents would clobber an unrelated arena node (the one the
-    // pending MoveChild is still going to address by its OLD index),
-    // and end up with a duplicate row. Refuse the fallback in that case
-    // so the caller falls through to the legacy full-rebuild path.
-    let old_root = per_root_old_rsx?;
-    let old_at_path = walk_rsx_by_index_path(old_root, &path)?;
-    let new_at_path = walk_rsx_by_index_path(new_root, &path)?;
-    if old_at_path.identity() != new_at_path.identity() {
-        return None;
-    }
+    // The old slot takes the node that the one at `path` became. Siblings may
+    // have put it at another index: what is at `path` in the new tree can be
+    // a different row, which would then be there twice.
+    let new_path = ArenaPathIndex::new(per_root_old_rsx?).in_new(new_root, &path)?;
+    let new_at_path = walk_rsx_by_index_path(new_root, &new_path)?;
     Some(Patch::ReplaceNode {
         path,
         node: new_at_path.clone(),

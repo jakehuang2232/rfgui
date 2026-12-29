@@ -1,6 +1,6 @@
 //! RSX child indices include fragments. Arena child indices count the
 //! children each fragment contributes to its enclosing list.
-use super::{RsxNode, arena_root_count};
+use super::{RsxNode, arena_root_count, new_paths::NewPathIndex};
 use rustc_hash::FxHashMap;
 
 /// One immutable root for one patch batch. Parent addresses are only keys,
@@ -9,6 +9,7 @@ pub(crate) struct ArenaPathIndex<'a> {
     pub(super) root: &'a RsxNode,
     lists: FxHashMap<*const RsxNode, ChildOffsets>,
     path: Vec<usize>,
+    new_paths: NewPathIndex,
 }
 
 #[derive(Default)]
@@ -48,7 +49,13 @@ impl<'a> ArenaPathIndex<'a> {
             root,
             lists: FxHashMap::default(),
             path: Vec::new(),
+            new_paths: NewPathIndex::default(),
         }
+    }
+
+    /// Where the node at `path` is in `new_root`, which this root became.
+    pub(super) fn in_new(&mut self, new_root: &RsxNode, path: &[usize]) -> Option<Vec<usize>> {
+        self.new_paths.translate(self.root, new_root, path)
     }
 
     pub(crate) fn translate(&mut self, path: &[usize]) -> Option<&[usize]> {

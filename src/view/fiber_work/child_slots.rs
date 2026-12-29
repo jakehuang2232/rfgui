@@ -186,6 +186,7 @@ impl<'c> ChildSlotTracker<'c> {
                     scope.root,
                     scope.ctx,
                     Some(&mut *scope.old_paths),
+                    scope.new_rsx,
                     scope.new_root,
                 )?;
                 let base = self.offset(scope, parent_path)?;

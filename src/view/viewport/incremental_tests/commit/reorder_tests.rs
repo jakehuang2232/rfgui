@@ -234,3 +234,92 @@ fn incremental_commit_inserts_appended_child_preserves_sibling_keys() {
 // M6 boundary: text-cascading style updates must fall back when
 // descendants exist
 // ---------------------------------------------------------------------------
+
+/// Lists whose rows change while the lists themselves come, go and move: what
+/// is written is what ends up in the arena, and nothing above it is rebuilt.
+#[test]
+fn rows_change_in_lists_that_move() {
+    use crate::view::Text as HostText;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+        Keyed,
+        Unkeyed,
+        Fragment,
+    }
+    type Lists = &'static [(&'static str, &'static [&'static str])];
+
+    fn tree(kind: Kind, lists: Lists) -> RsxNode {
+        let lists = lists.iter().map(|(name, rows)| {
+            let rows = rows
+                .iter()
+                .map(|row| rsx! { <HostText key={*row}>{(*row).to_string()}</HostText> })
+                .collect::<Vec<_>>();
+            match kind {
+                Kind::Keyed => rsx! { <HostElement key={*name}>{rows}</HostElement> },
+                Kind::Unkeyed => rsx! { <HostElement>{rows}</HostElement> },
+                Kind::Fragment => RsxNode::fragment(rows)
+                    .with_key(crate::ui::RsxKey::Local(u64::from(name.as_bytes()[0]))),
+            }
+        });
+        // A leaf in front keeps the lists from being the first children.
+        rsx! {
+            <HostElement>
+                <HostElement>
+                    <HostElement key="leaf" />
+                    {lists.collect::<Vec<_>>()}
+                </HostElement>
+            </HostElement>
+        }
+    }
+
+    const TREES: &[Lists] = &[
+        &[("a", &["1", "2"]), ("b", &["3", "4"])],
+        &[("b", &["4", "5"]), ("a", &["2", "6"])],
+        &[("c", &["7"]), ("a", &["1"]), ("b", &["8", "3", "4"])],
+        &[("b", &["9", "3"])],
+        &[
+            ("c", &["7", "1"]),
+            ("b", &[]),
+            ("d", &["2"]),
+            ("a", &["3", "5"]),
+        ],
+    ];
+
+    for kind in [Kind::Keyed, Kind::Unkeyed, Kind::Fragment] {
+        for (from, to) in TREES
+            .iter()
+            .flat_map(|from| TREES.iter().map(move |to| (*from, *to)))
+        {
+            let mut viewport = Viewport::new();
+            viewport.set_use_incremental_commit(true);
+            viewport.render_rsx(&tree(kind, from)).expect("render");
+            let root = viewport.scene.ui_root_keys[0];
+            let list_keys = |viewport: &Viewport, lists: Lists| {
+                let arena = &viewport.scene.node_arena;
+                let keys = arena.children_of(arena.children_of(root)[0]);
+                let names = lists.iter().map(|(name, _)| *name);
+                names.zip(keys.into_iter().skip(1)).collect::<Vec<_>>()
+            };
+            let before = list_keys(&viewport, from);
+            viewport.render_rsx(&tree(kind, to)).expect("render");
+
+            let context = format!("{kind:?} from {from:?} to {to:?}");
+            assert_eq!(viewport.scene.ui_root_keys, [root], "{context}");
+            let mut shown = Vec::new();
+            collect_text_contents(&viewport.scene.node_arena, root, &mut shown);
+            let written: Vec<_> = to.iter().flat_map(|(_, rows)| rows.iter()).collect();
+            assert_eq!(shown.iter().collect::<Vec<_>>(), written, "{context}");
+            let mut cold = Viewport::new();
+            cold.render_rsx(&tree(kind, to)).expect("render");
+            let (nodes, expected) = (&viewport.scene.node_arena, &cold.scene.node_arena);
+            assert_eq!(nodes.len(), expected.len(), "nodes left over: {context}");
+            if matches!(kind, Kind::Keyed) {
+                for (name, key) in list_keys(&viewport, to) {
+                    let old = before.iter().find(|(old, _)| *old == name);
+                    assert!(old.is_none_or(|(_, old)| *old == key), "{name}: {context}");
+                }
+            }
+        }
+    }
+}

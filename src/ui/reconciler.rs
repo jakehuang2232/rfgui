@@ -105,6 +105,41 @@ impl ChildrenScratch {
         }
     }
 
+    /// Fills `matches` with the old child each new one continues, and
+    /// `matched_old` with whether an old child has a new one.
+    fn match_children(&mut self, old_children: &[RsxNode], new_children: &[RsxNode]) {
+        // Index old children by identity.
+        for (index, child) in old_children.iter().enumerate() {
+            let identity = child.identity();
+            if identity.key.is_some() {
+                self.old_keyed.insert(*identity, index);
+            } else {
+                self.old_unkeyed
+                    .entry(identity.invocation_type)
+                    .or_default()
+                    .push_back(index);
+            }
+        }
+
+        // Match each new child to an old child.
+        self.matches.reserve(new_children.len());
+        self.matched_old.resize(old_children.len(), false);
+        for new_child in new_children {
+            let identity = new_child.identity();
+            let matched = if identity.key.is_some() {
+                self.old_keyed.remove(identity)
+            } else {
+                self.old_unkeyed
+                    .get_mut(identity.invocation_type)
+                    .and_then(VecDeque::pop_front)
+            };
+            if let Some(old_index) = matched {
+                self.matched_old[old_index] = true;
+            }
+            self.matches.push(matched);
+        }
+    }
+
     /// Shrink threshold — if a collection grew beyond this capacity (e.g. due
     /// to a single very large subtree), shrink it back so memory doesn't stay
     /// pinned.  Modelled after Servo/Stylo's arena-reset pattern.
@@ -455,6 +490,37 @@ fn lis_stable_mask(seq: &[usize]) -> Vec<bool> {
     mask
 }
 
+/// Most lists keep their children in place: then each one's match is the
+/// child at its index.
+fn children_in_place(old_children: &[RsxNode], new_children: &[RsxNode]) -> bool {
+    old_children.len() == new_children.len()
+        && old_children
+            .iter()
+            .zip(new_children)
+            .all(|(old, new)| old.identity() == new.identity())
+}
+
+/// Which new child each old one is reconciled with, `None` when every one is
+/// with the child at its own index.
+pub(crate) fn matched_children(
+    old_children: &[RsxNode],
+    new_children: &[RsxNode],
+) -> Option<Vec<Option<usize>>> {
+    if children_in_place(old_children, new_children) {
+        return None;
+    }
+    let mut guard = ScratchGuard::acquire();
+    let scratch = guard.get();
+    scratch.match_children(old_children, new_children);
+    let mut matched = vec![None; old_children.len()];
+    for (new_index, old_index) in scratch.matches.iter().enumerate() {
+        if let Some(old_index) = old_index {
+            matched[*old_index] = Some(new_index);
+        }
+    }
+    Some(matched)
+}
+
 fn reconcile_children(
     old_children: &[RsxNode],
     new_children: &[RsxNode],
@@ -466,14 +532,7 @@ fn reconcile_children(
         return;
     }
 
-    // Most lists keep their children in place: then each one's match is the
-    // child at its index.
-    if old_children.len() == new_children.len()
-        && old_children
-            .iter()
-            .zip(new_children)
-            .all(|(old, new)| old.identity() == new.identity())
-    {
+    if children_in_place(old_children, new_children) {
         for (index, (old, new)) in old_children.iter().zip(new_children).enumerate() {
             parent_path.push(index);
             reconcile_node(old, new, parent_path, patches);
@@ -488,36 +547,7 @@ fn reconcile_children(
     let mut guard = ScratchGuard::acquire();
     let s = guard.get();
 
-    // Index old children by identity.
-    for (index, child) in old_children.iter().enumerate() {
-        let identity = child.identity();
-        if identity.key.is_some() {
-            s.old_keyed.insert(*identity, index);
-        } else {
-            s.old_unkeyed
-                .entry(identity.invocation_type)
-                .or_default()
-                .push_back(index);
-        }
-    }
-
-    // Match each new child to an old child.
-    s.matches.reserve(new_children.len());
-    s.matched_old.resize(old_children.len(), false);
-    for new_child in new_children {
-        let identity = new_child.identity();
-        let matched = if identity.key.is_some() {
-            s.old_keyed.remove(identity)
-        } else {
-            s.old_unkeyed
-                .get_mut(identity.invocation_type)
-                .and_then(VecDeque::pop_front)
-        };
-        if let Some(old_index) = matched {
-            s.matched_old[old_index] = true;
-        }
-        s.matches.push(matched);
-    }
+    s.match_children(old_children, new_children);
 
     // Recursively reconcile matched pairs.
     // `parent_path` is used as a shared mutable scratch: we push the child's
