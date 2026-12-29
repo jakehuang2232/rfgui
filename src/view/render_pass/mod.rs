@@ -17,6 +17,7 @@ pub(crate) mod present_surface_pass;
 pub(crate) mod rect_batch;
 mod rect_shader;
 pub(crate) mod render_target;
+mod shader_source;
 pub(crate) mod shadow_module;
 pub(crate) mod text_pass;
 pub(crate) mod texture_composite_pass;

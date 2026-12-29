@@ -20,6 +20,7 @@ fn request_gpu() -> Result<(wgpu::Instance, wgpu::Device, wgpu::Queue), String> 
         label: Some("rfgui rect instance stream test device"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::default(),
+        default_queue: wgpu::QueueDescriptor::default(),
         experimental_features: wgpu::ExperimentalFeatures::default(),
         memory_hints: wgpu::MemoryHints::default(),
         trace: wgpu::Trace::Off,

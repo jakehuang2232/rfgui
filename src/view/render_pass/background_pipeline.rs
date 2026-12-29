@@ -2,10 +2,9 @@
 //! several compile side by side. Recording waits for one only when it first
 //! draws with it.
 //!
-//! A frame's prepare requests each new rect variant here. Each worker keeps its
-//! own naga_oil `Composer` for them (see `rect_shader`), which costs about as
-//! much to build as a variant does. The text pipelines are requested as soon as
-//! a window has its device, as the first text would otherwise wait for them.
+//! A frame's prepare requests each new rect variant here. The text pipelines are
+//! requested as soon as a window has its device, as the first text would
+//! otherwise wait for them.
 //!
 //! On wasm32 or without background-workers a request builds in place.
 

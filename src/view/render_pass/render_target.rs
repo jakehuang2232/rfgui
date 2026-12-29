@@ -695,6 +695,7 @@ impl OffscreenRenderTargetPool {
             format,
             usage: compatibility.usages(),
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (msaa_texture, msaa_view) = if msaa_sample_count > 1 {
@@ -712,6 +713,7 @@ impl OffscreenRenderTargetPool {
                 format,
                 usage: compatibility.usages() & MEMORYLESS_USAGES,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             (Some(texture), Some(view))

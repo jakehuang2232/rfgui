@@ -2141,7 +2141,7 @@ impl Viewport {
             // oldest frame falls outside it, so per-frame buffers and bind
             // groups can be retired instead of accumulating indefinitely.
             const MAX_IN_FLIGHT_SUBMISSIONS: usize = 2;
-            self.gpu.in_flight_submissions.push_back(_submission_index);
+            self.gpu.in_flight_submissions.extend(_submission_index);
             if self.gpu.in_flight_submissions.len() > MAX_IN_FLIGHT_SUBMISSIONS {
                 let oldest = self
                     .gpu

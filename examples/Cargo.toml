@@ -45,11 +45,11 @@ rfgui = { path = "..", default-features = false }
 rfgui-components = { path = "../lib/rfgui-components", default-features = false }
 rfgui-platform = { path = "../lib/rfgui-platform", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-wgpu = "30.0.0"
+wgpu = "31.0.1"
 bytemuck = { version = "1.14", features = ["derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-pollster = "0.4.0"
+pollster = "1"
 
 # The two-window check scripts winit events, which only Linux and BSD windows use.
 [target.'cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))'.dependencies]

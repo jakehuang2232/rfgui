@@ -19,6 +19,7 @@ fn native_composite_bindings_follow_resource_identity_and_expire() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let source = texture.create_view(&Default::default());
     let replacement_view = texture.create_view(&Default::default());

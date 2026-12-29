@@ -258,7 +258,7 @@ impl Viewport {
             self.gpu.surface_format_preference,
             SurfaceFormatPreference::PreferSrgb
         );
-        let (storage_format, target_format) = if wants_srgb && !format.is_srgb() {
+        let (storage_format, target_format) = if wants_srgb && !format.has_srgb_suffix() {
             let srgb = format.add_srgb_suffix();
             (format, srgb)
         } else {
@@ -267,10 +267,7 @@ impl Viewport {
         self.gpu.surface_config.format = storage_format;
         self.gpu.surface_target_format = target_format;
         self.gpu.surface_config.alpha_mode = Self::alpha_mode_from_capabilities(&caps.alpha_modes);
-        self.gpu.surface_alpha = SurfaceAlpha::of_surface(
-            self.gpu.surface_config.alpha_mode,
-            graphics.adapter.get_info().backend,
-        );
+        self.gpu.surface_alpha = SurfaceAlpha::of_surface(self.gpu.surface_config.alpha_mode);
         self.gpu.surface_config.view_formats = if storage_format == target_format {
             vec![storage_format]
         } else {
@@ -322,7 +319,7 @@ impl Viewport {
             SurfaceFormatPreference::PreferSrgb => available
                 .iter()
                 .copied()
-                .find(|f| f.is_srgb())
+                .find(|f| f.has_srgb_suffix())
                 .or_else(|| available.first().copied()),
             // Web/wasm default. Prefer a non-srgb format so the browser
             // compositor doesn't double-apply gamma. Honors `current` if it
@@ -331,8 +328,8 @@ impl Viewport {
                 .iter()
                 .copied()
                 .find(|f| *f == current)
-                .or_else(|| available.iter().copied().find(|f| !f.is_srgb()))
-                .or_else(|| available.iter().copied().find(|f| f.is_srgb()))
+                .or_else(|| available.iter().copied().find(|f| !f.has_srgb_suffix()))
+                .or_else(|| available.iter().copied().find(|f| f.has_srgb_suffix()))
                 .or_else(|| available.first().copied()),
         }
     }
@@ -400,6 +397,7 @@ impl Viewport {
             format: wgpu::TextureFormat::Depth24PlusStencil8,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let texture = device.create_texture(&desc);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

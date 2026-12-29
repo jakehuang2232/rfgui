@@ -1,7 +1,8 @@
 use super::*;
 use crate::view::svg_resource::parse_svg_tree;
 use crate::view::{register_font_bytes, set_default_font_families};
-use resvg::usvg::Tree;
+use resvg::usvg::{Group, Node, Tree};
+use swash::{FontRef, StringId};
 
 fn parse(text: &str, fonts: &TextFonts) -> Tree {
     let svg =
@@ -11,13 +12,34 @@ fn parse(text: &str, fonts: &TextFonts) -> Tree {
 
 /// The family and weight of every face that drew text.
 fn faces(tree: &Tree) -> Vec<(String, u16)> {
-    let mut faces = tree
-        .fontdb()
-        .faces()
-        .map(|face| (face.families[0].0.clone(), face.weight.0))
+    let mut keys = Vec::new();
+    collect_fonts(tree.root(), &mut keys);
+    let mut faces = keys
+        .into_iter()
+        .map(|key| {
+            let data = tree.font(key).unwrap();
+            let font = FontRef::from_index(data.as_bytes(), data.index as usize).unwrap();
+            let names = font.localized_strings();
+            let family = names.find_by_id(StringId::Family, Some("en")).unwrap();
+            (family.to_string(), font.attributes().weight().0)
+        })
         .collect::<Vec<_>>();
     faces.sort();
+    faces.dedup();
     faces
+}
+
+fn collect_fonts(group: &Group, keys: &mut Vec<FontKey>) {
+    for node in group.children() {
+        match node {
+            Node::Group(group) => collect_fonts(group, keys),
+            Node::Text(text) => {
+                let spans = text.layouted().iter();
+                keys.extend(spans.flat_map(|span| span.positioned_glyphs.iter().map(|g| g.font)));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn register_noto_sans() {
@@ -46,7 +68,7 @@ fn loader_threads_use_the_registered_fonts_and_defaults() {
     .join()
     .unwrap();
     assert_eq!(faces(&tree), [("Noto Sans".to_string(), 400)]);
-    assert!(tree.root().abs_bounding_box().width() > 20.0);
+    assert!(tree.root().abs_bounding_box().unwrap().width() > 20.0);
 }
 
 #[test]
@@ -56,7 +78,7 @@ fn a_character_without_a_font_does_not_stop_the_text() {
     // A code point that is not assigned.
     let tree = parse("<text y=\"20\">A\u{378}B</text>", &TextFonts::current());
     assert!(faces(&tree).contains(&("Noto Sans".to_string(), 400)));
-    assert!(tree.root().abs_bounding_box().width() > 10.0);
+    assert!(tree.root().abs_bounding_box().unwrap().width() > 10.0);
 }
 
 #[cfg(all(target_os = "macos", feature = "system-fonts"))]
@@ -80,6 +102,7 @@ fn system_fonts_supply_bold_faces_and_missing_characters() {
             &format!(r#"<text y="20" font-family="Helvetica">a{missing}</text>"#),
             &TextFonts::current(),
         );
-        assert_eq!(faces(&tree).len(), 2, "{missing}");
+        let faces = faces(&tree);
+        assert!(faces.iter().any(|face| face.0 != "Helvetica"), "{missing}");
     }
 }

@@ -629,13 +629,9 @@ enum SurfaceAlpha {
 }
 
 impl SurfaceAlpha {
-    fn of_surface(alpha_mode: wgpu::CompositeAlphaMode, backend: wgpu::Backend) -> Self {
+    fn of_surface(alpha_mode: wgpu::CompositeAlphaMode) -> Self {
         match alpha_mode {
-            // Core Animation composites a non-opaque `CAMetalLayer` as
-            // premultiplied, which wgpu 30 reports as `PostMultiplied`.
-            wgpu::CompositeAlphaMode::PostMultiplied if backend != wgpu::Backend::Metal => {
-                Self::Straight
-            }
+            wgpu::CompositeAlphaMode::PostMultiplied => Self::Straight,
             _ => Self::Premultiplied,
         }
     }

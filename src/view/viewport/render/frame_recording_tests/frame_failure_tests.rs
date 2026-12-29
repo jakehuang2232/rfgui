@@ -21,6 +21,7 @@ fn abort_frame_discards_encoder_resets_staging_and_next_frame_submits() -> Resul
         label: Some("rfgui abort-frame test device"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::default(),
+        default_queue: wgpu::QueueDescriptor::default(),
         experimental_features: wgpu::ExperimentalFeatures::default(),
         memory_hints: wgpu::MemoryHints::default(),
         trace: wgpu::Trace::Off,

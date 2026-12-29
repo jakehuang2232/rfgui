@@ -1,6 +1,6 @@
 //! Exact buffer state for one wgpu render pass, shared by its logical passes.
 //!
-//! wgpu 30 already suppresses identical pipeline/bind-group commands, but
+//! wgpu already suppresses identical pipeline/bind-group commands, but
 //! setting a vertex buffer always marks its slot dirty, even if unchanged.
 //! Keep bind groups (including every dynamic-offset change) on the wgpu path.
 //! This state owns handles, not address/hash proxies, and never survives a

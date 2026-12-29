@@ -822,7 +822,10 @@ fn expand_prop(input_struct: ItemStruct) -> proc_macro2::TokenStream {
 }
 
 fn option_inner_type(ty: &Type) -> Option<&Type> {
-    let Type::Path(TypePath { qself: None, path }) = ty else {
+    let Type::Path(TypePath {
+        qself: None, path, ..
+    }) = ty
+    else {
         return None;
     };
     let last = path.segments.last()?;
@@ -930,7 +933,7 @@ fn expand_component_impl(mut input_impl: syn::ItemImpl, memo: bool) -> proc_macr
     let trait_ok = input_impl
         .trait_
         .as_ref()
-        .map(|(_, path, _)| {
+        .map(|(path, _)| {
             let last = path.segments.last().map(|s| s.ident.to_string());
             last.as_deref() == Some("RsxTag")
         })
@@ -1036,7 +1039,7 @@ fn expand_component_with_memo(input_fn: ItemFn, memo: bool) -> proc_macro2::Toke
     let rfgui = rfgui_path();
     if input_fn.sig.asyncness.is_some()
         || input_fn.sig.constness.is_some()
-        || input_fn.sig.unsafety.is_some()
+        || !matches!(input_fn.sig.safety, syn::Safety::Default)
         || input_fn.sig.abi.is_some()
         || input_fn.sig.variadic.is_some()
     {
@@ -1552,13 +1555,9 @@ fn rewrite_conditional_assignment(
             .iter()
             .map(|arm| {
                 let pat = &arm.pat;
-                let guard = arm
-                    .guard
-                    .as_ref()
-                    .map(|(_, guard_expr)| quote! { if #guard_expr });
                 let body = rewrite_conditional_assignment(parent_path, key, &arm.body)?;
                 Some(quote! {
-                    #pat #guard => { #body }
+                    #pat => { #body }
                 })
             })
             .collect();

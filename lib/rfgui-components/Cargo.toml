@@ -26,5 +26,5 @@ rfgui = { version = "0.2.0-beta.1", path = "../..", default-features = false }
 
 [dev-dependencies]
 rfgui = { path = "../..", default-features = false, features = ["renderer-test-support"] }
-wgpu = "30.0.0"
-pollster = "0.4.0"
+wgpu = "31.0.1"
+pollster = "1"

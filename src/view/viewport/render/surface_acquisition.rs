@@ -96,6 +96,7 @@ impl Viewport {
                     format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             });
         let frame = self.frame.frame_state.as_mut().expect("active frame");

@@ -8,7 +8,8 @@ pub(super) use super::text_fonts::TextFonts;
 pub(super) use resvg::usvg::Tree;
 
 pub(super) fn parse_svg_tree(svg_text: &str, fonts: &TextFonts) -> Result<Tree, Arc<str>> {
-    Tree::from_str(svg_text, &fonts.options())
+    fonts
+        .parse(svg_text)
         .map_err(|err| Arc::<str>::from(format!("Failed to parse svg: {err}")))
 }
 
