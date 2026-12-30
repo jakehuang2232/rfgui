@@ -20,6 +20,7 @@ cargo metadata --format-version 1 | grep -oE '"manifest_path":"[^"]*rfgui[^"]*"'
 | Style values: lengths, colors, borders, shadows, transitions, animations, positioning | `skills/rfgui-app/references/style.md` |
 | Ready-made buttons, fields, dialogs, tables, lists and the theme | `skills/rfgui-app/references/components.md` |
 | Text that is edited: `TextArea`, coloring words, chips in the text | `skills/rfgui-app/references/text-editing.md` |
+| Settings of the window and the app, saving by itself and before closing | `skills/rfgui-app/references/window.md` |
 | Every property of `Element`, `Text`, `TextArea`, `Image` and `Svg`, and every style property | `src/view/tags.rs`, the structs `*PropSchema` |
 | Tests: typing, choosing, dialogs, slow work, pictures | `skills/rfgui-app/references/testing.md` |
 | Events and their methods | `src/ui/event.rs` |
@@ -133,6 +134,7 @@ Keep `build` this small and put hooks into components.
 | A handler that stays the same between renders | `use_callback(deps, \|value\| ...)` |
 | Something later, or again and again | `use_timeout(enabled, delay, \|\| ...)` fires once, `use_interval` repeats |
 | Set up and clean up | `use_mount(\|\| { ...; move \|\| cleanup })` |
+| Focus, scroll or select from a handler | `use_node_ref()`, see Events |
 | Light or dark, reduced motion | `use_platform()` |
 | Size of the window, for a narrow layout | `let (width, height) = use_viewport().size()` |
 
@@ -234,6 +236,58 @@ To ask before removing, keep the id in state, and put one `Dialog` beside the li
 - Events go up from the innermost element. `event.meta.stop_propagation()` ends that, and `event.meta.prevent_default()` turns off what the engine does by itself. `on_pointer_enter` and `on_pointer_leave` do not go up.
 - An `Element` with `on_click` cannot be reached with the keyboard. Use `Button`, or add `focusable`, `keyboard_activation` and `semantics`.
 - `event.meta.target()` tells the size and place of the element. Sizes are not known while rendering.
+- `event.meta.viewport()` is the window: open a link, copy text, show a file dialog, close. Only what a menu item gets, `MenuEvent`, has no `meta` and has the window as `event.viewport`.
+- To act on another element, give it a `node_ref`. The calls take effect after the handler, so it can show an element and focus it in one go. `event.meta.node(&list)` reads its size and scroll offset.
+
+```rust
+use rfgui::platform::{OpenTarget, WindowCommand};
+use rfgui::style::{Layout, Length, ScrollDirection};
+use rfgui::ui::{ClickEvent, RsxNode, component, rsx, use_node_ref, use_state};
+use rfgui::view::{Element, Text};
+use rfgui_components::{Button, TextField};
+
+#[component]
+fn Log() -> RsxNode {
+    let lines = use_state(Vec::<String>::new);
+    let draft = use_state(String::new);
+    let (field, list) = (use_node_ref(), use_node_ref());
+    let add = {
+        let (lines, draft) = (lines.clone(), draft.clone());
+        let (field, list) = (field.clone(), list.clone());
+        move |_: &mut ClickEvent| {
+            let line = draft.get();
+            lines.update(move |lines| lines.push(line));
+            draft.set(String::new());
+            list.scroll_to(0.0, f32::INFINITY); // The new line is already there.
+            field.focus();
+        }
+    };
+    let help = |event: &mut ClickEvent| {
+        let url = "https://example.com/help".to_string();
+        event.meta.viewport().open(OpenTarget::Url(url));
+    };
+    let close = |event: &mut ClickEvent| {
+        event.meta.viewport().window_command(WindowCommand::RequestClose);
+    };
+    let shown = lines.get();
+    let rows = shown.iter().enumerate().map(|(index, line)| rsx! { <Text key={index}>{line.clone()}</Text> });
+    rsx! {
+        <Element style={{ layout: Layout::flow().column(), gap: Length::px(8.0) }}>
+            <Element node_ref={list} style={{
+                height: Length::px(200.0),
+                layout: Layout::flow().column(),
+                scroll_direction: ScrollDirection::Vertical,
+            }}>
+                {rows.collect::<Vec<_>>()}
+            </Element>
+            <TextField label="New line" node_ref={field} binding={draft.binding()} />
+            <Button on_click={add}>Add</Button>
+            <Button on_click={help}>Help</Button>
+            <Button on_click={close}>Close</Button>
+        </Element>
+    }
+}
+```
 
 ## Layout
 

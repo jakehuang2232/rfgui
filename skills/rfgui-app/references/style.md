@@ -69,6 +69,40 @@ fn EveryKindOfValue() -> RsxNode {
 }
 ```
 
+## Colors of the theme
+
+A color of the theme is a `Box<dyn ColorLike>`, and `Color::rgb(...)` is a `Color`. The style takes either, but both sides of an `if` need one type. Give the other one the type of the theme:
+
+```rust
+use rfgui::style::{Color, ColorLike, Padding};
+use rfgui::ui::{RsxNode, component, rsx};
+use rfgui::view::{Element, Text};
+use rfgui_components::use_theme;
+
+fn clear() -> Box<dyn ColorLike> {
+    Box::new(Color::transparent())
+}
+
+#[component]
+fn Row(title: &str, selected: bool) -> RsxNode {
+    let (theme, _) = use_theme();
+    let background = if selected { theme.color.state.active.clone() } else { clear() };
+    rsx! {
+        <Element style={{
+            padding: Padding::uniform(theme.spacing.sm),
+            background: background,
+            hover: { background: theme.color.state.hover.clone() },
+        }}>
+            <Text style={{ font_size: theme.typography.size.sm }}>{title}</Text>
+        </Element>
+    }
+}
+```
+
+**A style value of the wrong type is reported for the whole `rsx!`**, as in ``expected `Option<Background>`, found `Option<Box<Color>>` ``. The type that it expects tells which property is meant. If there are several, move the value into a `let` with a type.
+
+`references/components.md` shows how to use colors of your own.
+
 ## States and transitions
 
 ```rust

@@ -162,3 +162,35 @@ A row loses its state when it scrolls out of view. Keep what has to last in the 
 - `Theme::light()` and `Theme::dark()` make the two built-in themes.
 
 `rfgui` knows no theme. An `Element` or a `Text` has the color of the nearest element that sets one, so set `background` and `color` at the root of the app.
+
+## Colors of your own
+
+Change a copy of the theme, and set it once at the root, before anything calls `use_theme`. The components of the library and your own then follow it, with the light or dark setting of the system.
+
+```rust
+use rfgui::style::{BorderRadius, Color, ColorLike, Length};
+use rfgui::ui::{RsxNode, component, global_state, rsx};
+use rfgui_components::{Button, Theme, ThemeChoice};
+
+fn color(hex: &'static str) -> Box<dyn ColorLike> {
+    Box::new(Color::hex(hex))
+}
+
+fn with_colors(mut theme: Theme, accent: &'static str, on_accent: &'static str) -> Theme {
+    theme.color.primary.base = color(accent);
+    theme.color.primary.on = color(on_accent);
+    theme.component.button.radius = BorderRadius::uniform(Length::px(8.0));
+    theme
+}
+
+#[component]
+fn Root() -> RsxNode {
+    global_state(|| ThemeChoice::System {
+        light: with_colors(Theme::light(), "#0f766e", "#ffffff"),
+        dark: with_colors(Theme::dark(), "#5eead4", "#042f2e"),
+    });
+    rsx! { <Button>Save</Button> }
+}
+```
+
+To let the user choose, call the function from `use_theme_choice` with `ThemeChoice::Fixed(theme)`. Two themes are equal only if one is a clone of the other, so do not build a new one in each render.

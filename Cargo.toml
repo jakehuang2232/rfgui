@@ -8,6 +8,9 @@ repository = "https://github.com/jakehuang2232/rfgui"
 keywords = ["gui", "ui", "wgpu", "declarative", "wasm"]
 categories = ["gui"]
 build = "build.rs"
+# Rules for work on RFGUI itself. Agents that write apps read what the package
+# has, and need only skills/rfgui-app.
+exclude = ["/AGENTS.md", "/skills/m[0-9]*", "/skills/unsafe-checker"]
 
 [workspace]
 members = [
