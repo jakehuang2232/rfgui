@@ -8,6 +8,14 @@
 
 use super::*;
 
+const FAR: f32 = 1e9;
+const EVERYWHERE: Rect = Rect {
+    x: -FAR,
+    y: -FAR,
+    width: 2.0 * FAR,
+    height: 2.0 * FAR,
+};
+
 impl Element {
     pub(super) fn current_child_cull(&self) -> Option<ChildCull> {
         PLACEMENT_RUNTIME.with(|runtime| runtime.borrow().child_clip_stack.last().copied())
@@ -203,6 +211,54 @@ impl Element {
     }
 }
 
+/// Runs `place`, which places a child of `parent`, with what culls and clips
+/// it if `parent` is a span. The root of the formatting context places what is
+/// in its spans, but one with a transform hands on its own box, as any element
+/// does. The clips around it cut it once it is drawn, and a span has none.
+pub(super) fn in_scope_of_span<R>(
+    arena: &mut NodeArena,
+    parent: Option<NodeKey>,
+    place: impl FnOnce(&mut NodeArena) -> R,
+) -> R {
+    let Some(cull) = transformed_span_cull(arena, parent) else {
+        return place(arena);
+    };
+    PLACEMENT_RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        runtime.child_clip_stack.push(cull);
+        let around = runtime.clip_stack.last().copied();
+        runtime.clip_stack.push(ChildClip {
+            rect: around.map_or(EVERYWHERE, |clip| clip.rect),
+            in_transform: EVERYWHERE,
+        });
+    });
+    let placed = place(arena);
+    PLACEMENT_RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        runtime.clip_stack.pop();
+        runtime.child_clip_stack.pop();
+    });
+    placed
+}
+
+/// What the closest span with a transform culls its children by, from
+/// `parent` up to the root of the formatting context.
+fn transformed_span_cull(arena: &NodeArena, parent: Option<NodeKey>) -> Option<ChildCull> {
+    let mut around = parent;
+    while let Some(key) = around {
+        let node = arena.get(key)?;
+        let span = crate::view::base_component::host_element(node.element.as_ref())?;
+        if !span.is_inline_ifc_owned() {
+            return None;
+        }
+        if span.is_transformed() {
+            return Some(span.child_cull(span.own_child_paint_cull_rect()));
+        }
+        around = arena.parent_of(key);
+    }
+    None
+}
+
 /// What culls the element being placed if it has a transform: the scroll
 /// containers around it, or at least the viewport; `None` where that is not
 /// known.
@@ -264,13 +320,7 @@ pub(crate) fn transformed_bounds(matrix: Mat4, rect: Rect) -> Rect {
     ] {
         let corner = matrix * Vec4::new(x, y, 0.0, 1.0);
         if corner.w <= 0.000_001 {
-            const FAR: f32 = 1e9;
-            return Rect {
-                x: -FAR,
-                y: -FAR,
-                width: 2.0 * FAR,
-                height: 2.0 * FAR,
-            };
+            return EVERYWHERE;
         }
         let corner = glam::Vec2::new(corner.x, corner.y) / corner.w;
         (min, max) = (min.min(corner), max.max(corner));

@@ -141,3 +141,51 @@ fn what_a_transform_moves_off_the_viewport_is_culled() {
     place(&mut arena, root);
     assert!(renders(&arena, drawer));
 }
+
+/// The boxes in a span are placed by the element that lays the span out, which
+/// scrolls. A transform moves the span to where they show.
+#[test]
+fn boxes_in_a_span_render_where_its_transform_moves_them() {
+    for (moved_by, positioned) in [(0.0, false), (-300.0, false), (-300.0, true)] {
+        let mut arena = new_test_arena();
+        let inline = |width: Option<f32>| {
+            let mut element = Element::new(0.0, 0.0, 0.0, 0.0);
+            let mut style = Style::new();
+            style.insert(PropertyId::Layout, ParsedValue::Layout(Layout::Inline));
+            if let Some(size) = width {
+                let size = || ParsedValue::Length(Length::px(size));
+                style.insert(PropertyId::Width, size());
+                style.insert(PropertyId::Height, size());
+            }
+            (element.apply_style(style), element).1
+        };
+        let mut scroller = inline(Some(100.0));
+        scroller.scroll_direction = ScrollDirection::Vertical;
+        let root = commit_element(&mut arena, Box::new(scroller));
+        let mut span = inline(None);
+        if moved_by != 0.0 {
+            let up = Translate::xy(Length::px(0.0), Length::px(moved_by));
+            span.set_transform_value(Transform::new([up]));
+        }
+        let span = commit_child(&mut arena, root, Box::new(span));
+        let nested = commit_child(&mut arena, span, Box::new(inline(None)));
+        let boxes: Vec<_> = (0..20)
+            .map(|_| commit_child(&mut arena, nested, Box::new(element(90.0, 30.0, 0.0))))
+            .collect();
+        let mut last = boxes[19];
+        if positioned {
+            let mut child = element(20.0, 20.0, 0.0);
+            let mut style = Style::new();
+            let position = StylePosition::absolute()
+                .left(Length::px(0.0))
+                .top(Length::px(350.0));
+            style.insert(PropertyId::Position, ParsedValue::position(position));
+            child.apply_style(style);
+            last = commit_child(&mut arena, span, Box::new(child));
+        }
+        place(&mut arena, root);
+        assert!(get_element::<Element>(&arena, span).is_inline_ifc_owned());
+        assert!(moved_by == 0.0 || renders(&arena, boxes[11]));
+        assert_eq!(renders(&arena, last), moved_by != 0.0);
+    }
+}

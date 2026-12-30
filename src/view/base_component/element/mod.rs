@@ -3869,24 +3869,29 @@ fn place_inline_ifc_span_absolute_children(
     }) else {
         return;
     };
-    for child in children {
-        place_child(
-            arena,
-            child,
-            LayoutPlacement {
-                parent_x: origin.x,
-                parent_y: origin.y,
-                visual_offset_x: 0.0,
-                visual_offset_y: 0.0,
-                available_width: size.width,
-                available_height: size.height,
-                viewport_width: placement.viewport_width,
-                viewport_height: placement.viewport_height,
-                percent_base_width: Some(size.width),
-                percent_base_height: Some(size.height),
-            },
-        );
+    if children.is_empty() {
+        return;
     }
+    moved_cull::in_scope_of_span(arena, Some(span), |arena| {
+        for child in children {
+            place_child(
+                arena,
+                child,
+                LayoutPlacement {
+                    parent_x: origin.x,
+                    parent_y: origin.y,
+                    visual_offset_x: 0.0,
+                    visual_offset_y: 0.0,
+                    available_width: size.width,
+                    available_height: size.height,
+                    viewport_width: placement.viewport_width,
+                    viewport_height: placement.viewport_height,
+                    percent_base_width: Some(size.width),
+                    percent_base_height: Some(size.height),
+                },
+            );
+        }
+    });
 }
 
 /// Places `key`, recording a mutation only when the place changed more than
@@ -5575,10 +5580,13 @@ impl Element {
                         offset,
                         [origin_x, origin_y],
                     );
-                    arena.with_element_taken(atomic.node_key, |child, arena| {
-                        child.set_layout_offset(0.0, 0.0);
-                        child.place(child_placement, arena);
-                        child.rebase_inline_atomic_spatial_reference(offset);
+                    let parent = arena.parent_of(atomic.node_key);
+                    moved_cull::in_scope_of_span(arena, parent, |arena| {
+                        arena.with_element_taken(atomic.node_key, |child, arena| {
+                            child.set_layout_offset(0.0, 0.0);
+                            child.place(child_placement, arena);
+                            child.rebase_inline_atomic_spatial_reference(offset);
+                        });
                     });
                 }
             }
@@ -5646,13 +5654,16 @@ impl Element {
                         offset,
                         [origin_x, origin_y],
                     );
-                    arena.with_element_taken(atomic.node_key, |child, arena| {
-                        // Bake the line placement into the parent origin:
-                        // not every atomic host honours set_layout_offset
-                        // (TextAreaTextRun places at parent + visual only).
-                        child.set_layout_offset(0.0, 0.0);
-                        child.place(child_placement, arena);
-                        child.rebase_inline_atomic_spatial_reference(offset);
+                    let parent = arena.parent_of(atomic.node_key);
+                    moved_cull::in_scope_of_span(arena, parent, |arena| {
+                        arena.with_element_taken(atomic.node_key, |child, arena| {
+                            // Bake the line placement into the parent origin:
+                            // not every atomic host honours set_layout_offset
+                            // (TextAreaTextRun places at parent + visual only).
+                            child.set_layout_offset(0.0, 0.0);
+                            child.place(child_placement, arena);
+                            child.rebase_inline_atomic_spatial_reference(offset);
+                        });
                     });
                 }
             }
