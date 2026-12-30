@@ -5,7 +5,7 @@ use crate::rfgui_components::material_symbol::{
     DeleteIcon, EditIcon, FavoriteIcon, SaveIcon, SendIcon,
 };
 use crate::rfgui_components::{
-    Button, ButtonColor, ButtonSize, ButtonVariant, IconButton, use_theme,
+    Button, ButtonColor, ButtonSize, ButtonVariant, IconButton, Tooltip, use_theme,
 };
 use crate::showcase::{Caption, Demo};
 
@@ -100,7 +100,11 @@ pub fn Buttons() -> RsxNode {
                 layout: Layout::flow().row().wrap().align(rfgui::style::Align::Center),
                 gap: theme.spacing.sm,
             }}>
-                <IconButton size={Some(ButtonSize::Small)}><EditIcon /></IconButton>
+                <IconButton
+                    size={Some(ButtonSize::Small)}
+                    accessible_name="Edit"
+                    tooltip={rsx! { <Tooltip>"Edit, with a tooltip"</Tooltip> }}
+                ><EditIcon /></IconButton>
                 <IconButton size={Some(ButtonSize::Medium)}><EditIcon /></IconButton>
                 <IconButton size={Some(ButtonSize::Large)}><EditIcon /></IconButton>
                 <IconButton color={Some(ButtonColor::Primary)}><FavoriteIcon /></IconButton>

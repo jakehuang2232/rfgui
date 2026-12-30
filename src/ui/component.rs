@@ -1002,6 +1002,14 @@ fn build_tag_node<T: RsxTag>(
     node
 }
 
+/// The value for a prop. It takes the prop as well, so that the compiler knows
+/// the type before it looks at the value and reports a wrong value where it is.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __rsx_prop_value<T, V: IntoOptionalProp<T>>(_: &Option<T>, value: V) -> Option<T> {
+    value.into_optional_prop()
+}
+
 #[doc(hidden)]
 #[inline(always)]
 pub fn __rsx_default_inner_option<T: Default>(_: &Option<T>) -> T {

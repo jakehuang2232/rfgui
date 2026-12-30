@@ -182,6 +182,25 @@ fn style_object_prop_expands_via_default_inner_option() {
 }
 
 #[test]
+fn values_are_converted_next_to_the_prop_they_go_to() {
+    // Else the compiler finds a wrong type only at the assignment, and reports
+    // it for the whole `rsx!`.
+    let parsed = syn::parse_str::<MultipleNodes>(
+        r##"<Text id={a} style={{ color: b, hover: { color: if c { d } else { None } } }} />"##,
+    )
+    .expect("rsx should parse nested style");
+
+    let expanded = expand_node(&parsed.nodes[0]).to_string();
+    for call in [
+        "__rsx_prop_value (& __init . id , a)",
+        "__rsx_prop_value (& __obj . color , b)",
+        "__rsx_prop_value (& __obj . color , d)",
+    ] {
+        assert!(expanded.contains(call), "{call} in {expanded}");
+    }
+}
+
+#[test]
 fn nested_object_prop_expands_via_default_inner_option() {
     let parsed = syn::parse_str::<MultipleNodes>(
         r##"<Window window_slots={{ root_style: { background: Color::hex("#fff") } }} />"##,

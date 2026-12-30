@@ -2,8 +2,7 @@ use super::frame::Frame;
 use crate::doc::Example;
 use crate::rfgui::style::{Length, Padding, flex};
 use crate::rfgui::ui::{FocusRing, RsxNode, component, on_text_area_render, rsx, use_state};
-use crate::rfgui::view::base_component::TextAreaRenderString;
-use crate::rfgui::view::{Element, Text, TextArea};
+use crate::rfgui::view::{Element, Text, TextArea, TextAreaRenderString};
 use crate::rfgui_components::use_theme;
 use std::ops::Range;
 

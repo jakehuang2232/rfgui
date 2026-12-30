@@ -185,6 +185,9 @@ fn placement_position(placement: TooltipPlacement, gap: Length) -> Position {
     }
 }
 
+/// Longer text wraps.
+const MAX_WIDTH: f32 = 300.0;
+
 #[component]
 fn TooltipView(
     handle: &Option<TooltipRef>,
@@ -208,6 +211,7 @@ fn TooltipView(
         <Element
             style={{
                 position: position,
+                max_width: Length::px(MAX_WIDTH),
                 padding: Padding::uniform(theme.spacing.xs).x(theme.spacing.sm),
                 background: theme.color.layer.inverse.clone(),
                 border_radius: theme.radius.sm,

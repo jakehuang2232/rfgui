@@ -395,6 +395,21 @@ impl Element {
         self.measure_in(proposal, arena);
     }
 
+    /// The proposal with the width the content may take under `max_width`. An
+    /// absolutely positioned element takes no room in its parent, so there
+    /// `max_width` alone limits it, and nothing does without one.
+    fn within_max_width(&self, mut proposal: LayoutProposal) -> LayoutProposal {
+        if self.layout_width(&proposal) != SizeValue::Auto {
+            return proposal;
+        }
+        let limit = self.max_width_limit(&proposal);
+        proposal.width = match self.computed_style.position.mode() {
+            PositionMode::Absolute => limit.unwrap_or(crate::view::layout::SCROLL_EXPANDED_LIMIT),
+            PositionMode::Static => limit.unwrap_or(f32::INFINITY).min(proposal.width),
+        };
+        proposal
+    }
+
     /// Measures this at `proposal`, in the size its insets are known to leave.
     fn measure_in(
         &mut self,
@@ -456,6 +471,9 @@ impl Element {
         arena.measure_run.trying &= self.features.custom_layout.is_none();
         arena.measure_run.unsettled = false;
 
+        // From here on, the room the style leaves of what was proposed.
+        let proposed = proposal;
+        let proposal = self.within_max_width(proposed);
         self.measure_self(proposal);
         self.apply_size_constraints(proposal, false);
 
@@ -480,9 +498,7 @@ impl Element {
             let sizes = self.resolve_layout_sizes(proposal);
             let layout_w = sizes.target.width;
             let layout_h = sizes.target.height;
-            let measure_w = if self.layout_width(&proposal) == SizeValue::Auto
-                && proposal.percent_base_width.is_some()
-            {
+            let measure_w = if self.layout_width(&proposal) == SizeValue::Auto {
                 proposal.width.max(0.0)
             } else {
                 layout_w
@@ -575,7 +591,7 @@ impl Element {
         }
         self.apply_size_constraints(proposal, true);
 
-        self.last_layout_proposal = Some(proposal);
+        self.last_layout_proposal = Some(proposed);
         self.layout_dirty = false;
         self.dirty_flags = self.dirty_flags.without(DirtyPassMask::LAYOUT);
         self.measure_unsettled = arena.measure_run.unsettled;

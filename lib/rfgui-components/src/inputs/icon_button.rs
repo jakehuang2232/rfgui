@@ -6,7 +6,8 @@ use rfgui::style::{
 };
 use rfgui::ui::{AriaRole, Semantics};
 use rfgui::ui::{
-    ClickHandlerProp, KeyboardActivation, RsxComponent, RsxNode, component, props, rsx,
+    ClickHandlerProp, KeyboardActivation, PointerEnterHandlerProp, PointerLeaveHandlerProp,
+    RsxComponent, RsxNode, component, props, rsx, use_state,
 };
 use rfgui::view::Element;
 
@@ -58,6 +59,9 @@ pub struct IconButtonProps {
     pub disabled: Option<bool>,
     pub edge: Option<IconButtonEdge>,
     pub on_click: Option<ClickHandlerProp>,
+    /// A [`Tooltip`](crate::Tooltip) to show while the pointer is over the
+    /// button.
+    pub tooltip: Option<RsxNode>,
 }
 
 impl RsxComponent<IconButtonProps> for IconButton {
@@ -70,6 +74,7 @@ impl RsxComponent<IconButtonProps> for IconButton {
                 disabled={props.disabled}
                 edge={props.edge}
                 on_click={props.on_click.clone()}
+                tooltip={props.tooltip.clone()}
             >
                 {children}
             </IconButtonView>
@@ -109,6 +114,7 @@ fn IconButtonView(
     disabled: Option<bool>,
     edge: Option<IconButtonEdge>,
     on_click: &Option<ClickHandlerProp>,
+    tooltip: &Option<RsxNode>,
     children: Vec<RsxNode>,
 ) -> RsxNode {
     let theme = use_theme().0;
@@ -131,6 +137,10 @@ fn IconButtonView(
     } else {
         theme.color.state.hover.clone()
     };
+
+    let hover = use_state(|| false);
+    let (enter, leave) = (hover.binding(), hover.binding());
+    let has_tooltip = tooltip.is_some();
 
     rsx! {
         <Element focusable disabled={disabled} keyboard_activation={KeyboardActivation::Button}
@@ -158,8 +168,11 @@ fn IconButtonView(
                 },
             }}
             on_click={if !disabled { on_click.clone() } else { None }}
+            on_pointer_enter={has_tooltip.then(|| PointerEnterHandlerProp::new(move |_| enter.set(true)))}
+            on_pointer_leave={has_tooltip.then(|| PointerLeaveHandlerProp::new(move |_| leave.set(false)))}
         >
             {children}
+            {if hover.get() { tooltip.clone() } else { None }}
         </Element>
     }
 }

@@ -1458,11 +1458,11 @@ fn expand_prop_assignment(
                 return tokens;
             }
             quote_spanned! {key_span=>
-                #parent_path.#key = #rfgui::ui::IntoOptionalProp::into_optional_prop(#expr);
+                #parent_path.#key = #rfgui::ui::__rsx_prop_value(&#parent_path.#key, #expr);
             }
         }
         PropValueExpr::Macro(tokens) => quote_spanned! {key_span=>
-            #parent_path.#key = #rfgui::ui::IntoOptionalProp::into_optional_prop(#tokens);
+            #parent_path.#key = #rfgui::ui::__rsx_prop_value(&#parent_path.#key, #tokens);
         },
         PropValueExpr::Object(entries) => expand_object_literal(key, parent_path, entries),
         PropValueExpr::Invalid => quote! {},
@@ -1512,7 +1512,7 @@ fn expand_assignment_with_none_rewrite(
     }
     quote! {
         #parent_path.#key =
-            #rfgui::ui::IntoOptionalProp::into_optional_prop(#expr);
+            #rfgui::ui::__rsx_prop_value(&#parent_path.#key, #expr);
     }
 }
 
@@ -1570,7 +1570,7 @@ fn rewrite_conditional_assignment(
     }
     Some(quote! {
         #parent_path.#key =
-            #rfgui::ui::IntoOptionalProp::into_optional_prop(#expr);
+            #rfgui::ui::__rsx_prop_value(&#parent_path.#key, #expr);
     })
 }
 

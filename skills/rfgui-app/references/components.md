@@ -5,7 +5,7 @@
 | Component | Important props |
 | --- | --- |
 | `Button` | `on_click`, `variant`, `color`, `size`, `disabled`, `full_width`, `start_icon`, `end_icon`. The label is its child |
-| `IconButton` | `on_click`, `accessible_name`. The icon is its child |
+| `IconButton` | `on_click`, `accessible_name`, `tooltip`. The icon is its child |
 | `TextField` | `label` or `accessible_name`, `binding`, `placeholder`, `hint`, `error`, `max_length`, `on_change`, `on_submit` |
 | `NumberField::<T>` | `binding`, `min`, `max`, `step`, `label` |
 | `Checkbox`, `Switch` | `label`, and `binding` or `checked` with `on_change` |
@@ -17,7 +17,7 @@
 | `Dialog` | `open` as a binding, `title`, `actions`, `persistent` |
 | `Alert` | `severity`, `on_close`. The message is its child |
 | `Snackbar` | `open`, `message`, `auto_hide_duration`, `on_close` |
-| `Tooltip` | `Button` has a `tooltip` prop, which is simpler |
+| `Tooltip` | `placement`. `Button` and `IconButton` take one as `tooltip` and show it under the pointer: `tooltip={rsx! { <Tooltip>"Save"</Tooltip> }}`. Text wraps at 300 px |
 | `ProgressBar`, `Spinner` | `value` and `max`. Without a value the bar shows that something is going on |
 | `Table::<T>` | `rows` as `Rc<Vec<T>>`, `columns`, `height`, `sort`. Builds only the rows in view |
 | `VirtualList`, `DynamicVirtualList` | `item_count`, `row_height`, `height`, `row_key`, `render_row` |

@@ -99,7 +99,7 @@ fn Row(title: &str, selected: bool) -> RsxNode {
 }
 ```
 
-**A style value of the wrong type is reported for the whole `rsx!`**, as in ``expected `Option<Background>`, found `Option<Box<Color>>` ``. The type that it expects tells which property is meant. If there are several, move the value into a `let` with a type.
+**A style value of the wrong type** is reported where it is written, as in ``the trait `IntoOptionalProp<Background>` is not implemented for `Box<Color>` ``. The property takes the type in the angle brackets.
 
 `references/components.md` shows how to use colors of your own.
 
@@ -229,4 +229,5 @@ fn Popup() -> RsxNode {
 
 - The element with the `anchor` name has to come first in the tree.
 - `ClipMode::Viewport` lets it go beyond the containers around it.
+- Without a `width`, a positioned element is as wide as its content, also when its parent is narrower. Long text only wraps in one with a `max_width` or a `width`. A child with a width in percent needs one of them too.
 - Use `Tooltip`, `Dialog`, `Select` or `event.show_menu()` in `on_context_menu` before building a popup.

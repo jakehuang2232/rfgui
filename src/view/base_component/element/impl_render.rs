@@ -190,9 +190,7 @@ impl Element {
         );
 
         let sizes = self.resolve_layout_sizes(proposal);
-        let measure_w = if self.layout_width(&proposal) == SizeValue::Auto
-            && proposal.percent_base_width.is_some()
-        {
+        let measure_w = if self.layout_width(&proposal) == SizeValue::Auto {
             proposal.width.max(0.0)
         } else {
             sizes.axis_measure_constraint.width
@@ -310,9 +308,7 @@ impl Element {
         );
 
         let sizes = self.resolve_layout_sizes(proposal);
-        let measure_w = if self.layout_width(&proposal) == SizeValue::Auto
-            && proposal.percent_base_width.is_some()
-        {
+        let measure_w = if self.layout_width(&proposal) == SizeValue::Auto {
             proposal.width.max(0.0)
         } else {
             sizes.axis_measure_constraint.width

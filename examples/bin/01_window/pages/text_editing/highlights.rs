@@ -5,8 +5,7 @@ use crate::rfgui::style::{Cursor, Length, Padding, flex};
 use crate::rfgui::ui::{
     FocusRing, RsxNode, component, on_click, on_text_area_render, rsx, use_state,
 };
-use crate::rfgui::view::base_component::TextAreaRenderString;
-use crate::rfgui::view::{Text, TextArea};
+use crate::rfgui::view::{Text, TextArea, TextAreaRenderString};
 use crate::rfgui_components::use_theme;
 use std::ops::Range;
 

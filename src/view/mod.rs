@@ -38,6 +38,7 @@ pub mod viewport;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use base_component::{TextAreaProjection, TextAreaRenderString};
 pub use debug::DebugType;
 pub use fiber_work::{ApplyContext, PropApplyOutcome};
 pub use font_system::register_font_bytes;

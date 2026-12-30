@@ -17,10 +17,9 @@ use rfgui::ui::{
     NodeRef, PointerDownHandlerProp, Rect, RsxNode, ScrollEvent, ScrollIntoViewOptions,
     on_pointer_down, on_text_area_render, rsx,
 };
-use rfgui::view::base_component::TextAreaRenderString;
 use rfgui::view::node_arena::{NodeArena, NodeKey};
 use rfgui::view::viewport::PointerButton;
-use rfgui::view::{Element, Text, TextArea, Viewport};
+use rfgui::view::{Element, Text, TextArea, TextAreaRenderString, Viewport};
 
 #[path = "../../lib/rfgui-components/tests/retained_controls/gpu.rs"]
 mod gpu;

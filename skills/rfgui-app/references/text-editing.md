@@ -21,8 +21,7 @@ For one line of input, use `TextField` of `rfgui-components`. `TextArea` is for 
 use rfgui::style;
 use rfgui::style::{BorderRadius, Length, Padding};
 use rfgui::ui::{RsxNode, component, on_text_area_render, rsx, use_state};
-use rfgui::view::base_component::TextAreaRenderString;
-use rfgui::view::{Element, Text, TextArea};
+use rfgui::view::{Element, Text, TextArea, TextAreaRenderString};
 use rfgui_components::use_theme;
 
 /// The words of `text`, with the characters that each takes.

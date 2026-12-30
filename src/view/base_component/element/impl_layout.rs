@@ -139,8 +139,25 @@ impl Element {
         }
     }
 
+    /// The most `max_width` allows, which is never less than `min_width`.
+    fn max_width_limit(&self, proposal: &LayoutProposal) -> Option<f32> {
+        let resolve = |size| {
+            Self::resolve_size_constraint(
+                size,
+                proposal.percent_base_width,
+                proposal.viewport_width,
+                proposal.viewport_height,
+            )
+        };
+        let min_width = resolve(self.computed_style.min_width).unwrap_or(0.0);
+        resolve(self.computed_style.max_width).map(|max_width| max_width.max(min_width))
+    }
+
     fn width_is_known(&self, proposal: LayoutProposal) -> bool {
-        self.layout_width(&proposal) != SizeValue::Auto || proposal.percent_base_width.is_some()
+        self.layout_width(&proposal) != SizeValue::Auto
+            || (proposal.percent_base_width.is_some()
+                && (self.computed_style.position.mode() != PositionMode::Absolute
+                    || self.max_width_limit(&proposal).is_some()))
     }
 
     fn height_is_known(&self, proposal: LayoutProposal) -> bool {
