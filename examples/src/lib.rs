@@ -9,3 +9,17 @@ pub fn register_fonts() {
         rfgui::view::set_default_font_families("Noto Sans", "Noto Sans", "Noto Sans");
     }
 }
+
+/// Compiles the examples that coding agents read, and runs the one of testing
+/// an app.
+#[cfg(doctest)]
+mod agent_guide {
+    #[doc = include_str!("../../skills/rfgui-app/SKILL.md")]
+    mod skill {}
+    #[doc = include_str!("../../skills/rfgui-app/references/components.md")]
+    mod components {}
+    #[doc = include_str!("../../skills/rfgui-app/references/style.md")]
+    mod style {}
+    #[doc = include_str!("../../skills/rfgui-app/references/testing.md")]
+    mod testing {}
+}

@@ -2,6 +2,9 @@
 //! an RSX authoring model, and a frame-graph-driven renderer.
 //!
 //! The crate re-exports commonly used style and view APIs at the crate root.
+//!
+//! The package comes with guides in `guides/`, and with
+//! `skills/rfgui-app/SKILL.md`, which teaches coding agents to write apps.
 
 extern crate self as rfgui;
 

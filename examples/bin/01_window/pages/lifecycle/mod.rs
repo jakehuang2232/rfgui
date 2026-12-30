@@ -45,9 +45,11 @@ pub fn LifecyclePage() -> RsxNode {
             <Mounting />
         </Section>
         <Section title="Things to watch for">
-            <Note title="Turn a timeout off when it has fired">
+            <Note title="A timeout fires once">
                 <Paragraph>
-                    "An enabled timeout that has fired starts over with the next render. Let its function change the state that enabled it."
+                    "One that has fired stays quiet, however often its component renders. To use it again, turn it off and on. For something that repeats, there is "
+                    <Code text="use_interval" />
+                    "."
                 </Paragraph>
             </Note>
             <Note title="A new pace starts over">

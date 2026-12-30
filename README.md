@@ -269,6 +269,20 @@ fn main() {
 
 [`examples/bin/01_window/main.rs`](examples/bin/01_window/main.rs) is a complete app. To put a `Viewport` into a window of your own, read the [hosting guide](guides/embedding.md), which also lists the Cargo features for reduced builds.
 
+### With a coding agent
+
+[`skills/rfgui-app`](skills/rfgui-app/SKILL.md) teaches coding agents to write RFGUI apps: the rules of `rsx!`, state, layout and what differs from React and CSS, the component library, and tests without a window. The tests of this repository compile its examples.
+
+The folder is an [Agent Skill](https://agentskills.io). For an agent that does not load those, put this into the instructions of your app, such as its `AGENTS.md`:
+
+```markdown
+This app uses RFGUI. Before you write UI code, read `skills/rfgui-app/SKILL.md` in the
+folder of the `rfgui` package. This prints the folder:
+`cargo metadata --format-version 1 | grep -oE '"manifest_path":"[^"]*rfgui[^"]*"'`
+```
+
+The guide comes with the package, so the agent reads the one for the version your app uses. Versions up to `0.2.0-beta.1` do not have it yet.
+
 ## Component library
 
 `rfgui-components` builds on the core and adds a theme:
@@ -285,6 +299,7 @@ fn main() {
 
 | Topic | Guide |
 | --- | --- |
+| Writing apps, for coding agents | [skills/rfgui-app/SKILL.md](skills/rfgui-app/SKILL.md) |
 | Components, props, children and keys | [guides/components.md](guides/components.md) |
 | Custom layouts | [guides/custom-layouts.md](guides/custom-layouts.md) |
 | Custom paint and host elements | [guides/custom-retained-components.md](guides/custom-retained-components.md) |

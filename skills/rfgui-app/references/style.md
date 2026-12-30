@@ -1,0 +1,198 @@
+# Style values
+
+Everything here is in `rfgui::style`. A value in `style={{ ... }}` is any Rust expression of the right type, including `if`. All style properties are in the struct `ElementStylePropSchema` in `src/view/tags.rs`, and those of `Text` in `TextStylePropSchema`.
+
+```rust
+use rfgui::style::*;
+use rfgui::ui::{RsxNode, component, rsx};
+use rfgui::view::{Element, Text};
+
+#[component]
+fn EveryKindOfValue() -> RsxNode {
+    let gray = Color::rgb(200, 200, 200);
+    rsx! {
+        <Element style={{
+            // Lengths: px, percent, vw, vh, Zero and calc. The operators need
+            // `Operator` and are plus, subtract, multiply and divide.
+            width: Length::px(320.0),
+            max_width: Length::percent(100.0),
+            min_height: Length::vh(50.0),
+            height: Length::calc(Length::percent(100.0), Operator::subtract, Length::px(40.0)),
+
+            // Layout::flow() or Layout::flex(), then row or column. Only flow wraps.
+            layout: Layout::flow()
+                .row()
+                .wrap()
+                .align(Align::Center)
+                .justify_content(JustifyContent::SpaceBetween)
+                .cross_size(CrossSize::Stretch),
+            // How this element shares the room in a flex parent.
+            flex: flex().grow(1.0).shrink(0.0).basis(Length::px(200.0)),
+            gap: Length::px(8.0),
+            padding: Padding::uniform(Length::px(8.0)).x(Length::px(12.0)).top(Length::Zero),
+            scroll_direction: ScrollDirection::Vertical,
+
+            // A color or a gradient.
+            background: Gradient::linear(SideOrCorner::Bottom)
+                .stop(Color::hex("#3B82F6"), Some(Length::percent(0.0)))
+                .stop(Color::rgba(0, 0, 0, 128), Some(Length::percent(100.0))),
+            color: Color::rgb(255, 255, 255),
+            // Borders take a reference to the color.
+            border: Border::uniform(Length::px(1.0), &gray)
+                .bottom(Some(Length::px(2.0)), None),
+            border_radius: BorderRadius::uniform(Length::px(8.0)).top_left(Length::Zero),
+            box_shadow: vec![BoxShadow::new().color(Color::rgba(0, 0, 0, 60)).offset_y(2.0).blur(8.0)],
+            opacity: Opacity::new(0.9),
+
+            // Text inside inherits these.
+            font_size: 14.0,
+            line_height: 1.5,
+            font_weight: FontWeight::BOLD,
+            font_variant: FontVariant::new().italic().underline().letter_spacing(1.0),
+            text_wrap: TextWrap::NoWrap,
+
+            transform: Transform::new([
+                Translate::xy(Length::px(8.0), Length::Zero),
+                Rotate::z(Angle::deg(45.0)),
+                Scale::uniform(1.1),
+            ]),
+            cursor: Cursor::Pointer,
+            // There is only hover. Keep pressed, focused and selected in state.
+            hover: {
+                background: Color::transparent(),
+            },
+        }}>
+            // Only `Text` aligns, and only in a flow or flex container.
+            <Text style={{ text_align: TextAlign::Center }}>Text</Text>
+        </Element>
+    }
+}
+```
+
+## States and transitions
+
+```rust
+use rfgui::style::{
+    Border, BorderRadius, BoxShadow, Color, Cursor, FontWeight, Layout, Length, Padding,
+    Transition, TransitionProperty,
+};
+use rfgui::ui::{RsxNode, component, rsx, use_state};
+use rfgui::view::{Element, Text};
+
+#[component]
+fn Card(title: &str) -> RsxNode {
+    let selected = use_state(|| false);
+    let is_selected = selected.get();
+    let accent = Color::rgb(59, 130, 246);
+    rsx! {
+        <Element
+            style={{
+                width: Length::px(240.0),
+                layout: Layout::flow().column(),
+                gap: Length::px(4.0),
+                padding: Padding::uniform(Length::px(12.0)),
+                background: Color::rgb(255, 255, 255),
+                // Always there, so that nothing moves when it gets a color.
+                border: Border::uniform(
+                    Length::px(2.0),
+                    &if is_selected { accent } else { Color::transparent() },
+                ),
+                border_radius: BorderRadius::uniform(Length::px(10.0)),
+                box_shadow: vec![BoxShadow::new().color(Color::rgba(0, 0, 0, 40)).offset_y(2.0).blur(8.0)],
+                cursor: Cursor::Pointer,
+                hover: {
+                    background: Color::rgb(240, 246, 255),
+                },
+                transition: [
+                    Transition::new(TransitionProperty::BackgroundColor, 150).ease_in_out(),
+                    Transition::new(TransitionProperty::BorderColor, 150).ease_in_out(),
+                ],
+            }}
+            on_click={move |_| selected.update(|selected| *selected = !*selected)}
+        >
+            <Text style={{ font_weight: FontWeight::BOLD }}>{title}</Text>
+        </Element>
+    }
+}
+```
+
+- A transition needs a value that changes. An element that is new is there at once; use an animation to let it appear.
+- Font sizes, line heights and gradients have no transition.
+- Move and resize with `transform`, and fade with `opacity`. Those are cheap. Animating a width, a padding or a gap computes the layout again for each frame.
+- Do not animate with `use_interval`.
+
+## Animations
+
+```rust
+use rfgui::style::{Animation, Animator, Keyframe, Length, Opacity, Transform, Translate};
+use rfgui::ui::{RsxNode, component, rsx, use_platform};
+use rfgui::{style, view::Element};
+
+/// Fades in and moves up as it appears, unless the user prefers less motion.
+#[component]
+fn Appearing(children: Vec<RsxNode>) -> RsxNode {
+    let animator = (!use_platform().reduce_motion).then(|| {
+        Animator::new([Animation::new([
+            Keyframe::new(0.0, style! {
+                opacity: Opacity::new(0.0),
+                transform: Transform::new([Translate::xy(Length::Zero, Length::px(12.0))]),
+            }),
+            Keyframe::new(1.0, style! {
+                opacity: Opacity::new(1.0),
+                transform: Transform::new([Translate::xy(Length::Zero, Length::Zero)]),
+            }),
+        ])])
+        .duration(200)
+        .ease_out()
+    });
+    rsx! { <Element style={{ animator: animator }}>{children}</Element> }
+}
+```
+
+An animation starts when the element appears. Rendering again with an equal `Animator` does not restart it, and a different one does. An animation without a duration shows nothing. `.repeat(Repeat::Infinite)` keeps the window drawing, so remove the element when it is no longer needed.
+
+## Positioning
+
+`Position::absolute()` places an element against its parent, or against an element with a name. It takes no room from its siblings.
+
+```rust
+use rfgui::style::{
+    ClipMode, Collision, CollisionBoundary, Color, Length, Operator, Padding, Position,
+};
+use rfgui::ui::{RsxNode, component, rsx, use_state};
+use rfgui::view::{Element, Text};
+
+#[component]
+fn Popup() -> RsxNode {
+    let open = use_state(|| false);
+    let popup = open.get().then(|| {
+        rsx! {
+            <Element style={{
+                position: Position::absolute()
+                    .anchor("popup-owner")
+                    .left(Length::Zero)
+                    .top(Length::calc(Length::percent(100.0), Operator::plus, Length::px(4.0)))
+                    .collision(Collision::FlipFit, CollisionBoundary::Viewport)
+                    .clip(ClipMode::Viewport),
+                padding: Padding::uniform(Length::px(8.0)),
+                background: Color::rgb(30, 41, 59),
+                color: Color::rgb(255, 255, 255),
+            }}>
+                <Text>Details</Text>
+            </Element>
+        }
+    });
+    rsx! {
+        <Element>
+            <Element anchor="popup-owner" on_click={move |_| open.update(|open| *open = !*open)}>
+                <Text>Show details</Text>
+            </Element>
+            {popup}
+        </Element>
+    }
+}
+```
+
+- The element with the `anchor` name has to come first in the tree.
+- `ClipMode::Viewport` lets it go beyond the containers around it.
+- Use `Tooltip`, `Dialog`, `Select` or `event.show_menu()` in `on_context_menu` before building a popup.
