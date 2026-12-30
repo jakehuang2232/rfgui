@@ -11,7 +11,7 @@ fn incremental_commit_applies_style_update_preserves_node_key() {
         <HostElement style={{ width: Length::px(120.0), height: Length::px(40.0), opacity: 0.5 }} />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -66,7 +66,7 @@ fn incremental_commit_replace_style_drops_absent_declaration() {
         }} />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&with_bg).expect("cold render");
@@ -126,7 +126,7 @@ fn incremental_commit_removes_style_prop_resets_authored_style() {
     };
     let without_style = host_el();
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&with_style).expect("cold render");
@@ -213,7 +213,7 @@ fn incremental_commit_reset_element_style_restores_inherited_text_base() {
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");

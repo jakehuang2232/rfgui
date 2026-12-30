@@ -87,7 +87,7 @@ impl Viewport {
                 target_key,
                 x,
                 y,
-                sample.timestamp.unwrap_or_else(crate::time::Instant::now),
+                sample.timestamp.unwrap_or_else(|| self.runtime.now()),
             )
         });
         let event = PointerDownEvent {
@@ -400,7 +400,7 @@ impl Viewport {
         if !is_valid_click {
             return false;
         }
-        let now = sample.timestamp.unwrap_or_else(crate::time::Instant::now);
+        let now = sample.timestamp.unwrap_or_else(|| self.runtime.now());
         let click_count = pending_click.count;
         if !matches!(button, PointerButton::Right) {
             self.input_state.last_click = Some(crate::view::viewport::input::LastClick {
@@ -502,7 +502,7 @@ impl Viewport {
             delta_y,
             delta_mode,
             phase,
-            timestamp: Instant::now(),
+            timestamp: self.runtime.now(),
         })
     }
 
@@ -1964,7 +1964,7 @@ pub(super) fn pointer_data_for_sample(
         pointer_id: sample.id,
         pointer_type: sample.kind,
         pressure: sample.pressure,
-        timestamp: sample.timestamp.unwrap_or_else(crate::time::Instant::now),
+        timestamp: sample.timestamp.unwrap_or_else(crate::ui::now),
     }
 }
 

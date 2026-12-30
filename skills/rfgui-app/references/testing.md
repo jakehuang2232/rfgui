@@ -4,12 +4,16 @@ The helpers below find things by role and name, act on them and render the next 
 
 ```rust
 use rfgui::app::{App, AppContext};
-use rfgui::platform::{PlatformInputType, PlatformTextInput};
+use rfgui::platform::{
+    Modifiers, PlatformInputType, PlatformPointerButton, PlatformPointerEvent,
+    PlatformPointerEventKind, PlatformTextInput, PlatformWheelEvent, WheelDeltaMode, WheelPhase,
+};
 use rfgui::ui::{AriaRole, RsxNode, component, rsx, use_state};
 use rfgui::view::viewport::{SemanticAction, SemanticNode};
 use rfgui::view::{Element, Text, Viewport};
 use rfgui_components::{Button, Dialog, Select, TextField};
 use std::rc::Rc;
+use std::time::Duration;
 
 fn label(size: &String, _index: usize) -> String {
     size.clone()
@@ -65,6 +69,7 @@ impl App for OrderApp {
 
 fn open(app: impl App + 'static) -> Viewport {
     let mut view = Viewport::new();
+    view.set_size(800, 600);
     view.set_app(Box::new(app));
     view.render_frame();
     view
@@ -107,6 +112,43 @@ fn choose(view: &mut Viewport, select: &str, option: &str) {
     act(view, AriaRole::Option, option, SemanticAction::Activate);
 }
 
+/// Clicks at a place in logical pixels, such as the middle of the `bounds` of a
+/// node. Finds what is on top there, as a mouse does.
+fn click(view: &mut Viewport, x: f32, y: f32) {
+    use PlatformPointerEventKind::{Click, Down, Move, Up};
+    let left = PlatformPointerButton::Left;
+    for kind in [Move { x, y }, Down(left), Up(left), Click(left)] {
+        view.dispatch_platform_pointer_event(&PlatformPointerEvent::mouse(kind));
+    }
+    view.render_frame();
+}
+
+/// Scrolls down what is at this place.
+fn scroll(view: &mut Viewport, position: (f32, f32), pixels: f32) {
+    let event = PlatformWheelEvent {
+        delta_x: 0.0,
+        delta_y: pixels,
+        position,
+        modifiers: Modifiers::default(),
+        delta_mode: WheelDeltaMode::Pixel,
+        phase: WheelPhase::Changed,
+        timestamp: view.now(),
+    };
+    view.dispatch_platform_wheel_event(&event);
+    view.render_frame();
+}
+
+/// Lets animations end, then draws the app into a file in the folder that
+/// `PICTURES` names. Does nothing without that.
+fn save(view: &mut Viewport, name: &str) {
+    let Some(folder) = std::env::var_os("PICTURES") else {
+        return;
+    };
+    view.advance(Duration::from_secs(1));
+    let file = std::path::Path::new(&folder).join(name);
+    std::fs::write(file, view.picture().unwrap().to_png()).unwrap();
+}
+
 // In a project, this is a `#[test]`.
 fn main() {
     let mut view = open(OrderApp);
@@ -114,6 +156,8 @@ fn main() {
     assert_eq!(field.properties.description.as_deref(), Some("Enter a name"));
     press(&mut view, "Order");
     assert!(find(&view, AriaRole::Dialog, "Send the order?").is_none());
+    let button = find(&view, AriaRole::Button, "Order").unwrap();
+    assert!(button.bounds.x + button.bounds.width <= 800.0);
 
     type_into(&mut view, "Name", "Ada");
     choose(&mut view, "Size", "Large");
@@ -121,8 +165,11 @@ fn main() {
     assert!(find(&view, AriaRole::Dialog, "Send the order?").is_some());
     assert!(find(&view, AriaRole::StaticText, "Large for Ada").is_some());
 
-    press(&mut view, "Send");
+    let send = find(&view, AriaRole::Button, "Send").unwrap().bounds;
+    click(&mut view, send.x + send.width / 2.0, send.y + send.height / 2.0);
     assert!(find(&view, AriaRole::StaticText, "Sent").is_some());
+    scroll(&mut view, (400.0, 300.0), 100.0);
+    save(&mut view, "sent.png");
 }
 ```
 
@@ -136,10 +183,23 @@ fn main() {
 | An `Element` | None | Only with `semantics={Semantics::new(AriaRole::ListItem).label(...)}`. Give rows one to find them |
 
 - A press on a control that is disabled is refused, and `act` fails.
-- An animation or a `use_timeout` goes by the real time. Results of `ui_channel` arrive with a later `render_frame`. Render in a loop with a short sleep and a deadline until the text is there.
+- `bounds` are in logical pixels from the top left of the window. `press` reaches a button wherever it is. `click` also notices if something covers it.
+- Results of `ui_channel` arrive with a later `render_frame`. Render in a loop with a short sleep and a deadline until the text is there.
 - `Viewport::new()` has no file dialogs. Test the function that does the work by itself. To test the way there as well, write a `Platform` whose `show_file_dialog` keeps the reply, and pass it to `Viewport::with_platform`; `src/platform/PLATFORM.md` has a minimal one. `RecordingPlatform` and the feature `renderer-test-support` are for the tests of RFGUI itself.
 
-There is no layout: `bounds` mean nothing, and a virtual list does not know which rows are in view.
+## Time
+
+`view.advance(duration)` lets time pass at once: animations move on, and `use_timeout` and `use_interval` fire. From the first call on, the time of that viewport stands still in between. `view.now()` is that time, for the timestamps of wheel and touch events. `advance` waits for images that are loading, but not for threads of the app.
+
+## Pictures
+
+`view.picture()` draws what the app shows now, in the size of `set_size`. For sharper text, call `set_scale_factor(2.0)` and `set_size` with twice the pixels.
+
+- A test should not need it to pass, as not every machine has a GPU. The example saves one only for `PICTURES=/path/to/folder cargo test`.
+- Something that fades in is not to be seen yet in the frame that adds it. Call `advance` first.
+- Fonts and edges differ between systems, so do not compare pictures pixel by pixel with saved ones.
+- The clipboard, the shortcuts and light or dark come from the platform, and `Viewport::new()` has one that is the same everywhere. A hint such as "Ctrl+K" can say something else in the real window.
+- Look at several states: empty, full, an error, a dialog, a narrow window, light and dark.
 
 ## Looking at the running app
 

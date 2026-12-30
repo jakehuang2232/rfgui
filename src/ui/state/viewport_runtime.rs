@@ -154,6 +154,11 @@ pub(crate) fn drain_actions() -> Vec<crate::ui::ViewportAction> {
     active().actions.take()
 }
 
+/// The time in the running viewport.
+pub(crate) fn now() -> Instant {
+    active().now()
+}
+
 pub(super) fn active() -> Rc<RuntimeData> {
     ACTIVE.with(|slot| slot.borrow().clone())
 }
@@ -170,6 +175,10 @@ impl Drop for RuntimeScope {
 }
 
 impl RuntimeData {
+    fn now(&self) -> Instant {
+        self.stopped_clock.get().unwrap_or_else(Instant::now)
+    }
+
     fn host_state(self: &Rc<Self>) -> &crate::ui::HostState {
         // It belongs to the runtime that is active when it is made.
         self.host.get_or_init(|| {
@@ -228,6 +237,27 @@ impl ViewportRuntime {
 
     pub(crate) fn timer(&self, callback: impl FnMut() + 'static) -> crate::time::timers::Timer {
         self.0.timers.register(callback)
+    }
+
+    pub(crate) fn now(&self) -> Instant {
+        self.0.now()
+    }
+
+    /// Sets the time, which then stands still.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stop_clock_at(&self, now: Instant) {
+        self.0.stopped_clock.set(Some(now));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn next_timer(&self) -> Option<Instant> {
+        self.0.timers.next_deadline()
+    }
+
+    /// Whether changed state waits for a frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wants_frame(&self) -> bool {
+        self.0.wake_requested.get()
     }
 
     pub(crate) fn take_window_commands(&self) -> Vec<crate::platform::WindowCommand> {
@@ -305,6 +335,8 @@ macro_rules! runtime_fields {
             asset_loader: crate::platform::AssetLoader,
             pub(super) closed: Cell<bool>,
             pub(super) timers: Timers,
+            /// The time, once the viewport no longer goes by the real one.
+            pub(super) stopped_clock: Cell<Option<Instant>>,
             pub(super) mailbox: Arc<super::channel::Mailbox>,
             pub(super) receivers: super::channel::Receivers,
             pub(super) next_channel: Cell<u64>,

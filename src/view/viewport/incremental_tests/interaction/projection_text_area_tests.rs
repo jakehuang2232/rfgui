@@ -50,7 +50,7 @@ fn projection_text_area_auto_wrap_toggle_keeps_all_rows_visible() {
         }
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     // The reported screenshot is @2x; its logical viewport is 557x345.
     viewport.set_size(557, 345);
     viewport

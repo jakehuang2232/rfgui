@@ -32,7 +32,7 @@ fn inline_ifc_owned_nodes_do_not_keep_placement_dirty() {
         }}>{paragraphs}</HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(400, 600);
     viewport.render_rsx(&tree).expect("render tree");
     run_layout_for_test(&mut viewport, 400.0, 600.0);
@@ -143,14 +143,14 @@ fn inline_ifc_pure_move_shift_matches_full_apply() {
     }
 
     // Shift path: layout at origin, then move to (7, 11).
-    let mut moved = Viewport::new();
+    let mut moved = Viewport::without_frames_for_test();
     moved.set_size(400, 300);
     moved.render_rsx(&tree()).expect("render moved tree");
     run_layout_for_test(&mut moved, 400.0, 300.0);
     place_at(&mut moved, 7.0, 11.0);
 
     // Full-apply reference: fresh tree placed directly at (7, 11).
-    let mut reference = Viewport::new();
+    let mut reference = Viewport::without_frames_for_test();
     reference.set_size(400, 300);
     reference
         .render_rsx(&tree())
@@ -180,7 +180,7 @@ fn inline_ifc_owned_text_computes_carets_of_every_line_when_asked() {
             </HostElement>
         </HostElement>
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(400, 600);
     viewport.render_rsx(&tree).expect("render tree");
     run_layout_for_test(&mut viewport, 400.0, 600.0);

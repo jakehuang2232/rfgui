@@ -60,7 +60,7 @@ fn incremental_commit_applies_fragment_insert_child_creates_many() {
     // Seed: empty parent. NEW rsx mirror has the same parent +
     // a Fragment child (which itself holds N children) at index 0.
     let seed = host_el();
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&seed).expect("cold render");
     let parent_key = viewport.scene.ui_root_keys[0];
@@ -113,7 +113,7 @@ fn incremental_commit_replace_node_with_fragment_expands_to_n_descriptors() {
 
     // Seed: parent with two children, snapshot keys.
     let seed = host_el().with_child(host_el()).with_child(host_el());
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&seed).expect("cold render");
     let parent_key = viewport.scene.ui_root_keys[0];
@@ -171,7 +171,7 @@ fn incremental_commit_replace_node_with_empty_fragment_deletes_only_target() {
     hidden.set_identity(conditional_identity);
     let second = host_el().with_child(hidden).with_child(host_el());
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&first).expect("cold render");
     let parent_key = viewport.scene.ui_root_keys[0];
@@ -206,7 +206,7 @@ fn incremental_empty_fragment_unmount_cleans_effect_and_remounts_fresh_state() {
     CONDITIONAL_UNMOUNT_OBSERVED_STATE.with(|observed| observed.borrow_mut().clear());
     CONDITIONAL_UNMOUNT_STATE.with(|captured| *captured.borrow_mut() = None);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     let shown = conditional_unmount_lifecycle_tree(true);
@@ -275,7 +275,7 @@ fn incremental_commit_fragment_at_root_preserves_all_root_keys_across_identical_
         single_element(300.0),
     ]);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&tree).expect("cold render");
@@ -303,7 +303,7 @@ fn incremental_commit_fragment_at_root_style_update_on_one_child_preserves_all_k
         single_element(300.0),
     ]);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -329,7 +329,7 @@ fn incremental_commit_fragment_at_root_arity_change_replaces_all_roots() {
         single_element(300.0),
     ]);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -350,7 +350,7 @@ fn incremental_commit_element_root_to_fragment_root_swaps_via_replace_all_roots(
     let first = single_element(100.0);
     let second = RsxNode::fragment(vec![single_element(150.0), single_element(250.0)]);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -435,7 +435,7 @@ fn keyed_sibling_swapping_with_an_empty_fragment_keeps_every_node() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&tree(0, None, 10.0))
@@ -494,7 +494,7 @@ fn keyed_siblings_reorder_after_a_fragment_that_grows() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&tree(&[10, 11], [1, 2]))
@@ -536,7 +536,7 @@ fn inserted_children_match_a_cold_build_around_the_kept_ones() {
             .collect()
     }
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&list([1, 4].into_iter()))
@@ -547,7 +547,7 @@ fn inserted_children_match_a_cold_build_around_the_kept_ones() {
     viewport
         .render_rsx(&list(0..9))
         .expect("incremental render");
-    let mut cold = Viewport::new();
+    let mut cold = Viewport::without_frames_for_test();
     cold.render_rsx(&list(0..9)).expect("cold render");
 
     assert_eq!(viewport.scene.ui_root_keys, [parent]);

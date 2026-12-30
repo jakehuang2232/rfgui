@@ -10,15 +10,14 @@ impl Viewport {
         if frame.view.is_some() {
             return true;
         }
-        #[cfg(any(test, feature = "renderer-test-support"))]
         if self.gpu.surface.is_none() {
             return self.acquire_offscreen_surface();
         }
         let started = Instant::now();
         phase!(self.frame.phase_observer, "acquire");
         let texture = (|| {
+            self.gpu.device.as_ref()?;
             let surface = self.gpu.surface.as_ref()?;
-            let device = self.gpu.device.as_ref()?;
             #[cfg(any(test, feature = "renderer-test-support"))]
             {
                 self.frame.completion_counts.acquires += 1;
@@ -31,12 +30,12 @@ impl Viewport {
                     Some(texture)
                 }
                 wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    surface.configure(device, &self.gpu.surface_config);
+                    self.gpu.configure_surface();
                     #[cfg(any(test, feature = "renderer-test-support"))]
                     {
                         self.frame.completion_counts.acquires += 1;
                     }
-                    match surface.get_current_texture() {
+                    match self.gpu.surface.as_ref()?.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
                         wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                             self.needs_reconfigure = true;
@@ -64,7 +63,6 @@ impl Viewport {
         true
     }
 
-    #[cfg(any(test, feature = "renderer-test-support"))]
     fn acquire_offscreen_surface(&mut self) -> bool {
         #[cfg(feature = "renderer-test-support")]
         if std::mem::take(&mut self.frame.fail_next_surface_acquisition) {
@@ -80,15 +78,11 @@ impl Viewport {
             depth_or_array_layers: 1,
         };
         let format = self.gpu.surface_config.format;
-        #[cfg(feature = "renderer-test-support")]
-        let returned = self.frame.returned_offscreen_texture.take();
-        #[cfg(not(feature = "renderer-test-support"))]
-        let returned = None::<wgpu::Texture>;
-        let texture = returned
+        let texture = (self.frame.offscreen_texture.take())
             .filter(|texture| texture.size() == size && texture.format() == format)
             .unwrap_or_else(|| {
                 device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("rfgui native pixel parity output"),
+                    label: Some("Offscreen output"),
                     size,
                     mip_level_count: 1,
                     sample_count: 1,
@@ -99,9 +93,15 @@ impl Viewport {
                     texture_binding_view_dimension: None,
                 })
             });
+        if self.frame.draws_picture {
+            self.frame.offscreen_texture = Some(texture.clone());
+        }
         let frame = self.frame.frame_state.as_mut().expect("active frame");
         frame.view = Some(texture.create_view(&wgpu::TextureViewDescriptor::default()));
-        frame.offscreen_texture = Some(texture.clone());
+        #[cfg(any(test, feature = "renderer-test-support"))]
+        {
+            frame.offscreen_texture = Some(texture.clone());
+        }
         #[cfg(feature = "renderer-test-support")]
         self.note_offscreen_acquisition(texture);
         true

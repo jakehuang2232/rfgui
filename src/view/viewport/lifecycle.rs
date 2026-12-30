@@ -1,4 +1,5 @@
 use super::graphics::{EarlyGraphics, GpuMemory, Graphics};
+use super::visuals::{CompositionVisuals, HeldSurfaces};
 use super::*;
 use crate::ui::DragPayload;
 use crate::view::render_pass::render_target::MEMORYLESS_USAGES;
@@ -26,6 +27,15 @@ impl Viewport {
     /// starting already.
     pub fn use_early_graphics(&mut self, early: EarlyGraphics) {
         self.gpu.early = Some(early);
+    }
+
+    /// Have the next [`attach`](Self::attach) draw to these visuals of the
+    /// window, so that nothing flashes when its size changes. For a window for
+    /// which [`uses_direct_composition`](crate::host::uses_direct_composition)
+    /// is true. Without them, or if they fail, the graphics API makes one
+    /// visual itself.
+    pub fn use_composition_visuals(&mut self, visuals: Box<dyn CompositionVisuals>) {
+        self.gpu.visuals = Some(visuals);
     }
 
     /// Whether the next [`attach`](Self::attach) has early graphics. Until
@@ -68,7 +78,9 @@ impl Viewport {
     /// The scene, application, scale and logical focus survive reattachment.
     pub fn detach_surface(&mut self) {
         self.gpu.surface = None;
+        self.gpu.held_surfaces = None;
         self.gpu.window = None;
+        self.frame.offscreen_texture = None;
         if self.gpu.device.is_some() {
             self.release_render_resource_caches();
         }
@@ -259,7 +271,8 @@ impl Viewport {
             return;
         };
         let early = self.gpu.early.take();
-        let opened = Graphics::open(surface_target, self.gpu.settings, early);
+        let mut visuals = self.gpu.visuals.take();
+        let opened = Graphics::open(surface_target, self.gpu.settings, early, &mut visuals);
         let (surface, graphics) = match opened.await {
             Ok(opened) => opened,
             Err(error) => {
@@ -302,16 +315,24 @@ impl Viewport {
         } else {
             vec![storage_format, target_format]
         };
+        self.take_pending_size();
+        surface.configure(&graphics.device, &self.gpu.surface_config);
+        self.gpu.surface = Some(surface);
+        self.gpu.held_surfaces = visuals.map(HeldSurfaces::new);
+        self.use_graphics(graphics);
+    }
+
+    pub(super) fn take_pending_size(&mut self) {
         if let Some((width, height)) = self.pending_size.take() {
             self.gpu.surface_config.width = width;
             self.gpu.surface_config.height = height;
         }
+    }
 
+    /// Draws with this device from now on, in the format and size set before.
+    pub(super) fn use_graphics(&mut self, graphics: Graphics) {
         self.gpu.errors.receive(graphics.reports);
-        surface.configure(&graphics.device, &self.gpu.surface_config);
-
         self.gpu.instance = Some(graphics.instance);
-        self.gpu.surface = Some(surface);
         self.gpu.device = Some(graphics.device);
         self.gpu.queue = Some(graphics.queue);
         self.frame.render_required = true;
@@ -367,19 +388,11 @@ impl Viewport {
         if !self.needs_reconfigure {
             return true;
         }
-        if let Some((width, height)) = self.pending_size.take() {
-            self.gpu.surface_config.width = width;
-            self.gpu.surface_config.height = height;
+        self.take_pending_size();
+        if self.gpu.device.is_none() {
+            return false;
         }
-        let surface = match &self.gpu.surface {
-            Some(surface) => surface,
-            None => return false,
-        };
-        let device = match &self.gpu.device {
-            Some(device) => device,
-            None => return false,
-        };
-        surface.configure(device, &self.gpu.surface_config);
+        self.gpu.configure_surface();
         self.finish_surface_reconfigure();
         true
     }

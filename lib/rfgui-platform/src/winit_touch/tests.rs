@@ -158,7 +158,6 @@ fn both_touches_reach_the_same_host_with_logical_positions_and_separate_capture(
                 sink.borrow_mut().push((e.sample.id.pointer_id,e.is_primary,e.sample.phase,e.sample.position));
             }}/>
     }).unwrap();
-    host.view.layout_for_test();
     host.send(Started, 11, 10.);
     host.send(Started, 22, 90.);
     host.send(Moved, 22, 260.);
@@ -194,7 +193,6 @@ fn host_batch_timestamps_reach_contacts_unchanged() {
                 on_contact={move |e:&mut ContactEvent|sink.borrow_mut().push(e.sample.timestamp)}/>
         })
         .unwrap();
-    host.view.layout_for_test();
     let start = Instant::now();
     let batch = start + Duration::from_millis(32);
     let end = batch + Duration::from_millis(3);

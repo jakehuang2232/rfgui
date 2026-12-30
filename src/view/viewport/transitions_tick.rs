@@ -680,7 +680,7 @@ impl Viewport {
                 .animation_plugin
                 .prune_targets(&live_node_ids);
         }
-        let now = Instant::now();
+        let now = self.runtime.now();
         let epoch = self.transitions.transition_epoch.get_or_insert(now);
         let frame = TransitionFrame {
             dt_seconds: 0.0,

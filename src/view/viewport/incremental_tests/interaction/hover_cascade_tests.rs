@@ -32,7 +32,7 @@ fn hover_inherited_fields_pass_down_while_hovered() {
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 200);
     viewport.render_rsx(&tree).expect("render");
     run_layout_for_test(&mut viewport, 300.0, 200.0);
@@ -92,7 +92,7 @@ fn text_area_style_removal_falls_back_to_inherited_values() {
         }
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&tree(true)).expect("cold render");
     let root = viewport.scene.ui_root_keys[0];

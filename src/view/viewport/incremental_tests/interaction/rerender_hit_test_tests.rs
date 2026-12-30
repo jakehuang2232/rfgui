@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn drag_drop_retargets_after_drag_over_rerender() {
     let dropped = global_state(|| Vec::<String>::new());
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(200, 120);
 
     viewport
@@ -41,7 +41,7 @@ fn drag_drop_retargets_after_drag_over_rerender() {
 
 #[test]
 fn retained_window_accordion_button_false_to_true_hit_tests_without_scroll() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(460, 380);
     viewport
         .render_rsx(&retained_window_accordion_button_tree())
@@ -115,7 +115,7 @@ fn retained_window_accordion_button_rerender_false_to_true_hit_tests_without_scr
     let collapsed = retained_window_accordion_button_tree_with_expanded(false);
     let expanded = retained_window_accordion_button_tree_with_expanded(true);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(460, 380);
     viewport.set_use_incremental_commit(true);
     viewport
@@ -190,7 +190,7 @@ fn component_test_button_section_rerender_false_to_true_hit_tests_without_scroll
     let collapsed = retained_component_test_button_section_tree_with_expanded(false);
     let expanded = retained_component_test_button_section_tree_with_expanded(true);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(460, 380);
     viewport.set_use_incremental_commit(true);
     viewport

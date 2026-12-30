@@ -467,6 +467,7 @@ The methods above are all an app needs to embed a Viewport. A host that opens wi
 | `Windows` | All windows of the app. Runs the timers and draws, asks before quitting, and closes windows together with those that belong to them |
 | `EarlyGraphics` | Optional. Starts the graphics API in the background as soon as the program starts. `Viewport::use_early_graphics` hands it to the first Viewport before `attach`. It has to be told the same as `Viewport::set_transparent` and `Viewport::set_gpu_memory`. `attach` starts the API itself if there is nothing to use |
 | `uses_direct_composition` | Whether a transparent window on Windows needs `WS_EX_NOREDIRECTIONBITMAP` when it is created. Without that, the title bar that Windows draws shows through |
+| `CompositionVisuals` | Optional, for such a window. Makes DirectComposition visuals and swaps the one that the window shows. `Viewport::use_composition_visuals` takes it before every `attach`. Each new size is then drawn unseen and swapped in once its picture is complete. Without it, what is behind the window flashes while its size changes |
 
 ```rust,ignore
 // When a window opens. The callbacks of the native window get a clone of `host`.

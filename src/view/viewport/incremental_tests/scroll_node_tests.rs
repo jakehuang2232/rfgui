@@ -102,7 +102,7 @@ const LONG: List = List {
 
 /// The list after a scroll to its end began `frames` frames ago.
 fn scrolled_list(frames: u32) -> Stage {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(200, 200);
     let mut stage = Stage {
         viewport,

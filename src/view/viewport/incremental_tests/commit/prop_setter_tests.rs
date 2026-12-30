@@ -19,7 +19,7 @@ fn incremental_commit_applies_anchor_change_preserves_node_key() {
         />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&first).expect("cold render");
     let original_key = viewport.scene.ui_root_keys[0];
@@ -48,7 +48,7 @@ fn incremental_commit_removes_anchor_prop_clears_anchor_name() {
         <HostElement style={{ width: Length::px(120.0), height: Length::px(40.0) }} />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&with_anchor).expect("cold render");
     let original_key = viewport.scene.ui_root_keys[0];
@@ -70,7 +70,7 @@ fn incremental_commit_applies_padding_change_via_setter() {
     use crate::view::fiber_work::{apply_fiber_works, patch_to_fiber_work};
 
     let seed = single_element(120.0);
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&seed).expect("cold render");
     let key = viewport.scene.ui_root_keys[0];
@@ -217,12 +217,12 @@ fn zero_text_area_max_length_allows_no_characters() {
         );
     };
 
-    let mut built = Viewport::new();
+    let mut built = Viewport::without_frames_for_test();
     built.set_use_incremental_commit(true);
     built.render_rsx(&scene(0)).expect("cold render");
     assert_empty(&built, "first build");
 
-    let mut updated = Viewport::new();
+    let mut updated = Viewport::without_frames_for_test();
     updated.set_use_incremental_commit(true);
     updated.render_rsx(&scene(5)).expect("cold render");
     let root = updated.scene.ui_root_keys[0];

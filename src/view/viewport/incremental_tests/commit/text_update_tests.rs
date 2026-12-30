@@ -9,7 +9,7 @@ fn incremental_commit_applies_set_text_preserves_node_key() {
     let first = rsx! { <HostText>"hello"</HostText> };
     let second = rsx! { <HostText>"world"</HostText> };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -59,7 +59,7 @@ fn incremental_commit_text_style_color_change_preserves_node_key() {
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -102,7 +102,7 @@ fn incremental_commit_text_style_drops_fields_back_to_inherited_or_default() {
         }
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&tree(true)).expect("cold render");
     let parent_key = viewport.scene.ui_root_keys[0];
@@ -142,7 +142,7 @@ fn incremental_commit_text_style_prop_removed_preserves_node_key() {
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -175,7 +175,7 @@ fn incremental_commit_fragment_at_root_set_text_on_second_root_child() {
     let first = tree("hello");
     let second = tree("world");
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");

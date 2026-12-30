@@ -13,6 +13,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Signal {
     frame: AtomicU64,
+    /// The last frame that found something still loading.
+    loading_in: AtomicU64,
     pending: AtomicU8,
     wake: Mutex<Option<Wake>>,
 }
@@ -65,6 +67,13 @@ impl ResourceRedraw {
         self.0.pending.load(Ordering::Acquire) & DIRTY != 0
     }
 
+    /// Whether the last frame waits for a resource.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn loading(&self) -> bool {
+        let frame = self.0.frame.load(Ordering::Acquire);
+        self.0.loading_in.load(Ordering::Acquire) == frame && frame != 0
+    }
+
     pub(super) fn take_request(&self) -> bool {
         self.0.pending.fetch_and(!REQUEST, Ordering::AcqRel) & REQUEST != 0
     }
@@ -91,6 +100,7 @@ impl Readers {
             };
             let weak = Arc::downgrade(signal);
             let frame = signal.frame.load(Ordering::Acquire);
+            signal.loading_in.store(frame, Ordering::Release);
             self.0.retain(|(owner, _)| owner.strong_count() != 0);
             if let Some((_, seen)) = self.0.iter_mut().find(|(owner, _)| owner.ptr_eq(&weak)) {
                 *seen = frame;

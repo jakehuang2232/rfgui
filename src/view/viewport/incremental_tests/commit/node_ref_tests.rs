@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 fn rendered(tree: &RsxNode) -> Viewport {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(tree).expect("render");
     viewport

@@ -9,6 +9,7 @@ use super::keyboard::Keyboard;
 use super::pointer::Pointer;
 use super::screens::{self, BASE_DPI, area};
 use super::settings;
+use super::visuals::Visuals;
 use crate::edges::{self, Edge};
 use crate::screen_plane::Plane;
 use raw_window_handle::{
@@ -1087,6 +1088,11 @@ impl NativeWindow {
 
     pub(super) fn surface(&self) -> WindowSurface {
         WindowSurface(self.window.0 as isize)
+    }
+
+    /// If DirectComposition shows what the viewport draws.
+    pub(super) fn visuals(&self) -> Option<Visuals> {
+        (self.look.get().composed).then(|| Visuals::new(self.window))
     }
 }
 

@@ -19,7 +19,6 @@ impl App for Scene {
 fn mount(view: &mut Viewport, scene: impl Fn() -> RsxNode + 'static) {
     view.set_app(Box::new(Scene(Box::new(scene))));
     view.render_frame();
-    view.layout_for_test();
 }
 
 fn viewport() -> Viewport {

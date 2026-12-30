@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn cursor_resolves_pointer_from_hovered_text_child_ancestor() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(160, 40);
     viewport
         .render_rsx(&pointer_cursor_with_text_child_tree())
@@ -38,7 +38,7 @@ fn cursor_resolves_pointer_from_hovered_text_child_ancestor() {
 
 #[test]
 fn pointer_move_cursor_respects_root_stacking_over_anchor_parent_resize_handle() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(200, 120);
     viewport
         .render_rsx(&overlapping_root_with_anchor_parent_resize_handle_tree())
@@ -98,7 +98,7 @@ fn pointer_move_cursor_respects_root_stacking_over_anchor_parent_resize_handle()
 
 #[test]
 fn hit_test_same_root_escape_descendant_respects_later_sibling_stacking() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(220, 120);
     viewport
         .render_rsx(&same_root_escape_descendant_under_later_sibling_tree())
@@ -148,7 +148,7 @@ fn cursor_resolves_from_hovered_node_key_when_stable_ids_collide() {
 
     let higher = crate::view::base_component::Element::new_with_id(0xC0DE, 0.0, 0.0, 100.0, 80.0);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     let lower_key = viewport
         .scene
         .node_arena
@@ -173,7 +173,7 @@ fn cursor_resolves_from_hovered_node_key_when_stable_ids_collide() {
 
 #[test]
 fn placement_only_position_update_moves_anchor_parent_resize_handle_hit_test() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(240, 140);
     viewport
         .render_rsx(&movable_root_with_anchor_parent_resize_handle_tree(20.0))

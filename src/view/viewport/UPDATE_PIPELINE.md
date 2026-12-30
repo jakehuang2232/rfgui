@@ -51,7 +51,7 @@ cargo test -p rfgui --test frontend_pipeline_bench -- --ignored --nocapture --te
 
 Run it alone, without trace and without `renderer-test-support`. In this scene an App builds 128/512/2048 Rows through real rsx and components. Each update changes the App's state so that the value of the last Row changes. After 30 warm-up updates, 200 are sampled. The timing covers the setter, the pending flush, App build, expansion, reconcile, arena commit, and the return of the headless frame.
 
-This benchmark has no surface and does not include layout, paint, GPU or present. It is for checking front-end improvements, and it must not be used to claim a faster full frame or GPU.
+This benchmark has no surface and does not include paint, GPU or present. Since 0.2.0-beta.2 a frame without a surface is laid out, so the times now include layout, which those below do not. It is for checking front-end improvements, and it must not be used to claim a faster full frame or GPU.
 
 ## Results of this round (2026-09-20)
 The baseline is `ddb7925`, compared with the A + B changes of this round. The tests ran on the same Apple M5 computer with the same Cargo test profile, without trace or renderer-test-support. The versions before and after the change each ran 5 rounds in interleaved order, never at the same time as compilation or GPU tests. Each round warmed up 30 times and measured 200 times per size. The table shows the median of the per-round p50/p95 values, not percentiles computed over the pooled samples.

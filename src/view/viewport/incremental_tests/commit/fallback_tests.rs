@@ -42,7 +42,7 @@ fn structural_slot_failure_after_root_create_cold_rebuilds_without_orphans() {
     let new_loading = host_el().with_child(host_el());
     let first = image_tree(source.clone(), old_loading);
     let second = image_tree(source, new_loading.clone());
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.render_rsx(&first).expect("cold image render");
     let old_root = viewport.scene.ui_root_keys[0];
     let retained_len_before_corruption = viewport.scene.node_arena.len();
@@ -132,7 +132,7 @@ fn structural_slot_failure_after_root_create_cold_rebuilds_without_orphans() {
     assert!(!viewport.scene.node_arena.contains_key(old_root));
     assert_eq!(viewport.scene.node_arena.find_by_stable_id(extra_sid), None);
     assert_eq!(viewport.scene.node_arena.find_by_stable_id(rogue_sid), None);
-    let mut cold_oracle = Viewport::new();
+    let mut cold_oracle = Viewport::without_frames_for_test();
     cold_oracle.set_use_incremental_commit(false);
     cold_oracle
         .render_rsx(&second)
@@ -194,7 +194,7 @@ fn viewport_structural_slot_failure_automatically_falls_back_to_cold_rebuild() {
     };
     let first = image_tree(source.clone(), host_el());
     let second = image_tree(source, host_el().with_child(host_el()));
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.render_rsx(&first).expect("cold image render");
     let old_root = viewport.scene.ui_root_keys[0];
     let rogue_sid = 0x51_09_u64;
@@ -223,7 +223,7 @@ fn viewport_structural_slot_failure_automatically_falls_back_to_cold_rebuild() {
     assert_eq!(viewport.scene.node_arena.find_by_stable_id(rogue_sid), None);
     assert_eq!(viewport.scene.last_rsx_root.as_ref(), Some(&second));
 
-    let mut cold_oracle = Viewport::new();
+    let mut cold_oracle = Viewport::without_frames_for_test();
     cold_oracle.set_use_incremental_commit(false);
     cold_oracle.render_rsx(&second).expect("cold oracle render");
     assert_eq!(
@@ -245,7 +245,7 @@ fn flag_default_on_and_off_switch_survives_round_trip() {
     let first = single_element(120.0);
     let second = single_element(120.0);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     assert!(
         viewport.use_incremental_commit(),
         "M5 default: flag starts on",
@@ -277,7 +277,7 @@ fn transition_sample_resolves_global_target_after_reparent_parent_chain_drift() 
         rsx! { <HostElement>{target}</HostElement> },
         host_el(),
     ]);
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.render_rsx(&tree).expect("cold render");
 
     let actual_root = viewport.scene.ui_root_keys[0];

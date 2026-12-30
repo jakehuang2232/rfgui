@@ -142,7 +142,7 @@ impl Page {
 /// keeps nothing an earlier layout gave it.
 #[test]
 fn children_updated_in_place_are_placed_as_in_a_new_tree() {
-    let mut updated = Viewport::new();
+    let mut updated = Viewport::without_frames_for_test();
     updated.set_use_incremental_commit(true);
     let mut random = 0x2545_f491_u32;
     let mut next = |count: usize| {
@@ -169,7 +169,7 @@ fn children_updated_in_place_are_placed_as_in_a_new_tree() {
             _ => page.scroll = [0.0, 100.0, 300.0][next(3)],
         }
         let boxes = page.place_in(&mut updated);
-        let new = page.place_in(&mut Viewport::new());
+        let new = page.place_in(&mut Viewport::without_frames_for_test());
         if boxes != new {
             wrong.push(format!("{last:?}\n -> {page:?}\n {boxes:?}\n {new:?}"));
         }

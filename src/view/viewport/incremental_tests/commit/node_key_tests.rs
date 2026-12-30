@@ -13,7 +13,7 @@ fn incremental_commit_preserves_node_key_across_identical_render() {
     // zero works committed, NodeKey untouched.
     let tree = single_element(120.0);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -44,7 +44,7 @@ fn incremental_commit_falls_back_on_non_committable_work() {
     let first = single_element(120.0);
     let second = single_element(160.0);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -75,7 +75,7 @@ fn incremental_commit_deletes_child_without_rebuilding_parent() {
         .with_child(child_b.clone());
     let parent_with_one = host_el().with_child(child_a.clone());
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&parent_with_two).expect("cold render");
@@ -108,7 +108,7 @@ fn incremental_commit_applies_replace_root() {
     let first = single_element(120.0);
     let second = text_leaf("hello");
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -150,7 +150,7 @@ fn incremental_commit_replace_node_rebuilds_child_preserves_parent_key() {
 
     // Seed: parent with two children. Snapshot keys before we mutate.
     let seed = host_el().with_child(host_el()).with_child(host_el());
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&seed).expect("cold render");
     let parent_key = viewport.scene.ui_root_keys[0];
@@ -221,7 +221,7 @@ fn incremental_commit_path_drift_identity_check_rejects_misaligned_walk() {
     use crate::view::fiber_work::{DescriptorContext, patch_to_fiber_work};
 
     let seed = host_el().with_child(host_el());
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&seed).expect("cold render");
     let parent_key = viewport.scene.ui_root_keys[0];

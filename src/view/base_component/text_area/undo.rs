@@ -82,7 +82,7 @@ impl TextArea {
             before,
             after,
             kind,
-            made: Instant::now(),
+            made: crate::ui::now(),
         });
     }
 

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn placement_skip_ignores_paint_only_dirty_and_reuses_box_model_cache() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&two_child_box_model_tree())
         .expect("cold render");

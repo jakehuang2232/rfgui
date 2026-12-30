@@ -91,7 +91,7 @@ fn a_popup_stays_at_its_anchor_when_only_one_of_them_changes() {
         start,
     ];
     let mut failures = Vec::new();
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     popup_after(&mut viewport, start);
     for case in cases {
         let actual = popup_after(&mut viewport, case);

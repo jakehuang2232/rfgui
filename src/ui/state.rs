@@ -24,7 +24,7 @@ mod viewport_runtime;
 use viewport_runtime::*;
 pub(crate) use viewport_runtime::{
     RuntimeId, UndoSource, ViewportRuntime, current_asset_loader, defer_node_commands,
-    drain_actions, has_queued_commands, providers, push_node_command, push_undo_request,
+    drain_actions, has_queued_commands, now, providers, push_node_command, push_undo_request,
     take_node_commands, take_undo_requests,
 };
 mod dependencies;
@@ -1591,7 +1591,7 @@ where
 
     TIMER_STORE.with(|timers| {
         let mut timers = timers.borrow_mut();
-        let now = Instant::now();
+        let now = now();
         let interval = (mode == TimerMode::Interval).then_some(duration);
         let callback: TimerCallback = Rc::new(RefCell::new(callback));
         match timers.get_mut(&key) {
@@ -2027,7 +2027,9 @@ fn retire_subtree(subtree: &MemoFrame) {
 pub fn next_timer_deadline() -> Option<Instant> {
     let mut earliest = None;
     for_live_runtimes(|runtime| {
-        let deadline = runtime.timers.next_deadline();
+        // No waiting makes the time of a stopped clock come.
+        let runs = runtime.stopped_clock.get().is_none();
+        let deadline = runs.then(|| runtime.timers.next_deadline()).flatten();
         earliest = earliest.into_iter().chain(deadline).min();
     });
     earliest
@@ -2036,14 +2038,18 @@ pub fn next_timer_deadline() -> Option<Instant> {
 /// Drive the active viewport, or all runtimes on this thread from a host loop.
 /// Timers whose owners have unmounted or been dropped are canceled. What other
 /// threads sent through a [`ui_channel`] arrives here as well, so call it each
-/// time the loop wakes up.
+/// time the loop wakes up. A viewport on which
+/// [`advance`](crate::view::Viewport::advance) was called stays at its own time.
 pub fn run_due_timers(now: Instant) {
     // A host-only binding may never be mounted. Its updates still need
     // a batch boundary in the host event loop, outside any window.
     flush_host_updates();
     for_live_runtimes(|runtime| {
         deliver_channel_values();
-        runtime.timers.run_due(now);
+        // One whose clock stands still goes by that.
+        runtime
+            .timers
+            .run_due(runtime.stopped_clock.get().unwrap_or(now));
     });
 }
 

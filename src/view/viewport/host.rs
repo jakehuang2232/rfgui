@@ -180,6 +180,10 @@ impl Viewport {
 
     pub(super) fn take_platform_requests(&mut self) -> PlatformRequests {
         self.pending_platform_requests.request_redraw |= self.take_redraw_request();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.redraw_was_requested |= self.pending_platform_requests.request_redraw;
+        }
         (self.pending_platform_requests.window_commands)
             .append(&mut self.runtime.take_window_commands());
         std::mem::take(&mut self.pending_platform_requests)

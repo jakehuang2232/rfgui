@@ -59,7 +59,7 @@ fn phase_5a_axis_placement_eligibility_observes_retained_flow_without_skipping()
 
 #[test]
 fn phase_5a_axis_placement_eligibility_counts_dirty_and_clean_children() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(460, 380);
     viewport
         .render_rsx(&retained_window_accordion_button_tree())

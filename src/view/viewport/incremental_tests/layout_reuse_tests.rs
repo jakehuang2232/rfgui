@@ -36,7 +36,7 @@ fn warm(v: &mut Viewport, tree: &RsxNode) {
 
 #[test]
 fn color_update_does_not_measure_and_unchanged_geometry_reuses_box_models() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     warm(&mut v, &scene("before", false, 400., 16.));
     v.render_rsx(&scene("before", true, 400., 16.)).unwrap();
     let (_, p) = profile_ui_work(|| v.run_layout_pass());
@@ -63,7 +63,7 @@ fn color_update_does_not_measure_and_unchanged_geometry_reuses_box_models() {
 
 #[test]
 fn local_text_only_measures_affected_branch() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     warm(&mut v, &scene("before", false, 400., 16.));
     let root = v.scene.ui_root_keys[0];
     let unchanged = v.scene.node_arena.children_of(root)[31];
@@ -97,7 +97,7 @@ fn local_text_only_measures_affected_branch() {
 
 #[test]
 fn parent_constraints_and_font_changes_invalidate_measured_geometry() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     warm(&mut v, &scene("text", false, 400., 16.));
     let root = v.scene.ui_root_keys[0];
     let row = v.scene.node_arena.children_of(root)[0];
@@ -144,7 +144,7 @@ fn parent_constraints_and_font_changes_invalidate_measured_geometry() {
 #[test]
 fn detailed_layout_profile_preserves_measure_reasons_and_resets_next_pass() {
     use crate::view::base_component::{enable_layout_profile_scoped, layout_place_profile_enabled};
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     warm(&mut v, &scene("before", false, 400., 16.));
     v.render_rsx(&scene("edited", false, 400., 16.)).unwrap();
     assert!(!layout_place_profile_enabled());
@@ -175,7 +175,7 @@ fn detailed_layout_profile_preserves_measure_reasons_and_resets_next_pass() {
 #[test]
 fn fresh_text_update_preserves_unchanged_sibling_ifc_plans() {
     use crate::view::base_component::{DirtyFlags, enable_layout_profile_scoped};
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     warm(&mut v, &scene("before", false, 400., 16.));
     let root = v.scene.ui_root_keys[0];
     // Model the completed frame's dirty consumption before the next update.
@@ -217,7 +217,7 @@ fn new_text_color_places_nothing_and_survives_a_new_width() {
             .expect("placed text")
     }
     fn fresh(color: Color, width: f32) -> Viewport {
-        let mut v = Viewport::new();
+        let mut v = Viewport::without_frames_for_test();
         warm(&mut v, &tree(color, width));
         v
     }
@@ -278,7 +278,7 @@ fn boxes(v: &mut Viewport) -> Vec<[f32; 4]> {
 
 #[test]
 fn nested_flex_updates_lay_out_like_a_first_layout() {
-    let mut updated = Viewport::new();
+    let mut updated = Viewport::without_frames_for_test();
     warm(&mut updated, &nested_flex_scene("a", 100., 8, "x"));
     for (title, side, rows, first) in [
         ("b", 100., 8, "x"),
@@ -290,7 +290,7 @@ fn nested_flex_updates_lay_out_like_a_first_layout() {
         let tree = nested_flex_scene(title, side, rows, first);
         updated.render_rsx(&tree).unwrap();
         updated.run_layout_pass();
-        let mut fresh = Viewport::new();
+        let mut fresh = Viewport::without_frames_for_test();
         warm(&mut fresh, &tree);
         assert_eq!(
             boxes(&mut updated),
@@ -302,7 +302,7 @@ fn nested_flex_updates_lay_out_like_a_first_layout() {
 
 #[test]
 fn a_change_beside_a_nested_list_leaves_its_rows_alone() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     warm(&mut v, &nested_flex_scene("a", 100., 40, "x"));
     v.render_rsx(&nested_flex_scene("b", 100., 40, "x"))
         .unwrap();
@@ -327,7 +327,7 @@ fn a_first_layout_measures_cells_of_a_set_size_once() {
             </Element>
         </Element>
     };
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     v.set_size(400, 300);
     v.render_rsx(&tree).unwrap();
     let (_, p) = profile_ui_work(|| v.run_layout_pass());

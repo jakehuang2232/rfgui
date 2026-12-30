@@ -25,6 +25,7 @@ mod panic;
 mod performance;
 mod windows;
 pub use crate::view::viewport::graphics::{EarlyGraphics, uses_direct_composition};
+pub use crate::view::viewport::visuals::CompositionVisuals;
 pub use input::WindowInput;
 pub use panic::{guard, has_panicked, resume_panic};
 #[cfg(feature = "renderer-perf")]

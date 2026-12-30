@@ -19,6 +19,21 @@ viewport.render_rsx(&tree)?;
 
 Create a `Binding` inside `viewport.with_ui_runtime(...)` if updates can precede the first build. Standalone calls outside a viewport have a separate thread-local runtime. The host can call `ui::next_timer_deadline()` and `ui::run_due_timers(now)` outside a scope to service all windows on its thread.
 
+## Without a window
+
+A viewport that no window is attached to does everything but draw. `render_frame` lays out the app, so events find their elements and `semantic_tree` has their places.
+
+`viewport.advance(duration)` lets time pass at once, with every frame and timer in it. From then on the viewport no longer goes by the real time, and `viewport.now()` is the time to put on wheel and touch events. `ui::run_due_timers(now)` leaves such a viewport at its own time, and `ui::next_timer_deadline()` does not count its timers.
+
+`viewport.picture()` draws the app into an `ImageData` of the size that `set_size` sets. The first call starts the graphics API on the first GPU there is. It is for tests, previews and export on native systems; browsers do not have it, or `advance`.
+
+```rust
+viewport.set_size(800, 600);
+viewport.set_app(Box::new(MyApp));
+viewport.advance(Duration::from_secs(1));
+std::fs::write("app.png", viewport.picture()?.to_png())?;
+```
+
 ## The platform
 
 A `Platform` is what the host does for one viewport: the clipboard, the cursor, redraws, window and IME commands, and the shortcuts the user's system expects. Pass it to `Viewport::with_platform`; it stays with that viewport. `Viewport::new()` uses `HeadlessBackend`, which keeps the clipboard in memory and has no window.

@@ -13,7 +13,7 @@ use crate::view::Element as HostElement;
 
 #[test]
 fn refresh_frame_box_models_collects_first_refresh_then_reuses_clean_root() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -36,7 +36,7 @@ fn refresh_frame_box_models_collects_first_refresh_then_reuses_clean_root() {
 
 #[test]
 fn refresh_frame_box_models_clean_skip_preserves_unrelated_paint_dirty() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -86,7 +86,7 @@ fn refresh_frame_box_models_clean_skip_preserves_unrelated_paint_dirty() {
 
 #[test]
 fn refresh_frame_box_models_dirty_root_updates_cache_and_clears_arena_shadow_dirty() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -133,7 +133,7 @@ fn refresh_frame_box_models_dirty_root_updates_cache_and_clears_arena_shadow_dir
 
 #[test]
 fn layout_transition_field_update_invalidates_frame_box_model_cache() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -176,7 +176,7 @@ fn layout_transition_field_update_invalidates_frame_box_model_cache() {
 
 #[test]
 fn transition_runtime_reconcile_marks_arena_dirty_when_clearing_layout_state() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -242,7 +242,7 @@ fn transition_runtime_reconcile_marks_arena_dirty_when_clearing_layout_state() {
 
 #[test]
 fn visual_transition_field_update_marks_arena_runtime_dirty() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -294,7 +294,7 @@ fn visual_transition_field_update_marks_arena_runtime_dirty() {
 
 #[test]
 fn scroll_offset_update_marks_arena_runtime_dirty() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&scrollable_box_model_tree())
         .expect("cold render");
@@ -340,7 +340,7 @@ fn text_area_viewport(content: &str) -> (Viewport, crate::view::node_arena::Node
         <HostTextArea content={content.to_string()} />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(320, 160);
     viewport.render_rsx(&tree).expect("render TextArea");
     run_layout_for_test(&mut viewport, 320.0, 160.0);
@@ -410,7 +410,7 @@ fn text_area_focus_dirty_still_reuses_clean_box_model_cache() {
 fn generic_click_dispatch_marks_arena_paint_dirty_without_box_model_recollect() {
     use crate::view::base_component::{DirtyFlags, DirtyPassMask};
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(120, 80);
     viewport
         .render_rsx(&paint_dirty_on_click_tree())
@@ -451,7 +451,7 @@ fn generic_click_dispatch_marks_arena_paint_dirty_without_box_model_recollect() 
 #[test]
 fn refresh_frame_box_models_reuses_clean_root_and_recollects_dirty_root() {
     let tree = RsxNode::fragment(vec![nested_box_model_tree(), single_element(80.0)]);
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.render_rsx(&tree).expect("cold render");
     run_layout_for_test(&mut viewport, 240.0, 120.0);
     viewport.refresh_frame_box_models();
@@ -487,7 +487,7 @@ fn refresh_frame_box_models_reuses_clean_root_and_recollects_dirty_root() {
 
 #[test]
 fn refresh_frame_box_models_clears_arena_shadow_dirty() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");
@@ -565,7 +565,7 @@ fn refresh_frame_box_models_clears_arena_shadow_dirty() {
 
 #[test]
 fn layout_pass_clears_consumed_arena_layout_place_and_box_dirty() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_box_model_tree())
         .expect("cold render");

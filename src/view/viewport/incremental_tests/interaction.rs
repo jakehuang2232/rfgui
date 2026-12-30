@@ -26,7 +26,7 @@ fn projection_caret_probe_at(cursor_char: usize) {
     use crate::view::TextArea as HostTextArea;
     use crate::view::base_component::TextArea as TextAreaHost;
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     let content = viewport.with_ui_runtime(|| global_state(|| {
         String::from(
             "First line with a long value that can wrap when auto wrap is enabled.{{API_HOST}}/v1/users/{{USER_ID}}/activity/with/a/very/long/path\nTail line",
@@ -152,7 +152,7 @@ fn projection_caret_probe_at(cursor_char: usize) {
                         .cursor_char
                 })
                 .expect("root");
-            let mut fresh = Viewport::new();
+            let mut fresh = Viewport::without_frames_for_test();
             let fresh_state = fresh.with_ui_runtime(|| global_state(|| post_content));
             let fresh_renderer = projection_renderer.clone();
             let fresh_tree = {

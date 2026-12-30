@@ -53,7 +53,7 @@ fn frame(viewport: &mut Viewport, scene: &RsxNode, dt: f32, now: f64) -> bool {
 /// scroll container around it keeps its scroll geometry.
 #[test]
 fn a_position_transition_sample_is_placed_before_the_property_sync() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 200);
     viewport.set_use_incremental_commit(true);
     frame(&mut viewport, &scene(0.0), 0.0, 0.0);
@@ -97,7 +97,7 @@ fn sized_by_child(width: f32, height: f32) -> RsxNode {
 /// nothing.
 #[test]
 fn a_height_transition_to_a_fractional_height_settles() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 200);
     viewport.set_use_incremental_commit(true);
     frame(&mut viewport, &sized_by_child(300.0, 20.5), 0.0, 0.0);
@@ -164,7 +164,7 @@ fn group_opacity(viewport: &Viewport) -> Option<f32> {
 /// removed once.
 #[test]
 fn a_group_lasts_as_long_as_its_opacity_animates() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 200);
     viewport.set_use_incremental_commit(true);
     let transition = || vec![Transition::new(TransitionProperty::Opacity, 1000).linear()];
@@ -192,7 +192,7 @@ fn a_group_lasts_as_long_as_its_opacity_animates() {
     let animation = Animation::new(keyframes.map(|(at, opacity)| keyframe(at, opacity)));
     let animator = Animator::new([animation.duration(1000).linear()]);
     let animated = fading(1.0, Vec::new(), Some(animator));
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 200);
     viewport.set_use_incremental_commit(true);
     assert_eq!(at(&mut viewport, &animated, 0.0), Some(0.5));
@@ -226,7 +226,7 @@ fn a_running_fade_does_not_mutate_what_fades() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 200);
     viewport.set_use_incremental_commit(true);
     let mut at = |opacity: f32, now: f64| {

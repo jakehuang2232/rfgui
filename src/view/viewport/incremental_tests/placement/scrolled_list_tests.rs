@@ -92,7 +92,7 @@ fn list(arrangement: Arrangement, grown: Option<usize>) -> RsxNode {
 }
 
 fn viewport(tree: &RsxNode) -> Viewport {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(tree).expect("render");
     run_layout_for_test(&mut viewport, VIEW, VIEW);

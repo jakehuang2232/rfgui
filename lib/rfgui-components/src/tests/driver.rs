@@ -36,7 +36,6 @@ impl Driver {
     pub fn frame(&mut self) {
         for _ in 0..2 {
             self.view.render_frame();
-            self.view.layout_for_test();
         }
     }
 

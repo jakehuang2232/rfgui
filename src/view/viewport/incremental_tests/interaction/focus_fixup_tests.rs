@@ -66,7 +66,7 @@ fn root(viewport: &Viewport) -> crate::view::node_arena::NodeKey {
 #[test]
 fn key_events_without_focus_go_to_the_first_root() {
     let log = Log::default();
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(200, 120);
     render(&mut viewport, tree(&log, true, Color::rgb(0, 0, 0)));
     assert_eq!(viewport.keyboard_dispatch_target(), Some(root(&viewport)));
@@ -80,7 +80,7 @@ fn key_events_without_focus_go_to_the_first_root() {
 #[test]
 fn removing_the_focused_element_leaves_nothing_focused() {
     let log = Log::default();
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(200, 120);
     render(&mut viewport, tree(&log, true, Color::rgb(0, 0, 0)));
     focus_editor(&mut viewport);
@@ -102,7 +102,7 @@ fn removing_the_focused_element_leaves_nothing_focused() {
 #[test]
 fn a_rebuilt_focused_element_keeps_focus() {
     let log = Log::default();
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(200, 120);
     viewport.set_use_incremental_commit(false);
     render(&mut viewport, tree(&log, true, Color::rgb(0, 0, 0)));

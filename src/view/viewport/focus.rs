@@ -372,7 +372,7 @@ impl Viewport {
             // An occluded window may never receive the next frame. Drop
             // its caret deadline now while retaining unrelated animations.
             if saved.is_some() {
-                self.update_animation_frame_schedule(crate::time::Instant::now());
+                self.update_animation_frame_schedule(self.runtime.now());
             }
             self.focus.phase = Phase::Idle;
         }

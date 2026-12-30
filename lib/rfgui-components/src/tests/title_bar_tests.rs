@@ -32,7 +32,6 @@ fn title_bar_moves_and_zooms_the_window_but_leaves_controls_alone() {
     view.set_size(300, 200);
     view.set_app(Box::new(Page));
     view.render_frame();
-    view.layout_for_test();
     let mut commands = |x: f32, kinds: &[Kind]| {
         for kind in [Kind::Move { x, y: 10. }].iter().chain(kinds) {
             view.dispatch_app_pointer(&PlatformPointerEvent {

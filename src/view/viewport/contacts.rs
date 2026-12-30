@@ -283,13 +283,14 @@ impl Viewport {
         self.cancel_gestures();
         while let Some(mut contact) = self.input_state.contacts.pop() {
             contact.sample.phase = ContactPhase::Cancel;
-            contact.sample.timestamp = Instant::now();
+            contact.sample.timestamp = self.runtime.now();
             contact.sample.pressure = 0.;
             self.route_contact(&mut contact);
         }
     }
 
     pub(super) fn retire_invalid_contacts(&mut self) {
+        let now = self.runtime.now();
         let arena = &self.scene.node_arena;
         let mut cancel_primary = false;
         let legacy = self
@@ -307,7 +308,7 @@ impl Viewport {
                 if !contact.down_listeners.is_empty() {
                     let mut cancel = contact.clone();
                     cancel.sample.phase = ContactPhase::Cancel;
-                    cancel.sample.timestamp = Instant::now();
+                    cancel.sample.timestamp = now;
                     cancel.sample.pressure = 0.;
                     orphaned.push(cancel);
                     contact.down_listeners.clear();

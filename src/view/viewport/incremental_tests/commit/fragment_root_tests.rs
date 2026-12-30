@@ -12,7 +12,7 @@ fn update(
     refs: &[NodeRef],
     tree: impl Fn(bool) -> RsxNode,
 ) -> (Viewport, Vec<NodeKey>, Vec<NodeKey>) {
-    let mut view = Viewport::new();
+    let mut view = Viewport::without_frames_for_test();
     view.set_size(240, 200);
     let mut keys = [false, true].map(|changed| {
         commit(&mut view, tree(changed));

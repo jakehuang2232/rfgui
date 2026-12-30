@@ -87,7 +87,7 @@ fn assert_positions(label: &str, actual: [f32; 3], expected: [f32; 3]) {
 
 #[test]
 fn padding_border_width_and_gap_transition_through_nested_layout() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(400, 300);
     viewport.set_use_incremental_commit(true);
     frame(&mut viewport, &scene(false), 0.0, 0.0);

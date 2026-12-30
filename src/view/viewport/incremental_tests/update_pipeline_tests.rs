@@ -21,7 +21,7 @@ fn scroll(v: &Viewport, key: NodeKey) -> (f32, f32) {
 
 #[test]
 fn one_text_update_diffs_once_and_does_not_transfer_scroll() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let siblings = (0..64).map(|_| host_el()).collect::<Vec<_>>();
     let tree = |text: &str| {
         let mut root = host_el().with_child(text_leaf(text));
@@ -45,7 +45,7 @@ fn one_text_update_diffs_once_and_does_not_transfer_scroll() {
 
 #[test]
 fn fragment_placement_reuses_the_same_root_relative_patches() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let leaf = |x| rsx! { <Element style={{ transform: Transform::new([Translate::x(Length::px(x))]) }} /> };
     let first = RsxNode::fragment(vec![
         host_el().with_key(RsxKey::Local(1)),
@@ -79,7 +79,7 @@ fn fragment_placement_reuses_the_same_root_relative_patches() {
 
 #[test]
 fn root_reorder_with_update_keeps_scroll_on_the_correct_owner() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let a = host_el()
         .with_key(RsxKey::Local(1))
         .with_child(text_leaf("a"));
@@ -105,7 +105,7 @@ fn root_reorder_with_update_keeps_scroll_on_the_correct_owner() {
 
 #[test]
 fn cross_parent_move_transfers_only_the_removed_subtree_scroll() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let moving = host_el().with_key(GlobalKey::new());
     let first = host_el()
         .with_child(
@@ -144,7 +144,7 @@ impl crate::app::App for ProfileApp {
 }
 #[test]
 fn app_frame_captures_flush_build_and_commit_without_stale_direct_samples() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let binding = Binding::new(0);
     v.set_app(Box::new(ProfileApp(binding.clone())));
     let render = |v: &mut Viewport| {
@@ -187,7 +187,7 @@ fn resource_slot_prop_change_preserves_scroll_for_both_hosts() {
     use crate::ui::{IntoPropValue, RsxTagDescriptor};
     use crate::view::{ImageSource, SvgSource};
     for svg in [false, true] {
-        let mut v = Viewport::new();
+        let mut v = Viewport::without_frames_for_test();
         let slot_key = GlobalKey::new();
         let (tag, descriptor, source) = if svg {
             (
@@ -241,7 +241,7 @@ fn resource_slot_prop_change_preserves_scroll_for_both_hosts() {
 
 #[test]
 fn root_set_replacement_restores_scroll_after_new_keys_are_committed() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let a = host_el().with_key(GlobalKey::new());
     let b = host_el().with_key(GlobalKey::new());
     v.render_rsx(&RsxNode::fragment(vec![a.clone(), b.clone()]))
@@ -259,7 +259,7 @@ fn root_set_replacement_restores_scroll_after_new_keys_are_committed() {
 
 #[test]
 fn equal_new_tree_becomes_the_snapshot_for_following_redraws() {
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let old = host_el().with_child(text_leaf("same"));
     let new = host_el().with_child(text_leaf("same"));
     assert!(!RsxNode::ptr_eq(&old, &new));
@@ -282,7 +282,7 @@ fn partial_incremental_failure_keeps_saved_scroll_through_cold_recovery() {
     use crate::ui::{IntoPropValue, RsxTagDescriptor};
     use crate::view::node_arena::Node;
     use crate::view::{Image, ImageSource};
-    let mut v = Viewport::new();
+    let mut v = Viewport::without_frames_for_test();
     let moving = host_el().with_key(GlobalKey::new());
     let image = |text: &str| {
         RsxNode::tagged("Image", RsxTagDescriptor::for_tag::<Image>())

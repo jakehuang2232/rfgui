@@ -91,7 +91,6 @@ impl Fixture {
     fn frame(&mut self) {
         for _ in 0..2 {
             self.view.render_frame();
-            self.view.layout_for_test();
         }
     }
 
@@ -145,7 +144,6 @@ impl Fixture {
             // Delivers a move.
             self.view.render_frame();
         }
-        self.view.layout_for_test();
     }
 
     fn click(&mut self, button: PlatformPointerButton, (x, y): (f32, f32)) {

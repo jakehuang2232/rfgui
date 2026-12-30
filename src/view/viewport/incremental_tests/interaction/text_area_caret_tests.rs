@@ -14,7 +14,7 @@ fn editor(content: &str) -> Viewport {
             style={{ width: Length::px(300.0), height: Length::px(100.0) }}
         />
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(300, 100);
     viewport.render_rsx(&tree).expect("render");
     layout(&mut viewport);

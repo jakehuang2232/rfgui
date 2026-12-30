@@ -25,6 +25,7 @@ mod screens;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod visuals;
 mod window;
 
 pub use config::{Backdrop, Corners, WindowConfigWindows};

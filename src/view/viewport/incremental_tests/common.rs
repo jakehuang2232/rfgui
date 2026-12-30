@@ -665,7 +665,7 @@ pub(super) fn drag_drop_rerender_tree(hovering: bool, dropped: Binding<Vec<Strin
 /// 軌 A #9: tests that build their own `FiberWork` and call
 /// `apply_fiber_works` directly need an `ApplyContext`. The viewport
 /// dimensions / style here mirror the defaults the integration tests
-/// would use (`Viewport::new()` defaults).
+/// would use (`Viewport::without_frames_for_test()` defaults).
 pub(super) fn test_apply_ctx() -> crate::view::fiber_work::ApplyContext<'static> {
     use std::sync::OnceLock;
     static STYLE: OnceLock<crate::style::Style> = OnceLock::new();
@@ -677,10 +677,20 @@ pub(super) fn test_apply_ctx() -> crate::view::fiber_work::ApplyContext<'static>
     }
 }
 
+impl Viewport {
+    /// Rendering commits the tree and leaves layout and everything after it
+    /// to the test.
+    pub(super) fn without_frames_for_test() -> Self {
+        let mut viewport = Self::new();
+        viewport.frame.ends_after_commit = true;
+        viewport
+    }
+}
+
 /// Drive measure+place on each arena root after `render_rsx`.
 ///
 /// `Viewport::render_rsx` defers layout to `render_render_tree`, which
-/// bails early in tests because there's no GPU surface to acquire. Hit
+/// ends early for these viewports. Hit
 /// tests against `box_model_snapshot()` therefore see uninitialized
 /// layout state. Tests that need real bounds run measure+place
 /// explicitly via the test_support helper.
@@ -787,7 +797,7 @@ pub(super) fn sample_clean_parent_relayout_for_placement_profile(
     viewport_w: f32,
     viewport_h: f32,
 ) -> crate::view::base_component::LayoutPlaceProfile {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(viewport_w as u32, viewport_h as u32);
     viewport.render_rsx(tree).expect("render workload tree");
     run_layout_for_test(&mut viewport, viewport_w, viewport_h);

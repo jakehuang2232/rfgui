@@ -97,7 +97,7 @@ fn scroll_root_to(viewport: &mut Viewport, y: f32) {
 /// 96px content steps: rows intersecting content y in [-96, 96) record.
 #[test]
 fn rows_below_an_unclipped_wrapper_are_culled_by_the_scroller() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_rows_tree(50.0, None))
         .expect("cold render");
@@ -107,7 +107,7 @@ fn rows_below_an_unclipped_wrapper_are_culled_by_the_scroller() {
 
 #[test]
 fn scrolling_reevaluates_nested_row_culling() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_rows_tree(50.0, None))
         .expect("cold render");
@@ -128,7 +128,7 @@ fn scrolling_reevaluates_nested_row_culling() {
 
 #[test]
 fn growing_the_scroller_exposes_rows_that_did_not_move() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&nested_rows_tree(50.0, None))
@@ -149,7 +149,7 @@ fn growing_the_scroller_exposes_rows_that_did_not_move() {
 /// scroller's interest does not apply to them there.
 #[test]
 fn transformed_wrapper_children_keep_their_own_interest() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport
         .render_rsx(&nested_rows_tree(
             50.0,
@@ -210,7 +210,7 @@ fn rendered_and_reached_texts(viewport: &Viewport, scroll: f32) -> [Vec<usize>; 
 
 #[test]
 fn texts_are_culled_by_the_scroller_wherever_it_and_they_move() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     let mut seen = std::collections::BTreeSet::new();
     for (above, scroll) in [
@@ -256,7 +256,7 @@ fn a_text_placed_where_it_was_is_culled_again_after_scrolling() {
             </HostElement>
         </HostElement>
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.render_rsx(&tree).expect("render");
     run_layout_for_test(&mut viewport, 200.0, 200.0);
     let shows_at = |viewport: &mut Viewport, scroll| {

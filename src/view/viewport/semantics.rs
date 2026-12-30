@@ -423,7 +423,7 @@ impl Viewport {
                     meta,
                     crate::ui::FocusReason::Programmatic,
                     Modifiers::empty(),
-                    Instant::now(),
+                    self.runtime.now(),
                 )
             }
         }

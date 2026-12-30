@@ -29,16 +29,6 @@ pub struct RendererTestFrame {
 }
 
 impl Viewport {
-    /// Run the normal layout pass after a headless commit with no GPU surface.
-    pub fn layout_for_test(&mut self) {
-        let _runtime = self.runtime.enter();
-        let _ = self.run_layout_pass_with_registered_sync(true);
-        // The rest of a real frame that events depend on.
-        self.run_node_commands_after_layout();
-        let scene = &mut self.scene;
-        scene.node_arena.sync_popup_stack(&mut scene.popup_stack);
-    }
-
     /// Demand-driven offscreen target: allocation happens at the first surface pass,
     /// after the production no-change gate and offscreen recording. A skipped redraw returns None.
     pub fn render_rsx_redraw_offscreen_for_test(
@@ -156,7 +146,7 @@ impl Viewport {
     /// A window presents from a few textures in turn; a new one every frame
     /// costs more than many frames themselves.
     pub fn return_offscreen_texture_for_test(&mut self, texture: wgpu::Texture) {
-        self.frame.returned_offscreen_texture = Some(texture);
+        self.frame.offscreen_texture = Some(texture);
     }
 
     /// Fail the next offscreen surface acquisition at the production pass boundary.

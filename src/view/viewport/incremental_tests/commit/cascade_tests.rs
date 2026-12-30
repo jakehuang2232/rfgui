@@ -38,7 +38,7 @@ fn incremental_commit_applies_text_cascading_style_change_recascades_descendants
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&parent_20).expect("cold render");
@@ -96,7 +96,7 @@ fn incremental_commit_recascade_preserves_explicit_text_font_size() {
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -130,7 +130,7 @@ fn incremental_commit_recascade_preserves_explicit_text_font_size() {
 fn incremental_commit_vertical_align_keeps_fragmentable_badge_text_aligned() {
     use crate::view::base_component::Text as TextHost;
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -202,7 +202,7 @@ fn incremental_commit_recascade_updates_text_area_inherited_vertical_align() {
         }
     }
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -250,7 +250,7 @@ fn incremental_commit_recascade_updates_text_area_inherited_line_height() {
         }
     }
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&tree(1.1)).expect("cold render");
@@ -307,7 +307,7 @@ fn incremental_commit_applies_text_cascading_style_change_on_leaf() {
         }} />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -359,7 +359,7 @@ fn incremental_commit_insert_child_inherits_parent_font_size_from_cascade() {
         </HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport
@@ -413,7 +413,7 @@ fn incremental_commit_resolves_em_font_size_via_inherited_cascade() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&tree(FontSize::px(14.0)))
@@ -461,7 +461,7 @@ fn incremental_commit_recascades_element_child_with_unchanged_style() {
         }
     }
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&tree(Cursor::Default, TextWrap::Wrap, 1.1))
@@ -508,7 +508,7 @@ fn incremental_commit_recascades_through_an_element_with_values_of_its_own() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&tree(10.0, Color::rgb(200, 0, 0)))
@@ -550,7 +550,7 @@ fn incremental_commit_recascades_the_hover_style_of_a_hovered_element() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport
         .render_rsx(&tree(Color::rgb(200, 0, 0)))
@@ -591,7 +591,7 @@ fn scrollbars_follow_the_text_color_unless_a_theme_is_set() {
             </HostElement>
         }
     };
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     let mut before = None;
     for (color, theme, is_light) in [

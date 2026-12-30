@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn phase_5d_flex_clean_base_only_subtree_replays_without_stale_hit_test() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(240, 80);
     viewport
         .render_rsx(&flex_nested_base_only_axis_workload_tree())
@@ -55,7 +55,7 @@ fn phase_5d_flex_clean_base_only_subtree_replays_without_stale_hit_test() {
 
 #[test]
 fn phase_5d_flex_dirty_descendant_does_not_replay_skip() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(240, 80);
     viewport
         .render_rsx(&flex_nested_base_only_axis_workload_tree())
@@ -86,7 +86,7 @@ fn phase_5d_flex_dirty_descendant_does_not_replay_skip() {
 
 #[test]
 fn phase_5d_flex_context_changes_do_not_replay_skip() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(240, 80);
     viewport
         .render_rsx(&flex_base_only_axis_workload_tree_with_gap(0.0))
@@ -124,7 +124,7 @@ fn phase_5d_flex_context_changes_do_not_replay_skip() {
 
 #[test]
 fn phase_5d_flex_available_size_change_does_not_replay_skip() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(240, 80);
     viewport
         .render_rsx(&flex_base_only_axis_workload_tree())

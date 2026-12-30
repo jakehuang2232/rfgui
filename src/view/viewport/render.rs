@@ -772,16 +772,18 @@ impl Viewport {
         self.frame.frame_number = self.frame.frame_number.saturating_add(1);
         let frame_number = self.frame.frame_number;
         phase!(self.frame.phase_observer, "begin");
-        let begin_frame_profile = match self.begin_frame() {
-            Some(profile) => profile,
-            None => {
-                return false;
-            }
-        };
+        // Without anything to draw on, the frame ends after its layout.
+        let begin_frame_profile = self.begin_frame();
+        let draws = begin_frame_profile.is_some();
+        #[cfg(test)]
+        if self.frame.ends_after_commit {
+            return false;
+        }
 
         let mut timings = FrameTimings {
             begin_frame_ms: phase_clock.checkpoint_ms(),
-            begin_frame_create_encoder_ms: begin_frame_profile.create_encoder_ms,
+            begin_frame_create_encoder_ms: begin_frame_profile
+                .map_or(0., |profile| profile.create_encoder_ms),
             frontend: self.frame.frontend,
             frame_number,
             ..Default::default()
@@ -888,7 +890,6 @@ impl Viewport {
             self.scene.node_arena = arena;
             changed
         };
-
         // Final layout is now stable. Freeze resource-backed paint payloads
         // exactly once for this frame before property-tree observation and
         // paint recording. This pass cannot mutate arena
@@ -901,6 +902,11 @@ impl Viewport {
                 now: semantic_now,
             },
         );
+
+        if !draws {
+            self.finish_undrawn_frame();
+            return post_layout_transition.redraw_changed;
+        }
 
         #[cfg(test)]
         single_viewport_frame_test_support::run_after_resource_freeze(self);
@@ -1244,7 +1250,7 @@ impl Viewport {
         // The sole semantic engine-time sample for this viewport frame. Every
         // retained animation tick and paint-resource freeze observes this
         // exact value; profiling clocks below remain observational only.
-        self.render_rsx_at(root, crate::time::Instant::now(), None)
+        self.render_rsx_at(root, self.runtime.now(), None)
     }
 
     pub(super) fn render_rsx_at(
@@ -1660,7 +1666,7 @@ impl Viewport {
         let before = crate::ui::work_profile::snapshot();
         let flush_start = Instant::now();
         crate::ui::deliver_channel_values();
-        self.tick_gestures(flush_start);
+        self.tick_gestures(self.runtime.now());
         self.dispatch_scroll_events();
         self.run_undo_requests();
         // A slot that comes or goes with this frame is there or gone in the
@@ -1713,7 +1719,7 @@ impl Viewport {
             self.scene.autoscroll_mark_shown = slots.next().unwrap_or(false);
             let _ = self.render_rsx_at(
                 &rsx,
-                crate::time::Instant::now(),
+                self.runtime.now(),
                 Some((frontend, before, scene_start)),
             );
         }
@@ -1817,7 +1823,8 @@ impl Viewport {
         if self.frame.offscreen_redraw_target.is_some() {
             return self.prepare_offscreen_redraw_for_test();
         }
-        if !self.apply_pending_reconfigure() {
+        let has_target = self.gpu.surface.is_some() || self.frame.draws_picture;
+        if !has_target || !self.apply_pending_reconfigure() {
             return None;
         }
         self.frame.offscreen_render_target_pool.begin_frame();
@@ -1838,7 +1845,6 @@ impl Viewport {
             self.render_resource_scope_id(),
         );
 
-        self.gpu.surface.as_ref()?;
         let device = self.gpu.device.as_ref()?;
 
         let create_encoder_started_at = Instant::now();
@@ -2029,6 +2035,18 @@ impl Viewport {
         }
     }
 
+    /// Ends a frame that has nothing to draw on. Events find the new layout.
+    /// What changed stays marked for the next frame that draws.
+    fn finish_undrawn_frame(&mut self) {
+        let scene = &mut self.scene;
+        scene.node_arena.sync_popup_stack(&mut scene.popup_stack);
+        self.frame.frame_presented = true;
+        self.frame.render_required = false;
+        self.frame.consecutive_aborts = 0;
+        crate::view::base_component::set_text_measure_profile_enabled(false);
+        crate::platform::word_segmenter::release_cached_text();
+    }
+
     /// Ends a frame that would show what the surface shows already.
     fn skip_frame(&mut self) -> EndFrameProfile {
         if let Some(frame) = self.frame.frame_state.take() {
@@ -2124,6 +2142,11 @@ impl Viewport {
         if let Some(render_texture) = frame.render_texture {
             phase!(self.frame.phase_observer, "present");
             queue.present(render_texture);
+            if let (Some(held), Some(device)) = (&mut self.gpu.held_surfaces, &self.gpu.device) {
+                held.presented(|| {
+                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                });
+            }
             #[cfg(any(test, feature = "renderer-test-support"))]
             {
                 self.frame.completion_counts.presents =

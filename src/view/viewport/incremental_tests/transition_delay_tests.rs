@@ -95,7 +95,7 @@ fn text_colors(viewport: &Viewport) -> [u8; 2] {
 
 #[test]
 fn a_delayed_transition_draws_its_start_until_it_begins() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(400, 300);
     render(&mut viewport, false);
     transition(&mut viewport, 1.0);
@@ -128,7 +128,7 @@ fn a_delayed_transition_draws_its_start_until_it_begins() {
 
 #[test]
 fn waiting_out_a_delay_repaints_nothing() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(400, 300);
     render(&mut viewport, false);
     transition(&mut viewport, 1.0);
@@ -152,7 +152,7 @@ fn waiting_out_a_delay_repaints_nothing() {
 /// Each corner goes its own way, also to an end without any radius.
 #[test]
 fn corners_fade_one_by_one() {
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(400, 300);
     let mut show = |radii: BorderRadius, now| {
         let scene = rsx! {

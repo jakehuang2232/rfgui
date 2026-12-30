@@ -108,7 +108,7 @@ fn frame(viewport: &mut Viewport, amount: f32, delay: u32, start: Instant, now: 
 fn a_value_that_goes_back_returns_from_where_it_is_drawn() {
     // How long the value was 100, and the delay of the transition.
     for (frames, delay) in [(1, 0), (4, 0), (3, 400)] {
-        let mut viewport = Viewport::new();
+        let mut viewport = Viewport::without_frames_for_test();
         viewport.set_size(400, 300);
         let start = Instant::now();
         let mut now = 0.0;

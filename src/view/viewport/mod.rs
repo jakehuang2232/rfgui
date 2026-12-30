@@ -36,6 +36,8 @@ mod activation;
 mod host_focus_tests;
 mod keyboard;
 mod navigation;
+#[cfg(not(target_arch = "wasm32"))]
+mod offscreen;
 pub(crate) use dispatch_scope::DispatchScene;
 pub use navigation::{
     FocusBoundary, FocusDirection, FocusNavigationContext, FocusNavigator, TreeOrderNavigator,
@@ -81,6 +83,7 @@ mod text_globals;
 mod texture_composite_draws;
 pub(crate) mod transitions_tick;
 mod undo;
+pub(crate) mod visuals;
 
 use crate::style::{ColorLike, Cursor, HexColor, PropertyId, Style};
 use crate::time::Instant;
@@ -127,6 +130,8 @@ pub use self::frame::{FrameParts, FrontendProfile};
 pub use self::graphics::GpuMemory;
 use self::input::{DragState, InputState, PendingClick, is_valid_click_candidate};
 pub use self::input::{PointerButton, ViewportDebugOptions};
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::offscreen::PictureError;
 use self::transitions_tick::active_channels_by_node;
 use crate::app::App;
 use crate::platform::{
@@ -286,6 +291,12 @@ pub struct Viewport {
     pending_size: Option<(u32, u32)>,
     needs_reconfigure: bool,
     redraw_requested: bool,
+    /// The platform was asked for a frame since `advance` looked last.
+    #[cfg(not(target_arch = "wasm32"))]
+    redraw_was_requested: bool,
+    /// Something has been loading for too long to wait for it again.
+    #[cfg(not(target_arch = "wasm32"))]
+    stopped_waiting: bool,
     debug_options: ViewportDebugOptions,
     compositor: CompositorState,
     input_state: InputState,
@@ -405,9 +416,10 @@ struct FrameRuntime {
     phase_observer: Option<fn(&'static str)>,
     #[cfg(feature = "renderer-test-support")]
     offscreen_redraw_target: Option<render::downstream_test_support::OffscreenRedrawTarget>,
-    /// Given back by the caller for the next offscreen frame.
-    #[cfg(feature = "renderer-test-support")]
-    returned_offscreen_texture: Option<wgpu::Texture>,
+    /// The next offscreen frame draws on it, if it has the right size.
+    offscreen_texture: Option<wgpu::Texture>,
+    /// Frames draw on `offscreen_texture`, which then stays there.
+    draws_picture: bool,
     #[cfg(feature = "renderer-test-support")]
     fail_next_surface_acquisition: bool,
     #[cfg(feature = "renderer-test-support")]
@@ -459,6 +471,9 @@ struct FrameRuntime {
     /// submission. Retries back off while it is non-zero, so an unavailable
     /// surface does not spin the host.
     consecutive_aborts: u32,
+    /// A test runs the phases of the frame itself.
+    #[cfg(test)]
+    ends_after_commit: bool,
     #[cfg(any(test, feature = "renderer-test-support"))]
     completion_counts: FrameCompletionCounts,
     #[cfg(any(test, feature = "renderer-test-support"))]
@@ -499,8 +514,10 @@ impl FrameRuntime {
         Self {
             #[cfg(feature = "renderer-test-support")]
             offscreen_redraw_target: None,
-            #[cfg(feature = "renderer-test-support")]
-            returned_offscreen_texture: None,
+            offscreen_texture: None,
+            draws_picture: false,
+            #[cfg(test)]
+            ends_after_commit: false,
             #[cfg(feature = "frame-profiling")]
             phase_observer: None,
             #[cfg(feature = "renderer-test-support")]
@@ -652,6 +669,8 @@ impl SurfaceAlpha {
 struct GpuContext {
     render_resource_scope_id: u64,
     surface: Option<wgpu::Surface<'static>>,
+    /// If DirectComposition shows the surface.
+    held_surfaces: Option<visuals::HeldSurfaces<wgpu::Surface<'static>>>,
     surface_config: wgpu::SurfaceConfiguration,
     surface_alpha: SurfaceAlpha,
     /// Format pipelines writing to the surface compile against and that the
@@ -668,6 +687,8 @@ struct GpuContext {
     settings: graphics::GraphicsSettings,
     /// For the next attachment.
     early: Option<graphics::EarlyGraphics>,
+    /// For the next attachment.
+    visuals: Option<Box<dyn visuals::CompositionVisuals>>,
     window: Option<Window>,
     surface_format_preference: SurfaceFormatPreference,
     queue: Option<Queue>,
@@ -822,6 +843,7 @@ impl Viewport {
             gpu: GpuContext {
                 render_resource_scope_id: next_render_resource_scope_id(),
                 surface: None,
+                held_surfaces: None,
                 surface_config: wgpu::SurfaceConfiguration {
                     usage: {
                         #[cfg(any(test, feature = "renderer-test-support"))]
@@ -851,6 +873,7 @@ impl Viewport {
                 instance: None,
                 settings: Default::default(),
                 early: None,
+                visuals: None,
                 window: None,
                 surface_format_preference: SurfaceFormatPreference::default(),
                 queue: None,
@@ -866,6 +889,10 @@ impl Viewport {
             pending_size: None,
             needs_reconfigure: false,
             redraw_requested: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            redraw_was_requested: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            stopped_waiting: false,
             debug_options,
             compositor: CompositorState::new(),
             input_state: InputState::default(),

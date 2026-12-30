@@ -132,6 +132,9 @@ fn open(
     viewport.set_size(width, height);
     let attached = window.clone();
     let attach = move |viewport: &mut Viewport| {
+        if let Some(visuals) = attached.visuals() {
+            viewport.use_composition_visuals(Box::new(visuals));
+        }
         pollster::block_on(viewport.attach(attached.surface()));
     };
     match graphics {

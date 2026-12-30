@@ -23,7 +23,7 @@ fn incremental_commit_applies_event_handler_change_preserves_node_key() {
         />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -75,7 +75,7 @@ fn incremental_commit_removes_event_handler_prop_clears_handler_list() {
         <HostElement style={{ width: Length::px(120.0), height: Length::px(40.0) }} />
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&with_handler).expect("cold render");

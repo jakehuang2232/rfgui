@@ -21,7 +21,7 @@ cargo metadata --format-version 1 | grep -oE '"manifest_path":"[^"]*rfgui[^"]*"'
 | Ready-made buttons, fields, dialogs, tables, lists and the theme | `skills/rfgui-app/references/components.md` |
 | Text that is edited: `TextArea`, coloring words, chips in the text | `skills/rfgui-app/references/text-editing.md` |
 | Every property of `Element`, `Text`, `TextArea`, `Image` and `Svg`, and every style property | `src/view/tags.rs`, the structs `*PropSchema` |
-| Tests: typing, choosing, dialogs, slow work | `skills/rfgui-app/references/testing.md` |
+| Tests: typing, choosing, dialogs, slow work, pictures | `skills/rfgui-app/references/testing.md` |
 | Events and their methods | `src/ui/event.rs` |
 | Props, children, keys, skipping renders | `guides/components.md` |
 | Focus, shortcuts, gestures, accessibility, undo | `src/view/viewport/*.md` |
@@ -133,7 +133,8 @@ Keep `build` this small and put hooks into components.
 | A handler that stays the same between renders | `use_callback(deps, \|value\| ...)` |
 | Something later, or again and again | `use_timeout(enabled, delay, \|\| ...)` fires once, `use_interval` repeats |
 | Set up and clean up | `use_mount(\|\| { ...; move \|\| cleanup })` |
-| Light or dark, reduced motion, size of the window | `use_platform()`, `use_viewport()` |
+| Light or dark, reduced motion | `use_platform()` |
+| Size of the window, for a narrow layout | `let (width, height) = use_viewport().size()` |
 
 - Call hooks at the top of a component, always in the same order, never in an `if`, a loop or a closure.
 - `get` returns the value of this render. A handler that has just called `set` still reads the old one. Use `update(|value| ...)` for changes that build on the current value.
@@ -348,9 +349,16 @@ fn LineCounter() -> RsxNode {
 
 ## Test without a window
 
-A `Viewport` without a window builds the tree and handles events. It needs no GPU and works in `cargo test`. `semantic_tree` lists what a screen reader would find, with names, values and states. `references/testing.md` has a complete test with helpers for pressing, typing and choosing.
+A `Viewport` without a window builds the tree, lays it out and handles events. That needs no GPU and works in `cargo test`. `semantic_tree` lists what a screen reader would find, with names, values, states and places. `references/testing.md` has a complete test with helpers for pressing, typing and choosing.
 
-**There is no layout without a window**, so such a test cannot check sizes, places and looks. For those, run the app and take a screenshot of its window, or ask the user to look. Say so if nobody has looked at it yet.
+**Look at what you made.** `picture` draws the app into an image, still without a window. Save it from a test and open the file:
+
+```rust,ignore
+view.advance(Duration::from_secs(1)); // Let what fades in arrive.
+std::fs::write("/path/to/after-add.png", view.picture()?.to_png())?;
+```
+
+It needs a GPU or a software one. Where there is none, say that nobody has looked at the result yet.
 
 ## When something looks wrong
 
@@ -372,6 +380,6 @@ A `Viewport` without a window builds the tree and handles events. It needs no GP
 ## Before you are done
 
 1. `cargo check` and `cargo clippy` are clean.
-2. A test without a window covers what you added.
+2. A test without a window covers what you added, and you have looked at a picture of it.
 3. Every list has keys, and every icon button an `accessible_name`.
 4. Colors come from `use_theme`, so that light and dark both work.

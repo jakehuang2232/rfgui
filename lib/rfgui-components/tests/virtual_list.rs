@@ -30,7 +30,6 @@ impl App for List {
 fn frame(view: &mut Viewport) -> UiWorkProfile {
     profile_ui_work(|| {
         view.render_frame();
-        view.layout_for_test();
     })
     .1
 }

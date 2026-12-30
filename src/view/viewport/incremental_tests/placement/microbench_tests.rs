@@ -8,7 +8,7 @@ fn nested_inline_place_microbench() {
     // app tree far better than a flat list of paragraphs.
     let tree = nested_default_layout_tree(4, 5, 0);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(1200, 3000);
     viewport.render_rsx(&tree).expect("render bench tree");
     run_layout_for_test(&mut viewport, 1200.0, 3000.0);
@@ -112,7 +112,7 @@ fn inline_ifc_place_microbench() {
         }}>{paragraphs}</HostElement>
     };
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(800, 4000);
     viewport.render_rsx(&tree).expect("render bench tree");
     run_layout_for_test(&mut viewport, 800.0, 4000.0);
@@ -301,7 +301,7 @@ fn rsx_window_drag_microbench() {
         }
     }
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_size(1200, 900);
     viewport
         .render_rsx(&window_tree(50.0, 50.0))

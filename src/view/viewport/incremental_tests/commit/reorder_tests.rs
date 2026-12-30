@@ -18,7 +18,7 @@ fn incremental_commit_reorders_unkeyed_text_rows_without_duplicate_content() {
     let first = tree(&["window.rs", "accordion.rs", "tree_view.rs"]);
     let second = tree(&["accordion.rs", "window.rs", "tree_view.rs"]);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -62,7 +62,7 @@ fn keyed_rows_end_in_the_order_they_are_written() {
     }
 
     let start = ["A", "B", "C", "D"];
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     for order in arrangements(&["A", "B", "C", "D", "E"], &[]) {
         for rows in [start.as_slice(), &order] {
@@ -93,7 +93,7 @@ fn a_reorder_rebuilds_the_child_list_once() {
         }
     }
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
     viewport.render_rsx(&tree(0..ROWS)).expect("render");
     let visits = |viewport: &Viewport| viewport.scene.node_arena.dirty_repair_child_visits.get();
@@ -149,7 +149,7 @@ fn keyed_row_internal_shape_change_plus_reorder_does_not_duplicate() {
     // indicator slot collapses back to Fragment.
     let second = tree(vec![row("B", false), row("A", false), row("C", false)]);
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&first).expect("cold render");
@@ -189,7 +189,7 @@ fn incremental_commit_inserts_appended_child_preserves_sibling_keys() {
     let parent_with_one = host_el().with_child(child_a.clone());
     let parent_with_two = host_el().with_child(child_a.clone()).with_child(host_el());
 
-    let mut viewport = Viewport::new();
+    let mut viewport = Viewport::without_frames_for_test();
     viewport.set_use_incremental_commit(true);
 
     viewport.render_rsx(&parent_with_one).expect("cold render");
@@ -291,7 +291,7 @@ fn rows_change_in_lists_that_move() {
             .iter()
             .flat_map(|from| TREES.iter().map(move |to| (*from, *to)))
         {
-            let mut viewport = Viewport::new();
+            let mut viewport = Viewport::without_frames_for_test();
             viewport.set_use_incremental_commit(true);
             viewport.render_rsx(&tree(kind, from)).expect("render");
             let root = viewport.scene.ui_root_keys[0];
@@ -310,7 +310,7 @@ fn rows_change_in_lists_that_move() {
             collect_text_contents(&viewport.scene.node_arena, root, &mut shown);
             let written: Vec<_> = to.iter().flat_map(|(_, rows)| rows.iter()).collect();
             assert_eq!(shown.iter().collect::<Vec<_>>(), written, "{context}");
-            let mut cold = Viewport::new();
+            let mut cold = Viewport::without_frames_for_test();
             cold.render_rsx(&tree(kind, to)).expect("render");
             let (nodes, expected) = (&viewport.scene.node_arena, &cold.scene.node_arena);
             assert_eq!(nodes.len(), expected.len(), "nodes left over: {context}");

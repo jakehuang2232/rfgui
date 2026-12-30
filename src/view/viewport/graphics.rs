@@ -2,6 +2,7 @@
 
 use super::Window;
 use super::gpu_errors::DeviceReports;
+use super::visuals::{self, CompositionVisuals};
 use crate::view::render_pass::text_pass::TextPipelines;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,17 +134,7 @@ impl EarlyGraphics {
         let finished = Finished(ready.clone(), Some(done));
         let start = move || {
             let _finished = finished;
-            // Without a graphics API the viewport says what is missing.
-            if wgpu::Instance::enabled_backend_features().is_empty() {
-                return None;
-            }
-            // Only browsers let these wait.
-            let instance = Graphics::instance(transparent);
-            let start = std::pin::pin!(Graphics::start(instance, settings, None));
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            let std::task::Poll::Ready(Ok(mut graphics)) = start.poll(&mut context) else {
-                return None;
-            };
+            let mut graphics = Graphics::start_without_window(transparent, settings).ok()?;
             graphics
                 .text_pipelines
                 .prewarm(&graphics.device, Self::EXPECTED_FORMAT, 1);
@@ -205,6 +196,26 @@ impl Graphics {
         })
     }
 
+    /// For pictures, which need nothing of what a window does.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn start_offscreen(settings: GraphicsSettings) -> Result<Self, String> {
+        Self::start_without_window(false, settings)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_without_window(transparent: bool, settings: GraphicsSettings) -> Result<Self, String> {
+        if wgpu::Instance::enabled_backend_features().is_empty() {
+            return Err("rfgui was built without a graphics API for this system".to_owned());
+        }
+        // Only browsers let this wait.
+        let start = std::pin::pin!(Self::start(Self::instance(transparent), settings, None));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match start.poll(&mut context) {
+            std::task::Poll::Ready(started) => started,
+            std::task::Poll::Pending => Err("the graphics API does not answer".to_owned()),
+        }
+    }
+
     /// Without a window this takes the first GPU there is. With one, wgpu
     /// takes the first that can draw to it.
     async fn start(
@@ -237,12 +248,29 @@ impl Graphics {
         })
     }
 
+    /// On a visual if there are any. If that fails, takes them away.
+    fn surface(
+        instance: &wgpu::Instance,
+        window: &Window,
+        visuals: &mut Option<Box<dyn CompositionVisuals>>,
+    ) -> Result<wgpu::Surface<'static>, wgpu::CreateSurfaceError> {
+        let visual = visuals.as_mut().and_then(|visuals| visuals.create());
+        if let Some(surface) = visual.and_then(|visual| visuals::surface_on(instance, visual)) {
+            return Ok(surface);
+        }
+        // They would be in the way of those that wgpu makes for the window.
+        *visuals = None;
+        instance.create_surface(window.clone())
+    }
+
     /// The surface of `window` and a device that draws to it, which is the
-    /// early one if that can.
+    /// early one if that can. If there are `visuals` afterwards, the surface
+    /// is on the last of them.
     pub(super) async fn open(
         window: Window,
         settings: GraphicsSettings,
         early: Option<EarlyGraphics>,
+        visuals: &mut Option<Box<dyn CompositionVisuals>>,
     ) -> Result<(wgpu::Surface<'static>, Self), String> {
         assert!(
             !wgpu::Instance::enabled_backend_features().is_empty(),
@@ -251,15 +279,14 @@ impl Graphics {
         );
         if let Some(early) = early.and_then(EarlyGraphics::finish)
             && early.settings == settings
-            && let Ok(surface) = early.instance.create_surface(window.clone())
+            && let Ok(surface) = Self::surface(&early.instance, &window, visuals)
             && early.adapter.is_surface_supported(&surface)
             && !early.reports.device_is_lost()
         {
             return Ok((surface, early));
         }
         let instance = Self::instance(settings.transparent);
-        let surface = instance
-            .create_surface(window)
+        let surface = Self::surface(&instance, &window, visuals)
             .map_err(|error| format!("surface creation failed: {error}"))?;
         let graphics = Self::start(instance, settings, Some(&surface)).await?;
         Ok((surface, graphics))

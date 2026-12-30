@@ -46,7 +46,6 @@ fn send(v: &mut Viewport, phase: ContactPhase, x: f32, y: f32) {
 fn draw(v: &mut Viewport, build: impl FnOnce() -> RsxNode) {
     let root = v.with_ui_runtime(|| render_root(build));
     v.render_rsx(&root).unwrap();
-    v.layout_for_test();
 }
 
 fn view() -> Viewport {
