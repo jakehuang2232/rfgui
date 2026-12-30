@@ -475,3 +475,29 @@ fn nested_span_decoration_keeps_source_style_identity_separate() {
         )))
     );
 }
+
+#[test]
+fn nested_spans_have_a_fragment_on_each_line_they_reach() {
+    let mut lines_seen = 0;
+    for width in [40.0, 72.0, 110.0, 1000.0] {
+        let ifc = fixture(width);
+        let mut expected = Vec::new();
+        for (line_index, line) in ifc.layout.lines().enumerate() {
+            let line = line.text_range();
+            for span in (ifc.source_ranges().iter())
+                .filter(|source| source.kind == InlineIfcSourceKind::Span)
+            {
+                let range = span.range.start.max(line.start)..span.range.end.min(line.end);
+                if !range.is_empty() {
+                    expected.push((line_index, span.source, range));
+                }
+            }
+        }
+        let actual = (ifc.decoration_fragments().into_iter())
+            .map(|fragment| (fragment.line_index, fragment.source, fragment.range))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "width {width}");
+        lines_seen = lines_seen.max(ifc.layout.len());
+    }
+    assert!(lines_seen > 2);
+}

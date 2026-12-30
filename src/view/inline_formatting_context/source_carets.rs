@@ -100,11 +100,12 @@ impl InlineFormattingContext {
         &self,
         source: InlineIfcSourceId,
     ) -> impl Iterator<Item = &InlineIfcCaretExtent> {
-        self.caret_extents()
-            .iter()
-            .filter(move |extent| extent.source == source)
+        let extents = self.caret_extents();
+        let first = extents.partition_point(|extent| extent.source.0 < source.0);
+        (extents[first..].iter()).take_while(move |extent| extent.source == source)
     }
 
+    /// Sorted by source, those of a source by line.
     pub(super) fn caret_extents(&self) -> &[InlineIfcCaretExtent] {
         self.caret_extents_cache
             .get_or_init(|| self.compute_caret_extents())
@@ -149,6 +150,7 @@ impl InlineFormattingContext {
                 last_x,
             });
         }
+        extents.sort_by_key(|extent: &InlineIfcCaretExtent| extent.source.0);
         into_exact_vec(extents)
     }
 

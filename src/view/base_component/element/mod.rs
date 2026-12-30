@@ -41,7 +41,7 @@ use crate::view::inline_formatting_context::{
     InlineIfcElementPackageDistributionInput, InlineIfcElementRootCandidateCache,
     InlineIfcElementRootSource, InlineIfcElementRootSourceBuilder, InlineIfcIntrinsicSize,
     InlineIfcItem, InlineIfcMeasuredAtomicBox, InlineIfcPaintRect, InlineIfcPercentBase,
-    InlineIfcSize, InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcSourceKind, InlineIfcStyle,
+    InlineIfcSize, InlineIfcSourceCarets, InlineIfcSourceId, InlineIfcStyle,
     InlineIfcTextPassLineInput, InlineIfcTextPassPaintInput,
 };
 #[cfg(test)]
@@ -4115,8 +4115,11 @@ fn inline_ifc_text_node_geometry(
     context: &InlineFormattingContext,
     lines: &[InlineIfcTextPassLineInput],
     source: InlineIfcSourceId,
+    bytes: Option<&std::ops::Range<usize>>,
 ) -> (Arc<[TextIfcOwnedLine]>, InlineIfcPaintRect) {
-    let lines = text_ifc_owned_lines_for_source(context, lines, source);
+    let lines = bytes.map_or_else(Vec::new, |bytes| {
+        text_ifc_owned_lines_for_source(context, lines, source, bytes)
+    });
     let glyph_rects = context
         .source_text_line_rects(source)
         .iter()
@@ -4173,7 +4176,17 @@ fn inline_ifc_root_geometry(
         })
         .peekable();
     let mut source_texts = context.take_source_texts();
-    let decorations = context.decoration_paint_fragments();
+    let mut decorations = FxHashMap::<_, Vec<_>>::default();
+    for fragment in context.decoration_paint_fragments() {
+        (decorations.entry(fragment.source).or_default()).push(fragment.rect);
+    }
+    let text_bytes = std::cell::LazyCell::new(|| {
+        let mut bytes = FxHashMap::default();
+        for text in context.style_ranges() {
+            bytes.entry(text.source).or_insert(&text.range);
+        }
+        bytes
+    });
     let line_inputs = context.line_inputs();
 
     let mut content: Option<InlineIfcPaintRect> = None;
@@ -4205,7 +4218,12 @@ fn inline_ifc_root_geometry(
             let (lines, paint_bounds) =
                 match installed_text.next_if(|(installed, ..)| *installed == node_key) {
                     Some((_, lines, paint_bounds)) => (lines.clone(), paint_bounds),
-                    None => inline_ifc_text_node_geometry(context, &line_inputs, source),
+                    None => inline_ifc_text_node_geometry(
+                        context,
+                        &line_inputs,
+                        source,
+                        text_bytes.get(&source).copied(),
+                    ),
                 };
             merge(paint_bounds, &mut content);
             for line in lines.iter() {
@@ -4240,14 +4258,7 @@ fn inline_ifc_root_geometry(
         if is_span {
             // The decoration distributor already computed this span's
             // per-line extents (its own glyphs plus nested children).
-            let raw_fragments = decorations
-                .iter()
-                .filter(|fragment| fragment.source == source)
-                .collect::<Vec<_>>();
-            let fragments = raw_fragments
-                .iter()
-                .map(|fragment| fragment.rect)
-                .collect::<Vec<_>>();
+            let fragments = decorations.remove(&source).unwrap_or_default();
             for rect in &fragments {
                 merge(*rect, &mut content);
             }
@@ -4361,20 +4372,13 @@ fn build_inline_ifc_install_plan<'a>(
 
 /// Per-line geometry for a Text node shaped inside an inline IFC root:
 /// line rects and the chars on each line, in IFC content coordinates (caller
-/// shifts to absolute).
+/// shifts to absolute). `byte_range` is where the text is in the backing text.
 fn text_ifc_owned_lines_for_source(
     context: &InlineFormattingContext,
     line_inputs: &[InlineIfcTextPassLineInput],
     source: InlineIfcSourceId,
+    byte_range: &std::ops::Range<usize>,
 ) -> Vec<TextIfcOwnedLine> {
-    let Some(byte_range) = context
-        .source_ranges()
-        .iter()
-        .find(|range| range.source == source && range.kind == InlineIfcSourceKind::Text)
-        .map(|range| range.range.clone())
-    else {
-        return Vec::new();
-    };
     let text = &context.backing_text()[byte_range.clone()];
     // Caret extents use byte offsets. Index UTF-8 boundaries once instead of
     // counting the entire text prefix again for every line.

@@ -802,6 +802,7 @@ pub(crate) struct InlineIfcSourceRange {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InlineIfcStyleRange {
+    pub(crate) source: InlineIfcSourceId,
     pub(crate) range: Range<usize>,
     pub(crate) style: InlineIfcStyle,
 }
@@ -891,13 +892,6 @@ struct VisitedGlyph<'a> {
     metrics: &'a parley::FontMetrics,
     baseline: f32,
     style: &'a InlineIfcStyle,
-}
-
-/// Bytes of the backing text that share their source and style.
-struct ResolvedBytes<'a> {
-    bytes: Range<usize>,
-    source: Option<InlineIfcSourceId>,
-    style: Option<&'a InlineIfcStyle>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1833,7 +1827,10 @@ pub(crate) struct InlineIfcShaped {
     /// style ranges, so a paint-only change keeps this shaping.
     layout: ParleyLayout<()>,
     source_ranges: Vec<InlineIfcSourceRange>,
+    /// One for each text, in the order of the backing text. They do not
+    /// overlap, and no other source starts or ends inside one.
     style_ranges: Vec<InlineIfcStyleRange>,
+    /// The id of each is its index.
     inline_boxes: Vec<InlineIfcBoxMapping>,
     /// Inline boxes nested inside each fragmentable span. This preserves
     /// decoration geometry for spans whose content is atomic-only and has
@@ -2176,6 +2173,7 @@ impl InlineFormattingContext {
         &self.cache_key
     }
 
+    #[cfg(test)]
     pub(crate) fn source_for_byte(&self, byte_index: usize) -> Option<InlineIfcSourceId> {
         self.source_ranges
             .iter()
@@ -2185,11 +2183,13 @@ impl InlineFormattingContext {
     }
 
     pub(crate) fn style_at_byte(&self, byte_index: usize) -> Option<&InlineIfcStyle> {
-        self.style_ranges
-            .iter()
-            .rev()
-            .find(|range| range.range.start <= byte_index && byte_index < range.range.end)
+        self.style_range_at_byte(byte_index)
             .map(|range| &range.style)
+    }
+
+    fn style_range_at_byte(&self, byte_index: usize) -> Option<&InlineIfcStyleRange> {
+        let index = (self.style_ranges).partition_point(|range| range.range.end <= byte_index);
+        (self.style_ranges.get(index)).filter(|range| range.range.start <= byte_index)
     }
 
     pub(crate) fn source_for_inline_box(&self, id: u64) -> Option<InlineIfcSourceId> {
@@ -2216,24 +2216,35 @@ impl InlineFormattingContext {
 
     pub(crate) fn decoration_fragments(&self) -> Vec<InlineIfcDecorationFragment> {
         let mut fragments = Vec::new();
+        let mut spans = (self.source_ranges.iter())
+            .filter(|source| source.kind == InlineIfcSourceKind::Span)
+            .peekable();
         // Only spans have fragments. Plain text skips the glyph walks below.
-        if !self
-            .source_ranges
-            .iter()
-            .any(|source| source.kind == InlineIfcSourceKind::Span)
-        {
+        if spans.peek().is_none() {
             return fragments;
         }
         let inline_boxes = self.inline_box_placements();
-        for (line_index, line) in self.layout.lines().enumerate() {
-            let line_range = line.text_range();
-            let metrics = line.metrics();
+        let line_ranges = (self.layout.lines())
+            .map(|line| line.text_range())
+            .collect::<Vec<_>>();
+        let mut spans_on_lines = Vec::new();
+        for source in spans {
+            let first = line_ranges.partition_point(|line| line.end <= source.range.start);
+            let lines = (first..line_ranges.len())
+                .take_while(|&line| line_ranges[line].start < source.range.end);
+            spans_on_lines.extend(lines.map(|line| (line, source)));
+        }
+        // Stable: the spans of a line stay in their order.
+        spans_on_lines.sort_by_key(|(line, _)| *line);
+
+        for spans in spans_on_lines.chunk_by(|(a, _), (b, _)| a == b) {
+            let line_index = spans[0].0;
+            let line_range = &line_ranges[line_index];
             let line_glyphs = self.glyph_boxes_of_line(line_index);
-            for source in self
-                .source_ranges
-                .iter()
-                .filter(|source| source.kind == InlineIfcSourceKind::Span)
-            {
+            let first_box = inline_boxes.partition_point(|placed| placed.line_index < line_index);
+            let line_boxes = (inline_boxes[first_box..].iter())
+                .take_while(|placed| placed.line_index == line_index);
+            for (_, source) in spans {
                 let start = source.range.start.max(line_range.start);
                 let end = source.range.end.min(line_range.end);
                 if start >= end {
@@ -2267,9 +2278,9 @@ impl InlineFormattingContext {
                 }
 
                 if let Some(ids) = self.span_inline_box_ids.get(&source.source) {
-                    for inline_box in inline_boxes.iter().filter(|inline_box| {
-                        inline_box.line_index == line_index && ids.contains(&inline_box.id)
-                    }) {
+                    for inline_box in
+                        (line_boxes.clone()).filter(|inline_box| ids.contains(&inline_box.id))
+                    {
                         include(inline_box.x, inline_box.x + inline_box.width.max(0.0));
                         include_vertical(inline_box.y, inline_box.y + inline_box.height.max(0.0));
                     }
@@ -2278,10 +2289,9 @@ impl InlineFormattingContext {
                 let Some((x0, x1)) = horizontal_extent else {
                     continue;
                 };
-                let (y0, y1) = vertical_extent.unwrap_or((
-                    metrics.block_min_coord,
-                    metrics.block_min_coord + metrics.line_height,
-                ));
+                let Some((y0, y1)) = vertical_extent else {
+                    continue;
+                };
                 fragments.push(InlineIfcDecorationFragment {
                     line_index,
                     source: source.source,
@@ -2339,8 +2349,8 @@ impl InlineFormattingContext {
             .lines()
             .map(|line| line.text_range())
             .collect::<Vec<_>>();
-        // Source and style of the last glyph, and the bytes they reach over.
-        let mut resolved: Option<ResolvedBytes<'_>> = None;
+        // The text the last glyph is in.
+        let mut text: Option<&InlineIfcStyleRange> = None;
         for (line_index, line) in self.layout.lines().enumerate() {
             let trailing_wrap_whitespace_start = line_ranges
                 .get(line_index)
@@ -2400,11 +2410,15 @@ impl InlineFormattingContext {
                     {
                         continue;
                     }
-                    let resolved = match &resolved {
-                        Some(resolved) if resolved.bytes.contains(&cluster_range.start) => resolved,
-                        _ => resolved.insert(self.resolve_bytes_around(cluster_range.start)),
-                    };
-                    let (Some(source), Some(style)) = (resolved.source, resolved.style) else {
+                    if text.is_none_or(|text| !text.range.contains(&cluster_range.start)) {
+                        text = self.style_range_at_byte(cluster_range.start);
+                    }
+                    let Some(InlineIfcStyleRange {
+                        source,
+                        range: source_bytes,
+                        style,
+                    }) = text
+                    else {
                         continue;
                     };
                     let vertical_offset = inline_vertical_align_offset(
@@ -2417,8 +2431,8 @@ impl InlineFormattingContext {
                     let top = item_top + vertical_offset;
                     visit(VisitedGlyph {
                         line_index,
-                        source,
-                        same_source_bytes: resolved.bytes.end - cluster_range.start,
+                        source: *source,
+                        same_source_bytes: source_bytes.end - cluster_range.start,
                         cluster_range,
                         glyph_id: glyph.id,
                         x,
@@ -2437,29 +2451,6 @@ impl InlineFormattingContext {
                     });
                 }
             }
-        }
-    }
-
-    /// The source and style of `byte_index`, with the bytes around it no
-    /// range starts or ends in, so that they have the same ones.
-    fn resolve_bytes_around(&self, byte_index: usize) -> ResolvedBytes<'_> {
-        let sources = self.source_ranges.iter().map(|source| &source.range);
-        let styles = self.style_ranges.iter().map(|style| &style.range);
-        let mut bytes = 0..usize::MAX;
-        for edge in sources
-            .chain(styles)
-            .flat_map(|range| [range.start, range.end])
-        {
-            if edge <= byte_index {
-                bytes.start = bytes.start.max(edge);
-            } else {
-                bytes.end = bytes.end.min(edge);
-            }
-        }
-        ResolvedBytes {
-            bytes,
-            source: self.source_for_byte(byte_index),
-            style: self.style_at_byte(byte_index),
         }
     }
 
@@ -2677,11 +2668,7 @@ impl InlineFormattingContext {
         for (line_index, line) in self.layout.lines().enumerate() {
             for item in line.items() {
                 if let PositionedLayoutItem::InlineBox(inline_box) = item {
-                    if let Some(mapping) = self
-                        .inline_boxes
-                        .iter()
-                        .find(|mapping| mapping.id == inline_box.id)
-                    {
+                    if let Some(mapping) = self.inline_boxes.get(inline_box.id as usize) {
                         placements.push(InlineIfcInlineBoxPlacement {
                             id: inline_box.id,
                             source: mapping.source,
@@ -2854,16 +2841,17 @@ impl InlineFormattingContext {
         input: InlineIfcElementPackageDistributionInput,
     ) -> InlineIfcElementPackageDistributor {
         self.prepare_source_texts();
-        let decoration_fragments = self.decoration_paint_fragments();
+        let mut fragments_by_source = HashMap::<_, Vec<_>>::new();
+        for fragment in self.decoration_paint_fragments() {
+            (fragments_by_source.entry(fragment.source).or_default()).push(fragment);
+        }
         let mut packages_by_source =
             HashMap::<InlineIfcSourceId, InlineIfcDistributedElementPackages>::new();
 
         for source in input.decoration_sources {
+            let fragments = fragments_by_source.get(&source.source);
             let package = element_decoration_draw_rect_package_for_source(
-                decoration_fragments
-                    .iter()
-                    .filter(|fragment| fragment.source == source.source)
-                    .cloned(),
+                fragments.into_iter().flatten().cloned(),
                 source.source,
                 source.slice_insets,
                 source.draw_rect_style,
@@ -3834,6 +3822,7 @@ impl InlineIfcBuilder {
                     style: Some(resolved_style.clone()),
                 });
                 self.style_ranges.push(InlineIfcStyleRange {
+                    source: *source,
                     range: start..end,
                     style: resolved_style,
                 });
