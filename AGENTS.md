@@ -68,3 +68,12 @@ pub(crate) fn peek_internal_state(&self) -> u32 { self.counter }
 這類 test-only 存取器是 production 型別的一部分，需要存取私有欄位，搬到 test 模組會編不過。規則只約束 `mod X { … }` 區塊。
 
 **驗證**：搬移是純機械操作，`cargo test` 的 test 總數必須不變。數字變了就是搬錯了。
+
+## 5. 改到 App 會用到的 API，要一起更新 `skills/rfgui-app`
+
+`skills/rfgui-app` 是給「用 RFGUI 寫 App 的 agent」看的說明，隨 `rfgui` 套件發布。說明過期，agent 就會寫出編不過或做法錯誤的 App。
+
+- 新增、修改或移除公開的 tag、prop、hook、樣式、事件或 `rfgui-components` 元件時，檢查 `SKILL.md` 與 `references/` 有沒有要改的地方
+- 只寫「怎麼用」和容易弄錯的地方，不寫引擎內部細節；內容一律英文
+- 新增 `references/` 檔案時，要列進 `SKILL.md` 的查詢表，並加到 `examples/src/lib.rs` 的 `agent_guide`，範例才會被編譯
+- 改完用 `cargo test -p examples --doc` 檢查

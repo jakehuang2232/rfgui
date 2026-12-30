@@ -22,4 +22,6 @@ mod agent_guide {
     mod style {}
     #[doc = include_str!("../../skills/rfgui-app/references/testing.md")]
     mod testing {}
+    #[doc = include_str!("../../skills/rfgui-app/references/text-editing.md")]
+    mod text_editing {}
 }

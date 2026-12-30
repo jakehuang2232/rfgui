@@ -177,7 +177,7 @@ fn Settings() -> RsxNode {
 **Text**
 
 - Text shaping and wrapping across scripts, and selection
-- An editable `TextArea` with IME, clipboard and projections (ranges of the text rendered as elements)
+- An editable `TextArea` with IME, clipboard and undo, in which ranges of the text can have styles and handlers of their own or be shown as elements
 
 **Style and animation**
 

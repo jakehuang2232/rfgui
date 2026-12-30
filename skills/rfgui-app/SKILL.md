@@ -19,6 +19,7 @@ cargo metadata --format-version 1 | grep -oE '"manifest_path":"[^"]*rfgui[^"]*"'
 | --- | --- |
 | Style values: lengths, colors, borders, shadows, transitions, animations, positioning | `skills/rfgui-app/references/style.md` |
 | Ready-made buttons, fields, dialogs, tables, lists and the theme | `skills/rfgui-app/references/components.md` |
+| Text that is edited: `TextArea`, coloring words, chips in the text | `skills/rfgui-app/references/text-editing.md` |
 | Every property of `Element`, `Text`, `TextArea`, `Image` and `Svg`, and every style property | `src/view/tags.rs`, the structs `*PropSchema` |
 | Tests: typing, choosing, dialogs, slow work | `skills/rfgui-app/references/testing.md` |
 | Events and their methods | `src/ui/event.rs` |
