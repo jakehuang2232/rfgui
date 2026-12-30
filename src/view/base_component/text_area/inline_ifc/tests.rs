@@ -1,8 +1,6 @@
-use super::super::run::InlinePreedit;
 use super::*;
 use crate::view::base_component::{ElementTrait, Size};
-use crate::view::renderer_adapter::ElementDescriptor;
-use crate::view::test_support::{commit_descriptor, new_test_arena};
+use crate::view::test_support::{commit_element, new_test_arena};
 
 #[test]
 fn unified_root_cache_keeps_the_package_out_of_line() {
@@ -13,17 +11,9 @@ fn unified_root_cache_keeps_the_package_out_of_line() {
     );
 }
 
-fn text_area_with_run(
-    text: &str,
-    width: f32,
-) -> (
-    NodeArena,
-    crate::view::node_arena::NodeKey,
-    crate::view::node_arena::NodeKey,
-) {
+/// With what is shown made as the layout does.
+fn shown_text_area(mut text_area: TextArea, width: f32) -> (NodeArena, NodeKey) {
     let mut arena = new_test_arena();
-    let mut text_area = TextArea::new();
-    text_area.content = text.to_string();
     text_area.auto_wrap = true;
     text_area.viewport_size = Size {
         width,
@@ -33,24 +23,24 @@ fn text_area_with_run(
         width,
         height: 24.0,
     };
-    let root = commit_descriptor(
-        &mut arena,
-        None,
-        ElementDescriptor {
-            element: Box::new(text_area) as Box<dyn ElementTrait>,
-            children: vec![ElementDescriptor::leaf(Box::new(TextAreaTextRun::new(
-                text.to_string(),
-                0..text.chars().count(),
-            ))
-                as Box<dyn ElementTrait>)],
-            side_slots: Vec::new(),
-            node_ref: None,
-            interaction: Default::default(),
-        },
-    );
+    let root = commit_element(&mut arena, Box::new(text_area) as Box<dyn ElementTrait>);
     arena.push_root(root);
-    let run = arena.children_of(root)[0];
-    (arena, root, run)
+    change(&mut arena, root, |_| {});
+    (arena, root)
+}
+
+fn change(arena: &mut NodeArena, root: NodeKey, change: impl FnOnce(&mut TextArea)) {
+    arena.with_element_taken(root, |el, arena| {
+        let text_area = el.as_any_mut().downcast_mut::<TextArea>().unwrap();
+        change(text_area);
+        text_area.rebuild_children_if_dirty(arena, 400.0, 300.0);
+    });
+}
+
+fn text_area_with(content: &str) -> TextArea {
+    let mut text_area = TextArea::new();
+    text_area.content = content.to_string();
+    text_area
 }
 
 fn touch_unified_package(arena: &NodeArena, root: crate::view::node_arena::NodeKey) -> usize {
@@ -63,120 +53,47 @@ fn touch_unified_package(arena: &NodeArena, root: crate::view::node_arena::NodeK
             let package = text_area
                 .cached_unified_inline_ifc_root_package(arena)
                 .expect("unified package");
-            assert_eq!(package.text_run_count(), 1);
+            assert_eq!(package.paragraphs.len(), 1);
             drop(package);
-            text_area.unified_inline_ifc_root_cache_build_count()
+            text_area.laid_out_paragraph_count()
         })
         .expect("TextArea root")
 }
 
 #[test]
-fn text_area_unified_ifc_root_cache_reuses_package_for_repeated_queries() {
-    let (arena, root, _) = text_area_with_run("hello", 120.0);
-
-    let build_count = arena
-        .with_element_taken_ref(root, |el, arena| {
-            let text_area = el
-                .as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root");
-            let first = text_area
-                .cached_unified_inline_ifc_root_package(arena)
-                .expect("first package");
-            assert_eq!(first.text_run_count(), 1);
-            drop(first);
-
-            let second = text_area
-                .cached_unified_inline_ifc_root_package(arena)
-                .expect("second package");
-            assert_eq!(second.text_run_count(), 1);
-            drop(second);
-
-            text_area.unified_inline_ifc_root_cache_build_count()
-        })
-        .expect("TextArea root");
-
-    assert_eq!(build_count, 1, "same key should reuse the cached package");
-}
-
-#[test]
-fn text_area_unified_ifc_root_cache_invalidates_on_content_style_preedit_and_width() {
-    let (arena, root, run) = text_area_with_run("hello", 120.0);
+fn text_area_unified_ifc_root_cache_lays_out_only_for_new_content_style_and_width() {
+    let (mut arena, root) = shown_text_area(text_area_with("hello"), 120.0);
 
     assert_eq!(touch_unified_package(&arena, root), 1);
     assert_eq!(touch_unified_package(&arena, root), 1);
 
-    arena
-        .with_element_taken_ref(run, |el, _| {
-            el.as_any_mut()
-                .downcast_mut::<TextAreaTextRun>()
-                .expect("TextAreaTextRun")
-                .set_text("hello!".to_string(), 0..6);
-        })
-        .expect("TextAreaTextRun");
-    // Every production run-text mutation flows through a TextArea
-    // choke point (edits via mark_content_dirty, projection in-place
-    // updates) that bumps the source revision; mirror that here.
-    arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .bump_unified_ifc_source_revision();
-        })
-        .expect("TextArea root");
+    change(&mut arena, root, |text_area| {
+        text_area.set_content_from_external("hello!".to_string());
+    });
     assert_eq!(touch_unified_package(&arena, root), 2);
 
-    arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any_mut()
-                .downcast_mut::<TextArea>()
-                .expect("TextArea root")
-                .font_size = 18.0;
-        })
-        .expect("TextArea root");
+    change(&mut arena, root, |text_area| text_area.font_size = 18.0);
     assert_eq!(touch_unified_package(&arena, root), 3);
 
-    arena
-        .with_element_taken_ref(root, |el, _| {
-            let text_area = el
-                .as_any_mut()
-                .downcast_mut::<TextArea>()
-                .expect("TextArea root");
-            text_area.ime_preedit = "中".to_string();
-            text_area.ime_preedit_cursor = Some((0, 1));
-        })
-        .expect("TextArea root");
+    change(&mut arena, root, |text_area| text_area.font_weight = 700);
     assert_eq!(touch_unified_package(&arena, root), 4);
 
-    arena
-        .with_element_taken_ref(root, |el, _| {
-            let text_area = el
-                .as_any_mut()
-                .downcast_mut::<TextArea>()
-                .expect("TextArea root");
-            text_area.viewport_size.width = 160.0;
-            text_area.layout_state.layout_size.width = 160.0;
-        })
-        .expect("TextArea root");
+    change(&mut arena, root, |text_area| {
+        text_area.viewport_size.width = 160.0;
+        text_area.layout_state.layout_size.width = 160.0;
+    });
     assert_eq!(touch_unified_package(&arena, root), 5);
 }
 
 #[test]
 fn text_area_unified_ifc_root_package_uses_effective_text_and_preedit_range() {
-    let (arena, root, run) = text_area_with_run("hello", 120.0);
-    arena
-        .with_element_taken_ref(run, |el, _| {
-            el.as_any_mut()
-                .downcast_mut::<TextAreaTextRun>()
-                .expect("TextAreaTextRun")
-                .set_inline_preedit(Some(InlinePreedit {
-                    insert_at_local: 2,
-                    preedit_text: "中".to_string(),
-                    preedit_cursor: Some((0, "中".len())),
-                }));
-        })
-        .expect("TextAreaTextRun");
+    let (mut arena, root) = shown_text_area(text_area_with("hello"), 120.0);
+    // As an input event does, ahead of the next layout.
+    arena.with_element_taken(root, |el, _| {
+        let text_area = el.as_any_mut().downcast_mut::<TextArea>().unwrap();
+        text_area.move_cursor_to(2);
+        text_area.set_preedit("中".to_string(), Some((0, "中".len())));
+    });
 
     arena
         .with_element_taken_ref(root, |el, arena| {
@@ -185,15 +102,11 @@ fn text_area_unified_ifc_root_package_uses_effective_text_and_preedit_range() {
                 .downcast_ref::<TextArea>()
                 .expect("TextArea root");
             let package = text_area
-                .unified_inline_ifc_root_package(arena)
+                .unified_inline_ifc_render_package(arena)
                 .expect("unified package");
-            assert_eq!(package.ifc.backing_text(), "he中llo");
-            let segment = package
-                .source_segments
-                .iter()
-                .find(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::TextRun)
-                .expect("text run segment");
-            assert_eq!(segment.preedit_backing_byte_range, Some(2.."he中".len()));
+            assert_eq!(package.text(), "he中llo");
+            let segment = &package.paragraphs[0].layout.segments[1];
+            assert_eq!(segment.preedit_bytes, Some(2.."he中".len()));
             assert!(
                 !package.preedit_underline_rects().is_empty(),
                 "root package should expose underline rects for the spliced preedit"
@@ -205,15 +118,17 @@ fn text_area_unified_ifc_root_package_uses_effective_text_and_preedit_range() {
 #[test]
 fn a_placeholder_does_not_look_like_content() {
     let brush_of = |is_placeholder: bool| {
-        let (mut arena, root, run) = text_area_with_run("Ada", 200.0);
-        arena.mutate_element_with_invalidation(run, |child, _| {
-            let run = child.as_any_mut().downcast_mut::<TextAreaTextRun>();
-            run.unwrap().is_placeholder = is_placeholder;
-        });
+        let mut text_area = TextArea::new();
+        if is_placeholder {
+            text_area.placeholder = "Ada".to_string();
+        } else {
+            text_area.content = "Ada".to_string();
+        }
+        let (arena, root) = shown_text_area(text_area, 200.0);
         let items = arena.with_element_taken_ref(root, |element, arena| {
             let text_area = element.as_any().downcast_ref::<TextArea>().unwrap();
             let source = text_area.build_unified_inline_ifc_root_source(arena);
-            source.unwrap().input.items
+            source.unwrap().paragraphs.remove(0).paragraph.input.items
         });
         match items.unwrap().remove(0) {
             InlineIfcItem::TextSpan { style, .. } => style.unwrap().brush,

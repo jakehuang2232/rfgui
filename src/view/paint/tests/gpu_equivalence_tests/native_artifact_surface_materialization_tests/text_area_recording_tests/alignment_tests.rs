@@ -52,23 +52,29 @@ fn assert_pixels(
     let package = area
         .unified_inline_ifc_render_package(viewport.node_arena())
         .unwrap();
-    let lines = package.visual_line_rects();
+    let mut lines = package.visual_line_rects().into_iter();
+    let mut paragraph_lines = Vec::new();
     let mut expected = Vec::new();
-    for segment in &package.source_segments {
-        for (index, text) in package.ifc.source_text_line_rects(segment.source) {
-            let line = lines[*index];
+    for placed in package.segments() {
+        let paragraph = placed.paragraph;
+        let ifc = &paragraph.layout.ifc;
+        if placed.segment.source == paragraph.layout.segments[0].source {
+            paragraph_lines = lines.by_ref().take(paragraph.layout.lines.len()).collect();
+        }
+        for (index, text) in ifc.source_text_line_rects(placed.segment.source) {
+            let line = paragraph_lines[*index];
             let y = match align {
                 VerticalAlign::Top => line.y,
                 VerticalAlign::Middle => line.y + (line.height - text.height) / 2.0,
                 VerticalAlign::Bottom => line.y + line.height - text.height,
                 VerticalAlign::Baseline => {
-                    let snapshot = package.ifc.text_layout_snapshot_ref();
+                    let snapshot = ifc.text_layout_snapshot_ref();
                     let offset = snapshot
                         .lines
                         .iter()
                         .map(|line| line.y)
                         .fold(0.0_f32, f32::min);
-                    text.y - offset
+                    paragraph.y + text.y - offset
                 }
             };
             expected.push(crate::ui::Rect::new(text.x, y, text.width, text.height));

@@ -59,6 +59,7 @@ fn projection_caret_probe_at(cursor_char: usize) {
             render.range(start..end).style(
                 crate::view::ElementStylePropSchema {
                     font_size: Some(crate::style::FontSize::Px(24.0)),
+                    padding: Some(crate::style::Padding::uniform(crate::style::Length::Zero)),
                     ..Default::default()
                 }
                 .to_style(),

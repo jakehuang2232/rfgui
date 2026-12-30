@@ -178,7 +178,7 @@ fn first_projection_text_line_count(
             .as_any()
             .downcast_ref::<crate::view::base_component::Text>()
         {
-            return Some(text.visual_line_heads().len().max(1));
+            return Some(text.visual_caret_screen_lines().len().max(1));
         }
         for child in node.element.children() {
             if let Some(count) = visit(arena, *child) {
@@ -247,6 +247,7 @@ fn projection_fixture_text_area(content: String, cursor_char: usize) -> TextArea
             render.range(range).style(
                 crate::view::ElementStylePropSchema {
                     font_size: Some(crate::style::FontSize::Px(24.0)),
+                    padding: Some(crate::style::Padding::uniform(crate::style::Length::Zero)),
                     ..Default::default()
                 }
                 .to_style(),

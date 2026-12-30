@@ -91,17 +91,7 @@ fn text_area_vertical_align_reaches_plain_text_runs_next_to_projection() {
             .as_any()
             .downcast_ref::<TextArea>()
             .expect("TextArea root");
-        text_area
-            .children
-            .iter()
-            .find_map(|key| {
-                let node = arena.get(*key)?;
-                node.element
-                    .as_any()
-                    .is::<crate::view::base_component::text_area::TextAreaTextRun>()
-                    .then(|| node.element.box_model_snapshot().y)
-            })
-            .expect("plain text run")
+        text_area.rects_of_text(arena, "")[0].y
     }
 
     let padding = Padding::uniform(Length::px(0.0)).x(Length::px(20.0));
@@ -295,13 +285,13 @@ fn baselines(
 ) -> (f32, f32, f32) {
     let node = arena.get(root).expect("TextArea root");
     let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
-    let badge = arena.get(text_area.children[1]).expect("badge");
+    let badge = arena.get(text_area.children[0]).expect("badge");
     let badge_box = badge.element.box_model_snapshot();
     let badge_baseline = badge.element.first_baseline(arena).expect("badge text");
     let own = text_area
         .unified_inline_ifc_render_package(arena)
         .expect("unified package")
-        .text_pass_staging_input(1.0, 0, 1.0)
+        .staged_text()
         .glyphs[0]
         .paint
         .local_pos[1];
@@ -326,7 +316,7 @@ fn text_of_a_projection_is_on_the_baseline_of_the_text_around_it() {
     );
 
     // A badge of the same size whose text is lower moves the line's baseline.
-    let badge_key = arena.children_of(arena.children_of(root)[1])[0];
+    let badge_key = arena.children_of(arena.children_of(root)[0])[0];
     arena.with_element_taken(badge_key, |element, _| {
         let mut style = crate::style::Style::new();
         style.insert(

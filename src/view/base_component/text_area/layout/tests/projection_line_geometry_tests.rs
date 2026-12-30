@@ -1,6 +1,8 @@
 use super::*;
 use crate::style::{Border, Color, FontSize, Length, Padding, VerticalAlign};
-use crate::view::base_component::text_area::inline_ifc::TextAreaUnifiedIfcSourceKind;
+use crate::view::base_component::text_area::inline_ifc::{
+    PlacedSegment, TextAreaUnifiedIfcSourceKind,
+};
 use crate::view::test_support::{commit_element, measure_and_place, new_test_arena};
 
 const CONTENT: &str = "First line with a long value that can wrap when auto wrap is enabled.{{API_HOST}}/v1/users/{{USER_ID}}/activity/with/a/very/long/path\nTail line";
@@ -85,66 +87,72 @@ fn projected_text_aligns_once_within_each_visual_line() {
                 let area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
                 let package = area.unified_inline_ifc_render_package(&arena).unwrap();
                 let lines = package.visual_line_rects();
-                let snapshot = package.ifc.text_layout_snapshot_ref();
-                let top = snapshot.lines.iter().map(|l| l.y).fold(0.0_f32, f32::min);
                 let context = format!("{align:?} width={width} wrap={wrap}");
-                for segment in package
-                    .source_segments
-                    .iter()
-                    .filter(|s| s.kind == TextAreaUnifiedIfcSourceKind::TextRun)
-                {
-                    let fragments = package.child_fragment_rects(segment.child_key);
-                    let shaped = package.ifc.source_text_line_rects(segment.source);
-                    assert_eq!(fragments.len(), shaped.len(), "{context}");
-                    let selection =
-                        package.selection_rects_for_char_range(segment.char_range.clone());
-                    assert_eq!(selection.len(), fragments.len(), "{context}");
-                    for (selection, fragment) in selection.iter().zip(&fragments) {
-                        assert!(
-                            (selection.y - fragment.y).abs() < 0.05
-                                && (selection.height - fragment.height).abs() < 0.05,
-                            "{context}: selection and painted text must share their vertical band"
-                        );
+                let mut first_line = 0;
+                let mut runs: Vec<_> = package.segments().collect();
+                runs.retain(|it| it.segment.kind == TextAreaUnifiedIfcSourceKind::TextRun);
+                for paragraph in &package.paragraphs {
+                    let layout = &paragraph.layout;
+                    let lines = &lines[first_line..][..layout.lines.len()];
+                    first_line += layout.lines.len();
+                    let snapshot = layout.ifc.text_layout_snapshot_ref();
+                    let top = snapshot.lines.iter().map(|l| l.y).fold(0.0_f32, f32::min);
+                    let is_in_it = |run: &&PlacedSegment| std::ptr::eq(run.paragraph, paragraph);
+                    for run in runs.iter().filter(is_in_it) {
+                        let fragments = &run.rects;
+                        let shaped = layout.ifc.source_text_line_rects(run.segment.source);
+                        assert_eq!(fragments.len(), shaped.len(), "{context}");
+                        let selection = package.selection_rects_for_char_range(run.char_range());
+                        assert_eq!(selection.len(), fragments.len(), "{context}");
+                        for (selection, fragment) in selection.iter().zip(fragments) {
+                            assert!(
+                                (selection.y - fragment.y).abs() < 0.05
+                                    && (selection.height - fragment.height).abs() < 0.05,
+                                "{context}: selection and painted text must share their vertical band"
+                            );
+                        }
+                        for (fragment, (line_index, rect)) in fragments.iter().zip(shaped) {
+                            let line = lines[*line_index];
+                            let expected_y = match align {
+                                VerticalAlign::Top | VerticalAlign::Baseline => line.y,
+                                VerticalAlign::Middle => line.y + (line.height - rect.height) / 2.0,
+                                VerticalAlign::Bottom => line.y + line.height - rect.height,
+                            };
+                            assert!(
+                                (fragment.y - expected_y).abs() < 0.05,
+                                "{context} line={line_index}: text top {} must be {expected_y}; line={line:?}",
+                                fragment.y
+                            );
+                            assert!(
+                                fragment.y >= line.y - 0.05
+                                    && fragment.y + fragment.height <= line.y + line.height + 0.05,
+                                "{context}: fragment escaped its visual line: {fragment:?}, {line:?}"
+                            );
+                        }
                     }
-                    for (fragment, (line_index, rect)) in fragments.iter().zip(shaped) {
-                        let line = lines[*line_index];
-                        let expected_y = match align {
-                            VerticalAlign::Top | VerticalAlign::Baseline => line.y,
-                            VerticalAlign::Middle => line.y + (line.height - rect.height) / 2.0,
-                            VerticalAlign::Bottom => line.y + line.height - rect.height,
-                        };
+                    let mut staged = package.staged_text();
+                    staged.glyphs.clear();
+                    layout.stage_text(paragraph.y, &mut staged);
+                    let painted = layout.ifc.text_pass_paint_input_ref();
+                    // The projections draw their own.
+                    let is_plain = |source| {
+                        let mut runs = layout.segments.iter();
+                        runs.any(|segment| segment.source == source)
+                    };
+                    let plain: Vec<_> = painted
+                        .glyphs
+                        .iter()
+                        .filter(|glyph| is_plain(painted.source_of(glyph)))
+                        .collect();
+                    assert_eq!(staged.glyphs.len(), plain.len(), "{context}");
+                    for (glyph, input) in staged.glyphs.iter().zip(plain) {
                         assert!(
-                            (fragment.y - expected_y).abs() < 0.05,
-                            "{context} line={line_index}: text top {} must be {expected_y}; line={line:?}",
-                            fragment.y
-                        );
-                        assert!(
-                            fragment.y >= line.y - 0.05
-                                && fragment.y + fragment.height <= line.y + line.height + 0.05,
-                            "{context}: fragment escaped its visual line: {fragment:?}, {line:?}"
+                            (glyph.paint.local_pos[1] - (paragraph.y + input.y - top)).abs() < 0.05,
+                            "{context}: already-aligned glyph was displaced again"
                         );
                     }
                 }
-                let staged = package.text_pass_staging_input(1.0, 0, 1.0);
-                let painted = package.ifc.text_pass_paint_input_ref();
-                // The projections draw their own.
-                let is_plain = |source| {
-                    let mut runs = package.source_segments.iter();
-                    runs.any(|segment| segment.source == source)
-                };
-                let plain: Vec<_> = painted
-                    .glyphs
-                    .iter()
-                    .filter(|glyph| is_plain(painted.source_of(glyph)))
-                    .collect();
-                assert_eq!(staged.glyphs.len(), plain.len(), "{context}");
-                for (glyph, input) in staged.glyphs.iter().zip(plain) {
-                    assert!(
-                        (glyph.paint.local_pos[1] - (input.y - top)).abs() < 0.05,
-                        "{context}: already-aligned glyph was displaced again"
-                    );
-                }
-                let caret_lines = package.visual_caret_lines_ref();
+                let caret_lines = package.visual_caret_lines();
                 assert_eq!(caret_lines.len(), lines.len(), "{context}");
                 for (caret, line) in caret_lines.iter().zip(&lines) {
                     assert!(
@@ -170,14 +178,14 @@ fn projected_preedit_underline_tracks_the_aligned_glyph_baseline() {
         let node = arena.get(root).unwrap();
         let area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
         let package = area.unified_inline_ifc_render_package(&arena).unwrap();
-        let source = package
-            .source_segments
+        let layout = &package.paragraphs[0].layout;
+        let mut preedits = layout
+            .segments
             .iter()
-            .find(|s| s.preedit_backing_byte_range.is_some())
-            .unwrap();
-        let range = source.preedit_backing_byte_range.as_ref().unwrap();
-        let paint = package.ifc.text_pass_paint_input_ref();
-        let top = package
+            .filter_map(|s| s.preedit_bytes.as_ref());
+        let range = preedits.next().unwrap();
+        let paint = layout.ifc.text_pass_paint_input_ref();
+        let top = layout
             .ifc
             .text_layout_snapshot_ref()
             .lines

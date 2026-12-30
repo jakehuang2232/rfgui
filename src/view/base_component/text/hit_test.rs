@@ -230,48 +230,6 @@ impl Text {
         lines
     }
 
-    /// Screen-space leading-edge positions of every visual line, in y
-    /// order. Each entry is `(x, y_top, line_height)` for the caret
-    /// position **before** the first glyph on that line.
-    ///
-    /// Pure geometry — knows nothing about caret affinity. Exists
-    /// because `local_char_to_screen_position` cannot reach a
-    /// non-leading fragment's leading edge (its `<=` match captures
-    /// the boundary source char as the previous fragment's tail), so
-    /// `TextArea` calls this to render the lower-line head when its
-    /// affinity logic decides the caret belongs to the new visual line.
-    pub fn visual_line_heads(&self) -> Vec<(f32, f32, f32)> {
-        if let Some((lines, carets)) = self.inline_ifc_owned_carets() {
-            return lines
-                .iter()
-                .enumerate()
-                .map(|(idx, line)| {
-                    (
-                        carets.first(idx).unwrap_or(line.text_rect.x),
-                        line.text_rect.y,
-                        line.text_rect.height.max(1.0),
-                    )
-                })
-                .collect();
-        }
-
-        let Some(context) = self.shaped_context.as_ref() else {
-            return Vec::new();
-        };
-        context
-            .text_layout_snapshot_ref()
-            .lines
-            .iter()
-            .map(|line| {
-                (
-                    self.layout_state.layout_position.x + line.x,
-                    self.layout_state.layout_position.y + line.y,
-                    line.height,
-                )
-            })
-            .collect()
-    }
-
     /// Translate a local char selection range into screen-space selection
     /// rects. Inline-laid-out text returns one or more rects scoped to the
     /// actual inline fragments instead of the union bounds.

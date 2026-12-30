@@ -96,22 +96,20 @@ fn outer_shadow_owner_with_two_children_records_before_children() {
 fn outer_shadow_owner_native_child_boundaries_record_retained_artifact() {
     #[derive(Clone, Copy)]
     enum ChildBoundary {
-        MalformedTextAreaRun,
+        OrphanProjection,
         Deferred,
     }
 
-    for (index, boundary) in [ChildBoundary::MalformedTextAreaRun, ChildBoundary::Deferred]
+    for (index, boundary) in [ChildBoundary::OrphanProjection, ChildBoundary::Deferred]
         .into_iter()
         .enumerate()
     {
         let id = 0x6d40 + index as u64 * 0x10;
         let (mut arena, root, _, _) = prepared_shadow_leaf(id, 1.0, two_outer_shadows(), false);
         let _child = match boundary {
-            ChildBoundary::MalformedTextAreaRun => commit_child(
-                &mut arena,
-                root,
-                Box::new(TextAreaTextRun::new("native".to_string(), 0..6)),
-            ),
+            ChildBoundary::OrphanProjection => {
+                commit_child(&mut arena, root, Box::new(TextAreaProjectionSegment::new()))
+            }
             ChildBoundary::Deferred => {
                 let mut child = leaf_element(id + 1, Color::rgb(20, 180, 40), 1.0, false);
                 let mut style = Style::new();

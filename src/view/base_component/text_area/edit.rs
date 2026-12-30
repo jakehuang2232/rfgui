@@ -2,7 +2,7 @@
 //!
 //! All ops mutate `content` + `cursor_char` + selection at the **root** char
 //! index level (decision A9), through `replace_chars` in `undo.rs`. They mark
-//! `children_dirty` so the next frame reconciles the run subtree, and
+//! `children_dirty` so the next frame makes what is shown again, and
 //! `dirty_flags |= ALL` so layout reshapes.
 //! Direction-preserving selection (decision: v2 fixes v1's anchor/focus
 //! min/max bug) is honored — none of the ops collapse the anchor/focus pair
@@ -78,9 +78,8 @@ impl TextArea {
         let (start, end) = self
             .selection_range_chars()
             .unwrap_or((self.cursor_char, self.cursor_char));
-        let start_byte = byte_index_at_char(&self.content, start);
-        let line_start = self.content[..start_byte].rfind('\n').map_or(0, |i| i + 1);
-        let first_char = self.content[..line_start].chars().count();
+        let first_char = self.line_start_at(start);
+        let line_start = byte_index_at_char(&self.content, first_char);
         let mut line_char = first_char;
         let mut removed = 0;
         let mut updated = String::new();
@@ -89,11 +88,16 @@ impl TextArea {
             if line_char >= end && line_char != start {
                 break;
             }
-            let trim = if line.starts_with('\t') {
+            let indent = if line.starts_with('\t') {
                 1
             } else {
                 line.bytes().take(4).take_while(|&b| b == b' ').count()
             };
+            // What is in an atom is not seen, nor is a line that starts there.
+            let starts = line_char == first_char || !self.holds_atom(&(line_char - 1..line_char));
+            let trim = (line_char..line_char + indent)
+                .take_while(|&at| starts && !self.holds_atom(&(at..at + 1)))
+                .count();
             if trim > 0 {
                 let adjust = |n: usize| n - n.saturating_sub(line_char - removed).min(trim);
                 caret.cursor = adjust(caret.cursor);
@@ -309,13 +313,10 @@ impl TextArea {
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::PAINT);
     }
 
-    /// Mark that content / range mapping changed → run subtree must rebuild
-    /// + layout must reshape. The walker / layout entry point picks up
-    /// `children_dirty` next tick (see `layout.rs`); shape invalidation
-    /// happens automatically inside `TextAreaTextRun::set_text`.
+    /// What is shown has to be made again. That is up to the next layout, and
+    /// what was laid out stays until then.
     pub(super) fn mark_content_dirty(&mut self) {
         self.children_dirty = true;
-        self.bump_unified_ifc_source_revision();
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::ALL);
     }
 }

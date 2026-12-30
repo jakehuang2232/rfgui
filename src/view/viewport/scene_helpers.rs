@@ -537,17 +537,20 @@ pub(crate) fn clear_subtree_dirty_flags_with_arena_dirty(
     flags: DirtyFlags,
 ) -> bool {
     arena.refresh_subtree_dirty_cache(root_key);
-    if arena.clear_native_dirty_subtree(root_key, flags) {
-        return true;
+    if !arena.clear_native_dirty_subtree(root_key, flags) {
+        if !clear_subtree_dirty_flags_by_key(arena, root_key, flags) {
+            return false;
+        }
+        // Custom clear hooks can invalidate other owners; refresh before using
+        // the existing branch-pruned arena clear, rather than trusting old flags.
+        arena.refresh_subtree_dirty_cache(root_key);
+        arena.clear_cached_arena_dirty_subtree(root_key, flags);
     }
-    if !clear_subtree_dirty_flags_by_key(arena, root_key, flags) {
-        return false;
+    // Once for all that was cleared: a scan of its siblings for every node
+    // would be quadratic in a long list.
+    if let Some(parent) = arena.parent_of(root_key) {
+        arena.repair_cached_subtree_dirty_ancestors(parent);
     }
-
-    // Custom clear hooks can invalidate other owners; refresh before using
-    // the existing branch-pruned arena clear, rather than trusting old flags.
-    arena.refresh_subtree_dirty_cache(root_key);
-    arena.clear_cached_arena_dirty_subtree(root_key, flags);
     true
 }
 

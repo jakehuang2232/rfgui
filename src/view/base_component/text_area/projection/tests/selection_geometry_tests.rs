@@ -58,28 +58,22 @@ fn text_area_inline_ifc_selection_rects_follow_unified_text_render() {
         },
     );
 
-    let package = arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .unified_inline_ifc_root_package(&arena)
-        })
-        .flatten()
-        .expect("TextArea should expose a unified IFC root package");
+    let node = arena.get(root).expect("TextArea root");
+    let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
+    let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
     let first_run = package
-        .source_segments
-        .iter()
-        .find(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::TextRun)
-        .expect("first text source");
-    let selected_range = first_run.char_range.start..first_run.char_range.start + 10;
+        .segments()
+        .find(|it| it.segment.kind == TextAreaUnifiedIfcSourceKind::TextRun)
+        .expect("first text source")
+        .char_range();
+    let selected_range = first_run.start..first_run.start + 10;
     let selection_rect = package
         .selection_rects_for_char_range(selected_range)
         .into_iter()
         .next()
         .expect("unified selection rect");
     let first_glyph = package
-        .text_pass_staging_input(1.0, 0, 1.0)
+        .staged_text()
         .glyphs
         .into_iter()
         .find(|glyph| glyph.paint.local_pos[0] >= selection_rect.x - 0.5)

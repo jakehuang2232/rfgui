@@ -1510,6 +1510,9 @@ impl NodeArena {
     /// it. Returns whether that was so. Such hosts do nothing but drop the
     /// bits, so one walk along the dirty branches is enough. What it leaves
     /// clean keeps its observation: nothing else in that depends on the bits.
+    ///
+    /// The cached flags of the ancestors stay as they are, for the caller to
+    /// repair once: it may clear many children of one parent.
     pub(crate) fn clear_native_dirty_subtree(&self, key: NodeKey, flags: DirtyFlags) -> bool {
         let Some(node) = self.slots.get(key) else {
             return false;
@@ -1521,7 +1524,6 @@ impl NodeArena {
             self.clear_native_dirty_branch(node, flags);
             if let Some(parent) = node.parent {
                 self.invalidate_dirty_observation(parent);
-                self.repair_cached_subtree_dirty_ancestors(parent);
             }
         }
         true

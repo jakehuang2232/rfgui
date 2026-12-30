@@ -196,7 +196,7 @@ impl TextArea {
     /// passes down, or else the default. Called after the style applies and
     /// by [`crate::view::fiber_work::recascade_text_subtree`] when an
     /// ancestor changes. Marks the content dirty when a field changes, so
-    /// the runs pick it up.
+    /// the children pick it up.
     pub(crate) fn apply_inherited(&mut self, inherited: &StyleCascadeContext) -> bool {
         let styled = self.styled;
         let mut changed = false;

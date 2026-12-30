@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn place_preserves_text_area_origin_and_children_fractional_layout() {
+fn place_keeps_the_fractions_of_where_the_text_area_and_its_text_are() {
     let mut text_area = TextArea::new();
     text_area.content = "snap me".to_string();
 
@@ -39,14 +39,8 @@ fn place_preserves_text_area_origin_and_children_fractional_layout() {
         let text_area = el.as_any().downcast_ref::<TextArea>().unwrap();
         assert_eq!(text_area.layout_state.layout_position.x, 10.5);
         assert_eq!(text_area.layout_state.layout_position.y, 20.5);
-        let first_child = *text_area.children.first().expect("text run child");
-        let child_snapshot = arena
-            .get(first_child)
-            .expect("child node")
-            .element
-            .box_model_snapshot();
-        assert_eq!(child_snapshot.x, 10.5);
-        assert_eq!(child_snapshot.y, 20.5);
+        let text = text_area.rects_of_text(arena, "snap me")[0];
+        assert_eq!((text.x, text.y), (10.5, 20.5));
     });
 }
 
@@ -99,9 +93,10 @@ fn nowrap_keeps_content_width_as_reported_layout_width() {
 fn boxes_of_the_text_follow_a_change_of_width() {
     let content = "one two three four five six seven";
     let run_box = |arena: &crate::view::node_arena::NodeArena, root| {
-        let run = arena.children_of(root)[0];
-        let snapshot = arena.get(run).unwrap().element.box_model_snapshot();
-        (snapshot.width, snapshot.height)
+        let text_area = crate::view::test_support::get_element::<TextArea>(arena, root);
+        let rects = text_area.rects_of_text(arena, "one");
+        let right = rects.iter().map(|rect| rect.width).fold(0.0, f32::max);
+        (right, rects.len())
     };
     let (mut arena, root) = placed_text_area(content, 0, 400.0, 200.0, true);
     let wide = run_box(&arena, root);

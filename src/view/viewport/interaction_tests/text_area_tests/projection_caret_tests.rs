@@ -179,7 +179,7 @@ fn what_is_composed_next_to_an_atom_shows_next_to_it() {
         let arena = view.node_arena();
         let shown = editor(&view, |area| {
             let package = area.unified_inline_ifc_render_package(arena).unwrap();
-            package.ifc.backing_text().to_string()
+            package.text()
         });
         assert_eq!(
             shown.find('ㄋ'),

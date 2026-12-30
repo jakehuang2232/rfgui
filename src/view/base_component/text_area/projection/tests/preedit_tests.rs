@@ -2,22 +2,14 @@ use super::*;
 
 /// Caret-in-projection + preedit active triggers the
 /// `provide_context_node` wrap. With the unwrap fix the projection
-/// segment commits as expected: 3 children (Run "ab" / projection
-/// Element / Run "cd") and the projection holds an `<Element>` node,
-/// not a missing slot.
+/// segment commits as expected, and holds an `<Element>` node.
 #[test]
 fn projection_commits_when_caret_inside_with_preedit() {
     let (arena, root) = fixture_with_caret_in_projection("\u{4E2D}", Some((1, 1)));
 
     let children = arena.children_of(root);
-    assert_eq!(
-        children.len(),
-        3,
-        "expected 3 children (Run / projection / Run); got {}",
-        children.len(),
-    );
-
-    let projection_key = children[1];
+    assert_eq!(children.len(), 1);
+    let projection_key = children[0];
     let is_segment = arena
         .with_element_taken_ref(projection_key, |el, _| {
             el.as_any().is::<TextAreaProjectionSegment>()
@@ -46,18 +38,17 @@ fn projection_commits_when_caret_inside_with_preedit() {
 }
 
 /// Sanity baseline: same fixture without preedit (no Provider wrap).
-/// Ensures the test isn't passing for an unrelated reason — both
-/// shapes should produce the same 3-child arena layout.
+/// Ensures the test isn't passing for an unrelated reason.
 #[test]
 fn projection_commits_when_caret_inside_without_preedit() {
     let (arena, root) = fixture_with_caret_in_projection("", None);
-    assert_eq!(arena.children_of(root).len(), 3);
+    assert_eq!(arena.children_of(root).len(), 1);
 }
 
 #[test]
 fn projection_reconcile_updates_text_with_preedit_context() {
     let (mut arena, root) = fixture_with_caret_in_projection("", None);
-    let projection_key = arena.children_of(root)[1];
+    let projection_key = arena.children_of(root)[0];
     let text_key_before = first_text_descendant(&arena, projection_key);
 
     arena.with_element_taken(root, |el, _| {
@@ -72,7 +63,7 @@ fn projection_reconcile_updates_text_with_preedit_context() {
     });
     relayout(&mut arena, root);
 
-    let projection_key_after = arena.children_of(root)[1];
+    let projection_key_after = arena.children_of(root)[0];
     let text_key_after = first_text_descendant(&arena, projection_key_after);
     assert_eq!(
         text_key_after, text_key_before,
@@ -90,69 +81,35 @@ fn projection_reconcile_updates_text_with_preedit_context() {
     assert_eq!(text_content, "X\u{4E2D}YZ");
 }
 
-/// Caret inside a projection segment with preedit active should not
-/// route preedit text onto adjacent Runs. The projection owns text
-/// rendering via `TextAreaImeContext`.
+/// What is composed in a projection is up to the text in it, see
+/// `TextAreaImeContext`.
 #[test]
-fn projection_preedit_does_not_route_to_adjacent_run_when_caret_in_projection() {
+fn preedit_in_a_projection_is_not_text_of_the_text_area() {
     let (arena, root) = fixture_with_caret_in_projection("\u{4E2D}\u{6587}", Some((2, 2)));
-
-    let children = arena.children_of(root);
-    assert_eq!(children.len(), 3, "expected Run / projection / Run");
-
-    let preceding_pe = run_inline_preedit(&arena, children[0]);
-    let following_pe = run_inline_preedit(&arena, children[2]);
-
-    assert!(
-        preceding_pe.is_none(),
-        "Run before projection should not host the preedit; got {preceding_pe:?}",
-    );
-    assert!(
-        following_pe.is_none(),
-        "Run after projection should not host the preedit; got {following_pe:?}",
+    assert_eq!(
+        shown_pieces(&arena, root),
+        ["\"ab\" 0..2", "projection 2..5", "\"cd\" 5..7"]
     );
 }
 
 #[test]
-fn preedit_inserts_transient_run_on_middle_empty_paragraph() {
+fn preedit_shows_at_the_caret_between_the_lines() {
     let (arena, root) = plain_textarea_with_preedit("a\n\nb", 2, "\u{4E2D}");
-
-    let children = arena.children_of(root);
     assert_eq!(
-        children.len(),
-        6,
-        "expected Run / LineBreak / preedit Run / empty Run / LineBreak / Run"
+        shown_pieces(&arena, root),
+        [
+            "\"a\" 0..1",
+            "line break at 1",
+            "composed \"中\" at 2",
+            "line break at 2",
+            "\"b\" 3..4"
+        ]
     );
-    assert_preedit_run(&arena, children[2], "\u{4E2D}", 2..2);
-    assert_run_text_range(&arena, children[3], "", 2..2);
-    assert!(run_inline_preedit(&arena, children[0]).is_none());
-    assert!(run_inline_preedit(&arena, children[5]).is_none());
-}
-
-#[test]
-fn preedit_inserts_transient_run_on_trailing_empty_paragraph() {
     let (arena, root) = plain_textarea_with_preedit("a\n", 2, "\u{4E2D}");
-
-    let children = arena.children_of(root);
     assert_eq!(
-        children.len(),
-        4,
-        "expected Run / LineBreak / preedit Run / trailing empty Run"
+        shown_pieces(&arena, root),
+        ["\"a\" 0..1", "line break at 1", "composed \"中\" at 2"]
     );
-    assert_preedit_run(&arena, children[2], "\u{4E2D}", 2..2);
-    assert_run_text_range(&arena, children[3], "", 2..2);
-    assert!(run_inline_preedit(&arena, children[0]).is_none());
-}
-
-#[test]
-fn preedit_inserts_transient_run_in_empty_textarea() {
     let (arena, root) = plain_textarea_with_preedit("", 0, "\u{4E2D}");
-
-    let children = arena.children_of(root);
-    assert_eq!(
-        children.len(),
-        1,
-        "empty TextArea should create a preedit Run"
-    );
-    assert_preedit_run(&arena, children[0], "\u{4E2D}", 0..0);
+    assert_eq!(shown_pieces(&arena, root), ["composed \"中\" at 0"]);
 }

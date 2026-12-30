@@ -194,7 +194,7 @@ impl TextArea {
         arena: &NodeArena,
         direction: VerticalDirection,
     ) -> Option<(usize, CaretAffinity, f32)> {
-        let map = CaretNavigationMap::build(self, arena);
+        let map = CaretNavigationMap::around_char(self, arena, self.cursor_char);
         if map.is_empty() {
             return None;
         }
@@ -254,7 +254,7 @@ impl TextArea {
     /// can't resolve a line for the cursor (e.g. during an empty-content
     /// build).
     fn handle_visual_line_jump(&mut self, arena: &NodeArena, end: bool, shift: bool) -> bool {
-        let map = CaretNavigationMap::build(self, arena);
+        let map = CaretNavigationMap::around_char(self, arena, self.cursor_char);
         let affinity = self.cursor_affinity;
         let target = if end {
             map.visual_line_end_for_char(self.cursor_char, affinity)
@@ -454,20 +454,23 @@ impl EventTarget for TextArea {
         }
         self.navigate_next_tab = false;
         control.set_pointer_focus(self_key);
-        // Every click commits any in-flight preedit first, then places
-        // caret in the *post-commit* content. The hit-test runs against
-        // the Run's still-shaped (effective_text) buffer — that buffer
-        // already includes the preedit chars, so the resulting char
-        // index matches the new content. Suppress drag-select on the
-        // commit-tap (matches v1).
-        let had_preedit = !self.ime_preedit.is_empty() || self.ime_preedit_cursor.is_some();
-        let committed = had_preedit && self.commit_preedit();
-        let target = self.cursor_target_at_screen(
+        let mut target = self.cursor_target_at_screen(
             arena,
             self_key,
             event.pointer.viewport_x,
             event.pointer.viewport_y,
         );
+        // Every click commits what is composed, and what was clicked on may
+        // have moved with that. Suppress drag-select on such a click.
+        let had_preedit = !self.ime_preedit.is_empty() || self.ime_preedit_cursor.is_some();
+        let composed_at = self
+            .selection_range_chars()
+            .map_or(self.cursor_char, |(start, _)| start);
+        let before = self.content_char_len();
+        let committed = had_preedit && self.commit_preedit();
+        if committed && target.char_index > composed_at {
+            target.char_index = target.char_index + self.content_char_len() - before;
+        }
         if secondary {
             let inside = (self.selection_range_chars())
                 .is_some_and(|(start, end)| (start..=end).contains(&target.char_index));
@@ -500,7 +503,6 @@ impl EventTarget for TextArea {
             control.set_pointer_capture(self_key);
         }
         if had_preedit {
-            self.route_preedit_to_runs(arena);
             // Force OS IME engine to drop the in-flight composition
             // (focus stays here, so we re-enable immediately). Disable's
             // macOS path runs `discardMarkedText` against the input
@@ -645,9 +647,7 @@ impl EventTarget for TextArea {
         self.set_focused(false);
         if event.reason == crate::ui::FocusReason::WindowDeactivation {
             // Only a platform commit confirms marked text during suspension.
-            if self.clear_preedit() {
-                self.route_preedit_to_runs(arena);
-            }
+            self.clear_preedit();
             set_platform_ime(&event.meta, false);
             control.request_redraw();
             return;
@@ -656,7 +656,6 @@ impl EventTarget for TextArea {
         if self.commit_preedit() {
             self.finish_edit(control, self_key);
         }
-        self.route_preedit_to_runs(arena);
         set_platform_ime(&event.meta, false);
         for handler in &self.on_blur_handlers {
             handler.call(event);
@@ -702,7 +701,6 @@ impl EventTarget for TextArea {
         let line_jump = modifiers.intersects(keys.line_modifiers);
         let select_all = keys.has(&keys.select_all, key, modifiers);
         let mut handled = true;
-        let content_revision = self.unified_ifc_source_revision.get();
 
         match key {
             _ if select_all => self.select_all(),
@@ -822,7 +820,7 @@ impl EventTarget for TextArea {
             }
         }
 
-        if self.unified_ifc_source_revision.get() != content_revision {
+        if !self.unrecorded_edits.is_empty() {
             self.finish_edit(control, self_key);
         }
         if handled {
@@ -856,16 +854,13 @@ impl EventTarget for TextArea {
             event.meta.stop_propagation();
             return;
         }
-        let had_preedit = self.clear_preedit();
+        self.clear_preedit();
         let kind = match event.input_type {
             InputType::Typing => EditKind::Typing,
             _ => EditKind::Single,
         };
         if self.insert_text(event.text.as_str(), kind) {
             self.finish_edit(control, self_key);
-            if had_preedit {
-                self.route_preedit_to_runs(arena);
-            }
             self.reveal_caret(control, arena);
             set_platform_ime_cursor_rect(self, &event.meta, arena);
             event.meta.stop_propagation();
@@ -888,7 +883,6 @@ impl EventTarget for TextArea {
         } else {
             self.set_preedit(event.text.clone(), event.cursor);
         }
-        self.route_preedit_to_runs(arena);
         self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();
@@ -903,7 +897,7 @@ impl EventTarget for TextArea {
         self_key: NodeKey,
     ) {
         // Owns the commit pipeline: clear preedit state, insert committed
-        // text, push preedit clearance to the target Run. The sibling
+        // text. The sibling
         // `TextInputEvent` (input_type=ImeCommit) is short-circuited in
         // `dispatch_text_input` so the text doesn't insert twice. Doing
         // the work here (rather than only in TextInputEvent) keeps the
@@ -918,7 +912,6 @@ impl EventTarget for TextArea {
         if inserted {
             self.finish_edit(control, self_key);
         }
-        self.route_preedit_to_runs(arena);
         self.reveal_caret(control, arena);
         set_platform_ime_cursor_rect(self, &event.meta, arena);
         event.meta.stop_propagation();
@@ -950,7 +943,6 @@ impl EventTarget for TextArea {
         // change / disable). Drop any half-built preedit so the next
         // session starts clean.
         if self.clear_preedit() {
-            self.route_preedit_to_runs(arena);
             control.request_redraw();
         }
         event.meta.stop_propagation();

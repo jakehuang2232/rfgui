@@ -5,9 +5,7 @@ use crate::style::{
     Transform, TransformEntry, Translate,
 };
 
-use crate::view::base_component::text_area::{
-    TextAreaLineBreak, TextAreaProjectionSegment, TextAreaTextRun,
-};
+use crate::view::base_component::text_area::TextAreaProjectionSegment;
 
 use crate::view::base_component::{
     DirtyFlags, DirtyPassMask, Element, ElementTrait, Image, Svg, Text, TextArea,

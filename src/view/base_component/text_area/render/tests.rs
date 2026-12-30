@@ -98,7 +98,10 @@ fn retained_atomic_projection_fixture() -> (NodeArena, NodeKey) {
     text_area.font_size = 14.0;
     text_area.line_height = 1.25;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(|render| {
-        render.range(7..16).style(Style::new());
+        let padding = crate::style::Padding::uniform(Length::Zero);
+        render
+            .range(7..16)
+            .style(crate::style! { padding: padding });
     }));
 
     let mut arena = crate::view::test_support::new_test_arena();
@@ -268,7 +271,7 @@ fn caret_position(arena: &NodeArena, root: NodeKey) -> (f32, f32, f32) {
 }
 
 fn projection_key(arena: &NodeArena, root: NodeKey) -> NodeKey {
-    arena.children_of(root)[1]
+    arena.children_of(root)[0]
 }
 
 fn projection_snapshot(
@@ -454,63 +457,67 @@ fn run_text_pass_fragments(arena: &NodeArena, root: NodeKey) -> Vec<(String, Rec
                 text_area.layout_state.layout_position.x - text_area.scroll_x,
                 text_area.layout_state.layout_position.y - text_area.scroll_y,
             ];
-            let paint_input = package.ifc.text_pass_paint_input();
-            let staging_input = package.text_pass_staging_input(1.0, 0, 1.0);
-            let backing = package.ifc.backing_text().to_string();
-            let text_sources = package
-                .source_segments
-                .iter()
-                .filter(|segment| {
-                    segment.kind
-                        == super::super::inline_ifc::TextAreaUnifiedIfcSourceKind::TextRun
-                })
-                .map(|segment| segment.source)
-                .collect::<Vec<_>>();
-
             let mut out = Vec::new();
-            for (line_position, line) in paint_input.lines.iter().enumerate() {
-                for source in &text_sources {
-                    let mut left: Option<f32> = None;
-                    let mut right: Option<f32> = None;
-                    let mut start: Option<usize> = None;
-                    let mut end: Option<usize> = None;
-                    for (glyph, staged) in
-                        paint_input.glyphs.iter().zip(staging_input.glyphs.iter())
-                    {
-                        if glyph.line as usize != line_position
-                            || paint_input.source_of(glyph) != *source
+            for paragraph in &package.paragraphs {
+                let layout = &paragraph.layout;
+                let paint_input = layout.ifc.text_pass_paint_input();
+                let mut staging_input = package.staged_text();
+                staging_input.glyphs.clear();
+                layout.stage_text(paragraph.y, &mut staging_input);
+                let backing = layout.ifc.backing_text().to_string();
+                let text_sources = layout
+                    .segments
+                    .iter()
+                    .filter(|segment| {
+                        segment.kind
+                            == super::super::inline_ifc::TextAreaUnifiedIfcSourceKind::TextRun
+                    })
+                    .map(|segment| segment.source)
+                    .collect::<Vec<_>>();
+                for (line_position, line) in paint_input.lines.iter().enumerate() {
+                    for source in &text_sources {
+                        let mut left: Option<f32> = None;
+                        let mut right: Option<f32> = None;
+                        let mut start: Option<usize> = None;
+                        let mut end: Option<usize> = None;
+                        for (glyph, staged) in
+                            paint_input.glyphs.iter().zip(staging_input.glyphs.iter())
                         {
+                            if glyph.line as usize != line_position
+                                || paint_input.source_of(glyph) != *source
+                            {
+                                continue;
+                            }
+                            let x = origin[0] + staged.paint.local_pos[0];
+                            left = Some(left.map_or(x, |current| current.min(x)));
+                            right = Some(right.map_or(x + glyph.advance, |current| {
+                                current.max(x + glyph.advance)
+                            }));
+                            start = Some(start.map_or(glyph.cluster_start as usize, |current| {
+                                current.min(glyph.cluster_start as usize)
+                            }));
+                            end = Some(end.map_or(glyph.cluster_end as usize, |current| {
+                                current.max(glyph.cluster_end as usize)
+                            }));
+                        }
+                        let (Some(left), Some(right), Some(start), Some(end)) =
+                            (left, right, start, end)
+                        else {
+                            continue;
+                        };
+                        if start >= end || right <= left {
                             continue;
                         }
-                        let x = origin[0] + staged.paint.local_pos[0];
-                        left = Some(left.map_or(x, |current| current.min(x)));
-                        right = Some(right.map_or(x + glyph.advance, |current| {
-                            current.max(x + glyph.advance)
-                        }));
-                        start = Some(start.map_or(glyph.cluster_start as usize, |current| {
-                            current.min(glyph.cluster_start as usize)
-                        }));
-                        end = Some(end.map_or(glyph.cluster_end as usize, |current| {
-                            current.max(glyph.cluster_end as usize)
-                        }));
+                        out.push((
+                            backing[start..end].to_string(),
+                            Rect {
+                                x: left,
+                                y: origin[1] + paragraph.y + line.y,
+                                width: (right - left).max(0.0),
+                                height: line.height.max(1.0),
+                            },
+                        ));
                     }
-                    let (Some(left), Some(right), Some(start), Some(end)) =
-                        (left, right, start, end)
-                    else {
-                        continue;
-                    };
-                    if start >= end || right <= left {
-                        continue;
-                    }
-                    out.push((
-                        backing[start..end].to_string(),
-                        Rect {
-                            x: left,
-                            y: origin[1] + line.y,
-                            width: (right - left).max(0.0),
-                            height: line.height.max(1.0),
-                        },
-                    ));
                 }
             }
             out

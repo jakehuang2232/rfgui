@@ -280,7 +280,7 @@ impl Text {
 /// with the same wrapping policy, which saves shaping it again. It is asked
 /// only if the text is not remembered.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::view::base_component) fn measure_text_layout(
+fn measure_text_layout(
     content: &str,
     max_width: Option<f32>,
     allow_wrap: bool,

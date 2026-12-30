@@ -2101,7 +2101,8 @@ impl InlineFormattingContext {
             || self.line_cuts_cache.get().is_some()
     }
 
-    fn clear_derived_caches(&mut self) {
+    /// Drops what can be derived from the layout again.
+    pub(crate) fn clear_derived_caches(&mut self) {
         self.glyph_items_cache.take();
         self.snapshot_cache.take();
         self.glyph_boxes_cache.take();
@@ -2153,6 +2154,31 @@ impl InlineFormattingContext {
         Self::from_parts(builder, layout, cache_key)
     }
 
+    /// Whether laying `input` out with these options would give this again.
+    pub(crate) fn is_of(&self, input: &InlineIfcInput, options: InlineIfcLayoutOptions) -> bool {
+        self.cache_key.layout == InlineIfcLayoutKey::from_options(options)
+            && cache_key_matches::items_match(
+                &input.items,
+                &input.default_style,
+                &self.cache_key.content.items,
+                &self.cache_key.paint.items,
+            )
+    }
+
+    /// As `build_with_options`, with the shaping of `previous` if only the
+    /// width or colors are new.
+    pub(crate) fn build_from(
+        previous: Option<&Self>,
+        input: &InlineIfcInput,
+        options: InlineIfcLayoutOptions,
+    ) -> Self {
+        let cache_key = input.cache_key_with_layout_options(options);
+        match previous.filter(|previous| previous.can_reflow(&cache_key)) {
+            Some(previous) => previous.reflow(input, cache_key, options),
+            None => Self::build_for_key(input, cache_key, options),
+        }
+    }
+
     pub(crate) fn backing_text(&self) -> &str {
         &self.backing_text
     }
@@ -2183,13 +2209,10 @@ impl InlineFormattingContext {
     }
 
     pub(crate) fn style_at_byte(&self, byte_index: usize) -> Option<&InlineIfcStyle> {
-        self.style_range_at_byte(byte_index)
-            .map(|range| &range.style)
-    }
-
-    fn style_range_at_byte(&self, byte_index: usize) -> Option<&InlineIfcStyleRange> {
         let index = (self.style_ranges).partition_point(|range| range.range.end <= byte_index);
-        (self.style_ranges.get(index)).filter(|range| range.range.start <= byte_index)
+        (self.style_ranges.get(index))
+            .filter(|range| range.range.start <= byte_index)
+            .map(|range| &range.style)
     }
 
     pub(crate) fn source_for_inline_box(&self, id: u64) -> Option<InlineIfcSourceId> {
@@ -2349,8 +2372,10 @@ impl InlineFormattingContext {
             .lines()
             .map(|line| line.text_range())
             .collect::<Vec<_>>();
-        // The text the last glyph is in.
-        let mut text: Option<&InlineIfcStyleRange> = None;
+        // The first text that ends after the last glyph. Glyphs come from left
+        // to right, so right-to-left text goes back through the texts of a line.
+        let texts = &self.style_ranges;
+        let mut text = 0;
         for (line_index, line) in self.layout.lines().enumerate() {
             let trailing_wrap_whitespace_start = line_ranges
                 .get(line_index)
@@ -2410,14 +2435,18 @@ impl InlineFormattingContext {
                     {
                         continue;
                     }
-                    if text.is_none_or(|text| !text.range.contains(&cluster_range.start)) {
-                        text = self.style_range_at_byte(cluster_range.start);
+                    let byte = cluster_range.start;
+                    while text < texts.len() && texts[text].range.end <= byte {
+                        text += 1;
+                    }
+                    while text > 0 && texts[text - 1].range.end > byte {
+                        text -= 1;
                     }
                     let Some(InlineIfcStyleRange {
                         source,
                         range: source_bytes,
                         style,
-                    }) = text
+                    }) = (texts.get(text)).filter(|text| text.range.start <= byte)
                     else {
                         continue;
                     };
@@ -2432,7 +2461,7 @@ impl InlineFormattingContext {
                     visit(VisitedGlyph {
                         line_index,
                         source: *source,
-                        same_source_bytes: source_bytes.end - cluster_range.start,
+                        same_source_bytes: source_bytes.end - byte,
                         cluster_range,
                         glyph_id: glyph.id,
                         x,

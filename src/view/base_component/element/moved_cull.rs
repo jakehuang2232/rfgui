@@ -119,6 +119,11 @@ impl Element {
             (has_moved || self.is_transformed()).then(|| Box::new([inherited, below]));
     }
 
+    /// Whether something below this element has a transform.
+    pub(crate) fn has_moved_descendant(&self) -> bool {
+        self.has_moved_descendant
+    }
+
     /// Whether what culls this element and its descendants with a transform
     /// is what it was at the last place.
     pub(super) fn moved_cull_matches(&self) -> bool {

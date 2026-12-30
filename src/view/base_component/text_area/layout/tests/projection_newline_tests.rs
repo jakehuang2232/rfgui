@@ -67,61 +67,25 @@ fn fixed_text_area_projection_newline_places_tail_on_next_line() {
 
     arena.with_element_taken_ref(root, |el, arena| {
         let text_area = el.as_any().downcast_ref::<TextArea>().unwrap();
-        let mut path_y = None;
-        let mut path_fragment_count = 0usize;
-        let mut path_bottom = None;
-        let mut path_has_empty_fragment = false;
-        let mut tail_y = None;
-        let mut tail_x = None;
-        for &child in &text_area.children {
-            let Some(node) = arena.get(child) else {
-                continue;
-            };
-            let Some(run) = node
-                .element
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-            else {
-                continue;
-            };
-            if run.text.contains("/activity/") {
-                path_y = Some(node.element.box_model_snapshot().y);
-                path_fragment_count = run.inline_paint_fragments.len();
-                path_bottom = run
-                    .inline_paint_fragments
-                    .iter()
-                    .map(|fragment| fragment.y + fragment.height)
-                    .reduce(f32::max);
-                path_has_empty_fragment = run
-                    .inline_paint_fragments
-                    .iter()
-                    .any(|fragment| fragment.width <= 0.5 || fragment.height <= 0.5);
-            }
-            if run.text == "Tail line" {
-                let snap = node.element.box_model_snapshot();
-                tail_x = Some(snap.x);
-                tail_y = Some(snap.y);
-            }
-        }
-        let path_y = path_y.expect("path run");
-        let path_bottom = path_bottom.expect("path run bottom");
-        let tail_x = tail_x.expect("tail run x");
-        let tail_y = tail_y.expect("tail run");
+        let path = text_area.rects_of_text(arena, "/activity/");
+        let tail = text_area.rects_of_text(arena, "Tail line")[0];
+        let path_bottom = path
+            .iter()
+            .map(|rect| rect.y + rect.height)
+            .reduce(f32::max);
+        let path_bottom = path_bottom.expect("the path is on some line");
         assert!(
-            path_fragment_count >= 1,
-            "path run should expose at least one root visual fragment",
+            path.iter()
+                .all(|rect| rect.width > 0.5 && rect.height > 0.5),
+            "a line break must not leave an empty rect before Tail line: {path:?}",
         );
         assert!(
-            !path_has_empty_fragment,
-            "middle hard newline must not synthesize an empty fragment before Tail line",
+            tail.x <= 0.5,
+            "hard newline must place Tail line at the beginning of the next line, {tail:?}",
         );
         assert!(
-            tail_x <= 0.5,
-            "hard newline must place Tail line at the beginning of the next line, tail_x={tail_x}",
-        );
-        assert!(
-            tail_y + 0.5 >= path_bottom,
-            "hard newline must place Tail line below path run, path_y={path_y}, path_bottom={path_bottom}, tail_y={tail_y}",
+            tail.y + 0.5 >= path_bottom,
+            "hard newline must place Tail line below path, path_bottom={path_bottom}, {tail:?}",
         );
     });
 }
@@ -224,39 +188,15 @@ fn fixed_wrapper_text_area_projection_newline_places_tail_on_next_line() {
 
     arena.with_element_taken_ref(text_area_key, |el, arena| {
         let text_area = el.as_any().downcast_ref::<TextArea>().unwrap();
-        let mut path_y = None;
-        let mut tail_y = None;
-        let mut tail_x = None;
-        for &child in &text_area.children {
-            let Some(node) = arena.get(child) else {
-                continue;
-            };
-            let Some(run) = node
-                .element
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-            else {
-                continue;
-            };
-            if run.text.contains("/activity/") {
-                path_y = Some(node.element.box_model_snapshot().y);
-            }
-            if run.text == "Tail line" {
-                let snap = node.element.box_model_snapshot();
-                tail_x = Some(snap.x);
-                tail_y = Some(snap.y);
-            }
-        }
-        let path_y = path_y.expect("path run");
-        let tail_x = tail_x.expect("tail run x");
-        let tail_y = tail_y.expect("tail run y");
+        let path = text_area.rects_of_text(arena, "/activity/")[0];
+        let tail = text_area.rects_of_text(arena, "Tail line")[0];
         assert!(
-            tail_x <= 8.5,
-            "Tail line must start at fixed wrapper inner left, tail_x={tail_x}",
+            tail.x <= 8.5,
+            "Tail line must start at fixed wrapper inner left, {tail:?}",
         );
         assert!(
-            tail_y > path_y + 1.0,
-            "Tail line must sit below path after hard newline, path_y={path_y}, tail_y={tail_y}",
+            tail.y > path.y + 1.0,
+            "Tail line must sit below path after hard newline, {path:?}, {tail:?}",
         );
     });
 }

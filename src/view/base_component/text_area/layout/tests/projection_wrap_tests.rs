@@ -47,14 +47,15 @@ fn projected_text_breaks_with_the_text_around_it() {
     let package = area.unified_inline_ifc_render_package(&arena).unwrap();
 
     // "pre hello there" and "you are post".
-    let boxes = package.child_layout_rects(segment);
+    let boxes = package.segment_of(segment).rects;
     let [first, second] = boxes[..] else {
         panic!("the projection is on two lines: {boxes:?}");
     };
-    let [before, after] = [0, 2].map(|index| {
-        let rects = package.child_layout_rects(area.children[index]);
-        rects[0]
-    });
+    let own = package.segments().filter(|it| it.child_key.is_none());
+    let own: Vec<_> = own.map(|it| it.rects[0]).collect();
+    let [before, after] = own[..] else {
+        panic!("text on both sides of the projection: {own:?}");
+    };
     assert_eq!(first.x, before.x + before.width);
     assert_eq!(second.x, 0.0);
     assert_eq!(after.x, second.x + second.width);
@@ -162,42 +163,34 @@ fn projection_badges_do_not_overlap_following_text_runs() {
         .as_any()
         .downcast_ref::<TextArea>()
         .unwrap();
-    let mut api = None;
-    let mut user = None;
-    let mut users_path = None;
-    let mut activity_path = None;
-    for &child in &text_area.children {
-        let node = arena.get(child).expect("TextArea child");
+    let projection = |chars: std::ops::Range<usize>| {
+        let index = text_area
+            .child_char_ranges
+            .iter()
+            .position(|it| *it == chars);
+        let node = arena.get(text_area.children[index.unwrap()]).unwrap();
         let snapshot = node.element.box_model_snapshot();
-        if let Some(segment) = node
-            .element
-            .as_any()
-            .downcast_ref::<crate::view::base_component::text_area::TextAreaProjectionSegment>(
-        ) {
-            match segment.char_range() {
-                range if range == (69..81) => api = Some(snapshot),
-                range if range == (91..102) => user = Some(snapshot),
-                _ => {}
-            }
-        } else if let Some(run) =
-            node.element
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-        {
-            if run.text == "/v1/users/" {
-                users_path = Some(snapshot);
-            }
-            if run.text.contains("/activity/with") {
-                activity_path = Some(snapshot);
-            }
+        crate::ui::Rect {
+            x: snapshot.x,
+            y: snapshot.y,
+            width: snapshot.width,
+            height: snapshot.height,
         }
-    }
+    };
+    let text = |needle: &str| {
+        let rects = text_area.rects_of_text(&arena, needle);
+        let far = |of: fn(&crate::ui::Rect) -> f32| rects.iter().map(of).reduce(f32::max).unwrap();
+        let near = |of: fn(&crate::ui::Rect) -> f32| rects.iter().map(of).reduce(f32::min).unwrap();
+        let (x, y) = (near(|it| it.x), near(|it| it.y));
+        crate::ui::Rect {
+            x,
+            y,
+            width: far(|it| it.x + it.width) - x,
+            height: far(|it| it.y + it.height) - y,
+        }
+    };
 
-    fn assert_no_same_line_overlap(
-        left: crate::view::base_component::BoxModelSnapshot,
-        right: crate::view::base_component::BoxModelSnapshot,
-        label: &str,
-    ) {
+    fn assert_no_same_line_overlap(left: crate::ui::Rect, right: crate::ui::Rect, label: &str) {
         let vertical_overlap =
             left.y < right.y + right.height - 0.5 && right.y < left.y + left.height - 0.5;
         if vertical_overlap {
@@ -209,13 +202,13 @@ fn projection_badges_do_not_overlap_following_text_runs() {
     }
 
     assert_no_same_line_overlap(
-        api.expect("API projection"),
-        users_path.expect("/v1/users/ run"),
+        projection(69..81),
+        text("/v1/users/"),
         "API projection and following path",
     );
     assert_no_same_line_overlap(
-        user.expect("USER projection"),
-        activity_path.expect("/activity run"),
+        projection(91..102),
+        text("/activity/with"),
         "USER projection and following path",
     );
 }
@@ -288,34 +281,11 @@ fn text_area_places_projection_tail_line_below_wrapped_rows() {
 
     arena.with_element_taken_ref(root, |el, arena| {
         let text_area = el.as_any().downcast_ref::<TextArea>().unwrap();
-        let tail_run = text_area
-            .children
-            .iter()
-            .copied()
-            .find(|key| {
-                arena.get(*key).is_some_and(|node| {
-                    node.element
-                        .as_any()
-                        .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-                        .is_some_and(|run| run.text == "Tail line")
-                })
-            })
-            .expect("Tail line run");
-        let first_child_y = arena
-            .get(text_area.children[0])
-            .expect("first child")
-            .element
-            .box_model_snapshot()
-            .y;
-        let tail_y = arena
-            .get(tail_run)
-            .expect("tail run")
-            .element
-            .box_model_snapshot()
-            .y;
+        let first_y = text_area.rects_of_text(arena, "First line")[0].y;
+        let tail_y = text_area.rects_of_text(arena, "Tail line")[0].y;
         assert!(
-            tail_y > first_child_y + 1.0,
-            "Tail line must be placed below the first visual row, first_y={first_child_y}, tail_y={tail_y}",
+            tail_y > first_y + 1.0,
+            "Tail line must be placed below the first visual row, first_y={first_y}, tail_y={tail_y}",
         );
     });
 }

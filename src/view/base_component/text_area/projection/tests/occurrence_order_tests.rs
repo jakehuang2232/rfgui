@@ -60,10 +60,7 @@ fn duplicate_unkeyed_projections_keep_occurrence_order_across_rebuilds() {
     }
     let node = arena.get(root).unwrap();
     let ta = node.element.as_any().downcast_ref::<TextArea>().unwrap();
-    assert_eq!(
-        ta.child_char_ranges,
-        vec![0..1, 1..2, 2..3, 3..4, 4..5, 5..8]
-    );
+    assert_eq!(ta.child_char_ranges, vec![0..1, 2..3, 4..5]);
 }
 
 #[test]

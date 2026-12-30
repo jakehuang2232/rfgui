@@ -176,14 +176,8 @@ fn mixed_projection_with_plain_transient_preedit_remains_eligible() {
             .text_area_preedit,
         None
     );
-    assert!(arena.children_of(root).into_iter().any(|key| {
-        arena.get(key).is_some_and(|node| {
-            node.element
-                .as_any()
-                .downcast_ref::<TextAreaTextRun>()
-                .is_some_and(|run| run.is_preedit_run())
-        })
-    }));
+    let shown = crate::view::test_support::get_element::<TextArea>(&arena, root).shown_pieces();
+    assert!(shown.iter().any(|piece| piece.starts_with("composed")));
     let (properties, generations) = sync_identity(&arena, &roots);
     let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);
     assert!(artifact.chunks.iter().any(|chunk| {

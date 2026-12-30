@@ -15,6 +15,7 @@ fn unified_selection_rects_align_with_painted_text_band() {
             render.range(range.clone()).style(
                 crate::view::ElementStylePropSchema {
                     font_size: Some(crate::style::FontSize::Px(24.0)),
+                    padding: Some(crate::style::Padding::uniform(crate::style::Length::Zero)),
                     ..Default::default()
                 }
                 .to_style(),
@@ -73,23 +74,7 @@ fn unified_selection_rects_align_with_painted_text_band() {
         let selection = rects[0];
         drop(package);
 
-        let mut first_fragment: Option<crate::ui::Rect> = None;
-        for &child in &text_area.children {
-            let Some(node) = arena.get(child) else {
-                continue;
-            };
-            let Some(run) = node
-                .element
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-            else {
-                continue;
-            };
-            if run.text.starts_with("First line") {
-                first_fragment = run.inline_paint_fragments.first().copied();
-            }
-        }
-        let fragment = first_fragment.expect("first run fragment");
+        let fragment = text_area.rects_of_text(arena, needle)[0];
         // Selection rects are in content coords; fragments are
         // absolute (origin 0,0 here, so directly comparable).
         let sel_top = selection.y;

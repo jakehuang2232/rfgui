@@ -329,11 +329,11 @@ fn inline_element_ifc_demo_coverage_fixes_nested_and_atomic_specs() {
 /// residue width. The solver later places that child on a fresh line
 /// if the residue cannot fit it, and the unified IFC package must keep
 /// the projected atomic box coherent on that fresh line. Repro: a
-/// `TextAreaTextRun` that fills most of the row followed by a
+/// box that fills most of the row followed by a
 /// projection segment wrapping a short Text.
 #[test]
 fn text_area_projection_segment_wraps_when_first_fragment_cannot_fit_residue() {
-    use crate::view::base_component::text_area::{TextAreaProjectionSegment, TextAreaTextRun};
+    use crate::view::base_component::text_area::TextAreaProjectionSegment;
 
     let mut arena = new_test_arena();
     let mut parent = Element::new(0.0, 0.0, 220.0, 0.0);
@@ -382,7 +382,7 @@ fn text_area_projection_segment_wraps_when_first_fragment_cannot_fit_residue() {
     let suffix_key = commit_child(
         &mut arena,
         parent_key,
-        Box::new(TextAreaTextRun::new("/v1/users/".to_string(), 0..10)),
+        Box::new(Text::from_content("/v1/users/")),
     );
 
     measure_and_place(

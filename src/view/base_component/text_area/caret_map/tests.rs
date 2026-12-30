@@ -35,8 +35,7 @@ fn std_placement() -> crate::view::base_component::LayoutPlacement {
 }
 
 /// Same fixture as `build_map_for` but returns the live arena +
-/// TextArea pointer so callers can poke the underlying Run for
-/// affinity-aware position probes.
+/// TextArea pointer for affinity-aware position probes.
 fn build_wrapped_textarea(
     content: &str,
     max_width: f32,
@@ -135,9 +134,12 @@ fn build_projection_fixture(
     text_area.cursor_char = 0;
     text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
         if shows_text {
+            // With a box, whatever else it has.
+            let mut style = projection_style.clone();
+            (style.padding).get_or_insert(crate::style::Padding::uniform(Length::Zero));
             render
                 .range(projection_range.clone())
-                .style(projection_style.to_style());
+                .style(style.to_style());
         } else {
             let icon = RsxNode::tagged(
                 "Element",

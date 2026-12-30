@@ -14,7 +14,6 @@ use crate::ui::{
     GlobalKey, IntoPropValue, RsxKey, RsxNode, RsxNodeIdentity, RsxTagDescriptor,
     identity_token_from_node_identity, rendered_node_id, rsx,
 };
-use crate::view::base_component::text_area::TextAreaTextRun;
 use crate::view::base_component::{
     Element as BaseElement, Text, TextArea, get_cursor_by_id, hit_test,
 };
@@ -186,22 +185,6 @@ fn collect_text_like_boxes(
 
 
 
-
-fn measured_run_size(
-    arena: &crate::view::node_arena::NodeArena,
-    text_area_key: crate::view::node_arena::NodeKey,
-) -> (f32, f32, bool) {
-    let child_keys = arena.children_of(text_area_key);
-    let run_key = *child_keys.first().expect("TextArea spawns one Run");
-    let snapshot = arena.get(run_key).unwrap().element.box_model_snapshot();
-    let is_run = arena
-        .get(run_key)
-        .unwrap()
-        .element
-        .as_any()
-        .is::<crate::view::base_component::text_area::TextAreaTextRun>();
-    (snapshot.width, snapshot.height, is_run)
-}
 
 fn subtree_has_text_descendant(
     arena: &crate::view::node_arena::NodeArena,

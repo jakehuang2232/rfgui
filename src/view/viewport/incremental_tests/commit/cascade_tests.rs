@@ -237,7 +237,6 @@ fn incremental_commit_recascade_updates_text_area_inherited_vertical_align() {
 fn incremental_commit_recascade_updates_text_area_inherited_line_height() {
     use crate::view::TextArea as HostTextArea;
     use crate::view::base_component::TextArea as TextAreaHost;
-    use crate::view::base_component::text_area::TextAreaTextRun;
 
     fn tree(line_height: f32) -> RsxNode {
         rsx! {
@@ -280,21 +279,11 @@ fn incremental_commit_recascade_updates_text_area_inherited_line_height() {
         "TextArea without its own style must follow parent inherited line_height updates, got {}",
         text_area.line_height,
     );
-    let run_key = text_area.children[0];
-    let run_node = viewport
-        .scene
-        .node_arena
-        .get(run_key)
-        .expect("TextArea run");
-    let run = run_node
-        .element
-        .as_any()
-        .downcast_ref::<TextAreaTextRun>()
-        .expect("TextAreaTextRun");
-    assert!(
-        (run.line_height - 1.8).abs() < 1e-4,
-        "TextArea run children must be rebuilt with updated inherited line_height, got {}",
-        run.line_height,
+    let line = text_area.rects_of_text(&viewport.scene.node_arena, "abc")[0];
+    assert_eq!(
+        line.height,
+        text_area.font_size * 1.8,
+        "the text must be laid out with the updated line_height"
     );
 }
 

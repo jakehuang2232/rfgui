@@ -86,20 +86,7 @@ fn projection_text_area_auto_wrap_toggle_keeps_all_rows_visible() {
             let package = text_area
                 .unified_inline_ifc_render_package(arena)
                 .expect("wrapped unified package");
-            let tail_key = text_area
-                .children
-                .iter()
-                .copied()
-                .find(|key| {
-                    arena.get(*key).is_some_and(|node| {
-                        node.element
-                            .as_any()
-                            .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-                            .is_some_and(|run| run.text == "Tail line")
-                    })
-                })
-                .expect("Tail line run");
-            let tail = arena.get(tail_key).unwrap().element.box_model_snapshot();
+            let tail = text_area.rects_of_text(arena, "Tail line")[0];
             let viewport_bottom =
                 text_area.layout_state.layout_position.y + text_area.viewport_size.height;
             assert!(package.content_size().height > 35.0, "fixture must wrap");

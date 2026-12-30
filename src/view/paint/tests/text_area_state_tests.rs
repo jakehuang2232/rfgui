@@ -88,7 +88,6 @@ fn plain_text_area_live_empty_ignores_stale_package() {
         .as_any()
         .downcast_ref::<TextArea>()
         .unwrap();
-    assert!(text_area.last_unified_apply.get().is_some());
     let capability = text_area.shadow_paint_recording_capability(
         &arena,
         false,
@@ -112,7 +111,7 @@ fn plain_text_area_live_empty_ignores_stale_package() {
 }
 
 #[test]
-fn text_area_leaf_deferred_records_and_orphan_run_is_transparent() {
+fn a_deferred_text_area_leaf_records() {
     let (arena, _roots, root) = prepared_plain_text_area_tree("boundary");
     let root_node = arena.get(root).unwrap();
     let text_area = root_node
@@ -129,19 +128,4 @@ fn text_area_leaf_deferred_records_and_orphan_run_is_transparent() {
         ShadowPaintRecordingCapability::Recordable
     );
     drop(root_node);
-
-    let mut standalone = new_test_arena();
-    let run = commit_element(
-        &mut standalone,
-        Box::new(TextAreaTextRun::new("orphan".to_string(), 0..6)),
-    );
-    let run_node = standalone.get(run).unwrap();
-    assert_eq!(
-        run_node.element.shadow_paint_recording_capability(
-            &standalone,
-            false,
-            &PaintRecordingContext::default(),
-        ),
-        ShadowPaintRecordingCapability::Transparent
-    );
 }

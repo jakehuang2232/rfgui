@@ -351,11 +351,8 @@ fn append_text_children(out: &mut String, node: &RsxNode) -> Result<(), String> 
 }
 /// `<TextArea>` descriptor builder.
 ///
-/// Spawns a single `TextAreaTextRun` child at descriptor-build time for
-/// the no-`on_render` case (and the placeholder fallback when content is
-/// empty). Wires text-side style sources:
-/// - the text fields of `style` (font, font size, color, ...), cascaded
-///   to the Run
+/// Wires text-side style sources:
+/// - the text fields of `style` (font, font size, color, ...)
 /// - inherited font-family / font-size / font-weight / color
 ///
 /// Box-model props (`background` / `border` / `border_radius` / `padding`

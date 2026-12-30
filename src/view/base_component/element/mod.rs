@@ -65,6 +65,8 @@ mod event_handlers;
 use event_handlers::{ElementEventHandlers, ElementHandler, RSX_EVENT_HANDLER_PROPS};
 mod drawn_values;
 use drawn_values::{BoxLengths, BoxLengthsRef, DrawnOverrides};
+mod joined_install;
+pub(crate) use joined_install::InstallPart;
 mod moved_cull;
 pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
@@ -2759,8 +2761,7 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
     /// `convert_node_desc`. Hosts whose child shape doesn't match
     /// the standard pattern override:
     /// - Text: empty (children collapse into the leaf's String content)
-    /// - TextArea: spawn a `TextAreaTextRun` from `self.content` /
-    ///   placeholder; projection segments rebuild later
+    /// - TextArea: empty; projections and atoms are made during layout
     /// - Image / Svg: rejects non-empty children (use `loading` / `error`)
     fn build_children(
         &self,
@@ -3642,6 +3643,16 @@ impl InlineIfcNodeInstallOp {
                 .and_then(|package| package.decoration_draw_rect.as_ref())
                 .map_or(&[], |package| &package.fragments),
             Self::Text { .. } | Self::Atomic { .. } => &[],
+        }
+    }
+
+    pub(crate) fn span_boxes_mut(&mut self) -> Option<&mut [InlineIfcElementDecorationDrawRect]> {
+        match self {
+            Self::Span { package, .. } => package
+                .as_mut()
+                .and_then(|package| package.decoration_draw_rect.as_mut())
+                .map(|package| package.fragments.as_mut_slice()),
+            Self::Text { .. } | Self::Atomic { .. } => None,
         }
     }
 }
@@ -5658,8 +5669,7 @@ impl Element {
                     moved_cull::in_scope_of_span(arena, parent, |arena| {
                         arena.with_element_taken(atomic.node_key, |child, arena| {
                             // Bake the line placement into the parent origin:
-                            // not every atomic host honours set_layout_offset
-                            // (TextAreaTextRun places at parent + visual only).
+                            // not every atomic host honours set_layout_offset.
                             child.set_layout_offset(0.0, 0.0);
                             child.place(child_placement, arena);
                             child.rebase_inline_atomic_spatial_reference(offset);

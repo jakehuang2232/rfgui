@@ -1,13 +1,13 @@
 //! `Layoutable` impl for `TextArea`.
 //!
-//! Drives TextArea layout from the unified IFC root package. Direct run
-//! and projection child boxes are installed from root-owned fragment
+//! Drives TextArea layout from the unified IFC root package. Projection
+//! and atom child boxes are installed from root-owned fragment
 //! geometry so editable layout, hit-test, and caret geometry share one
 //! source.
 
 use crate::view::base_component::{
     DirtyFlags, ElementTrait, EventTarget, FlexProps, LayoutConstraints, LayoutPlacement,
-    Layoutable, Position, Size, align_to_device_pixel,
+    Layoutable, Position, Size, align_to_device_pixel, current_child_cull_rect,
 };
 use crate::view::layout::FlexLayoutInfo;
 
@@ -23,12 +23,10 @@ impl Layoutable for TextArea {
         // Clean fast path: nothing feeding the unified IFC changed, the
         // subtree carries no LAYOUT dirt, and the constraints match the
         // previous full measure — every derived size is already correct,
-        // so skip the O(children) child loops (arena take + downcast per
-        // run, per line) that otherwise dominate ancestor-move frames on
-        // editor-sized content.
+        // so skip the loops over the children.
         if !self.children_dirty
             && self.last_measure_constraints == Some(constraints)
-            && self.unified_ifc_package_cache_is_current(arena)
+            && self.unified_ifc_package_cache_is_current()
             && self.self_node_key.is_some_and(|key| {
                 !arena.subtree_dirty_intersects(
                     key,
@@ -42,7 +40,7 @@ impl Layoutable for TextArea {
             return;
         }
 
-        // Sync run subtree to latest `content` before measuring (edits
+        // Sync what is shown to latest `content` before measuring (edits
         // flag `children_dirty`; see projection.rs).
         self.rebuild_children_if_dirty(
             arena,
@@ -51,16 +49,8 @@ impl Layoutable for TextArea {
         );
 
         let inner_width = constraints.max_width.max(0.0);
-        if self
-            .last_measure_constraints
-            .is_none_or(|last| last.max_width != constraints.max_width)
-        {
-            // The same text may wrap elsewhere, and its boxes with it.
-            self.last_unified_apply.set(None);
-        }
         self.viewport_size.width = inner_width;
         self.measure_unified_inline_ifc_atomic_children(constraints, arena);
-        self.clear_generated_text_children_layout_dirty(arena);
 
         let (content_size, content_overhang, flex_info) =
             if let Some(package) = self.unified_inline_ifc_render_package(arena) {
@@ -68,7 +58,7 @@ impl Layoutable for TextArea {
                 (
                     content_size,
                     package.paint_overhang(content_size.height),
-                    package.flex_info_for_children(&self.children),
+                    package.flex_info(),
                 )
             } else {
                 (
@@ -161,6 +151,7 @@ impl Layoutable for TextArea {
                 self.place_inline_children(placement, arena);
             }
         }
+        self.shown_band = self.band_in_view(arena);
         self.dirty_flags = self.dirty_flags.without(
             DirtyFlags::PLACE
                 .union(DirtyFlags::BOX_MODEL)
@@ -380,6 +371,32 @@ impl TextArea {
             false,
             true,
         )
+    }
+
+    /// Between which heights of the content something may show, given what the
+    /// parent placing this culls its children by.
+    ///
+    /// Its ends are at whole steps of the content, so that a small scroll
+    /// leaves what is drawn as it was.
+    fn band_in_view(&self, arena: &crate::view::node_arena::NodeArena) -> std::ops::Range<f32> {
+        const OVERSCAN: f32 = 24.0;
+        const STEP: f32 = OVERSCAN * 4.0;
+        let own = self.scroll_y - OVERSCAN..self.scroll_y + self.viewport_size.height + OVERSCAN;
+        let origin = self.layout_state.layout_position.y - self.scroll_y;
+        let around = current_child_cull_rect().map_or(own.clone(), |cull| {
+            cull.y - origin..cull.y + cull.height - origin
+        });
+        let (start, end) = (own.start.max(around.start), own.end.min(around.end));
+        if !start.is_finite() || !end.is_finite() {
+            return f32::NEG_INFINITY..f32::INFINITY;
+        }
+        if start >= end {
+            return 0.0..0.0;
+        }
+        // Glyphs and boxes may reach out of the lines they are in.
+        let package = self.unified_inline_ifc_render_package(arena);
+        let reach = package.map_or(0.0, |package| package.reach);
+        (start / STEP).floor() * STEP - reach..(end / STEP).ceil() * STEP + reach
     }
 
     fn place_inline_children(

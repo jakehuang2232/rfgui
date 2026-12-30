@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn text_area_projection_fixed_width_wrap_keeps_plain_run_slicing() {
+fn atoms_cut_the_text_around_them_into_pieces() {
     let content = concat!(
         "Fetch a long environment URL from {{API_HOST}} while the line wraps automatically\n",
         "/v1/users/{{USER_ID}}/profiles/preferences/activity/export/sessions"
@@ -56,73 +56,17 @@ fn text_area_projection_fixed_width_wrap_keeps_plain_run_slicing() {
         },
     );
 
-    let children = arena.children_of(root);
-    let run_segments = children
-        .iter()
-        .filter_map(|key| {
-            arena
-                .with_element_taken_ref(*key, |child, _| {
-                    child
-                        .as_any()
-                        .downcast_ref::<TextAreaTextRun>()
-                        .map(|run| (run.text.clone(), run.char_range.clone()))
-                })
-                .flatten()
-        })
-        .collect::<Vec<_>>();
-    let projection_count = children
-        .iter()
-        .filter(|key| {
-            arena
-                .with_element_taken_ref(**key, |child, _| {
-                    child.as_any().is::<TextAreaProjectionSegment>()
-                })
-                .unwrap_or(false)
-        })
-        .count();
-
-    assert_eq!(projection_count, 2, "expected two atomic projection slots");
     assert_eq!(
-        run_segments.len(),
-        4,
-        "projection slicing should leave four plain TextAreaTextRun segments"
-    );
-
-    let run_texts = run_segments
-        .iter()
-        .map(|(text, _)| text.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        run_texts,
-        vec![
-            "Fetch a long environment URL from ",
-            " while the line wraps automatically",
-            "/v1/users/",
-            "/profiles/preferences/activity/export/sessions",
-        ],
-        "projection tokens should be removed from plain run slices",
-    );
-
-    for (run_text, char_range) in &run_segments {
-        assert_eq!(
-            run_text.chars().count(),
-            char_range.end.saturating_sub(char_range.start),
-            "plain run char range should describe the sliced run text"
-        );
-    }
-
-    let run_contents = run_segments
-        .iter()
-        .map(|(text, _)| text.as_str())
-        .collect::<Vec<_>>()
-        .join("");
-    assert!(
-        !run_contents.contains("API_HOST") && !run_contents.contains("USER_ID"),
-        "plain run slices do not carry projection atomic boxes"
-    );
-    assert_ne!(
-        run_contents, content,
-        "plain run slices alone do not describe the visible unified render/layout path"
+        shown_pieces(&arena, root),
+        [
+            "\"Fetch a long environment URL from \" 0..34",
+            "atom 34..46",
+            "\" while the line wraps automatically\" 46..81",
+            "line break at 81",
+            "\"/v1/users/\" 82..92",
+            "atom 92..103",
+            "\"/profiles/preferences/activity/export/sessions\" 103..149",
+        ]
     );
 }
 
@@ -182,54 +126,39 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_builds_unified_root_source()
         },
     );
 
-    let package = arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .unified_inline_ifc_root_package(&arena)
-        })
-        .flatten()
-        .expect("TextArea should expose a unified IFC root package");
+    let node = arena.get(root).expect("TextArea root");
+    let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
+    let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
 
-    assert_eq!(package.width_constraint, Some(168.0));
-    assert!(package.allow_wrap);
-    assert_eq!(package.text_run_count(), 4);
-    assert_eq!(package.projection_segment_count(), 2);
-    assert_eq!(
-        package.source_segments.len(),
-        arena.children_of(root).len(),
-        "each TextArea child source should map to one IFC root item"
-    );
+    let kinds = |paragraph: usize| {
+        let segments = &package.paragraphs[paragraph].layout.segments;
+        segments
+            .iter()
+            .map(|segment| segment.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(package.paragraphs.len(), 2);
+    for paragraph in 0..2 {
+        assert_eq!(
+            kinds(paragraph),
+            [
+                TextAreaUnifiedIfcSourceKind::TextRun,
+                TextAreaUnifiedIfcSourceKind::Atom,
+                TextAreaUnifiedIfcSourceKind::TextRun,
+            ],
+            "the text and the projections of a paragraph keep their order"
+        );
+    }
+    assert_eq!(arena.children_of(root).len(), 2, "only the atoms are nodes");
 
-    let source_kinds = package
-        .source_segments
-        .iter()
-        .map(|segment| segment.kind)
-        .collect::<Vec<_>>();
+    let atoms: Vec<_> = package
+        .segments()
+        .filter(|it| it.segment.kind.is_box())
+        .collect();
+    let ranges: Vec<_> = atoms.iter().map(|atom| atom.char_range()).collect();
     assert_eq!(
-        source_kinds,
-        vec![
-            TextAreaUnifiedIfcSourceKind::TextRun,
-            TextAreaUnifiedIfcSourceKind::Atom,
-            TextAreaUnifiedIfcSourceKind::TextRun,
-            TextAreaUnifiedIfcSourceKind::LineBreak,
-            TextAreaUnifiedIfcSourceKind::TextRun,
-            TextAreaUnifiedIfcSourceKind::Atom,
-            TextAreaUnifiedIfcSourceKind::TextRun,
-        ],
-        "unified root source should preserve TextArea text/projection/newline sequence"
-    );
-
-    let projection_ranges = package
-        .source_segments
-        .iter()
-        .filter(|segment| segment.kind.is_box())
-        .map(|segment| segment.char_range.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        projection_ranges,
-        vec![
+        ranges,
+        [
             char_range_of(content, "{{API_HOST}}"),
             char_range_of(content, "{{USER_ID}}"),
         ],
@@ -237,27 +166,19 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_builds_unified_root_source()
     );
 
     assert_eq!(
-        package.ifc.backing_text(),
+        package.text(),
         concat!(
             "Fetch a long environment URL from \u{FFFC} while the line wraps automatically\n",
             "/v1/users/\u{FFFC}/profiles/preferences/activity/export/sessions"
         ),
         "projection tokens should be represented by atomic boxes, not glyph text"
     );
-    assert_eq!(package.atomic_sources.len(), 2);
-    for source in &package.atomic_sources {
-        let atomic_package = package.ifc.atomic_box_placement_package(*source);
-        assert_eq!(atomic_package.source, *source);
-        assert_eq!(
-            atomic_package.placements.len(),
-            1,
-            "each TextArea projection source should produce one atomic placement"
-        );
-        let placement = &atomic_package.placements[0];
-        assert_eq!(placement.source, *source);
+    for atom in atoms {
+        let placements = atom.box_placement().placements;
+        assert_eq!(placements.len(), 1, "an atom is in one place");
+        let measured = placements[0].measurement.measured_size;
         assert!(
-            placement.measurement.measured_size.width > 0.0
-                && placement.measurement.measured_size.height > 0.0,
+            measured.width > 0.0 && measured.height > 0.0,
             "projection atomic measurement should come from the laid-out projection segment"
         );
     }
@@ -318,30 +239,20 @@ fn text_area_projection_tall_child_keeps_unified_ifc_geometry_height() {
         },
     );
 
-    let package = arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .unified_inline_ifc_root_package(&arena)
-        })
-        .flatten()
-        .expect("TextArea should expose a unified IFC root package");
+    let node = arena.get(root).expect("TextArea root");
+    let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
+    let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
     let projection_segment = package
-        .source_segments
-        .iter()
-        .find(|segment| segment.kind.is_box())
-        .cloned()
+        .segments()
+        .find(|it| it.segment.kind.is_box())
         .expect("projection source segment");
-    let atomic_package = package
-        .atomic_package_for_child(projection_segment.child_key)
-        .expect("projection child should have an atomic package");
+    let atomic_package = projection_segment.box_placement();
     let placement = atomic_package
         .placements
         .first()
         .expect("projection child should have an atomic placement");
     let projection_snapshot = arena
-        .with_element_taken_ref(projection_segment.child_key, |child, _| {
+        .with_element_taken_ref(projection_segment.child_key.unwrap(), |child, _| {
             child.box_model_snapshot()
         })
         .expect("projection child snapshot");

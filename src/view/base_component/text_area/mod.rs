@@ -59,11 +59,12 @@ mod hit_test;
 mod ime_context;
 mod inline_ifc;
 mod layout;
+mod paragraph;
 mod projection;
+mod range_style;
 mod reconcile;
 mod render;
 mod render_string;
-mod run;
 mod scrollbars;
 mod segment;
 mod state;
@@ -73,7 +74,6 @@ mod undo;
 pub use ime_context::TextAreaImeContext;
 pub use render_string::{TextAreaProjection, TextAreaRenderString};
 #[allow(unused_imports)] // re-exported for P2+; not yet referenced outside the module.
-pub(crate) use run::{TextAreaLineBreak, TextAreaRunStyle, TextAreaTextRun};
 #[allow(unused_imports)] // P8 M1+: emitted by TextArea schema render.
 pub(crate) use segment::TextAreaProjectionSegment;
 
@@ -95,8 +95,8 @@ use super::next_ui_node_id;
 /// TextArea v2 — see `docs/design/textarea-v2.md`.
 ///
 /// Decision A1: NOT-IS-A Element. Box model lives in a wrapping `<Element>`.
-/// Decision A3: children are mixed `TextAreaTextRun` + projection RsxNodes,
-/// all real arena children laid out via `view/layout/*` Inline pipeline.
+/// The children are the projections and the atoms. The text between them
+/// belongs to the TextArea itself, see `docs/design/textarea-paragraph-layout.md`.
 /// Decision A9: char index is the single source of truth; children carry no
 /// cursor/selection/IME state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -555,7 +555,7 @@ struct FocusedAtomicCaretFrozenSourceIdentity {
 
 /// Component-owned focused caret proof.  It is independent of the older
 /// interactive TextArea oracle so projection topology never inherits that
-/// oracle's generated-run assumptions.
+/// oracle's assumptions of plain text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FocusedAtomicCaretSourceSeal {
     pub(crate) owner: NodeKey,
@@ -916,19 +916,19 @@ pub struct TextArea {
     /// install or read it; paint paths are pure retained-state readers.
     pub(crate) caret_blink_epoch: Option<crate::time::Instant>,
 
-    // children (TextAreaTextRun + projection mixed)
     pub(crate) on_render_handler: Option<TextAreaRenderHandlerProp>,
+    pub(crate) shown: projection::Shown,
+    /// The projections and atoms among what is shown.
     pub(crate) children: Vec<NodeKey>,
+    /// The chars of `content` that each child shows.
     pub(crate) child_char_ranges: Vec<Range<usize>>,
     /// The parts of `content` that count as one character, in order.
     atoms: Vec<Range<usize>>,
-    /// P6 reconcile metadata, parallel to `children` / `child_char_ranges`.
-    /// `Run` slots carry no user-state identity (Runs are owned by TextArea);
-    /// `Projection` slots remember the projection root's `RsxNodeIdentity`
-    /// (post-Provider-unwrap) plus the last `RsxNode` so the next rebuild
-    /// can identity-match → `reconcile_existing_subtree` instead of full
-    /// teardown.
+    /// What each child was made from.
     pub(crate) child_slots: Vec<crate::view::base_component::text_area::projection::ChildSlot>,
+    /// The style and the size of the viewport that the children were last made
+    /// with.
+    children_inherited: Option<(crate::style::Style, f32, f32)>,
     /// What tells the next new projection from every one before it.
     next_projection_id: u64,
     pub(crate) self_node_key: Option<NodeKey>,
@@ -936,7 +936,7 @@ pub struct TextArea {
     /// Bumped whenever unified-IFC source inputs change (content edits,
     /// projection rebuilds, atomic child resizes). Lets the package cache
     /// validate with an O(1) revision check instead of rebuilding the
-    /// whole source (per-run text clones + full content hash) per call.
+    /// whole source, which goes over all of the text, per call.
     pub(crate) unified_ifc_source_revision: std::cell::Cell<u64>,
     /// Constraints of the last full measure; a clean subtree re-measured
     /// with identical constraints skips the O(children) child loops.
@@ -947,11 +947,10 @@ pub struct TextArea {
     measured_viewport_size: crate::view::base_component::Size,
     /// How far glyphs reach above and below the measured content.
     content_overhang: [f32; 3],
+    /// Between which heights of the content something may show. What is
+    /// outside is not drawn.
+    shown_band: std::ops::Range<f32>,
     pub(crate) last_atomic_placement: Option<super::LayoutPlacement>,
-    /// (origin_x, origin_y, source revision) of the last child placement
-    /// apply; identical values skip the O(children) apply loop and a pure
-    /// move applies as an in-place delta shift.
-    pub(crate) last_unified_apply: std::cell::Cell<Option<(f32, f32, u64)>>,
     pub(crate) unified_inline_ifc_root_cache:
         std::cell::RefCell<inline_ifc::TextAreaUnifiedIfcRootCache>,
 
@@ -1034,10 +1033,12 @@ impl Default for TextArea {
             caret_blink_epoch: None,
 
             on_render_handler: None,
+            shown: projection::Shown::default(),
             children: Vec::new(),
             child_char_ranges: Vec::new(),
             atoms: Vec::new(),
             child_slots: Vec::new(),
+            children_inherited: None,
             next_projection_id: 0,
             self_node_key: None,
             children_dirty: true,
@@ -1048,12 +1049,12 @@ impl Default for TextArea {
                 height: 0.0,
             },
             content_overhang: [0.0; 3],
+            shown_band: f32::NEG_INFINITY..f32::INFINITY,
             measured_viewport_size: crate::view::base_component::Size {
                 width: 0.0,
                 height: 0.0,
             },
             last_atomic_placement: None,
-            last_unified_apply: std::cell::Cell::new(None),
             unified_inline_ifc_root_cache: std::cell::RefCell::default(),
 
             flow_offset: crate::view::base_component::Position { x: 0.0, y: 0.0 },
@@ -1098,20 +1099,6 @@ impl TextArea {
 
     pub(crate) fn set_self_node_key(&mut self, key: NodeKey) {
         self.self_node_key = Some(key);
-    }
-
-    pub(crate) fn run_style(&self, color: crate::style::Color) -> TextAreaRunStyle<'_> {
-        TextAreaRunStyle {
-            font_families: &self.font_families,
-            font_size: self.font_size,
-            line_height: self.line_height,
-            vertical_align: self.vertical_align,
-            font_weight: self.font_weight,
-            font_variant: self.font_variant,
-            color,
-            cursor: self.cursor,
-            auto_wrap: self.auto_wrap,
-        }
     }
 
     /// Patch entrypoint for `Patch::SetText` from incremental commit.
@@ -1289,6 +1276,7 @@ impl ElementTrait for TextArea {
         child_context.text_area_preedit = self
             .projection_preedit_witness_for_child(child, arena)
             .map(std::sync::Arc::new);
+        child_context.is_culled |= self.is_out_of_band(child, arena);
         child_context
     }
 
@@ -1669,11 +1657,13 @@ impl ElementTrait for TextArea {
         self.selection_focus_char.hash(&mut hasher);
         self.scroll_x.to_bits().hash(&mut hasher);
         self.scroll_y.to_bits().hash(&mut hasher);
+        self.shown_band.start.to_bits().hash(&mut hasher);
+        self.shown_band.end.to_bits().hash(&mut hasher);
         self.ime_preedit.hash(&mut hasher);
         self.ime_preedit_cursor.hash(&mut hasher);
         self.is_focused.hash(&mut hasher);
         self.caret_visible.hash(&mut hasher);
-        self.children.len().hash(&mut hasher);
+        self.child_char_ranges.hash(&mut hasher);
         self.scrollbars.hash_paint(
             &self.scroll_port([0.0; 2]),
             self.has_light_scrollbar(),
@@ -1701,34 +1691,9 @@ impl ElementTrait for TextArea {
         _global_path: Option<&crate::view::renderer_adapter::GlobalNodePath>,
         _inherited: &crate::view::renderer_adapter::StyleCascadeContext,
     ) -> Result<Vec<crate::view::renderer_adapter::ElementDescriptor>, String> {
-        // Spawn a single `TextAreaTextRun` from `self.content` (or
-        // placeholder fallback). RSX `node.children` are not walked
-        // here — projection segments rebuild lazily via
-        // `rebuild_projection_tree_if_dirty` after the TextArea
-        // exists in the arena.
-        let mut child_descriptors: Vec<crate::view::renderer_adapter::ElementDescriptor> =
-            Vec::new();
-        let (display_text, is_placeholder) = if !self.content.is_empty() {
-            (self.content.clone(), false)
-        } else if !self.placeholder.is_empty() {
-            (self.placeholder.clone(), true)
-        } else {
-            (String::new(), false)
-        };
-        if !display_text.is_empty() {
-            let char_count = display_text.chars().count();
-            let mut run = run::TextAreaTextRun::new(display_text, 0..char_count);
-            run.is_placeholder = is_placeholder;
-            run.cascade_style(self.run_style(if is_placeholder {
-                self.placeholder_color
-            } else {
-                self.color
-            }));
-            child_descriptors.push(crate::view::renderer_adapter::ElementDescriptor::leaf(
-                Box::new(run) as Box<dyn ElementTrait>,
-            ));
-        }
-        Ok(child_descriptors)
+        // The projections and atoms are made once the text area is laid out,
+        // see `rebuild_children_if_dirty`.
+        Ok(Vec::new())
     }
 
     fn ingest_props(&mut self, node: &crate::ui::RsxElementNode) -> Result<(), String> {
@@ -1868,9 +1833,6 @@ impl ElementTrait for TextArea {
                 };
                 if self.auto_wrap != v {
                     self.auto_wrap = v;
-                    // mark_content_dirty triggers rebuild_children_if_dirty
-                    // which re-cascades the Run subtree. No standalone
-                    // recascade needed.
                     self.mark_content_dirty();
                 }
                 PropApplyOutcome::Applied

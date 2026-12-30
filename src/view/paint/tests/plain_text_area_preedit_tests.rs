@@ -63,20 +63,9 @@ fn plain_text_area_preedit_variants_emit_exact_decoration() {
             assert!(op.params.size[0] >= 1.0);
             assert_eq!(op.params.opacity.to_bits(), 1.0_f32.to_bits());
         }
-        let transient_runs = arena
-            .children_of(root)
-            .into_iter()
-            .filter(|&key| {
-                arena
-                    .get(key)
-                    .unwrap()
-                    .element
-                    .as_any()
-                    .downcast_ref::<TextAreaTextRun>()
-                    .is_some_and(|run| run.is_preedit_run())
-            })
-            .count();
-        assert_eq!(transient_runs, 1);
+        let text_area = crate::view::test_support::get_element::<TextArea>(&arena, root);
+        let pieces = text_area.shown_pieces();
+        assert!(pieces.iter().any(|piece| piece.starts_with("composed")));
     }
 }
 
@@ -318,15 +307,8 @@ fn plain_text_area_preedit_commit_and_cancel_return_to_plain_slice() {
         assert_eq!(text_area.ime_preedit_cursor, None);
         assert_eq!(text_area.content, if commit { "ab中cd" } else { "abcd" });
         drop(root_node);
-        assert!(arena.children_of(root).into_iter().all(|key| {
-            arena
-                .get(key)
-                .unwrap()
-                .element
-                .as_any()
-                .downcast_ref::<TextAreaTextRun>()
-                .is_none_or(|run| !run.is_preedit_run())
-        }));
+        let shown = crate::view::test_support::get_element::<TextArea>(&arena, root).shown_pieces();
+        assert!(shown.iter().all(|piece| !piece.starts_with("composed")));
 
         let (properties, generations) = sync_identity(&arena, &roots);
         let artifact = whole_frame_artifact(&arena, &roots, &properties, &generations);

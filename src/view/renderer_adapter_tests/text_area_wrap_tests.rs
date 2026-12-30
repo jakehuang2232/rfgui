@@ -17,7 +17,9 @@ fn text_area_auto_wrap_false_cascades_nowrap_to_projection_text() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(2..5).style(crate::style! {});
+                    render.range(2..5).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
                 },
             ),
         );
@@ -26,7 +28,7 @@ fn text_area_auto_wrap_false_cascades_nowrap_to_projection_text() {
     let root = *roots.first().expect("single root");
     measure_and_place(&mut arena, root, std_constraints(), std_placement());
 
-    let projection_key = arena.children_of(root)[1];
+    let projection_key = arena.children_of(root)[0];
     let inner_text_key = first_text_descendant(&arena, projection_key);
     let text_wrap = {
         let node = arena.get(inner_text_key).expect("inner Text node");
@@ -57,7 +59,9 @@ fn text_area_auto_wrap_false_keeps_projection_and_trailing_run_on_same_line() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(20..38).style(crate::style! {});
+                    render.range(20..38).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
                 },
             ),
         );
@@ -86,12 +90,10 @@ fn text_area_auto_wrap_false_keeps_projection_and_trailing_run_on_same_line() {
     };
     measure_and_place(&mut arena, root, narrow, placement);
 
-    let children = arena.children_of(root);
-    assert_eq!(children.len(), 3, "expected Run / projection / Run layout");
-    let boxes: Vec<_> = children
-        .iter()
-        .map(|key| arena.get(*key).unwrap().element.box_model_snapshot())
-        .collect();
+    let text_area = crate::view::test_support::get_element::<TextArea>(&arena, root);
+    let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
+    let boxes: Vec<_> = package.segments().map(|it| it.rects[0]).collect();
+    assert_eq!(boxes.len(), 3, "text / projection / text");
     for pair in boxes.windows(2) {
         assert_eq!(pair[1].x, pair[0].x + pair[0].width, "{boxes:?}");
     }
@@ -110,7 +112,9 @@ fn text_area_projection_wrap_moves_token_to_next_line_when_remaining_width_is_to
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(70..82).style(crate::style! {});
+                    render.range(70..82).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
                 },
             ),
         );
@@ -140,8 +144,7 @@ fn text_area_projection_wrap_moves_token_to_next_line_when_remaining_width_is_to
     measure_and_place(&mut arena, root, narrow, placement);
 
     let children = arena.children_of(root);
-    assert_eq!(children.len(), 3, "expected Run / projection / Run layout");
-    let text_key = first_text_descendant(&arena, children[1]);
+    let text_key = first_text_descendant(&arena, children[0]);
     let fragments = arena
         .get(text_key)
         .unwrap()
@@ -174,7 +177,9 @@ fn text_area_auto_wrap_toggle_cascades_to_existing_projection_text() {
                 "on_render",
                 crate::ui::on_text_area_render(
                     |render: &mut crate::view::base_component::TextAreaRenderString| {
-                        render.range(2..5).style(crate::style! {});
+                        render.range(2..5).style(crate::style! {
+                            padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                        });
                     },
                 ),
             )
@@ -200,7 +205,7 @@ fn text_area_auto_wrap_toggle_cascades_to_existing_projection_text() {
     });
     measure_and_place(&mut arena, root, std_constraints(), std_placement());
 
-    let projection_key = arena.children_of(root)[1];
+    let projection_key = arena.children_of(root)[0];
     let inner_text_key = first_text_descendant(&arena, projection_key);
     let text_wrap = {
         let node = arena.get(inner_text_key).expect("inner Text node");

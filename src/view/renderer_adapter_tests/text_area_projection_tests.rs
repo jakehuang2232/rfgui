@@ -1,26 +1,24 @@
 use super::*;
 
 #[test]
-fn text_area_v2_content_spawns_a_text_run_and_shapes() {
-    let tree = host_text_area_node().with_prop("content", "hello world");
-    let mut arena = crate::view::test_support::new_test_arena();
-    let roots = commit_rsx_tree(&mut arena, &tree);
-    let root = *roots.first().expect("single root");
-    measure_and_place(&mut arena, root, std_constraints(), std_placement());
+fn plain_text_of_a_text_area_makes_no_nodes() {
+    for prop in ["content", "placeholder"] {
+        let tree = host_text_area_node().with_prop(prop, "hello world\nagain");
+        let mut arena = crate::view::test_support::new_test_arena();
+        let root = commit_rsx_tree(&mut arena, &tree)[0];
+        measure_and_place(&mut arena, root, std_constraints(), std_placement());
 
-    let (w, h, is_run) = measured_run_size(&arena, root);
-    assert!(is_run, "TextArea's first child must be a TextAreaTextRun");
-    assert!(w > 0.0, "Run must have shaped width, got {w}");
-    assert!(h > 0.0, "Run must have shaped height, got {h}");
-
-    // TextArea itself wraps the run and reports the same content extent.
-    let ta_snapshot = arena.get(root).unwrap().element.box_model_snapshot();
-    assert!(ta_snapshot.width >= w - 0.5);
-    assert!(ta_snapshot.height >= h - 0.5);
+        assert!(arena.children_of(root).is_empty());
+        let text_area = crate::view::test_support::get_element::<TextArea>(&arena, root);
+        let text = text_area.rects_of_text(&arena, "hello world")[0];
+        let snapshot = arena.get(root).unwrap().element.box_model_snapshot();
+        assert!(text.width > 0.0 && snapshot.width >= text.width - 0.5);
+        assert!(text.height > 0.0 && snapshot.height >= text.height * 2.0 - 1.0);
+    }
 }
 
 #[test]
-fn text_area_v2_cursor_style_cascades_to_generated_run() {
+fn text_area_v2_cursor_style_applies() {
     let style = ElementStylePropSchema {
         cursor: Some(Cursor::Pointer),
         ..empty_element_style()
@@ -36,14 +34,6 @@ fn text_area_v2_cursor_style_cascades_to_generated_run() {
     let root_stable_id = arena.get(root).unwrap().element.stable_id();
     let root_cursor = get_cursor_by_id(&arena, root, root_stable_id).expect("root cursor exists");
     assert_eq!(root_cursor, Cursor::Pointer);
-
-    let run = *arena
-        .children_of(root)
-        .first()
-        .expect("TextArea should spawn a generated run");
-    let run_stable_id = arena.get(run).unwrap().element.stable_id();
-    let run_cursor = get_cursor_by_id(&arena, root, run_stable_id).expect("run cursor exists");
-    assert_eq!(run_cursor, Cursor::Pointer);
 }
 
 #[test]
@@ -59,7 +49,9 @@ fn text_area_v2_cursor_style_cascades_to_projection_text() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(2..12).style(crate::style! {});
+                    render.range(2..12).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
                 },
             ),
         );
@@ -68,7 +60,7 @@ fn text_area_v2_cursor_style_cascades_to_projection_text() {
     let root = *roots.first().expect("single root");
     measure_and_place(&mut arena, root, std_constraints(), std_placement());
 
-    let projection = arena.children_of(root)[1];
+    let projection = arena.children_of(root)[0];
     let mut stack = arena.children_of(projection);
     let mut projection_text = None;
     while let Some(key) = stack.pop() {
@@ -95,8 +87,12 @@ fn text_area_v2_plain_run_between_projections_hit_tests_as_text_cursor() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(0..12).style(crate::style! {});
-                    render.range(22..33).style(crate::style! {});
+                    render.range(0..12).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
+                    render.range(22..33).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
                 },
             ),
         );
@@ -105,23 +101,13 @@ fn text_area_v2_plain_run_between_projections_hit_tests_as_text_cursor() {
     let root = *roots.first().expect("single root");
     measure_and_place(&mut arena, root, std_constraints(), std_placement());
 
-    let children = arena.children_of(root);
-    assert_eq!(children.len(), 4);
-    let middle_run = children[1];
-    assert!(
-        arena
-            .get(middle_run)
-            .is_some_and(|node| node.element.as_any().is::<TextAreaTextRun>()),
-        "expected /v1/users/ to be a generated TextAreaTextRun",
-    );
-    let snap = arena.get(middle_run).unwrap().element.box_model_snapshot();
-    let target = hit_test(
-        &arena,
-        root,
-        snap.x + snap.width * 0.5,
-        snap.y + snap.height * 0.5,
-    )
-    .expect("hit-test should find the middle plain run");
+    let at = {
+        let text_area = crate::view::test_support::get_element::<TextArea>(&arena, root);
+        text_area.rects_of_text(&arena, "/v1/users/")[0]
+    };
+    let target = hit_test(&arena, root, at.x + at.width * 0.5, at.y + at.height * 0.5);
+    let target = target.expect("hit-test should find the text between the projections");
+    assert_eq!(target, root);
     let stable_id = arena.get(target).unwrap().element.stable_id();
     let cursor = get_cursor_by_id(&arena, root, stable_id).expect("cursor exists");
     assert_eq!(cursor, Cursor::Text);
@@ -135,7 +121,9 @@ fn text_area_v2_projection_applies_on_first_measure() {
             "on_render",
             crate::ui::on_text_area_render(
                 |render: &mut crate::view::base_component::TextAreaRenderString| {
-                    render.range(2..5).style(crate::style! {});
+                    render.range(2..5).style(crate::style! {
+                        padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+                    });
                 },
             ),
         );
@@ -145,48 +133,10 @@ fn text_area_v2_projection_applies_on_first_measure() {
     measure_and_place(&mut arena, root, std_constraints(), std_placement());
 
     let children = arena.children_of(root);
-    assert_eq!(
-        children.len(),
-        3,
-        "first measure should rebuild into Run / projection / Run",
-    );
+    assert_eq!(children.len(), 1);
     assert!(
-        !arena
-            .get(children[1])
-            .unwrap()
-            .element
-            .as_any()
-            .is::<crate::view::base_component::text_area::TextAreaTextRun>(),
-        "middle child should be projection output, not the original plain Run",
-    );
-    assert!(
-        subtree_has_text_descendant(&arena, children[1]),
+        subtree_has_text_descendant(&arena, children[0]),
         "projection subtree should contain the projected Text on the first frame",
-    );
-}
-
-#[test]
-fn text_area_v2_empty_content_with_placeholder_spawns_placeholder_run() {
-    let tree = host_text_area_node().with_prop("placeholder", "type here");
-    let mut arena = crate::view::test_support::new_test_arena();
-    let roots = commit_rsx_tree(&mut arena, &tree);
-    let root = *roots.first().expect("single root");
-    measure_and_place(&mut arena, root, std_constraints(), std_placement());
-
-    let (_, _, is_run) = measured_run_size(&arena, root);
-    assert!(is_run, "Placeholder fallback must spawn a Run");
-    let run_key = *arena.children_of(root).first().unwrap();
-    let is_placeholder = arena
-        .get(run_key)
-        .unwrap()
-        .element
-        .as_any()
-        .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-        .unwrap()
-        .is_placeholder;
-    assert!(
-        is_placeholder,
-        "placeholder Run must carry is_placeholder=true"
     );
 }
 

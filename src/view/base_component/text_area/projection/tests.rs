@@ -11,9 +11,7 @@ use crate::style::Length;
 use crate::ui::{RsxKey, RsxNode, RsxTagDescriptor};
 use crate::view::ElementStylePropSchema;
 use crate::view::base_component::text_area::inline_ifc::TextAreaUnifiedIfcSourceKind;
-use crate::view::base_component::text_area::{
-    TextAreaProjectionSegment, TextAreaRenderString, TextAreaTextRun,
-};
+use crate::view::base_component::text_area::{TextAreaProjectionSegment, TextAreaRenderString};
 use crate::view::base_component::{
     DirtyFlags, ElementTrait, LayoutConstraints, LayoutPlacement, Text, TextArea,
 };
@@ -178,51 +176,8 @@ fn auto_projection_chip_node(label: &str) -> RsxNode {
     )
 }
 
-fn assert_run_text_range(
-    arena: &NodeArena,
-    key: NodeKey,
-    text: &str,
-    range: std::ops::Range<usize>,
-) {
-    arena
-        .with_element_taken_ref(key, |child, _| {
-            let run = child
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-                .expect("TextAreaTextRun");
-            assert_eq!(run.text, text);
-            assert_eq!(run.char_range, range);
-        })
-        .expect("run exists");
-}
-
-fn assert_preedit_run(arena: &NodeArena, key: NodeKey, text: &str, range: std::ops::Range<usize>) {
-    arena
-        .with_element_taken_ref(key, |child, _| {
-            let run = child
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-                .expect("TextAreaTextRun");
-            assert_eq!(run.text, text);
-            assert_eq!(run.char_range, range);
-            assert!(run.is_preedit_run(), "expected transient preedit Run");
-            assert!(run.inline_preedit.is_none());
-        })
-        .expect("run exists");
-}
-
-fn run_inline_preedit(
-    arena: &NodeArena,
-    key: NodeKey,
-) -> Option<crate::view::base_component::text_area::run::InlinePreedit> {
-    arena
-        .with_element_taken_ref(key, |child, _| {
-            child
-                .as_any()
-                .downcast_ref::<crate::view::base_component::text_area::TextAreaTextRun>()
-                .and_then(|run| run.inline_preedit.clone())
-        })
-        .flatten()
+fn shown_pieces(arena: &NodeArena, root: NodeKey) -> Vec<String> {
+    crate::view::test_support::get_element::<TextArea>(arena, root).shown_pieces()
 }
 
 // -----------------------------------------------------------------
@@ -346,12 +301,13 @@ fn text_stays_plain_where_a_part_cannot_be_shown() {
         render.range(2..3);
     });
     assert_eq!(parts, [1..2]);
-    // Over a line break.
-    let parts = part_ranges("xa\nby", |render| {
-        render.range(1..4).style(style! {});
-        render.atom(1..4, RsxNode::text("tag"));
+    // Nothing but line breaks has no text to show in another look.
+    let parts = part_ranges("a\n\n\nb", |render| {
+        render.range(1..3).style(style! {});
+        render.range(2..5).style(style! {});
+        render.atom(1..2, RsxNode::text("tag"));
     });
-    assert!(parts.is_empty());
+    assert_eq!(parts, [1..2, 2..5]);
     // Over what was added before, on either side or around it.
     let parts = part_ranges("abcdefgh", |render| {
         render.atom(2..5, RsxNode::text("tag"));

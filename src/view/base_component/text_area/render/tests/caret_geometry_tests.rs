@@ -28,7 +28,7 @@ fn projection_caret_prefers_inner_text_glyphs_when_descendant_exists() {
                 .as_any()
                 .downcast_ref::<TextArea>()
                 .expect("TextArea root");
-            let key = text_area.children[1];
+            let key = text_area.children[0];
             glyph_caret_in_projection(arena, key, 2, text_area.cursor_affinity)
         })
         .flatten()
@@ -228,20 +228,7 @@ fn projection_badge_wrap_caret_affinity() {
     let badge_snap = arena
         .with_element_taken_ref(root, |el, arena| {
             let ta = el.as_any().downcast_ref::<TextArea>().unwrap();
-            let key = ta
-                .children
-                .iter()
-                .copied()
-                .filter(|&key| {
-                    arena
-                        .with_element_taken_ref(key, |child, _| {
-                            !child.as_any().is::<TextAreaTextRun>()
-                                && !child.as_any().is::<TextAreaLineBreak>()
-                        })
-                        .unwrap_or(false)
-                })
-                .nth(1)
-                .expect("user badge child");
+            let key = ta.children[1];
             arena.with_element_taken_ref(key, |child, _| child.box_model_snapshot())
         })
         .flatten()

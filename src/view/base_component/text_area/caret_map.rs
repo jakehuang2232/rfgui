@@ -3,12 +3,9 @@
 //!
 //! See `docs/design/textarea-caret-navigation.md` for the design.
 //!
-//! Text runs, line breaks, and projection children contribute stops:
-//! - `TextAreaTextRun` exposes per-line caret stops via `caret_stops()`.
-//! - `TextAreaLineBreak` owns the `\n` source char and exposes the caret
-//!   positions before and after the hard break.
-//! - A projection has the stops of the text in it, and an atom one at each end
-//!   of its box.
+//! It is made of the stops of the paragraphs around the place that is asked
+//! about: the text in them has a stop at each char, a projection those of
+//! the text in it, and an atom one at each end of its box.
 
 use std::ops::Range;
 
@@ -17,15 +14,16 @@ use crate::view::base_component::Text;
 use crate::view::node_arena::{NodeArena, NodeKey};
 
 use super::TextArea;
+use super::edit::byte_index_at_char;
 use super::inline_ifc::{TextAreaUnifiedIfcRootPackage, TextAreaUnifiedIfcSourceKind};
-use super::projection::{ChildSlot, projection_text};
-use super::run::{TextAreaLineBreak, TextAreaTextRun};
+use super::projection::projection_text;
 
 pub(super) struct CaretNavigationMapCache {
     origin_bits: [u32; 2],
     /// What the children were made of: the text in a projection can move
     /// inside its box, which leaves the package as it is.
     source_revision: u64,
+    paragraphs: Range<usize>,
     map: std::rc::Rc<CaretNavigationMap>,
 }
 
@@ -84,162 +82,117 @@ pub(super) struct CaretNavigationMap {
 }
 
 impl CaretNavigationMap {
-    /// Build the map from the TextArea's unified IFC root package.
-    /// Falls back to child stops only when no root package exists yet.
-    /// Visual lines that share a vertical band are normalized so a
-    /// sentence split across runs/projections still navigates as one row.
+    /// The map of the lines around `char_index`: those of its paragraph and of
+    /// the ones next to it.
+    pub(super) fn around_char(
+        text_area: &TextArea,
+        arena: &NodeArena,
+        char_index: usize,
+    ) -> std::rc::Rc<Self> {
+        Self::around(text_area, arena, |package| {
+            package.paragraph_of_char(char_index)
+        })
+    }
+
+    /// The map of the lines around `y` on the screen.
+    pub(super) fn around_y(text_area: &TextArea, arena: &NodeArena, y: f32) -> std::rc::Rc<Self> {
+        let y = y - (text_area.layout_state.layout_position.y - text_area.scroll_y);
+        Self::around(text_area, arena, |package| package.paragraph_at(y))
+    }
+
+    fn around(
+        text_area: &TextArea,
+        arena: &NodeArena,
+        paragraph: impl FnOnce(&TextAreaUnifiedIfcRootPackage) -> usize,
+    ) -> std::rc::Rc<Self> {
+        let Some(package) = text_area.unified_inline_ifc_render_package(arena) else {
+            return Default::default();
+        };
+        let at = paragraph(&package);
+        let end = (at + 2).min(package.paragraphs.len());
+        Self::of_paragraphs(text_area, arena, &package, at.saturating_sub(1)..end)
+    }
+
+    /// The map of all lines.
+    #[cfg(test)]
     pub(super) fn build(text_area: &TextArea, arena: &NodeArena) -> std::rc::Rc<Self> {
-        if let Some(package) = text_area.unified_inline_ifc_render_package(arena) {
-            let origin_x = text_area.layout_state.layout_position.x - text_area.scroll_x;
-            let origin_y = text_area.layout_state.layout_position.y - text_area.scroll_y;
-            let origin_bits = [origin_x.to_bits(), origin_y.to_bits()];
-            let source_revision = text_area.unified_ifc_source_revision.get();
-            if let Some(cached) = package.caret_navigation_map_cache.borrow().as_ref()
-                && cached.origin_bits == origin_bits
-                && cached.source_revision == source_revision
-            {
-                return cached.map.clone();
-            }
-            let mut lines = package
-                .visual_caret_lines_ref()
-                .iter()
-                .map(|line| CaretVisualLine {
+        let Some(package) = text_area.unified_inline_ifc_render_package(arena) else {
+            return Default::default();
+        };
+        Self::of_paragraphs(text_area, arena, &package, 0..package.paragraphs.len())
+    }
+
+    /// Visual lines that share a vertical band are normalized so a
+    /// sentence split across text and projections still navigates as one row.
+    fn of_paragraphs(
+        text_area: &TextArea,
+        arena: &NodeArena,
+        package: &TextAreaUnifiedIfcRootPackage,
+        paragraphs: Range<usize>,
+    ) -> std::rc::Rc<Self> {
+        let origin_x = text_area.layout_state.layout_position.x - text_area.scroll_x;
+        let origin_y = text_area.layout_state.layout_position.y - text_area.scroll_y;
+        let origin_bits = [origin_x.to_bits(), origin_y.to_bits()];
+        let source_revision = text_area.unified_ifc_source_revision.get();
+        if let Some(cached) = package.caret_navigation_map_cache.borrow().as_ref()
+            && cached.origin_bits == origin_bits
+            && cached.source_revision == source_revision
+            && cached.paragraphs == paragraphs
+        {
+            return cached.map.clone();
+        }
+        let mut lines = Vec::new();
+        for paragraph in &package.paragraphs[paragraphs.clone()] {
+            let origin_y = origin_y + paragraph.y;
+            let caret_lines = paragraph.layout.caret_lines().iter();
+            lines.extend(caret_lines.map(|line| {
+                CaretVisualLine {
                     y_top: origin_y + line.y_top,
                     y_bottom: origin_y + line.y_bottom,
                     stops: line
                         .stops
                         .iter()
                         .map(|stop| CaretStop {
-                            char_index: stop.char_index,
+                            char_index: paragraph.char_start + stop.char_index,
                             x: origin_x + stop.x,
                             y_top: origin_y + stop.y_top,
                             height: stop.height,
                             affinity: Some(stop.affinity),
                         })
                         .collect(),
-                })
-                .collect::<Vec<_>>();
-            if !text_area.content.is_ascii() {
-                // The caret never goes inside what is seen as one character.
-                let boundaries =
-                    word_segmenter().grapheme_boundaries_char_indices(&text_area.content);
-                for line in &mut lines {
-                    line.stops
-                        .retain(|stop| boundaries.binary_search(&stop.char_index).is_ok());
                 }
-                lines.retain(|line| !line.stops.is_empty());
-            }
-            place_stops_at_projected_text(&mut lines, text_area, &package, arena);
-            normalize_caret_navigation_lines(&mut lines);
-            let map = std::rc::Rc::new(Self { lines });
-            *package.caret_navigation_map_cache.borrow_mut() = Some(CaretNavigationMapCache {
-                origin_bits,
-                source_revision,
-                map: map.clone(),
-            });
-            return map;
+            }));
         }
-
-        let mut raw_lines: Vec<CaretVisualLine> = Vec::new();
-        for (idx, &child_key) in text_area.children.iter().enumerate() {
-            let is_text_child = arena
-                .with_element_taken_ref(child_key, |el, _| {
-                    el.as_any().is::<TextAreaTextRun>() || el.as_any().is::<TextAreaLineBreak>()
-                })
-                .unwrap_or(false);
-            if is_text_child {
-                // Text runs are covered by the unified package path above
-                // (a TextArea with any text child always builds a package);
-                // only LineBreak carries standalone caret geometry here.
-                let lines = arena
-                    .with_element_taken_ref(child_key, |el, _| {
-                        let (origin_x, origin_y, char_offset, caret_lines) = {
-                            let line_break = el.as_any().downcast_ref::<TextAreaLineBreak>()?;
-                            (
-                                line_break.layout_state.layout_position.x,
-                                line_break.layout_state.layout_position.y,
-                                line_break.char_range.start,
-                                line_break.caret_stops(),
-                            )
-                        };
-                        let mut translated: Vec<CaretVisualLine> = Vec::new();
-                        for line in caret_lines {
-                            let stops = line
-                                .stops
-                                .into_iter()
-                                .map(|s| CaretStop {
-                                    char_index: char_offset + s.local_char,
-                                    x: origin_x + s.local_x,
-                                    y_top: origin_y + s.local_y_top,
-                                    height: s.height,
-                                    affinity: None,
-                                })
-                                .collect();
-                            translated.push(CaretVisualLine {
-                                y_top: origin_y + line.local_y_top,
-                                y_bottom: origin_y + line.local_y_bottom,
-                                stops,
-                            });
-                        }
-                        Some(translated)
-                    })
-                    .flatten();
-                if let Some(lines) = lines {
-                    raw_lines.extend(lines);
-                }
-                continue;
-            }
-
-            let Some(range) = text_area.child_char_ranges.get(idx) else {
-                continue;
+        for index in paragraphs.clone() {
+            place_stops_at_projected_text(&mut lines, package, index, origin_y, arena);
+        }
+        if !text_area.content.is_ascii() {
+            // The caret never goes inside what is seen as one character.
+            let content = &text_area.content;
+            let start = package.paragraphs[paragraphs.start].char_start;
+            let from = &content[byte_index_at_char(content, start)..];
+            let shown = match package.paragraphs.get(paragraphs.end) {
+                Some(next) => &from[..byte_index_at_char(from, next.char_start - start)],
+                None => from,
             };
-            raw_lines.extend(match text_area.child_slots.get(idx) {
-                Some(ChildSlot::Atom(_)) => atom_line(arena, child_key, range),
-                _ => projection_text_lines(arena, child_key, range.start, range.len())
-                    .unwrap_or_default(),
-            });
+            let boundaries = word_segmenter().grapheme_boundaries_char_indices(shown);
+            for line in &mut lines {
+                line.stops.retain(|stop| {
+                    (stop.char_index.checked_sub(start))
+                        .is_some_and(|at| boundaries.binary_search(&at).is_ok())
+                });
+            }
+            lines.retain(|line| !line.stops.is_empty());
         }
-
-        // Merge visual lines from different runs / projections that share
-        // a vertical band — e.g. two runs sitting on the same inline row,
-        // or a projection sharing a row with a Run. Sort by y_top first so
-        // neighboring entries are candidates.
-        raw_lines.sort_by(|a, b| {
-            a.y_top
-                .partial_cmp(&b.y_top)
-                .unwrap_or(std::cmp::Ordering::Equal)
+        normalize_caret_navigation_lines(&mut lines);
+        let map = std::rc::Rc::new(Self { lines });
+        *package.caret_navigation_map_cache.borrow_mut() = Some(CaretNavigationMapCache {
+            origin_bits,
+            source_revision,
+            paragraphs,
+            map: map.clone(),
         });
-        let merged = merge_visual_lines(raw_lines);
-
-        // Sort stops within each line by x and dedup boundary chars (Run
-        // trailing stop vs following projection's leading stop, etc.):
-        // when two stops share a `char_index`, keep the rightmost one so
-        // the boundary char's caret stop reflects the **owning** sibling
-        // (cursor at boundary belongs to the following sibling per the
-        // existing `caret_screen_position` rule).
-        let mut lines = merged;
-        for line in lines.iter_mut() {
-            line.stops
-                .sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
-            let mut deduped: Vec<CaretStop> = Vec::with_capacity(line.stops.len());
-            for stop in line.stops.drain(..) {
-                if let Some(last) = deduped.last_mut() {
-                    if last.char_index == stop.char_index {
-                        if stop.x > last.x {
-                            *last = stop;
-                        }
-                        continue;
-                    }
-                }
-                deduped.push(stop);
-            }
-            line.stops = deduped;
-            for stop in line.stops.iter_mut() {
-                stop.y_top = line.y_top;
-                stop.height = (line.y_bottom - line.y_top).max(1.0);
-            }
-        }
-        std::rc::Rc::new(Self { lines })
+        map
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -443,46 +396,87 @@ impl CaretNavigationMap {
 #[cfg(test)]
 mod tests;
 
+/// A projection that is a box with several lines of text in it.
+struct LinesInBox {
+    chars: Range<usize>,
+    lines: Vec<CaretVisualLine>,
+    /// The line the box is on, and the middle of the text beside it.
+    around: usize,
+    middle: f32,
+}
+
 /// The unified package spreads the stops in a projection that is a box evenly.
-/// This moves them to the chars of its text, where the caret is drawn. Text of
-/// several lines keeps them as they are.
+/// This moves those of the paragraph at `index` to the chars of its text, where
+/// the caret is drawn. The lines of text in a box become lines of the map, and
+/// what is beside the box is on the one it is level with. `origin_y` is that of
+/// the content.
 fn place_stops_at_projected_text(
-    lines: &mut [CaretVisualLine],
-    text_area: &TextArea,
+    lines: &mut Vec<CaretVisualLine>,
     package: &TextAreaUnifiedIfcRootPackage,
+    index: usize,
+    origin_y: f32,
     arena: &NodeArena,
 ) {
-    let mut placed: Vec<(Range<usize>, Vec<CaretStop>)> = Vec::new();
-    for (range, &key) in text_area.child_char_ranges.iter().zip(&text_area.children) {
-        if range.len() > 1
-            && package
-                .source_for_child(key)
-                .is_some_and(|segment| segment.kind == TextAreaUnifiedIfcSourceKind::ProjectionBox)
-            && let Some(text) = projection_text_lines(arena, key, range.start, range.len())
-            && let Ok([line]) = <[CaretVisualLine; 1]>::try_from(text)
-        {
-            placed.push((range.clone(), line.stops));
+    let paragraph = &package.paragraphs[index];
+    let mut boxes: Vec<LinesInBox> = Vec::new();
+    for (_, segment, key) in package.segments_of(index) {
+        let Some(key) = key else {
+            continue;
+        };
+        let start = paragraph.char_start + segment.chars.start;
+        let chars = start..start + segment.chars.len();
+        if chars.len() < 2 || segment.kind != TextAreaUnifiedIfcSourceKind::ProjectionBox {
+            continue;
         }
-    }
-    if placed.is_empty() {
-        return;
-    }
-    for stop in lines.iter_mut().flat_map(|line| &mut line.stops) {
-        let index = placed.partition_point(|(range, _)| range.end <= stop.char_index);
-        if let Some((range, text)) = placed.get(index)
-            && range.start < stop.char_index
-            && let Some(at) = text.get(stop.char_index - range.start)
-        {
-            stop.x = at.x;
+        let Some(text) = projection_text_lines(arena, key, chars.start, chars.len()) else {
+            continue;
+        };
+        // The stops at both ends are those of the box.
+        let is_inside =
+            |stop: &CaretStop| chars.start < stop.char_index && stop.char_index < chars.end;
+        let holds_box = |line: &CaretVisualLine| line.stops.iter().any(is_inside);
+        let Some(around) = lines.iter().position(holds_box) else {
+            continue;
+        };
+        let stops = &mut lines[around].stops;
+        if let [text] = text.as_slice() {
+            for stop in stops.iter_mut().filter(|stop| is_inside(stop)) {
+                if let Some(at) = text.stops.get(stop.char_index - chars.start) {
+                    stop.x = at.x;
+                }
+            }
+            continue;
         }
+        stops.retain(|stop| !is_inside(stop));
+        boxes.push(LinesInBox {
+            around,
+            middle: origin_y + paragraph.y + paragraph.layout.text_middle(segment.source),
+            chars,
+            lines: text,
+        });
+    }
+
+    for boxes in boxes.chunk_by_mut(|a, b| a.around == b.around) {
+        let LinesInBox { around, middle, .. } = boxes[0];
+        let distance = |line: &CaretVisualLine| ((line.y_top + line.y_bottom) / 2.0 - middle).abs();
+        let level = boxes
+            .iter_mut()
+            .flat_map(|it| it.lines.iter_mut().map(|line| (&it.chars, line)))
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
+        if let Some((chars, line)) = level {
+            line.stops
+                .retain(|stop| stop.char_index != chars.start && stop.char_index != chars.end);
+            lines[around].y_top = line.y_top;
+            lines[around].y_bottom = line.y_bottom;
+        }
+        let inside = boxes.iter_mut().flat_map(|it| it.lines.drain(..));
+        lines.extend(inside.filter(|line| !line.stops.is_empty()));
     }
 }
 
-/// The caret stops in the text of the projection `root_key`. Without lines of
-/// its own, probes `local_char_to_screen_position` for `local in 0..=span` and
-/// groups the probes into visual lines by y-band (mirrors
-/// `merge_visual_lines`'s half-line overlap rule). Returns `None` when every
-/// probe came back empty.
+/// The caret stops in the text of the projection `root_key`, by line. `None`
+/// when it does not show just its `span` chars of the content: what is composed
+/// in it is there too, until the next layout.
 fn projection_text_lines(
     arena: &NodeArena,
     root_key: NodeKey,
@@ -490,119 +484,30 @@ fn projection_text_lines(
     span: usize,
 ) -> Option<Vec<CaretVisualLine>> {
     let text_key = projection_text(arena, root_key)?;
-    let adapter_lines = arena
-        .with_element_taken_ref(text_key, |el, _| {
-            if let Some(text) = el.as_any().downcast_ref::<Text>() {
-                let visible = text.content().chars().count();
-                let lines = text
-                    .visual_caret_screen_lines()
-                    .into_iter()
-                    .map(|line| CaretVisualLine {
-                        y_top: line.y_top,
-                        y_bottom: line.y_bottom,
-                        stops: line
-                            .stops
-                            .into_iter()
-                            .filter_map(|stop| {
-                                (stop.local_char <= visible.min(span)).then_some(CaretStop {
-                                    char_index: char_offset + stop.local_char,
-                                    x: stop.x,
-                                    y_top: stop.y_top,
-                                    height: stop.height,
-                                    affinity: None,
-                                })
-                            })
-                            .collect(),
-                    })
-                    .filter(|line| !line.stops.is_empty())
-                    .collect::<Vec<_>>();
-                return (!lines.is_empty()).then_some(lines);
-            }
-            None
+    let lines = arena.with_element_taken_ref(text_key, |el, _| {
+        let text = el.as_any().downcast_ref::<Text>()?;
+        (text.content().chars().count() == span).then(|| text.visual_caret_screen_lines())
+    })??;
+    let lines: Vec<_> = lines
+        .into_iter()
+        .map(|line| CaretVisualLine {
+            y_top: line.y_top,
+            y_bottom: line.y_bottom,
+            stops: line
+                .stops
+                .into_iter()
+                .map(|stop| CaretStop {
+                    char_index: char_offset + stop.local_char,
+                    x: stop.x,
+                    y_top: stop.y_top,
+                    height: stop.height,
+                    affinity: None,
+                })
+                .collect(),
         })
-        .flatten();
-    if adapter_lines.is_some() {
-        return adapter_lines;
-    }
-
-    let mut probes: Vec<(usize, f32, f32, f32)> = Vec::with_capacity(span + 1);
-    for local in 0..=span {
-        let probe = arena
-            .with_element_taken_ref(text_key, |el, _| {
-                if let Some(text) = el.as_any().downcast_ref::<Text>() {
-                    let visible = text.content().chars().count();
-                    text.local_char_to_screen_position(local.min(visible))
-                } else {
-                    None
-                }
-            })
-            .flatten();
-        if let Some((x, y_top, height)) = probe {
-            probes.push((char_offset + local, x, y_top, height));
-        }
-    }
-    if probes.is_empty() {
-        return None;
-    }
-    Some(group_probes_into_visual_lines(probes))
-}
-
-fn group_probes_into_visual_lines(probes: Vec<(usize, f32, f32, f32)>) -> Vec<CaretVisualLine> {
-    let mut lines: Vec<CaretVisualLine> = Vec::new();
-    for (char_index, x, y_top, height) in probes {
-        let stop = CaretStop {
-            char_index,
-            x,
-            y_top,
-            height,
-            affinity: None,
-        };
-        let merge_into_last = lines
-            .last()
-            .map(|last| {
-                let smaller = (last.y_bottom - last.y_top).min(height).max(1.0);
-                let overlap_top = last.y_top.max(y_top);
-                let overlap_bottom = last.y_bottom.min(y_top + height);
-                let overlap = (overlap_bottom - overlap_top).max(0.0);
-                overlap >= smaller * 0.5
-            })
-            .unwrap_or(false);
-        if merge_into_last {
-            let last = lines.last_mut().expect("checked above");
-            last.y_top = last.y_top.min(y_top);
-            last.y_bottom = last.y_bottom.max(y_top + height);
-            last.stops.push(stop);
-        } else {
-            lines.push(CaretVisualLine {
-                y_top,
-                y_bottom: y_top + height,
-                stops: vec![stop],
-            });
-        }
-    }
-    lines
-}
-
-/// An atom has a stop at each end of its box.
-fn atom_line(arena: &NodeArena, key: NodeKey, range: &Range<usize>) -> Vec<CaretVisualLine> {
-    let Some(snapshot) = arena.with_element_taken_ref(key, |el, _| el.box_model_snapshot()) else {
-        return Vec::new();
-    };
-    let stop = |char_index, x| CaretStop {
-        char_index,
-        x,
-        y_top: snapshot.y,
-        height: snapshot.height.max(1.0),
-        affinity: None,
-    };
-    vec![CaretVisualLine {
-        y_top: snapshot.y,
-        y_bottom: snapshot.y + snapshot.height,
-        stops: vec![
-            stop(range.start, snapshot.x),
-            stop(range.end, snapshot.x + snapshot.width),
-        ],
-    }]
+        .filter(|line| !line.stops.is_empty())
+        .collect();
+    (!lines.is_empty()).then_some(lines)
 }
 
 fn vertical_distance(line: &CaretVisualLine, y: f32) -> f32 {

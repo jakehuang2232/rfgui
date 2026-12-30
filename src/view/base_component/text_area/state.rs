@@ -4,7 +4,7 @@
 //! callers that need the sorted range use `selection_range_chars`.
 //!
 //! Vertical cursor movement (Up/Down with sticky-x) and visual-line Home/End
-//! need glyph metrics from the Run subtree and live in `events.rs` where
+//! need glyph metrics and live in `events.rs` where
 //! arena access is in scope. State.rs stays glyph-free.
 
 use std::ops::Range;
@@ -35,15 +35,30 @@ impl TextArea {
         self.mark_caret_scroll_pending();
     }
 
+    /// Where the line starts that `at` is on. The line breaks in an atom are
+    /// not seen, so they end no line.
+    pub(super) fn line_start_at(&self, at: usize) -> usize {
+        let before = &self.content[..byte_index_at_char(&self.content, at)];
+        let chars = std::iter::zip(before.chars().rev(), (0..at).rev());
+        chars
+            .filter(|&(ch, _)| ch == '\n')
+            .find(|&(_, at)| !self.holds_atom(&(at..at + 1)))
+            .map_or(0, |(_, at)| at + 1)
+    }
+
+    /// The same of where it ends, ahead of the line break.
+    pub(super) fn line_end_at(&self, at: usize) -> usize {
+        let after = &self.content[byte_index_at_char(&self.content, at)..];
+        std::iter::zip(after.chars(), at..)
+            .filter(|&(ch, _)| ch == '\n')
+            .find(|&(_, at)| !self.holds_atom(&(at..at + 1)))
+            .map_or_else(|| self.content_char_len(), |(_, at)| at)
+    }
+
     /// Move cursor to start of current paragraph (preceding `\n` boundary
     /// or 0). Visual-line aware Home is a P3.3 concern (needs glyph info).
     pub(super) fn move_cursor_line_home(&mut self) {
-        let chars: Vec<char> = self.content.chars().collect();
-        let mut idx = self.cursor_char.min(chars.len());
-        while idx > 0 && chars[idx - 1] != '\n' {
-            idx -= 1;
-        }
-        self.cursor_char = idx;
+        self.cursor_char = self.line_start_at(self.clamp_char(self.cursor_char));
         self.clear_selection();
         self.reset_caret_blink();
         self.clear_vertical_goal();
@@ -51,12 +66,7 @@ impl TextArea {
     }
 
     pub(super) fn move_cursor_line_end(&mut self) {
-        let chars: Vec<char> = self.content.chars().collect();
-        let mut idx = self.cursor_char.min(chars.len());
-        while idx < chars.len() && chars[idx] != '\n' {
-            idx += 1;
-        }
-        self.cursor_char = idx;
+        self.cursor_char = self.line_end_at(self.clamp_char(self.cursor_char));
         self.clear_selection();
         self.reset_caret_blink();
         self.clear_vertical_goal();
@@ -235,21 +245,11 @@ impl TextArea {
     }
 
     pub(super) fn extend_selection_line_home(&mut self) {
-        let chars: Vec<char> = self.content.chars().collect();
-        let mut idx = self.cursor_char.min(chars.len());
-        while idx > 0 && chars[idx - 1] != '\n' {
-            idx -= 1;
-        }
-        self.extend_selection_to(idx);
+        self.extend_selection_to(self.line_start_at(self.clamp_char(self.cursor_char)));
     }
 
     pub(super) fn extend_selection_line_end(&mut self) {
-        let chars: Vec<char> = self.content.chars().collect();
-        let mut idx = self.cursor_char.min(chars.len());
-        while idx < chars.len() && chars[idx] != '\n' {
-            idx += 1;
-        }
-        self.extend_selection_to(idx);
+        self.extend_selection_to(self.line_end_at(self.clamp_char(self.cursor_char)));
     }
 
     /// Pointer-drag selection start: collapse selection at `at`, mark
@@ -336,9 +336,7 @@ impl TextArea {
 
     /// Replace the active IME preedit text (decision A7). Returns `true`
     /// if anything actually changed. `\n` is collapsed to space when
-    /// `multiline=false` to mirror v1 behaviour. Routing the preedit to
-    /// the target child Run lives in `projection::route_preedit_to_runs`
-    /// since it needs arena access; callers in `events.rs` invoke both.
+    /// `multiline=false` to mirror v1 behaviour.
     pub(super) fn set_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) -> bool {
         let normalized = normalize_multiline(&text, self.multiline);
         if self.ime_preedit == normalized && self.ime_preedit_cursor == cursor {
@@ -347,7 +345,7 @@ impl TextArea {
         self.children_dirty = true;
         self.ime_preedit = normalized;
         self.ime_preedit_cursor = cursor;
-        self.bump_unified_ifc_source_revision();
+        self.update_shown_preedit();
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::ALL);
         self.reset_caret_blink();
         self.mark_caret_scroll_pending();
@@ -365,6 +363,7 @@ impl TextArea {
         }
         let text = std::mem::take(&mut self.ime_preedit);
         self.ime_preedit_cursor = None;
+        self.update_shown_preedit();
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::ALL);
         self.insert_text(&text, EditKind::Typing)
     }
@@ -376,7 +375,7 @@ impl TextArea {
         self.children_dirty = true;
         self.ime_preedit.clear();
         self.ime_preedit_cursor = None;
-        self.bump_unified_ifc_source_revision();
+        self.update_shown_preedit();
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::ALL);
         true
     }

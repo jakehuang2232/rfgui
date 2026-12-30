@@ -15,7 +15,7 @@ use crate::style::{
     ParsedValue, Position, PropertyId, ScrollDirection, SideOrCorner, Style, TextAlign, TextWrap,
     Transform, Translate,
 };
-use crate::view::base_component::text_area::{TextAreaProjectionSegment, TextAreaTextRun};
+use crate::view::base_component::text_area::TextAreaProjectionSegment;
 use crate::view::base_component::{
     BoxModelSnapshot, CustomLeafPaintContext, CustomLeafPaintRecorder, CustomWrapperPaintContext,
     CustomWrapperPaintRecorder, DirtyFlags, Element, ElementTrait, EventTarget, Image,
@@ -1277,9 +1277,9 @@ fn prepared_projection_text_area_tree_with(
     arena.with_element_taken(root, |element, _arena| {
         let text_area = element.as_any_mut().downcast_mut::<TextArea>().unwrap();
         text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-            render
-                .range(projection_range.clone())
-                .style(crate::style! {});
+            render.range(projection_range.clone()).style(crate::style! {
+                padding: crate::style::Padding::uniform(crate::style::Length::Zero),
+            });
         }));
         text_area.children_dirty = true;
         text_area.bump_unified_ifc_source_revision();

@@ -1,13 +1,14 @@
 use super::*;
+use smallvec::SmallVec;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-/// The caret positions of one text source, computed when first asked for.
+/// The caret positions of one text source, computed when first asked for. The
+/// text may be in several contexts, one below the other.
 /// Only clicks, carets and selections read them, so a text that is only
 /// shown never pays for a stop at each of its characters.
 pub(crate) struct InlineIfcSourceCarets {
-    shaped: Rc<InlineIfcShaped>,
-    source: InlineIfcSourceId,
+    texts: SmallVec<[(Rc<InlineIfcShaped>, InlineIfcSourceId); 1]>,
     lines: OnceCell<Vec<Vec<f32>>>,
 }
 
@@ -16,11 +17,24 @@ impl InlineIfcSourceCarets {
     /// order, in the content coordinates of the formatting context.
     pub(crate) fn lines(&self) -> &[Vec<f32>] {
         self.lines.get_or_init(|| {
-            // A context of its own, so that what it derives on the way is
-            // dropped with it.
-            InlineFormattingContext::from_shaped(Rc::clone(&self.shaped))
-                .caret_xs_by_line(self.source)
+            // Contexts of its own, so that what they derive on the way is
+            // dropped with them.
+            let texts = self.texts.iter();
+            texts
+                .flat_map(|(shaped, source)| {
+                    InlineFormattingContext::from_shaped(Rc::clone(shaped))
+                        .caret_xs_by_line(*source)
+                })
+                .collect()
         })
+    }
+
+    /// Those of a text that goes on from one part to the next.
+    pub(crate) fn joined(parts: &[&Self]) -> Self {
+        Self {
+            texts: parts.iter().flat_map(|part| part.texts.clone()).collect(),
+            lines: OnceCell::new(),
+        }
     }
 
     #[cfg(test)]
@@ -64,8 +78,7 @@ pub(super) struct InlineIfcPlacedCaret {
 impl InlineFormattingContext {
     pub(crate) fn carets_for_source(&self, source: InlineIfcSourceId) -> InlineIfcSourceCarets {
         InlineIfcSourceCarets {
-            shaped: Rc::clone(&self.shaped),
-            source,
+            texts: smallvec::smallvec![(Rc::clone(&self.shaped), source)],
             lines: OnceCell::new(),
         }
     }

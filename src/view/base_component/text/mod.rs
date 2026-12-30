@@ -32,8 +32,6 @@ mod tests;
 
 use self::cache::TextLayoutCache;
 
-pub(in crate::view::base_component) use self::measure::measure_text_layout;
-
 /// Per-visual-line geometry installed by an inline IFC root that owns this
 /// Text node's glyphs. `rect` is the full line box (layout bounds, caret
 /// height); `text_rect` is the baseline-aligned glyph box (where text

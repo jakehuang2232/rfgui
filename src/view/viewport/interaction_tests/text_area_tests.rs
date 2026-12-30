@@ -4,7 +4,12 @@ use crate::platform::input::Key;
 use crate::view::Text;
 use crate::view::base_component::{TextArea as Editor, TextAreaRenderString};
 
+mod drawn_text_tests;
+mod line_break_tests;
+mod paragraph_tests;
 mod projection_caret_tests;
+mod projection_reuse_tests;
+mod range_style_tests;
 
 fn editor_key(view: &Viewport) -> NodeId {
     let arena = view.node_arena();
@@ -81,7 +86,9 @@ fn with_boxes(content: &str, width: f32, len: usize) -> RsxNode {
                     .filter_map(|(at, ch)| (ch == '#').then_some(at))
                     .collect();
                 for start in starts {
-                    render.range(start..start + len).style(style! {});
+                    render.range(start..start + len).style(style! {
+                        padding: crate::style::Padding::uniform(Length::Zero),
+                    });
                 }
             }} />
         </Host>
@@ -155,7 +162,7 @@ fn what_is_composed_shows_in_place_of_the_selection() {
         let arena = view.node_arena();
         editor(view, |area| {
             let package = area.unified_inline_ifc_render_package(arena).unwrap();
-            package.ifc.backing_text().to_string()
+            package.text()
         })
     };
     let mut view = plain("one two\nthree");
@@ -306,6 +313,25 @@ fn a_double_click_on_an_empty_line_selects_nothing() {
         pointer_up(&mut view);
     }
     assert_eq!((selection(&view), state(&view).1), (None, 3));
+}
+
+#[test]
+fn a_click_behind_what_is_composed_goes_where_it_was() {
+    let mut view = plain("hello world");
+    let click = point_in(&mut view, 9);
+    select(&mut view, 2, 2);
+    view.dispatch_ime_preedit_event("i".into(), Some((1, 1)));
+    view.run_layout_pass();
+    let behind = caret(&view).unwrap().0;
+    view.dispatch_ime_preedit_event(String::new(), None);
+    view.run_layout_pass();
+    let moved = behind - caret(&view).unwrap().0;
+    view.dispatch_ime_preedit_event("i".into(), Some((1, 1)));
+    view.run_layout_pass();
+
+    // The caret goes behind the "r", which the "i" has moved.
+    pointer_down(&mut view, (click.0 + moved, click.1));
+    assert_eq!(state(&view), ("heillo world".to_string(), 11));
 }
 
 #[test]

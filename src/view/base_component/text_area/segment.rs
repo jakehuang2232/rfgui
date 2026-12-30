@@ -13,16 +13,18 @@
 //! — children draw themselves; the segment is structurally invisible.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::style::VerticalAlign;
 use crate::view::base_component::{
-    BoxModelSnapshot, DirtyFlags, ElementTrait, EventTarget, LayoutConstraints, LayoutPlacement,
-    Layoutable, Position, Rect, Size,
+    BoxModelSnapshot, DirtyFlags, ElementTrait, EventTarget, InlineIfcNodeInstallOp,
+    LayoutConstraints, LayoutPlacement, Layoutable, Position, Rect, Size,
 };
 use crate::view::layout::{FlexLayoutInfo, LayoutState};
 use crate::view::node_arena::{NodeArena, NodeKey};
 
 use super::next_ui_node_id;
+use super::paragraph::ParagraphLayout;
 
 /// Host element backing the `<TextAreaProjectionSegment>` RSX tag.
 ///
@@ -43,9 +45,46 @@ pub(crate) struct TextAreaProjectionSegment {
     auto_wrap: bool,
     inline_full_available_width: f32,
     inline_paint_fragments: Vec<Rect>,
+    installed: Option<InstalledText>,
     dirty_flags: DirtyFlags,
     node_id: u64,
     parent_id: Option<u64>,
+}
+
+/// What a projection was last placed by, if its text is laid out with the text
+/// around it: the same again leaves its nodes as they are.
+#[derive(Clone)]
+pub(super) struct InstalledText {
+    pub(super) plan: InstalledPlan,
+    /// Of the content.
+    pub(super) origin: [f32; 2],
+    /// How far `plan` is below that.
+    pub(super) y: f32,
+}
+
+#[derive(Clone)]
+pub(super) enum InstalledPlan {
+    /// That of a segment of a paragraph.
+    Segment(Rc<ParagraphLayout>, usize),
+    /// Joined from several paragraphs.
+    Joined(Rc<Vec<InlineIfcNodeInstallOp>>),
+}
+
+impl InstalledPlan {
+    pub(super) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Segment(a, at_a), Self::Segment(b, at_b)) => at_a == at_b && Rc::ptr_eq(a, b),
+            (Self::Joined(a), Self::Joined(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    pub(super) fn ops(&self) -> &[InlineIfcNodeInstallOp] {
+        match self {
+            Self::Segment(layout, at) => layout.projection_plan(*at),
+            Self::Joined(ops) => ops,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +112,7 @@ impl Default for TextAreaProjectionSegment {
             auto_wrap: true,
             inline_full_available_width: 0.0,
             inline_paint_fragments: Vec::new(),
+            installed: None,
             dirty_flags: DirtyFlags::ALL,
             node_id: next_ui_node_id(),
             parent_id: None,
@@ -229,9 +269,24 @@ impl TextAreaProjectionSegment {
         })
     }
 
+    pub(super) fn installed(&self) -> Option<&InstalledText> {
+        self.installed.as_ref()
+    }
+
+    /// What was installed no longer holds.
+    pub(super) fn forget_installed(&mut self) {
+        self.installed = None;
+    }
+
     /// Follows a projection whose text is laid out with the text around it:
-    /// `boxes` are where it is, and `origin` is that of the content.
-    pub(super) fn place_around_text(&mut self, origin: [f32; 2], boxes: Vec<crate::ui::Rect>) {
+    /// `boxes` are where `installed` puts it.
+    pub(super) fn place_around_text(
+        &mut self,
+        installed: InstalledText,
+        boxes: Vec<crate::ui::Rect>,
+    ) {
+        let origin = installed.origin;
+        self.installed = Some(installed);
         self.inline_paint_fragments = boxes
             .into_iter()
             .map(|rect| Rect {
@@ -346,6 +401,7 @@ impl Layoutable for TextAreaProjectionSegment {
         self.layout_state.layout_flow_position = self.layout_state.layout_position;
         self.layout_state.layout_flow_inner_position = self.layout_state.layout_inner_position;
         self.inline_paint_fragments.clear();
+        self.installed = None;
 
         for child_key in self.children.clone() {
             arena.with_element_taken(child_key, |child, arena| {
@@ -459,7 +515,7 @@ impl ElementTrait for TextAreaProjectionSegment {
         _deferred_phase_root: bool,
         _recording_context: &crate::view::paint::PaintRecordingContext,
     ) -> crate::view::base_component::ShadowPaintRecordingCapability {
-        // The TextArea draws its runs and projections; their children record.
+        // The projection in it records itself.
         crate::view::base_component::ShadowPaintRecordingCapability::Transparent
     }
 

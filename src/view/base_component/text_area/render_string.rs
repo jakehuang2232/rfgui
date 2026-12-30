@@ -34,14 +34,29 @@ pub(super) enum RenderPartKind {
 #[derive(Clone, Debug)]
 pub struct TextAreaRenderString {
     content: String,
+    char_count: usize,
+    /// The char indices of the line breaks.
+    line_breaks: Vec<usize>,
     /// In order, and none over another.
     parts: Vec<RenderPart>,
 }
 
 impl TextAreaRenderString {
     pub fn new(content: impl Into<String>) -> Self {
+        let content = content.into();
+        // Counted once: a handler may add a part for every word.
+        let mut char_count = 0;
+        let mut line_breaks = Vec::new();
+        for ch in content.chars() {
+            if ch == '\n' {
+                line_breaks.push(char_count);
+            }
+            char_count += 1;
+        }
         Self {
-            content: content.into(),
+            content,
+            char_count,
+            line_breaks,
             parts: Vec::new(),
         }
     }
@@ -56,17 +71,19 @@ impl TextAreaRenderString {
 
     /// Gives the text of `range` (char indices) a look of its own. It stays
     /// text: the caret goes through it, it is edited as any other, and it
-    /// breaks across lines with the text around it. As with any inline
-    /// element, a width, a height or a layout in its style makes it one box
-    /// on a line, and padding above and below it does not move the lines.
+    /// breaks across lines with the text around it, also at the line breaks in
+    /// it. Its box then goes on from line to line, as that of one element. As
+    /// with any inline element, a width, a height or a layout in its style
+    /// makes it one box on a line, with all of its lines in it, and padding
+    /// above and below it does not move the lines.
     ///
     /// ```ignore
     /// text.range(0..5).style(style! { background: Color::hex("#ffe08a") });
     /// ```
     ///
-    /// A range that holds a line break stays plain, and so does one that is
-    /// over an earlier range or atom, with a warning. For something else in
-    /// place of the text, see [`Self::atom`].
+    /// A range that is over an earlier range or atom stays plain, with a
+    /// warning, and so does one that holds nothing but line breaks. For
+    /// something else in place of the text, see [`Self::atom`].
     pub fn range<R>(&mut self, range: R) -> TextAreaProjection<'_>
     where
         R: RangeBounds<usize>,
@@ -82,12 +99,13 @@ impl TextAreaRenderString {
 
     /// Shows `node` in place of `range` (char indices), which then counts as
     /// one character: the caret stops before and after it and never inside,
-    /// and deleting takes all of it. Copying still gives the text.
+    /// and deleting takes all of it. Copying still gives the text. The range
+    /// may hold line breaks: what is before and after it is then on one line.
     ///
     /// `node` may hold host tags only (`Element`, `Text`, ...). The handler
     /// runs during layout, outside any root render, so a user component
     /// (`#[component]`) would never render; the text stays plain then, with a
-    /// warning. It also stays plain as told at [`Self::range`].
+    /// warning, and also where it is over an earlier range or atom.
     pub fn atom<R>(&mut self, range: R, node: RsxNode)
     where
         R: RangeBounds<usize>,
@@ -99,10 +117,12 @@ impl TextAreaRenderString {
     where
         R: RangeBounds<usize>,
     {
-        let range = clamp_char_range(&self.content, range)?;
-        let mut chars = self.content.chars().skip(range.start).take(range.len());
-        if chars.any(|ch| ch == '\n') {
-            return None;
+        let range = clamp_char_range(self.char_count, range)?;
+        if matches!(kind, RenderPartKind::Projection(_)) {
+            let breaks_before = |at: usize| self.line_breaks.partition_point(|&other| other < at);
+            if breaks_before(range.end) - breaks_before(range.start) == range.len() {
+                return None;
+            }
         }
         let index = self
             .parts
@@ -209,11 +229,10 @@ fn warn_overlap(range: &Range<usize>, earlier: &Range<usize>) {
     }
 }
 
-fn clamp_char_range<R>(content: &str, range: R) -> Option<Range<usize>>
+fn clamp_char_range<R>(len: usize, range: R) -> Option<Range<usize>>
 where
     R: RangeBounds<usize>,
 {
-    let len = content.chars().count();
     let start = match range.start_bound() {
         Bound::Included(value) => *value,
         Bound::Excluded(value) => value.saturating_add(1),

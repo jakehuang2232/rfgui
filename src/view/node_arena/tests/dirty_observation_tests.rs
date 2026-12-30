@@ -294,3 +294,35 @@ fn untracked_clear_fallback_does_not_reobserve_every_subtree_at_every_depth() {
     assert_eq!(work.dirty_clear_visits, keys.len());
     assert!(work.dirty_observations <= 2 * keys.len(), "{work:?}");
 }
+
+#[test]
+fn clearing_the_children_of_a_custom_host_looks_at_them_once() {
+    const ROWS: usize = 200;
+    let mut arena = NodeArena::new();
+    let root = arena.insert(Node::new(Box::new(clean_element())));
+    let list = arena.insert(Node::new(Box::new(ExternalHost(Rc::new(Cell::new(
+        DirtyFlags::NONE,
+    ))))));
+    link_child(&mut arena, root, list);
+    let rows: Vec<_> = (0..ROWS)
+        .map(|_| {
+            let row = arena.insert(Node::new(Box::new(clean_element())));
+            link_child(&mut arena, list, row);
+            row
+        })
+        .collect();
+    arena.refresh_subtree_dirty_cache(root);
+    for &row in &rows {
+        arena.mark_dirty(row, DirtyFlags::PAINT);
+    }
+    let before = arena.dirty_repair_child_visits.get();
+    crate::view::viewport::scene_helpers::clear_subtree_dirty_flags_with_arena_dirty(
+        &mut arena,
+        list,
+        DirtyFlags::ALL,
+    );
+    let visits = arena.dirty_repair_child_visits.get() - before;
+    assert!(visits <= 2 * ROWS, "{visits}");
+    assert!(arena.cached_subtree_dirty(root).is_empty());
+    assert_fresh(&arena, root);
+}

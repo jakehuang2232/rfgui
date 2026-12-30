@@ -228,15 +228,15 @@ fn caret_at_boundary_cursor_splits_by_affinity() {
     );
 }
 
-/// Boundary char between a Run and the following projection: only
+/// Boundary char between text and the following projection: only
 /// one stop survives per visual line (the projection's owning stop)
 /// so vertical_target's nearest-x search isn't fooled by a duplicate
 /// at the same x.
 #[test]
-fn boundary_char_between_run_and_projection_is_deduped_per_line() {
+fn boundary_char_between_text_and_projection_is_deduped_per_line() {
     // chars: 0..3 "abc", 3..6 "XYZ" (projection w/ Text), 6..9 "def".
-    // Boundary chars: 3 (Run "abc" tail == projection leading) and
-    // 6 (projection tail == Run "def" leading).
+    // Boundary chars: 3 ("abc" tail == projection leading) and
+    // 6 (projection tail == "def" leading).
     let fx = build_projection_fixture(
         "abcXYZdef",
         3..6,

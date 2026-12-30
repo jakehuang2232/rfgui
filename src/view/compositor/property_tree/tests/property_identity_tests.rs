@@ -236,8 +236,6 @@ fn built_in_non_wrapper_hosts_are_explicitly_transform_neutral() {
         Box::new(Text::new(0.0, 0.0, 10.0, 10.0, "text")),
         Box::new(TextArea::new()),
         Box::new(TextAreaProjectionSegment::new()),
-        Box::new(TextAreaTextRun::new("run".to_string(), 0..3)),
-        Box::new(TextAreaLineBreak::new(3..4)),
     ];
 
     for host in hosts {

@@ -56,34 +56,26 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_applies_unified_atomic_place
         },
     );
 
-    let package = arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .unified_inline_ifc_root_package(&arena)
-        })
-        .flatten()
-        .expect("TextArea should expose a unified IFC root package");
+    let node = arena.get(root).expect("TextArea root");
+    let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
+    let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
 
     let projection_segments = package
-        .source_segments
-        .iter()
-        .filter(|segment| segment.kind.is_box())
-        .cloned()
+        .segments()
+        .filter(|it| it.segment.kind.is_box())
         .collect::<Vec<_>>();
     assert_eq!(projection_segments.len(), 2);
 
     for segment in projection_segments {
-        let atomic_package = package
-            .atomic_package_for_child(segment.child_key)
-            .expect("projection child should have an atomic package");
+        let atomic_package = segment.box_placement();
         let placement = atomic_package
             .placements
             .first()
             .expect("projection child should have an atomic placement");
         let snapshot = arena
-            .with_element_taken_ref(segment.child_key, |child, _| child.box_model_snapshot())
+            .with_element_taken_ref(segment.child_key.unwrap(), |child, _| {
+                child.box_model_snapshot()
+            })
             .expect("projection child snapshot");
         assert!(
             (snapshot.x - placement.rect.x).abs() < 0.01,
@@ -106,110 +98,6 @@ fn text_area_inline_ifc_projection_fixed_width_wrap_applies_unified_atomic_place
             "projection height should remain aligned with unified atomic measurement"
         );
     }
-}
-
-#[test]
-fn text_area_inline_ifc_projection_overlay_sources_match_unified_atomic_placement() {
-    let content = concat!(
-        "Fetch a long environment URL from {{API_HOST}} while the line wraps automatically\n",
-        "/v1/users/{{USER_ID}}/profiles/preferences/activity/export/sessions"
-    );
-    let api_host = char_range_of(content, "{{API_HOST}}");
-    let user_id = char_range_of(content, "{{USER_ID}}");
-
-    let mut text_area = TextArea::new();
-    text_area.content = content.to_string();
-    text_area.font_size = 14.0;
-    text_area.line_height = 1.25;
-    text_area.multiline = true;
-    text_area.auto_wrap = true;
-    text_area.on_render_handler = Some(crate::ui::on_text_area_render(move |render| {
-        render.atom(api_host.clone(), projection_chip_node("API_HOST", 88.0));
-        render.atom(user_id.clone(), projection_chip_node("USER_ID", 72.0));
-    }));
-
-    let mut arena = crate::view::test_support::new_test_arena();
-    let root = crate::view::test_support::commit_element(
-        &mut arena,
-        Box::new(text_area) as Box<dyn ElementTrait>,
-    );
-    arena.with_element_taken(root, |el, _| {
-        el.as_any_mut()
-            .downcast_mut::<TextArea>()
-            .expect("TextArea root")
-            .set_self_node_key(root);
-    });
-    crate::view::test_support::measure_and_place(
-        &mut arena,
-        root,
-        LayoutConstraints {
-            max_width: 168.0,
-            max_height: 360.0,
-            viewport_width: 168.0,
-            viewport_height: 360.0,
-            percent_base_width: Some(168.0),
-            percent_base_height: Some(360.0),
-        },
-        LayoutPlacement {
-            parent_x: 0.0,
-            parent_y: 0.0,
-            visual_offset_x: 0.0,
-            visual_offset_y: 0.0,
-            available_width: 168.0,
-            available_height: 360.0,
-            viewport_width: 168.0,
-            viewport_height: 360.0,
-            percent_base_width: Some(168.0),
-            percent_base_height: Some(360.0),
-        },
-    );
-
-    let package = arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .unified_inline_ifc_root_package(&arena)
-        })
-        .flatten()
-        .expect("TextArea should expose a unified IFC root package");
-    let overlay_sources = package.projection_overlay_sources();
-    assert_eq!(overlay_sources.len(), 2);
-
-    let children = arena.children_of(root);
-    let projection_child_index = children
-        .iter()
-        .position(|key| {
-            arena
-                .with_element_taken_ref(*key, |child, _| {
-                    child.as_any().is::<TextAreaProjectionSegment>()
-                })
-                .unwrap_or(false)
-        })
-        .expect("first projection child");
-    let projection_key = children[projection_child_index];
-    let overlay_source = package
-        .projection_overlay_source_for_child(projection_key)
-        .expect("projection overlay source should come from unified IFC root");
-    assert_eq!(
-        overlay_source.char_range,
-        char_range_of(content, "{{API_HOST}}")
-    );
-    assert_eq!(
-        overlay_source.backing_byte_range.start,
-        overlay_source.backing_byte_range.end
-    );
-
-    let snapshot = arena
-        .with_element_taken_ref(projection_key, |child, _| child.box_model_snapshot())
-        .expect("projection child snapshot");
-    assert!(
-        (snapshot.x - overlay_source.atomic_rect.x).abs() < 0.01
-            && (snapshot.y - overlay_source.atomic_rect.y).abs() < 0.01
-            && (snapshot.width - overlay_source.atomic_rect.width).abs() < 0.01
-            && (snapshot.height - overlay_source.atomic_rect.height).abs() < 0.01,
-        "projection overlay source should use the same atomic rect applied to the visible projection placement"
-    );
 }
 
 #[test]
@@ -263,34 +151,28 @@ fn text_area_inline_ifc_projection_atomic_placement_honors_vertical_align() {
             },
         );
 
-        let package = arena
-            .with_element_taken_ref(root, |el, _| {
-                el.as_any()
-                    .downcast_ref::<TextArea>()
-                    .expect("TextArea root")
-                    .unified_inline_ifc_root_package(&arena)
-            })
-            .flatten()
-            .expect("TextArea should expose a unified IFC root package");
-        let projection_child = package
-            .source_segments
-            .iter()
-            .find(|segment| segment.kind.is_box())
-            .expect("projection source")
-            .child_key;
-        let placement_y = package
-            .atomic_package_for_child(projection_child)
-            .expect("projection atomic package")
+        let node = arena.get(root).expect("TextArea root");
+        let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
+        let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
+        let projection = package
+            .segments()
+            .find(|it| it.segment.kind.is_box())
+            .expect("projection source");
+        let projection_child = projection.child_key;
+        let placement_y = projection
+            .box_placement()
             .placements
             .first()
             .expect("projection atomic placement")
             .rect
             .y;
         let snapshot_y = arena
-            .with_element_taken_ref(projection_child, |child, _| child.box_model_snapshot().y)
+            .with_element_taken_ref(projection_child.unwrap(), |child, _| {
+                child.box_model_snapshot().y
+            })
             .expect("projection snapshot");
         let glyph_y = package
-            .text_pass_staging_input(1.0, 0, 1.0)
+            .staged_text()
             .glyphs
             .first()
             .expect("plain glyph")
@@ -374,48 +256,39 @@ fn text_area_inline_ifc_auto_width_projection_keeps_following_text_after_atomic_
         },
     );
 
-    let package = arena
-        .with_element_taken_ref(root, |el, _| {
-            el.as_any()
-                .downcast_ref::<TextArea>()
-                .expect("TextArea root")
-                .unified_inline_ifc_root_package(&arena)
-        })
-        .flatten()
-        .expect("TextArea should expose a unified IFC root package");
+    let node = arena.get(root).expect("TextArea root");
+    let text_area = node.element.as_any().downcast_ref::<TextArea>().unwrap();
+    let package = text_area.unified_inline_ifc_render_package(&arena).unwrap();
     let user_segment = package
-        .source_segments
-        .iter()
-        .find(|segment| {
-            segment.kind.is_box() && segment.char_range == char_range_of(content, "{{USER_ID}}")
+        .segments()
+        .find(|it| {
+            it.segment.kind.is_box() && it.char_range() == char_range_of(content, "{{USER_ID}}")
         })
         .expect("USER_ID projection segment");
     let following_run = package
-        .source_segments
-        .iter()
-        .find(|segment| {
-            segment.kind == TextAreaUnifiedIfcSourceKind::TextRun
-                && segment.char_range.start == char_range_of(content, "{{USER_ID}}").end
+        .segments()
+        .find(|it| {
+            it.segment.kind == TextAreaUnifiedIfcSourceKind::TextRun
+                && it.char_range().start == char_range_of(content, "{{USER_ID}}").end
         })
         .expect("text run after USER_ID");
-    let atomic = package
-        .atomic_package_for_child(user_segment.child_key)
-        .expect("USER_ID atomic package")
+    let atomic = user_segment
+        .box_placement()
         .placements
         .first()
         .expect("USER_ID atomic placement")
         .clone();
-    let snapshot = package.ifc.text_layout_snapshot_ref();
+    let paragraph = following_run.paragraph;
+    let snapshot = paragraph.layout.ifc.text_layout_snapshot_ref();
     let following_glyph = snapshot
         .lines
         .iter()
         .flat_map(|line| &line.glyphs)
-        .find(|glyph| glyph.source == following_run.source)
+        .find(|glyph| glyph.source == following_run.segment.source)
         .expect("first glyph after USER_ID");
 
-    if following_glyph.y >= atomic.rect.y
-        && following_glyph.y < atomic.rect.y + atomic.rect.height.max(1.0)
-    {
+    let following_y = paragraph.y + following_glyph.y;
+    if following_y >= atomic.rect.y && following_y < atomic.rect.y + atomic.rect.height.max(1.0) {
         assert!(
             following_glyph.x >= atomic.rect.x + atomic.rect.width - 0.5,
             "text after USER_ID must not be painted under the projection chip: glyph_x={}, atomic=({}, {}, {}, {})",

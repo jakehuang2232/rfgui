@@ -1,17 +1,10 @@
 use super::*;
 use crate::view::base_component::ElementTrait;
 
-/// `"a\n\nb"` splits into 3 Runs ("a"[0..2,ttn], ""[2..3,ttn],
-/// "b"[3..4]). The middle empty Run has `snap.width=0` (no shaping
-/// for empty paragraphs), so first-pass `point_in_rect` always
-/// misses it. The fallback path's x-midpoint rule used to bias every
-/// click in that band to `range_end` (= start of "b" Run), making
-/// it impossible to click into the visible blank middle line. This
-/// test pins the empty-Run behavior: any click in the empty Run's
-/// vertical band must collapse to `range_start` (= the empty
-/// paragraph's own char index).
+/// The empty paragraph of `"a\n\nb"` has no glyphs. Any click in its
+/// vertical band must still go to its own char, not to the start of "b".
 #[test]
-fn click_in_middle_empty_paragraph_lands_in_empty_run_not_following_sibling() {
+fn click_in_middle_empty_paragraph_lands_in_it_not_in_the_next_one() {
     let mut text_area = TextArea::new();
     text_area.content = "a\n\nb".to_string();
     text_area.font_size = 14.0;
@@ -54,7 +47,7 @@ fn click_in_middle_empty_paragraph_lands_in_empty_run_not_following_sibling() {
     );
 
     // Visual lines stack at line_height = 14 * 1.25 = 17.5.
-    // Empty Run sits in the y band [17.5, 35.0].
+    // The empty paragraph sits in the y band [17.5, 35.0].
     let click_y = 25.0;
     let click_x_left = 5.0;
     let click_x_right = 250.0;
@@ -78,10 +71,10 @@ fn click_in_middle_empty_paragraph_lands_in_empty_run_not_following_sibling() {
         .unwrap();
     assert_eq!(
         cursor_left, 2,
-        "click on empty middle line at small x should land on the empty Run's char (got {cursor_left})",
+        "click on empty middle line at small x should land on the empty paragraph's char (got {cursor_left})",
     );
     assert_eq!(
         cursor_right, 2,
-        "click on empty middle line at large x should land on the empty Run's char (got {cursor_right})",
+        "click on empty middle line at large x should land on the empty paragraph's char (got {cursor_right})",
     );
 }

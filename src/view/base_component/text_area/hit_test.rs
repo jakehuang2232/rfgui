@@ -4,14 +4,14 @@
 //!   2. Pick the nearest **stop** by `x` within that line.
 //!   3. Return the stop's **char index**.
 //!
-//! `CaretNavigationMap` already carries every child's caret stops in screen
-//! coordinates (Run and projection = the glyph stops of its text, atom = one
+//! `CaretNavigationMap` already carries all caret stops in screen
+//! coordinates (text and projection = the glyph stops of its text, atom = one
 //! stop on each side). Going through the map keeps caret display, vertical arrows,
 //! and pointer hit-test consistent — they all read the same source of
 //! truth.
 //!
 //! Fall-throughs handled by the map naturally:
-//! - Empty paragraph Runs (`text=""`, no glyph buffer): contribute one
+//! - Empty paragraphs (no glyphs): contribute one
 //!   synth stop on their own visual line, so a click in that band
 //!   collapses to the empty paragraph's char.
 
@@ -35,10 +35,10 @@ impl TextArea {
             char_index: self.cursor_char.min(self.content.chars().count()),
             affinity: CaretAffinity::Downstream,
         };
-        if self.children.is_empty() {
+        if self.shown.pieces.is_empty() {
             return fallback;
         }
-        let map = CaretNavigationMap::build(self, arena);
+        let map = CaretNavigationMap::around_y(self, arena, y);
         map.pointer_target(x, y)
             .map(|mut target| {
                 target.char_index = target.char_index.min(self.content.chars().count());
@@ -59,7 +59,7 @@ impl TextArea {
             return None;
         }
         let (x, y) = arena.point_in_layout_space(self_key, x, y);
-        let char_index = CaretNavigationMap::build(self, arena).char_at_point(x, y)?;
+        let char_index = CaretNavigationMap::around_y(self, arena, y).char_at_point(x, y)?;
         Some(self.word_range_at(char_index))
     }
 }
