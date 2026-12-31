@@ -122,7 +122,6 @@ fn SelectView(
     selected_label: &str,
     menu_items: &Options,
 ) -> RsxNode {
-    const SELECT_TRIGGER_ANCHOR: &str = "__rfgui_select_trigger_anchor";
     let open = use_state(|| false).binding();
     let active = use_state(|| None::<usize>).binding();
     let was_open = use_state(|| false).binding();
@@ -254,7 +253,6 @@ fn SelectView(
                         background: theme.component.select.trigger_hover_background.clone(),
                     }
                 }}
-                anchor={SELECT_TRIGGER_ANCHOR}
             >
                 <Element style={{
                     flex: flex().grow(1.0),
@@ -288,10 +286,10 @@ fn SelectView(
     };
 
     if is_open && let RsxNode::Element(root_node) = &mut root {
-        std::rc::Rc::make_mut(root_node).children.push(
-            rsx! {<SelectMenu menu_items={menu_items.clone()} anchor_name={SELECT_TRIGGER_ANCHOR}
-            current={current} serial={reveal_serial.get()} open={open} active={active}/>},
-        );
+        std::rc::Rc::make_mut(root_node)
+            .children
+            .push(rsx! {<SelectMenu menu_items={menu_items.clone()}
+            current={current} serial={reveal_serial.get()} open={open} active={active}/>});
     }
 
     root
@@ -300,7 +298,6 @@ fn SelectView(
 #[component]
 fn SelectMenu(
     menu_items: &Options,
-    anchor_name: &str,
     current: &Option<usize>,
     serial: u64,
     open: &Binding<bool>,
@@ -392,7 +389,6 @@ fn SelectMenu(
         <Element scroll_window={window} semantics={Semantics::new(AriaRole::ListBox).collection(count)} on_click={|event: &mut rfgui::ui::ClickEvent| event.meta.stop_propagation()}
             style={{
                 position: Position::absolute()
-                    .anchor(anchor_name)
                     .top(Length::calc(Length::percent(100.0), Operator::subtract, Length::px(1.0)))
                     .left(Length::px(0.0))
                     .collision(Collision::FlipFit, CollisionBoundary::Viewport)
