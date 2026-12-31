@@ -806,6 +806,20 @@ impl Layoutable for Element {
                     child_layout_inner_size.width,
                 );
             });
+            let place_positioned = |element: &mut Self, arena: &mut NodeArena| {
+                if element.has_children_in_lines() {
+                    element.place_positioned_children_of_lines(
+                        Size {
+                            width: child_available_width,
+                            height: child_available_height,
+                        },
+                        [child_percent_base_width, child_percent_base_height],
+                        [proposal.viewport_width, proposal.viewport_height],
+                        arena,
+                    );
+                }
+            };
+            place_positioned(self, arena);
             self.sync_moved_descendants(arena);
             if self.has_moved_descendant
                 && !rect_approx_eq(moved_cull, self.current_child_moved_cull())
@@ -813,6 +827,7 @@ impl Layoutable for Element {
                 // The extent of the content, and with it whether this element
                 // scrolls, is certain only now. The rest is clean.
                 place_children(self, arena);
+                place_positioned(self, arena);
                 self.sync_moved_descendants(arena);
             }
             self.sync_overflow(arena);
