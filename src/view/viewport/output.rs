@@ -171,8 +171,7 @@ impl Viewport {
         output.corrected_for = profile;
         // With another format, a target is drawn again anyway.
         if changed.1 && output.is_extended && was_extended {
-            let targets: Vec<_> = self.frame.scene_targets.held().collect();
-            self.distrust_scene_targets(targets.into_iter().map(Into::into), false);
+            self.forget_scene_targets();
         }
     }
 

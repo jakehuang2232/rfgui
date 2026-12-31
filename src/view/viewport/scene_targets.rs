@@ -76,6 +76,11 @@ impl Viewport {
         self.frame.scene_targets.distrust(&textures, is_complete);
     }
 
+    /// The same commands draw something else from now on.
+    pub(super) fn forget_scene_targets(&mut self) {
+        self.frame.scene_targets.forget();
+    }
+
     fn release_scene_targets(&mut self, textures: Vec<TargetTexture>) {
         for texture in textures {
             self.release_persistent_render_target(texture.into());

@@ -248,6 +248,16 @@ impl<I: PartialEq> RetainedTargets<I> {
         }
     }
 
+    /// The same commands draw something else from now on.
+    pub(crate) fn forget(&mut self) {
+        for record in self.records.values_mut() {
+            record.is_held = false;
+        }
+        if let Some(root) = &mut self.root {
+            root.is_held = false;
+        }
+    }
+
     /// The textures that hold something a later frame can show.
     pub(crate) fn held(&self) -> impl Iterator<Item = TargetTexture> {
         let held = self.records.values().filter(|record| record.is_held);

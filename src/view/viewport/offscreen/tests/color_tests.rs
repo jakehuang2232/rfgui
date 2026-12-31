@@ -1,7 +1,7 @@
 //! What reaches a screen that shows more colors than sRGB has.
 use super::*;
 use crate::platform::Screen;
-use crate::style::{Border, BoxShadow, Gradient, OklchColor, SideOrCorner};
+use crate::style::{Border, BoxShadow, Gradient, OklchColor, Opacity, Position, SideOrCorner};
 use crate::view::TextArea;
 use crate::view::gpu_paint::{GpuPaintProgram, GpuPaintSource, GpuPaintSourceId};
 use std::sync::Arc;
@@ -416,6 +416,53 @@ fn what_is_brighter_than_white_is_fitted_to_the_screen() {
         ..bright
     }));
     shows(&mut view, [3., 0.25]);
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn what_is_kept_follows_the_brightness_of_the_screen() {
+    let pixels: Vec<u8> = [4_f32, 4., 4., 1.]
+        .iter()
+        .flat_map(|part| half::f16::from_f32(*part).to_le_bytes())
+        .collect();
+    let source = ImageSource::Pixels {
+        width: 1,
+        height: 1,
+        pixels: pixels.into(),
+        format: PixelFormat::LinearSrgbF16,
+    };
+    let red = Rc::new(std::cell::Cell::new(0));
+    let next_red = Rc::clone(&red);
+    let mut view = open(move || {
+        let (width, height) = (Length::px(50.), Length::px(50.));
+        rsx! {
+            <Element style={{ layout: Layout::flow().row(), width: Length::px(100.) }}>
+                <Element style={{ width: width, height: height, opacity: Opacity::new(0.5) }}>
+                    <Image source={source.clone()} style={{ width: width, height: height }} />
+                </Element>
+                <Element style={{
+                    position: Position::absolute(),
+                    width: Length::px(3.),
+                    height: Length::px(3.),
+                    background: Color::rgb(red.get(), 0, 0),
+                }} />
+            </Element>
+        }
+    });
+    draw_extended(&mut view);
+    for limit in [8., 8., 8., 3., 2.] {
+        // Something is drawn again with every frame.
+        next_red.set(next_red.get() + 40);
+        view.needs_rebuild = true;
+        view.set_screen(Some(Screen {
+            max_brightness: limit,
+            ..screen(true, 1.).unwrap()
+        }));
+        view.draw_picture().unwrap();
+        let shown = extended_pixels(&view);
+        let faded = shown[25 * 100 + 25][1];
+        assert!((faded - limit.min(4.) * 0.5).abs() < 0.01, "{faded} at {limit}");
+    }
 }
 
 /// A screen whose colors are those of Display P3, for which the system does
