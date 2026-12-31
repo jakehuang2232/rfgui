@@ -62,6 +62,7 @@ struct FlexItemPlan {
     max_main: Option<f32>,
     grow: f32,
     shrink: f32,
+    gives_way: bool,
     frozen: bool,
     cross: f32,
 }
@@ -327,6 +328,7 @@ fn build_flex_item_plans(
             max_main,
             grow: props.grow.max(0.0),
             shrink: props.shrink.max(0.0),
+            gives_way: props.gives_way(is_row),
             frozen: false,
             cross: 0.0,
         });
@@ -376,15 +378,16 @@ fn flex_item_main_sizes(
     (flex_base_main, min_main, max_main)
 }
 
-/// The main size an item enters grow / shrink distribution with.
-pub(crate) fn flex_hypothetical_main(
+/// The main size an item enters grow / shrink distribution with, and the one
+/// it can shrink to.
+pub(crate) fn flex_main_range(
     props: &FlexProps,
     measured_main: f32,
     is_row: bool,
     main_limit: f32,
     viewport_width: f32,
     viewport_height: f32,
-) -> f32 {
+) -> (f32, f32) {
     let (base, min, max) = flex_item_main_sizes(
         props,
         measured_main,
@@ -393,7 +396,8 @@ pub(crate) fn flex_hypothetical_main(
         viewport_width,
         viewport_height,
     );
-    clamp_flex_main(base, min, max)
+    let start = clamp_flex_main(base, min, max);
+    (start, start.min(min))
 }
 
 /// Distribute remaining free space along a real-flex line via grow/shrink.
@@ -437,9 +441,13 @@ fn distribute_flex_line(items: &mut [FlexItemPlan], gap: f32, main_limit: f32) {
             continue;
         }
 
+        let only_giving_way = items
+            .iter()
+            .any(|item| item.gives_way && !item.frozen && item.used_main > item.min_main);
+        let shrinks = |item: &FlexItemPlan| !item.frozen && (item.gives_way || !only_giving_way);
         let total_shrink_weight = items
             .iter()
-            .filter(|item| !item.frozen)
+            .filter(|item| shrinks(item))
             .map(|item| item.shrink * item.flex_base_main)
             .sum::<f32>();
         if total_shrink_weight <= 0.0 {
@@ -447,7 +455,7 @@ fn distribute_flex_line(items: &mut [FlexItemPlan], gap: f32, main_limit: f32) {
         }
 
         let mut froze_any = false;
-        for item in items.iter_mut().filter(|item| !item.frozen) {
+        for item in items.iter_mut().filter(|item| shrinks(item)) {
             let shrink_weight = item.shrink * item.flex_base_main;
             let candidate = item.used_main + free_space * (shrink_weight / total_shrink_weight);
             let clamped = clamp_flex_main(candidate, item.min_main, item.max_main);

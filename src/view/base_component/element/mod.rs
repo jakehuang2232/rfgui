@@ -1273,11 +1273,12 @@ pub struct FlexProps {
 
     pub intrinsic_width: Option<f32>,
     pub intrinsic_height: Option<f32>,
-    /// If true, `intrinsic_*` seeds `auto_min_main` when main size is `Auto`
-    /// and no explicit min is set (Text / TextArea content-sized min).
+    /// If true, `intrinsic_*` seeds `auto_base_main`, and `auto_min_main` when
+    /// main size is `Auto` and no explicit min is set (Text / TextArea
+    /// content-sized min).
     pub intrinsic_feeds_auto_min: bool,
-    /// If true, `intrinsic_*` seeds `auto_base_main` (Image / Svg aspect-ratio
-    /// preservation when flex-basis is auto and main size is auto).
+    /// If true, `intrinsic_*` seeds only `auto_base_main` (Image / Svg
+    /// aspect-ratio preservation when flex-basis is auto and main size is auto).
     pub intrinsic_feeds_auto_base: bool,
 }
 
@@ -1357,21 +1358,30 @@ impl FlexProps {
     /// the item's starting constraint instead of being clamped by content.
     #[inline]
     pub fn auto_min_main(&self, is_row: bool) -> Option<f32> {
-        if !self.intrinsic_feeds_auto_min
-            || self.has_explicit_min_main(is_row)
-            || self.basis != SizeValue::Auto
-            || self.main_size(is_row) != SizeValue::Auto
-        {
+        if !self.is_content_sized(is_row) || self.has_explicit_min_main(is_row) {
             return None;
         }
         self.intrinsic_main(is_row)
     }
 
-    /// Derived auto_base_main: only Image/Svg opt in via
-    /// `intrinsic_feeds_auto_base`.
+    pub(crate) fn is_content_sized(&self, is_row: bool) -> bool {
+        self.intrinsic_feeds_auto_min
+            && self.basis == SizeValue::Auto
+            && self.main_size(is_row) == SizeValue::Auto
+    }
+
+    /// Whether the item says how much smaller than its content it can get. It
+    /// shrinks before the other items of the line do.
+    pub(crate) fn gives_way(&self, is_row: bool) -> bool {
+        self.is_content_sized(is_row) && self.has_explicit_min_main(is_row) && self.shrink > 0.0
+    }
+
+    /// The size an item with an auto basis and main size starts from: that of
+    /// its content. An explicit min has no part in it, it only limits how far
+    /// the item shrinks.
     #[inline]
     pub fn auto_base_main(&self, is_row: bool) -> Option<f32> {
-        if self.intrinsic_feeds_auto_base {
+        if self.intrinsic_feeds_auto_base || self.intrinsic_feeds_auto_min {
             self.intrinsic_main(is_row).map(|v| v.max(0.0))
         } else {
             None

@@ -306,7 +306,7 @@ The layout is set on the parent and arranges its children. **The default is `Inl
 What differs from CSS:
 
 - `flow` never makes a child smaller, so a long text pushes its neighbors out. `flex` does, but never wraps. There is no `flex-wrap`.
-- In a flex row, a child without a width is as wide as its content. Once it has a `min_width`, it starts from that instead.
+- In a flex row, a child without a width is as wide as its content, and does not get smaller than that. With a `min_width` it can: when the room is short, it shrinks down to that before the others shrink. For children of equal width, use `flex: flex().grow(1.0).basis(Length::Zero)`.
 - There is no margin. Use `gap` and `padding` on the parent.
 - Padding and border are inside `width` and `height`.
 - `gap`, padding and border widths take no percentages.

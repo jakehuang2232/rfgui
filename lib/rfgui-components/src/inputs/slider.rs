@@ -208,7 +208,7 @@ impl RsxComponent<SliderProps> for Slider {
                     }} style={{
                     border_radius: slider_theme.frame_radius.clone(),
                     border: theme.component.input.border.clone(),
-                    flex: flex().grow(3.0).shrink(1.0),
+                    flex: flex().grow(3.0).shrink(1.0).basis(Length::Zero),
                     min_width: Length::Zero,
                     height: Length::px(height),
                     layout: Layout::flow()

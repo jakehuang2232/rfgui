@@ -23,7 +23,9 @@ description: rfgui layout and scroll model reference. Use whenever the user work
 - `Layout::flex()`: children on a single line, sized by `flex` grow / shrink / basis
     - a child with no width, basis or `min_width` sizes to its content and is not shrunk below it
     - when the line overflows, those children first share the room the others leave and are measured again at it, so their text wraps; shrink then takes any overflow left from the other children
-    - unlike CSS, an auto basis is 0 rather than the content size (images and SVGs use their intrinsic size), so a child with an auto width and a `min_width` starts from 0
+    - an auto basis is the content size, as in CSS, with or without a `min_width`; for children that share the line evenly, set `basis(Length::Zero)`
+    - unlike CSS, a child with an auto width and a `min_width` shrinks first, down to that, and only then do the others; `shrink(0.0)` turns that off
+    - the same goes for heights in a column
 
 ## Choosing a Mode
 

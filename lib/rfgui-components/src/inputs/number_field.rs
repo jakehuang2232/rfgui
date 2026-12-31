@@ -165,7 +165,7 @@ where
                     border_radius: theme.component.input.radius,
                     border: theme.component.input.border.clone(),
                     padding: Padding::new().x(Length::px(2.0)),
-                    flex: flex().grow(3.0).shrink(1.0),
+                    flex: flex().grow(3.0).shrink(1.0).basis(Length::Zero),
                     min_width: Length::Zero,
                     background: if disabled {
                         theme.color.state.disabled.clone()

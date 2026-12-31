@@ -16,6 +16,7 @@ fn plan(idx: usize, base: f32, min: f32, max: Option<f32>, grow: f32, shrink: f3
         max_main: max,
         grow,
         shrink,
+        gives_way: false,
         frozen: false,
         cross: 0.0,
     }

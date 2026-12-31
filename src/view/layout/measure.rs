@@ -10,9 +10,7 @@ use crate::view::base_component::{
     Element, ElementTrait, FlexProps, GivenAxes, LayoutConstraints, Layoutable, Size,
 };
 use crate::view::layout::SCROLL_EXPANDED_LIMIT;
-use crate::view::layout::flex_solver::{
-    FlexSolverInputs, compute_flex_info, flex_hypothetical_main,
-};
+use crate::view::layout::flex_solver::{FlexSolverInputs, compute_flex_info, flex_main_range};
 use crate::view::layout::types::FlexLayoutInfo;
 use crate::view::node_arena::{NodeArena, NodeKey};
 use smallvec::SmallVec;
@@ -204,11 +202,12 @@ pub(crate) fn flex_child_props(element: &dyn ElementTrait, size: (f32, f32)) -> 
 /// Each child of a flex container is first measured against all of its space,
 /// and the solver takes a content-sized child's measured size as its minimum.
 /// When the children overflow, the content-sized ones share what the other
-/// children (at the size the solver starts them at) and gaps leave. A child
-/// that fits an even share keeps its size; a larger one is measured again at
-/// the share, so wrapping content wraps there and nested containers fit
-/// themselves into it. One that scrolls takes the share as it is. The solver
-/// then shrinks the other children as usual if the line still overflows.
+/// children (at the size the solver starts them at) and gaps leave. Those that
+/// give way are left to the solver, and take no more than their minimum here.
+/// A child that fits an even share keeps its size; a larger one is measured
+/// again at the share, so wrapping content wraps there and nested containers
+/// fit themselves into it. One that scrolls takes the share as it is. The
+/// solver then shrinks the other children as usual if the line still overflows.
 ///
 /// Returns the children that scroll and got less than their content takes.
 fn fit_flex_line(
@@ -240,10 +239,11 @@ fn fit_flex_line(
         in_flow += 1;
         let props = flex_child_props(node.element.as_ref(), sizes[index]);
         let main = main_of(sizes[index]);
-        if props.auto_min_main(is_row).is_some() {
+        let gives_way = props.gives_way(is_row);
+        if props.is_content_sized(is_row) && !gives_way {
             flexible.push((index, main));
         } else {
-            fixed += flex_hypothetical_main(
+            let (start, least) = flex_main_range(
                 &props,
                 main,
                 is_row,
@@ -251,6 +251,7 @@ fn fit_flex_line(
                 inputs.viewport_width,
                 inputs.viewport_height,
             );
+            fixed += if gives_way { least } else { start };
         }
     }
     let gaps = inputs.solver_gap * in_flow.saturating_sub(1) as f32;
