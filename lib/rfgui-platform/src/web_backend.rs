@@ -6,6 +6,7 @@ pub(crate) mod files;
 mod resources;
 mod semantics;
 mod settings;
+pub(crate) mod text_field;
 
 pub use canvas::WebCanvasSurfaceTarget;
 pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from_url};
@@ -16,6 +17,7 @@ use rfgui::platform::{
 };
 use rfgui::style::Cursor;
 use rfgui::ui::{DefaultShortcut, DragPayload};
+use std::rc::Rc;
 use std::sync::Arc;
 use web_sys::HtmlCanvasElement;
 use winit::platform::web::WindowExtWebSys;
@@ -71,6 +73,8 @@ pub struct PlatformWeb {
     clipboard: clipboard::WebClipboard,
     semantics: Option<semantics::Mirror>,
     settings: settings::Settings,
+    /// Without it, a page has no input methods and no on-screen keyboard.
+    text_field: Option<Rc<text_field::TextField>>,
 }
 
 /// The canvas that an app draws on. Any [`AppConfig`] converts into one with
@@ -120,7 +124,15 @@ impl PlatformWeb {
             settings: settings::Settings::new(window.clone()),
             window,
             clipboard: Default::default(),
+            text_field: None,
         }
+    }
+
+    pub(crate) fn set_text_field(&mut self, field: Rc<text_field::TextField>) {
+        if let Some(mirror) = &mut self.semantics {
+            mirror.follow(field.element());
+        }
+        self.text_field = Some(field);
     }
 
     /// Keep what is written from here on for the DOM event that asks for it.
@@ -178,7 +190,9 @@ impl Platform for PlatformWeb {
     }
 
     fn apply_ime(&mut self, command: ImeCommand) {
-        crate::winit_ime::apply(&self.window, &command);
+        if let Some(field) = &self.text_field {
+            field.apply(command);
+        }
     }
 
     /// A page has no window of its own. Browsers allow full screen shortly

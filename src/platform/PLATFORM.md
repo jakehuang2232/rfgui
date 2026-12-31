@@ -160,6 +160,8 @@ Languages are listed in the user's order of preference, in a form like `zh-TW`. 
 - `dispatch_app_*`, `dispatch_platform_contact`, `pointer_left_viewport`, `render_frame` and `app_on_shutdown` carry out the requests made during the call before they return.
 - Other public methods only record a request, for example `set_focus`, `dispatch_semantic_action` and `finish_ime_session`. After calling them, the host has to call `flush_platform()` once itself.
 - The order is: cursor, clipboard write, redraw, window commands, IME, opening URLs or files, opening windows, platform-specific calls, drags, file dialogs. Reading the clipboard and dispatching the paste come last. An empty string does not trigger a paste.
+- `apply_ime` tells the system whether the app takes text. `ImeCommand::Enable` comes when an editor gets the focus, `Disable` when it loses it, and `SetCursorRect` when the caret moves. A system with an on-screen keyboard shows and hides it with these. Going from one editor to another sends `Disable` and `Enable` in one go, so wait until the call into the viewport returns before closing the keyboard.
+- Browsers let input methods compose, and phones show a keyboard, only for an element that can be edited. While an editor has the focus, the web runner therefore gives the focus of the browser to an [invisible field](../../lib/rfgui-platform/src/web_backend/text_field.rs) next to the canvas. The window counts as focused meanwhile, but `document.activeElement` is a `textarea`. With a finger, only a tap opens the keyboard, not a swipe that starts on an editor. The field belongs to the web runner. A `PlatformWeb` in a host of your own ignores `apply_ime`.
 
 ### Rules for a Platform
 

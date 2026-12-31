@@ -72,11 +72,15 @@ fn distinct_layout_text(text: &str, base: Option<&str>) -> bool {
 fn should_dispatch_text(mods: Modifiers, text: &str, alt_graph: bool) -> bool {
     let mut chars = text.chars();
     let Some(ch) = chars.next() else { return false };
-    if chars.next().is_some()
-        || ch.is_control()
-        || matches!(ch as u32, 0xF700..=0xF8FF)
-        || mods.meta()
-    {
+    if chars.next().is_some() || ch.is_control() || matches!(ch as u32, 0xF700..=0xF8FF) {
+        return false;
+    }
+    types_text(mods, alt_graph)
+}
+
+/// Whether a key with a character types it while these are held.
+pub(crate) fn types_text(mods: Modifiers, alt_graph: bool) -> bool {
+    if mods.meta() {
         return false;
     }
     // AltGr can be reported as Ctrl+Alt. On Apple keyboards Option also

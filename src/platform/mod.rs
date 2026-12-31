@@ -275,6 +275,8 @@ pub trait Platform: Any {
     /// Schedules a frame, as [`Self::waker`] does, on the viewport's thread.
     fn request_redraw(&mut self);
 
+    /// Tells the system whether the app takes text right now. A system with an
+    /// on-screen keyboard shows and hides that along with it.
     fn apply_ime(&mut self, command: ImeCommand);
 
     /// Remember [`WindowCommand::Close`] and retire the window once the call
@@ -475,9 +477,12 @@ impl fmt::Debug for PlatformCall {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ImeCommand {
-    /// Enable IME composition.
+    /// The user edits text from here on, so input methods may compose and an
+    /// on-screen keyboard belongs on the screen. It may come while a finger is
+    /// still down.
     Enable,
-    /// Disable IME composition.
+    /// Nothing takes text any more. Going from one editor to another sends this
+    /// and then [`Self::Enable`], so do not close a keyboard in between.
     Disable,
     /// Tell the IME where the text caret is, in viewport-space logical
     /// pixels `(x, y, width, height)`. The platform uses this to place

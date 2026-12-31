@@ -146,6 +146,8 @@ web-sys = { version = "0.3.85", features = [
     "HtmlCanvasElement",
     "HtmlElement",
     "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "InputEvent",
     "Response",
     "KeyboardEvent",
     "MediaQueryList",

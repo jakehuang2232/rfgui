@@ -1,11 +1,7 @@
 //! Translate the same winit IME stream for native windows and canvas hosts.
 use rfgui::host::WindowInput;
-use rfgui::platform::{ImeCommand, PlatformImePreedit};
-use winit::{
-    dpi::{LogicalPosition, LogicalSize},
-    event::Ime,
-    window::Window,
-};
+use rfgui::platform::PlatformImePreedit;
+use winit::event::Ime;
 
 pub(crate) fn input(ime: Ime) -> WindowInput {
     match ime {
@@ -23,7 +19,11 @@ pub(crate) fn input(ime: Ime) -> WindowInput {
     }
 }
 
-pub(crate) fn apply(window: &Window, command: &ImeCommand) {
+/// winit has nothing of this in browsers.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn apply(window: &winit::window::Window, command: &rfgui::platform::ImeCommand) {
+    use rfgui::platform::ImeCommand;
+    use winit::dpi::{LogicalPosition, LogicalSize};
     match *command {
         ImeCommand::Enable => window.set_ime_allowed(true),
         ImeCommand::Disable => window.set_ime_allowed(false),

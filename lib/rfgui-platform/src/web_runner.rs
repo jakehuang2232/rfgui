@@ -1,7 +1,7 @@
 //! Wasm runner that mirrors `winit_runner` for browser hosts.
 //!
 //! winit on wasm uses the same `ApplicationHandler` shape as native, so
-//! the bulk of the event-translation logic is identical. The two
+//! the bulk of the event-translation logic is identical. The
 //! differences this file owns:
 //!
 //! 1. Viewport setup is unavoidably async on wasm (wgpu adapter +
@@ -9,6 +9,8 @@
 //!    viewport to its `WindowHost` after `resumed` has returned.
 //! 2. There is no `arboard`; browser copy/cut/paste goes through DOM
 //!    clipboard events. See `web_backend::clipboard` for anything else.
+//! 3. winit has no input methods here, and browsers give a canvas none. See
+//!    `web_backend::text_field`.
 //!
 //! The page has a canvas, see `WindowConfigWeb::canvas`; we
 //! pass it to winit via `WindowAttributesExtWebSys::with_canvas` so
@@ -17,6 +19,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use crate::web_backend::text_field::TextField;
 use crate::web_backend::{
     PlatformWeb, WindowConfigWeb, clipboard, drop, load_browser_fonts, load_web_font_from_url,
 };
@@ -24,11 +27,11 @@ use crate::winit_key_map::{physical_key_to_rf, winit_modifiers_to_rf};
 use rfgui::app::{App, AppEvent, WindowRelation};
 use rfgui::host::{WindowHost, WindowInput, Windows};
 use rfgui::platform::{
-    PlatformImePreedit, PlatformIncomingDrag, PlatformKeyEvent, PlatformPointerButton,
-    PlatformPointerEvent, PlatformPointerEventKind,
+    Key, Modifiers, PlatformImePreedit, PlatformIncomingDrag, PlatformKeyEvent,
+    PlatformPointerButton, PlatformPointerEvent, PlatformPointerEventKind,
 };
 use rfgui::time::{Duration, Instant};
-use rfgui::ui::{DragPayload, next_timer_deadline};
+use rfgui::ui::{DefaultShortcut, DragPayload, next_timer_deadline};
 use rfgui::view::viewport::{SurfaceFormatPreference, Viewport};
 use rfgui::view::{set_default_font_families, set_emoji_font_family};
 use smol_str::SmolStr;
@@ -37,7 +40,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{ClipboardEvent, CompositionEvent, HtmlCanvasElement, window};
+use web_sys::{
+    ClipboardEvent, CompositionEvent, EventTarget, HtmlCanvasElement, InputEvent, KeyboardEvent,
+    window,
+};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton as WinitMouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -78,6 +84,7 @@ struct Runner {
     last_mouse_logical: Option<(f32, f32)>,
     touch: crate::winit_touch::TouchDevices,
     touch_stamp: Rc<Cell<Option<TouchStamp>>>,
+    text_field: Option<Rc<TextField>>,
     boot_overlay_hidden: bool,
     resize_listener: Option<wasm_bindgen::closure::Closure<dyn FnMut()>>,
     dom_input_listeners: Vec<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
@@ -98,6 +105,7 @@ impl Runner {
             last_mouse_logical: None,
             touch: Default::default(),
             touch_stamp: Default::default(),
+            text_field: None,
             boot_overlay_hidden: false,
             resize_listener: None,
             dom_input_listeners: Vec::new(),
@@ -113,6 +121,7 @@ impl Runner {
         let clear_color = self.config.app.clear_color;
         let wheel = self.config.app.wheel;
         let colors = self.config.app.colors;
+        let text_field = self.text_field.clone();
         sync_canvas_size(&canvas, &window);
         spawn_local(async move {
             let loaded_from_manifest = load_declared_font_urls().await;
@@ -122,7 +131,11 @@ impl Runner {
                 set_emoji_font_family("Noto Color Emoji");
             }
 
-            let mut viewport = Viewport::with_platform(PlatformWeb::new(window.clone()));
+            let mut platform = PlatformWeb::new(window.clone());
+            if let Some(field) = text_field {
+                platform.set_text_field(field);
+            }
+            let mut viewport = Viewport::with_platform(platform);
             viewport.set_wheel_config(wheel);
             viewport.set_color_config(colors);
             viewport.set_focus_boundary(rfgui::view::FocusBoundary::Release);
@@ -173,17 +186,25 @@ impl Runner {
         self.resize_listener = Some(closure);
     }
 
-    fn install_dom_input_listeners(&mut self, canvas: &HtmlCanvasElement) {
+    fn install_dom_input_listeners(&mut self, canvas: &HtmlCanvasElement, window: &Arc<Window>) {
         self.install_touch_clock(canvas);
         self.install_key_listener(canvas);
-        self.install_clipboard_listener(canvas, "copy");
-        self.install_clipboard_listener(canvas, "cut");
-        self.install_paste_listener(canvas);
-        self.install_composition_listeners(canvas);
+        self.install_clipboard_listeners(canvas);
+        let field = TextField::new(canvas, window).expect("add a text field to the page");
+        self.install_field_listeners(&field, canvas);
+        self.install_clipboard_listeners(field.element());
+        self.install_composition_listeners(field.element());
+        self.text_field = Some(field);
         for kind in ["dragenter", "dragover", "dragleave", "drop"] {
             self.install_drag_listener(canvas, kind);
         }
         self.install_leave_listener();
+    }
+
+    fn install_clipboard_listeners(&mut self, target: &EventTarget) {
+        self.install_clipboard_listener(target, "copy");
+        self.install_clipboard_listener(target, "cut");
+        self.install_paste_listener(target);
     }
 
     fn install_drag_listener(&mut self, canvas: &HtmlCanvasElement, kind: &'static str) {
@@ -277,12 +298,11 @@ impl Runner {
     // Route Tab and registered commands once, ahead of that listener.
     // Unmatched keys still take the winit path, including text entry.
     fn install_key_listener(&mut self, canvas: &HtmlCanvasElement) {
-        use rfgui::platform::{Key, Modifiers};
         // Do not deliver an orphaned release when the page owned keydown.
         let blocked = Rc::new(RefCell::new(std::collections::HashSet::<String>::new()));
         let released = blocked.clone();
         let up = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
-            if let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>()
+            if let Some(key) = event.dyn_ref::<KeyboardEvent>()
                 && released.borrow_mut().remove(&key.code())
             {
                 event.stop_immediate_propagation();
@@ -295,7 +315,7 @@ impl Runner {
         let host = self.host.clone();
         let listener =
             wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
-                let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
+                let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
                     return;
                 };
                 if !key.repeat() {
@@ -314,11 +334,7 @@ impl Runner {
                         &winit::keyboard::PhysicalKey::from_key_code_attribute_value(&key.code()),
                     )
                 };
-                let mut modifiers = Modifiers::empty();
-                modifiers.set(Modifiers::SHIFT, key.shift_key());
-                modifiers.set(Modifiers::CTRL, key.ctrl_key());
-                modifiers.set(Modifiers::ALT, key.alt_key());
-                modifiers.set(Modifiers::META, key.meta_key());
+                let modifiers = key_modifiers(key);
                 let Some((has_focus, has_shortcut, is_composing)) =
                     host.with_viewport(|viewport| {
                         (
@@ -366,12 +382,7 @@ impl Runner {
                 } else if tab
                     && !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
                 {
-                    // Tab at the canvas boundary leaves the form. A later
-                    // Shift+Tab should enter from the opposite end.
-                    host.with_viewport(|viewport| {
-                        viewport.set_focused_node_id(None);
-                        viewport.flush_platform();
-                    });
+                    leave_canvas(&host);
                 }
             }) as Box<dyn FnMut(web_sys::Event)>);
         canvas
@@ -384,7 +395,156 @@ impl Runner {
         self.dom_input_listeners.push(listener);
     }
 
-    fn install_clipboard_listener(&mut self, canvas: &HtmlCanvasElement, event_name: &'static str) {
+    /// The keyboard of the text field. A key that types leaves the text to the
+    /// browser, which knows the layout and the suggestions of the keyboard.
+    fn install_field_listeners(&mut self, field: &Rc<TextField>, canvas: &HtmlCanvasElement) {
+        // A press that waits for its text.
+        let typing = Rc::new(RefCell::new(None::<PlatformKeyEvent>));
+        let mut listen = |kind: &str, call: Box<dyn FnMut(web_sys::Event)>| {
+            let listener = wasm_bindgen::closure::Closure::wrap(call);
+            field
+                .element()
+                .add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref())
+                .expect("listen to the text field");
+            self.dom_input_listeners.push(listener);
+        };
+        {
+            let (host, typing, canvas) = (self.host.clone(), typing.clone(), canvas.clone());
+            let weak = Rc::downgrade(field);
+            let prevents_default = self.config.prevent_default;
+            listen(
+                "keydown",
+                Box::new(move |event| {
+                    typing.take();
+                    let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
+                        return;
+                    };
+                    if event.default_prevented() || belongs_to_keyboard(key) {
+                        return;
+                    }
+                    let input = field_key(key, true);
+                    let held = input.modifiers;
+                    let (has_shortcut, uses_clipboard) = host
+                        .with_viewport(|viewport| {
+                            (
+                                viewport.has_shortcut(input.key, held),
+                                uses_clipboard(viewport.default_shortcut(), input.key, held),
+                            )
+                        })
+                        .unwrap_or_default();
+                    host.push(WindowInput::Modifiers(held));
+                    if input.characters.is_some()
+                        && !has_shortcut
+                        && crate::winit_keyboard::types_text(
+                            held,
+                            key.get_modifier_state("AltGraph"),
+                        )
+                    {
+                        typing.replace(Some(input));
+                        return;
+                    }
+                    if let Some(field) = weak.upgrade() {
+                        field.clear();
+                    }
+                    let is_tab = input.key == Key::Tab;
+                    let is_named = input.characters.is_none();
+                    let is_used = host.offer_key(|| {
+                        host.push(WindowInput::Key {
+                            event: input,
+                            text: None,
+                        });
+                    });
+                    if is_tab
+                        && !is_used
+                        && !held.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::META)
+                    {
+                        // The page goes on from the canvas, in either direction.
+                        leave_canvas(&host);
+                        let _ = canvas.focus();
+                    } else if is_used || is_named || (prevents_default && !uses_clipboard) {
+                        // The field itself has nothing to edit. The browser
+                        // answers the keys of the clipboard with its events.
+                        event.prevent_default();
+                    }
+                }),
+            );
+        }
+        {
+            let (host, typing) = (self.host.clone(), typing.clone());
+            listen(
+                "keyup",
+                Box::new(move |event| {
+                    // A press without a text, such as one that the keyboard kept.
+                    if let Some(event) = typing.take() {
+                        host.push(WindowInput::Key { event, text: None });
+                    }
+                    let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
+                        return;
+                    };
+                    if belongs_to_keyboard(key) {
+                        return;
+                    }
+                    let event = field_key(key, false);
+                    host.push(WindowInput::Modifiers(event.modifiers));
+                    host.push(WindowInput::Key { event, text: None });
+                }),
+            );
+        }
+        let (host, weak) = (self.host.clone(), Rc::downgrade(field));
+        listen(
+            "beforeinput",
+            Box::new(move |event| {
+                let (Some(input), Some(field)) = (event.dyn_ref::<InputEvent>(), weak.upgrade())
+                else {
+                    return;
+                };
+                let kind = input.input_type();
+                // The composition events report it.
+                if input.is_composing() || kind.contains("Composition") {
+                    typing.take();
+                    return;
+                }
+                event.prevent_default();
+                let text = input.data().or_else(|| {
+                    let data = input.data_transfer()?;
+                    data.get_data("text/plain").ok()
+                });
+                match (kind.as_str(), text) {
+                    ("insertLineBreak" | "insertParagraph", _) => press(&host, Key::Enter),
+                    ("insertText", Some(text)) if text == "\n" => press(&host, Key::Enter),
+                    ("insertText" | "insertReplacementText", Some(text)) => {
+                        for _ in 0..field.replaced() {
+                            press(&host, Key::Backspace);
+                        }
+                        let Some(event) = typing.take() else {
+                            field.clear();
+                            host.with_viewport(|viewport| {
+                                if let Some(session) = viewport.begin_ime_session() {
+                                    viewport.finish_ime_session(&session, text);
+                                }
+                                viewport.flush_platform();
+                            });
+                            return;
+                        };
+                        field.hold(&text);
+                        host.push(WindowInput::Key {
+                            event,
+                            text: Some(text.into()),
+                        });
+                    }
+                    (kind, _) if kind.starts_with("delete") && kind.ends_with("Backward") => {
+                        press(&host, Key::Backspace);
+                    }
+                    (kind, _) if kind.starts_with("delete") && kind.ends_with("Forward") => {
+                        press(&host, Key::Delete);
+                    }
+                    _ => {}
+                }
+            }),
+        );
+    }
+
+    fn install_clipboard_listener(&mut self, target: &EventTarget, event_name: &'static str) {
         let host = self.host.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Ok(event) = event.dyn_into::<ClipboardEvent>() else {
@@ -418,11 +578,11 @@ impl Runner {
         })
             as Box<dyn FnMut(web_sys::Event)>);
         let _ =
-            canvas.add_event_listener_with_callback(event_name, closure.as_ref().unchecked_ref());
+            target.add_event_listener_with_callback(event_name, closure.as_ref().unchecked_ref());
         self.dom_input_listeners.push(closure);
     }
 
-    fn install_paste_listener(&mut self, canvas: &HtmlCanvasElement) {
+    fn install_paste_listener(&mut self, target: &EventTarget) {
         let host = self.host.clone();
         let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Ok(event) = event.dyn_into::<ClipboardEvent>() else {
@@ -453,11 +613,11 @@ impl Runner {
             }
         })
             as Box<dyn FnMut(web_sys::Event)>);
-        let _ = canvas.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
+        let _ = target.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
         self.dom_input_listeners.push(closure);
     }
 
-    fn install_composition_listeners(&mut self, canvas: &HtmlCanvasElement) {
+    fn install_composition_listeners(&mut self, target: &EventTarget) {
         let session = Rc::new(RefCell::new(None));
         for kind in ["compositionstart", "compositionupdate", "compositionend"] {
             let host = self.host.clone();
@@ -498,7 +658,7 @@ impl Runner {
                     });
                 })
                     as Box<dyn FnMut(web_sys::Event)>);
-            canvas
+            target
                 .add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref())
                 .expect("install composition listener");
             self.dom_input_listeners.push(listener);
@@ -554,7 +714,7 @@ impl ApplicationHandler for Runner {
         if let Some(canvas) = canvas.or_else(|| window.canvas()) {
             // Let the engine own direct manipulation only inside its canvas.
             let _ = canvas.style().set_property("touch-action", "none");
-            self.install_dom_input_listeners(&canvas);
+            self.install_dom_input_listeners(&canvas, &window);
         }
         self.window = Some(window.clone());
         self.create_viewport(window.clone());
@@ -662,6 +822,73 @@ impl ApplicationHandler for Runner {
             Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+/// Tab at the boundary of the canvas leaves the form. A later Shift+Tab should
+/// enter from the opposite end.
+fn leave_canvas(host: &WindowHost) {
+    host.with_viewport(|viewport| {
+        viewport.set_focused_node_id(None);
+        viewport.flush_platform();
+    });
+}
+
+fn key_modifiers(key: &KeyboardEvent) -> Modifiers {
+    let mut modifiers = Modifiers::empty();
+    modifiers.set(Modifiers::SHIFT, key.shift_key());
+    modifiers.set(Modifiers::CTRL, key.ctrl_key());
+    modifiers.set(Modifiers::ALT, key.alt_key());
+    modifiers.set(Modifiers::META, key.meta_key());
+    modifiers
+}
+
+fn uses_clipboard(keys: &DefaultShortcut, key: Key, held: Modifiers) -> bool {
+    [&keys.copy, &keys.cut, &keys.paste]
+        .into_iter()
+        .flatten()
+        .any(|shortcut| shortcut.matches(key, held, keys.primary))
+}
+
+/// An on-screen keyboard or an input method makes something else of the key and
+/// reports only the outcome. 229 is what browsers send for such keys.
+fn belongs_to_keyboard(key: &KeyboardEvent) -> bool {
+    let name = key.key();
+    key.is_composing()
+        || key.key_code() == 229
+        || matches!(name.as_str(), "Process" | "Unidentified" | "Dead")
+}
+
+fn field_key(key: &KeyboardEvent, pressed: bool) -> PlatformKeyEvent {
+    use winit::keyboard::PhysicalKey;
+    let name = key.key();
+    // On-screen keyboards have no physical keys. Those that type nothing have
+    // mostly the same names.
+    let code = Some(key.code()).filter(|code| !code.is_empty() && code != "Unidentified");
+    let code = code.unwrap_or_else(|| name.clone());
+    PlatformKeyEvent {
+        key: physical_key_to_rf(&PhysicalKey::from_key_code_attribute_value(&code)),
+        characters: (name.chars().count() == 1).then(|| SmolStr::new(&name)),
+        modifiers: key_modifiers(key),
+        repeat: key.repeat(),
+        is_composing: false,
+        pressed,
+        timestamp: Instant::now(),
+    }
+}
+
+fn press(host: &WindowHost, key: Key) {
+    for pressed in [true, false] {
+        let event = PlatformKeyEvent {
+            key,
+            characters: None,
+            modifiers: Modifiers::empty(),
+            repeat: false,
+            is_composing: false,
+            pressed,
+            timestamp: Instant::now(),
+        };
+        host.push(WindowInput::Key { event, text: None });
     }
 }
 

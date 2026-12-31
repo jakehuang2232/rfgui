@@ -90,7 +90,7 @@ try {
     if (read.exceptionDetails) throw new Error(JSON.stringify(read.exceptionDetails));
     return read.result.value;
   };
-  const state = () => evaluate(`({ready:!!globalThis.ready, target:document.activeElement?.id,
+  const state = () => evaluate(`({ready:!!globalThis.ready, target:document.activeElement?.id || document.activeElement?.localName,
     title:document.title, failure:globalThis.failure, detail:globalThis.lastError})`);
   for (let attempt=0; attempt<300; ++attempt) {
     const current = await state();
@@ -124,7 +124,10 @@ try {
   }
   const fields = [['textbox','Name'],['textbox','Email'],['textbox','Disabled',{disabled:true}]];
   await checkTree('fields', fields);
+  // While the app edits text, an element that can be edited has the focus.
+  const inApp = title => ['Name', 'Email', 'Quantity'].includes(title) ? 'textarea' : 'app-canvas';
   async function tab(reverse, target, title) {
+    if (target === 'app-canvas') target = inApp(title);
     // Clear the previous witness so a stale title cannot satisfy a step.
     await evaluate("document.title = 'No field event'");
     for (const type of ['rawKeyDown', 'keyUp']) {
@@ -145,36 +148,35 @@ try {
   await tab(true, 'app-canvas', 'Email');
   await tab(true, 'app-canvas', 'Name');
   await tab(true, 'before');
-  // DOM composition events exercise the canvas adapter, not a system IME.
+  // Chrome composes as with a system IME, which is not itself involved.
   await tab(false, 'app-canvas');
   await tab(false, 'app-canvas', 'Name');
+  const insert = text => call('Input.insertText', {text}, sessionId);
+  const compose = text => call('Input.imeSetComposition',
+    {text, selectionStart:text.length, selectionEnd:text.length}, sessionId);
   const composition = [];
-  async function checkComposition(expression, expected) {
-    await evaluate(`(() => {
-      document.title = 'No field event';
-      const canvas = document.getElementById('app-canvas');
-      const send = (kind, data) => canvas.dispatchEvent(new CompositionEvent('composition' + kind, {data, bubbles:true}));
-      ${expression}
-    })()`);
+  async function checkComposition(steps, expected, target = 'textarea') {
+    await evaluate("document.title = 'No field event'");
+    await steps();
     const actual = await state();
     composition.push(actual);
-    if (actual.failure || actual.target !== 'app-canvas' || actual.title !== expected) {
-      throw new Error(JSON.stringify({expression, expected, composition}));
+    if (actual.failure || actual.target !== target || actual.title !== expected) {
+      throw new Error(JSON.stringify({steps:String(steps), expected, composition}));
     }
   }
-  await checkComposition("send('start',''); send('update','注')", 'No field event');
-  await checkComposition("document.getElementById('before').focus(); canvas.focus()", 'No field event');
-  await checkComposition("send('end','注')", 'No field event');
-  await checkComposition("send('start',''); send('update','音'); send('end','音')", 'Name length 1');
+  await checkComposition(async () => { await compose('ㄧㄣ'); await compose(''); }, 'No field event');
+  await checkComposition(async () => { await compose('ㄧㄣ'); await compose('音'); }, 'No field event');
+  // The browser confirms the text when the page goes elsewhere, once.
+  await checkComposition(() => evaluate("document.getElementById('before').focus()"), 'Name length 1', 'before');
+  await checkComposition(() => evaluate("document.getElementById('app-canvas').focus()"), 'No field event');
   await tab(false, 'app-canvas', 'Email');
-  await checkComposition("send('end','音')", 'No field event');
   const [preedit, word, lastPreedit, last] = process.argv.includes('--zh-only')
     ? ['ㄓㄨˋ', '注音', 'ㄗ', '字']
     : ['にほん', '日本', 'ご', '語'];
-  await checkComposition(`send('start',''); send('update','${preedit}'); send('update','${word}')`, 'No field event');
-  await checkComposition(`send('end','${word}')`, 'Email length 2');
-  await checkComposition(`send('start',''); send('update','${lastPreedit}'); send('end','')`, 'No field event');
-  await checkComposition(`send('start',''); send('update','${lastPreedit}'); send('end','${last}')`, 'Email length 3');
+  await checkComposition(async () => { await compose(preedit); await compose(word); }, 'No field event');
+  await checkComposition(() => insert(word), 'Email length 2');
+  await checkComposition(async () => { await compose(lastPreedit); await compose(''); }, 'No field event');
+  await checkComposition(async () => { await compose(lastPreedit); await insert(last); }, 'Email length 3');
   const edited = [['textbox','Name',{value:'音'}],['textbox','Email',{value:word + last}]];
   await checkTree('composed', edited);
   // The page uses the primary key of the system it runs on.
@@ -199,11 +201,11 @@ try {
     }
     await expectModalFocus(key, expected);
   }
-  async function expectModalFocus(key, expected) {
+  async function expectModalFocus(key, expected, target = inApp(expected)) {
     for (let attempt = 0; attempt < 100; ++attempt) {
       const actual = await state();
-      if (actual.failure || actual.target !== 'app-canvas') throw new Error(JSON.stringify(actual));
-      if (actual.title === expected) {
+      if (actual.failure) throw new Error(JSON.stringify(actual));
+      if (actual.title === expected && actual.target === target) {
         steps.push(actual);
         return;
       }
@@ -253,6 +255,139 @@ try {
   }
   await call('Input.dispatchKeyEvent', {type:'keyUp', ...space}, sessionId);
   await expectModalFocus('Space','Email');
+
+  // A phone shows its keyboard only while an element that can be edited has
+  // the focus. Headless Chrome has no keyboard to look at.
+  async function checkOnScreenKeyboard() {
+    const {left, top} = await evaluate(`(() => {
+      const {left, top} = document.getElementById('app-canvas').getBoundingClientRect();
+      globalThis.blurs = 0;
+      document.querySelector('textarea').addEventListener('blur', () => ++globalThis.blurs);
+      return {left, top};
+    })()`);
+    const name = {x:left + 60, y:top + 110}, email = {x:left + 60, y:top + 170}, margin = {x:left + 330, y:top + 270};
+    const touch = (type, ...touchPoints) => call('Input.dispatchTouchEvent', {type, touchPoints}, sessionId);
+    const tap = async point => { await touch('touchStart', point); await touch('touchEnd'); };
+    const clear = () => evaluate("document.title = 'No field event'");
+    const expectText = async (stage, field, value) => {
+      await expectModalFocus(stage, `${field} length ${[...value].length}`, 'textarea');
+      await checkTree(stage, [['textbox', field, {value}]]);
+      await clear();
+    };
+    const key = async (key, params) => {
+      await call('Input.dispatchKeyEvent', {type:'keyDown', key, ...params}, sessionId);
+      await call('Input.dispatchKeyEvent', {type:'keyUp', key, ...params, text:undefined, commands:undefined}, sessionId);
+    };
+    await clear();
+    await tap(margin);
+    for (let attempt = 0; (await state()).target !== 'app-canvas'; ++attempt) {
+      if (attempt === 50) throw new Error('The keyboard stays without an editor');
+      await pause(20);
+    }
+    // A swipe that starts on a field scrolls.
+    await touch('touchStart', name);
+    await touch('touchMove', {...name, y:name.y - 40});
+    await touch('touchEnd');
+    await expectModalFocus('swipe', 'Name', 'app-canvas');
+    await tap(name);
+    await expectModalFocus('tap', 'Name');
+    await clear();
+    await key('a', {code:'KeyA', windowsVirtualKeyCode:65, text:'a'});
+    await expectText('key with text', 'Name', '音a');
+    await insert('bc');
+    await expectText('text without a key', 'Name', '音abc');
+    await compose('ㄓㄨ');
+    await compose('ㄓㄨˋ');
+    await insert('注');
+    await expectText('composition', 'Name', '音abc注');
+    await compose('hel');
+    await compose('');
+    await insert('!');
+    await expectText('canceled composition', 'Name', '音abc注!');
+    await key('Backspace', {code:'Backspace', windowsVirtualKeyCode:8});
+    await expectText('Backspace', 'Name', '音abc注');
+    await key('Unidentified', {windowsVirtualKeyCode:229, commands:['DeleteBackward']});
+    await expectText('deletion without a key', 'Name', '音abc');
+    await evaluate('globalThis.blurs = 0');
+    await tap(name);
+    await tap(email);
+    await expectModalFocus('next field', 'Email');
+    if (await evaluate('globalThis.blurs')) throw new Error('A tap in an editor closes the keyboard');
+    await clear();
+    // Text that is still being composed stays in the field it began in.
+    await compose('ㄗ');
+    await tap(name);
+    await expectModalFocus('leave a composition', 'Name');
+    await clear();
+    await insert('d');
+    await expectText('text after leaving', 'Name', '音abcd');
+    // The user hides the keyboard, and gets it back with another tap.
+    await evaluate("document.activeElement.blur()");
+    await tap(name);
+    if ((await state()).target !== 'textarea') throw new Error('The keyboard does not come back');
+    for (const reverse of [true, false]) {
+      await tap(reverse ? name : email);
+      await tab(reverse, reverse ? 'before' : 'after');
+    }
+  }
+
+  // What a mouse and a real keyboard do in an editor.
+  async function checkEditing() {
+    await tab(true, 'app-canvas');
+    await tab(true, 'app-canvas', 'Email');
+    await tab(true, 'app-canvas', 'Name');
+    const primary = process.platform === 'darwin' ? 4 : 2;
+    const key = async (key, params) => {
+      await call('Input.dispatchKeyEvent', {type:params.text ? 'keyDown' : 'rawKeyDown', key, ...params}, sessionId);
+      await call('Input.dispatchKeyEvent', {type:'keyUp', key, ...params, text:undefined, commands:undefined}, sessionId);
+    };
+    const letter = (name, params) => key(name, {code:`Key${name.toUpperCase()}`,
+      windowsVirtualKeyCode:name.toUpperCase().charCodeAt(0), ...params});
+    const expectName = value => checkTree(value, [['textbox','Name',{value}]]);
+    await letter('a', {modifiers:primary});
+    await letter('e', {text:'e'});
+    await expectName('e');
+    // Holding a key on macOS offers accents, and the choice replaces the letter.
+    await evaluate("document.activeElement.setSelectionRange(1, 2)");
+    await insert('é');
+    await expectName('é');
+    // The events of the clipboard arrive. They stop here, before anything
+    // touches the clipboard of the system. No other key gets to the browser.
+    await evaluate(`(() => {
+      globalThis.seen = [];
+      for (const kind of ['copy', 'cut', 'paste']) window.addEventListener(kind, event => {
+        seen.push(kind + ' ' + event.target.localName);
+        event.stopImmediatePropagation();
+      }, true);
+      window.addEventListener('keydown', event => {
+        if (event.key === 's') seen.push('save ' + event.defaultPrevented);
+      });
+    })()`);
+    await letter('c', {modifiers:primary, commands:['copy']});
+    await letter('x', {modifiers:primary, commands:['cut']});
+    await letter('v', {modifiers:primary, commands:['paste']});
+    await letter('s', {modifiers:primary});
+    const seen = await evaluate("seen.join()");
+    if (seen !== 'copy textarea,cut textarea,paste textarea,save true') throw new Error(seen);
+    await expectName('é');
+    // A click ends a composition where it is, and the editor stays active.
+    const point = await evaluate(`(() => {
+      const {left, top} = document.getElementById('app-canvas').getBoundingClientRect();
+      return {x:left + 21, y:top + 110};
+    })()`);
+    await compose('ㄧㄣ');
+    await compose('音');
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await call('Input.dispatchMouseEvent', {type, ...point, button:'left', clickCount:1}, sessionId);
+    }
+    await expectName('é音');
+    await insert('a');
+    await expectName('aé音');
+    // A screen reader follows the editor, not the invisible field.
+    const label = await evaluate(`document.getElementById(
+      document.activeElement.getAttribute('aria-activedescendant')).getAttribute('aria-label')`);
+    if (label !== 'Name' || (await state()).target !== 'textarea') throw new Error(`Reads ${label}`);
+  }
 
   // Read the committed field values through the component's Apply callback.
   const press = async (key, code) => {
@@ -304,11 +439,13 @@ try {
   await call('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[touchPoint]}, sessionId);
   await call('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]}, sessionId);
   await expectModalFocus('touch tap','Email');
+  await checkOnScreenKeyboard();
   await call('Emulation.setTouchEmulationEnabled', {enabled:false}, sessionId);
   await evaluate(`document.querySelector('#app-canvas-semantics [aria-label="Name"]').focus()`);
   await expectModalFocus('accessibility focus','Name');
   await tab(false,'app-canvas','Email');
   await tab(false,'after');
+  await checkEditing();
   const report = {browser:version.product, steps, composition, accessibility};
   if (assets) report.assets = await assets.check((method, params) => call(method, params, sessionId));
   console.log(JSON.stringify(report));

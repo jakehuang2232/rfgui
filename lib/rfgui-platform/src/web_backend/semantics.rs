@@ -18,6 +18,8 @@ struct Target {
 
 pub(super) struct Mirror {
     canvas: HtmlCanvasElement,
+    /// Has the focus of the page in place of the canvas while the app edits.
+    field: Option<Element>,
     saved: [(&'static str, Option<String>); 3],
     root: Element,
     previous: SemanticTree,
@@ -48,6 +50,7 @@ impl Mirror {
             .map(|name| (name, canvas.get_attribute(name)));
         let mut mirror = Self {
             canvas: canvas.clone(),
+            field: None,
             saved,
             root,
             previous: SemanticTree::default(),
@@ -98,6 +101,10 @@ impl Mirror {
             mirror.listeners.push((kind, listener));
         }
         Ok(mirror)
+    }
+
+    pub(super) fn follow(&mut self, field: &Element) {
+        self.field = Some(field.clone());
     }
 
     fn apply(&mut self, tree: SemanticTree) -> Result<(), JsValue> {
@@ -156,11 +163,13 @@ impl Mirror {
             }
         }
         if let Some(focused) = changes.focused {
-            attr(
-                &self.canvas,
-                "aria-activedescendant",
-                focused.map(|id| self.nodes[id].id()).as_deref(),
-            )?;
+            let id = focused.map(|id| self.nodes[id].id());
+            for element in [Some(self.canvas.as_ref()), self.field.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                attr(element, "aria-activedescendant", id.as_deref())?;
+            }
         }
         self.previous = tree;
         Ok(())
