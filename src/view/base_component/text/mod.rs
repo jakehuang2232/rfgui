@@ -82,6 +82,8 @@ struct TextInlineIfcOwnedState {
     /// The point it meets the pixel grid with, if that is not where the box
     /// around it does.
     snap_point: Option<[f32; 2]>,
+    /// Where it is in the box around it, which its transform is measured from.
+    spatial_placement: Option<super::SpatialPlacementSnapshot>,
 }
 
 /// What a Text draws with when neither its style nor an ancestor sets the
@@ -434,7 +436,25 @@ impl Text {
             paint_input,
             paint_bounds,
             snap_point: None,
+            spatial_placement: None,
         }));
+    }
+
+    /// Whether the text got or lost its transform since the root of its line
+    /// placed it, which gives only a text with one a place of its own.
+    pub(super) fn is_inline_ifc_placement_stale(&self) -> bool {
+        self.inline_ifc_owned.as_ref().is_some_and(|owned| {
+            owned.spatial_placement.is_some() == self.transform.list.as_slice().is_empty()
+        })
+    }
+
+    pub(super) fn set_inline_ifc_spatial_placement(
+        &mut self,
+        placement: Option<super::SpatialPlacementSnapshot>,
+    ) {
+        if let Some(owned) = self.inline_ifc_owned.as_mut() {
+            owned.spatial_placement = placement;
+        }
     }
 
     /// Keeps the text on the baseline of text around the box it is in, which
@@ -1084,8 +1104,8 @@ impl ElementTrait for Text {
     }
 
     fn compositor_spatial_placement_snapshot(&self) -> Option<super::SpatialPlacementSnapshot> {
-        if self.inline_ifc_owned.is_some() {
-            return None;
+        if let Some(owned) = &self.inline_ifc_owned {
+            return owned.spatial_placement;
         }
         let _placement = self.last_layout_placement?;
         Some(super::SpatialPlacementSnapshot::new(

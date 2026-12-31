@@ -3760,84 +3760,85 @@ fn install_inline_ifc_span_op(
         width: rect.width,
         height: rect.height,
     }));
-    // The span is placed here, not by its own `place`. Freeze its position
-    // against its parent's content frame, as placement does, so its own
-    // transform, the atomic boxes in it and positioned children laid out or
-    // anchored against it resolve to this box. A parent span's content frame
-    // or a projection's is its box; the root's is its content origin, whose
-    // scroll the spatial tree applies itself.
-    let reference_origin = inline_span_needs_spatial_frame(arena, node_key)
-        .then(|| arena.parent_of(node_key))
-        .flatten()
-        .and_then(|parent| arena.get(parent))
-        .map(|parent| {
-            let host = parent.element.as_any();
-            let is_span = host
-                .downcast_ref::<Element>()
-                .is_some_and(|span| span.inline_ifc_owned_by_root);
-            if is_span || host.is::<super::text_area::TextAreaProjectionSegment>() {
-                let bounds = parent.element.box_model_snapshot();
-                [bounds.x, bounds.y]
-            } else {
-                root_content_origin
-            }
-        });
+    let placement = inline_spatial_placement(arena, node_key, bounds, root_content_origin);
     with_inline_ifc_owned_node(arena, node_key, change, |child, _arena| {
         if let Some(element) = child.as_any_mut().downcast_mut::<Element>() {
             element.install_inline_ifc_rollout_packages_from_candidate(package.as_ref());
             element.inline_ifc_owned_by_root = true;
             element.place_as_inline_ifc_owned_box(bounds);
-            element.spatial_placement_snapshot = reference_origin.map(|[x, y]| {
-                let position = [bounds.x, bounds.y];
-                SpatialPlacementSnapshot::new(
-                    SpatialPositionReferenceSnapshot::LayoutParent(None),
-                    [bounds.x - x, bounds.y - y],
-                    position,
-                    [0.0, 0.0],
-                )
-            });
+            element.spatial_placement_snapshot = placement;
             set_rare!(element.inline_span, paint_fragments, absolute);
         }
     });
 }
 
-/// Whether `span` is transformed, or a positioned element or an atomic box
-/// lies under it through inline spans only: a transform surface and such a
-/// box are both measured from a spatial frame, so the span and every span
-/// above it need one. Other spans keep none, as their paint belongs to the
-/// formatting context's root.
-fn inline_span_needs_spatial_frame(arena: &NodeArena, span: NodeKey) -> bool {
-    let Some((transformed, children)) = arena.get(span).and_then(|node| {
-        let element = node.element.as_any().downcast_ref::<Element>()?;
-        let mask = element.compute_children_absolute_mask(arena);
-        Some((
-            !element.drawn_transform().list.as_slice().is_empty(),
-            element
-                .children
-                .iter()
-                .copied()
-                .zip(mask)
-                .collect::<Vec<_>>(),
-        ))
-    }) else {
+/// Where a span or a text with the box `bounds` is, if something is measured
+/// from there. The root of its formatting context places it, not its own
+/// `place`. Freeze its position against its parent's content frame, as
+/// placement does, so its own transform, the atomic boxes in it and positioned
+/// children laid out or anchored against it resolve to this box. A parent
+/// span's content frame or a projection's is its box; the root's is its
+/// content origin, whose scroll the spatial tree applies itself.
+fn inline_spatial_placement(
+    arena: &NodeArena,
+    node_key: NodeKey,
+    bounds: crate::ui::Rect,
+    root_content_origin: [f32; 2],
+) -> Option<SpatialPlacementSnapshot> {
+    if !inline_node_needs_spatial_frame(arena, node_key) {
+        return None;
+    }
+    let parent = arena.get(arena.parent_of(node_key)?)?;
+    let host = parent.element.as_any();
+    let is_span = host
+        .downcast_ref::<Element>()
+        .is_some_and(|span| span.inline_ifc_owned_by_root);
+    let [x, y] = if is_span || host.is::<super::text_area::TextAreaProjectionSegment>() {
+        let bounds = parent.element.box_model_snapshot();
+        [bounds.x, bounds.y]
+    } else {
+        root_content_origin
+    };
+    Some(SpatialPlacementSnapshot::new(
+        SpatialPositionReferenceSnapshot::LayoutParent(None),
+        [bounds.x - x, bounds.y - y],
+        [bounds.x, bounds.y],
+        [0.0, 0.0],
+    ))
+}
+
+/// Whether a text is transformed, or a span is, or something under the span
+/// through inline spans only is a transformed text, a positioned element or an
+/// atomic box. A transform surface and such a box are both measured from a
+/// spatial frame, so the node and every span above it need one. Other spans
+/// and texts keep none, as their paint belongs to the formatting context's
+/// root.
+fn inline_node_needs_spatial_frame(arena: &NodeArena, key: NodeKey) -> bool {
+    let Some(node) = arena.get(key) else {
         return false;
     };
-    transformed
-        || children.into_iter().any(|(child, absolute)| {
-            absolute
-                || arena.get(child).is_some_and(|node| {
-                    if node.element.as_any().is::<Text>() {
-                        return false;
-                    }
-                    let is_span = node
-                        .element
-                        .as_any()
+    let host = node.element.as_any();
+    if let Some(text) = host.downcast_ref::<Text>() {
+        return !text.transform().as_slice().is_empty();
+    }
+    let Some(element) = host.downcast_ref::<Element>() else {
+        return false;
+    };
+    if !element.drawn_transform().list.as_slice().is_empty() {
+        return true;
+    }
+    let mask = element.compute_children_absolute_mask(arena);
+    (element.children.iter().zip(mask)).any(|(&child, absolute)| {
+        absolute
+            || arena.get(child).is_some_and(|node| {
+                let host = node.element.as_any();
+                let is_inline = host.is::<Text>()
+                    || host
                         .downcast_ref::<Element>()
                         .is_some_and(Element::is_fragmentable_inline_element);
-                    drop(node);
-                    !is_span || inline_span_needs_spatial_frame(arena, child)
-                })
-        })
+                !is_inline || inline_node_needs_spatial_frame(arena, child)
+            })
+    })
 }
 
 /// An atomic child's spatial offset from its layout parent's content frame.
@@ -3950,15 +3951,16 @@ fn install_inline_ifc_text_op(
         width: paint_bounds.width,
         height: paint_bounds.height,
     };
+    let mut bounds = bounding_rect_iter(absolute.iter().map(|line| line.rect));
+    if (bounds.width <= 0.0 || bounds.height <= 0.0)
+        && paint_bounds.width > 0.0
+        && paint_bounds.height > 0.0
+    {
+        bounds = absolute_paint_bounds;
+    }
+    let placement = inline_spatial_placement(arena, node_key, bounds, [origin_x, origin_y]);
     with_inline_ifc_owned_node(arena, node_key, change, |child, _arena| {
         if let Some(text) = child.as_any_mut().downcast_mut::<Text>() {
-            let mut bounds = bounding_rect_iter(absolute.iter().map(|line| line.rect));
-            if (bounds.width <= 0.0 || bounds.height <= 0.0)
-                && paint_bounds.width > 0.0
-                && paint_bounds.height > 0.0
-            {
-                bounds = absolute_paint_bounds;
-            }
             text.place_as_inline_ifc_owned_box(bounds);
             text.install_inline_ifc_owned_geometry(
                 absolute,
@@ -3970,6 +3972,7 @@ fn install_inline_ifc_text_op(
                 absolute_paint_bounds,
                 change,
             );
+            text.set_inline_ifc_spatial_placement(placement);
         }
     });
 }
@@ -5198,19 +5201,21 @@ impl Element {
     }
 
     /// Whether anything the install holds of how its subtree is painted may
-    /// have changed. It holds the boxes of spans, and nothing of a Text, whose
-    /// glyphs take their color where they are drawn.
+    /// have changed. It holds the boxes of spans. Of a Text, whose glyphs take
+    /// their color where they are drawn, it holds only the place that a
+    /// transform needs.
     fn inline_ifc_paint_is_dirty(&self, arena: &NodeArena) -> bool {
         fn is_dirty(arena: &NodeArena, key: NodeKey) -> bool {
             arena.subtree_dirty_intersects(key, DirtyPassMask::PAINT)
                 && arena.get(key).is_none_or(|node| {
-                    !node.element.as_any().is::<Text>()
-                        && (node
-                            .element
-                            .local_dirty_flags()
-                            .union(arena.arena_local_dirty(key))
-                            .intersects(DirtyPassMask::PAINT)
-                            || node.children().iter().any(|&child| is_dirty(arena, child)))
+                    if let Some(text) = node.element.as_any().downcast_ref::<Text>() {
+                        return text.is_inline_ifc_placement_stale();
+                    }
+                    node.element
+                        .local_dirty_flags()
+                        .union(arena.arena_local_dirty(key))
+                        .intersects(DirtyPassMask::PAINT)
+                        || node.children().iter().any(|&child| is_dirty(arena, child))
                 })
         }
         self.dirty_flags.intersects(DirtyPassMask::PAINT)
