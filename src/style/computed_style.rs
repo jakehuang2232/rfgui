@@ -101,6 +101,7 @@ pub struct SharedStyle {
     pub border_colors: EdgeInsets<Color>,
     pub box_shadow: Vec<BoxShadow>,
     pub backface_visibility: BackfaceVisibility,
+    pub ignore_pointer: bool,
     pub transition: Transitions,
     pub animator: Option<Animator>,
 }
@@ -352,6 +353,7 @@ impl Default for SharedStyle {
             },
             box_shadow: Vec::new(),
             backface_visibility: BackfaceVisibility::Visible,
+            ignore_pointer: false,
             transition: Transitions::default(),
             animator: None,
         }
@@ -793,6 +795,11 @@ fn compute_style_over(computed: &mut ComputedStyle, parsed: &Style, ctx: StyleCo
             PropertyId::BackfaceVisibility => {
                 if let ParsedValue::BackfaceVisibility(value) = &declaration.value {
                     computed.backface_visibility = *value;
+                }
+            }
+            PropertyId::IgnorePointer => {
+                if let ParsedValue::IgnorePointer(value) = &declaration.value {
+                    computed.ignore_pointer = *value;
                 }
             }
             PropertyId::Transition => {

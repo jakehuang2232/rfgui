@@ -53,6 +53,8 @@ mod gpu_resources;
 pub(crate) mod graphics;
 mod host;
 #[cfg(test)]
+mod ignore_pointer_tests;
+#[cfg(test)]
 mod incremental_tests;
 mod input;
 #[cfg(test)]

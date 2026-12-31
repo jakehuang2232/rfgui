@@ -2490,6 +2490,12 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         false
     }
 
+    /// Whether the pointer passes through the host and its subtree to what is
+    /// below, as the style `ignore_pointer` asks for.
+    fn ignores_pointer(&self) -> bool {
+        false
+    }
+
     /// Whether the host paints in the root viewport's late phase: after the
     /// rest of the scene, clipped to the viewport instead of its ancestors.
     fn is_deferred_to_root_viewport_render(&self) -> bool {
@@ -6586,6 +6592,10 @@ impl ElementTrait for Element {
 
     fn is_backface_culled(&self) -> bool {
         self.backface_culled
+    }
+
+    fn ignores_pointer(&self) -> bool {
+        self.computed_style.ignore_pointer
     }
 
     fn retained_paint_signature(&self) -> u64 {

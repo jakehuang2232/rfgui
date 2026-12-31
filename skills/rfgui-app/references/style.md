@@ -57,6 +57,9 @@ fn EveryKindOfValue() -> RsxNode {
                 Scale::uniform(1.1),
             ]),
             cursor: Cursor::Pointer,
+            // With `true`, the mouse and touches go to what is below this and
+            // all of its children, as for a label over a picture.
+            ignore_pointer: false,
             // There is only hover. Keep pressed, focused and selected in state.
             hover: {
                 background: Color::transparent(),

@@ -396,6 +396,7 @@ impl Text {
             self.set_transform(crate::style::Transform::default());
             self.set_transform_origin(crate::style::TransformOrigin::center());
             self.set_backface_visibility(crate::style::BackfaceVisibility::Visible);
+            self.ignore_pointer = false;
             self.set_text_align(TextAlign::Left);
             self.set_opacity(1.0);
         }
@@ -422,6 +423,7 @@ impl Text {
         } else {
             crate::style::BackfaceVisibility::Visible
         });
+        self.ignore_pointer = bridge.computed.ignore_pointer;
         if bridge.has_font_family {
             self.set_fonts(bridge.computed.font_families.iter().cloned());
         }

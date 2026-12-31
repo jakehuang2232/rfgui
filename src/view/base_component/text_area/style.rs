@@ -35,7 +35,7 @@ impl TextAreaComputedStyleBridge {
     /// parent context before applying fields, so it is deliberately a local
     /// bridge instead of a `ComputedStyleConsumer` implementation. The shared
     /// Element style schema also accepts box-model fields; this bridge applies
-    /// only the text fields and `flex`.
+    /// only the text fields, `flex` and `ignore_pointer`.
     pub(crate) fn from_style(style: &Style, inherited: &StyleCascadeContext) -> Self {
         let parent = computed_parent_from_style_cascade(inherited);
         let computed = compute_style_with_context(
@@ -135,6 +135,7 @@ impl TextArea {
         self.styled = TextAreaStyledFields::default();
         self.cursor = Cursor::Text;
         self.flex = TextAreaFlex::default();
+        self.ignore_pointer = false;
         if let Some(style) = style {
             let bridge = TextAreaComputedStyleBridge::from_style(style, inherited);
             self.flex = TextAreaFlex {
@@ -142,6 +143,7 @@ impl TextArea {
                 shrink: bridge.computed.flex_shrink,
                 basis: bridge.computed.flex_basis,
             };
+            self.ignore_pointer = bridge.computed.ignore_pointer;
             self.apply_computed_style_bridge(&bridge);
         }
         self.apply_inherited(inherited);

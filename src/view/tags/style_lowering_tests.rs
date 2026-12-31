@@ -44,6 +44,7 @@ fn text_style() -> TextStylePropSchema {
         ))])),
         transform_origin: Some(TransformOrigin::px(3.0, 4.0)),
         backface_visibility: Some(BackfaceVisibility::Hidden),
+        ignore_pointer: Some(true),
         transition: Some(transition()),
     }
 }

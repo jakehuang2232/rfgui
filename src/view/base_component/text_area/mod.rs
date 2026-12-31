@@ -854,6 +854,7 @@ pub struct TextArea {
     pub(crate) vertical_align: crate::style::VerticalAlign,
     pub(crate) color: crate::style::Color,
     pub(crate) cursor: Cursor,
+    ignore_pointer: bool,
     /// The text fields `style` sets; see [`style::TextAreaStyledFields`].
     pub(crate) styled: style::TextAreaStyledFields,
     flex: style::TextAreaFlex,
@@ -987,6 +988,7 @@ impl Default for TextArea {
             vertical_align: crate::style::VerticalAlign::Baseline,
             color: style::DEFAULT_COLOR,
             cursor: Cursor::Text,
+            ignore_pointer: false,
             styled: style::TextAreaStyledFields::default(),
             flex: Default::default(),
 
@@ -1215,6 +1217,10 @@ impl ElementTrait for TextArea {
         } else {
             DirtyFlags::NONE
         }
+    }
+
+    fn ignores_pointer(&self) -> bool {
+        self.ignore_pointer
     }
 
     fn intercepts_pointer_at(&self, x: f32, y: f32) -> bool {

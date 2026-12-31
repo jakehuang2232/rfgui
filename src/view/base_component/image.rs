@@ -696,6 +696,10 @@ impl ElementTrait for Image {
         self.element.is_backface_culled()
     }
 
+    fn ignores_pointer(&self) -> bool {
+        self.element.ignores_pointer()
+    }
+
     fn is_deferred_to_root_viewport_render(&self) -> bool {
         self.element.is_deferred_to_root_viewport_render()
     }

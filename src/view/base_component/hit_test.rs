@@ -35,7 +35,7 @@ struct HitTestPoint {
 
 impl HitTestPoint {
     /// Where the viewport point arrives at `key`, through its ancestors;
-    /// `None` if one of them draws nothing there.
+    /// `None` if one of them draws nothing there or lets it pass through.
     fn at_node(arena: &NodeArena, key: NodeKey, viewport_x: f32, viewport_y: f32) -> Option<Self> {
         let mut path = vec![key];
         while let Some(parent) = path.last().and_then(|&key| arena.parent_of(key)) {
@@ -76,8 +76,12 @@ struct HitTestSpaces {
 }
 
 impl HitTestSpaces {
-    /// `None` if the transform of `host` shows none of it at `point`.
+    /// `None` if the pointer passes through `host` and all below it, or if
+    /// its transform shows none of it at `point`.
     fn of(arena: &NodeArena, host: &dyn ElementTrait, point: HitTestPoint) -> Option<Self> {
+        if host.ignores_pointer() {
+            return None;
+        }
         let mut own = point;
         (own.x, own.y) = host_point_before_transform(host, point.x, point.y)?;
         let mut children = own;

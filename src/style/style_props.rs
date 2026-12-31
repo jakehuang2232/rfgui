@@ -90,6 +90,7 @@ impl StylePropSet for TextStyleSet {
                 | PropertyId::Transform
                 | PropertyId::TransformOrigin
                 | PropertyId::BackfaceVisibility
+                | PropertyId::IgnorePointer
                 | PropertyId::Transition
         )
     }
@@ -182,6 +183,7 @@ style_prop_registry! {
     Transform => { inherited: false, animatable: true },
     TransformOrigin => { inherited: false, animatable: true },
     BackfaceVisibility => { inherited: false, animatable: false },
+    IgnorePointer => { inherited: false, animatable: false },
     Transition => { inherited: false, animatable: false },
     Animator => { inherited: false, animatable: false },
     VerticalAlign => { inherited: true, animatable: false },

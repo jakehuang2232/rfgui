@@ -152,6 +152,7 @@ pub struct Text {
     pub(super) backface_visibility: BackfaceVisibility,
     /// Hidden backface and the resolved transform shows the back.
     pub(super) backface_culled: bool,
+    pub(super) ignore_pointer: bool,
     pub(super) auto_width: bool,
     pub(super) auto_height: bool,
     pub(super) text_wrap: TextWrap,
@@ -260,6 +261,7 @@ impl Text {
             resolved_transform: None,
             backface_visibility: BackfaceVisibility::Visible,
             backface_culled: false,
+            ignore_pointer: false,
             auto_width: false,
             auto_height: false,
             text_wrap: TextWrap::Wrap,
@@ -934,6 +936,10 @@ impl ElementTrait for Text {
 
     fn is_backface_culled(&self) -> bool {
         self.backface_culled
+    }
+
+    fn ignores_pointer(&self) -> bool {
+        self.ignore_pointer
     }
 
     fn placement_eligibility_metadata(

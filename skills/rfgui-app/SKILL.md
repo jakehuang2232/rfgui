@@ -424,6 +424,7 @@ It needs a GPU or a software one. Where there is none, say that nobody has looke
 | A child ignores its height in percent | The parent has no height |
 | A row runs out of its container | It is `flow`. Use `flex` if something has to give way, or `wrap()` |
 | `text_align` does nothing | The container is `Inline`. Give it a flow or flex layout |
+| Something on top, also when transparent, takes the clicks | Give it the style `ignore_pointer: true` |
 | A hover color does not show | A gradient covers it, or the element is a `TextArea` |
 | An element with a transform is cut off | Its parent clips it. Leave room around it |
 | State disappears | The `key` changed, or the component left the tree. Rows of a `VirtualList` lose theirs when they scroll out of view |

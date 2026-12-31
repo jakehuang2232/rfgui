@@ -463,7 +463,8 @@ pub struct ElementStylePropSchema {
     ///
     /// It fades the element and all of its descendants as one group, like
     /// CSS `opacity`. Paint only: layout does not change, and a fully
-    /// transparent element still receives pointer events. Animates with
+    /// transparent element still receives pointer events, unless
+    /// [`ignore_pointer`](Self::ignore_pointer) is set. Animates with
     /// `TransitionProperty::Opacity`. Not inherited.
     pub opacity: Option<Opacity>,
     /// Shadows drawn around the element, or inside it for an `inset`
@@ -501,6 +502,15 @@ pub struct ElementStylePropSchema {
     /// hidden, back-facing element and its subtree are neither drawn nor
     /// hit-tested. Does not animate. Not inherited.
     pub backface_visibility: Option<BackfaceVisibility>,
+    /// Whether the mouse and touches pass through the element and all of its
+    /// descendants to what is below, like CSS `pointer-events: none`. Default
+    /// false.
+    ///
+    /// Clicks, drags, the wheel, hover and the cursor then act as if they
+    /// were not there. A descendant cannot turn it off for itself. Drawing,
+    /// layout, keyboard focus and screen readers do not change. A press that
+    /// is captured goes on until its release. There is no hover version.
+    pub ignore_pointer: Option<bool>,
     /// Animations for changes to this element's style and layout. Each
     /// [`Transition`](crate::style::Transition) names a
     /// [`TransitionProperty`](crate::style::TransitionProperty), a duration
@@ -735,6 +745,9 @@ pub struct TextStylePropSchema {
     /// Whether the text stays visible when its transform turns its back to
     /// the viewer; see [`BackfaceVisibility`]. Default visible.
     pub backface_visibility: Option<BackfaceVisibility>,
+    /// Whether the mouse and touches pass through the text to what is below;
+    /// see [`ElementStylePropSchema::ignore_pointer`]. Default false.
+    pub ignore_pointer: Option<bool>,
     /// Animations for changes to this text's style, as
     /// [`ElementStylePropSchema::transition`] runs them for an element:
     /// `Color`, `Opacity`, `Transform`, `TransformOrigin` and `All` animate
@@ -1740,6 +1753,15 @@ fn insert_background(style: &mut Style, background: Option<crate::style::Backgro
     }
 }
 
+fn insert_ignore_pointer(style: &mut Style, ignore_pointer: Option<bool>) {
+    if let Some(ignore_pointer) = ignore_pointer {
+        style.insert(
+            crate::style::PropertyId::IgnorePointer,
+            crate::style::ParsedValue::IgnorePointer(ignore_pointer),
+        );
+    }
+}
+
 fn selection_style(selection: &SelectionStylePropSchema) -> SelectionStyle {
     let mut output = SelectionStyle::new();
     // Selection highlight only supports solid colors; gradients are ignored.
@@ -1962,6 +1984,7 @@ impl StylePropTrait for ElementStylePropSchema {
 
     fn take_style(&mut self) -> Style {
         let mut style = self.take_fields();
+        insert_ignore_pointer(&mut style, self.ignore_pointer);
         if let Some(hover) = &mut self.hover {
             style.set_hover(hover.take_fields());
         }
@@ -1982,8 +2005,9 @@ impl StylePropTrait for TextStylePropSchema {
         let mut style = Style::new();
         style.reserve(count_set!(self:
             color font font_size font_weight font_variant text_wrap cursor opacity transition transform
-            transform_origin backface_visibility line_height text_align));
+            transform_origin backface_visibility ignore_pointer line_height text_align));
         take_shared_fields!(style, self);
+        insert_ignore_pointer(&mut style, self.ignore_pointer);
         if let Some(text_align) = self.text_align {
             style.set_text_align(text_align);
         }

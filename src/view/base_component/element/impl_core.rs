@@ -1,7 +1,8 @@
 use crate::view::node_arena::InvalidationContext;
 
 /// Whether `new`, which is not equal to `old`, differs from it only in
-/// colors, gradients and shadows that leave the box as visible as it was.
+/// colors, gradients and shadows that leave the box as visible as it was, or
+/// in whether the pointer passes through.
 /// Placement reads none of them beyond that visibility.
 fn paints_differently_only(old: &ElementStyle, new: &ElementStyle) -> bool {
     let visibility = |style: &SharedStyle| {
@@ -21,6 +22,7 @@ fn paints_differently_only(old: &ElementStyle, new: &ElementStyle) -> bool {
     old.border_colors = new.border_colors;
     old.box_shadow.clone_from(&new.box_shadow);
     old.scrollbar_theme = new.scrollbar_theme;
+    old.ignore_pointer = new.ignore_pointer;
     old == **new
 }
 

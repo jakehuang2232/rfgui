@@ -107,6 +107,7 @@ fn registry_covers_current_property_id_variants() {
         PropertyId::Transform,
         PropertyId::TransformOrigin,
         PropertyId::BackfaceVisibility,
+        PropertyId::IgnorePointer,
         PropertyId::Transition,
         PropertyId::Animator,
         PropertyId::VerticalAlign,
