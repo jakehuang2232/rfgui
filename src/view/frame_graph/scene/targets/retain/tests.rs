@@ -1,8 +1,9 @@
 use super::*;
 use crate::view::compositor::property_tree::{EffectNodeId, TransformNodeId};
-use crate::view::frame_graph::scene::CommandId;
+use crate::view::frame_graph::scene::bounds::Bounds;
 use crate::view::frame_graph::scene::tests::world::{Style, VIEW, World, faded, moved_by};
 use crate::view::frame_graph::scene::view::View;
+use crate::view::frame_graph::scene::{Command, CommandId};
 use crate::view::node_arena::NodeKey;
 
 /// Ends inside a pixel. On the edge of one, rounding can make the target a
@@ -86,6 +87,7 @@ impl Nested {
         let (input, gone) = (self.input, self.gone);
         let supply = Supply {
             input: &|_| Some(input),
+            extent: &extent,
             claim: &mut |(_, target)| {
                 let left = room.checked_sub(target.raster.size[0] * target.raster.size[1]);
                 room = left.unwrap_or(room);
@@ -126,6 +128,11 @@ impl Nested {
         textures.sort_by_key(|texture| texture.0);
         textures.try_into().unwrap()
     }
+}
+
+fn extent<C>(command: &Command<C>) -> Option<Bounds> {
+    let bounds = command.traits.bounds?;
+    Some([bounds.x, bounds.y, bounds.width, bounds.height])
 }
 
 #[test]
@@ -190,6 +197,7 @@ fn moving_inside_a_target_draws_it_again() {
         let targets = world.targets(&VIEW);
         let supply = Supply {
             input: &|_| None,
+            extent: &extent,
             claim: &mut |_| true,
             is_resident: &|_, _| true,
             root_is_kept: false,
@@ -295,6 +303,7 @@ fn targets_without_room_are_drawn_only_for_a_receiver_that_is() {
     let targets = nested.world.targets(&VIEW);
     let supply = Supply {
         input: &|_| None,
+        extent: &extent,
         claim: &mut |_| true,
         is_resident: &|_, _| true,
         root_is_kept: false,
@@ -354,6 +363,7 @@ fn drawing_again_draws_everything_where_it_is_now() {
         let targets = world.targets(&VIEW);
         let supply = Supply {
             input: &|_| None,
+            extent: &extent,
             claim: &mut |_| true,
             is_resident: &|_, _| true,
             root_is_kept: false,
@@ -371,4 +381,40 @@ fn drawing_again_draws_everything_where_it_is_now() {
     assert!(!redrawn(&mut world, nearly * 2.0));
     // Still near where it was at first.
     assert!(redrawn(&mut world, -nearly * 0.5));
+}
+
+/// What reads the target would not see it move at all if only what is drawn
+/// again for its own sake counted.
+#[test]
+fn small_moves_are_changes_once_something_else_is_drawn_again() {
+    let mut world = World::default();
+    let group = world.element(None, faded(0.5));
+    let moving = world.element(Some(group), moved_by(100.0, 0.0));
+    let still = world.paint(group, "still", [0.0, 0.0, 300.0, 20.0]);
+    world.paint(moving, "moving", [0.0, 50.0, 20.0, 20.0]);
+    let glass = world.paint(group, "glass", [100.0, 50.0, 20.0, 20.0]);
+    world.change(glass, |traits| traits.backdrop_of = Some(group));
+    let mut retained = RetainedTargets::<()>::default();
+    let mut changes = |world: &mut World| {
+        let targets = world.targets(&VIEW);
+        let supply = Supply {
+            input: &|_| None,
+            extent: &extent,
+            claim: &mut |_| true,
+            is_resident: &|_, _| true,
+            root_is_kept: false,
+        };
+        retained.plan(&world.scene, &targets, &VIEW, supply);
+        let mut changes = retained.take_changes().into_values();
+        let changes = changes.find(|changes| !changes.all.is_empty());
+        changes.map_or(0, |changes| changes.all.len())
+    };
+    changes(&mut world);
+    world.change(still, |_| ());
+    let of_one = changes(&mut world);
+    let transform = world.nodes.transforms.get_mut(&TransformNodeId(moving));
+    transform.unwrap().local_matrix.w_axis.x += 0.001;
+    assert_eq!(changes(&mut world), 0);
+    world.change(still, |_| ());
+    assert_eq!(changes(&mut world), of_one * 2);
 }

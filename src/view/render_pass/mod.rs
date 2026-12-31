@@ -6,6 +6,7 @@ use crate::view::frame_graph::{
 use crate::view::viewport::Viewport;
 use wgpu::util::DeviceExt;
 
+pub(crate) mod backdrop;
 mod background_pipeline;
 pub(crate) mod blur_module;
 pub(crate) mod buffer_bindings;
@@ -50,6 +51,7 @@ pub(crate) fn prepare_format(
 }
 
 pub(crate) fn release_scoped_resources(scope: u64) {
+    backdrop::release_scope(scope);
     draw_rect_pass::release_scope(scope);
     shadow_module::release_scope(scope);
     blur_module::release_scope(scope);

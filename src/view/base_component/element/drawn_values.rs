@@ -145,9 +145,27 @@ impl Element {
             .unwrap_or(&self.computed_style.transform)
     }
 
+    pub(super) fn drawn_backdrop(&self) -> &[Backdrop] {
+        match &self.features.backdrop_sample {
+            Some(steps) => steps,
+            None => &self.computed_style.backdrop,
+        }
+    }
+
+    /// Also while a transition starts from none, or ends there.
+    pub(super) fn uses_backdrop(&self) -> bool {
+        !self.computed_style.backdrop.is_empty() || !self.drawn_backdrop().is_empty()
+    }
+
+    pub(super) fn write_backdrop(&mut self, steps: &[Backdrop]) {
+        let sample = (steps != self.computed_style.backdrop).then(|| steps.to_vec());
+        set_rare!(self.features, backdrop_sample, sample);
+    }
+
     /// Draws the computed values again.
     pub(super) fn clear_drawn_overrides(&mut self) {
         self.drawn_overrides = DrawnOverrides::default();
+        set_rare!(self.features, backdrop_sample, None);
     }
 
     pub(super) fn clear_drawn_transform(&mut self) {

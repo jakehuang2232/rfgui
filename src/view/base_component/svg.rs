@@ -1243,6 +1243,11 @@ impl ElementTrait for Svg {
         self.element.ignores_pointer()
     }
 
+    #[allow(private_interfaces)]
+    fn prepared_backdrops(&self) -> Vec<crate::view::paint::PreparedBackdropOp> {
+        self.element.prepared_backdrops()
+    }
+
     fn is_deferred_to_root_viewport_render(&self) -> bool {
         self.element.is_deferred_to_root_viewport_render()
     }

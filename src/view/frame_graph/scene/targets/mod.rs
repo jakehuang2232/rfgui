@@ -6,6 +6,9 @@
 //! list. What cannot be drawn is left out and reported; the rest does not
 //! depend on it.
 
+pub(crate) mod backdrops;
+pub(crate) mod behind;
+pub(crate) mod changes;
 pub(crate) mod draw;
 pub(crate) mod drawn_lists;
 pub(crate) mod formats;
@@ -48,6 +51,8 @@ pub(crate) struct Target {
     pub key: SectionKey,
     pub raster: Raster,
     pub entries: EntryList,
+    /// See [`Section::looks_behind`](super::isolate::Section::looks_behind).
+    pub looks_behind: bool,
 }
 
 /// What is drawn into a target, in order, and how that came about.
@@ -257,6 +262,7 @@ impl TargetPlanner {
                     key: surface.key,
                     raster,
                     entries,
+                    looks_behind: surface.looks_behind,
                 }),
                 Err(reason) => targets.dead.push((surface.key, reason)),
             }

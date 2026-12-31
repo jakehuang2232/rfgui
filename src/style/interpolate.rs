@@ -1,8 +1,9 @@
 #![allow(missing_docs)]
 
 use crate::style::{
-    Angle, BoxShadow, Color, ColorLike, Length, OklchColor, StyleColor, Transform, TransformEntry,
-    TransformKind, TransformOrigin, color::exceeds_srgb,
+    Angle, Backdrop, BoxShadow, Color, ColorLike, Length, OklchColor, StyleColor, Transform,
+    TransformEntry, TransformKind, TransformOrigin, color::exceeds_srgb,
+    parsed_style::PercentAmount,
 };
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
 
@@ -18,7 +19,7 @@ impl Interpolate for f32 {
     }
 }
 
-impl Interpolate for Length {
+impl<P: PercentAmount> Interpolate for Length<P> {
     fn interpolate(from: &Self, to: &Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         let from_weight = 1.0 - t;
@@ -454,6 +455,20 @@ fn interpolate_matrix_arrays(from: &[f32; 16], to: &[f32; 16], t: f32) -> [f32; 
         out[index] = f32::interpolate(&from[index], &to[index], t);
     }
     out
+}
+
+/// Lists with different effects at the same place change halfway.
+impl Interpolate for Vec<Backdrop> {
+    fn interpolate(from: &Self, to: &Self, t: f32) -> Self {
+        if t <= 0.0 {
+            return from.clone();
+        }
+        if t >= 1.0 {
+            return to.clone();
+        }
+        Backdrop::blend(from, to, t)
+            .unwrap_or_else(|| if t < 0.5 { from.clone() } else { to.clone() })
+    }
 }
 
 impl Interpolate for Vec<BoxShadow> {

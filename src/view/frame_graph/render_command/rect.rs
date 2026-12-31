@@ -2,6 +2,7 @@ use std::hash::{Hash, Hasher};
 
 use super::*;
 use crate::view::frame_graph::schedule::command::{BatchKey, EffectSet};
+use crate::view::frame_graph::schedule::input::MaskChange;
 use crate::view::render_pass::RectRenderMode;
 use crate::view::render_pass::draw_rect_pass::{
     PreparedRect, PreparedRectDraw, PreparedRectPipeline, RectStencilMode, RunRect,
@@ -35,10 +36,7 @@ impl RenderCommandKind for Rects {
     }
 
     fn access(rect: &RunRect) -> (TextureAspectState, TextureAspectState) {
-        let changes_stencil = matches!(
-            rect.stencil_mode,
-            RectStencilMode::Increment { .. } | RectStencilMode::Decrement { .. }
-        );
+        let changes_stencil = mask_change(rect).is_some();
         // Only an opaque rectangle writes depth, and none while it changes
         // stencil.
         let writes_depth = rect.opaque_depth_order.is_some() && !changes_stencil;
@@ -114,6 +112,14 @@ impl RenderCommandKind for Rects {
             complete &= ctx.try_draw_rect_instances(&prepared.pipelines[draw.pipeline], draw);
         }
         complete
+    }
+}
+
+pub(super) fn mask_change(rect: &RunRect) -> Option<MaskChange> {
+    match rect.stencil_mode {
+        RectStencilMode::Increment { .. } => Some(MaskChange::Opens),
+        RectStencilMode::Decrement { .. } => Some(MaskChange::Closes),
+        _ => None,
     }
 }
 

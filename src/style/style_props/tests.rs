@@ -104,6 +104,7 @@ fn registry_covers_current_property_id_variants() {
         PropertyId::BorderLeftColor,
         PropertyId::Opacity,
         PropertyId::BoxShadow,
+        PropertyId::Backdrop,
         PropertyId::Transform,
         PropertyId::TransformOrigin,
         PropertyId::BackfaceVisibility,

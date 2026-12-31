@@ -1,16 +1,24 @@
 //! Draws the scene's commands into the frame graph's command lists.
 
+use glam::{DMat3, DVec2};
+
+use super::traits::extent;
+use crate::view::base_component::Rect;
 use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::render_command::{DrawText, report_left_out};
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::targets::Targets;
+use crate::view::frame_graph::scene::targets::backdrops::Backdrops;
+use crate::view::frame_graph::scene::targets::behind::BehindBrush;
+use crate::view::frame_graph::scene::targets::changes::Extent;
 use crate::view::frame_graph::scene::targets::draw::{self, Brush, SceneCommand};
 use crate::view::frame_graph::scene::targets::formats::TargetFormats;
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::gpu_paint::GpuPaintPlan;
-use crate::view::paint::PaintOp;
+use crate::view::paint::{PaintOp, PreparedBackdropOp};
+use crate::view::render_pass::backdrop::{BackdropPlace, draw_backdrop};
 use crate::view::render_pass::draw_rect_pass::{
     DrawRectInput, DrawRectOutput, DrawRectPass, RectPassParams, RectRenderMode,
 };
@@ -26,7 +34,8 @@ use crate::view::viewport::Viewport;
 /// Fills `root`, whose texture has the format of `formats`, with the planned
 /// frame, and draws it after every pass added so far. Returns what it does
 /// with each target. The outputs of GPU sources and the targets are kept
-/// between frames as long as they fit into `budget` bytes, in that order.
+/// between frames as long as they fit into `budget` bytes, in that order, and
+/// after them the pictures behind elements.
 /// They are about this scene, so a viewport always draws the same one.
 ///
 /// Returns `None`, and draws nothing, if `root` `is_kept` from the last
@@ -58,13 +67,16 @@ pub(crate) fn draw_scene(
         _ => None,
     };
     let root_target = (formats, is_kept);
-    let uses = viewport.plan_scene_targets(scene, targets, view, root_target, &mut claim, input)?;
+    let reads = (input, &extent as Extent<'_, _>);
+    let uses = viewport.plan_scene_targets(scene, targets, view, root_target, &mut claim, reads)?;
     let reusable = viewport.reusable_gpu_paint_sources(&plan);
     graph.set_gpu_paint_pass_resources(viewport.gpu_paint_pass_resources(&plan, &reusable));
     graph.set_reusable_gpu_paint_sources(reusable);
     graph.set_gpu_paint_source_plan(plan.sources, plan.transient);
-    let drawn = viewport.drawn_lists();
-    draw::draw(graph, scene, (targets, &uses), view, root, formats, drawn);
+    viewport.open_backdrops(left);
+    let kept = viewport.drawn_lists();
+    draw::draw(graph, scene, (targets, &uses), view, root, formats, kept);
+    viewport.close_backdrops();
     graph.place_target(root);
     for reason in graph.take_refused_gpu_paint_passes() {
         report_left_out(viewport, "GPU paint", &reason);
@@ -81,12 +93,13 @@ impl SceneCommand for PaintOp {
             | Self::PreparedImage(_)
             | Self::PreparedSvg(_) => true,
             // The passes that make their textures are in the graph.
-            Self::PreparedShadow(_) | Self::PreparedGpu(_) => false,
+            Self::Backdrop(_) | Self::PreparedShadow(_) | Self::PreparedGpu(_) => false,
         }
     }
 
-    fn draw(&self, graph: &mut FrameGraph, brush: &Brush) {
+    fn draw(&self, graph: &mut FrameGraph, brush: &Brush, backdrops: &mut Backdrops) {
         match self {
+            Self::Backdrop(op) => brush.backdrop(graph, op, backdrops),
             Self::DrawRect(op) => brush.rect(graph, &op.params, op.mode),
             Self::PreparedInlineIfcDecoration(op) => {
                 brush.rect(graph, &op.fill, RectRenderMode::FillOnly);
@@ -114,6 +127,27 @@ impl SceneCommand for PaintOp {
             ),
         }
     }
+
+    fn draw_behind(&self, graph: &mut FrameGraph, brush: &BehindBrush, backdrops: &mut Backdrops) {
+        let Self::Backdrop(op) = self else {
+            return;
+        };
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = op.bounds;
+        let [x, y] = brush.translation.apply([x, y]);
+        let place = BackdropPlace {
+            rect: [x, y, width, height],
+            radii: op.radii,
+            to_pixels: brush.to_pixels,
+            pass_context: brush.pass_context,
+            fade: brush.fade,
+        };
+        draw_backdrop(graph, brush.target, place, &op.look, backdrops);
+    }
 }
 
 impl Brush {
@@ -128,6 +162,24 @@ impl Brush {
         let mut rect = DrawRectPass::new(params, input, DrawRectOutput::default());
         rect.set_render_mode(mode);
         graph.draw_rect(self.target, rect);
+    }
+
+    fn backdrop(&self, graph: &mut FrameGraph, op: &PreparedBackdropOp, backdrops: &mut Backdrops) {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = op.bounds;
+        let [x, y] = self.translation().apply([x, y]);
+        let place = BackdropPlace {
+            rect: [x, y, width, height],
+            radii: op.radii,
+            to_pixels: DMat3::from_scale(DVec2::splat(self.scale.into())),
+            pass_context: self.pass_context(),
+            fade: None,
+        };
+        draw_backdrop(graph, self.target, place, &op.look, backdrops);
     }
 
     fn shadow(&self, graph: &mut FrameGraph, shape: ShadowShape, mut params: ShadowParams) {

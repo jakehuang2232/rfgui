@@ -2,12 +2,12 @@
 
 use crate::rfgui::ui::{RsxNode, rsx};
 use crate::rfgui_components::material_symbol::{
-    AccountTreeIcon, AnimationIcon, AspectRatioIcon, BrushIcon, BugReportIcon, DashboardIcon,
-    DragPanIcon, EditNoteIcon, GavelIcon, GridOnIcon, HomeIcon, ImageIcon, InterestsIcon, KeyIcon,
-    KeyboardIcon, LayersIcon, MemoryIcon, MouseIcon, NotesIcon, NotificationsIcon, PaletteIcon,
-    PushPinIcon, ShareIcon, SkipNextIcon, SpeedIcon, StadiaControllerIcon, SwapVertIcon,
-    TextFieldsIcon, TimelineIcon, TimerIcon, ToggleOnIcon, TransitionFadeIcon, UndoIcon,
-    ViewAgendaIcon, ViewColumnIcon, ViewInArIcon, WrapTextIcon,
+    AccountTreeIcon, AnimationIcon, AspectRatioIcon, BlurOnIcon, BrushIcon, BugReportIcon,
+    DashboardIcon, DragPanIcon, EditNoteIcon, GavelIcon, GridOnIcon, HomeIcon, ImageIcon,
+    InterestsIcon, KeyIcon, KeyboardIcon, LayersIcon, MemoryIcon, MouseIcon, NotesIcon,
+    NotificationsIcon, PaletteIcon, PushPinIcon, ShareIcon, SkipNextIcon, SpeedIcon,
+    StadiaControllerIcon, SwapVertIcon, TextFieldsIcon, TimelineIcon, TimerIcon, ToggleOnIcon,
+    TransitionFadeIcon, UndoIcon, ViewAgendaIcon, ViewColumnIcon, ViewInArIcon, WrapTextIcon,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub enum Page {
     Scrolling,
     Styling,
     Appearance,
+    Backdrop,
     Text,
     Media,
     Icons,
@@ -92,6 +93,7 @@ pub const PAGE_GROUPS: [PageGroup; 8] = [
         pages: &[
             Page::Styling,
             Page::Appearance,
+            Page::Backdrop,
             Page::Text,
             Page::Media,
             Page::Icons,
@@ -155,6 +157,7 @@ impl Page {
             Self::Scrolling => "Scrolling",
             Self::Styling => "Styling",
             Self::Appearance => "Appearance",
+            Self::Backdrop => "Backdrop",
             Self::Text => "Text",
             Self::Media => "Images & SVG",
             Self::Icons => "Icons",
@@ -199,6 +202,7 @@ impl Page {
             }
             Self::Styling => "What a style sets, what children take over, and hover.",
             Self::Appearance => "Backgrounds, borders, corners, shadows and opacity.",
+            Self::Backdrop => "Frosted glass, and other effects on what is behind an element.",
             Self::Text => "Size, weight, line breaks and alignment of what there is to read.",
             Self::Media => "Pictures made of pixels, and drawings that stay sharp.",
             Self::Icons => "Every Material Symbol, as a component that behaves like text.",
@@ -246,6 +250,7 @@ impl Page {
             Self::Scrolling => rsx! { <SwapVertIcon /> },
             Self::Styling => rsx! { <BrushIcon /> },
             Self::Appearance => rsx! { <PaletteIcon /> },
+            Self::Backdrop => rsx! { <BlurOnIcon /> },
             Self::Text => rsx! { <TextFieldsIcon /> },
             Self::Media => rsx! { <ImageIcon /> },
             Self::Icons => rsx! { <InterestsIcon /> },

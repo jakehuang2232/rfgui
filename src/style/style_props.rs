@@ -180,6 +180,7 @@ style_prop_registry! {
     BorderLeftColor => { inherited: false, animatable: true },
     Opacity => { inherited: false, animatable: true },
     BoxShadow => { inherited: false, animatable: true },
+    Backdrop => { inherited: false, animatable: true },
     Transform => { inherited: false, animatable: true },
     TransformOrigin => { inherited: false, animatable: true },
     BackfaceVisibility => { inherited: false, animatable: false },

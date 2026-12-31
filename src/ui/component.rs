@@ -388,6 +388,18 @@ impl<const N: usize> IntoOptionalProp<crate::style::Transitions> for [crate::sty
     }
 }
 
+impl IntoOptionalProp<Vec<crate::style::Backdrop>> for crate::style::Backdrop {
+    fn into_optional_prop(self) -> Option<Vec<crate::style::Backdrop>> {
+        Some(vec![self])
+    }
+}
+
+impl<const N: usize> IntoOptionalProp<Vec<crate::style::Backdrop>> for [crate::style::Backdrop; N] {
+    fn into_optional_prop(self) -> Option<Vec<crate::style::Backdrop>> {
+        Some(self.into())
+    }
+}
+
 impl IntoOptionalProp<crate::style::Animator> for crate::style::Animation {
     fn into_optional_prop(self) -> Option<crate::style::Animator> {
         Some(crate::style::Animator::new([self]))

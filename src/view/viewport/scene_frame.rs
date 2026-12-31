@@ -9,6 +9,7 @@ use crate::view::frame_graph::render_command::report_left_out;
 use crate::view::frame_graph::scene::isolate::LayerGroup;
 use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::targets::Entry;
+use crate::view::frame_graph::scene::targets::backdrops::Backdrops;
 use crate::view::frame_graph::scene::targets::draw::target_texture;
 use crate::view::frame_graph::scene::targets::drawn_lists::DrawnLists;
 use crate::view::frame_graph::scene::targets::formats::{TargetFormats, WideTargets};
@@ -49,8 +50,8 @@ pub(super) struct RecordedPaint {
 }
 
 impl Viewport {
-    pub(crate) fn drawn_lists(&mut self) -> &mut DrawnLists {
-        &mut self.frame.drawn_lists
+    pub(crate) fn drawn_lists(&mut self) -> (&mut DrawnLists, &mut Backdrops) {
+        (&mut self.frame.drawn_lists, &mut self.frame.backdrops)
     }
 
     fn scene_view(&self) -> View {

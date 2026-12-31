@@ -5,20 +5,21 @@ use super::{ComputedStyleConsumer, ElementCore, Position, Size, Text, TextInline
 use crate::rare::{Rare, initial_value, set_rare};
 use crate::style::ColorLike;
 use crate::style::{
-    Align, AnchorName, BackfaceVisibility, BoxShadow, ClipMode, Collision, CollisionBoundary,
-    Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap, InheritedElementStyle,
-    JustifyContent, Layout, Length, PositionMode, ScrollDirection, ScrollbarTheme, SharedStyle,
-    SizeValue, StoredColor, Style, TextWrap, Transform, TransformKind, TransformOrigin,
-    TransitionProperty, TransitionTiming, VerticalAlign, compute_element_style,
+    Align, AnchorName, Backdrop, BackdropLook, BackfaceVisibility, BoxShadow, ClipMode, Collision,
+    CollisionBoundary, Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap,
+    InheritedElementStyle, JustifyContent, Layout, Length, PositionMode, ScrollDirection,
+    ScrollbarTheme, SharedStyle, SizeValue, StoredColor, Style, TextWrap, Transform, TransformKind,
+    TransformOrigin, TransitionProperty, TransitionTiming, VerticalAlign, compute_element_style,
     interpolate_transform_with_reference_box,
 };
 use crate::transition::{
-    AnimationRequest, CHANNEL_LAYOUT_HEIGHT, CHANNEL_LAYOUT_WIDTH, CHANNEL_STYLE_BACKGROUND_COLOR,
-    CHANNEL_STYLE_BORDER_BOTTOM_COLOR, CHANNEL_STYLE_BORDER_BOTTOM_WIDTH,
-    CHANNEL_STYLE_BORDER_LEFT_COLOR, CHANNEL_STYLE_BORDER_LEFT_WIDTH, CHANNEL_STYLE_BORDER_RADIUS,
-    CHANNEL_STYLE_BORDER_RIGHT_COLOR, CHANNEL_STYLE_BORDER_RIGHT_WIDTH,
-    CHANNEL_STYLE_BORDER_TOP_COLOR, CHANNEL_STYLE_BORDER_TOP_WIDTH, CHANNEL_STYLE_BOX_SHADOW,
-    CHANNEL_STYLE_COLOR, CHANNEL_STYLE_GAP, CHANNEL_STYLE_OPACITY, CHANNEL_STYLE_PADDING_BOTTOM,
+    AnimationRequest, CHANNEL_LAYOUT_HEIGHT, CHANNEL_LAYOUT_WIDTH, CHANNEL_STYLE_BACKDROP,
+    CHANNEL_STYLE_BACKGROUND_COLOR, CHANNEL_STYLE_BORDER_BOTTOM_COLOR,
+    CHANNEL_STYLE_BORDER_BOTTOM_WIDTH, CHANNEL_STYLE_BORDER_LEFT_COLOR,
+    CHANNEL_STYLE_BORDER_LEFT_WIDTH, CHANNEL_STYLE_BORDER_RADIUS, CHANNEL_STYLE_BORDER_RIGHT_COLOR,
+    CHANNEL_STYLE_BORDER_RIGHT_WIDTH, CHANNEL_STYLE_BORDER_TOP_COLOR,
+    CHANNEL_STYLE_BORDER_TOP_WIDTH, CHANNEL_STYLE_BOX_SHADOW, CHANNEL_STYLE_COLOR,
+    CHANNEL_STYLE_GAP, CHANNEL_STYLE_OPACITY, CHANNEL_STYLE_PADDING_BOTTOM,
     CHANNEL_STYLE_PADDING_LEFT, CHANNEL_STYLE_PADDING_RIGHT, CHANNEL_STYLE_PADDING_TOP,
     CHANNEL_STYLE_TRANSFORM, CHANNEL_STYLE_TRANSFORM_ORIGIN, CHANNEL_VISUAL_X, CHANNEL_VISUAL_Y,
     ChannelId, LayoutField, LayoutTrackRequest, LayoutTransition as RuntimeLayoutTransition,
@@ -2263,6 +2264,14 @@ pub trait ElementTrait: Layoutable + EventTarget + ElementTypeName + std::any::A
         #[cfg(test)]
         crate::view::paint::note_full_artifact_record();
         Some(prepared.artifact(owner, properties, content_revision))
+    }
+
+    /// What the element does to the picture behind it, once for each box it
+    /// has.
+    #[allow(private_interfaces)]
+    #[doc(hidden)]
+    fn prepared_backdrops(&self) -> Vec<crate::view::paint::PreparedBackdropOp> {
+        Vec::new()
     }
 
     #[allow(private_interfaces)]
@@ -4806,6 +4815,7 @@ pub(crate) struct ElementStyleSnapshot {
     border_bottom_color: Color,
     border_left_color: Color,
     box_shadows: Vec<BoxShadow>,
+    backdrop: Vec<Backdrop>,
     transform: Transform,
     transform_origin: TransformOrigin,
     box_lengths: BoxLengths,
@@ -4869,6 +4879,12 @@ struct ElementFeatures {
     /// This element as an anchor of that name, as of the last place.
     placed_anchor: Option<Box<AnchorSnapshot>>,
     box_shadows: Vec<BoxShadow>,
+    /// Of a running transition or animation, in place of the computed one.
+    backdrop_sample: Option<Vec<Backdrop>>,
+    /// [`Element::drawn_backdrop`] in a window of `backdrop_viewport` logical
+    /// pixels, unless it does nothing.
+    backdrop: Option<Arc<BackdropLook>>,
+    backdrop_viewport: [f32; 2],
     /// Lays out the in-flow children in place of `computed_style.layout`.
     custom_layout: Option<crate::view::layout::CustomLayout>,
     /// The policy cache written by the latest custom-layout measure.
@@ -4889,6 +4905,9 @@ initial_value!(
         anchor_name: None,
         placed_anchor: None,
         box_shadows: Vec::new(),
+        backdrop_sample: None,
+        backdrop: None,
+        backdrop_viewport: [0.0; 2],
         custom_layout: None,
         custom_layout_cache: None,
         layout_data: None,
@@ -6052,6 +6071,7 @@ impl Element {
             border_bottom_color: border_colors.bottom,
             border_left_color: border_colors.left,
             box_shadows: self.features.box_shadows.clone(),
+            backdrop: self.drawn_backdrop().to_vec(),
             transform: self.drawn_transform().list.clone(),
             transform_origin: self.drawn_transform().origin,
             box_lengths: self.box_lengths().to_owned(),
@@ -6104,6 +6124,7 @@ impl ElementStyleSnapshot {
             StyleField::BorderBottomColor => StyleValue::Color(current.border_colors.bottom),
             StyleField::BorderLeftColor => StyleValue::Color(current.border_colors.left),
             StyleField::BoxShadow => StyleValue::BoxShadow(current.box_shadow.clone()),
+            StyleField::Backdrop => StyleValue::Backdrop(current.backdrop.clone()),
             StyleField::Transform => StyleValue::Transform(current.transform.list.clone()),
             StyleField::TransformOrigin => StyleValue::TransformOrigin(current.transform.origin),
             StyleField::PaddingTop
@@ -6133,6 +6154,7 @@ impl ElementStyleSnapshot {
             StyleField::BorderBottomColor => StyleValue::Color(self.border_bottom_color),
             StyleField::BorderLeftColor => StyleValue::Color(self.border_left_color),
             StyleField::BoxShadow => StyleValue::BoxShadow(self.box_shadows.clone()),
+            StyleField::Backdrop => StyleValue::Backdrop(self.backdrop.clone()),
             StyleField::Transform => StyleValue::Transform(self.transform.clone()),
             StyleField::TransformOrigin => StyleValue::TransformOrigin(self.transform_origin),
             StyleField::PaddingTop
@@ -6598,6 +6620,11 @@ impl ElementTrait for Element {
         self.computed_style.ignore_pointer
     }
 
+    #[allow(private_interfaces)]
+    fn prepared_backdrops(&self) -> Vec<crate::view::paint::PreparedBackdropOp> {
+        self.backdrop_paint_ops()
+    }
+
     fn retained_paint_signature(&self) -> u64 {
         // Paint is recorded relative to the owner's layout frame, and the
         // property tree carries where that frame is. Moving the owner is not
@@ -6638,6 +6665,7 @@ impl ElementTrait for Element {
             hash_f32(&mut hasher, shadow.spread);
             shadow.inset.hash(&mut hasher);
         }
+        self.features.backdrop.hash(&mut hasher);
         self.scroll.scrollbars.hash_paint(
             &self.scroll_port((0.0, 0.0)),
             self.has_light_scrollbar(),

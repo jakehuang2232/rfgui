@@ -359,6 +359,7 @@ pub(crate) fn push_transition_channels(property: TransitionProperty, out: &mut V
         TransitionProperty::BackgroundColor => out.push(CHANNEL_STYLE_BACKGROUND_COLOR),
         TransitionProperty::Color => out.push(CHANNEL_STYLE_COLOR),
         TransitionProperty::BoxShadow => out.push(CHANNEL_STYLE_BOX_SHADOW),
+        TransitionProperty::Backdrop => out.push(CHANNEL_STYLE_BACKDROP),
         TransitionProperty::Transform => out.push(CHANNEL_STYLE_TRANSFORM),
         TransitionProperty::TransformOrigin => out.push(CHANNEL_STYLE_TRANSFORM_ORIGIN),
         TransitionProperty::BorderColor => out.extend([

@@ -4,9 +4,9 @@
 
 use crate::style::style_props::{AllStyleSet, NoStylePropSchema, StylePropTrait, TextStyleSet};
 use crate::style::{
-    Animator, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily, FontSize,
-    FontVariant, FontWeight, IntoAnimationStyle, Layout, Length, NoPercent, Opacity, Padding,
-    Position, ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap,
+    Animator, Backdrop, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily,
+    FontSize, FontVariant, FontWeight, IntoAnimationStyle, Layout, Length, NoPercent, Opacity,
+    Padding, Position, ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap,
     Transform, TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::ui::RsxNode;
@@ -474,6 +474,28 @@ pub struct ElementStylePropSchema {
     /// follow [`border_radius`](Self::border_radius). Animates with
     /// `TransitionProperty::BoxShadow`. Not inherited.
     pub box_shadow: Option<Vec<BoxShadow>>,
+    /// Effects on what is already drawn behind the element, in order; see
+    /// [`Backdrop`]. Default none.
+    ///
+    /// Takes one effect or a list: `Backdrop::blur(Length::px(10.0))` or
+    /// `[Backdrop::blur(Length::px(10.0)), Backdrop::contrast(0.5)]`. The
+    /// result is drawn below the element's own shadows, background and
+    /// contents, inside its [`border_radius`](Self::border_radius), so it
+    /// shows only where the background is not opaque.
+    ///
+    /// The element sees everything drawn before it, up to the nearest
+    /// ancestor with a [`transform`](Self::transform) or an
+    /// [`opacity`](Self::opacity) below 1, and only what is inside that one.
+    /// Its own do not matter: the result moves and fades with the element,
+    /// and a blur grows with its scale. Neither do ancestors that scroll or
+    /// clip.
+    ///
+    /// Paint only: layout does not change. Animates with
+    /// `TransitionProperty::Backdrop`: effects at the same place in both lists
+    /// change bit by bit, and one that only one list has comes or goes. Lists
+    /// with different effects at the same place change at once. A `TextArea`
+    /// ignores it. Not inherited.
+    pub backdrop: Option<Vec<Backdrop>>,
     /// Space between the border and the content, per side; see [`Padding`].
     /// Default 0.
     ///
@@ -651,6 +673,9 @@ pub struct HoverElementStylePropSchema {
     /// While hovered, replaces [`ElementStylePropSchema::box_shadow`], the
     /// whole list.
     pub box_shadow: Option<Vec<BoxShadow>>,
+    /// While hovered, replaces [`ElementStylePropSchema::backdrop`], the
+    /// whole list.
+    pub backdrop: Option<Vec<Backdrop>>,
     /// While hovered, replaces [`ElementStylePropSchema::padding`], all four
     /// sides.
     pub padding: Option<Padding>,
@@ -1865,7 +1890,7 @@ macro_rules! impl_take_element_fields {
                     width height color font font_size font_weight font_variant text_wrap cursor opacity
                     transition position min_width max_width min_height max_height layout flex gap
                     scroll_direction scrollbar_theme background background_color background_image border_image
-                    line_height vertical_align box_shadow transform transform_origin
+                    line_height vertical_align box_shadow backdrop transform transform_origin
                     backface_visibility animator);
                 let mut style = Style::new();
                 style.reserve(single + 4 * edges);
@@ -1938,6 +1963,12 @@ macro_rules! impl_take_element_fields {
                     style.insert(
                         crate::style::PropertyId::BoxShadow,
                         crate::style::ParsedValue::BoxShadow(box_shadow),
+                    );
+                }
+                if let Some(backdrop) = self.backdrop.take() {
+                    style.insert(
+                        crate::style::PropertyId::Backdrop,
+                        crate::style::ParsedValue::Backdrop(backdrop),
                     );
                 }
                 if let Some(padding) = self.padding {

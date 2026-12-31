@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::attachment_ops::RenderPassOps;
 use super::attachments::AttachmentShape;
@@ -229,6 +229,45 @@ pub(super) fn merge(
         }
     }
     steps
+}
+
+/// Clears what a render pass would load without needing it, and does not
+/// store it before. Only now is it known which passes begin a render pass.
+///
+/// This is only about the depth and stencil that nothing but a list uses:
+/// other work may want all that was drawn.
+pub(super) fn forget_unneeded(passes: &[LogicalPass], steps: &mut [ExecuteStep]) {
+    let mut shared = FxHashSet::default();
+    for pass in passes {
+        if matches!(pass.unit, Unit::Work(_)) {
+            shared.extend(pass.uses.iter().map(|resource_use| resource_use.resource));
+        }
+    }
+    for position in 1..steps.len() {
+        let (before, rest) = steps.split_at_mut(position);
+        let ExecuteStep::Render(group) = &mut rest[0] else {
+            continue;
+        };
+        let unneeded = passes[group.passes[0]].unneeded;
+        let Some(ops) = &mut group.ops.depth_stencil else {
+            continue;
+        };
+        if unneeded.is_empty() || shared.contains(&ops.resource) {
+            continue;
+        }
+        let forgotten = ops.clear_loaded(unneeded);
+        let last = before.iter_mut().rev().find_map(|step| match step {
+            ExecuteStep::Render(group) => group
+                .ops
+                .depth_stencil
+                .as_mut()
+                .filter(|last| last.resource == ops.resource),
+            ExecuteStep::Compute { .. } | ExecuteStep::Transfer { .. } => None,
+        });
+        if let Some(last) = last {
+            last.discard(forgotten);
+        }
+    }
 }
 
 /// The first and last step using each resource, by first use.

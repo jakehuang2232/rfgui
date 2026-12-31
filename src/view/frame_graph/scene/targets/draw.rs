@@ -2,21 +2,25 @@
 
 use std::rc::Rc;
 
+use glam::{DMat3, DVec2};
 use rustc_hash::FxHashMap;
 
+use super::backdrops::{Backdrops, Place};
+use super::behind::{self, Behind, BehindBrush, Fade};
 use super::drawn_lists::{DrawnLists, Source};
 use super::formats::TargetFormats;
 use super::raster::Raster;
 use super::retain::{TargetTexture, TargetUse};
 use super::{Composite, Draw, DrawState, Entry, EntryList, Layer, Mask, Targets};
 use crate::view::frame_graph::render_command::DrawCompositeLayer;
-use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::isolate::SectionKey;
 use crate::view::frame_graph::scene::view::View;
+use crate::view::frame_graph::scene::{CommandId, Scene};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::slot::InSlot;
 use crate::view::frame_graph::texture_resource::{TextureDesc, TextureHandle};
 use crate::view::frame_graph::{FrameGraph, PersistentTextureKey};
+use crate::view::node_arena::NodeKey;
 use crate::view::render_pass::composite_layer_pass::{
     CompositeLayerInput, CompositeLayerParams, LayerIn,
 };
@@ -37,7 +41,18 @@ pub(crate) trait SceneCommand {
     /// its own in the graph it is drawn into.
     fn is_self_contained(&self) -> bool;
 
-    fn draw(&self, graph: &mut FrameGraph, brush: &Brush);
+    fn draw(&self, graph: &mut FrameGraph, brush: &Brush, backdrops: &mut Backdrops);
+
+    /// Shows what is behind the target of the element, for a command that is
+    /// [`backdrop_of`](crate::view::frame_graph::scene::CommandTraits::backdrop_of)
+    /// that element.
+    fn draw_behind(
+        &self,
+        _graph: &mut FrameGraph,
+        _brush: &BehindBrush,
+        _backdrops: &mut Backdrops,
+    ) {
+    }
 }
 
 /// Where and how a command is drawn.
@@ -52,15 +67,17 @@ pub(crate) struct Brush {
 impl Brush {
     /// From the command's coordinates into the target.
     pub(crate) fn translation(&self) -> TextOriginTranslation {
-        let DrawState {
-            placement, delta, ..
-        } = self.state;
-        TextOriginTranslation::new([placement.origin, placement.snap, Some(delta)])
+        translation(&self.state)
     }
 
     pub(crate) fn pass_context(&self) -> GraphicsPassContext {
         pass_context(self.state.scissor, self.state.stencil)
     }
+}
+
+fn translation(state: &DrawState) -> TextOriginTranslation {
+    let placement = state.placement;
+    TextOriginTranslation::new([placement.origin, placement.snap, Some(state.delta)])
 }
 
 /// The texture of a target.
@@ -78,15 +95,24 @@ pub(crate) fn draw<C: SceneCommand>(
     view: &View,
     root: TargetId,
     formats: &TargetFormats,
-    drawn: &mut DrawnLists,
+    (drawn, backdrops): (&mut DrawnLists, &mut Backdrops),
 ) {
     let mut drawer = Drawer {
         graph,
         scene,
         textures: FxHashMap::default(),
+        behind: FxHashMap::default(),
+        owner: None,
+        backdrops,
+        place: None,
     };
     // A target is composited by a later one, or by the root.
     for (index, (target, &target_use)) in targets.targets.iter().zip(uses).enumerate() {
+        // Also of one that only a target which is not drawn again shows.
+        if target.looks_behind {
+            let behind = behind::behind(scene, target, &drawer.behind);
+            drawer.behind.insert(target.key, behind);
+        }
         let format = formats.of(index);
         let desc = target_texture(&target.raster, format);
         let texture = match target_use {
@@ -102,10 +128,15 @@ pub(crate) fn draw<C: SceneCommand>(
         let Some(texture) = texture.handle() else {
             continue;
         };
-        drawer.textures.insert(target.key, texture);
+        let shown = Shown {
+            texture,
+            scale: target.raster.scale,
+        };
+        drawer.textures.insert(target.key, shown);
         if let TargetUse::Draw(_) = target_use {
             let surface = Surface::of(&target.raster, format);
             let list = drawer.graph.add_target(texture, TRANSPARENT);
+            drawer.owner = target.looks_behind.then(|| target.key.group.owner());
             drawer.list(drawn, Some(target.key), &target.entries, list, surface);
         }
     }
@@ -114,6 +145,7 @@ pub(crate) fn draw<C: SceneCommand>(
         scale: view.scale,
         format: formats.root,
     };
+    drawer.owner = None;
     drawer.list(drawn, None, &targets.root, root, surface);
 }
 
@@ -121,7 +153,20 @@ struct Drawer<'a, C> {
     graph: &'a mut FrameGraph,
     scene: &'a Scene<C>,
     /// Of the targets that can be shown.
-    textures: FxHashMap<SectionKey, TextureHandle>,
+    textures: FxHashMap<SectionKey, Shown>,
+    /// Of those that leave something to their receiver.
+    behind: FxHashMap<SectionKey, Vec<Behind>>,
+    /// Looks past the target that is being drawn.
+    owner: Option<NodeKey>,
+    backdrops: &'a mut Backdrops,
+    /// The target and the entry of it that is being drawn. A layer has none.
+    place: Option<(Option<SectionKey>, usize)>,
+}
+
+#[derive(Clone, Copy)]
+struct Shown {
+    texture: TextureHandle,
+    scale: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -171,20 +216,27 @@ impl<C: SceneCommand> Drawer<'_, C> {
                     return;
                 };
                 list.resume(last);
-                source.and_then(|source| self.revise(source, entries, target, surface))
+                source.and_then(|source| self.revise(source, key, entries, target, surface))
             }
             None => None,
         };
-        let source = source.unwrap_or_else(|| self.draw_all(entries, target, surface));
+        let source = source.unwrap_or_else(|| self.draw_all(key, entries, target, surface));
         drawn.note(target, key, source);
     }
 
-    fn draw_all(&mut self, entries: &EntryList, target: TargetId, surface: Surface) -> Source {
+    fn draw_all(
+        &mut self,
+        key: Option<SectionKey>,
+        entries: &EntryList,
+        target: TargetId,
+        surface: Surface,
+    ) -> Source {
         if let Some(list) = self.graph.list_mut(target) {
             list.clear();
         }
         let mut source = Source::new(entries, surface);
         for (index, entry) in entries.iter().enumerate() {
+            self.place = Some((key, index));
             if !self.entry(entry, target, surface) {
                 source.attached.push(index);
             }
@@ -199,6 +251,7 @@ impl<C: SceneCommand> Drawer<'_, C> {
     fn revise(
         &mut self,
         mut source: Source,
+        key: Option<SectionKey>,
         entries: &EntryList,
         target: TargetId,
         surface: Surface,
@@ -208,6 +261,7 @@ impl<C: SceneCommand> Drawer<'_, C> {
             self.graph
                 .list_mut(target)?
                 .begin_revision(source.commands(index)?);
+            self.place = Some((key, index));
             let was_attached = source.attached.binary_search(&index).is_ok();
             let is_attached = !self.entry(entry, target, surface);
             if !self.graph.list_mut(target)?.end_revision() || is_attached != was_attached {
@@ -230,7 +284,7 @@ impl<C: SceneCommand> Drawer<'_, C> {
                 self.mask(mask, target, surface, DrawRectPass::set_stencil_decrement);
             }
             Entry::Composite(composite) => {
-                self.composite(composite, target);
+                self.composite(composite, target, surface);
                 return false;
             }
             Entry::Layer(layer) => {
@@ -245,12 +299,20 @@ impl<C: SceneCommand> Drawer<'_, C> {
         let Some(command) = self.scene.command(draw.command) else {
             return true;
         };
+        // The receiver draws it.
+        if self.owner.is_some() && command.traits.backdrop_of == self.owner {
+            return false;
+        }
         let brush = Brush {
             target,
             scale: surface.scale,
             state: draw.state,
         };
-        command.params.draw(self.graph, &brush);
+        if command.traits.backdrop_of.is_some() {
+            let place = place_of(self.place, draw.command, true);
+            self.backdrops.set_place(place);
+        }
+        command.params.draw(self.graph, &brush, self.backdrops);
         command.params.is_self_contained()
     }
 
@@ -285,11 +347,60 @@ impl<C: SceneCommand> Drawer<'_, C> {
         self.graph.draw_rect(target, rect);
     }
 
-    fn composite(&mut self, composite: &Composite, target: TargetId) {
-        let Some(&source) = self.textures.get(&composite.target) else {
+    /// Draws what is behind the target that `composite` shows.
+    fn draw_behind(
+        &mut self,
+        composite: &Composite,
+        shown: Shown,
+        target: TargetId,
+        surface: Surface,
+        pass_context: GraphicsPassContext,
+    ) {
+        // The receiver of this target draws it.
+        if self.owner == Some(composite.target.group.owner()) {
+            return;
+        }
+        let Some(all) = self.behind.get(&composite.target) else {
             return;
         };
+        let is_alone = all.len() == 1;
+        let Some(mapping) = behind::mapping(composite) else {
+            return;
+        };
+        let scaled = |scale: f32| DMat3::from_scale(DVec2::splat(scale.into()));
+        let to_pixels = scaled(surface.scale) * mapping;
+        for behind in all {
+            let Some(command) = self.scene.command(behind.command) else {
+                continue;
+            };
+            let place = place_of(self.place, behind.command, is_alone);
+            self.backdrops.set_place(place);
+            let total = composite.opacity * behind.opacity;
+            let brush = BehindBrush {
+                target,
+                pass_context,
+                translation: translation(&behind.state),
+                to_pixels: to_pixels * behind.to_target,
+                fade: (total < 1.0).then(|| Fade {
+                    texture: shown.texture,
+                    to_texels: scaled(shown.scale) * to_pixels.inverse(),
+                    opacity: composite.opacity,
+                    total,
+                }),
+            };
+            command
+                .params
+                .draw_behind(self.graph, &brush, self.backdrops);
+        }
+    }
+
+    fn composite(&mut self, composite: &Composite, target: TargetId, surface: Surface) {
+        let Some(&shown) = self.textures.get(&composite.target) else {
+            return;
+        };
+        let source = shown.texture;
         let pass_context = pass_context(composite.scissor, composite.stencil);
+        self.draw_behind(composite, shown, target, surface, pass_context);
         let Some(quad) = composite.quad else {
             let [x, y, width, height] = composite.destination;
             let layer = layer(
@@ -327,14 +438,29 @@ impl<C: SceneCommand> Drawer<'_, C> {
             return;
         };
         let list = self.graph.add_target(texture, TRANSPARENT);
+        let place = self.place.take();
         for entry in &inner.entries {
             self.entry(entry, list, surface);
         }
+        self.place = place;
         let size = surface.size.map(|size| size as f32 / surface.scale);
         let pass_context = pass_context(inner.scissor, inner.stencil);
         let layer = layer(texture, [[0.0; 2], size], [0.0; 2], 1.0, pass_context);
         self.graph.draw_layer(target, layer);
     }
+}
+
+fn place_of(
+    place: Option<(Option<SectionKey>, usize)>,
+    command: CommandId,
+    is_alone: bool,
+) -> Option<Place> {
+    place.map(|(target, index)| Place {
+        target,
+        index,
+        command,
+        is_alone,
+    })
 }
 
 /// A texture whose first pixel lands on `origin`, texel for pixel.

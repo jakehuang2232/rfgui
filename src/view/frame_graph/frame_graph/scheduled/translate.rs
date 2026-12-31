@@ -100,10 +100,11 @@ impl FrameGraph {
                     stencil: depth_stencil.map(|_| 0),
                 };
                 let commands = (0..list.len()).map(|position| {
-                    if let Some((depth, stencil)) = list.plain_access(position) {
+                    if let Some((depth, stencil, mask)) = list.plain_access(position) {
                         return ListEntry::Plain {
                             depth: depth_stencil.map(|_| depth),
                             stencil: depth_stencil.map(|_| stencil),
+                            mask,
                         };
                     }
                     let work = Box::new(Work {

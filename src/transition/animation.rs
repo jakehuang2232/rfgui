@@ -331,6 +331,11 @@ fn compile_style_fields(style: &Style) -> FxHashMap<StyleField, StyleValue> {
                     out.insert(StyleField::BoxShadow, StyleValue::BoxShadow(value.clone()));
                 }
             }
+            PropertyId::Backdrop => {
+                if let ParsedValue::Backdrop(value) = &declaration.value {
+                    out.insert(StyleField::Backdrop, StyleValue::Backdrop(value.clone()));
+                }
+            }
             PropertyId::Transform => {
                 if let ParsedValue::Transform(value) = &declaration.value {
                     out.insert(StyleField::Transform, StyleValue::Transform(value.clone()));
@@ -527,7 +532,7 @@ fn sample_style_fields(
     animation: &ActiveAnimation,
     progress: f32,
 ) -> Vec<(StyleField, StyleValue)> {
-    const FIELDS: [StyleField; 11] = [
+    const FIELDS: [StyleField; 12] = [
         StyleField::Opacity,
         StyleField::BorderRadius,
         StyleField::BackgroundColor,
@@ -537,6 +542,7 @@ fn sample_style_fields(
         StyleField::BorderBottomColor,
         StyleField::BorderLeftColor,
         StyleField::BoxShadow,
+        StyleField::Backdrop,
         StyleField::Transform,
         StyleField::TransformOrigin,
     ];

@@ -181,6 +181,7 @@ impl World {
                 retargetable: true,
                 draws_gpu_source: false,
                 exceeds_srgb: false,
+                backdrop_of: None,
             },
             content: self.last_content,
             params: name,

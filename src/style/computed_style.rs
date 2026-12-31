@@ -3,6 +3,7 @@
 //! Computed style data used by layout, rendering, and interaction passes.
 
 use crate::rare::{Rare, initial_value};
+use crate::style::backdrop::Backdrop;
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 use crate::style::parsed_style::{
@@ -100,6 +101,7 @@ pub struct SharedStyle {
     pub border_widths: EdgeInsets<Length>,
     pub border_colors: EdgeInsets<Color>,
     pub box_shadow: Vec<BoxShadow>,
+    pub backdrop: Vec<Backdrop>,
     pub backface_visibility: BackfaceVisibility,
     pub ignore_pointer: bool,
     pub transition: Transitions,
@@ -352,6 +354,7 @@ impl Default for SharedStyle {
                 left: Color::rgb(0, 0, 0),
             },
             box_shadow: Vec::new(),
+            backdrop: Vec::new(),
             backface_visibility: BackfaceVisibility::Visible,
             ignore_pointer: false,
             transition: Transitions::default(),
@@ -780,6 +783,11 @@ fn compute_style_over(computed: &mut ComputedStyle, parsed: &Style, ctx: StyleCo
             PropertyId::BoxShadow => {
                 if let ParsedValue::BoxShadow(value) = &declaration.value {
                     computed.box_shadow = value.clone();
+                }
+            }
+            PropertyId::Backdrop => {
+                if let ParsedValue::Backdrop(value) = &declaration.value {
+                    computed.backdrop = value.clone();
                 }
             }
             PropertyId::Transform => {

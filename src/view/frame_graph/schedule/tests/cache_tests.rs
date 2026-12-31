@@ -3,7 +3,7 @@ use super::rewrite_tests::{cleared, redeclare, root_scene, unpremultiply};
 use super::*;
 use crate::view::frame_graph::schedule::cache::{ScheduleCache, ScheduleReuse};
 use crate::view::frame_graph::schedule::outline::Outline;
-use crate::view::frame_graph::schedule::summary::{ListSummary, Run};
+use crate::view::frame_graph::schedule::summary::{ListSummary, OpenMasks, Run};
 
 const SCENES: u64 = 60;
 const FRAMES: usize = 60;
@@ -19,7 +19,11 @@ fn next_frame(cache: &mut ScheduleCache, scene: &Scene) -> (Schedule, ScheduleRe
 fn schedule_entry_by_entry(input: &ScheduleInput) -> Result<Schedule, ScheduleError> {
     let outline = Outline::new(input, |list| {
         let entries = list.entries.iter().enumerate();
-        let runs = entries.map(|(position, entry)| Run::starting_with(position, entry));
+        let runs = entries.scan(OpenMasks::default(), |masks, (position, entry)| {
+            let run = Run::starting_with(position, entry, *masks);
+            masks.pass(entry);
+            Some(run)
+        });
         Rc::new(ListSummary {
             runs: runs.collect(),
         })

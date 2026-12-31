@@ -22,6 +22,7 @@ use crate::view::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod backdrop_tests;
 mod color_tests;
 
 struct Built<F>(F);

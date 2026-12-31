@@ -274,8 +274,67 @@ fn plain_drawing_is_scheduled_like_the_command_it_stands_for() {
     let plain = passes(|_, depth| ListEntry::Plain {
         depth,
         stencil: READ,
+        mask: None,
     });
     let commands = passes(|id, depth| ListEntry::Command(Box::new(draw(id, depth, READ))));
     assert_eq!(plain, commands);
     assert_eq!(plain.len(), 4);
+}
+
+/// The root draws, blurs what is there through two passes and shows that,
+/// draws on, and does the same once more.
+#[test]
+fn passes_that_read_a_target_so_far_run_between_its_draws() {
+    let sampled = ResourceUsage::SampledRead;
+    let mut scene = Scene::new();
+    let root = scene.transient(color_desc());
+    let [small, blurred, small_2, blurred_2] =
+        std::array::from_fn(|_| scene.transient(color_desc()));
+    let show =
+        |id, texture| ListEntry::Command(Box::new(draw(id, None, None).reads(texture, sampled)));
+    scene.target(
+        ROOT,
+        root,
+        None,
+        vec![
+            ListEntry::Command(Box::new(draw(1, None, None))),
+            show(2, blurred),
+            ListEntry::Command(Box::new(draw(3, None, None))),
+            show(4, blurred_2),
+            ListEntry::Command(Box::new(draw(5, None, None))),
+        ],
+    );
+    // Out of order, to leave the order to the scheduler.
+    scene.input.generators = vec![
+        color_pass(13, blurred_2, clear()).reads(small_2, sampled),
+        color_pass(11, blurred, clear()).reads(small, sampled),
+        color_pass(12, small_2, clear()).reads(root, sampled),
+        color_pass(10, small, clear()).reads(root, sampled),
+    ];
+    scene.sequence(vec![
+        SequenceItem::Target(ROOT),
+        SequenceItem::Pass(present(20, root)),
+    ]);
+    let schedule = scene.schedule();
+
+    let units: Vec<_> = schedule.plan.passes.iter().map(|pass| pass.unit).collect();
+    let own = |id| Unit::Work(WorkId(id));
+    assert_eq!(
+        units,
+        [
+            Unit::Target(ROOT),
+            own(10),
+            own(11),
+            Unit::Target(ROOT),
+            own(12),
+            own(13),
+            Unit::Target(ROOT),
+            own(20),
+        ]
+    );
+    assert_eq!(split(&schedule, ROOT), [vec![0], vec![1, 2], vec![3, 4]]);
+    // The second one reads what the first one left, and what came after it.
+    assert_eq!(versions(&schedule.plan.passes[1], root), (Some(1), None));
+    assert_eq!(versions(&schedule.plan.passes[4], root), (Some(2), None));
+    assert_eq!(steps(&schedule).concat(), [0, 1, 2, 3, 4, 5, 6, 7]);
 }

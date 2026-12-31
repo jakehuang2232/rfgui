@@ -18,7 +18,7 @@ use crate::view::node_arena::{NodeArena, NodeKey};
 use crate::view::paint::late_viewport_clip::exact_deferred_viewport_self_clip_witness;
 use crate::view::paint::{
     PaintChunkFrame, PaintChunkMetadata, PaintContentRevision, PaintNodePlan,
-    PaintRecordingContext, RecordedChunk, RetainedChildMaskPlan, focus_ring,
+    PaintRecordingContext, RecordedChunk, RetainedChildMaskPlan, backdrop, focus_ring,
     metadata_plan_in_layout_frame,
 };
 
@@ -443,6 +443,7 @@ impl Walk<'_> {
             // A host with nothing of its own to draw records no chunk; its
             // children still record.
             let mut plan = plan.unwrap_or_default();
+            backdrop::insert_metadata(&mut plan, self.arena, key, paint, revision);
             focus_ring::append_metadata(&mut plan, self.arena, key, paint, revision);
             if node.has_metadata(&metadata_plan_in_layout_frame(plan, self.arena)) {
                 return None;
@@ -451,6 +452,7 @@ impl Walk<'_> {
         self.recorder.stats.recorded_nodes += 1;
         let plan = element
             .record_shadow_paint_artifact_plan(key, paint, contents, revision, self.arena, context);
+        let plan = backdrop::insert_artifact(plan, self.arena, key, paint, revision);
         let plan = focus_ring::owner_artifacts(plan, self.arena, key, paint, revision);
         Some(plan.unwrap_or_default())
     }

@@ -3,6 +3,7 @@ use crate::view::compositor::property_tree::{EffectNodeId, LayoutPositionNodeId}
 use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::scene::CommandId;
 use crate::view::frame_graph::scene::targets::Targets;
+use crate::view::frame_graph::scene::targets::backdrops::Backdrops;
 use crate::view::frame_graph::scene::targets::draw::{Brush, SceneCommand, draw};
 use crate::view::frame_graph::scene::targets::formats::{TargetFormats, WideTargets};
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
@@ -30,7 +31,7 @@ impl SceneCommand for &'static str {
         *self != "generated"
     }
 
-    fn draw(&self, graph: &mut FrameGraph, brush: &Brush) {
+    fn draw(&self, graph: &mut FrameGraph, brush: &Brush, _backdrops: &mut Backdrops) {
         if !self.is_self_contained() {
             let source = graph.declare_texture::<()>(texture()).handle().unwrap();
             let composite = TextureCompositePass::new(
@@ -109,7 +110,7 @@ impl Frames {
             &VIEW,
             root,
             &TargetFormats::new(FORMAT, FORMAT, None, WideTargets::default()),
-            &mut self.drawn,
+            (&mut self.drawn, &mut Backdrops::default()),
         );
         let lists = graph.take_command_lists();
         let by_color = (0..).map(TargetId);

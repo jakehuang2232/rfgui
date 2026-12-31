@@ -2,6 +2,7 @@
 
 pub mod animation;
 pub mod appearance;
+pub mod backdrop;
 pub mod containers;
 pub mod custom_gpu;
 pub mod drag_drop;
@@ -49,6 +50,7 @@ use crate::rfgui::view::{Element, Text};
 use crate::rfgui_components::use_theme;
 use animation::AnimationPage;
 use appearance::AppearancePage;
+use backdrop::BackdropPage;
 use containers::ContainersPage;
 use custom_gpu::CustomGpuPage;
 use drag_drop::DragDropPage;
@@ -119,6 +121,7 @@ pub fn outline_of(page: Page) -> &'static [&'static str] {
         Page::Sizing => &sizing::OUTLINE,
         Page::Styling => &styling::OUTLINE,
         Page::Appearance => &appearance::OUTLINE,
+        Page::Backdrop => &backdrop::OUTLINE,
         Page::Text => &text::OUTLINE,
         Page::Media => &media::OUTLINE,
         Page::Icons => &icons::OUTLINE,
@@ -264,6 +267,7 @@ fn PageContent(page: Page, animation_on: &Binding<bool>, show_surfaces: &Binding
         Page::Sizing => rsx! { <SizingPage /> },
         Page::Styling => rsx! { <StylingPage /> },
         Page::Appearance => rsx! { <AppearancePage /> },
+        Page::Backdrop => rsx! { <BackdropPage animation_on={animations} /> },
         Page::Text => rsx! { <TextPage /> },
         Page::Media => rsx! { <MediaPage /> },
         Page::Icons => rsx! { <IconsPage animation_on={animations} /> },

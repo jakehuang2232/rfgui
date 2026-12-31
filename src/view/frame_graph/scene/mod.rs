@@ -72,6 +72,8 @@ pub(crate) struct CommandTraits {
     pub draws_gpu_source: bool,
     /// Whether it can draw colors that sRGB does not have.
     pub exceeds_srgb: bool,
+    /// Set for a command that shows what is behind this element.
+    pub backdrop_of: Option<NodeKey>,
 }
 
 struct CommandNode<C> {
@@ -89,6 +91,8 @@ pub(crate) struct Scene<C> {
     gpu_source_draws: usize,
     /// How many commands can draw colors that sRGB does not have.
     wide_draws: usize,
+    /// How many commands show what is behind an element.
+    backdrops: usize,
 }
 
 impl<C> Default for Scene<C> {
@@ -103,6 +107,7 @@ impl<C> Default for Scene<C> {
             deltas: Vec::new(),
             gpu_source_draws: 0,
             wide_draws: 0,
+            backdrops: 0,
         }
     }
 }
@@ -152,6 +157,11 @@ impl<C> Scene<C> {
     /// have.
     pub(crate) fn exceeds_srgb(&self) -> bool {
         self.wide_draws > 0
+    }
+
+    /// Whether a command, shown or not, shows what is behind an element.
+    pub(crate) fn has_backdrops(&self) -> bool {
+        self.backdrops > 0
     }
 
     /// The root included.
@@ -280,11 +290,13 @@ impl<C> Scene<C> {
     fn count(&mut self, traits: &CommandTraits) {
         self.gpu_source_draws += usize::from(traits.draws_gpu_source);
         self.wide_draws += usize::from(traits.exceeds_srgb);
+        self.backdrops += usize::from(traits.backdrop_of.is_some());
     }
 
     fn discount(&mut self, traits: &CommandTraits) {
         self.gpu_source_draws -= usize::from(traits.draws_gpu_source);
         self.wide_draws -= usize::from(traits.exceeds_srgb);
+        self.backdrops -= usize::from(traits.backdrop_of.is_some());
     }
 
     pub(crate) fn regroup(&mut self, id: SegmentId, new: GroupRefs) -> Result<(), SceneError> {

@@ -11,6 +11,7 @@ fn command(params: u32) -> Command<u32> {
             retargetable: true,
             draws_gpu_source: false,
             exceeds_srgb: false,
+            backdrop_of: None,
         },
         content: ContentVersion::default(),
         params,

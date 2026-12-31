@@ -5,16 +5,17 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
+use super::backdrop::Backdrops;
 use super::composite_layer::CompositeLayers;
 use super::held_texts::HeldTexts;
-use super::rect::Rects;
+use super::rect::{Rects, mask_change};
 use super::text::Texts;
 use super::texture_composite::{TextureComposites, samples};
 use super::*;
 #[cfg(test)]
 use crate::view::frame_graph::execution_failure_test_support::{Stage, enter};
 use crate::view::frame_graph::frame_graph::panic_message;
-use crate::view::frame_graph::schedule::input::{ListEntry, TargetClear, TargetId};
+use crate::view::frame_graph::schedule::input::{ListEntry, MaskChange, TargetClear, TargetId};
 use crate::view::render_pass::draw_rect_pass::{DrawRectPass, RunRect};
 use crate::view::render_pass::texture_composite_pass::{PreparedComposite, TextureCompositePass};
 
@@ -33,6 +34,7 @@ pub(crate) struct CommandList {
     texts: Vec<DrawText>,
     composites: Vec<TextureCompositePass>,
     layers: Vec<DrawCompositeLayer>,
+    backdrops: Vec<DrawBackdrop>,
     next_opaque_depth_order: u32,
     /// Opaque rectangles came or went without the later ones moving up.
     is_misnumbered: bool,
@@ -75,6 +77,7 @@ enum Kind {
     Text,
     TextureComposite,
     CompositeLayer,
+    Backdrop,
 }
 
 /// Of parameters, in the array of their kind.
@@ -107,6 +110,7 @@ enum PreparedCommands {
     Texts(<Texts as RenderCommandKind>::Prepared),
     TextureComposites(<TextureComposites as RenderCommandKind>::Prepared),
     CompositeLayers(<CompositeLayers as RenderCommandKind>::Prepared),
+    Backdrops(<Backdrops as RenderCommandKind>::Prepared),
 }
 
 /// Evaluates `$body` with `$Kind` bound to the kind's implementation and
@@ -134,6 +138,11 @@ macro_rules! with_kind {
                 let $params = &$list.layers;
                 $body
             }
+            Kind::Backdrop => {
+                type $Kind = Backdrops;
+                let $params = &$list.backdrops;
+                $body
+            }
         }
     };
 }
@@ -149,6 +158,7 @@ impl CommandList {
             texts: Vec::new(),
             composites: Vec::new(),
             layers: Vec::new(),
+            backdrops: Vec::new(),
             next_opaque_depth_order: 0,
             is_misnumbered: false,
             is_whole: true,
@@ -177,6 +187,7 @@ impl CommandList {
         self.texts.clear();
         self.composites.clear();
         self.layers.clear();
+        self.backdrops.clear();
         self.next_opaque_depth_order = 0;
         self.is_misnumbered = false;
         self.is_whole = true;
@@ -198,6 +209,7 @@ impl CommandList {
         trim(&mut self.texts);
         trim(&mut self.composites);
         trim(&mut self.layers);
+        trim(&mut self.backdrops);
     }
 
     /// Has the commands drawn from now on replace those at `positions`.
@@ -255,7 +267,8 @@ impl CommandList {
         }
         let mut rect = rect.into_run_rect();
         rect.inherit_stencil_clip_if_needed();
-        if Rects::access(&self.rects[index]) != Rects::access(&rect) {
+        let seen = |rect: &RunRect| (Rects::access(rect), mask_change(rect));
+        if seen(&self.rects[index]) != seen(&rect) {
             self.entries.take();
         }
         self.rects[index] = rect;
@@ -274,6 +287,11 @@ impl CommandList {
     pub(crate) fn draw_layer(&mut self, layer: DrawCompositeLayer) {
         let place = self.place(Kind::CompositeLayer);
         put(&mut self.layers, place, layer);
+    }
+
+    pub(crate) fn draw_backdrop(&mut self, backdrop: DrawBackdrop) {
+        let place = self.place(Kind::Backdrop);
+        put(&mut self.backdrops, place, backdrop);
     }
 
     /// Where the parameters of the next command go. Unless it replaces one, a
@@ -315,17 +333,24 @@ impl CommandList {
     }
 
     /// For a command that uses nothing but its target, the access it needs to
-    /// depth and stencil. The scheduler can do without the rest of what
+    /// depth and stencil, and what it does to masks. The scheduler can do without the rest of what
     /// [`Self::describe`] returns.
     pub(crate) fn plain_access(
         &self,
         position: usize,
-    ) -> Option<(TextureAspectState, TextureAspectState)> {
+    ) -> Option<(TextureAspectState, TextureAspectState, Option<MaskChange>)> {
         let Command { kind, index } = self.commands[position];
         match kind {
-            Kind::Rect => Some(Rects::access(&self.rects[index])),
-            Kind::Text => Some(Texts::access(&self.texts[index])),
-            Kind::TextureComposite | Kind::CompositeLayer => None,
+            Kind::Rect => {
+                let rect = &self.rects[index];
+                let (depth, stencil) = Rects::access(rect);
+                Some((depth, stencil, mask_change(rect)))
+            }
+            Kind::Text => {
+                let (depth, stencil) = Texts::access(&self.texts[index]);
+                Some((depth, stencil, None))
+            }
+            Kind::TextureComposite | Kind::CompositeLayer | Kind::Backdrop => None,
         }
     }
 
@@ -345,6 +370,7 @@ impl CommandList {
             Kind::Rect | Kind::Text => [None, None],
             Kind::TextureComposite => samples(&self.composites[index]),
             Kind::CompositeLayer => [self.layers[index].input.layer.handle(), None],
+            Kind::Backdrop => self.backdrops[index].samples(),
         };
         sampled.into_iter().flatten()
     }
@@ -498,6 +524,11 @@ impl CommandList {
                     Kind::CompositeLayer => PreparedCommands::CompositeLayers(
                         CompositeLayers::prepare(&self.layers[range.clone()], target, ctx),
                     ),
+                    Kind::Backdrop => PreparedCommands::Backdrops(Backdrops::prepare(
+                        &self.backdrops[range.clone()],
+                        target,
+                        ctx,
+                    )),
                 }
             }));
             match prepared {
@@ -544,6 +575,16 @@ impl CommandList {
                         }
                     }
                 }
+                PreparedCommands::Backdrops(prepared) => {
+                    let backdrops = self.backdrops[params].iter();
+                    for (index, backdrop) in backdrops.enumerate() {
+                        if backdrop.samples().into_iter().flatten().any(&is_missing) {
+                            prepared.leave_out(index);
+                            report_left_out(viewport, Backdrops::NAME, REASON);
+                            any = true;
+                        }
+                    }
+                }
             }
         }
         any
@@ -564,6 +605,7 @@ impl CommandList {
                 PreparedCommands::Texts(_) => Texts::NAME,
                 PreparedCommands::TextureComposites(_) => TextureComposites::NAME,
                 PreparedCommands::CompositeLayers(_) => CompositeLayers::NAME,
+                PreparedCommands::Backdrops(_) => Backdrops::NAME,
             };
             let complete = catch_unwind(AssertUnwindSafe(|| {
                 #[cfg(test)]
@@ -580,6 +622,9 @@ impl CommandList {
                     }
                     PreparedCommands::CompositeLayers(prepared) => {
                         CompositeLayers::execute(&self.layers[params], prepared, target, ctx)
+                    }
+                    PreparedCommands::Backdrops(prepared) => {
+                        Backdrops::execute(&self.backdrops[params], prepared, target, ctx)
                     }
                 }
             }));

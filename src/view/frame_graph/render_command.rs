@@ -6,6 +6,7 @@
 //! The kinds share their geometry, pipelines and recording with the graphics
 //! passes that draw the same things.
 
+mod backdrop;
 mod composite_layer;
 mod held_texts;
 mod list;
@@ -27,6 +28,7 @@ use crate::view::render_pass::GraphicsCtx;
 use crate::view::render_pass::render_target::DrawTarget;
 use crate::view::viewport::Viewport;
 
+pub(crate) use backdrop::DrawBackdrop;
 pub(crate) use composite_layer::DrawCompositeLayer;
 pub(crate) use list::{CommandList, ListEntries, PreparedRun};
 pub(crate) use text::DrawText;

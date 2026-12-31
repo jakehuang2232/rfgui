@@ -1,6 +1,7 @@
 //! Records what every node draws into the frame graph's scene.
 
 mod artifact;
+mod backdrop;
 pub(crate) mod coverage_walk;
 
 mod focus_ring;
@@ -45,5 +46,6 @@ pub(crate) use tests::scroll_fixtures::{
 
 pub(crate) use artifact::PreparedGpuOp;
 pub(crate) use artifact::{artifact_plan_in_layout_frame, metadata_plan_in_layout_frame};
+pub(crate) use backdrop::{PreparedBackdropIdentity, PreparedBackdropOp};
 
 pub(crate) mod work_profile;

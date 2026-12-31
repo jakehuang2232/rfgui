@@ -168,6 +168,18 @@ fn terms_of(page: Page) -> &'static [&'static str] {
             "box_shadow",
             "opacity",
         ],
+        Page::Backdrop => &[
+            "backdrop",
+            "blur",
+            "frosted glass",
+            "liquid glass",
+            "refraction",
+            "dispersion",
+            "lens",
+            "brightness",
+            "contrast",
+            "saturate",
+        ],
         Page::Text => &[
             "font",
             "font_size",

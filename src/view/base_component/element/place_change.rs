@@ -15,6 +15,8 @@ pub(super) struct PlaceWitness {
     inputs: PlacedPaintInputs,
     /// Of the inline fragments, if there are any.
     fragments: Option<u64>,
+    /// Its lengths can depend on the size of the window.
+    backdrop: Option<Arc<BackdropLook>>,
     #[cfg(test)]
     signature: u64,
     /// Which children render outside the inner clip, when the children are
@@ -137,6 +139,7 @@ impl Element {
                 self.hash_paint_fragments(&mut hasher);
                 hasher.finish()
             }),
+            backdrop: self.features.backdrop.clone(),
             #[cfg(test)]
             signature: self.retained_paint_signature(),
             pinned: child_clip.is_some() || self.scroll_direction != ScrollDirection::None,
@@ -170,6 +173,7 @@ impl Element {
             && after.movable
             && before.inputs == after.inputs
             && before.fragments == after.fragments
+            && before.backdrop == after.backdrop
             && before.child_clip == after.child_clip
             && !(moved && (before.pinned || after.pinned))
         {

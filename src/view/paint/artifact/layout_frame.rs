@@ -81,6 +81,15 @@ impl PreparedDrawRectIdentity {
     }
 }
 
+impl PreparedBackdropIdentity {
+    fn translated(&self, point: &impl PointTranslation) -> Option<Self> {
+        Some(Self {
+            position_bits: point(self.position_bits)?,
+            ..self.clone()
+        })
+    }
+}
+
 impl PreparedShadowIdentity {
     fn translated(&self, point: &impl PointTranslation) -> Option<Self> {
         let mut translated = self.clone();
@@ -219,6 +228,9 @@ impl PaintPayloadIdentity {
                 Self::PreparedTexts(translated_all(texts, |text| text.translated(point))?)
             }
             Self::PreparedRects(decoration) => Self::PreparedRects(rects(decoration)?),
+            Self::Backdrops(backdrops) => {
+                Self::Backdrops(translated_all(backdrops, |it| it.translated(point))?)
+            }
             Self::TextSelection(selection) => Self::TextSelection(TextSelectionPayloadIdentity {
                 rects: rects(&selection.rects)?,
                 ..selection.clone()

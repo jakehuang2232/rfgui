@@ -594,6 +594,51 @@ impl Element {
         )
     }
 
+    /// Nothing where the background covers it.
+    pub(super) fn backdrop_paint_ops(&self) -> Vec<crate::view::paint::PreparedBackdropOp> {
+        let Some(look) = &self.features.backdrop else {
+            return Vec::new();
+        };
+        let border = &self.border_widths;
+        // A gradient is drawn instead of the color.
+        let is_covered = self.computed_style.background_image.is_none()
+            && self.drawn_background_color().to_rgba_f32()[3] >= 1.0
+            && [border.left, border.right, border.top, border.bottom] == [0.0; 4];
+        if !self.layout_state.should_render || is_covered {
+            return Vec::new();
+        }
+        let own = [Rect {
+            x: self.layout_state.layout_position.x,
+            y: self.layout_state.layout_position.y,
+            width: self.layout_state.layout_size.width,
+            height: self.layout_state.layout_size.height,
+        }];
+        let fragments = &self.inline_span.paint_fragments;
+        let rects = if self.is_fragmentable_inline_element() && !fragments.is_empty() {
+            fragments.as_slice()
+        } else {
+            &own
+        };
+        let last = rects.len() - 1;
+        let mut ops = Vec::with_capacity(rects.len());
+        for (index, &rect) in rects.iter().enumerate() {
+            let mut radii = self.border_radii;
+            if index != 0 {
+                (radii.top_left, radii.bottom_left) = (0.0, 0.0);
+            }
+            if index != last {
+                (radii.top_right, radii.bottom_right) = (0.0, 0.0);
+            }
+            let radii = normalize_corner_radii(radii, rect.width, rect.height).to_array();
+            ops.extend(crate::view::paint::PreparedBackdropOp::new(
+                rect,
+                radii,
+                look.clone(),
+            ));
+        }
+        ops
+    }
+
     /// Outer shadows first, then inset ones, each in the order given.
     pub(super) fn prepared_shadow_ops(&self) -> Option<Vec<crate::view::paint::PreparedShadowOp>> {
         if !self.core.should_paint || self.features.box_shadows.is_empty() {
@@ -911,6 +956,7 @@ impl Element {
             box_shadows,
             self.computed_style.box_shadow.clone()
         );
+        self.resolve_backdrop(self.features.backdrop_viewport);
         self.border_widths.left =
             resolve_box_length(self.box_lengths().border_widths.left, 0.0, 0.0);
         self.border_widths.right =

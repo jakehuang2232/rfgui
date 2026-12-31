@@ -142,6 +142,32 @@ fn a_translation_around_one_target_is_drawn_directly() {
 }
 
 #[test]
+fn an_element_sees_past_its_own_groups_and_no_others() {
+    let sections = |shell: Option<Style>, inner: Style| {
+        let mut world = World::default();
+        let shell = shell.map(|shell| world.element(None, shell));
+        let glass = world.element(shell, inner);
+        let command = world.paint(glass, "glass", HERE);
+        world.change(command, |traits| {
+            traits.backdrop_of = Some(glass);
+            traits.absorbs = EffectSet::RECT_CLIP;
+        });
+        let sections = world.isolation(&VIEW).sections;
+        let sections = sections.iter().map(|it| (it.decision, it.looks_behind));
+        sections.collect::<Vec<_>>()
+    };
+    let shell = moved_by(5.0, 0.0);
+    let fades = (Decision::Isolate(IsolateReason::NotAbsorbed), true);
+    let hides = (Decision::Isolate(IsolateReason::HidesBehind), false);
+    assert_eq!(sections(Some(shell), faded(0.5)), [hides, fades]);
+    let both = Style {
+        opacity: faded(0.5).opacity,
+        ..shell
+    };
+    assert_eq!(sections(None, both), [(Decision::Direct, true), fades]);
+}
+
+#[test]
 fn content_no_ancestor_clips_leaves_the_group_that_is_clipped() {
     let sections = |clip_contents| {
         let mut world = World::default();

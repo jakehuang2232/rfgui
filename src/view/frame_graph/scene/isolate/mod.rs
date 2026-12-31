@@ -82,6 +82,9 @@ pub(crate) struct Section {
     pub masks: Masks,
     pub items: Vec<SectionItem>,
     pub decision: Decision,
+    /// The group's owner shows in here what is behind itself. It sees past
+    /// its own groups, and not past any other.
+    pub looks_behind: bool,
 }
 
 /// Names the same section in every frame, as long as the ones before it of
@@ -151,6 +154,8 @@ pub(crate) enum Decision {
 pub(crate) enum IsolateReason {
     /// Something in the section cannot apply the effect by itself.
     NotAbsorbed,
+    /// Something in the section must not see past it.
+    HidesBehind,
     /// Not proven that nothing in the section overlaps.
     MayOverlap,
     /// See [`policy`].

@@ -18,7 +18,7 @@ use super::attachments::PassAttachments;
 use super::command::SideEffects;
 use super::declare::{Access, Declaration, DeclaredItem, ItemWork};
 use super::error::ScheduleError;
-use super::input::{InputIndex, ItemSource, ResourceId, Unit};
+use super::input::{Aspects, InputIndex, ItemSource, ResourceId, Unit};
 use super::outline::PassTraits;
 use super::summary::Drawing;
 use crate::view::frame_graph::frame_graph::PassKind;
@@ -36,6 +36,9 @@ pub(crate) struct LogicalPass {
     pub kind: PassKind,
     pub uses: Vec<ResourceUse>,
     pub attachments: Option<PassAttachments>,
+    /// Contents of its target that it loads but does not need. A render pass
+    /// that begins with it can clear them instead.
+    pub unneeded: Aspects,
     pub traits: PassTraits,
 }
 
@@ -174,11 +177,13 @@ impl Cutter<'_> {
             }
             None => {
                 let attachments = self.attachments(item, accesses)?;
-                let (entries, kind) = match item.work {
-                    ItemWork::Drawing { drawing, .. } => {
-                        (vec![drawing.entries.clone()], PassKind::Graphics)
-                    }
-                    ItemWork::Own(pass) => (Vec::new(), pass.work.kind),
+                let (entries, kind, unneeded) = match item.work {
+                    ItemWork::Drawing { drawing, .. } => (
+                        vec![drawing.entries.clone()],
+                        PassKind::Graphics,
+                        drawing.unneeded,
+                    ),
+                    ItemWork::Own(pass) => (Vec::new(), pass.work.kind, Aspects::empty()),
                 };
                 self.drafts.push(Draft {
                     pass: LogicalPass {
@@ -188,6 +193,7 @@ impl Cutter<'_> {
                         kind,
                         uses: Vec::with_capacity(accesses.len()),
                         attachments,
+                        unneeded,
                         traits: *traits,
                     },
                     last_item: position,

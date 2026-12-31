@@ -175,7 +175,7 @@ impl SceneRecorder {
                     let chunk = frame.chunks.last_mut().expect("commands are in chunks");
                     assert_eq!(
                         command.traits,
-                        command_traits(chunk.bounds, &command.params)
+                        command_traits(chunk.owner, chunk.bounds, &command.params)
                     );
                     chunk.op_range.end += 1;
                     frame.ops.push(command.params.clone());

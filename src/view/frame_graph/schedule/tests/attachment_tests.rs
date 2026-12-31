@@ -70,12 +70,13 @@ fn contents_are_stored_only_for_later_readers() {
         (Some(1), Some(2))
     );
     assert_eq!(versions(&schedule.plan.passes[2], depth), (Some(2), None));
-    assert_eq!(stores(ops_of(&schedule, 0)), [STORE, STORE, STORE]);
-    assert_eq!(stores(ops_of(&schedule, 1)), [STORE, STORE, STORE]);
+    // Nothing needs the depth, or a stencil that nothing has written to.
+    assert_eq!(stores(ops_of(&schedule, 0)), [STORE, DISCARD, DISCARD]);
+    assert_eq!(stores(ops_of(&schedule, 1)), [STORE, DISCARD, STORE]);
     assert_eq!(stores(ops_of(&schedule, 2)), [STORE, DISCARD, DISCARD]);
 
     let (schedule, _) = schedule_with(false);
-    assert_eq!(stores(ops_of(&schedule, 1)), [STORE, STORE, STORE]);
+    assert_eq!(stores(ops_of(&schedule, 1)), [STORE, DISCARD, STORE]);
     assert_eq!(stores(ops_of(&schedule, 2)), [DISCARD, DISCARD, DISCARD]);
 }
 
@@ -105,6 +106,58 @@ fn a_depth_stencil_is_scratch_while_one_render_pass_of_a_target_has_it_alone() {
         FREE,
         Some(|_, depth| compute(3).reads(depth, ResourceUsage::SampledRead))
     ));
+}
+
+/// The first two entries are drawn, then `work`, and then the last ones.
+fn schedule_split_by(work: Work, entries: [ListEntry; 4]) -> (Schedule, ResourceId) {
+    let mut scene = Scene::new();
+    let color = scene.transient(color_desc());
+    let depth = scene.transient(depth_stencil_desc());
+    let mut entries = entries.to_vec();
+    let barrier = work.with_permits(Permits::empty()).requested();
+    entries.insert(2, ListEntry::Command(Box::new(barrier)));
+    scene.target(ROOT, color, Some(depth), entries);
+    let present = SequenceItem::Pass(present(10, color));
+    scene.sequence(vec![SequenceItem::Target(ROOT), present]);
+    (scene.schedule(), depth)
+}
+
+#[test]
+fn a_split_target_keeps_its_stencil_only_inside_a_mask() {
+    let plain = |stencil, mask| ListEntry::Plain {
+        depth: READ,
+        stencil,
+        mask,
+    };
+    let opens = plain(WRITE, Some(MaskChange::Opens));
+    let closes = plain(WRITE, Some(MaskChange::Closes));
+    let opaque = ListEntry::Plain {
+        depth: WRITE,
+        stencil: READ,
+        mask: None,
+    };
+    let split = |entries| {
+        let (schedule, depth) = schedule_split_by(compute(9), entries);
+        assert_eq!(steps(&schedule), [[0], [1], [2], [3]]);
+        let ops = [0, 2].map(|pass| ops_of(&schedule, pass).clone());
+        assert_eq!(stores(&ops[0])[1], DISCARD, "the depth");
+        let values = &schedule.clear_values[2];
+        assert_eq!((values.depth, values.stencil), (1.0, 0));
+        let spans = &schedule.plan.resource_spans;
+        let is_scratch = spans
+            .iter()
+            .any(|span| span.resource == depth && span.is_scratch);
+        (stores(&ops[0])[2], is_scratch)
+    };
+    let outside = [
+        opens.clone(),
+        closes.clone(),
+        opaque.clone(),
+        opaque.clone(),
+    ];
+    assert_eq!(split(outside), (DISCARD, true));
+    let inside = [opaque, opens, plain(READ, None), closes];
+    assert_eq!(split(inside), (STORE, false));
 }
 
 #[test]

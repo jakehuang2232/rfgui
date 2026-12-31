@@ -1,7 +1,9 @@
 //! What reaches a screen that shows more colors than sRGB has.
 use super::*;
 use crate::platform::Screen;
-use crate::style::{Border, BoxShadow, Gradient, OklchColor, Opacity, Position, SideOrCorner};
+use crate::style::{
+    Backdrop, Border, BoxShadow, Gradient, OklchColor, Opacity, Position, SideOrCorner,
+};
 use crate::view::TextArea;
 use crate::view::gpu_paint::{GpuPaintProgram, GpuPaintSource, GpuPaintSourceId};
 use std::sync::Arc;
@@ -418,6 +420,7 @@ fn what_is_brighter_than_white_is_fitted_to_the_screen() {
     shows(&mut view, [3., 0.25]);
 }
 
+/// One in a group that is kept, and one behind a glass whose picture is.
 #[test]
 #[ignore = "requires native hardware graphics adapter"]
 fn what_is_kept_follows_the_brightness_of_the_screen() {
@@ -435,11 +438,23 @@ fn what_is_kept_follows_the_brightness_of_the_screen() {
     let next_red = Rc::clone(&red);
     let mut view = open(move || {
         let (width, height) = (Length::px(50.), Length::px(50.));
+        let bright = |opacity: f32, backdrop: Vec<Backdrop>| {
+            rsx! {
+                <Element style={{ width: width, height: height, opacity: Opacity::new(opacity) }}>
+                    <Image source={source.clone()} style={{ width: width, height: height }} />
+                    <Element style={{
+                        position: Position::absolute(),
+                        width: width,
+                        height: height,
+                        backdrop: backdrop,
+                    }} />
+                </Element>
+            }
+        };
         rsx! {
             <Element style={{ layout: Layout::flow().row(), width: Length::px(100.) }}>
-                <Element style={{ width: width, height: height, opacity: Opacity::new(0.5) }}>
-                    <Image source={source.clone()} style={{ width: width, height: height }} />
-                </Element>
+                {bright(0.5, Vec::new())}
+                {bright(1., vec![Backdrop::blur(Length::px(1.))])}
                 <Element style={{
                     position: Position::absolute(),
                     width: Length::px(3.),
@@ -460,8 +475,10 @@ fn what_is_kept_follows_the_brightness_of_the_screen() {
         }));
         view.draw_picture().unwrap();
         let shown = extended_pixels(&view);
-        let faded = shown[25 * 100 + 25][1];
-        assert!((faded - limit.min(4.) * 0.5).abs() < 0.01, "{faded} at {limit}");
+        let [faded, blurred] = [25, 75].map(|x| shown[25 * 100 + x][1]);
+        let most = limit.min(4.);
+        assert!((faded - most * 0.5).abs() < 0.01, "{faded} at {limit}");
+        assert!((blurred - most).abs() < 0.01, "{blurred} at {limit}");
     }
 }
 

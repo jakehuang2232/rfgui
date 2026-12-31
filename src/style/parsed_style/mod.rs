@@ -2,6 +2,7 @@
 
 //! Typed parsed-style declarations accepted by RSX and style construction APIs.
 
+use crate::style::backdrop::Backdrop;
 use crate::style::background::Background;
 use crate::style::color::{Color, ColorLike, IntoColor, OklchColor, StyleColor};
 use crate::style::gradient::Gradient;
@@ -62,6 +63,7 @@ pub(crate) enum PropertyId {
     BorderLeftColor,
     Opacity,
     BoxShadow,
+    Backdrop,
     Transform,
     TransformOrigin,
     BackfaceVisibility,
@@ -92,6 +94,7 @@ pub enum TransitionProperty {
     BackgroundColor,
     Color,
     BoxShadow,
+    Backdrop,
     Transform,
     TransformOrigin,
 }
@@ -2721,6 +2724,7 @@ pub(crate) enum ParsedValue {
     TextWrap(TextWrap),
     Opacity(Opacity),
     BoxShadow(Vec<BoxShadow>),
+    Backdrop(Vec<Backdrop>),
     Transform(Transform),
     TransformOrigin(TransformOrigin),
     BackfaceVisibility(BackfaceVisibility),

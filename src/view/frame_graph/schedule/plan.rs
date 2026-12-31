@@ -7,7 +7,9 @@ use super::attachment_ops::attachment_ops;
 use super::constraints::Constraints;
 use super::cut::LogicalPass;
 use super::error::ScheduleError;
-use super::order::{Compatibility, ExecuteStep, ResourceSpan, merge, resource_spans, sort};
+use super::order::{
+    Compatibility, ExecuteStep, ResourceSpan, forget_unneeded, merge, resource_spans, sort,
+};
 use super::rewrite::SurfaceForwarding;
 use super::structure::Structure;
 
@@ -53,13 +55,14 @@ impl FinalPlan {
         let compatibility = Compatibility::of(&passes, live);
         let sorted = sort(constraints, &compatibility)?;
         let pass_ops = attachment_ops(structure, &passes, &sorted.order);
-        let steps = merge(
+        let mut steps = merge(
             &passes,
             &sorted.order,
             constraints,
             &compatibility,
             &pass_ops,
         );
+        forget_unneeded(&passes, &mut steps);
         Ok(Self {
             resource_spans: resource_spans(&passes, &steps),
             passes,

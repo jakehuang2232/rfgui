@@ -2108,7 +2108,7 @@ fn first_text_color_bits(artifact: &RecordedFrame) -> [u32; 4] {
                 .fragments
                 .first()
                 .map(|fragment| fragment.color.map(f32::to_bits)),
-            PaintOp::DrawRect(_) => None,
+            PaintOp::Backdrop(_) | PaintOp::DrawRect(_) => None,
             PaintOp::PreparedInlineIfcDecoration(_)
             | PaintOp::PreparedShadow(_)
             | PaintOp::PreparedImage(_)

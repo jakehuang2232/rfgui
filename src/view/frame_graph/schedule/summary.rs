@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use super::command::{CommandTarget, Permits};
 use super::declare::DroppedPermits;
-use super::input::{Aspects, ListEntry, TargetClear, Work};
+use super::input::{Aspects, ListEntry, MaskChange, TargetClear, Work};
 use super::outline::{OwnPass, PassTraits, WorkOutline};
 use crate::view::frame_graph::frame_graph::{PassKind, TextureAspectState};
 
@@ -44,28 +44,87 @@ pub(crate) struct Drawing {
     pub(super) dropped_permits: Vec<DroppedPermits>,
     /// The first entry, if it is a command that is not plain. All others are.
     pub(super) first: Option<WorkOutline>,
+    /// What earlier entries left there makes no difference to the run.
+    pub(super) unneeded: Aspects,
 }
 
 impl ListSummary {
     pub(super) fn of(entries: &[ListEntry]) -> Self {
         let mut runs: Vec<Run> = Vec::new();
+        let mut masks = OpenMasks::default();
         for (position, entry) in entries.iter().enumerate() {
+            let before = masks;
+            masks.pass(entry);
             if let Some(Run::Drawing(drawing)) = runs.last_mut()
                 && drawing.extend_with(entry)
             {
                 continue;
             }
-            runs.push(Run::starting_with(position, entry));
+            runs.push(Run::starting_with(position, entry, before));
         }
         Self { runs }
     }
 }
 
+/// The masks open between two entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenMasks {
+    Count(u32),
+    /// Something wrote to the stencil that does not say what.
+    Unknown,
+}
+
+impl Default for OpenMasks {
+    fn default() -> Self {
+        Self::Count(0)
+    }
+}
+
+impl OpenMasks {
+    pub(super) fn pass(&mut self, entry: &ListEntry) {
+        let (stencil, mask) = match entry {
+            &ListEntry::Plain { stencil, mask, .. } => (stencil, mask),
+            ListEntry::Command(work) | ListEntry::Composite { work, .. } => {
+                match work.desc.resources.target {
+                    CommandTarget::Inherited { stencil, .. } => (stencil, None),
+                    CommandTarget::Own | CommandTarget::Surface => return,
+                }
+            }
+            ListEntry::Clear(clear) => {
+                if clear.stencil.is_some() {
+                    *self = Self::Count(0);
+                }
+                return;
+            }
+        };
+        let Self::Count(count) = self else {
+            return;
+        };
+        match mask {
+            Some(MaskChange::Opens) => *count += 1,
+            // One whose opening was left out closes nothing.
+            Some(MaskChange::Closes) => *count = count.saturating_sub(1),
+            None if stencil == Some(TextureAspectState::Write) => *self = Self::Unknown,
+            None => {}
+        }
+    }
+}
+
 impl Run {
-    pub(super) fn starting_with(position: usize, entry: &ListEntry) -> Self {
+    /// `masks` are those open before the entry.
+    pub(super) fn starting_with(position: usize, entry: &ListEntry, masks: OpenMasks) -> Self {
+        let mut run = Self::of_entry(position, entry);
+        if let Self::Drawing(drawing) = &mut run {
+            let is_empty = masks == OpenMasks::Count(0);
+            drawing.unneeded.set(Aspects::STENCIL, is_empty);
+        }
+        run
+    }
+
+    fn of_entry(position: usize, entry: &ListEntry) -> Self {
         let (work, child) = match entry {
             ListEntry::Clear(clear) => return Self::Drawing(Drawing::clear(position, clear)),
-            &ListEntry::Plain { depth, stencil } => {
+            &ListEntry::Plain { depth, stencil, .. } => {
                 return Self::Drawing(Drawing {
                     depth,
                     stencil,
@@ -84,6 +143,7 @@ impl Run {
                 traits: PassTraits::of(work),
                 dropped_permits: dropped_permits(work).into_iter().collect(),
                 first: (child.is_some() || !is_plain(work)).then(|| WorkOutline::new(work, child)),
+                unneeded: Aspects::DEPTH,
             }),
             CommandTarget::Own | CommandTarget::Surface => Self::Own {
                 entry: position,
@@ -103,6 +163,7 @@ impl Drawing {
             traits: PassTraits::PLAIN,
             dropped_permits: Vec::new(),
             first: None,
+            unneeded: Aspects::DEPTH,
         }
     }
 
@@ -133,7 +194,7 @@ impl Drawing {
     /// another pass.
     fn extend_with(&mut self, entry: &ListEntry) -> bool {
         let work = match entry {
-            &ListEntry::Plain { depth, stencil } => {
+            &ListEntry::Plain { depth, stencil, .. } => {
                 return self.extend(depth, stencil, &PassTraits::PLAIN);
             }
             ListEntry::Command(work) => work,

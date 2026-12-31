@@ -4,7 +4,9 @@
 mod tests;
 
 use super::*;
-use crate::view::frame_graph::render_command::{CommandList, DrawCompositeLayer, DrawText};
+use crate::view::frame_graph::render_command::{
+    CommandList, DrawBackdrop, DrawCompositeLayer, DrawText,
+};
 use crate::view::frame_graph::schedule::input::TargetId;
 use crate::view::frame_graph::schedule::plan::FinalPlan;
 
@@ -204,6 +206,12 @@ impl FrameGraph {
     pub(crate) fn draw_layer(&mut self, target: TargetId, layer: DrawCompositeLayer) {
         if let Some(list) = self.list_mut(target) {
             list.draw_layer(layer);
+        }
+    }
+
+    pub(crate) fn draw_backdrop(&mut self, target: TargetId, backdrop: DrawBackdrop) {
+        if let Some(list) = self.list_mut(target) {
+            list.draw_backdrop(backdrop);
         }
     }
 

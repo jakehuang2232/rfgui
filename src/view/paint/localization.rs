@@ -10,6 +10,7 @@ fn translate_nested_scroll_position(position: &mut [f32; 2], delta: [f32; 2]) ->
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArtifactSurfacePaintOpKind {
+    Backdrop,
     DrawRect,
     InlineIfcDecoration,
     Shadow,
@@ -28,6 +29,7 @@ pub(crate) enum ArtifactSurfaceLocalizationError {
 
 fn artifact_surface_paint_op_kind(op: &PaintOp) -> ArtifactSurfacePaintOpKind {
     match op {
+        PaintOp::Backdrop(_) => ArtifactSurfacePaintOpKind::Backdrop,
         PaintOp::DrawRect(_) => ArtifactSurfacePaintOpKind::DrawRect,
         PaintOp::PreparedInlineIfcDecoration(_) => ArtifactSurfacePaintOpKind::InlineIfcDecoration,
         PaintOp::PreparedShadow(_) => ArtifactSurfacePaintOpKind::Shadow,
@@ -78,6 +80,12 @@ pub(crate) fn localize_artifact_surface_op(
     match op {
         PaintOp::PreparedGpu(gpu) => {
             translate_artifact_surface_texture_params(&mut gpu.params, delta, kind)?;
+        }
+        PaintOp::Backdrop(backdrop) => {
+            let bounds = &mut backdrop.bounds;
+            let mut position = [bounds.x, bounds.y];
+            translate_nested_scroll_position(&mut position, delta).ok_or_else(invalid)?;
+            [bounds.x, bounds.y] = position;
         }
         PaintOp::DrawRect(rect) => {
             translate_nested_scroll_position(&mut rect.params.position, delta)

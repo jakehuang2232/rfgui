@@ -467,6 +467,7 @@ impl Cut {
             masks,
             items: Vec::new(),
             decision: Decision::Isolate(IsolateReason::Policy),
+            looks_behind: false,
         });
         self.push(SectionItem::Section(index));
         self.open.push(index);

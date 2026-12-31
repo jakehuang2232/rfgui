@@ -481,6 +481,7 @@ impl Viewport {
         self.frame.gpu_paint_sources.clear();
         self.frame.gpu_paint_pass_resources.clear();
         self.frame.scene_targets = Default::default();
+        self.frame.backdrops = Default::default();
         self.frame.shown_background = None;
         crate::view::render_pass::release_scoped_resources(self.render_resource_scope_id());
         crate::view::render_pass::texture_composite_pass::clear_texture_composite_resources_cache(

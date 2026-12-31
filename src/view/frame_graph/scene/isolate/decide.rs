@@ -45,7 +45,10 @@ pub(super) fn decide<C, P: PropertySource>(
                 policy::fades_directly(section, run, command, &fades_exactly)
             })
         };
-        let decision = if !content.absorbs.contains(needed(section.effect)) {
+        let looks = looks_behind(scene, section, sections, runs, content.absorbs);
+        let decision = if looks == Looks::PastOther {
+            Decision::Isolate(IsolateReason::HidesBehind)
+        } else if !content.absorbs.contains(needed(section.effect)) {
             Decision::Isolate(IsolateReason::NotAbsorbed)
         } else {
             match section.effect {
@@ -59,7 +62,53 @@ pub(super) fn decide<C, P: PropertySource>(
         };
         contents[index] = content;
         sections[index].decision = decision;
+        sections[index].looks_behind = looks == Looks::PastOwn;
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looks {
+    Inside,
+    /// An element looks past the section, which is one of its own.
+    PastOwn,
+    /// An element would, if the section was drawn directly.
+    PastOther,
+}
+
+fn looks_behind<C>(
+    scene: &Scene<C>,
+    section: &Section,
+    sections: &[Section],
+    runs: &[Run],
+    absorbs: EffectSet,
+) -> Looks {
+    let owner = section.key.group.owner();
+    let mut looks = Looks::Inside;
+    for item in &section.items {
+        match *item {
+            SectionItem::Section(inner) => {
+                let inner = &sections[inner];
+                if inner.looks_behind && inner.key.group.owner() != owner {
+                    return Looks::PastOther;
+                }
+                if inner.looks_behind {
+                    looks = Looks::PastOwn;
+                }
+            }
+            // What looks behind moves with no group.
+            SectionItem::Run(_) if absorbs.contains(EffectSet::TRANSLATE) => {}
+            SectionItem::Run(run) => {
+                let mut commands = runs[run].commands.iter();
+                if commands.any(|&id| {
+                    let command = scene.command(id);
+                    command.is_some_and(|command| command.traits.backdrop_of == Some(owner))
+                }) {
+                    looks = Looks::PastOwn;
+                }
+            }
+        }
+    }
+    looks
 }
 
 fn needed(effect: SectionEffect) -> EffectSet {

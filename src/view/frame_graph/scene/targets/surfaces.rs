@@ -57,6 +57,8 @@ pub(super) struct Surface {
     pub items: Vec<Item>,
     pub mapping: Mapping,
     pub opacity: f32,
+    /// As in the section.
+    pub looks_behind: bool,
     pub geometry: Result<Geometry, DeadReason>,
 }
 
@@ -120,6 +122,7 @@ pub(super) fn dissolve(isolation: &Isolation) -> (Vec<Item>, Vec<Surface>) {
                 SectionEffect::Opacity(opacity) => opacity,
                 SectionEffect::Transform { .. } => 1.0,
             },
+            looks_behind: section.looks_behind,
             geometry: Err(DeadReason::Empty),
         });
     }

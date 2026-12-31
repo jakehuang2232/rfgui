@@ -14,6 +14,7 @@ use crate::view::compositor::property_tree::{
 use crate::view::frame_graph::scene::child_clips::ChildClip;
 use crate::view::frame_graph::scene::groups::{GroupRefs, SegmentFrame};
 use crate::view::node_arena::NodeKey;
+use crate::view::paint::{PreparedBackdropIdentity, PreparedBackdropOp};
 use crate::view::render_pass::draw_rect_pass::{
     GradientKindGpu, GradientPaint, RectPassParams, RectRenderMode,
 };
@@ -298,6 +299,7 @@ impl<T> PaintNodePlan<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PaintChunkRole {
+    Backdrop,
     SelfDecoration,
     TextGlyphs,
     ImageContent,
@@ -312,6 +314,7 @@ pub(crate) enum PaintChunkRole {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PaintOp {
+    Backdrop(PreparedBackdropOp),
     DrawRect(DrawRectOp),
     PreparedInlineIfcDecoration(Arc<PreparedInlineIfcDecorationOp>),
     PreparedShadow(PreparedShadowOp),
@@ -1012,6 +1015,7 @@ pub(crate) enum PaintPayloadIdentity {
     ),
     PreparedTexts(Arc<[PreparedTextIdentity]>),
     PreparedRects(Arc<[PreparedDrawRectIdentity]>),
+    Backdrops(Arc<[PreparedBackdropIdentity]>),
     TextSelection(TextSelectionPayloadIdentity),
     InlineIfcDecorations(
         Arc<[PreparedShadowIdentity]>,
@@ -1214,6 +1218,14 @@ impl PaintPayloadIdentity {
             }
 
             Self::None => ops.is_empty().then_some(Self::None),
+            Self::Backdrops(expected) => {
+                let identity = |op: &PaintOp| match op {
+                    PaintOp::Backdrop(op) => Some(op.identity()),
+                    _ => None,
+                };
+                let backdrops = collect_shared(ops.iter().map(identity))?;
+                (backdrops.len() == expected.len()).then_some(Self::Backdrops(backdrops))
+            }
             Self::PreparedRects(expected) => {
                 if ops.len() != expected.len() {
                     return None;

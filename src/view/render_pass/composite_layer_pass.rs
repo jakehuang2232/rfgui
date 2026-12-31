@@ -380,7 +380,7 @@ fn create_resources(
 }
 
 #[derive(Clone, Copy)]
-enum CompositeLayerStencilMode {
+pub(super) enum CompositeLayerStencilMode {
     Disabled,
     Test,
 }
@@ -515,7 +515,9 @@ fn create_debug_pipeline(
     })
 }
 
-fn composite_layer_depth_stencil_state(mode: CompositeLayerStencilMode) -> wgpu::DepthStencilState {
+pub(super) fn composite_layer_depth_stencil_state(
+    mode: CompositeLayerStencilMode,
+) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: wgpu::TextureFormat::Depth24PlusStencil8,
         depth_write_enabled: Some(false),

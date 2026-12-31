@@ -42,6 +42,7 @@ fn EveryKindOfValue() -> RsxNode {
                 .bottom(Some(Length::px(2.0)), None),
             border_radius: BorderRadius::uniform(Length::px(8.0)).top_left(Length::Zero),
             box_shadow: vec![BoxShadow::new().color(Color::rgba(0, 0, 0, 60)).offset_y(2.0).blur(8.0)],
+            // What is behind the element, as for frosted glass: `backdrop`, below.
             opacity: Opacity::new(0.9),
 
             // Text inside inherits these.
@@ -107,6 +108,37 @@ fn Row(title: &str, selected: bool) -> RsxNode {
 `Color::display_p3(1.0, 0.2, 0.1)` is for colors more vivid than `rgb` has, with the numbers design tools give for Display P3. The window shows them in full where the screen can, by itself, and the nearest `rgb` color elsewhere.
 
 `references/components.md` shows how to use colors of your own.
+
+## Frosted glass
+
+`backdrop` changes what is already drawn behind an element: one effect, or a list that applies in order.
+
+```rust
+use rfgui::style::{Backdrop, BorderRadius, Color, Length, Padding};
+use rfgui::ui::{RsxNode, component, rsx};
+use rfgui::view::{Element, Text};
+
+#[component]
+fn Glass(text: &str) -> RsxNode {
+    rsx! {
+        <Element style={{
+            padding: Padding::uniform(Length::px(16.0)),
+            border_radius: BorderRadius::uniform(Length::px(16.0)),
+            backdrop: [Backdrop::blur(Length::px(20.0)), Backdrop::saturate(1.6)],
+            // It shows only through a background that is not opaque.
+            background: Color::rgba(255, 255, 255, 120),
+        }}>
+            <Text>{text}</Text>
+        </Element>
+    }
+}
+```
+
+- `Backdrop::brightness`, `contrast` and `saturate` take a factor, and `1.0` changes nothing.
+- `Backdrop::glass(Glass::new())` bends the picture like thick glass with round edges and puts light on them. `depth` is how far the edge reaches in, `refraction`, `dispersion` and `highlight` are amounts where `1.0` is strong, and `light(Angle::deg(-45.0))` says where the light comes from, clockwise from above. The rest of the list comes before it, wherever it is in the list: add a small `Backdrop::blur` for frosted glass. It shows best over a picture with details, with a large `border_radius`.
+- The element sees what was drawn before it, so it has to come later in the tree or be on top.
+- It sees nothing outside of an ancestor with a `transform` or an `opacity` below 1. To move or fade the glass, put these on the element that has the `backdrop`, not on one around it.
+- `TransitionProperty::Backdrop` animates it, and so do keyframes. Effects at the same place in both lists change bit by bit, and one that only one list has comes or goes. Lists with different effects at the same place, such as a blur and a contrast, change at once. Every frame of it blurs again, so keep it short.
 
 ## States and transitions
 

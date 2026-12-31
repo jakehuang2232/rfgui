@@ -118,7 +118,7 @@ impl SceneRecorder {
         }
         let mut after = None;
         for (index, op) in ops.into_iter().enumerate() {
-            let traits = command_traits(chunk.metadata.bounds, &op);
+            let traits = command_traits(chunk.metadata.owner, chunk.metadata.bounds, &op);
             let old = chunk.commands.get(index).copied();
             let is_same = old
                 .and_then(|id| self.scene.command(id))

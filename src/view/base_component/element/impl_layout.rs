@@ -881,6 +881,10 @@ impl Element {
             moved: moved_cull::current_moved_cull(),
             is_in_transform: false,
         });
+        let viewport = [proposal.viewport_width, proposal.viewport_height];
+        if self.uses_backdrop() && self.features.backdrop_viewport != viewport {
+            self.resolve_backdrop(viewport);
+        }
         let has_visible_self_paint =
             self.has_visible_self_paint(proposal.viewport_width, proposal.viewport_height);
 

@@ -21,6 +21,10 @@ fn paints_differently_only(old: &ElementStyle, new: &ElementStyle) -> bool {
     old.border_color = new.border_color;
     old.border_colors = new.border_colors;
     old.box_shadow.clone_from(&new.box_shadow);
+    // Placement resolves the lengths of a backdrop.
+    if !new.backdrop.iter().any(|step| step.depends_on_viewport()) {
+        old.backdrop.clone_from(&new.backdrop);
+    }
     old.scrollbar_theme = new.scrollbar_theme;
     old.ignore_pointer = new.ignore_pointer;
     old == **new
@@ -827,6 +831,7 @@ impl Element {
             StyleField::BorderBottomColor => StyleValue::Color(computed.border_colors.bottom),
             StyleField::BorderLeftColor => StyleValue::Color(computed.border_colors.left),
             StyleField::BoxShadow => StyleValue::BoxShadow(computed.box_shadow.clone()),
+            StyleField::Backdrop => StyleValue::Backdrop(computed.backdrop.clone()),
             StyleField::Transform => StyleValue::Transform(computed.transform.list.clone()),
             StyleField::TransformOrigin => StyleValue::TransformOrigin(computed.transform.origin),
             StyleField::PaddingTop
@@ -879,6 +884,7 @@ impl Element {
             (StyleField::BoxShadow, StyleValue::BoxShadow(shadows)) => {
                 self.features.box_shadows == *shadows
             }
+            (StyleField::Backdrop, StyleValue::Backdrop(steps)) => self.drawn_backdrop() == steps,
             (StyleField::Transform, StyleValue::Transform(transform)) => {
                 self.drawn_transform().list == *transform
             }
@@ -1068,6 +1074,36 @@ impl Element {
     ) {
         self.write_foreground_color(color);
         self.mark_paint_dirty_with(cx);
+    }
+
+    /// Writes one sampled `backdrop`.
+    pub(crate) fn set_backdrop_sample_with_invalidation(
+        &mut self,
+        steps: &[Backdrop],
+        cx: &mut InvalidationContext<'_>,
+    ) {
+        self.write_backdrop(steps);
+        let viewport = self.features.backdrop_viewport;
+        self.resolve_backdrop(viewport);
+        self.mark_paint_dirty_with(cx);
+        if viewport == [0.0; 2] && steps.iter().any(|step| step.depends_on_viewport()) {
+            // Placement knows the size of the window.
+            self.mark_place_dirty_with(cx);
+        }
+    }
+
+    /// Brings `features.backdrop` up to date with what is drawn and the size
+    /// of the window.
+    fn resolve_backdrop(&mut self, viewport: [f32; 2]) {
+        let steps = self.drawn_backdrop();
+        let look = BackdropLook::of(steps, viewport).map(Arc::new);
+        let viewport = if self.uses_backdrop() {
+            viewport
+        } else {
+            [0.0; 2]
+        };
+        set_rare!(self.features, backdrop, look);
+        set_rare!(self.features, backdrop_viewport, viewport);
     }
 
     pub fn set_box_shadows(&mut self, box_shadows: Vec<BoxShadow>) {
@@ -1717,13 +1753,19 @@ impl Element {
                 if !channels.contains(&field.channel_id()) {
                     continue;
                 }
+                let to = previous.current_value_for(&self.computed_style, field);
+                let mut from = previous.value_for(field);
+                if !from.blends_with(&to) {
+                    // There at once, and what still runs ends.
+                    from = to.clone();
+                }
                 queue_transition_requests(&mut self.transition_requests)
                     .style
                     .push(StyleTrackRequest {
                         target: self.core.id,
                         field,
-                        from: previous.value_for(field),
-                        to: previous.current_value_for(&self.computed_style, field),
+                        from,
+                        to,
                         transition: runtime.clone(),
                     });
             }

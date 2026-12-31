@@ -8,7 +8,7 @@ use super::{
     Transition, TransitionFrame, TransitionHost, TransitionPluginId, elapsed_seconds_from_frame,
     normalized_timeline_progress, retargeted_start,
 };
-use crate::style::{BoxShadow, Color, Interpolate, Length, Transform, TransformOrigin};
+use crate::style::{Backdrop, BoxShadow, Color, Interpolate, Length, Transform, TransformOrigin};
 
 pub const CHANNEL_STYLE_OPACITY: ChannelId = ChannelId(30_001);
 pub const CHANNEL_STYLE_BORDER_RADIUS: ChannelId = ChannelId(30_002);
@@ -30,6 +30,7 @@ pub const CHANNEL_STYLE_BORDER_RIGHT_WIDTH: ChannelId = ChannelId(30_017);
 pub const CHANNEL_STYLE_BORDER_BOTTOM_WIDTH: ChannelId = ChannelId(30_018);
 pub const CHANNEL_STYLE_BORDER_LEFT_WIDTH: ChannelId = ChannelId(30_019);
 pub const CHANNEL_STYLE_GAP: ChannelId = ChannelId(30_020);
+pub const CHANNEL_STYLE_BACKDROP: ChannelId = ChannelId(30_021);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -54,10 +55,11 @@ pub enum StyleField {
     BorderBottomWidth,
     BorderLeftWidth,
     Gap,
+    Backdrop,
 }
 
 impl StyleField {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Opacity,
         Self::BorderRadius,
         Self::BackgroundColor,
@@ -78,6 +80,7 @@ impl StyleField {
         Self::BorderBottomWidth,
         Self::BorderLeftWidth,
         Self::Gap,
+        Self::Backdrop,
     ];
 
     pub fn from_channel_id(channel: ChannelId) -> Option<Self> {
@@ -125,6 +128,7 @@ impl StyleField {
             Self::BorderBottomWidth => CHANNEL_STYLE_BORDER_BOTTOM_WIDTH,
             Self::BorderLeftWidth => CHANNEL_STYLE_BORDER_LEFT_WIDTH,
             Self::Gap => CHANNEL_STYLE_GAP,
+            Self::Backdrop => CHANNEL_STYLE_BACKDROP,
         }
     }
 
@@ -141,6 +145,7 @@ impl StyleField {
             Self::Transform => StyleValue::Transform(Transform::default()),
             Self::TransformOrigin => StyleValue::TransformOrigin(TransformOrigin::center()),
             Self::BoxShadow => StyleValue::BoxShadow(Vec::new()),
+            Self::Backdrop => StyleValue::Backdrop(Vec::new()),
             Self::PaddingTop
             | Self::PaddingRight
             | Self::PaddingBottom
@@ -232,6 +237,12 @@ impl StyleField {
                 }
                 (_, to) => to,
             },
+            Self::Backdrop => match (from, to) {
+                (StyleValue::Backdrop(from), StyleValue::Backdrop(to)) => {
+                    StyleValue::Backdrop(Vec::<Backdrop>::interpolate(&from, &to, t))
+                }
+                (_, to) => to,
+            },
             // A mix of a px and a percent stays a `calc` that layout resolves
             // against the current base, as in CSS. The end returns the target
             // itself, so the finished value equals the computed one.
@@ -302,6 +313,17 @@ pub enum StyleValue {
     },
     BoxShadow(Vec<BoxShadow>),
     Length(Length),
+    Backdrop(Vec<Backdrop>),
+}
+
+impl StyleValue {
+    /// Whether a transition from here to `to` has anything to show on the way.
+    pub(crate) fn blends_with(&self, to: &Self) -> bool {
+        match (self, to) {
+            (Self::Backdrop(from), Self::Backdrop(to)) => Backdrop::blend(from, to, 0.5).is_some(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

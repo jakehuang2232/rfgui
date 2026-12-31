@@ -2,15 +2,17 @@
 
 use crate::style::color;
 use crate::view::base_component::Rect;
-use crate::view::frame_graph::scene::CommandTraits;
+use crate::view::frame_graph::scene::bounds::{Bounds, union};
 use crate::view::frame_graph::scene::isolate::LoneCommand;
 use crate::view::frame_graph::scene::targets::raster::Raster;
+use crate::view::frame_graph::scene::{Command, CommandTraits};
 use crate::view::frame_graph::schedule::command::{EffectSet, Permits};
+use crate::view::node_arena::NodeKey;
 use crate::view::paint::PaintOp;
 use crate::view::render_pass::draw_rect_pass::{RectPassParams, RectRenderMode};
 
-/// `bounds` are those of the chunk the command is in.
-pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
+/// `owner` and `bounds` are those of the chunk the command is in.
+pub(crate) fn command_traits(owner: NodeKey, bounds: Rect, op: &PaintOp) -> CommandTraits {
     let mut permits = Permits::CULL | Permits::MERGE | Permits::ORDER_BY_RESOURCES;
     // The bounds of text are its layout box, and glyphs can reach out of that.
     if matches!(op, PaintOp::PreparedText(_)) {
@@ -28,12 +30,32 @@ pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
         retargetable: true,
         draws_gpu_source: matches!(op, PaintOp::PreparedGpu(_)),
         exceeds_srgb: exceeds_srgb(op),
+        backdrop_of: matches!(op, PaintOp::Backdrop(_)).then_some(owner),
     }
+}
+
+/// Where the command draws at most.
+pub(crate) fn extent(command: &Command<PaintOp>) -> Option<Bounds> {
+    let bounds = command.traits.bounds?;
+    let bounds = [bounds.x, bounds.y, bounds.width, bounds.height];
+    let PaintOp::PreparedText(op) = &command.params else {
+        return Some(bounds);
+    };
+    let glyphs = op.params.fragments.iter().map(|fragment| {
+        let [x, y] = fragment.origin;
+        let [[dx, dy], [width, height]] = fragment.glyph_area();
+        [x + dx, y + dy, width, height]
+    });
+    glyphs
+        .map(Some)
+        .try_fold(bounds, |all, glyphs| union(all, glyphs?))
 }
 
 /// Whether the command can draw colors that sRGB does not have.
 fn exceeds_srgb(op: &PaintOp) -> bool {
     match op {
+        // It shows only what the target has anyway.
+        PaintOp::Backdrop(_) => false,
         PaintOp::DrawRect(op) => op.params.exceeds_srgb(),
         PaintOp::PreparedInlineIfcDecoration(op) => {
             op.fill.exceeds_srgb() || (op.border.as_ref()).is_some_and(RectPassParams::exceeds_srgb)
@@ -85,6 +107,9 @@ fn absorbed_effects(op: &PaintOp) -> EffectSet {
         if clipped { EffectSet::empty() } else { effects }
     };
     match op {
+        // It sees what is around it only up to a group of another element
+        // that moves or fades, so such a group has a target of its own.
+        PaintOp::Backdrop(_) => EffectSet::RECT_CLIP,
         PaintOp::DrawRect(_) | PaintOp::PreparedShadow(_) => moved_and_clipped | EffectSet::OPACITY,
         // The border is drawn over the edge of the fill.
         PaintOp::PreparedInlineIfcDecoration(op) if op.border.is_some() => moved_and_clipped,

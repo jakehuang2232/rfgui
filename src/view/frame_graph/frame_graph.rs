@@ -77,6 +77,8 @@ pub enum PersistentTextureKey {
     ShadowTemplate(crate::view::render_pass::shadow_module::ShadowTemplateKey),
     /// What a target of the scene shows. Its depth and stencil are not kept.
     SceneTarget(u64),
+    /// What is behind an element that has a backdrop.
+    BackdropPicture(u64),
     /// What a GPU paint source produces, by the source's id.
     GpuSource(u64),
 }

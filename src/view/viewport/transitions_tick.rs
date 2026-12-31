@@ -1363,6 +1363,7 @@ fn set_arena_dirty_style_field_by_id(
             | (StyleField::BorderLeftColor, StyleValue::Color(_))
             | (StyleField::BorderRadius, StyleValue::CornerRadii(_))
             | (StyleField::BoxShadow, StyleValue::BoxShadow(_))
+            | (StyleField::Backdrop, StyleValue::Backdrop(_))
             | (StyleField::Transform, StyleValue::Transform(_))
             | (StyleField::Transform, StyleValue::TransformProgress { .. })
             | (StyleField::TransformOrigin, StyleValue::TransformOrigin(_))
@@ -1420,6 +1421,9 @@ fn set_arena_dirty_style_field_by_id(
                 }
                 (StyleField::BoxShadow, StyleValue::BoxShadow(box_shadows)) => {
                     element.set_box_shadows_with_invalidation(box_shadows.clone(), cx);
+                }
+                (StyleField::Backdrop, StyleValue::Backdrop(backdrop)) => {
+                    element.set_backdrop_sample_with_invalidation(backdrop, cx);
                 }
                 (StyleField::Transform, StyleValue::Transform(transform)) => {
                     element.set_transform_value_with_invalidation(transform.clone(), cx);

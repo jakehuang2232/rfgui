@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::changes::{Area, Changes, Extent};
 use super::raster::Raster;
 use super::{Composite, DrawState, Entry, EntryList, Mask, Target, Targets};
 use crate::view::frame_graph::scene::Scene;
@@ -61,6 +62,8 @@ pub(crate) struct Supply<'a, C, I> {
     /// What a command reads this frame. `None` is for a command that never
     /// reads anything, as long as it is the same.
     pub input: &'a dyn Fn(&C) -> Option<I>,
+    /// Asked only if the scene has a backdrop.
+    pub extent: Extent<'a, C>,
     /// Asked once for each target, inner ones first, whether its texture fits
     /// into what may be kept. Targets come with their index.
     pub claim: &'a mut dyn FnMut((usize, &Target)) -> bool,
@@ -86,6 +89,8 @@ struct Record<I> {
     size: [u32; 2],
     scale: f32,
     drawn: Drawn<I>,
+    /// What shows it shows what is behind its element as well.
+    looks_behind: bool,
     /// The texture holds this version.
     is_held: bool,
     /// The open frame draws this version into the texture.
@@ -105,6 +110,10 @@ struct Drawn<I> {
     open: Vec<usize>,
     /// Not all steps are the last frame's.
     has_drifted: bool,
+    /// Where each step draws, if one of them shows what is behind it.
+    areas: Option<Vec<Area>>,
+    /// Kept only along with `areas`.
+    changes: Changes,
 }
 
 /// An [`Entry`] with everything that decides its pixels. Steps are the same
@@ -176,9 +185,9 @@ impl<I: PartialEq> RetainedTargets<I> {
 
         // What a target shows comes before it, so it has its version by then.
         for target in &targets.targets {
-            self.update(scene, target, supply.input);
+            self.update(scene, target, &supply);
         }
-        if self.update_root(scene, view, &targets.root, supply.input) && supply.root_is_kept {
+        if self.update_root(scene, view, &targets.root, &supply) && supply.root_is_kept {
             return (None, released);
         }
         self.is_open = true;
@@ -264,25 +273,41 @@ impl<I: PartialEq> RetainedTargets<I> {
         held.map(|record| record.texture)
     }
 
+    /// How the lists that show what is behind them changed with the last
+    /// plan. The root target has no key.
+    pub(crate) fn take_changes(&mut self) -> FxHashMap<Option<SectionKey>, Changes> {
+        let records = self.records.iter_mut();
+        let targets = records.map(|(key, record)| (Some(*key), &mut record.drawn));
+        let root = self.root.iter_mut().map(|root| (None, &mut root.drawn));
+        let asked = targets
+            .chain(root)
+            .filter(|(_, drawn)| drawn.areas.is_some());
+        asked
+            .map(|(key, drawn)| (key, std::mem::take(&mut drawn.changes)))
+            .collect()
+    }
+
     /// Whether the last submitted frame drew the same.
     fn update_root<C>(
         &mut self,
         scene: &Scene<C>,
         view: &View,
         entries: &EntryList,
-        input: &dyn Fn(&C) -> Option<I>,
+        supply: &Supply<'_, C, I>,
     ) -> bool {
         let (size, scale) = (view.target_size, view.scale);
         let reader = Reader {
             scene,
-            input,
+            input: supply.input,
+            extent: supply.extent,
             records: &self.records,
+            scale,
         };
         let root = self.root.take();
         let root = root.filter(|root| (root.size, root.scale) == (size, scale));
         let (is_held, drawn) = match root {
             Some(mut root) => {
-                let is_same = reader.update(&mut root.drawn, entries, scale);
+                let is_same = reader.update(&mut root.drawn, entries);
                 (root.is_held && is_same, root.drawn)
             }
             None => (false, reader.read(entries)),
@@ -297,18 +322,21 @@ impl<I: PartialEq> RetainedTargets<I> {
         is_held
     }
 
-    fn update<C>(&mut self, scene: &Scene<C>, target: &Target, input: &dyn Fn(&C) -> Option<I>) {
+    fn update<C>(&mut self, scene: &Scene<C>, target: &Target, supply: &Supply<'_, C, I>) {
         let Raster { size, scale, .. } = target.raster;
         // Nothing shows itself, so the others are enough to read from.
         let old = self.records.remove(&target.key);
         let reader = Reader {
             scene,
-            input,
+            input: supply.input,
+            extent: supply.extent,
             records: &self.records,
+            scale,
         };
         let record = match old {
             Some(mut record) if (record.size, record.scale) == (size, scale) => {
-                if !reader.update(&mut record.drawn, &target.entries, scale) {
+                record.looks_behind = target.looks_behind;
+                if !reader.update(&mut record.drawn, &target.entries) {
                     self.last_version += 1;
                     record.version = self.last_version;
                     record.is_held = false;
@@ -328,6 +356,7 @@ impl<I: PartialEq> RetainedTargets<I> {
                     size,
                     scale,
                     drawn,
+                    looks_behind: target.looks_behind,
                     is_held: false,
                     is_drawn: false,
                     is_shown: false,
@@ -342,8 +371,11 @@ impl<I: PartialEq> RetainedTargets<I> {
 struct Reader<'a, C, I> {
     scene: &'a Scene<C>,
     input: &'a dyn Fn(&C) -> Option<I>,
+    extent: Extent<'a, C>,
     /// Of every target the entries show.
     records: &'a FxHashMap<SectionKey, Record<I>>,
+    /// Physical pixels per logical pixel of the target.
+    scale: f32,
 }
 
 impl<C, I: PartialEq> Reader<'_, C, I> {
@@ -351,25 +383,56 @@ impl<C, I: PartialEq> Reader<'_, C, I> {
         let steps = self.steps(list);
         let open = steps.iter().enumerate();
         let open = open.filter_map(|(index, step)| step.is_open().then_some(index));
+        let areas = self.areas(list);
+        let changes = areas.as_ref().map(|_| Changes::everything());
         Drawn {
             open: open.collect(),
             steps,
             entries: Rc::clone(&list.entries),
             has_drifted: false,
+            changes: changes.unwrap_or_default(),
+            areas,
+        }
+    }
+
+    /// Without a backdrop nobody asks for them.
+    fn areas(&self, entries: &[Entry]) -> Option<Vec<Area>> {
+        let shows_behind = |entry| self.shows_behind(entry);
+        let is_asked = self.scene.has_backdrops() && entries.iter().any(shows_behind);
+        is_asked.then(|| entries.iter().map(|entry| self.area(entry)).collect())
+    }
+
+    fn area(&self, entry: &Entry) -> Area {
+        Area::of(entry, self.scene, self.extent, self.scale)
+    }
+
+    fn shows_behind(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Draw(draw) => {
+                let command = self.scene.command(draw.command);
+                command.is_some_and(|command| command.traits.backdrop_of.is_some())
+            }
+            Entry::Composite(composite) => {
+                let shown = self.records.get(&composite.target);
+                shown.is_some_and(|shown| shown.looks_behind)
+            }
+            // A layer has its own picture.
+            Entry::Layer(_) | Entry::PushMask(_) | Entry::PopMask(_) => false,
         }
     }
 
     /// Whether the list draws the same. If it does the old steps stay, so
     /// that small moves do not add up.
-    fn update(&self, drawn: &mut Drawn<I>, list: &EntryList, scale: f32) -> bool {
-        let scale = f64::from(scale);
+    fn update(&self, drawn: &mut Drawn<I>, list: &EntryList) -> bool {
+        let scale = f64::from(self.scale);
+        drawn.changes = Changes::default();
         let places: &[usize] = match &list.change {
             _ if Rc::ptr_eq(&list.entries, &drawn.entries) => &[],
             Some(change) if Rc::ptr_eq(&change.before, &drawn.entries) => &change.places,
             _ => {
                 let new = self.read(list);
                 if !are_same(&drawn.steps, &new.steps, scale) {
-                    *drawn = new;
+                    drawn.replace(new);
                     return false;
                 }
                 drawn.entries = new.entries;
@@ -382,6 +445,7 @@ impl<C, I: PartialEq> Reader<'_, C, I> {
         let mut are_same = true;
         let mut has_new_kinds = false;
         let mut has_drifted = drawn.has_drifted;
+        let has_backdrops = self.scene.has_backdrops();
         let mut read = |index: usize| {
             let (Some(entry), Some(old)) = (list.get(index), drawn.steps.get_mut(index)) else {
                 return;
@@ -390,9 +454,17 @@ impl<C, I: PartialEq> Reader<'_, C, I> {
             has_new_kinds |= new.is_open() != old.is_open();
             if old.is_same(&new, scale) {
                 has_drifted |= *old != new;
-            } else {
-                *old = new;
-                are_same = false;
+                return;
+            }
+            *old = new;
+            are_same = false;
+            match &mut drawn.areas {
+                Some(areas) => {
+                    let area = self.area(entry);
+                    let old = std::mem::replace(&mut areas[index], area);
+                    drawn.changes.replace(index, old, area);
+                }
+                None => has_new_kinds |= has_backdrops && self.shows_behind(entry),
             }
         };
         places.iter().copied().for_each(&mut read);
@@ -405,7 +477,9 @@ impl<C, I: PartialEq> Reader<'_, C, I> {
         drawn.has_drifted = has_drifted;
         // What is drawn again is drawn where everything is now.
         if !are_same && (has_drifted || has_new_kinds) {
-            *drawn = self.read(list);
+            let known = std::mem::take(&mut drawn.changes);
+            drawn.replace(self.read(list));
+            drawn.changes.all.extend(known.all);
         }
         are_same
     }
@@ -440,6 +514,19 @@ impl<C, I: PartialEq> Reader<'_, C, I> {
                 stencil: layer.stencil,
             },
         }
+    }
+}
+
+impl<I: PartialEq> Drawn<I> {
+    /// Goes on from `new`, which draws something else. Also what differs by
+    /// less than can be seen counts as a change, or many of those would add
+    /// up without anybody noticing.
+    fn replace(&mut self, mut new: Self) {
+        if let Some((old, areas)) = self.areas.as_ref().zip(new.areas.as_ref()) {
+            let is_same = |at: usize, new_at: usize| self.steps[at] == new.steps[new_at];
+            new.changes = Changes::between(old, areas, is_same);
+        }
+        *self = new;
     }
 }
 

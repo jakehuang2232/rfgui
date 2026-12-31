@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::attachments::{LoadKind, PassAttachments};
 use super::cut::LogicalPass;
-use super::input::ResourceId;
+use super::input::{Aspects, ResourceId};
 use super::structure::Structure;
 use crate::view::frame_graph::frame_graph::{AttachmentLoadOp, AttachmentStoreOp};
 
@@ -39,6 +39,32 @@ impl DepthStencilOps {
                     && ops.store_op == AttachmentStoreOp::Discard
             })
         })
+    }
+
+    /// Clears those of `aspects` that would be loaded, and returns them.
+    pub(super) fn clear_loaded(&mut self, aspects: Aspects) -> Aspects {
+        let mut cleared = Aspects::empty();
+        for (aspect, ops) in self.aspects_mut() {
+            if aspects.contains(aspect) && ops.load_op == AttachmentLoadOp::Load {
+                ops.load_op = AttachmentLoadOp::Clear(());
+                cleared |= aspect;
+            }
+        }
+        cleared
+    }
+
+    pub(super) fn discard(&mut self, aspects: Aspects) {
+        for (aspect, ops) in self.aspects_mut() {
+            if aspects.contains(aspect) {
+                ops.store_op = AttachmentStoreOp::Discard;
+            }
+        }
+    }
+
+    fn aspects_mut(&mut self) -> impl Iterator<Item = (Aspects, &mut AspectOps)> {
+        let depth = self.depth.as_mut().map(|ops| (Aspects::DEPTH, ops));
+        let stencil = self.stencil.as_mut().map(|ops| (Aspects::STENCIL, ops));
+        depth.into_iter().chain(stencil)
     }
 }
 

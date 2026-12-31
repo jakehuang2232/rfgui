@@ -11,8 +11,8 @@ use crate::view::render_pass::clear_pass::{ClearInput, ClearOutput, ClearParams}
 use crate::view::render_pass::composite_layer_pass::LayerIn;
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
-    GraphicsPassContext as RenderPassContext, render_target_format, render_target_ref,
-    render_target_view,
+    GraphicsPassContext as RenderPassContext, pipeline_key, render_target_format,
+    render_target_ref, render_target_view,
 };
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
 use wgpu::util::DeviceExt;
@@ -89,7 +89,6 @@ struct BlurResources {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
-    pipeline_format: wgpu::TextureFormat,
 }
 
 impl Drop for BlurResources {
@@ -198,12 +197,10 @@ impl GraphicsPass for BlurStagePass {
         with_blur_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport().render_resource_scope_id(),
-                BLUR_RESOURCES,
+                // A frame can blur into targets of several formats.
+                pipeline_key(BLUR_RESOURCES, format, 1),
                 || create_resources(&device, format),
             );
-            if resources.pipeline_format != format {
-                *resources = create_resources(&device, format);
-            }
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("BlurModule Bind Group"),
                 layout: &resources.bind_group_layout,
@@ -428,6 +425,35 @@ pub(crate) fn add_blur_passes(
     true
 }
 
+/// Blurs `source` into `output` through `between`, all of the same size, by
+/// at most 32 of their pixels. Near the edges it reads what is around the
+/// source.
+pub(super) fn add_blur_generators(
+    graph: &mut FrameGraph,
+    blur_radius: f32,
+    source: LayerIn,
+    between: RenderTargetOut,
+    output: RenderTargetOut,
+) {
+    let across = between
+        .handle()
+        .map(LayerIn::with_handle)
+        .unwrap_or_default();
+    for (direction, layer, render_target) in
+        [([1.0, 0.0], source, between), ([0.0, 1.0], across, output)]
+    {
+        graph.add_generator(BlurStagePass::new(
+            BlurStageParams {
+                blur_radius,
+                direction,
+                sigma: (blur_radius * 0.5).max(0.001),
+            },
+            BlurStageInput { layer },
+            BlurStageOutput { render_target },
+        ));
+    }
+}
+
 fn create_resources(device: &wgpu::Device, format: wgpu::TextureFormat) -> BlurResources {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Blur Module Shader"),
@@ -560,7 +586,6 @@ fn create_resources(device: &wgpu::Device, format: wgpu::TextureFormat) -> BlurR
         vertex_buffer,
         index_buffer,
         index_count: indices.len() as u32,
-        pipeline_format: format,
     }
 }
 

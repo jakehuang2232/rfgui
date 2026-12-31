@@ -104,6 +104,8 @@ pub(crate) enum ListEntry {
     Plain {
         depth: Option<TextureAspectState>,
         stencil: Option<TextureAspectState>,
+        /// What the entry writes to the stencil, if it does.
+        mask: Option<MaskChange>,
     },
     Command(Box<Work>),
     /// `work` draws the finished `child` target. The read of the child's
@@ -115,7 +117,17 @@ pub(crate) enum ListEntry {
     Clear(TargetClear),
 }
 
+/// Masks nest. Without one open, the stencil is as empty as after a clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MaskChange {
+    Opens,
+    Closes,
+}
+
 /// A target and what is drawn into it, in drawing order.
+///
+/// Depth only orders what a render pass draws. A later one is in front of all
+/// of that, so it never needs the depth that is there.
 ///
 /// The first use of each attachment clears it unless an entry already did, so
 /// a list never sees what an earlier frame left in a texture. A target reused
