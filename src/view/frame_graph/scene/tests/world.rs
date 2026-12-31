@@ -180,6 +180,7 @@ impl World {
                 absorbs: EffectSet::all(),
                 retargetable: true,
                 draws_gpu_source: false,
+                exceeds_srgb: false,
             },
             content: self.last_content,
             params: name,

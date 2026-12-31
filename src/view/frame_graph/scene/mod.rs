@@ -70,6 +70,8 @@ pub(crate) struct CommandTraits {
     pub retargetable: bool,
     /// Whether it draws the output of a GPU source.
     pub draws_gpu_source: bool,
+    /// Whether it can draw colors that sRGB does not have.
+    pub exceeds_srgb: bool,
 }
 
 struct CommandNode<C> {
@@ -85,6 +87,8 @@ pub(crate) struct Scene<C> {
     deltas: Vec<SceneDelta>,
     /// How many commands draw the output of a GPU source.
     gpu_source_draws: usize,
+    /// How many commands can draw colors that sRGB does not have.
+    wide_draws: usize,
 }
 
 impl<C> Default for Scene<C> {
@@ -98,6 +102,7 @@ impl<C> Default for Scene<C> {
             child_clips: ChildClips::default(),
             deltas: Vec::new(),
             gpu_source_draws: 0,
+            wide_draws: 0,
         }
     }
 }
@@ -143,6 +148,12 @@ impl<C> Scene<C> {
         })
     }
 
+    /// Whether a command, shown or not, can draw colors that sRGB does not
+    /// have.
+    pub(crate) fn exceeds_srgb(&self) -> bool {
+        self.wide_draws > 0
+    }
+
     /// The root included.
     pub(crate) fn segment_count(&self) -> usize {
         self.segments.len()
@@ -162,7 +173,7 @@ impl<C> Scene<C> {
     ) -> Result<CommandId, SceneError> {
         self.check_place(segment, after)?;
         let links = Links::under(segment);
-        self.gpu_source_draws += usize::from(command.traits.draws_gpu_source);
+        self.count(&command.traits);
         let id = self.commands.insert(CommandNode { links, command });
         self.link(OrderItem::Command(id), segment, after);
         self.deltas.push(SceneDelta::InsertCommand {
@@ -253,16 +264,27 @@ impl<C> Scene<C> {
             command: id,
             has_new_traits: node.command.traits != command.traits,
         });
-        self.gpu_source_draws += usize::from(command.traits.draws_gpu_source);
-        self.gpu_source_draws -= usize::from(node.command.traits.draws_gpu_source);
-        node.command = command;
+        let traits = command.traits;
+        let last = std::mem::replace(&mut node.command, command);
+        self.count(&traits);
+        self.discount(&last.traits);
         Ok(())
     }
 
     fn free_command(&mut self, id: CommandId) {
-        let removed = self.commands.remove(id);
-        let draws = removed.is_some_and(|node| node.command.traits.draws_gpu_source);
-        self.gpu_source_draws -= usize::from(draws);
+        if let Some(node) = self.commands.remove(id) {
+            self.discount(&node.command.traits);
+        }
+    }
+
+    fn count(&mut self, traits: &CommandTraits) {
+        self.gpu_source_draws += usize::from(traits.draws_gpu_source);
+        self.wide_draws += usize::from(traits.exceeds_srgb);
+    }
+
+    fn discount(&mut self, traits: &CommandTraits) {
+        self.gpu_source_draws -= usize::from(traits.draws_gpu_source);
+        self.wide_draws -= usize::from(traits.exceeds_srgb);
     }
 
     pub(crate) fn regroup(&mut self, id: SegmentId, new: GroupRefs) -> Result<(), SceneError> {

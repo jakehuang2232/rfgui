@@ -11,6 +11,7 @@ use crate::view::frame_graph::scene::planner::{Properties, ScenePlanner};
 use crate::view::frame_graph::scene::targets::Entry;
 use crate::view::frame_graph::scene::targets::draw::target_texture;
 use crate::view::frame_graph::scene::targets::drawn_lists::DrawnLists;
+use crate::view::frame_graph::scene::targets::formats::{TargetFormats, WideTargets};
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::texture_resource::TextureHandle;
@@ -112,10 +113,13 @@ impl Viewport {
     ) -> Option<TextureHandle> {
         let view = self.scene_view();
         let [width, height] = view.target_size;
-        let format = self.offscreen_format();
+        let targets = self.compositor.scene_frames.planner.targets();
+        let wide = WideTargets::of(self.compositor.scene_frames.recorder.scene(), targets);
+        let formats =
+            TargetFormats::new(self.surface_format(), self.offscreen_format(), None, wide);
         // The viewport's own scale is not declared: a target that does can
         // not be the surface.
-        let desc = TextureDesc::new(width, height, format, wgpu::TextureDimension::D2);
+        let desc = TextureDesc::new(width, height, formats.root, wgpu::TextureDimension::D2);
         let color = graph.declare_texture::<()>(desc).handle()?;
         let root = graph.add_target(color, clear.map(f64::from));
         let is_kept = self.surface_shows_last_scene(clear);
@@ -127,14 +131,14 @@ impl Viewport {
             frames.recorder.scene(),
             frames.planner.targets(),
             &view,
-            (root, format, is_kept),
+            (root, &formats, is_kept),
             KEPT_TARGET_BYTES,
         );
         if let Some(uses) = &uses
             && (self.surface_diagnostics_requested()
                 || cfg!(any(test, feature = "renderer-test-support")))
         {
-            let diagnostics = self.diagnose_targets(graph, &frames, uses);
+            let diagnostics = self.diagnose_targets(graph, &frames, uses, &formats);
             self.record_surface_diagnostics(diagnostics);
         }
         self.compositor.scene_frames = frames;
@@ -157,13 +161,13 @@ impl Viewport {
         graph: &FrameGraph,
         frames: &SceneFrames,
         uses: &[TargetUse],
+        formats: &TargetFormats,
     ) -> Vec<SurfaceDiagnostic> {
-        let format = self.offscreen_format();
         let targets = frames.planner.targets();
         let scene = frames.recorder.scene();
         let mut diagnostics = Vec::new();
         let mut drawn = vec![targets.root.entries.as_slice()];
-        for (target, target_use) in targets.targets.iter().zip(uses) {
+        for (index, (target, target_use)) in targets.targets.iter().zip(uses).enumerate() {
             let (action, texture) = match *target_use {
                 TargetUse::Skip => continue,
                 TargetUse::Draw(Some(texture)) => (DebugSurfaceAction::Reraster, Some(texture)),
@@ -181,7 +185,7 @@ impl Viewport {
                 },
                 action,
                 key: texture.map(Into::into),
-                desc: target_texture(&target.raster, format),
+                desc: target_texture(&target.raster, formats.of(index)),
                 scale_factor: target.raster.scale,
             });
         }

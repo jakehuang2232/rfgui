@@ -80,6 +80,11 @@ impl SampledTextureUpload {
         (self.width, self.height)
     }
 
+    /// Whether it can show colors that sRGB does not have.
+    pub(crate) fn exceeds_srgb(&self) -> bool {
+        self.format != PixelFormat::Srgb && self.colors != ImageColors::Srgb
+    }
+
     pub(crate) fn validate(&self) -> Option<ValidatedUpload> {
         if self.generation == 0 || self.width == 0 || self.height == 0 {
             return None;

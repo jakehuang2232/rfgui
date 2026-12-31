@@ -1,6 +1,7 @@
 //! Draws recordings the way a frame does.
 
 use super::*;
+use crate::view::frame_graph::scene::targets::formats::{TargetFormats, WideTargets};
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::paint::scene_recorder::draw::draw_scene;
 use crate::view::paint::tests::scene_tests::frames::PlannedScene;
@@ -46,7 +47,8 @@ impl SceneRenderer {
             let desc = TextureDesc::new(width, height, FORMAT, wgpu::TextureDimension::D2);
             let color = graph.declare_texture::<()>(desc).handle().unwrap();
             let root = graph.add_target(color, background.map(f64::from));
-            let root = (root, FORMAT, false);
+            let formats = TargetFormats::new(FORMAT, FORMAT, None, WideTargets::default());
+            let root = (root, &formats, false);
             uses = draw_scene(&mut graph, viewport, scene, targets, view, root, budget).unwrap();
             add_present(&mut graph, &RenderTargetOut::with_handle(color))?;
             execute(&mut graph, viewport)?;

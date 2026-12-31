@@ -4,6 +4,7 @@ use crate::view::frame_graph::FrameGraph;
 use crate::view::frame_graph::scene::CommandId;
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::{Brush, SceneCommand, draw};
+use crate::view::frame_graph::scene::targets::formats::{TargetFormats, WideTargets};
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::tests::world::{Style, VIEW, World, faded, moved_by};
 use crate::view::frame_graph::schedule::command::ContentVersion;
@@ -107,7 +108,7 @@ impl Frames {
             (targets, &uses),
             &VIEW,
             root,
-            FORMAT,
+            &TargetFormats::new(FORMAT, FORMAT, None, WideTargets::default()),
             &mut self.drawn,
         );
         let lists = graph.take_command_lists();

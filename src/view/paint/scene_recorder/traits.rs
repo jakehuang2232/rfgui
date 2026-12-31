@@ -26,6 +26,15 @@ pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
         absorbs: absorbed_effects(op),
         retargetable: true,
         draws_gpu_source: matches!(op, PaintOp::PreparedGpu(_)),
+        exceeds_srgb: exceeds_srgb(op),
+    }
+}
+
+/// Whether the command can draw colors that sRGB does not have.
+fn exceeds_srgb(op: &PaintOp) -> bool {
+    match op {
+        PaintOp::PreparedImage(op) => op.upload.exceeds_srgb(),
+        _ => false,
     }
 }
 

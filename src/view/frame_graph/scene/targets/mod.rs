@@ -8,6 +8,7 @@
 
 pub(crate) mod draw;
 pub(crate) mod drawn_lists;
+pub(crate) mod formats;
 mod lists;
 mod projection;
 pub(crate) mod raster;

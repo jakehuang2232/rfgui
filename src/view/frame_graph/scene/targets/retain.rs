@@ -62,10 +62,10 @@ pub(crate) struct Supply<'a, C, I> {
     /// reads anything, as long as it is the same.
     pub input: &'a dyn Fn(&C) -> Option<I>,
     /// Asked once for each target, inner ones first, whether its texture fits
-    /// into what may be kept.
-    pub claim: &'a mut dyn FnMut(&Raster) -> bool,
-    /// Whether the texture still exists as the raster needs it.
-    pub is_resident: &'a dyn Fn(TargetTexture, &Raster) -> bool,
+    /// into what may be kept. Targets come with their index.
+    pub claim: &'a mut dyn FnMut((usize, &Target)) -> bool,
+    /// Whether the texture still exists as the target needs it.
+    pub is_resident: &'a dyn Fn(TargetTexture, (usize, &Target)) -> bool,
     /// Whether the root target still shows the last submitted frame.
     pub root_is_kept: bool,
 }
@@ -184,13 +184,13 @@ impl<I: PartialEq> RetainedTargets<I> {
         self.is_open = true;
 
         let mut planned = Vec::with_capacity(targets.targets.len());
-        for target in &targets.targets {
-            planned.push((target, (supply.claim)(&target.raster)));
+        for target in targets.targets.iter().enumerate() {
+            planned.push((target, (supply.claim)(target)));
         }
         let mut shown = FxHashSet::default();
         add_shown(&targets.root, &mut shown);
         let mut uses = Vec::with_capacity(planned.len());
-        for (target, keep) in planned.into_iter().rev() {
+        for ((index, target), keep) in planned.into_iter().rev() {
             let Some(record) = self.records.get_mut(&target.key) else {
                 uses.push(TargetUse::Skip);
                 continue;
@@ -201,7 +201,7 @@ impl<I: PartialEq> RetainedTargets<I> {
             }
             uses.push(if !record.is_shown {
                 TargetUse::Skip
-            } else if record.is_held && (supply.is_resident)(record.texture, &target.raster) {
+            } else if record.is_held && (supply.is_resident)(record.texture, (index, target)) {
                 TargetUse::Reuse(record.texture)
             } else {
                 record.is_held = false;

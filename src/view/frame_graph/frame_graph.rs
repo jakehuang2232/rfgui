@@ -1765,6 +1765,11 @@ impl<T> ResourceCache<T> {
             .get_or_insert_with(key, create)
     }
 
+    pub(crate) fn scope_values_mut(&mut self, scope: u64) -> impl Iterator<Item = &mut T> {
+        let resources = self.scopes.get_mut(&scope).into_iter();
+        resources.flat_map(|resources| resources.store.values_mut())
+    }
+
     pub(crate) fn clear_scope(&mut self, scope: u64) {
         if let Some(mut resources) = self.scopes.remove(&scope) {
             resources.clear();

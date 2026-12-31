@@ -4,9 +4,10 @@ use crate::view::frame_graph::{
 };
 use crate::view::viewport::Viewport;
 use crate::view::viewport::allocation_errors::CreationErrors;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphicsPassContext {
@@ -223,8 +224,15 @@ pub(crate) struct DrawTarget {
 }
 
 impl DrawTarget {
-    /// Resolves the output of a pass that draws in the viewport's format;
-    /// without a handle that is the surface.
+    /// Tells pipelines apart that `key` names, but that draw into targets of
+    /// another format.
+    pub(crate) fn pipeline_key(&self, key: u64) -> u64 {
+        let mut hasher = FxHasher::default();
+        (key, self.format, self.sample_count).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Resolves the output of a pass; without a handle that is the surface.
     pub(crate) fn of_output(
         handle: Option<TextureHandle>,
         depth_stencil: bool,
@@ -236,7 +244,9 @@ impl DrawTarget {
             meta,
             scale: render_target_raster_scale(ctx, handle)
                 .unwrap_or_else(|| ctx.viewport().scale_factor()),
-            format: ctx.viewport().offscreen_format(),
+            format: handle
+                .and_then(|handle| render_target_format(ctx, handle))
+                .unwrap_or_else(|| ctx.viewport().surface_format()),
             sample_count: handle
                 .and_then(|handle| render_target_sample_count(ctx, handle))
                 .unwrap_or_else(|| ctx.viewport().msaa_sample_count()),

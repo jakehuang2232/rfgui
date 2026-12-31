@@ -5,6 +5,7 @@ use crate::view::frame_graph::render_command::{DrawText, report_left_out};
 use crate::view::frame_graph::scene::Scene;
 use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::{self, Brush, SceneCommand};
+use crate::view::frame_graph::scene::targets::formats::TargetFormats;
 use crate::view::frame_graph::scene::targets::retain::TargetUse;
 use crate::view::frame_graph::scene::view::View;
 use crate::view::frame_graph::schedule::input::TargetId;
@@ -22,7 +23,7 @@ use crate::view::render_pass::texture_composite_pass::{
 use crate::view::sampled_texture::SampledTextureUpload;
 use crate::view::viewport::Viewport;
 
-/// Fills `root`, whose texture has the format `format`, with the planned
+/// Fills `root`, whose texture has the format of `formats`, with the planned
 /// frame, and draws it after every pass added so far. Returns what it does
 /// with each target. The outputs of GPU sources and the targets are kept
 /// between frames as long as they fit into `budget` bytes, in that order.
@@ -36,7 +37,7 @@ pub(crate) fn draw_scene(
     scene: &Scene<PaintOp>,
     targets: &Targets,
     view: &View,
-    (root, format, is_kept): (TargetId, wgpu::TextureFormat, bool),
+    (root, formats, is_kept): (TargetId, &TargetFormats, bool),
     budget: u64,
 ) -> Option<Vec<TargetUse>> {
     let mut left = budget;
@@ -56,14 +57,14 @@ pub(crate) fn draw_scene(
         PaintOp::PreparedGpu(op) => Some(plan.sources.get(&op.source.id.get()).cloned()),
         _ => None,
     };
-    let root_target = (format, is_kept);
+    let root_target = (formats, is_kept);
     let uses = viewport.plan_scene_targets(scene, targets, view, root_target, &mut claim, input)?;
     let reusable = viewport.reusable_gpu_paint_sources(&plan);
     graph.set_gpu_paint_pass_resources(viewport.gpu_paint_pass_resources(&plan, &reusable));
     graph.set_reusable_gpu_paint_sources(reusable);
     graph.set_gpu_paint_source_plan(plan.sources, plan.transient);
     let drawn = viewport.drawn_lists();
-    draw::draw(graph, scene, (targets, &uses), view, root, format, drawn);
+    draw::draw(graph, scene, (targets, &uses), view, root, formats, drawn);
     graph.place_target(root);
     for reason in graph.take_refused_gpu_paint_passes() {
         report_left_out(viewport, "GPU paint", &reason);

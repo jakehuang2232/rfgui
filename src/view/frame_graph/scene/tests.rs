@@ -10,6 +10,7 @@ fn command(params: u32) -> Command<u32> {
             absorbs: EffectSet::empty(),
             retargetable: true,
             draws_gpu_source: false,
+            exceeds_srgb: false,
         },
         content: ContentVersion::default(),
         params,
@@ -168,13 +169,14 @@ fn a_refused_change_does_not_stop_the_next_one() {
     );
 }
 
-/// The count that lets a scene without them skip the walk follows every way
+/// The counts that let a scene without them skip the walk follow every way
 /// a command comes, changes and goes.
 #[test]
-fn gpu_source_commands_are_known_however_they_come_and_go() {
+fn special_commands_are_known_however_they_come_and_go() {
     let drawing = |params| {
         let mut command = command(params);
         command.traits.draws_gpu_source = true;
+        command.traits.exceeds_srgb = true;
         command
     };
     let found = |scene: &Scene<u32>| -> Vec<u32> {
@@ -193,6 +195,8 @@ fn gpu_source_commands_are_known_however_they_come_and_go() {
     assert_eq!(found(&scene), [1, 3]);
     scene.update_content(first, command(4)).unwrap();
     assert_eq!(found(&scene), [3]);
+    assert!(scene.exceeds_srgb());
     scene.remove_segment(segment).unwrap();
     assert_eq!(scene.gpu_source_draws, 0);
+    assert!(!scene.exceeds_srgb());
 }

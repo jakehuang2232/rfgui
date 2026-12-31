@@ -867,7 +867,7 @@ impl RunRect {
     }
 
     /// The cached pipeline and bind group layout for `layout_key` on
-    /// `target`, created when missing or built for another target shape.
+    /// `target`, created when missing.
     #[allow(clippy::too_many_arguments)]
     fn draw_rect_resources(
         &self,
@@ -883,7 +883,7 @@ impl RunRect {
         with_draw_rect_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport.render_resource_scope_id(),
-                layout_key,
+                target.pipeline_key(layout_key),
                 || {
                     create_draw_rect_resources(
                         device,
@@ -897,25 +897,6 @@ impl RunRect {
                     )
                 },
             );
-            if resources.pipeline_format != format
-                || resources.pipeline_sample_count != sample_count
-                || resources.variant != variant
-                || resources.stencil_class != stencil_class
-                || resources.color_write_enabled != self.color_write_enabled
-                || resources.render_mode != self.render_mode
-                || resources.shape != shape
-            {
-                *resources = create_draw_rect_resources(
-                    device,
-                    format,
-                    sample_count,
-                    variant,
-                    stencil_class,
-                    self.color_write_enabled,
-                    self.render_mode,
-                    shape,
-                );
-            }
             (
                 resources.pipeline.clone(),
                 resources.bind_group_layout.clone(),
@@ -1240,13 +1221,6 @@ pub(crate) struct RectInstance {
 pub(crate) struct DrawRectResources {
     pipeline: BackgroundPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
-    pipeline_format: wgpu::TextureFormat,
-    pipeline_sample_count: u32,
-    variant: RectShaderVariant,
-    stencil_class: RectStencilClass,
-    color_write_enabled: bool,
-    render_mode: RectRenderMode,
-    shape: RectShaderShape,
 }
 
 fn create_draw_rect_resources(
@@ -1315,13 +1289,6 @@ fn create_draw_rect_resources(
     DrawRectResources {
         pipeline,
         bind_group_layout,
-        pipeline_format: format,
-        pipeline_sample_count: sample_count,
-        variant,
-        stencil_class,
-        color_write_enabled,
-        render_mode,
-        shape,
     }
 }
 

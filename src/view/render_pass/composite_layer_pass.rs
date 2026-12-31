@@ -60,15 +60,12 @@ pub(crate) struct CompositeVertex {
 }
 
 struct CompositeLayerResources {
-    resource_scope_id: u64,
     pipeline_no_stencil: wgpu::RenderPipeline,
     pipeline_stencil_test: wgpu::RenderPipeline,
     debug_pipeline_no_stencil: wgpu::RenderPipeline,
     debug_pipeline_stencil_test: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    pipeline_format: wgpu::TextureFormat,
-    pipeline_sample_count: u32,
     bind_groups: rustc_hash::FxHashMap<wgpu::TextureView, (wgpu::BindGroup, u64)>,
     frame_epoch: u64,
 }
@@ -183,12 +180,10 @@ pub(crate) fn draw_composite_layer(
     let (format, sample_count) = (target.format, target.sample_count);
     with_composite_layer_resources_cache(|cache| {
         let scope = ctx.viewport().render_resource_scope_id();
-        let resources = cache.get_or_insert_scoped_with(scope, COMPOSITE_LAYER_RESOURCES, || {
-            create_resources(&device, scope, format, sample_count)
+        let key = target.pipeline_key(COMPOSITE_LAYER_RESOURCES);
+        let resources = cache.get_or_insert_scoped_with(scope, key, || {
+            create_resources(&device, format, sample_count)
         });
-        if resources.pipeline_format != format || resources.pipeline_sample_count != sample_count {
-            *resources = create_resources(&device, scope, format, sample_count);
-        }
 
         if prepared.vertices.is_empty() || prepared.indices.is_empty() {
             return true;
@@ -278,7 +273,6 @@ pub(crate) fn draw_composite_layer(
 
 fn create_resources(
     device: &wgpu::Device,
-    resource_scope_id: u64,
     format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> CompositeLayerResources {
@@ -371,15 +365,12 @@ fn create_resources(
     );
 
     CompositeLayerResources {
-        resource_scope_id,
         pipeline_no_stencil,
         pipeline_stencil_test,
         debug_pipeline_no_stencil,
         debug_pipeline_stencil_test,
         bind_group_layout,
         sampler,
-        pipeline_format: format,
-        pipeline_sample_count: sample_count,
         bind_groups: rustc_hash::FxHashMap::default(),
         frame_epoch: 0,
     }
@@ -559,16 +550,12 @@ pub(super) fn release_scope(scope: u64) {
 
 pub(crate) fn begin_composite_layer_resources_frame(scope: u64) {
     with_composite_layer_resources_cache(|cache| {
-        cache.retain(|_, resources| {
-            if resources.resource_scope_id == scope {
-                resources.frame_epoch = resources.frame_epoch.wrapping_add(1);
-                resources.bind_groups.retain(|_, (_, last_used)| {
-                    resources.frame_epoch.wrapping_sub(*last_used)
-                        <= MAX_LAYER_BIND_GROUP_UNUSED_FRAMES
-                });
-            }
-            true
-        });
+        for resources in cache.scope_values_mut(scope) {
+            resources.frame_epoch = resources.frame_epoch.wrapping_add(1);
+            resources.bind_groups.retain(|_, (_, last_used)| {
+                resources.frame_epoch.wrapping_sub(*last_used) <= MAX_LAYER_BIND_GROUP_UNUSED_FRAMES
+            });
+        }
     });
 }
 

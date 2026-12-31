@@ -1,5 +1,6 @@
 use glam::{Mat4, Vec4};
 
+use super::formats::{TargetFormats, WideTargets};
 use super::*;
 use crate::view::compositor::property_tree::{ClipBehavior, ClipNodeId, ClipNodeRole};
 use crate::view::frame_graph::scene::resolve::clip::ClipArea;
@@ -464,4 +465,44 @@ fn a_clip_around_a_transform_shows_what_moves_into_it() {
         .map(|t| t.raster.translation)
         .collect();
     assert_eq!(steps, [[-100.0, 0.0]; 2]);
+}
+
+/// Room for more colors than sRGB has goes to the targets that show some, and
+/// to those that show these.
+#[test]
+fn only_targets_that_show_wide_colors_get_the_extended_format() {
+    use wgpu::TextureFormat::{Rgba8UnormSrgb as USUAL, Rgba16Float as EXTENDED};
+    let mut world = World::default();
+    let outer = world.element(None, faded(0.5));
+    let inner = world.element(Some(outer), faded(0.5));
+    let other = world.element(None, faded(0.5));
+    let bare = world.element(None, Style::default());
+    let out_of_view = world.paint(bare, "out of view", [-900.0, 0.0, 10.0, 10.0]);
+    world.change(out_of_view, |traits| traits.exceeds_srgb = true);
+    let mut shown = None;
+    for (owner, name) in [(outer, "outer"), (inner, "inner"), (other, "other")] {
+        shown = shown.or((owner == inner).then(|| world.paint(owner, "wide", HERE)));
+        world.paint(owner, name, HERE);
+        world.paint(owner, "more", HERE);
+    }
+
+    let formats = |world: &mut World| {
+        let targets = world.targets(&VIEW);
+        assert_eq!(targets.targets.len(), 3);
+        let wide = WideTargets::of(&world.scene, &targets);
+        let root = wide.root;
+        let formats = TargetFormats::new(USUAL, USUAL, Some(EXTENDED), wide);
+        let of = |name: &str| {
+            let shows = |entry: &Entry| match entry {
+                Entry::Draw(draw) => world.scene.command(draw.command).unwrap().params == name,
+                _ => false,
+            };
+            let mut all = targets.targets.iter();
+            formats.of(all.position(|it| it.entries.iter().any(shows)).unwrap())
+        };
+        (root, ["outer", "inner", "other"].map(of))
+    };
+    assert_eq!(formats(&mut world), (false, [USUAL; 3]));
+    world.change(shown.unwrap(), |traits| traits.exceeds_srgb = true);
+    assert_eq!(formats(&mut world), (true, [EXTENDED, EXTENDED, USUAL]));
 }

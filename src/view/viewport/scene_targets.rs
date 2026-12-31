@@ -5,10 +5,10 @@ use rustc_hash::FxHashSet;
 use super::Viewport;
 use crate::view::frame_graph::PersistentTextureKey;
 use crate::view::frame_graph::scene::Scene;
-use crate::view::frame_graph::scene::targets::Targets;
 use crate::view::frame_graph::scene::targets::draw::target_texture;
-use crate::view::frame_graph::scene::targets::raster::Raster;
+use crate::view::frame_graph::scene::targets::formats::TargetFormats;
 use crate::view::frame_graph::scene::targets::retain::{Supply, TargetTexture, TargetUse};
+use crate::view::frame_graph::scene::targets::{Target, Targets};
 use crate::view::frame_graph::scene::view::View;
 use crate::view::gpu_paint::GpuPaintSource;
 use crate::view::raster_cost::texture_desc_payload_bytes;
@@ -23,17 +23,18 @@ impl Viewport {
         scene: &Scene<C>,
         targets: &Targets,
         view: &View,
-        (format, is_root_kept): (wgpu::TextureFormat, bool),
+        (formats, is_root_kept): (&TargetFormats, bool),
         mut claim: impl FnMut(u64) -> bool,
         input: impl Fn(&C) -> Option<Option<GpuPaintSource>>,
     ) -> Option<Vec<TargetUse>> {
-        let desc = |raster: &Raster| target_texture(raster, format);
+        let desc =
+            |(index, target): (usize, &Target)| target_texture(&target.raster, formats.of(index));
         let pool = &self.frame.offscreen_render_target_pool;
         let supply = Supply {
             input: &input,
-            claim: &mut |raster| claim(texture_desc_payload_bytes(&desc(raster)).bytes),
-            is_resident: &|texture, raster| {
-                let desc = desc(raster);
+            claim: &mut |target| claim(texture_desc_payload_bytes(&desc(target)).bytes),
+            is_resident: &|texture, target| {
+                let desc = desc(target);
                 let samples = desc.sample_count().max(1);
                 pool.has_compatible_persistent(texture.into(), &desc, samples)
             },

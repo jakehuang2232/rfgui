@@ -86,8 +86,8 @@ impl Nested {
         let (input, gone) = (self.input, self.gone);
         let supply = Supply {
             input: &|_| Some(input),
-            claim: &mut |raster| {
-                let left = room.checked_sub(raster.size[0] * raster.size[1]);
+            claim: &mut |(_, target)| {
+                let left = room.checked_sub(target.raster.size[0] * target.raster.size[1]);
                 room = left.unwrap_or(room);
                 left.is_some()
             },
