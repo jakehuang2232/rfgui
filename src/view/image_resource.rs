@@ -1,6 +1,9 @@
 use crate::platform::assets::AssetPath;
+use crate::style::color::exceeds_srgb;
+use crate::style::color::highlights::brightness;
 use crate::view::sampled_texture::{ImageAssetId, SampledTextureId};
 use crate::view::{ImageSource, PixelFormat};
+use half::f16;
 use rustc_hash::FxHashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +21,9 @@ pub struct ReadyImage {
     pub height: u32,
     pub pixels: Arc<[u8]>,
     pub format: PixelFormat,
+    /// How many times as bright as white its brightest part is, if it has
+    /// colors that sRGB does not have.
+    pub(crate) peak: Option<f32>,
     pub generation: u64,
 }
 
@@ -36,6 +42,7 @@ enum ImageState {
         height: u32,
         pixels: Arc<[u8]>,
         format: PixelFormat,
+        peak: Option<f32>,
         generation: u64,
     },
     Error {
@@ -333,6 +340,7 @@ fn finish_image(asset_id: ImageAssetId, source: &AssetPath, bytes: Result<Vec<u8
         Ok(image) => ImageState::Ready {
             width: image.width,
             height: image.height,
+            peak: peak(&image.pixels, image.format),
             pixels: image.pixels,
             format: image.format,
             generation: next_generation(),
@@ -389,6 +397,35 @@ pub fn acquire_image_resource(source: &ImageSource) -> ImageHandle {
     }
 }
 
+/// How many times as bright as white the brightest part is, or `None` if sRGB
+/// has all the colors.
+fn peak(pixels: &[u8], format: PixelFormat) -> Option<f32> {
+    match format {
+        PixelFormat::Srgb => return None,
+        PixelFormat::DisplayP3 => return Some(1.0),
+        PixelFormat::LinearSrgbF16 => {}
+    }
+    let read = |[low, high]: [u8; 2]| f16::from_le_bytes([low, high]);
+    // Without its sign, a larger float is a larger integer. Most pictures end
+    // here, after no more than comparing integers.
+    let one = f16::ONE.to_bits();
+    let parts = pixels.as_chunks::<8>().0;
+    let is_within = parts.iter().fold(true, |is_within, pixel| {
+        let [r, g, b, _] = [0, 2, 4, 6].map(|at| u16::from_le_bytes([pixel[at], pixel[at + 1]]));
+        is_within & (r <= one) & (g <= one) & (b <= one)
+    });
+    if is_within {
+        return None;
+    }
+    let (mut peak, mut exceeds) = (1.0_f32, false);
+    for pixel in parts {
+        let [r, g, b, a] = [0, 2, 4, 6].map(|at| read([pixel[at], pixel[at + 1]]).to_f32());
+        exceeds |= exceeds_srgb([r, g, b, a]);
+        peak = peak.max(brightness([r, g, b]));
+    }
+    exceeds.then_some(peak)
+}
+
 fn acquire_pixels(width: u32, height: u32, pixels: &Arc<[u8]>, format: PixelFormat) -> ImageHandle {
     let source_hash = rgba_key(width, height, pixels);
     let source_identity = ImageSourceIdentity::InlineRgba {
@@ -411,6 +448,7 @@ fn acquire_pixels(width: u32, height: u32, pixels: &Arc<[u8]>, format: PixelForm
             height,
             pixels: pixels.clone(),
             format,
+            peak: peak(pixels, format),
             generation: next_generation(),
         },
         tick,
@@ -450,6 +488,7 @@ pub fn snapshot_image(asset_id: ImageAssetId) -> Option<ImageSnapshot> {
             height,
             pixels,
             format,
+            peak,
             generation,
             ..
         } => Some(ImageSnapshot::Ready(ReadyImage {
@@ -458,6 +497,7 @@ pub fn snapshot_image(asset_id: ImageAssetId) -> Option<ImageSnapshot> {
             height: *height,
             pixels: pixels.clone(),
             format: *format,
+            peak: *peak,
             generation: *generation,
         })),
         ImageState::Error { message } => Some(ImageSnapshot::Error(message.clone())),
@@ -482,6 +522,7 @@ pub(crate) fn replace_ready_image_for_test(
         height,
         pixels,
         format: PixelFormat::Srgb,
+        peak: None,
         generation,
     };
     entry.test_state_overridden = true;

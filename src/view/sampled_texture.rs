@@ -1,3 +1,4 @@
+use crate::style::color::highlights::Highlights;
 use crate::view::{ImageColors, ImageSampling, PixelFormat};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -73,6 +74,9 @@ pub(crate) struct SampledTextureUpload {
     pub(crate) pixels: Arc<[u8]>,
     pub(crate) sampling: ImageSampling,
     pub(crate) colors: ImageColors,
+    /// How many times as bright as white its brightest part is, if it has
+    /// colors that sRGB does not have.
+    pub(crate) peak: Option<f32>,
 }
 
 impl SampledTextureUpload {
@@ -82,7 +86,16 @@ impl SampledTextureUpload {
 
     /// Whether it can show colors that sRGB does not have.
     pub(crate) fn exceeds_srgb(&self) -> bool {
-        self.format != PixelFormat::Srgb && self.colors != ImageColors::Srgb
+        self.peak.is_some() && self.colors != ImageColors::Srgb
+    }
+
+    /// What to do for a target that shows nothing brighter than `limit`.
+    pub(crate) fn highlights(&self, limit: f32) -> Option<Highlights> {
+        let limit = match self.colors {
+            ImageColors::Srgb => 1.0,
+            ImageColors::Full => limit,
+        };
+        Highlights::new(self.peak?, limit)
     }
 
     pub(crate) fn validate(&self) -> Option<ValidatedUpload> {

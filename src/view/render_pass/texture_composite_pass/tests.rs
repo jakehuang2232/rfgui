@@ -24,6 +24,7 @@ fn sampled_pass(pixels: Arc<[u8]>) -> TextureCompositePass {
                 pixels,
                 sampling: ImageSampling::Linear,
                 colors: Default::default(),
+                peak: None,
             },
             Default::default(),
             RenderPassContext::default(),

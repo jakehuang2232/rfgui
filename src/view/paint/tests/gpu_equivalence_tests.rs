@@ -398,6 +398,7 @@ fn solid_upload(
         pixels: Arc::from(pixels),
         sampling: crate::view::ImageSampling::Nearest,
         colors: Default::default(),
+        peak: None,
     }
 }
 

@@ -20,7 +20,8 @@ struct CompositeParams {
     nine_patch_box_rect: vec4<f32>,
     // box top-left, top-right, bottom-right, bottom-left radii
     nine_patch_box_radii: vec4<f32>,
-    // whether the source is in Display P3, whether to keep the colors in sRGB
+    // whether the source is in Display P3, whether to keep the colors in sRGB,
+    // closeness and limit of the highlights (limit 0 = leave them)
     colors: vec4<f32>,
 }
 
@@ -30,6 +31,26 @@ const P3_TO_SRGB = mat3x3<f32>(
     -0.2249402, 1.042057, -0.07863604,
     0.0, 0.0, 1.0982736,
 );
+
+// `SRGB_TO_BT2020` has the same numbers.
+const SRGB_TO_BT2020 = mat3x3<f32>(
+    0.627404, 0.069097, 0.016391,
+    0.329283, 0.919541, 0.088013,
+    0.043313, 0.011362, 0.895595,
+);
+
+// `Highlights::fit` does the same.
+fn fit_highlights(color: vec3<f32>, closeness: f32, limit: f32) -> vec3<f32> {
+    let parts = SRGB_TO_BT2020 * color;
+    let brightness = max(parts.x, max(parts.y, parts.z));
+    let knee = limit * 0.5;
+    if brightness <= knee {
+        return color;
+    }
+    let over = (brightness - knee) / (limit - knee);
+    let fitted = over * (1.0 + over * closeness) / (1.0 + over);
+    return color * (min(knee + (limit - knee) * fitted, limit) / brightness);
+}
 
 @group(0) @binding(3)
 var<uniform> composite: CompositeParams;
@@ -133,6 +154,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = textureSample(source_tex, tex_sampler, in.source_uv);
     if composite.colors.x > 0.5 {
         color = vec4<f32>(P3_TO_SRGB * color.rgb, color.a);
+    }
+    if composite.colors.w > 0.0 {
+        color = vec4<f32>(fit_highlights(color.rgb, composite.colors.z, composite.colors.w), color.a);
     }
     if composite.colors.y > 0.5 {
         color = vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), color.a);

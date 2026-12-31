@@ -45,7 +45,7 @@ The viewport calls `Platform::waker` for state changes and finished image or SVG
 State flows the other way in two forms:
 
 - **System settings**: `Platform::info` answers with the current `PlatformInfo`, such as light or dark and whether to reduce motion. The viewport asks before each frame, so keep the value at hand and schedule a frame when it changes. Components read it with `use_platform()`, and the app gets `AppEvent::PlatformChanged`.
-- **Window state**: report size, scale, focus, `WindowModeChanged` and `ScreenChanged` through `dispatch_app_event`, in order with the input. Components read them with `use_viewport()`: `size()`, `scale_factor()`, `is_focused()`, `window_mode()` and `screen()`. The engine itself uses `hdr` and `white_level` of the screen, to decide whether a window gets 16-bit output for colors outside of sRGB. Call `set_color_config` with `AppConfig::colors` when you create the viewport.
+- **Window state**: report size, scale, focus, `WindowModeChanged` and `ScreenChanged` through `dispatch_app_event`, in order with the input. Components read them with `use_viewport()`: `size()`, `scale_factor()`, `is_focused()`, `window_mode()` and `screen()`. The engine itself uses what the screen says about its colors: with `hdr`, a window gets 16-bit output for colors outside of sRGB, and pictures get as bright as `max_brightness`. Set that too, as its default is no brighter than white. Call `set_color_config` with `AppConfig::colors` when you create the viewport.
 
 A component renders again only when something it read changes.
 

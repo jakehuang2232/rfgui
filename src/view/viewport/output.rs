@@ -29,6 +29,8 @@ pub(super) struct Output {
     pub usual_format: wgpu::TextureFormat,
     /// What the output takes for plain white.
     white: f32,
+    /// How many times as bright as white anything can get.
+    limit: f32,
     /// The first of the last frames that did not ask for 16-bit output.
     quiet_since: Option<Instant>,
     /// Something was drawn on this device. Until then there is nothing to show
@@ -45,6 +47,7 @@ impl Output {
             usual_config: (usual_format, Vec::new()),
             usual_format,
             white: 1.,
+            limit: 1.,
             quiet_since: None,
             has_shown: false,
         }
@@ -98,6 +101,11 @@ impl Viewport {
         self.gpu.output.white
     }
 
+    /// How many times as bright as white the output shows anything.
+    pub(crate) fn output_limit(&self) -> f32 {
+        self.gpu.output.limit
+    }
+
     /// Settles the output of a frame before anything is added to its graph.
     /// `asks` is whether it shows a color that sRGB does not have.
     pub(super) fn choose_output(&mut self, asks: bool, now: Instant) {
@@ -111,19 +119,29 @@ impl Viewport {
                 ColorOutput::Extended => true,
                 ColorOutput::Auto => asks || output.holds_until().is_some_and(|until| now < until),
             };
+        let was_extended = output.is_extended;
         if extend != output.is_extended
             && (!extend || !output.has_shown || self.extended_pipelines_are_ready())
         {
             self.set_extended(extend);
         }
         let output = &mut self.gpu.output;
-        let white = match screen {
-            Some(screen) if output.is_extended => screen.white_level,
-            _ => 1.,
+        let (white, limit) = match screen {
+            Some(screen) if output.is_extended => {
+                let limit = output.config.max_brightness.unwrap_or(f32::INFINITY);
+                (screen.white_level, limit.min(screen.max_brightness).max(1.))
+            }
+            _ => (1., 1.),
         };
-        if output.white != white {
-            output.white = white;
+        let changed = (output.white != white, output.limit != limit);
+        (output.white, output.limit) = (white, limit);
+        if changed != (false, false) {
             self.frame.shown_background = None;
+        }
+        // With another format, a target is drawn again anyway.
+        if changed.1 && output.is_extended && was_extended {
+            let targets: Vec<_> = self.frame.scene_targets.held().collect();
+            self.distrust_scene_targets(targets.into_iter().map(Into::into), false);
         }
     }
 

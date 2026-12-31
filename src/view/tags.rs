@@ -78,18 +78,25 @@ pub enum PixelFormat {
     Srgb,
     /// Display P3, with a byte for each.
     DisplayP3,
+    /// Linear sRGB, with a little-endian 16-bit float for each. White is 1, and
+    /// what is brighter has larger numbers. Colors that sRGB does not have go
+    /// below 0 or above 1. The alpha is from 0 to 1. Every number has to be
+    /// finite.
+    LinearSrgbF16,
 }
 
 impl PixelFormat {
     pub(crate) fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Srgb | Self::DisplayP3 => 4,
+            Self::LinearSrgbF16 => 8,
         }
     }
 
     pub(crate) fn texture_format(self) -> wgpu::TextureFormat {
         match self {
             Self::Srgb | Self::DisplayP3 => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Self::LinearSrgbF16 => wgpu::TextureFormat::Rgba16Float,
         }
     }
 }

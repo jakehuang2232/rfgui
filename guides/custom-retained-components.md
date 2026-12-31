@@ -216,7 +216,7 @@ Bump the revision whenever any input byte changes. The engine still compares the
 
 Setting `supports_retained_command_replay()` to `true` is safe for a GPU leaf, because the replay identity includes the revision and payload bytes.
 
-The picture has 8 bits a channel and the colors of sRGB. For more, such as highlights brighter than white, call `with_extended_output()` on the source. Its shader then returns linear sRGB with channels below 0 or above 1, in a texture of 16-bit floats. On a screen that supports HDR, the window puts out 16-bit color while it shows such a source; elsewhere the colors end where sRGB does.
+The picture has 8 bits a channel and the colors of sRGB. For more, such as highlights brighter than white, call `with_extended_output()` on the source. Its shader then returns linear sRGB with channels below 0 or above 1, in a texture of 16-bit floats. On a screen that supports HDR, the window puts out 16-bit color while it shows such a source; elsewhere the colors end where sRGB does. What is brighter than `Screen::max_brightness`, or than the limit that the app sets in `AppConfig::colors`, is cut off. `<Image>` fits such parts under the limit instead, as it knows how bright the whole picture is.
 
 ### Where it records
 

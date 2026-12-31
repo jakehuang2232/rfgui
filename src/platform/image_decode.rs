@@ -1,7 +1,8 @@
 //! Reads image files, and turns their colors into those the engine draws.
-use crate::style::display_p3_to_srgb;
-use crate::style::srgb_to_linear;
+use crate::style::color::highlights::{Highlights, brightness};
+use crate::style::{display_p3_to_srgb, linear_to_srgb_f32, srgb_to_linear};
 use crate::view::PixelFormat;
+use half::f16;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, ImageResult};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 use std::io::Cursor;
@@ -33,7 +34,9 @@ pub(crate) fn decode(
     if let Some(format) = path.and_then(|path| ImageFormat::from_path(path).ok()) {
         reader.set_format(format);
     }
-    let mut decoder = reader.with_guessed_format()?.into_decoder()?;
+    let reader = reader.with_guessed_format()?;
+    let is_premultiplied = reader.format() == Some(ImageFormat::OpenExr);
+    let mut decoder = reader.into_decoder()?;
     // A damaged profile is no reason to show nothing.
     let profile = decoder.icc_profile().ok().flatten();
     let profile = profile.and_then(|icc| ColorProfile::new_from_slice(&icc).ok());
@@ -44,6 +47,7 @@ pub(crate) fn decode(
 
     let (width, height) = (image.width(), image.height());
     let (pixels, format) = match profile {
+        _ if is_float(&image) => linear(image, is_premultiplied, keep),
         Some(profile) => in_known_colors(image, &profile, keep),
         None => (image.into_rgba8().into_raw(), PixelFormat::Srgb),
     };
@@ -53,6 +57,50 @@ pub(crate) fn decode(
         pixels,
         format,
     })
+}
+
+fn is_float(image: &DynamicImage) -> bool {
+    matches!(
+        image,
+        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)
+    )
+}
+
+/// For the formats of HDR pictures, in which the numbers are amounts of light
+/// and 1 is white.
+fn linear(image: DynamicImage, is_premultiplied: bool, keep: KeptColors) -> (Vec<u8>, PixelFormat) {
+    let mut image = image.into_rgba32f();
+    let most = f32::from(f16::MAX);
+    for pixel in image.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let alpha = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
+        let scale = match is_premultiplied && alpha > 0.0 {
+            true => alpha.recip(),
+            false => 1.0,
+        };
+        let [r, g, b] = [r, g, b].map(|part| match part * scale {
+            part if part.is_nan() => 0.0,
+            part => part.clamp(-most, most),
+        });
+        pixel.0 = [r, g, b, alpha];
+    }
+    if keep == KeptColors::All {
+        let parts = image.into_raw().into_iter();
+        let bytes = parts.flat_map(|part| f16::from_f32(part).to_le_bytes());
+        return (bytes.collect(), PixelFormat::LinearSrgbF16);
+    }
+    let brightest = (image.pixels())
+        .map(|pixel| brightness([pixel[0], pixel[1], pixel[2]]))
+        .fold(0.0, f32::max);
+    let highlights = Highlights::new(brightest, 1.0);
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let pixels = image.pixels().flat_map(|pixel| {
+        let [r, g, b, a] = pixel.0;
+        let color = highlights.map_or([r, g, b], |highlights| highlights.fit([r, g, b]));
+        let [r, g, b] = color.map(|part| byte(linear_to_srgb_f32(part.clamp(0.0, 1.0))));
+        [r, g, b, byte(a)]
+    });
+    (pixels.collect(), PixelFormat::Srgb)
 }
 
 /// The colors stay as they are where the profile does not suit the picture,
@@ -73,8 +121,8 @@ fn in_known_colors(
         return (image.into_rgba8().into_raw(), PixelFormat::Srgb);
     };
     let target = match format {
-        PixelFormat::Srgb => ColorProfile::new_srgb(),
         PixelFormat::DisplayP3 => ColorProfile::new_display_p3(),
+        _ => ColorProfile::new_srgb(),
     };
     let count = image.width() as usize * image.height() as usize * 4;
     let options = TransformOptions::default();

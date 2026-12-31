@@ -564,6 +564,7 @@ impl Svg {
             pixels: image.pixels.clone(),
             sampling: self.sampling,
             colors: Default::default(),
+            peak: image.peak,
         };
         upload.validate()?;
         Some(upload)
@@ -962,7 +963,7 @@ pub(crate) fn prepare_svg_fixture_for_test(
         height: plan.request.physical_height,
         pixels,
         generation: 1,
-        format: Default::default(),
+        format: Default::default(), peak: None,
     };
     let upload = svg
         .upload_for_image(&image)

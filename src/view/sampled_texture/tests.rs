@@ -25,6 +25,7 @@ fn upload_validation_fails_closed_before_gpu_cache_mutation() {
         pixels: Arc::from([0_u8; 4]),
         sampling: ImageSampling::Linear,
         colors: Default::default(),
+        peak: None,
     };
     assert!(base.validate().is_some());
 

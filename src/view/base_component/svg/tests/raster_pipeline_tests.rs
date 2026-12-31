@@ -144,6 +144,7 @@ fn prepared_svg_payload_owns_straight_srgb_upload_and_intrinsic_mapping() {
         ]),
         generation: 1,
         format: Default::default(),
+        peak: None,
     };
     let upload = svg.upload_for_image(&image).unwrap();
     svg.frozen_paint = Some(FrozenSvgPaint {

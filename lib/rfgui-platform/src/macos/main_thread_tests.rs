@@ -1169,7 +1169,12 @@ fn color_output() {
     };
     let usual = format(false);
     assert_ne!(usual, "Rgba16Float");
-    assert_eq!(format(true), "Rgba16Float");
+    // The switch waits for pipelines, which other threads build.
+    let is_extended = (0..2000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        format(true) == "Rgba16Float"
+    });
+    assert!(is_extended);
     assert_eq!(format(false), usual);
     window.host().shutdown();
 }

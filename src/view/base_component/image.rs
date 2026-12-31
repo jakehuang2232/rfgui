@@ -337,6 +337,7 @@ impl Image {
             pixels: image.pixels.clone(),
             sampling: self.sampling,
             colors: self.colors,
+            peak: image.peak,
         };
         upload.validate()?;
         Some(upload)

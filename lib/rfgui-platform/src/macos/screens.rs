@@ -45,7 +45,9 @@ pub(super) fn all(mtm: MainThreadMarker) -> Vec<Screen> {
         screen.color_profile = (native.colorSpace())
             .and_then(|colors| ColorProfile::new(colors.ICCProfileData()?.to_vec()));
         screen.color_managed = true;
-        screen.hdr = native.maximumPotentialExtendedDynamicRangeColorComponentValue() > 1.;
+        let brightest = native.maximumPotentialExtendedDynamicRangeColorComponentValue();
+        screen.max_brightness = brightest.max(1.) as f32;
+        screen.hdr = brightest > 1.;
         screen
     });
     screens.collect()

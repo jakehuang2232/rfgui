@@ -357,3 +357,63 @@ fn a_change_outside_of_srgb_is_drawn() {
         "{r} {g}"
     );
 }
+
+/// Two pixels of a picture: one brighter than white, and a gray one.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn what_is_brighter_than_white_is_fitted_to_the_screen() {
+    let content = || {
+        let pixels = [[4., 4., 4., 1.], [0.25, 0.25, 0.25, 1.]];
+        let parts = pixels.as_flattened().iter();
+        let bytes = parts.flat_map(|part| half::f16::from_f32(*part).to_le_bytes());
+        let source = ImageSource::Pixels {
+            width: 2,
+            height: 1,
+            pixels: bytes.collect(),
+            format: PixelFormat::LinearSrgbF16,
+        };
+        rsx! {
+            <Image
+                source={source}
+                fit={ImageFit::Fill}
+                sampling={ImageSampling::Nearest}
+                style={{ width: Length::px(100.), height: Length::px(50.) }}
+            />
+        }
+    };
+    let mut view = open(content);
+    // The brightest part becomes white, and not more of the picture does.
+    let usual = view.picture().unwrap();
+    assert_eq!(pixel(&usual, 25, 25), [255; 4]);
+    assert_eq!(pixel(&usual, 75, 25), [137, 137, 137, 255]);
+
+    draw_extended(&mut view);
+    let bright = Screen {
+        max_brightness: 8.,
+        ..screen(true, 1.).unwrap()
+    };
+    view.set_screen(Some(bright.clone()));
+    let shows = |view: &mut Viewport, expected: [f32; 2]| {
+        view.draw_picture().unwrap();
+        let shown = extended_pixels(view);
+        for (x, expected) in [25, 75].into_iter().zip(expected) {
+            let color = shown[25 * 100 + x];
+            assert!((color[1] - expected).abs() < 0.01, "{color:?} {expected}");
+        }
+    };
+    shows(&mut view, [4., 0.25]);
+    let limited = |limit| crate::app::ColorConfig {
+        max_brightness: Some(limit),
+        ..Default::default()
+    };
+    view.set_color_config(limited(2.));
+    shows(&mut view, [2., 0.25]);
+    // The app cannot ask for more than the screen has.
+    view.set_color_config(limited(100.));
+    shows(&mut view, [4., 0.25]);
+    view.set_screen(Some(Screen {
+        max_brightness: 3.,
+        ..bright
+    }));
+    shows(&mut view, [3., 0.25]);
+}

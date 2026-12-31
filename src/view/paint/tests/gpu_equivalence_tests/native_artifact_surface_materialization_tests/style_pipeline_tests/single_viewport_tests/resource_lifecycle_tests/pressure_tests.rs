@@ -28,6 +28,7 @@ fn run_pressure() -> Result<(), String> {
             pixels: pixels.clone(),
             sampling: ImageSampling::Nearest,
             colors: Default::default(),
+            peak: None,
         })
         .collect();
     for dpr in [1, 2] {
@@ -142,6 +143,7 @@ fn native_single_viewport_sampled_idle_eviction() -> Result<(), String> {
         pixels: Arc::from([0; 4]),
         sampling: ImageSampling::Nearest,
         colors: Default::default(),
+        peak: None,
     };
     for dpr in [1, 2] {
         let mut viewport = Viewport::new();

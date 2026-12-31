@@ -76,6 +76,7 @@ fn image_cache_evicts_unreferenced_entries_but_keeps_live_entries() {
                     pixels,
                     generation: key + 1,
                     format: Default::default(),
+                    peak: None,
                 },
                 ref_count: usize::from(key == 0),
                 last_access_tick: key,

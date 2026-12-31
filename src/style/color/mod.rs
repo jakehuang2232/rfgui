@@ -7,6 +7,7 @@ use std::num::NonZeroU16;
 use once_cell::sync::Lazy;
 
 mod hex_color;
+pub(crate) mod highlights;
 mod oklch_color;
 mod stored_color;
 

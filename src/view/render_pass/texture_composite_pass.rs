@@ -1,3 +1,4 @@
+use crate::style::color::highlights::Highlights;
 use crate::view::frame_graph::PrepareContext;
 use crate::view::frame_graph::slot::InSlot;
 #[cfg(test)]
@@ -131,6 +132,9 @@ pub struct TextureCompositeInput {
     pub(crate) sampled_source: Option<SampledTextureUpload>,
     pub mask: TextureCompositeMaskIn,
     pub pass_context: RenderPassContext,
+    /// The source is a texture of which only its author knows how bright it
+    /// is. What the output cannot show is cut off.
+    pub(crate) cuts_highlights: bool,
 }
 
 impl TextureCompositeInput {
@@ -145,6 +149,7 @@ impl TextureCompositeInput {
             sampled_source: None,
             mask,
             pass_context,
+            cuts_highlights: false,
         }
     }
 
@@ -158,6 +163,7 @@ impl TextureCompositeInput {
             sampled_source: Some(sampled_source),
             mask,
             pass_context,
+            cuts_highlights: false,
         }
     }
 }
@@ -184,8 +190,8 @@ pub(crate) struct TextureCompositeUniform {
     /// bottom. Empty without a clip.
     nine_patch_box_rect: [f32; 4],
     nine_patch_box_radii: [f32; 4],
-    /// Whether the source is in Display P3, and whether to keep the colors in
-    /// sRGB. The rest is unused.
+    /// Whether the source is in Display P3, whether to keep the colors in sRGB,
+    /// and the closeness and limit of its [`Highlights`], 0 without any.
     colors: [f32; 4],
 }
 
@@ -207,8 +213,9 @@ pub(crate) const TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE: u64 =
 impl TextureCompositeUniform {
     fn new(
         params: &TextureCompositeParams,
-        source: Option<&SampledTextureUpload>,
+        input: &TextureCompositeInput,
         layer_origin: [f32; 2],
+        limit: f32,
     ) -> Self {
         let flag = |value: bool| if value { 1.0 } else { 0.0 };
         let nine_patch = params.nine_patch.unwrap_or_default();
@@ -217,11 +224,15 @@ impl TextureCompositeUniform {
         let offset = nine_patch.offset.map(|v| v as f32);
         let clip = nine_patch.clip.unwrap_or_default();
         let [x, y, width, height] = clip.rect;
-        let colors = source.map_or([0.; 4], |source| {
-            let is_p3 = source.format == PixelFormat::DisplayP3;
-            let stays_in_srgb = source.colors == ImageColors::Srgb;
-            [flag(is_p3), flag(stays_in_srgb), 0., 0.]
-        });
+        let source = input.sampled_source.as_ref();
+        let highlights = match source {
+            Some(source) => source.highlights(limit),
+            None if input.cuts_highlights => Highlights::cut(limit),
+            None => None,
+        };
+        let [closeness, limit] = highlights.map_or([0.; 2], |it| [it.closeness, it.limit]);
+        let is_p3 = source.is_some_and(|source| source.format == PixelFormat::DisplayP3);
+        let stays_in_srgb = source.is_some_and(|source| source.colors == ImageColors::Srgb);
         Self {
             use_mask: flag(params.use_mask),
             source_is_premultiplied: flag(params.source_is_premultiplied),
@@ -232,7 +243,7 @@ impl TextureCompositeUniform {
             tint: nine_patch.tint,
             nine_patch_box_rect: [x, y, x + width, y + height],
             nine_patch_box_radii: clip.radii,
-            colors,
+            colors: [flag(is_p3), flag(stays_in_srgb), closeness, limit],
         }
     }
 
@@ -839,8 +850,9 @@ impl TextureCompositePass {
         );
         let uniform = TextureCompositeUniform::new(
             &self.params,
-            self.input.sampled_source.as_ref(),
+            &self.input,
             resolved.layer_origin,
+            ctx.viewport.output_limit(),
         );
         let draw = ctx
             .viewport

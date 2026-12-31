@@ -207,6 +207,11 @@ pub struct Screen {
     /// sRGB. It is 1 except on Windows with HDR, where 1 stands for 80 nits and
     /// the user chooses the brightness of everything that is not HDR.
     pub white_level: f32,
+    /// How many times as bright as plain white a part of a picture can get: 1
+    /// without `hdr`. On macOS, what the screen is able to at best. The brighter
+    /// the user has set it, the less is left. Infinite where the system does not
+    /// tell.
+    pub max_brightness: f32,
 }
 
 impl Default for Screen {
@@ -220,6 +225,7 @@ impl Default for Screen {
             color_managed: false,
             hdr: false,
             white_level: 1.,
+            max_brightness: 1.,
         }
     }
 }

@@ -113,5 +113,6 @@ fn main() -> std::io::Result<()> {
 - To ask before closing, return `false` from `App::should_close` and set state that shows a `Dialog`. Send `WindowCommand::Close` once the user has decided. It does not ask again.
 - An app that quits on macOS does not come back from `run_with`. What has to happen at the end belongs into `on_shutdown` or `RunConfig::on_exit`, not after it.
 - `App::on_launch` gets the files that the user opens with the app, `App::shortcuts` has the keys of the whole window, and `App::menu_bar` its menus.
+- Photos show in their own colors, and HDR pictures brighter than white, where the screen can. There is nothing to do for it. `AppConfig::colors` changes it for the window, such as `max_brightness` for an app in which photos should not outshine the rest, and `colors={ImageColors::Srgb}` for one `<Image>`, such as a thumbnail.
 - What only one system has, such as a transparent title bar on macOS, is in `WindowConfigMacOS`, `WindowConfigWindows` and `WindowConfigUnix` of `rfgui-platform`. Each takes the `AppConfig` as `app`.
 - Browsers have `run` only, and no files. The page can close without `on_shutdown`.

@@ -101,6 +101,7 @@ fn retained_paint_signature_covers_source_fit_sampling_and_resource_generation()
         pixels: pixels.clone(),
         generation: 10,
         format: Default::default(),
+        peak: None,
     });
     let second = ImageSnapshot::Ready(ReadyImage {
         sampled_texture_id: SampledTextureId::Image(ImageAssetId::for_test(1)),
@@ -109,6 +110,7 @@ fn retained_paint_signature_covers_source_fit_sampling_and_resource_generation()
         pixels,
         generation: 11,
         format: Default::default(),
+        peak: None,
     });
     let mut first_hasher = std::collections::hash_map::DefaultHasher::new();
     super::super::hash_image_snapshot(Some(&first), &mut first_hasher);

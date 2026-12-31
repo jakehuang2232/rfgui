@@ -7,6 +7,16 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ColorConfig {
     pub output: ColorOutput,
+    /// How many times as bright as white a picture may get, for an app in which
+    /// HDR photos should not outshine everything else. The parts that are
+    /// brighter are fitted under it, and not cut off. 1 shows nothing brighter
+    /// than white, and `None` leaves it to
+    /// [`Screen::max_brightness`](crate::platform::Screen::max_brightness).
+    ///
+    /// It is for `<Image>` and for a
+    /// [`GpuPaintSource`](crate::view::gpu_paint::GpuPaintSource) with extended
+    /// output.
+    pub max_brightness: Option<f32>,
 }
 
 /// How many colors the output of a window has room for.

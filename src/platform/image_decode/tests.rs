@@ -98,3 +98,43 @@ fn sixteen_bits_and_grays_follow_their_profiles() {
     assert_eq!([pixels[0], pixels[2]], [[0, 0, 0, 255], [255; 4]]);
     assert!(pixels[1][0].abs_diff(146) <= 1, "{:?}", pixels[1]);
 }
+
+#[cfg(feature = "extended-image-formats")]
+#[test]
+fn pictures_brighter_than_white_stay_so_unless_told_otherwise() {
+    use image::{DynamicImage, Rgb32FImage, Rgba32FImage};
+    let read = |file: &[u8], keep| {
+        let image = decode(file, None, keep).unwrap();
+        (image.pixels, image.format)
+    };
+    let write = |image: DynamicImage, format| {
+        let mut file = Cursor::new(Vec::new());
+        image.write_to(&mut file, format).unwrap();
+        file.into_inner()
+    };
+    let floats = |bytes: Vec<u8>| -> Vec<f32> {
+        let parts = bytes.as_chunks::<2>().0.iter();
+        parts
+            .map(|part| f16::from_le_bytes(*part).to_f32())
+            .collect()
+    };
+
+    let colors = vec![4., 4., 4., 0.25, 0.25, 0.25];
+    let image = Rgb32FImage::from_raw(2, 1, colors).unwrap();
+    let file = write(image.into(), ImageFormat::Hdr);
+    let (pixels, format) = read(&file, KeptColors::All);
+    assert_eq!(format, PixelFormat::LinearSrgbF16);
+    for (part, expected) in (floats(pixels).iter()).zip([4., 4., 4., 1., 0.25, 0.25, 0.25, 1.]) {
+        assert!((part - expected).abs() < 0.03, "{part} {expected}");
+    }
+    let (pixels, format) = read(&file, KeptColors::Srgb);
+    assert_eq!(format, PixelFormat::Srgb);
+    assert_eq!(pixels[..4], [255; 4]);
+    assert!(pixels[4].abs_diff(137) <= 1, "{pixels:?}");
+
+    // The colors in an OpenEXR file are multiplied with the alpha.
+    let image = Rgba32FImage::from_raw(1, 1, vec![1., 0.5, 0., 0.5]).unwrap();
+    let file = write(image.into(), ImageFormat::OpenExr);
+    let (pixels, _) = read(&file, KeptColors::All);
+    assert_eq!(floats(pixels), [2., 1., 0., 0.5]);
+}

@@ -31,7 +31,14 @@ impl GpuPaintSource {
             target,
             TextureCompositePass::new(
                 params,
-                TextureCompositeInput::from_render_target(source, Default::default(), pass_context),
+                TextureCompositeInput {
+                    cuts_highlights: self.exceeds_srgb(),
+                    ..TextureCompositeInput::from_render_target(
+                        source,
+                        Default::default(),
+                        pass_context,
+                    )
+                },
                 TextureCompositeOutput::default(),
             ),
         );

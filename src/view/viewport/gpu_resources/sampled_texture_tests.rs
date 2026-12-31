@@ -101,6 +101,7 @@ fn upload(id: SampledTextureId, generation: u64) -> SampledTextureUpload {
         pixels: Arc::from([255_u8; 16]),
         sampling: ImageSampling::Linear,
         colors: Default::default(),
+        peak: None,
     }
 }
 

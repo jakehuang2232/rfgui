@@ -11,9 +11,10 @@ use windows::Win32::Devices::Display::{
     QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, MAX_PATH};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
 use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};
 use windows::Win32::UI::ColorSystem::GetICMProfileW;
-use windows_core::{PCWSTR, PWSTR};
+use windows_core::{Interface, PCWSTR, PWSTR};
 
 /// As `MONITORINFOEXW` has it, with a zero at the end.
 type DeviceName = [u16; 32];
@@ -38,6 +39,26 @@ pub(super) fn profile(device: &DeviceName) -> Option<ColorProfile> {
     }
     let path = path.split(|unit| *unit == 0).next()?;
     ColorProfile::new(fs::read(OsString::from_wide(path)).ok()?)
+}
+
+/// How many nits the brightest part of a picture can have on each screen.
+pub(super) fn brightest() -> Vec<(DeviceName, f32)> {
+    let mut found = Vec::new();
+    // SAFETY: the objects count their users themselves.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return found;
+        };
+        for adapter in (0..).map_while(|index| factory.EnumAdapters1(index).ok()) {
+            for output in (0..).map_while(|index| adapter.EnumOutputs(index).ok()) {
+                let known = output.cast::<IDXGIOutput6>();
+                if let Ok(known) = known.and_then(|output| output.GetDesc1()) {
+                    found.push((known.DeviceName, known.MaxLuminance));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// A screen for which Windows turns sRGB into the colors that it has.

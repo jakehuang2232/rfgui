@@ -91,6 +91,8 @@ pub(super) fn read() -> (Plane, Vec<Screen>) {
         (screens.iter()).map(|(info, scale)| (area(info.monitorInfo.rcMonitor), *scale)),
     );
     let managed = screen_colors::managed();
+    let has_hdr = managed.iter().any(|one| one.white_level.is_some());
+    let brightest = has_hdr.then(screen_colors::brightest).unwrap_or_default();
     let screens = screens.iter().map(|(info, scale)| {
         let own = area(info.monitorInfo.rcMonitor);
         let mut screen = Screen::default();
@@ -104,6 +106,12 @@ pub(super) fn read() -> (Plane, Vec<Screen>) {
             screen.color_managed = true;
             screen.hdr = managed.white_level.is_some();
             screen.white_level = managed.white_level.unwrap_or(1.);
+            if screen.hdr {
+                let nits = (brightest.iter())
+                    .find(|(device, nits)| *device == info.szDevice && *nits > 0.)
+                    .map_or(f32::INFINITY, |(_, nits)| *nits);
+                screen.max_brightness = (nits / (80. * screen.white_level)).max(1.);
+            }
         } else {
             screen.color_profile = screen_colors::profile(&info.szDevice);
         }
