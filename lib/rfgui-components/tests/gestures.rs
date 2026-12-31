@@ -5,13 +5,13 @@ use rfgui::{
         ContactPhase::{self, *},
         PlatformContact, PlatformPointerButton, PointerType,
     },
-    style::{Layout, Length, ScrollDirection},
+    style::{Color, Layout, Length, ScrollDirection},
     time::{Duration, Instant},
     ui::{Binding, ClickEvent, RsxNode, render_root, rsx},
     view::{Element, TextArea, Viewport},
 };
 use rfgui_components::{
-    Button, Select, Slider, TreeNode, TreeView, VirtualList, VirtualRowBuilder, Window,
+    Button, ColorWheel, Select, Slider, TreeNode, TreeView, VirtualList, VirtualRowBuilder, Window,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -318,4 +318,42 @@ fn vertical_swipe_on_slider_keeps_value_and_moves_page() {
     send(&mut v, Up, 71., -40.);
     assert_eq!(value.get_committed(), 42.);
     assert_eq!(y(&v), 50.);
+}
+
+#[test]
+fn a_finger_on_a_color_wheel_does_not_scroll_what_is_around_it() {
+    let color = Binding::new(Color::rgb(255, 0, 0));
+    let form = || {
+        rsx! {
+            <Element style={{
+                width: Length::px(220.),
+                height: Length::px(210.),
+                layout: Layout::flow().column(),
+                scroll_direction: ScrollDirection::Vertical,
+            }}>
+                <ColorWheel binding={color.clone()} />
+                <Element style={{ height: Length::px(500.) }} />
+            </Element>
+        }
+    };
+    let mut v = view();
+    draw(&mut v, form);
+    // From the right of the ring down to its bottom, and past it.
+    send(&mut v, Down, 188., 100.);
+    for (x, y) in [(186., 130.), (150., 180.), (100., 195.)] {
+        send(&mut v, Move, x, y);
+        draw(&mut v, form);
+    }
+    send(&mut v, Up, 100., 195.);
+    draw(&mut v, form);
+    assert_eq!(y(&v), 0.);
+    assert_eq!(color.get_committed(), Color::rgb(0, 255, 255));
+    // In the ring but off the triangle there is nothing to drag.
+    send(&mut v, Down, 100., 40.);
+    send(&mut v, Move, 100., 10.);
+    draw(&mut v, form);
+    send(&mut v, Up, 100., 10.);
+    draw(&mut v, form);
+    assert!(y(&v) > 0.);
+    assert_eq!(color.get_committed(), Color::rgb(0, 255, 255));
 }

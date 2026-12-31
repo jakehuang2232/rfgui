@@ -1,4 +1,5 @@
 mod buttons;
+mod color;
 mod number_field;
 mod radio;
 mod selection;
@@ -7,6 +8,7 @@ mod toggle_buttons;
 
 use crate::rfgui::ui::{RsxNode, component, rsx};
 use buttons::Buttons;
+use color::Colors;
 use number_field::NumberFields;
 use radio::Radios;
 use selection::SelectionInputs;
@@ -20,6 +22,7 @@ pub fn InputsPage() -> RsxNode {
         <ToggleButtons />
         <SelectionInputs />
         <Radios />
+        <Colors />
         <TextFields />
         <NumberFields />
     }

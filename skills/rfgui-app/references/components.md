@@ -12,6 +12,9 @@
 | `RadioGroup::<T>` with `Radio::<T>` | `binding` and `label` on the group, `value` and `label` on each |
 | `Select::<Data, Value>` | `data`, `to_label`, `to_value`, `value` as a binding |
 | `Slider` | `binding`, `min`, `max`, `label` |
+| `ColorPicker` | The complete panel: `binding` as a `Binding<Color>`, `area` as a `ColorPickerArea` (`Wheel(ColorWheelShape)` or `Rectangle`), `alpha`, `formats` as a `Vec<ColorFormat>`, `swatches`, `on_add_swatch`, `preview`, `width`, `on_change`, `on_change_end` |
+| `ColorField` | A button with the color that opens a `ColorPicker` in a popup. The same props, and `label`, `compact` |
+| `ColorWheel` | Only the ring with a triangle or a square: `binding`, `shape` as a `ColorWheelShape`, `size` and `ring_width` in pixels, `on_change`, `on_change_end` |
 | `ToggleButton`, `ToggleButtonGroup` | `value`, `selected`, and a binding as `value` of the group |
 | `Tabs::<T>`, `TabList`, `Tab::<T>`, `TabPanel::<T>` | `binding` on `Tabs`, `value` on the tabs and panels |
 | `Dialog` | `open` as a binding, `title`, `actions`, `persistent` |

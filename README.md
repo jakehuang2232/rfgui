@@ -287,7 +287,7 @@ The guide comes with the package, so the agent reads the one for the version you
 
 `rfgui-components` builds on the core and adds a theme:
 
-- **Inputs** — `Button`, `IconButton`, `Checkbox`, `Radio`, `Switch`, `Slider`, `TextField`, `NumberField`, `Select`, `ToggleButton`, `ToggleButtonGroup`
+- **Inputs** — `Button`, `IconButton`, `Checkbox`, `Radio`, `Switch`, `Slider`, `ColorPicker`, `ColorField`, `ColorWheel`, `TextField`, `NumberField`, `Select`, `ToggleButton`, `ToggleButtonGroup`
 - **Layout and containers** — `Grid`, `Table`, `Tabs`, `Accordion`, `TreeView`, `VirtualList`, `DynamicVirtualList`, `Window`
 - **Menus and title bars** — `MenuBar`, `TitleBar`
 - **Feedback** — `Alert`, `Dialog`, `ProgressBar`, `Spinner`, `Snackbar`, `Tooltip`

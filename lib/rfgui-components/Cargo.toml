@@ -23,6 +23,8 @@ webgpu = ["rfgui/webgpu"]
 
 [dependencies]
 rfgui = { version = "0.2.0-beta.1", path = "../..", default-features = false }
+# The version that `rfgui` uses, for the types its shaders are described with.
+wgpu = { version = "31.0.1", default-features = false }
 
 [dev-dependencies]
 rfgui = { path = "../..", default-features = false, features = ["renderer-test-support"] }

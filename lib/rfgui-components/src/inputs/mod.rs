@@ -1,5 +1,6 @@
 pub(crate) mod button;
 mod checkbox;
+mod color;
 mod icon_button;
 mod number_field;
 mod radio;
@@ -12,6 +13,7 @@ pub(crate) mod toggle_button_group;
 
 pub use button::*;
 pub use checkbox::*;
+pub use color::*;
 pub use icon_button::*;
 pub use number_field::*;
 pub use radio::*;

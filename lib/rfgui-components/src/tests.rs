@@ -286,6 +286,8 @@ fn sample_tree_nodes() -> Vec<TreeNode> {
 
 mod accordion_tests;
 mod choice_tests;
+mod color_picker_tests;
+mod color_wheel_tests;
 mod component_composition_tests;
 mod dialog_tests;
 mod driver;
