@@ -75,6 +75,7 @@ fn registry_covers_current_property_id_variants() {
         PropertyId::PaddingLeft,
         PropertyId::Gap,
         PropertyId::ScrollDirection,
+        PropertyId::Overflow,
         PropertyId::ScrollbarTheme,
         PropertyId::Cursor,
         PropertyId::Color,

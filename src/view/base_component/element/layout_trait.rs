@@ -664,6 +664,7 @@ impl Layoutable for Element {
         {
             self.register_subtree_anchors(arena);
             if scrolled_only {
+                self.sync_overflow(arena);
                 // The offset changed, so this is not a clean place.
                 with_layout_place_profile(|p| p.place_scrolled_only += 1);
                 self.dirty_flags = self.dirty_flags.without(placement_dirty_mask);
@@ -821,6 +822,7 @@ impl Layoutable for Element {
                 place_children(self, arena);
                 self.sync_moved_descendants(arena);
             }
+            self.sync_overflow(arena);
             self.pop_ancestor_anchor_scope();
             Self::set_moved_context(is_in_moved_context);
         }

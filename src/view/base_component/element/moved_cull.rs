@@ -9,7 +9,7 @@
 use super::*;
 
 const FAR: f32 = 1e9;
-const EVERYWHERE: Rect = Rect {
+pub(super) const EVERYWHERE: Rect = Rect {
     x: -FAR,
     y: -FAR,
     width: 2.0 * FAR,
@@ -40,8 +40,9 @@ impl Element {
             .flatten()
             .map(|rect| self.inherited_cull_in_children_space(rect));
         let (max_x, max_y) = self.max_scroll();
-        let scrolls =
-            self.scroll_direction != ScrollDirection::None && (max_x > 0.0 || max_y > 0.0);
+        let scrolls = self.scroll_direction != ScrollDirection::None
+            && !self.shows_overflow()
+            && (max_x > 0.0 || max_y > 0.0);
         let own = scrolls.then(|| self.own_child_paint_cull_rect());
         match (around, own) {
             (Some(around), Some(own)) => Some(intersect_rect(around, own)),
@@ -161,7 +162,7 @@ impl Element {
                 moved: inherited,
                 ..cull
             };
-            self.shows_moved_descendant || self.frame_may_show(self.current_frame(), cull)
+            self.shows_moved_descendant || self.may_show_unclipped(cull, arena)
         };
         !self.is_transformed()
             || self
@@ -194,8 +195,8 @@ impl Element {
                         moved: below,
                         is_in_transform: false,
                     };
-                    let shows = element.shows_moved_descendant
-                        || element.frame_may_show(element.current_frame(), cull);
+                    let shows =
+                        element.shows_moved_descendant || element.may_show_unclipped(cull, arena);
                     let is_rendered = element.layout_state.should_render;
                     if shows != is_rendered && !element.has_clip_of_its_own() {
                         return None;

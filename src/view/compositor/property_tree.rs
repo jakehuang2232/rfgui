@@ -1169,7 +1169,9 @@ impl PropertyTrees {
         // same validated owning snapshot as its scroll node. Never combine a
         // malformed/missing scroll snapshot with the generic clip hook.
         let contents_clip = if properties.is_scroll_container {
-            scroll_snapshot.map(|snapshot| ClipGeometry::OwnerLocal(snapshot.scrollport_rect))
+            scroll_snapshot
+                .filter(|snapshot| snapshot.clips_contents)
+                .map(|snapshot| ClipGeometry::OwnerLocal(snapshot.scrollport_rect))
         } else {
             node.element.contents_clip_geometry()
         };

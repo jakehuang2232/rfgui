@@ -151,6 +151,7 @@ style_prop_registry! {
     PaddingLeft => { inherited: false, animatable: true },
     Gap => { inherited: false, animatable: true },
     ScrollDirection => { inherited: false, animatable: false },
+    Overflow => { inherited: false, animatable: false },
     ScrollbarTheme => { inherited: true, animatable: false },
     Cursor => { inherited: true, animatable: false },
     Color => { inherited: true, animatable: true },

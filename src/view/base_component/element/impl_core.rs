@@ -369,9 +369,9 @@ impl Element {
             )
     }
 
-    /// Whether the children have to be clipped, if that does not depend on
+    /// Whether the children overflow this element, if that does not depend on
     /// where they are.
-    fn clips_any_children(&self, inner_radii: CornerRadii) -> Option<bool> {
+    fn overflows_with_any_children(&self, inner_radii: CornerRadii) -> Option<bool> {
         if self.is_fragmentable_inline_element() && self.inline_span.paint_fragments.len() > 1 {
             return Some(false);
         }
@@ -395,8 +395,19 @@ impl Element {
         inner_radii: CornerRadii,
         arena: &crate::view::node_arena::NodeArena,
     ) -> bool {
-        if let Some(clips) = self.clips_any_children(inner_radii) {
-            return clips;
+        !self.shows_overflow() && self.children_overflow(overflow_child_indices, inner_radii, arena)
+    }
+
+    /// Whether some of the children is outside of what clips them, unless
+    /// [`Self::shows_overflow`].
+    fn children_overflow(
+        &self,
+        overflow_child_indices: &[bool],
+        inner_radii: CornerRadii,
+        arena: &crate::view::node_arena::NodeArena,
+    ) -> bool {
+        if let Some(overflows) = self.overflows_with_any_children(inner_radii) {
+            return overflows;
         }
         // Keeps moving children inside.
         if self.children.iter().any(|child_key| {
@@ -408,6 +419,16 @@ impl Element {
             return true;
         }
         let inner = self.inner_clip_rect();
+        let overflows = |rect: Rect| {
+            rect.width > 0.0
+                && rect.height > 0.0
+                && (rect.x < inner.x - LAYOUT_FIT_TOLERANCE
+                    || rect.y < inner.y - LAYOUT_FIT_TOLERANCE
+                    || rect.x + rect.width > inner.x + inner.width + LAYOUT_FIT_TOLERANCE
+                    || rect.y + rect.height > inner.y + inner.height + LAYOUT_FIT_TOLERANCE
+                    || (inner_radii.has_any_rounding()
+                        && self.child_touches_inner_corner_clip(rect, inner, inner_radii)))
+        };
         for (idx, child_key) in self.children.iter().enumerate() {
             if overflow_child_indices.get(idx).copied().unwrap_or(false) {
                 continue;
@@ -422,28 +443,21 @@ impl Element {
             // A culled child has nothing to clip, but one that a transform
             // moves out is clipped for the siblings that overflow.
             let is_seen = snapshot.should_render || self.shows_moved_descendant;
-            if !is_seen || snapshot.width <= 0.0 || snapshot.height <= 0.0 {
+            if !is_seen {
                 continue;
             }
             let child_rect = Rect {
                 x: snapshot.x,
                 y: snapshot.y,
-                width: snapshot.width.max(0.0),
-                height: snapshot.height.max(0.0),
+                width: snapshot.width,
+                height: snapshot.height,
             };
-            let child_right = child_rect.x + child_rect.width;
-            let child_bottom = child_rect.y + child_rect.height;
-            let inner_right = inner.x + inner.width;
-            let inner_bottom = inner.y + inner.height;
-            if child_rect.x < inner.x - LAYOUT_FIT_TOLERANCE
-                || child_rect.y < inner.y - LAYOUT_FIT_TOLERANCE
-                || child_right > inner_right + LAYOUT_FIT_TOLERANCE
-                || child_bottom > inner_bottom + LAYOUT_FIT_TOLERANCE
-            {
-                return true;
-            }
-            if inner_radii.has_any_rounding()
-                && self.child_touches_inner_corner_clip(child_rect, inner, inner_radii)
+            // What a child does not clip itself is for this element to clip.
+            if overflows(child_rect)
+                || crate::view::base_component::host_element(child_node.element.as_ref())
+                    .is_some_and(|child| {
+                        child.any_overflowing_box(arena, &mut |rect| overflows(rect))
+                    })
             {
                 return true;
             }

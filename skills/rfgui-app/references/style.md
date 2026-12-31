@@ -31,6 +31,9 @@ fn EveryKindOfValue() -> RsxNode {
             gap: Length::px(8.0),
             padding: Padding::uniform(Length::px(8.0)).x(Length::px(12.0)).top(Length::Zero),
             scroll_direction: ScrollDirection::Vertical,
+            // `Visible` also shows children outside of the element. The default
+            // clips them. Elements further out still clip, by their own value.
+            overflow: Overflow::Clip,
 
             // A color or a gradient.
             background: Gradient::linear(SideOrCorner::Bottom)

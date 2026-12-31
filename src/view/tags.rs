@@ -6,8 +6,8 @@ use crate::style::style_props::{AllStyleSet, NoStylePropSchema, StylePropTrait, 
 use crate::style::{
     Animator, Backdrop, BackfaceVisibility, BorderRadius, BoxShadow, Cursor, Flex, FontFamily,
     FontSize, FontVariant, FontWeight, IntoAnimationStyle, Layout, Length, NoPercent, Opacity,
-    Padding, Position, ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign, TextWrap,
-    Transform, TransformOrigin, Transitions, VerticalAlign,
+    Overflow, Padding, Position, ScrollDirection, ScrollbarTheme, SelectionStyle, Style, TextAlign,
+    TextWrap, Transform, TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::ui::RsxNode;
 use crate::ui::{
@@ -215,7 +215,7 @@ pub struct ElementPropSchema {
 /// `vertical_align`.
 ///
 /// Children that overflow an element's content box (inside its border and
-/// padding) are clipped to it.
+/// padding) are clipped to it, unless [`overflow`](Self::overflow) is visible.
 #[derive(Clone)]
 #[props]
 pub struct ElementStylePropSchema {
@@ -337,6 +337,20 @@ pub struct ElementStylePropSchema {
     /// element's visible content box. An `Inline` element still breaks its
     /// lines at its own width. Not inherited.
     pub scroll_direction: Option<ScrollDirection>,
+    /// What happens to children that do not fit in the content box (inside
+    /// the border and padding). Default [`Overflow::Clip`].
+    ///
+    /// - [`Overflow::Clip`]: they are cut off there, also at the rounded
+    ///   corners, and cannot be hit outside of it.
+    /// - [`Overflow::Visible`]: they are drawn outside of it too, and can be
+    ///   hit there. Layout does not change. Also the rounded corners do not
+    ///   cut them. With [`scroll_direction`](Self::scroll_direction) the
+    ///   element still scrolls, and its content shows past its edges.
+    ///
+    /// It is for the children of this element alone: elements further out
+    /// still clip them, each by its own `overflow`. Does not animate. Not
+    /// inherited.
+    pub overflow: Option<Overflow>,
     /// Whether the scrollbars suit a light or a dark interface. Default
     /// [`ScrollbarTheme::Auto`]: dark where the text [`color`](Self::color)
     /// is light, else light. It looks at that color alone, not at what is
@@ -500,7 +514,8 @@ pub struct ElementStylePropSchema {
     /// Default 0.
     ///
     /// Padding adds to an auto size and shrinks the content box, and
-    /// children that overflow into it are clipped.
+    /// children that overflow into it are clipped, see
+    /// [`overflow`](Self::overflow).
     ///
     /// `TransitionProperty::Padding` animates it. Not inherited.
     pub padding: Option<Padding>,
@@ -619,6 +634,8 @@ pub struct HoverElementStylePropSchema {
     pub gap: Option<Length<NoPercent>>,
     /// While hovered, replaces [`ElementStylePropSchema::scroll_direction`].
     pub scroll_direction: Option<ScrollDirection>,
+    /// While hovered, replaces [`ElementStylePropSchema::overflow`].
+    pub overflow: Option<Overflow>,
     /// While hovered, replaces [`ElementStylePropSchema::scrollbar_theme`],
     /// also for descendants that do not set their own.
     pub scrollbar_theme: Option<ScrollbarTheme>,
@@ -1889,7 +1906,7 @@ macro_rules! impl_take_element_fields {
                 let single = count_set!(self:
                     width height color font font_size font_weight font_variant text_wrap cursor opacity
                     transition position min_width max_width min_height max_height layout flex gap
-                    scroll_direction scrollbar_theme background background_color background_image border_image
+                    scroll_direction overflow scrollbar_theme background background_color background_image border_image
                     line_height vertical_align box_shadow backdrop transform transform_origin
                     backface_visibility animator);
                 let mut style = Style::new();
@@ -1925,6 +1942,12 @@ macro_rules! impl_take_element_fields {
                     style.insert(
                         crate::style::PropertyId::ScrollDirection,
                         crate::style::ParsedValue::ScrollDirection(scroll_direction),
+                    );
+                }
+                if let Some(overflow) = self.overflow {
+                    style.insert(
+                        crate::style::PropertyId::Overflow,
+                        crate::style::ParsedValue::Overflow(overflow),
                     );
                 }
                 if let Some(scrollbar_theme) = self.scrollbar_theme {

@@ -8,8 +8,8 @@ use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 use crate::style::parsed_style::{
     Align, Animator, BackfaceVisibility, BoxShadow, CrossSize, Cursor, FontSize, FontVariant,
-    Layout, Length, ParsedValue, Position, PropertyId, ScrollDirection, ScrollbarTheme, Style,
-    TextAlign, TextWrap, Transform, TransformOrigin, Transitions, VerticalAlign,
+    Layout, Length, Overflow, ParsedValue, Position, PropertyId, ScrollDirection, ScrollbarTheme,
+    Style, TextAlign, TextWrap, Transform, TransformOrigin, Transitions, VerticalAlign,
 };
 use crate::style::style_props::apply_inherited_properties;
 use std::cell::RefCell;
@@ -72,6 +72,7 @@ pub struct SharedStyle {
     pub padding: EdgeInsets<Length>,
     pub gap: Length,
     pub scroll_direction: ScrollDirection,
+    pub overflow: Overflow,
     pub scrollbar_theme: ScrollbarTheme,
     pub cursor: Cursor,
     pub color: Color,
@@ -317,6 +318,7 @@ impl Default for SharedStyle {
             },
             gap: Length::Px(0.0),
             scroll_direction: ScrollDirection::None,
+            overflow: Overflow::Clip,
             scrollbar_theme: ScrollbarTheme::Auto,
             cursor: Cursor::Default,
             color: Color::rgb(0, 0, 0),
@@ -635,6 +637,11 @@ fn compute_style_over(computed: &mut ComputedStyle, parsed: &Style, ctx: StyleCo
             PropertyId::ScrollDirection => {
                 if let ParsedValue::ScrollDirection(value) = &declaration.value {
                     computed.scroll_direction = *value;
+                }
+            }
+            PropertyId::Overflow => {
+                if let ParsedValue::Overflow(value) = &declaration.value {
+                    computed.overflow = *value;
                 }
             }
             PropertyId::ScrollbarTheme => {

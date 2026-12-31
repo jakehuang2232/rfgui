@@ -7,7 +7,7 @@ use crate::style::ColorLike;
 use crate::style::{
     Align, AnchorName, Backdrop, BackdropLook, BackfaceVisibility, BoxShadow, ClipMode, Collision,
     CollisionBoundary, Color, ComputedStyle, Cursor, ElementStyle, FlowDirection, FlowWrap,
-    InheritedElementStyle, JustifyContent, Layout, Length, PositionMode, ScrollDirection,
+    InheritedElementStyle, JustifyContent, Layout, Length, Overflow, PositionMode, ScrollDirection,
     ScrollbarTheme, SharedStyle, SizeValue, StoredColor, Style, TextWrap, Transform, TransformKind,
     TransformOrigin, TransitionProperty, TransitionTiming, VerticalAlign, compute_element_style,
     interpolate_transform_with_reference_box,
@@ -69,6 +69,7 @@ use drawn_values::{BoxLengths, BoxLengthsRef, DrawnOverrides};
 mod joined_install;
 pub(crate) use joined_install::InstallPart;
 mod moved_cull;
+mod overflow;
 pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
 mod paint_recording_inputs;
 mod place_change;
@@ -423,6 +424,8 @@ pub struct ScrollGeometrySnapshot {
     pub scrollport_rect: Rect,
     pub content_size: [f32; 2],
     pub layout_content_bounds_at_zero: Rect,
+    /// Whether the contents show only within `scrollport_rect`.
+    pub clips_contents: bool,
     pub scrollbar_overlay: ScrollbarOverlayWitness,
 }
 
@@ -6321,11 +6324,13 @@ impl ElementTrait for Element {
         if self.children.is_empty() {
             return ScrollGeometryObservation::Inactive;
         }
-        let clips_children = self.clips_any_children(inner_radii).unwrap_or_else(|| {
-            let outside = self.children_outside_inner_clip(arena);
-            self.should_clip_children(&outside, inner_radii, arena)
-        });
-        if !clips_children {
+        let overflows = self
+            .overflows_with_any_children(inner_radii)
+            .unwrap_or_else(|| {
+                let outside = self.children_outside_inner_clip(arena);
+                self.children_overflow(&outside, inner_radii, arena)
+            });
+        if !overflows {
             return ScrollGeometryObservation::Inactive;
         }
 
@@ -6357,6 +6362,7 @@ impl ElementTrait for Element {
             scrollport_rect,
             content_size,
             layout_content_bounds_at_zero,
+            clips_contents: !self.shows_overflow(),
             scrollbar_overlay: self.scroll.scrollbars.overlay(
                 &self.scroll_port((scrollport_rect.x, scrollport_rect.y)),
                 self.has_light_scrollbar(),

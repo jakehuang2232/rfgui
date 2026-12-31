@@ -249,7 +249,9 @@ fn hit_test_subtree(
     }
 
     let snapshot = element.box_model_snapshot();
-    let has_escape_descendant = element_has_parent_hit_gate_escape_descendant(element);
+    let lets_overflow_out = lets_overflow_out(element);
+    let has_escape_descendant =
+        lets_overflow_out || element_has_parent_hit_gate_escape_descendant(element);
     if !snapshot.should_render && !has_escape_descendant {
         return None;
     }
@@ -270,7 +272,7 @@ fn hit_test_subtree(
         return Some(key);
     }
 
-    let child_gate = if in_self {
+    let child_gate = if in_self || lets_overflow_out {
         ParentGate::Open
     } else {
         ParentGate::OutsideParentSelf
@@ -305,6 +307,11 @@ pub(crate) fn host_point_before_transform(
     } else {
         Some((x, y))
     }
+}
+
+/// Whether what is below `node` can be hit outside of it.
+fn lets_overflow_out(node: &dyn ElementTrait) -> bool {
+    super::host_element(node).is_some_and(Element::lets_overflow_out)
 }
 
 fn element_has_parent_hit_gate_escape_descendant(node: &dyn ElementTrait) -> bool {

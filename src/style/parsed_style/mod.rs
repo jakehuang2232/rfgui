@@ -34,6 +34,7 @@ pub(crate) enum PropertyId {
     PaddingLeft,
     Gap,
     ScrollDirection,
+    Overflow,
     ScrollbarTheme,
     Cursor,
     Color,
@@ -788,6 +789,17 @@ pub enum ScrollDirection {
     Both,
 }
 
+/// What happens to children that do not fit in the element; see
+/// [`ElementStylePropSchema::overflow`](crate::view::ElementStylePropSchema::overflow).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    /// They are cut off at the content box, with its rounded corners.
+    #[default]
+    Clip,
+    /// They are drawn outside of the element too, and can be hit there.
+    Visible,
+}
+
 /// The kind of interface scrollbars are drawn for. It names the interface,
 /// not the scrollbar: over a dark one the thumb is white.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -867,7 +879,8 @@ pub enum CollisionBoundary {
 /// Clip rect chosen for an absolutely-positioned element.
 ///
 /// Only meaningful when [`Position::mode`] is [`PositionMode::Absolute`].
-/// Static elements always clip against their layout parent's inner box.
+/// Static elements always clip against their layout parent's inner box, unless
+/// its [`Overflow`] is `Visible`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipMode {
     /// Clip against the **layout parent's** inner box — the element where this
@@ -2729,6 +2742,7 @@ pub(crate) enum ParsedValue {
     TransformOrigin(TransformOrigin),
     BackfaceVisibility(BackfaceVisibility),
     IgnorePointer(bool),
+    Overflow(Overflow),
     Transition(Transitions),
     Animator(Box<Animator>),
     Color(StyleColor),

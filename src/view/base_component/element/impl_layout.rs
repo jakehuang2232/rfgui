@@ -1329,7 +1329,7 @@ impl Element {
             return false;
         }
         let should_render =
-            self.shows_moved_descendant || self.frame_may_show(self.current_frame(), cull);
+            self.shows_moved_descendant || self.may_show_unclipped(cull, arena);
         if should_render != self.layout_state.should_render {
             return false;
         }
@@ -1365,6 +1365,9 @@ impl Element {
     /// the children's layout space. A transform places children in another
     /// space; there the own rect alone applies.
     fn child_paint_cull_rect(&self) -> Rect {
+        if self.shows_overflow() {
+            return self.overflow_cull_rect();
+        }
         let own = self.own_child_paint_cull_rect();
         match self.inherited_paint_cull_rect {
             Some(inherited) if self.resolved_transform.is_none() => {
@@ -1505,7 +1508,11 @@ impl Element {
     }
 
     fn current_child_clip(&self) -> ChildClip {
-        let inner = self.inner_clip_rect();
+        let inner = if self.shows_overflow() {
+            moved_cull::EVERYWHERE
+        } else {
+            self.inner_clip_rect()
+        };
         let own = self.anchor_parent_clip_rect.map_or(
             Rect {
                 x: self.layout_state.layout_position.x,

@@ -142,6 +142,7 @@ fn element_style() -> ElementStylePropSchema {
         transition: text.transition.clone(),
         background_color: Some(color("#abcdef")),
         layout: Some(Layout::Inline),
+        overflow: Some(Overflow::Visible),
         ..Default::default()
     }
 }
@@ -230,6 +231,10 @@ fn element_style_lowering_keeps_shared_and_element_fields() {
     assert_eq!(
         style.get(PropertyId::Layout),
         Some(&ParsedValue::Layout(Layout::Inline))
+    );
+    assert_eq!(
+        style.get(PropertyId::Overflow),
+        Some(&ParsedValue::Overflow(Overflow::Visible))
     );
     assert!(matches!(
         style.get(PropertyId::BackgroundColor),

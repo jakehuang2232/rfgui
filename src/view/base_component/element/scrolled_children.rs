@@ -215,6 +215,11 @@ fn extent(arena: &NodeArena, child: NodeKey) -> Option<Rect> {
     if let Some(text) = host.as_any().downcast_ref::<Text>() {
         return Some(text.standalone_paint_bounds());
     }
+    if let Some(element) = crate::view::base_component::host_element(host)
+        && element.lets_overflow_out()
+    {
+        return Some(element.unclipped_frame(arena).into());
+    }
     let snapshot = host.box_model_snapshot();
     Some(Rect {
         x: snapshot.x,

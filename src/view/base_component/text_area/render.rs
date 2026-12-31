@@ -15,7 +15,7 @@ use crate::view::render_pass::text_pass::{
 use super::inline_ifc::TextAreaUnifiedIfcSourceKind;
 use super::projection::{Piece, projection_text};
 use super::{TextArea, TextAreaProjectionSegment};
-use crate::view::base_component::{Element, Text, host_element};
+use crate::view::base_component::{Text, host_element};
 
 const CARET_BLINK_PERIOD: Duration = Duration::from_millis(1060);
 const CARET_BLINK_VISIBLE: Duration = Duration::from_millis(530);
@@ -191,7 +191,9 @@ impl TextArea {
                 let host = node.element.as_ref();
                 host.has_retained_transform_surface()
                     || host.lets_out_descendant()
-                    || host_element(host).is_some_and(Element::has_moved_descendant)
+                    || host_element(host).is_some_and(|element| {
+                        element.has_moved_descendant() || element.lets_overflow_out()
+                    })
             })
         })
     }
