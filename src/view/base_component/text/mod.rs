@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::rare::Rare;
 use crate::style::{
-    BackfaceVisibility, ColorLike, Cursor, FontVariant, StoredColor, TextWrap, TransformKind,
-    TransformStyle,
+    BackfaceVisibility, ColorLike, Cursor, FontSize, FontVariant, StoredColor, TextWrap,
+    TransformKind, TransformStyle,
 };
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAlignment, InlineIfcSourceCarets, InlineIfcTextPassPaintInput,
@@ -96,14 +96,13 @@ pub(super) struct TextExplicitProps(u16);
 
 impl TextExplicitProps {
     pub(super) const FONT_FAMILY: u16 = 1 << 0;
-    pub(super) const FONT_SIZE: u16 = 1 << 1;
-    pub(super) const FONT_WEIGHT: u16 = 1 << 2;
-    pub(super) const COLOR: u16 = 1 << 3;
-    pub(super) const CURSOR: u16 = 1 << 4;
-    pub(super) const TEXT_WRAP: u16 = 1 << 5;
-    pub(super) const LINE_HEIGHT: u16 = 1 << 6;
-    pub(super) const VERTICAL_ALIGN: u16 = 1 << 7;
-    pub(super) const FONT_VARIANT: u16 = 1 << 8;
+    pub(super) const FONT_WEIGHT: u16 = 1 << 1;
+    pub(super) const COLOR: u16 = 1 << 2;
+    pub(super) const CURSOR: u16 = 1 << 3;
+    pub(super) const TEXT_WRAP: u16 = 1 << 4;
+    pub(super) const LINE_HEIGHT: u16 = 1 << 5;
+    pub(super) const VERTICAL_ALIGN: u16 = 1 << 6;
+    pub(super) const FONT_VARIANT: u16 = 1 << 7;
 
     pub(super) fn contains(self, flag: u16) -> bool {
         self.0 & flag != 0
@@ -183,6 +182,9 @@ pub struct Text {
     // props whose flag is currently `false`, so explicit authorship
     // always wins over an ancestor's cascade.
     pub(super) explicit_props: TextExplicitProps,
+    /// The font size that was set, whose unit may count from what it
+    /// inherits. `font_size` has it in pixels.
+    own_font_size: Option<FontSize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -278,6 +280,7 @@ impl Text {
             last_layout_placement: None,
             layout_state: LayoutState::new(x, y, width, height),
             explicit_props: TextExplicitProps::default(),
+            own_font_size: None,
         }
     }
 

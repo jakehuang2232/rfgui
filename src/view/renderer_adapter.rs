@@ -7,7 +7,8 @@ use rustc_hash::FxHashMap;
 
 use crate::style::style_props::{StylePropTrait, property_is_inherited, validate_style};
 use crate::style::{
-    Color, Cursor, FontVariant, Length, ParsedValue, Position, PropertyId, ScrollbarTheme, TextWrap,
+    Color, Cursor, FontSize, FontVariant, Length, ParsedValue, Position, PropertyId,
+    ScrollbarTheme, TextWrap,
 };
 use crate::style::{
     ComputedStyle, DEFAULT_LINE_HEIGHT, InheritedElementStyle, Style, StyleComputeContext,
@@ -152,6 +153,16 @@ impl StyleCascadeContext {
     pub(crate) fn inherited_font_size(&self) -> Option<f32> {
         self.has_inherited(PropertyId::FontSize)
             .then_some(self.parent.font_size)
+    }
+
+    /// `size` in pixels, for a node that inherits this.
+    pub(crate) fn resolve_font_size(&self, size: FontSize) -> f32 {
+        size.resolve_px(
+            self.parent.font_size,
+            self.root_font_size,
+            self.viewport_width,
+            self.viewport_height,
+        )
     }
 
     pub(crate) fn inherited_font_weight(&self) -> Option<u16> {
@@ -972,6 +983,19 @@ pub(crate) fn style_cascade_at_parent(
     viewport_width: f32,
     viewport_height: f32,
 ) -> StyleCascadeContext {
+    let viewport =
+        StyleCascadeContext::from_viewport_style(viewport_style, viewport_width, viewport_height);
+    style_cascade_with_updates(arena, parent_key, viewport, |_| None)
+}
+
+/// As [`style_cascade_at_parent`], where `updated` gives the style of the
+/// elements that get another one before the cascade counts.
+pub(crate) fn style_cascade_with_updates<'a>(
+    arena: &NodeArena,
+    parent_key: NodeKey,
+    viewport: StyleCascadeContext,
+    updated: impl Fn(NodeKey) -> Option<&'a Style>,
+) -> StyleCascadeContext {
     // Collect ancestor chain parent→root, then reverse to walk root→parent.
     let mut chain: Vec<NodeKey> = Vec::new();
     let mut cursor = Some(parent_key);
@@ -981,12 +1005,14 @@ pub(crate) fn style_cascade_at_parent(
     }
     chain.reverse();
 
-    let mut inherited =
-        StyleCascadeContext::from_viewport_style(viewport_style, viewport_width, viewport_height);
+    let mut inherited = viewport;
     for key in chain {
         let Some(node) = arena.get(key) else { continue };
         if let Some(el) = node.element.as_any().downcast_ref::<Element>() {
-            el.merge_text_cascade_into(&mut inherited);
+            match updated(key) {
+                Some(style) => el.merge_text_cascade_with(style, &mut inherited),
+                None => el.merge_text_cascade_into(&mut inherited),
+            }
         }
     }
     inherited

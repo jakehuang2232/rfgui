@@ -2,8 +2,8 @@
 
 use crate::rare::set_rare;
 use crate::style::{
-    ColorLike, ComputedStyle, Cursor, FontVariant, StoredColor, Style, StyleComputeContext,
-    TextAlign, TextWrap, compute_style_with_context,
+    ColorLike, ComputedStyle, Cursor, FontSize, FontVariant, StoredColor, Style,
+    StyleComputeContext, TextAlign, TextWrap, compute_style_with_context,
 };
 use crate::view::base_component::{DirtyFlags, Position, Size};
 use crate::view::inline_formatting_context::InlineIfcAlignment;
@@ -18,7 +18,7 @@ use super::{
 pub(crate) struct TextComputedStyleBridge {
     computed: ComputedStyle,
     has_font_family: bool,
-    has_font_size: bool,
+    font_size: Option<FontSize>,
     has_font_weight: bool,
     has_font_variant: bool,
     has_color: bool,
@@ -65,7 +65,7 @@ impl TextComputedStyleBridge {
 
         Self {
             has_font_family: style.get(PropertyId::FontFamily).is_some(),
-            has_font_size: style.get(PropertyId::FontSize).is_some(),
+            font_size: style.font_size(),
             has_font_weight: style.get(PropertyId::FontWeight).is_some(),
             has_font_variant: style.get(PropertyId::FontVariant).is_some(),
             has_color: style.get(PropertyId::Color).is_some(),
@@ -196,7 +196,7 @@ impl Text {
             self.font_size = font_size;
             self.mark_measure_dirty();
         }
-        self.explicit_props.insert(TextExplicitProps::FONT_SIZE);
+        self.own_font_size = Some(FontSize::Px(font_size));
     }
 
     /// Crate-visible read for the M6 cascade tests; Text resolves
@@ -390,6 +390,7 @@ impl Text {
         // The style is the only source of these fields: whatever it does
         // not set comes from the ancestors, or else the default.
         self.explicit_props = TextExplicitProps::default();
+        self.own_font_size = bridge.as_ref().and_then(|bridge| bridge.font_size);
         if let Some(bridge) = &bridge {
             self.apply_computed_text_bridge(bridge);
         } else {
@@ -427,9 +428,6 @@ impl Text {
         if bridge.has_font_family {
             self.set_fonts(bridge.computed.font_families.iter().cloned());
         }
-        if bridge.has_font_size {
-            self.set_font_size(bridge.computed.font_size);
-        }
         if bridge.has_font_weight {
             self.set_font_weight(bridge.computed.font_weight);
         }
@@ -463,8 +461,13 @@ impl Text {
         });
     }
 
+    pub(crate) fn font_size_follows_viewport(&self) -> bool {
+        self.own_font_size.is_some_and(FontSize::follows_viewport)
+    }
+
     /// Gives every field the style does not set the value an ancestor
-    /// passes down, or else the default. Returns whether any field changed.
+    /// passes down, or else the default. A font size of its own is resolved
+    /// again. Returns whether any field changed.
     pub(crate) fn apply_inherited(&mut self, inherited: &StyleCascadeContext) -> bool {
         let explicit = self.explicit_props;
         let unset = |flag| !explicit.contains(flag);
@@ -481,12 +484,13 @@ impl Text {
                 measure = true;
             }
         }
-        if unset(TextExplicitProps::FONT_SIZE) {
-            let next = inherited.inherited_font_size().unwrap_or(DEFAULT_FONT_SIZE);
-            if (self.font_size - next).abs() > f32::EPSILON {
-                self.font_size = next;
-                measure = true;
-            }
+        let font_size = match self.own_font_size {
+            Some(size) => inherited.resolve_font_size(size),
+            None => inherited.inherited_font_size().unwrap_or(DEFAULT_FONT_SIZE),
+        };
+        if (self.font_size - font_size).abs() > f32::EPSILON {
+            self.font_size = font_size;
+            measure = true;
         }
         if unset(TextExplicitProps::FONT_WEIGHT) {
             let next = inherited

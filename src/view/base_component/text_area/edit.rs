@@ -315,7 +315,7 @@ impl TextArea {
 
     /// What is shown has to be made again. That is up to the next layout, and
     /// what was laid out stays until then.
-    pub(super) fn mark_content_dirty(&mut self) {
+    pub(crate) fn mark_content_dirty(&mut self) {
         self.children_dirty = true;
         self.dirty_flags = self.dirty_flags.union(DirtyFlags::ALL);
     }

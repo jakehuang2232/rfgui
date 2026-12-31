@@ -123,6 +123,22 @@ impl Viewport {
         }
     }
 
+    /// Brings the font sizes in `vw` and `vh` up to the size of the viewport.
+    pub(super) fn sync_viewport_font_sizes(&mut self) {
+        let size = self.logical_size();
+        if std::mem::replace(&mut self.scene.font_viewport_size, size) == size {
+            return;
+        }
+        crate::view::fiber_work::recascade_viewport_font_sizes(
+            &mut self.scene.node_arena,
+            crate::view::fiber_work::ApplyContext {
+                viewport_style: &self.style,
+                viewport_width: self.logical_width,
+                viewport_height: self.logical_height,
+            },
+        );
+    }
+
     pub(super) fn save_scroll_states(
         arena: &crate::view::node_arena::NodeArena,
         root_keys: &[crate::view::node_arena::NodeKey],

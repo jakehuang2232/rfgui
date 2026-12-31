@@ -35,6 +35,8 @@ pub(crate) struct Shown {
     pub(super) is_placeholder: bool,
     /// From start to end.
     pub(super) pieces: Vec<Piece>,
+    /// A range has a font size that counts from the size of the viewport.
+    pub(super) follows_viewport: bool,
 }
 
 /// `chars` are those of the content.
@@ -211,6 +213,12 @@ impl TextArea {
                 .collect(),
         );
         self.update_shown_text();
+        self.shown.follows_viewport = parts.iter().any(|part| match &part.kind {
+            RenderPartKind::Projection(props) => props.iter().any(|(_, value)| {
+                matches!(value, PropValue::Style(style) if style.lowered.font_size_follows_viewport())
+            }),
+            RenderPartKind::Atom(_) => false,
+        });
         let (mut pieces, kinds) = self.pieces_of(parts, viewport_width, viewport_height);
         // What is composed shows in place of the selection. The content only
         // changes once it is committed.

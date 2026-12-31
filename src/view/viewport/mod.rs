@@ -374,6 +374,8 @@ struct SceneState {
     popup_stack: super::popup_stack::PopupStack,
     scroll_offsets: FxHashMap<u64, (f32, f32)>,
     last_rsx_root: Option<RsxNode>,
+    /// The size that font sizes in `vw` and `vh` were last resolved with.
+    font_viewport_size: (f32, f32),
     /// Incremental Fiber-commit (`FiberWork`) switch. It is enabled by
     /// default; `render_rsx` attempts the incremental path for eligible
     /// updates and falls back to the full rebuild pipeline whenever
@@ -391,6 +393,7 @@ impl SceneState {
             popup_stack: super::popup_stack::PopupStack::new(),
             scroll_offsets: FxHashMap::default(),
             last_rsx_root: None,
+            font_viewport_size: (0.0, 0.0),
             // M5: flag-on by default. Every failure mode in the
             // incremental path (non-committable work, translation
             // None, descriptor build error) is caught in

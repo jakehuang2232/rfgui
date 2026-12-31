@@ -2503,6 +2503,10 @@ impl FontSize {
         Self::Vh(value)
     }
 
+    pub(crate) fn follows_viewport(self) -> bool {
+        matches!(self, Self::Vw(_) | Self::Vh(_))
+    }
+
     pub fn resolve_px(
         self,
         parent_font_size_px: f32,
@@ -3010,6 +3014,24 @@ impl Style {
     }
 
     /// The one empty style everything that declares nothing points at.
+    /// The font size as it was written, in its own unit.
+    pub(crate) fn font_size(&self) -> Option<FontSize> {
+        match self.get(PropertyId::FontSize) {
+            Some(ParsedValue::FontSize(size)) => Some(*size),
+            _ => None,
+        }
+    }
+
+    /// Whether the font size, also that while hovered, counts from the size of
+    /// the viewport.
+    pub(crate) fn font_size_follows_viewport(&self) -> bool {
+        [Some(self), self.hover()]
+            .into_iter()
+            .flatten()
+            .filter_map(Style::font_size)
+            .any(FontSize::follows_viewport)
+    }
+
     pub(crate) fn shared_empty() -> Rc<Self> {
         thread_local! {
             static EMPTY: Rc<Style> = Rc::default();

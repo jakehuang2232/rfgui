@@ -24,7 +24,8 @@
 //! 3. `apply_fiber_works` — the committer for Create/Delete/Move/
 //!    Replace/Update/SetText work that is safe for the current arena.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::rc::Rc;
 
 use crate::style::Style;
 use crate::ui::{Patch, PropValue, RsxElementNode, RsxNode};
@@ -365,6 +366,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 paths.as_deref_mut(),
                 per_root_new_rsx,
                 new_root,
+                &StyleUpdates::default(),
             )?;
             // 軌 1 #5: Fragment new-node → N descriptors at the replaced
             // slot. Unlike a root replacement, an empty Fragment here is a
@@ -447,6 +449,7 @@ fn patch_to_fiber_work_with_rsx_at_root(
                 paths.as_deref_mut(),
                 per_root_new_rsx,
                 new_root,
+                &StyleUpdates::default(),
             )?;
             let mut descriptors = parent.child_descriptors(index)?;
             let parent_key = parent.key;
@@ -652,6 +655,63 @@ fn full_new_rsx_path(
     Some([root, relative_path].concat())
 }
 
+/// The styles that the works translated so far give to elements. New nodes
+/// are converted before any work applies, but inherit what holds after it.
+/// The reconciler lists the props of an element before its children.
+#[derive(Default)]
+struct StyleUpdates {
+    styles: FxHashMap<NodeKey, Rc<Style>>,
+    /// How many of the works are in it.
+    works_read: usize,
+}
+
+impl StyleUpdates {
+    fn read(&mut self, works: &[FiberWork]) {
+        use crate::view::renderer_adapter::as_element_style;
+
+        for work in &works[self.works_read..] {
+            let FiberWork::Update {
+                key,
+                changed,
+                removed,
+            } = work
+            else {
+                continue;
+            };
+            let changed = changed.iter().find(|(name, _)| *name == "style");
+            if let Some((name, value)) = changed {
+                // The element keeps its style where the new one is not valid.
+                if let Ok(style) = as_element_style(value, name) {
+                    self.styles.insert(*key, style);
+                }
+            } else if removed.contains(&"style") {
+                self.styles.insert(*key, Style::shared_empty());
+            }
+        }
+        self.works_read = works.len();
+    }
+
+    /// What a new child of `parent` inherits, by replaying the style of its
+    /// ancestors as `build_container_element_shell` does on the cold path.
+    fn inherited_below(
+        &self,
+        arena: &NodeArena,
+        parent: NodeKey,
+        ctx: &DescriptorContext<'_>,
+    ) -> crate::view::renderer_adapter::StyleCascadeContext {
+        use crate::view::renderer_adapter::{StyleCascadeContext, style_cascade_with_updates};
+
+        let viewport = StyleCascadeContext::from_viewport_style(
+            ctx.inherited_style,
+            ctx.viewport_width,
+            ctx.viewport_height,
+        );
+        style_cascade_with_updates(arena, parent, viewport, |key| {
+            self.styles.get(&key).map(Rc::as_ref)
+        })
+    }
+}
+
 /// Where the `InsertChild` patches of one child list put their children.
 struct InsertionParent<'a> {
     key: NodeKey,
@@ -670,6 +730,7 @@ impl<'a> InsertionParent<'a> {
         mut paths: Option<&mut ArenaPathIndex<'_>>,
         per_root_new_rsx: Option<&'a RsxNode>,
         new_root: Option<&[usize]>,
+        style_updates: &StyleUpdates,
     ) -> Option<Self> {
         // M5 #5/#6: descriptors for a freshly-inserted child come from the
         // cold-path converter. No DescriptorContext → fall back. Callers that
@@ -693,17 +754,9 @@ impl<'a> InsertionParent<'a> {
         let walk_new_root = per_root_new_rsx.unwrap_or(ctx.new_rsx_root);
         let node = walk_rsx_by_index_path(walk_new_root, &new_path)?;
 
-        // 3) M6 cascade: rebuild the `StyleCascadeContext` at the arena
-        //    parent by replaying its ancestors' authored style, as
-        //    `build_container_element_shell` does on the cold path, so text
-        //    children inherit font_size / color / etc. from their ancestors.
-        let inherited = crate::view::renderer_adapter::style_cascade_at_parent(
-            arena,
-            key,
-            ctx.inherited_style,
-            ctx.viewport_width,
-            ctx.viewport_height,
-        );
+        // 3) M6 cascade: text children inherit font_size / color / etc.
+        //    from their ancestors.
+        let inherited = style_updates.inherited_below(arena, key, ctx);
         let full_path = full_new_rsx_path(Some(ctx), new_root, &new_path)?;
         let identities =
             crate::ui::ChildIdentities::by_index_path(ctx.new_rsx_root, ctx.origin, &full_path)
@@ -745,21 +798,15 @@ fn replacement_descriptors(
     mut paths: Option<&mut ArenaPathIndex<'_>>,
     per_root_new_rsx: Option<&RsxNode>,
     new_root: Option<&[usize]>,
+    style_updates: &StyleUpdates,
 ) -> Option<(NodeKey, Vec<ElementDescriptor>)> {
     let ctx = ctx?;
     // Non-empty path: reconciler emits ReplaceRoot for path==[].
     let (_, parent_path) = path.split_last()?;
     let parent_arena_path = old_rsx_arena_path(paths.as_deref_mut(), parent_path)?;
     let parent_key = resolve_path(arena, root, parent_arena_path)?;
-    // Rebuild the inherited cascade at the arena parent so the new subtree
-    // sees the same ancestor style the cold path would.
-    let inherited = crate::view::renderer_adapter::style_cascade_at_parent(
-        arena,
-        parent_key,
-        ctx.inherited_style,
-        ctx.viewport_width,
-        ctx.viewport_height,
-    );
+    // The new subtree sees the same ancestor style the cold path would.
+    let inherited = style_updates.inherited_below(arena, parent_key, ctx);
     let new_path = new_rsx_path(ctx, paths, per_root_new_rsx, path)?;
     let full_path = full_new_rsx_path(Some(ctx), new_root, &new_path)?;
     let target = walk_rsx_by_index_path(ctx.new_rsx_root, &full_path)?;
@@ -811,6 +858,7 @@ pub fn translate_rooted_patches_all_or_nothing(
     // dispatcher resolves to the right currently-live NodeKey.
     let mut permutation: Option<Vec<usize>> = None;
     let mut slots = child_slots::ChildSlotTracker::default();
+    let mut style_updates = StyleUpdates::default();
     let mut path_indices = FxHashMap::<usize, ArenaPathIndex<'_>>::default();
     // The arena root and path of each subtree that a fallback builds anew.
     let mut rebuilt: Vec<(NodeKey, Vec<usize>)> = Vec::new();
@@ -920,7 +968,10 @@ pub fn translate_rooted_patches_all_or_nothing(
         // (`patch_to_fiber_work_with_rsx`) needs the rsx-space path
         // for NEW-tree walks (InsertChild) and internally maps
         // rsx → arena via `ArenaPathIndex` for `resolve_path`.
-        let mut translate = |patch: &Patch| -> Option<Vec<FiberWork>> {
+        let mut translate = |patch: &Patch, out: &[FiberWork]| -> Option<Vec<FiberWork>> {
+            if matches!(patch, Patch::InsertChild { .. } | Patch::ReplaceNode { .. }) {
+                style_updates.read(out);
+            }
             // Structural patches go through the slot image of their child
             // list, which knows the arena run each rsx child holds.
             if let Some(old_paths) = paths.as_deref_mut()
@@ -939,6 +990,7 @@ pub fn translate_rooted_patches_all_or_nothing(
                     old_paths,
                     new_rsx: per_root_new_rsx,
                     new_root: Some(&new_root),
+                    style_updates: &style_updates,
                 };
                 return slots.translate(patch, &mut scope);
             }
@@ -954,7 +1006,7 @@ pub fn translate_rooted_patches_all_or_nothing(
             )
             .map(|work| vec![work])
         };
-        match translate(&rp.patch) {
+        match translate(&rp.patch, &out) {
             Some(works) => out.extend(works),
             None => {
                 // Per-patch fallback: convert to `ReplaceNode` at the
@@ -962,7 +1014,8 @@ pub fn translate_rooted_patches_all_or_nothing(
                 // incremental path; only the one subtree rebuilds.
                 let fallback =
                     fallback_replace_node_patch(&rp.patch, per_root_old_rsx, per_root_new_rsx)?;
-                out.extend(translate(&fallback)?);
+                let works = translate(&fallback, &out)?;
+                out.extend(works);
                 rebuilt.push((root, patch_path(&fallback).to_vec()));
             }
         }
@@ -1156,56 +1209,65 @@ fn would_change_text_cascade(arena: &NodeArena, key: NodeKey, new_value: &PropVa
     el.changes_text_cascade(&new_style, &TEXT_CASCADING_PROPS)
 }
 
+/// Gives `key` and the text below it what they inherit, which is `inherited` for
+/// `key`.
+fn recascade_text_from(
+    arena: &mut NodeArena,
+    inherited: &crate::view::renderer_adapter::StyleCascadeContext,
+    key: NodeKey,
+) {
+    use crate::view::base_component::{Element, ElementTrait, Text, TextArea};
+    use crate::view::node_arena::NodeChange;
+
+    // Phase 3: cascade replay goes through `ElementTrait::apply_inherited`.
+    arena.mutate_element_classified(key, |element| {
+        if let Some(text) = element.as_any_mut().downcast_mut::<Text>() {
+            text.classify_change(|text| ElementTrait::apply_inherited(text, inherited))
+        } else if let Some(element) = element.as_any_mut().downcast_mut::<Element>() {
+            element
+                .take_inherited(inherited)
+                .then_some(NodeChange::Mutation)
+        } else {
+            element.apply_inherited(inherited);
+            Some(NodeChange::Mutation)
+        }
+    });
+    let mut children = arena.children_of(key);
+    if let Some(node) = arena.get(key) {
+        if node.element.as_any().is::<TextArea>() {
+            return;
+        }
+        children.extend(hidden_slot_roots(&**node.element));
+    }
+    if children.is_empty() {
+        return;
+    }
+    // Only an Element adds to what its children inherit.
+    let own = arena.get(key).and_then(|node| {
+        let element = node.element.as_any().downcast_ref::<Element>()?;
+        let mut own = inherited.clone();
+        element.merge_text_cascade_into(&mut own);
+        Some(own)
+    });
+    for child in children {
+        recascade_text_from(arena, own.as_ref().unwrap_or(inherited), child);
+    }
+}
+
 /// 軌 A #7: walk Text/TextArea descendants of `root_key` and re-apply
 /// the inherited-cascade values they would have received under the
 /// freshly-updated ancestor chain. Each descendant's per-prop
 /// `*_explicit` flags preserve author overrides; only non-explicit
 /// props get overwritten.
 ///
-/// The walk is recursive depth-first via `arena.children_of`. Element
-/// descendants themselves don't carry Text props — we just traverse
-/// through them.
+/// The walk is recursive depth-first via `arena.children_of`, down to the
+/// text areas: what is in one inherits from it, which it sees to itself.
 pub(crate) fn recascade_text_subtree(
     arena: &mut NodeArena,
     ctx: ApplyContext<'_>,
     root_key: NodeKey,
 ) {
-    use crate::view::base_component::{Element, ElementTrait, Text};
-    use crate::view::node_arena::NodeChange;
-    use crate::view::renderer_adapter::{StyleCascadeContext, style_cascade_at_parent};
-
-    fn walk(arena: &mut NodeArena, inherited: &StyleCascadeContext, key: NodeKey) {
-        // Phase 3: cascade replay goes through `ElementTrait::apply_inherited`.
-        arena.mutate_element_classified(key, |element| {
-            if let Some(text) = element.as_any_mut().downcast_mut::<Text>() {
-                text.classify_change(|text| ElementTrait::apply_inherited(text, inherited))
-            } else if let Some(element) = element.as_any_mut().downcast_mut::<Element>() {
-                element
-                    .take_inherited(inherited)
-                    .then_some(NodeChange::Mutation)
-            } else {
-                element.apply_inherited(inherited);
-                Some(NodeChange::Mutation)
-            }
-        });
-        let mut children = arena.children_of(key);
-        if let Some(node) = arena.get(key) {
-            children.extend(hidden_slot_roots(&**node.element));
-        }
-        if children.is_empty() {
-            return;
-        }
-        // Only an Element adds to what its children inherit.
-        let own = arena.get(key).and_then(|node| {
-            let element = node.element.as_any().downcast_ref::<Element>()?;
-            let mut own = inherited.clone();
-            element.merge_text_cascade_into(&mut own);
-            Some(own)
-        });
-        for child in children {
-            walk(arena, own.as_ref().unwrap_or(inherited), child);
-        }
-    }
+    use crate::view::renderer_adapter::style_cascade_at_parent;
 
     // Don't re-cascade at `root_key` itself — the caller is the one
     // whose style just changed; start with its children.
@@ -1217,7 +1279,72 @@ pub(crate) fn recascade_text_subtree(
         ctx.viewport_height,
     );
     for child in arena.children_of(root_key) {
-        walk(arena, &inherited, child);
+        recascade_text_from(arena, &inherited, child);
+    }
+}
+
+/// Applies the inherited values again where a font size counts from the size of
+/// the viewport, after that changed.
+pub(crate) fn recascade_viewport_font_sizes(arena: &mut NodeArena, ctx: ApplyContext<'_>) {
+    use crate::view::base_component::{Element, Text, TextArea};
+    use crate::view::node_arena::NodeChange;
+    use crate::view::renderer_adapter::{StyleCascadeContext, style_cascade_with_updates};
+
+    let mut sized = FxHashSet::default();
+    let mut text_areas = Vec::new();
+    // All of them may count from the root size, or inherit it.
+    if ctx.viewport_style.font_size_follows_viewport() {
+        sized.extend(arena.roots().iter().copied());
+    }
+    for (key, node) in arena.iter() {
+        let host = node.element.as_any();
+        let follows = if let Some(element) = host.downcast_ref::<Element>() {
+            element.font_size_follows_viewport()
+        } else if let Some(text) = host.downcast_ref::<Text>() {
+            text.font_size_follows_viewport()
+        } else if let Some(area) = host.downcast_ref::<TextArea>() {
+            if area.content_follows_viewport() {
+                text_areas.push(key);
+            }
+            area.font_size_follows_viewport()
+        } else {
+            false
+        };
+        if follows {
+            sized.insert(key);
+        }
+    }
+
+    let viewport = StyleCascadeContext::from_viewport_style(
+        ctx.viewport_style,
+        ctx.viewport_width,
+        ctx.viewport_height,
+    );
+    for &key in &sized {
+        let ancestors =
+            || std::iter::successors(arena.parent_of(key), |&parent| arena.parent_of(parent));
+        // A text area makes what is in it from its own style.
+        let area = ancestors().find(|&key| {
+            (arena.get(key)).is_some_and(|node| node.element.as_any().is::<TextArea>())
+        });
+        if let Some(area) = area {
+            text_areas.push(area);
+        } else if !ancestors().any(|ancestor| sized.contains(&ancestor)) {
+            let inherited = match arena.parent_of(key) {
+                Some(parent) => {
+                    style_cascade_with_updates(arena, parent, viewport.clone(), |_| None)
+                }
+                None => viewport.clone(),
+            };
+            recascade_text_from(arena, &inherited, key);
+        }
+    }
+    for key in text_areas {
+        arena.mutate_element_classified(key, |element| {
+            let area = element.as_any_mut().downcast_mut::<TextArea>()?;
+            area.mark_content_dirty();
+            Some(NodeChange::Mutation)
+        });
     }
 }
 

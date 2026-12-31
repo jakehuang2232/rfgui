@@ -1,7 +1,7 @@
 //! TextArea local style bridge.
 
 use crate::style::{
-    Color, ComputedStyle, Cursor, PropertyId, SizeValue, Style, StyleComputeContext,
+    Color, ComputedStyle, Cursor, FontSize, PropertyId, SizeValue, Style, StyleComputeContext,
     compute_style_with_context,
 };
 use crate::view::base_component::DirtyFlags;
@@ -13,7 +13,7 @@ use super::TextArea;
 pub(crate) struct TextAreaComputedStyleBridge {
     computed: ComputedStyle,
     has_font_family: bool,
-    has_font_size: bool,
+    font_size: Option<FontSize>,
     has_font_weight: bool,
     has_font_variant: bool,
     has_color: bool,
@@ -51,7 +51,7 @@ impl TextAreaComputedStyleBridge {
 
         Self {
             has_font_family: style.get(PropertyId::FontFamily).is_some(),
-            has_font_size: style.get(PropertyId::FontSize).is_some(),
+            font_size: style.font_size(),
             has_font_weight: style.get(PropertyId::FontWeight).is_some(),
             has_font_variant: style.get(PropertyId::FontVariant).is_some(),
             has_color: style.get(PropertyId::Color).is_some(),
@@ -100,7 +100,8 @@ impl Default for TextAreaFlex {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TextAreaStyledFields {
     font_family: bool,
-    font_size: bool,
+    /// In the unit it is written in, which may count from the ancestors.
+    font_size: Option<FontSize>,
     font_weight: bool,
     font_variant: bool,
     color: bool,
@@ -155,10 +156,7 @@ impl TextArea {
             self.font_families = bridge.computed.font_families.clone();
             styled.font_family = true;
         }
-        if bridge.has_font_size {
-            self.font_size = bridge.computed.font_size;
-            styled.font_size = true;
-        }
+        styled.font_size = bridge.font_size;
         if bridge.has_font_weight {
             self.font_weight = bridge.computed.font_weight;
             styled.font_weight = true;
@@ -194,6 +192,18 @@ impl TextArea {
         }
     }
 
+    pub(crate) fn font_size_follows_viewport(&self) -> bool {
+        self.styled
+            .font_size
+            .is_some_and(FontSize::follows_viewport)
+    }
+
+    /// Whether what is shown has to be made again when the size of the
+    /// viewport changes.
+    pub(crate) fn content_follows_viewport(&self) -> bool {
+        self.shown.follows_viewport
+    }
+
     /// Gives every text field the style does not set the value an ancestor
     /// passes down, or else the default. Called after the style applies and
     /// by [`crate::view::fiber_work::recascade_text_subtree`] when an
@@ -211,10 +221,11 @@ impl TextArea {
                 .unwrap_or_default();
             set(replace(&mut self.font_families, next));
         }
-        if !styled.font_size {
-            let next = inherited.inherited_font_size().unwrap_or(DEFAULT_FONT_SIZE);
-            set(replace(&mut self.font_size, next));
-        }
+        let font_size = match styled.font_size {
+            Some(size) => inherited.resolve_font_size(size),
+            None => inherited.inherited_font_size().unwrap_or(DEFAULT_FONT_SIZE),
+        };
+        set(replace(&mut self.font_size, font_size));
         if !styled.font_weight {
             let next = inherited
                 .inherited_font_weight()

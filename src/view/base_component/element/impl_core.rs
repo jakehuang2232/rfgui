@@ -1556,7 +1556,21 @@ impl Element {
         &self,
         cascade: &mut crate::view::renderer_adapter::StyleCascadeContext,
     ) {
-        cascade.merge_style(&self.authored_style, self.is_hovered);
+        self.merge_text_cascade_with(&self.authored_style, cascade);
+    }
+
+    /// As [`merge_text_cascade_into`](Self::merge_text_cascade_into), once
+    /// `style` is the style of this element.
+    pub(crate) fn merge_text_cascade_with(
+        &self,
+        style: &Style,
+        cascade: &mut crate::view::renderer_adapter::StyleCascadeContext,
+    ) {
+        cascade.merge_style(style, self.is_hovered);
+    }
+
+    pub(crate) fn font_size_follows_viewport(&self) -> bool {
+        self.authored_style.font_size_follows_viewport()
     }
 
     /// Whether this element sets `property` for its descendants, in its

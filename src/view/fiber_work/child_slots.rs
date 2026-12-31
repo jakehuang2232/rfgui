@@ -13,7 +13,7 @@
 
 use super::{
     ArenaPathIndex, DescriptorContext, FiberWork, InsertionParent, NodeArena, NodeKey, Patch,
-    RsxNode, replacement_descriptors, resolve_path, walk_rsx_by_index_path,
+    RsxNode, StyleUpdates, replacement_descriptors, resolve_path, walk_rsx_by_index_path,
 };
 use rustc_hash::FxHashMap;
 
@@ -25,6 +25,7 @@ pub(super) struct RootScope<'a, 'c, 'tree> {
     pub(super) old_paths: &'a mut ArenaPathIndex<'tree>,
     pub(super) new_rsx: Option<&'c RsxNode>,
     pub(super) new_root: Option<&'a [usize]>,
+    pub(super) style_updates: &'a StyleUpdates,
 }
 
 /// The arena children one rsx child holds.
@@ -136,6 +137,7 @@ impl<'c> ChildSlotTracker<'c> {
                             Some(&mut *scope.old_paths),
                             scope.new_rsx,
                             scope.new_root,
+                            scope.style_updates,
                         )?,
                         list: list_key.clone(),
                         counted: (0, 0),
@@ -188,6 +190,7 @@ impl<'c> ChildSlotTracker<'c> {
                     Some(&mut *scope.old_paths),
                     scope.new_rsx,
                     scope.new_root,
+                    scope.style_updates,
                 )?;
                 let base = self.offset(scope, parent_path)?;
                 let list = self.lists.get(&list_key)?;

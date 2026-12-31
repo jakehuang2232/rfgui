@@ -26,7 +26,7 @@ fn hover_inherited_fields_pass_down_while_hovered() {
                 hover: { color: hover, font_size: 30.0f32 },
             }}>
                 <HostText>"inherits"</HostText>
-                <HostText style={{ color: own }}>"own"</HostText>
+                <HostText style={{ color: own, font_size: crate::style::FontSize::em(2.0) }}>"own"</HostText>
                 <HostTextArea content={"area".to_string()} />
             </HostElement>
         </HostElement>
@@ -51,18 +51,14 @@ fn hover_inherited_fields_pass_down_while_hovered() {
             (text.drawn_color(), text.font_size())
         };
         let area = crate::view::test_support::get_element::<TextAreaHost>(arena, area);
-        (
-            text(inherits),
-            text(own_text).0,
-            (area.color, area.font_size),
-        )
+        (text(inherits), text(own_text), (area.color, area.font_size))
     };
-    let base_values = ((base, 16.0), own, (base, 16.0));
+    let base_values = ((base, 16.0), (own, 32.0), (base, 16.0));
     assert_eq!(read(&viewport), base_values);
 
     viewport.set_pointer_position_viewport(150.0, 50.0);
     viewport.dispatch_pointer_move_event();
-    assert_eq!(read(&viewport), ((hover, 30.0), own, (hover, 30.0)));
+    assert_eq!(read(&viewport), ((hover, 30.0), (own, 60.0), (hover, 30.0)));
 
     viewport.set_pointer_position_viewport(150.0, 150.0);
     viewport.dispatch_pointer_move_event();

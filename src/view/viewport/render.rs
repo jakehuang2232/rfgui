@@ -1525,6 +1525,7 @@ impl Viewport {
                 self.request_redraw();
             }
         }
+        self.sync_viewport_font_sizes();
         let menu = (self.scene.context_menu_open)
             .then(|| self.scene.ui_root_keys.last().copied())
             .flatten();
