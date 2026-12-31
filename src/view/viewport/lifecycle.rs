@@ -189,6 +189,13 @@ impl Viewport {
         self.update_logical_size(width, height);
     }
 
+    /// Tell which screen the window is on, before the first frame. Later
+    /// changes are an [`AppEvent::ScreenChanged`](crate::app::AppEvent::ScreenChanged).
+    pub fn set_screen(&mut self, screen: Option<crate::platform::Screen>) {
+        let _batch = self.runtime.begin_batch();
+        self.runtime.host_state().screen.set(screen);
+    }
+
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }

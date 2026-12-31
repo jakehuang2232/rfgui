@@ -64,6 +64,7 @@ rfd = { version = "0.18", optional = true, default-features = false, features = 
 accesskit_windows = { version = "0.35.3", optional = true }
 # Some features need COM objects, which `windows-sys` has not.
 windows = { version = "0.62", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dwm",
@@ -75,6 +76,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
+    "Win32_UI_ColorSystem",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",

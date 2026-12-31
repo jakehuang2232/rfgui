@@ -18,7 +18,7 @@ use raw_window_handle::{
 };
 use rfgui::app::{AppEvent, WindowMode, WindowTheme};
 use rfgui::host::{WindowHost, WindowInput, guard, uses_direct_composition};
-use rfgui::platform::{PlatformInfo, WindowCommand};
+use rfgui::platform::{PlatformInfo, Screen, WindowCommand};
 use rfgui::style::Cursor;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -104,6 +104,7 @@ pub(super) struct NativeWindow {
     scale: Cell<f64>,
     rescaling: Cell<bool>,
     position: Cell<Option<(i32, i32)>>,
+    screen: RefCell<Option<Screen>>,
     mode: Cell<WindowMode>,
     /// For when the window is shown.
     next_mode: Cell<WindowMode>,
@@ -261,6 +262,7 @@ impl NativeWindow {
             scale: Cell::new(f64::from(unsafe { GetDpiForWindow(window) }) / BASE_DPI),
             rescaling: Cell::new(false),
             position: Cell::new(None),
+            screen: RefCell::default(),
             mode: Cell::new(WindowMode::Normal),
             next_mode: Cell::new(app.mode),
             before_fullscreen: Cell::new(None),
@@ -294,6 +296,7 @@ impl NativeWindow {
             this.move_to(area(owner.resting_frame()).centered((frame.width, frame.height)));
         }
         this.read_size();
+        this.report_screen();
         *this.drops.borrow_mut() = DropTarget::new(window);
         Ok(this)
     }
@@ -449,6 +452,11 @@ impl NativeWindow {
         self.look.get().fullscreen
     }
 
+    /// The one that the app knows the window to be on.
+    pub(super) fn screen(&self) -> Option<Screen> {
+        self.screen.borrow().clone()
+    }
+
     pub(super) fn info(&self) -> PlatformInfo {
         self.info.borrow().clone()
     }
@@ -472,6 +480,7 @@ impl NativeWindow {
             appearance::set_dark(self.window, self.is_dark());
             self.host.request_redraw();
         }
+        self.report_screen();
     }
 
     pub(super) fn set_cursor(&self, cursor: Cursor) {
@@ -862,6 +871,21 @@ impl NativeWindow {
         }
     }
 
+    fn report_screen(&self) {
+        // As for the position.
+        if self.is_minimized() {
+            return;
+        }
+        let name = screens::name_of_window(self.window);
+        let screens = self.info().screens;
+        let screen = (screens.iter()).find(|screen| Some(&screen.name) == name.as_ref());
+        let Some(screen) = screen else { return };
+        if self.screen.borrow().as_ref() != Some(screen) {
+            self.screen.replace(Some(screen.clone()));
+            self.push(AppEvent::ScreenChanged(screen.clone()));
+        }
+    }
+
     fn report_mode(&self) {
         let mode = if self.is_minimized() {
             WindowMode::Minimized
@@ -1009,6 +1033,7 @@ impl NativeWindow {
             }
             WM_WINDOWPOSCHANGED => {
                 self.report_position();
+                self.report_screen();
                 // Windows only sends `WM_SIZE` if it gets to see this one.
                 return None;
             }
@@ -1070,7 +1095,14 @@ impl NativeWindow {
             }
             // Windows would beep for a letter that no menu has.
             WM_MENUCHAR => return Some(LRESULT((MNC_CLOSE as isize) << 16)),
-            WM_SETFOCUS => self.focus_changed(true),
+            WM_SETFOCUS => {
+                // Windows does not tell of a new color profile. The user may
+                // come from choosing one.
+                if !self.host.is_opening() {
+                    self.update_info();
+                }
+                self.focus_changed(true);
+            }
             WM_KILLFOCUS => self.focus_changed(false),
             _ if self.skip_taskbar && message == taskbar_created() => {
                 if !self.hidden.get() {

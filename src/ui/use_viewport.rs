@@ -19,7 +19,7 @@
 use super::state::RuntimeId;
 use super::{DefaultShortcut, Menu};
 use crate::app::WindowMode;
-use crate::platform::WindowCommand;
+use crate::platform::{Screen, WindowCommand};
 use crate::style::{Color, Cursor};
 
 /// Queued mutation to be applied to the live `Viewport` on the next
@@ -80,6 +80,12 @@ impl ViewportHandle {
 
     pub fn window_mode(&self) -> WindowMode {
         self.owner.host_state(|host| host.window_mode.get())
+    }
+
+    /// The screen that has most of the window. `None` where the system does not
+    /// tell, as in a browser.
+    pub fn screen(&self) -> Option<Screen> {
+        self.owner.host_state(|host| host.screen.get())
     }
 
     /// The keys that built-in behavior uses here, to show them with

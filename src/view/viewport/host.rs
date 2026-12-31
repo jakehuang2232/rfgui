@@ -244,7 +244,7 @@ impl Viewport {
     }
 
     /// Report an event of the window itself. The viewport takes on a new
-    /// size, scale, mode or focus first. Pointer, wheel, key and text input have
+    /// size, scale, mode, screen or focus first. Pointer, wheel, key and text input have
     /// methods of their own; here they would only reach the app.
     pub fn dispatch_app_event(&mut self, event: &AppEvent) {
         self.begin_host_call();
@@ -257,6 +257,10 @@ impl Viewport {
             let _batch = self.runtime.begin_batch();
             let mut news = true;
             match *event {
+                AppEvent::ScreenChanged(ref screen) => {
+                    let screen = Some(screen.clone());
+                    news = self.runtime.host_state().screen.set(screen);
+                }
                 AppEvent::HostFocus(active) => self.set_host_focus(active),
                 AppEvent::WindowModeChanged(mode) => {
                     news = self.runtime.host_state().window_mode.set(mode);

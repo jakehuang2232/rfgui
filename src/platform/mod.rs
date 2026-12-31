@@ -18,10 +18,12 @@ use std::sync::Arc;
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
 pub(crate) mod assets;
+mod color_profile;
 mod dialog;
 mod file;
 mod image;
 pub use assets::{AssetLoader, AssetRequest};
+pub use color_profile::ColorProfile;
 pub use dialog::{
     FileDialog, FileDialogKind, FileDialogReply, FileDialogRequest, FileFilter, FilePathSender,
 };
@@ -169,14 +171,15 @@ pub struct PlatformInfo {
     pub screens: Arc<[Screen]>,
 }
 
-/// A screen that windows can be on.
+/// A screen that windows can be on. The one of this window is
+/// [`ViewportHandle::screen`](crate::ui::ViewportHandle::screen).
 ///
 /// All screens lie in one plane, in logical pixels, with the top-left corner
 /// of the main one at zero. [`AppConfig::position`],
 /// [`WindowCommand::SetPosition`] and [`AppEvent::Moved`] are places in it.
 ///
 /// [`AppEvent::Moved`]: crate::app::AppEvent::Moved
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Screen {
     /// What the system calls it. Not unique, and may be empty.
@@ -187,6 +190,36 @@ pub struct Screen {
     pub work_area: Rect,
     /// Physical pixels per logical pixel.
     pub scale_factor: f32,
+    /// What the screen makes of the pixels it gets. `None` where the system
+    /// does not tell.
+    pub color_profile: Option<ColorProfile>,
+    /// The system takes what windows show for sRGB, as the engine draws it, and
+    /// turns it into the colors of this screen. An app must not do that again.
+    /// Where this is `false`, the pixels reach the screen as they are, or it is
+    /// not known.
+    pub color_managed: bool,
+    /// It can show parts of a picture brighter than white. On Windows, only
+    /// while the user has HDR turned on.
+    pub hdr: bool,
+    /// How bright plain white is, as a number in 16-bit output that is linear
+    /// sRGB. It is 1 except on Windows with HDR, where 1 stands for 80 nits and
+    /// the user chooses the brightness of everything that is not HDR.
+    pub white_level: f32,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            frame: Rect::default(),
+            work_area: Rect::default(),
+            scale_factor: 0.,
+            color_profile: None,
+            color_managed: false,
+            hdr: false,
+            white_level: 1.,
+        }
+    }
 }
 
 /// What a host does for one viewport. The host hands it over with

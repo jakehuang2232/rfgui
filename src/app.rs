@@ -14,7 +14,7 @@
 
 use crate::platform::{
     PlatformImePreedit, PlatformInfo, PlatformKeyEvent, PlatformPointerEvent, PlatformTextInput,
-    PlatformWheelEvent,
+    PlatformWheelEvent, Screen,
 };
 use crate::ui::{Menu, RsxNode};
 use crate::view::viewport::ViewportControl;
@@ -85,6 +85,10 @@ pub enum AppEvent {
     /// A host may report the mode at any time: the viewport takes it on and
     /// only passes on a new one.
     WindowModeChanged(WindowMode),
+    /// Host window is on another screen, or something about its screen changed.
+    /// It is one of [`PlatformInfo::screens`]. As with the mode, a host may
+    /// repeat it.
+    ScreenChanged(Screen),
     /// Host surface occluded / unoccluded. When `true`, the app should
     /// skip rendering to save work; unchanged state still gets a single
     /// event.

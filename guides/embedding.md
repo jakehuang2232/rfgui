@@ -45,7 +45,7 @@ The viewport calls `Platform::waker` for state changes and finished image or SVG
 State flows the other way in two forms:
 
 - **System settings**: `Platform::info` answers with the current `PlatformInfo`, such as light or dark and whether to reduce motion. The viewport asks before each frame, so keep the value at hand and schedule a frame when it changes. Components read it with `use_platform()`, and the app gets `AppEvent::PlatformChanged`.
-- **Window state**: report size, scale, focus and `WindowModeChanged` through `dispatch_app_event`, in order with the input. Components read them with `use_viewport()`: `size()`, `scale_factor()`, `is_focused()` and `window_mode()`.
+- **Window state**: report size, scale, focus, `WindowModeChanged` and `ScreenChanged` through `dispatch_app_event`, in order with the input. Components read them with `use_viewport()`: `size()`, `scale_factor()`, `is_focused()`, `window_mode()` and `screen()`.
 
 A component renders again only when something it read changes.
 

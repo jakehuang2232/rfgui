@@ -142,6 +142,7 @@ fn open(
         None => attach(&mut viewport),
     }
     viewport.set_host_focus(false);
+    viewport.set_screen(window.screen());
     window.host().connect(viewport, attach);
     Ok(window)
 }

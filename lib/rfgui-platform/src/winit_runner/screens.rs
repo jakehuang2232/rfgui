@@ -39,7 +39,8 @@ pub(super) fn plane_of(event_loop: &ActiveEventLoop) -> Plane {
     plane(&main_first(main, event_loop.available_monitors()))
 }
 
-pub(super) fn read(window: &Window) -> (Plane, Vec<Screen>) {
+/// The last is the place in the list of the one that has the window.
+pub(super) fn read(window: &Window) -> (Plane, Vec<Screen>, Option<usize>) {
     let monitors = main_first(window.primary_monitor(), window.available_monitors());
     let plane = plane(&monitors);
     let screens = monitors.iter().map(|monitor| {
@@ -52,5 +53,7 @@ pub(super) fn read(window: &Window) -> (Plane, Vec<Screen>) {
         screen
     });
     let screens = screens.collect();
-    (plane, screens)
+    let own = window.current_monitor();
+    let own = (monitors.iter()).position(|monitor| own.as_ref() == Some(monitor));
+    (plane, screens, own)
 }

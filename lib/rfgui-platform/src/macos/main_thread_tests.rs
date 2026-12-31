@@ -26,13 +26,13 @@ use rfgui::app::{App, AppConfig, AppContext, AppEvent, WindowMode, WindowRelatio
 use rfgui::host::{EarlyGraphics, WindowInput};
 use rfgui::platform::{
     AssetLoader, FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform,
-    PlatformPointerButton, PlatformPointerEventKind, WindowCommand,
+    PlatformPointerButton, PlatformPointerEventKind, Screen, WindowCommand,
 };
 use rfgui::style::{Layout, Length};
 use rfgui::ui::{
     Binding, ClickEvent, ContextMenuEvent, DataTransfer, DragEffect, DragLeaveEvent, DragOverEvent,
     DragPayload, DropEvent, Menu, MenuEvent, MenuItem, PayloadKind, RsxNode, Shortcut,
-    StandardItem, rsx,
+    StandardItem, rsx, use_viewport,
 };
 use rfgui::view::{Element, GpuMemory, Image, ImageSource, TextArea, Viewport};
 use std::cell::{Cell, RefCell};
@@ -841,6 +841,26 @@ fn screens() {
     // The menu bar is at the top.
     assert!(main.work_area.y > 0. && main.work_area.height < main.frame.height);
     assert!(main.scale_factor >= 1.);
+    for screen in info.screens.iter() {
+        assert!(screen.color_managed && screen.color_profile.is_some());
+        assert_eq!(screen.white_level, 1.);
+    }
+
+    // The app knows from the start where its window is.
+    struct OnScreen(Rc<RefCell<Option<Screen>>>);
+    impl App for OnScreen {
+        fn build(&mut self, _ctx: &mut AppContext<'_>) -> RsxNode {
+            self.0.replace(use_viewport().screen());
+            rsx! { <Element /> }
+        }
+    }
+    let seen = Rc::default();
+    let app = Box::new(OnScreen(Rc::clone(&seen)));
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let window = host::open(mtm, app, &Default::default(), None);
+    window.host().render();
+    let seen = seen.take().expect("a screen");
+    assert!(info.screens.contains(&seen));
 }
 
 /// A window that another one opens finds its images in the same place.

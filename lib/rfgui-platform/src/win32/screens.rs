@@ -1,4 +1,5 @@
 //! The screens of the system.
+use super::screen_colors;
 use crate::screen_plane::{Area, Plane};
 use rfgui::platform::Screen;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -47,6 +48,18 @@ pub(super) fn of_rect(rect: &RECT) -> Option<(RECT, RECT)> {
     areas(unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST) })
 }
 
+fn name(info: &MONITORINFOEXW) -> String {
+    let name = info.szDevice.split(|unit| *unit == 0).next();
+    String::from_utf16_lossy(name.unwrap_or_default())
+}
+
+/// The name of the screen that has most of the window. No other has the same.
+pub(super) fn name_of_window(window: HWND) -> Option<String> {
+    // SAFETY: it accepts any handle.
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    info(monitor).map(|info| name(&info))
+}
+
 fn scale(monitor: HMONITOR) -> f64 {
     let (mut dpi, mut same) = (0, 0);
     // SAFETY: both pointers are valid for the call.
@@ -77,14 +90,23 @@ pub(super) fn read() -> (Plane, Vec<Screen>) {
     let plane = Plane::new(
         (screens.iter()).map(|(info, scale)| (area(info.monitorInfo.rcMonitor), *scale)),
     );
+    let managed = screen_colors::managed();
     let screens = screens.iter().map(|(info, scale)| {
         let own = area(info.monitorInfo.rcMonitor);
         let mut screen = Screen::default();
-        let name = info.szDevice.split(|unit| *unit == 0).next();
-        screen.name = String::from_utf16_lossy(name.unwrap_or_default());
+        screen.name = name(info);
         screen.frame = plane.part(own, own);
         screen.work_area = plane.part(own, area(info.monitorInfo.rcWork));
         screen.scale_factor = *scale as f32;
+        let managed = managed.iter().find(|one| one.device == info.szDevice);
+        if let Some(managed) = managed {
+            // The profile is not the one that Windows uses then.
+            screen.color_managed = true;
+            screen.hdr = managed.white_level.is_some();
+            screen.white_level = managed.white_level.unwrap_or(1.);
+        } else {
+            screen.color_profile = screen_colors::profile(&info.szDevice);
+        }
         screen
     });
     let screens = screens.collect();

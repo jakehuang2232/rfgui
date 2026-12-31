@@ -4,7 +4,7 @@ use crate::NativeConfig;
 use crate::screen_plane::Plane;
 use rfgui::app::{App, AppEvent, WindowTheme};
 use rfgui::host::WindowHost;
-use rfgui::platform::{AssetLoader, PlatformInfo, WindowCommand};
+use rfgui::platform::{AssetLoader, PlatformInfo, Screen, WindowCommand};
 use rfgui::style::Cursor;
 use rfgui::view::GpuMemory;
 use std::cell::{Cell, RefCell};
@@ -54,6 +54,8 @@ pub(super) struct NativeWindow {
     pub(super) shared: Shared,
     info: settings::SharedInfo,
     plane: RefCell<Plane>,
+    /// The one that the app knows the window to be on.
+    screen: RefCell<Option<Screen>>,
     cursor: Cell<Cursor>,
     /// Other windows cover it.
     occluded: Cell<bool>,
@@ -74,6 +76,7 @@ impl NativeWindow {
             shared,
             info: Arc::new(info.into()),
             plane: RefCell::default(),
+            screen: RefCell::default(),
             cursor: Cell::new(Cursor::Default),
             occluded: Cell::new(false),
             hidden: Cell::new(false),
@@ -82,6 +85,10 @@ impl NativeWindow {
         settings::refresh(&this.info, this.waker(), true);
         this.look_at_screens();
         this
+    }
+
+    pub(super) fn screen(&self) -> Option<Screen> {
+        self.screen.borrow().clone()
     }
 
     pub(super) fn info(&self) -> PlatformInfo {
@@ -117,8 +124,14 @@ impl NativeWindow {
     /// winit does not report when a screen comes, goes or changes. The system
     /// often moves or scales the windows then.
     pub(super) fn look_at_screens(&self) {
-        let (plane, screens) = super::screens::read(&self.window);
+        let (plane, screens, own) = super::screens::read(&self.window);
         self.plane.replace(plane);
+        if let Some(own) = own.map(|own| screens[own].clone())
+            && self.screen.borrow().as_ref() != Some(&own)
+        {
+            self.screen.replace(Some(own.clone()));
+            self.host.push(AppEvent::ScreenChanged(own));
+        }
         let mut info = self.info.lock().unwrap();
         if *info.screens != *screens {
             info.screens = screens.into();

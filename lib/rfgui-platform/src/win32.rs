@@ -21,6 +21,7 @@ mod menu;
 mod open;
 mod platform;
 mod pointer;
+mod screen_colors;
 mod screens;
 mod settings;
 #[cfg(test)]

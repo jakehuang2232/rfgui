@@ -137,6 +137,7 @@ Keep `build` this small and put hooks into components.
 | Focus, scroll or select from a handler | `use_node_ref()`, see Events |
 | Light or dark, reduced motion | `use_platform()` |
 | Size of the window, for a narrow layout | `let (width, height) = use_viewport().size()` |
+| The screen the window is on, with its color profile | `use_viewport().screen()`, `None` if unknown |
 
 - Call hooks at the top of a component, always in the same order, never in an `if`, a loop or a closure.
 - `get` returns the value of this render. A handler that has just called `set` still reads the old one. Use `update(|value| ...)` for changes that build on the current value.

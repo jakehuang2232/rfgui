@@ -1,7 +1,7 @@
 //! What components learn about the system and the window.
 use super::*;
 use crate::app::{WindowMode, WindowTheme};
-use crate::platform::{PlatformInfo, RecordingPlatform};
+use crate::platform::{PlatformInfo, RecordingPlatform, Screen};
 use crate::ui::{Binding, component, rsx, use_platform, use_viewport};
 use crate::view::Element as Host;
 use std::{cell::RefCell, rc::Rc};
@@ -18,6 +18,7 @@ fn Reader(what: &String, log: &Log) -> RsxNode {
         "scale" => format!("{}", window.scale_factor()),
         "focus" => format!("{}", window.is_focused()),
         "mode" => format!("{:?}", window.window_mode()),
+        "screen" => format!("{:?}", window.screen().map(|screen| screen.name)),
         _ => String::new(),
     };
     log.borrow_mut().push(format!("{what} {value}"));
@@ -44,6 +45,9 @@ impl App for Page {
             AppEvent::PlatformChanged(info) => (use_platform() == *info).then_some("system"),
             AppEvent::WindowModeChanged(mode) => {
                 (use_viewport().window_mode() == *mode).then_some("window")
+            }
+            AppEvent::ScreenChanged(screen) => {
+                (use_viewport().screen().as_ref() == Some(screen)).then_some("screen")
             }
             _ => return,
         };
@@ -94,7 +98,7 @@ fn a_changed_system_setting_renders_its_readers_and_tells_the_app() {
 
 #[test]
 fn window_state_renders_only_what_reads_it() {
-    let (mut view, log, readers) = page(&["size", "scale", "focus", "mode"]);
+    let (mut view, log, readers) = page(&["size", "scale", "focus", "mode", "screen"]);
     let first = ["build", "size (200.0, 100.0)", "scale 1", "focus true"];
     assert_eq!(log.take()[..4], first);
 
@@ -111,6 +115,13 @@ fn window_state_renders_only_what_reads_it() {
     }
     let seen = frame(&mut view, &log);
     assert_eq!(seen, ["window", "build", "mode Maximized"]);
+    for _ in 0..2 {
+        let mut screen = Screen::default();
+        screen.name = "left".into();
+        view.dispatch_app_event(&AppEvent::ScreenChanged(screen));
+    }
+    let seen = frame(&mut view, &log);
+    assert_eq!(seen, ["screen", "build", "screen Some(\"left\")"]);
 
     // Without a reader left, the first change is the last that builds.
     readers.set(vec!["focus"]);

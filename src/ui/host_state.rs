@@ -2,7 +2,7 @@
 //! read it with [`use_platform`] and [`use_viewport`](super::use_viewport).
 use super::state::{RuntimeId, Watched, current_build_depth};
 use crate::app::WindowMode;
-use crate::platform::{ContextMenuRequest, PlatformInfo};
+use crate::platform::{ContextMenuRequest, PlatformInfo, Screen};
 use crate::ui::{DefaultShortcut, Menu};
 use std::cell::{Cell, RefCell};
 
@@ -61,6 +61,7 @@ pub(crate) struct HostState {
     pub scale_factor: Observed<f32>,
     pub focused: Observed<bool>,
     pub window_mode: Observed<WindowMode>,
+    pub screen: Observed<Option<Screen>>,
     /// The keys to show for commands.
     pub keys: Observed<DefaultShortcut>,
     pub menu_bar: Observed<ShownMenu>,
@@ -109,6 +110,7 @@ impl Default for HostState {
             scale_factor: Observed::new(1.),
             focused: Observed::new(true),
             window_mode: Observed::new(WindowMode::default()),
+            screen: Observed::new(None),
             keys: Observed::new(DefaultShortcut::default()),
             menu_bar: Observed::new(ShownMenu::default()),
             context_menu: Observed::new(None),

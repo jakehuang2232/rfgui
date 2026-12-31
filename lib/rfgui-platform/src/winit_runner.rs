@@ -122,6 +122,7 @@ impl Runner {
         };
         attach(&mut viewport);
         viewport.set_host_focus(window.has_focus());
+        viewport.set_screen(native.screen());
         host.connect(viewport, attach);
         if config.mode == WindowMode::Minimized {
             window.set_minimized(true);

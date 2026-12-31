@@ -4,7 +4,7 @@ use super::appearance;
 use super::config::{TrafficLights, WindowConfigMacOS};
 use super::menu;
 use super::native;
-use super::screens::primary_height;
+use super::screens::{self, primary_height};
 use super::view::RfguiView;
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
@@ -12,9 +12,9 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSFloatingWindowLevel,
-    NSNormalWindowLevel, NSSystemColorsDidChangeNotification, NSWindow, NSWindowDelegate,
-    NSWindowOcclusionState, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSNormalWindowLevel, NSScreenColorSpaceDidChangeNotification,
+    NSSystemColorsDidChangeNotification, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -26,8 +26,8 @@ use raw_window_handle::{
 };
 use rfgui::app::{AppEvent, WindowMode, WindowRelation};
 use rfgui::host::WindowHost;
-use rfgui::platform::WindowCommand;
-use std::cell::Cell;
+use rfgui::platform::{Screen, WindowCommand};
+use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -35,6 +35,7 @@ pub(super) struct DelegateState {
     host: Rc<WindowHost>,
     view: Retained<RfguiView>,
     position: Cell<Option<(i32, i32)>>,
+    screen: RefCell<Option<Screen>>,
     fullscreen: Cell<Fullscreen>,
     mode: Cell<WindowMode>,
     traffic_lights: TrafficLights,
@@ -84,6 +85,11 @@ define_class!(
         fn did_move(&self, _notification: &NSNotification) {
             self.report_position();
             self.report_mode();
+        }
+
+        #[unsafe(method(windowDidChangeScreen:))]
+        fn did_change_screen(&self, _notification: &NSNotification) {
+            self.report_screen();
         }
 
         #[unsafe(method(windowDidResize:))]
@@ -149,6 +155,7 @@ define_class!(
         #[unsafe(method(displayOptionsDidChange:))]
         fn display_options_did_change(&self, _notification: &NSNotification) {
             self.ivars().view.update_info();
+            self.report_screen();
         }
     }
 );
@@ -179,6 +186,12 @@ impl Delegate {
                 Some(NSApplicationDidChangeScreenParametersNotification),
                 None,
             );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &this,
+                sel!(displayOptionsDidChange:),
+                Some(NSScreenColorSpaceDidChangeNotification),
+                None,
+            );
         };
         this
     }
@@ -206,6 +219,23 @@ impl Delegate {
                 x: position.0,
                 y: position.1,
             });
+        }
+    }
+
+    fn report_screen(&self) {
+        // A window that is nowhere keeps the one it had.
+        let index =
+            (self.window()).and_then(|window| screens::index_of_window(&window, self.mtm()));
+        let Some(index) = index else { return };
+        let info = self.ivars().view.info();
+        let Some(screen) = info.screens.get(index) else {
+            return;
+        };
+        if self.ivars().screen.borrow().as_ref() != Some(screen) {
+            self.ivars().screen.replace(Some(screen.clone()));
+            self.ivars()
+                .host
+                .push(AppEvent::ScreenChanged(screen.clone()));
         }
     }
 
@@ -335,12 +365,14 @@ impl MacWindow {
                 host: host.clone(),
                 view: view.clone(),
                 position: Cell::new(None),
+                screen: RefCell::default(),
                 fullscreen: Cell::default(),
                 mode: Cell::default(),
                 traffic_lights: config.traffic_lights,
             },
         );
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        delegate.report_screen();
         Self {
             window,
             view,
@@ -356,6 +388,11 @@ impl MacWindow {
 
     pub(super) fn view(&self) -> &RfguiView {
         &self.view
+    }
+
+    /// The one that the app knows the window to be on.
+    pub(super) fn screen(&self) -> Option<Screen> {
+        self.delegate.ivars().screen.borrow().clone()
     }
 
     pub(super) fn native(&self) -> &NSWindow {

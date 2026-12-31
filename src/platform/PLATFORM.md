@@ -113,12 +113,12 @@ A platform tells the engine about two kinds of state. Components can only read t
 | Kind | What it holds | What the platform does | How components read it |
 | --- | --- | --- | --- |
 | System settings | Light or dark, accent color, high contrast, reduced motion, languages, the list of screens, whether new windows can be opened, whether the system shows the menu bar | Answers with the current values in `Platform::info()`, and schedules a frame when they change | `use_platform()` |
-| Window state | Size, scale, focus, minimized/maximized/fullscreen | Reports it with `dispatch_app_event`, in the order it happened | `size()`, `scale_factor()`, `is_focused()` and `window_mode()` of `use_viewport()` |
+| Window state | Size, scale, focus, minimized/maximized/fullscreen, the screen it is on | Reports it with `dispatch_app_event`, in the order it happened | `size()`, `scale_factor()`, `is_focused()`, `window_mode()` and `screen()` of `use_viewport()` |
 
 - `info()` is called every frame, so the platform should keep the values at hand and not query the system each time.
 - When the content differs from the previous frame, the Viewport sends `AppEvent::PlatformChanged` and renders the components that read `use_platform()` again. The host must not send this event itself.
 - A change in window state renders only the components that read that value. If no component reads the size, resizing does not rebuild the description.
-- `WindowModeChanged` may be sent repeatedly. The Viewport tells the app only when the mode really changes.
+- `WindowModeChanged` and `ScreenChanged` may be sent repeatedly. The Viewport tells the app only when the mode or the screen really changes.
 - `PlatformInfo` will gain fields later. Start from `PlatformInfo::default()` and change individual fields. Leave the default for anything the system cannot provide.
 
 | System | Light or dark, high contrast, reduced motion | Accent color | Languages | Window mode | When a setting changes |
@@ -136,6 +136,17 @@ A platform tells the engine about two kinds of state. Components can only read t
 | Windows | Yes | Yes | At once |
 | Linux, BSD | Yes | No, same as the whole screen | When the window gets focus, moves or changes scale. winit does not report screen changes |
 | Browsers | Empty | | |
+
+Each screen also tells about its colors. The engine draws in sRGB and does not use this yet. Apps that show photos can.
+
+| System | `color_profile` | `color_managed` | `hdr` | `white_level` | When it updates |
+| --- | --- | --- | --- | --- | --- |
+| macOS | Yes | Always. The system converts from sRGB to the screen | Whether the screen is able to | 1 | At once |
+| Windows, as usual | The profile that is set for the screen | No. The pixels reach the screen as they are | No | 1 | A new profile when the window gets focus |
+| Windows with HDR or automatic color management on | `None`. Windows uses one of its own | Yes | Whether HDR is on | With HDR, what the user set as the brightness of SDR content, in units of 80 nits | When Windows reports a change of the screens, or the window gets focus |
+| Linux, BSD | `None`. winit does not tell | `false`, although some Wayland desktops do it | `false` | 1 | |
+
+`ScreenChanged` tells which of the screens has most of the window, and is sent again when something about that screen changes. Before the first frame, `Viewport::set_screen` tells it. On Wayland, it comes with the first focus or change of scale.
 
 Languages are listed in the user's order of preference, in a form like `zh-TW`. Anything that cannot be read keeps its default value, which is `None` for the accent color.
 
