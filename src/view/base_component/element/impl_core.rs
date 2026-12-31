@@ -684,7 +684,6 @@ impl Element {
             #[cfg(test)]
             resolved_local_transform_for_test: None,
             backface_culled: false,
-            foreground_color: Color::rgb(0, 0, 0),
             opacity: 1.0,
             opacity_is_animating: false,
             scroll_direction: ScrollDirection::None,
@@ -851,8 +850,7 @@ impl Element {
 
     /// Whether `value` is what the element draws `field` with now.
     pub(crate) fn draws_style_value(&self, field: StyleField, value: &StyleValue) -> bool {
-        let is_color =
-            |drawn: &dyn ColorLike, color: &Color| drawn.to_rgba_u8() == color.to_rgba_u8();
+        let is_color = |drawn: &dyn ColorLike, color: &Color| drawn.to_color() == *color;
         match (field, value) {
             (StyleField::Opacity, StyleValue::Scalar(value)) => self.opacity == *value,
             (StyleField::BorderRadius, StyleValue::CornerRadii(radii)) => {
@@ -861,7 +859,9 @@ impl Element {
             (StyleField::BackgroundColor, StyleValue::Color(color)) => {
                 is_color(self.drawn_background_color(), color)
             }
-            (StyleField::Color, StyleValue::Color(color)) => self.foreground_color == *color,
+            (StyleField::Color, StyleValue::Color(color)) => {
+                self.drawn_foreground_color() == *color
+            }
             (StyleField::BorderTopColor, StyleValue::Color(color)) => {
                 self.drawn_border_colors().top == *color
             }
@@ -1055,7 +1055,7 @@ impl Element {
     }
 
     pub fn set_foreground_color(&mut self, color: Color) {
-        self.foreground_color = color;
+        self.write_foreground_color(color);
         self.mark_paint_dirty();
     }
 
@@ -1064,7 +1064,7 @@ impl Element {
         color: Color,
         cx: &mut InvalidationContext<'_>,
     ) {
-        self.foreground_color = color;
+        self.write_foreground_color(color);
         self.mark_paint_dirty_with(cx);
     }
 

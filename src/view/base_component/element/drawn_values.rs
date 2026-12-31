@@ -33,6 +33,7 @@ pub(super) struct BoxLengthsRef<'a> {
 #[derive(PartialEq)]
 struct BoxColors {
     background: StoredColor,
+    foreground: Color,
     borders: crate::style::EdgeInsets<Color>,
 }
 
@@ -123,6 +124,13 @@ impl Element {
         }
     }
 
+    pub(super) fn drawn_foreground_color(&self) -> Color {
+        match &self.drawn_overrides.colors {
+            Some(colors) => colors.foreground,
+            None => self.computed_style.color,
+        }
+    }
+
     pub(super) fn drawn_border_colors(&self) -> &crate::style::EdgeInsets<Color> {
         match &self.drawn_overrides.colors {
             Some(colors) => &colors.borders,
@@ -163,6 +171,7 @@ impl Element {
             &mut self.drawn_overrides.colors,
             || BoxColors {
                 background: StoredColor::Plain(self.computed_style.background_color),
+                foreground: self.computed_style.color,
                 borders: self.computed_style.border_colors,
             },
             write,
@@ -171,6 +180,10 @@ impl Element {
 
     pub(super) fn write_background_color(&mut self, color: StoredColor) {
         self.write_colors(|colors| colors.background = color);
+    }
+
+    pub(super) fn write_foreground_color(&mut self, color: Color) {
+        self.write_colors(|colors| colors.foreground = color);
     }
 
     pub(super) fn write_border_color(

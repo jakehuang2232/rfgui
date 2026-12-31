@@ -748,7 +748,7 @@ impl TextArea {
             && style.line_height == self.line_height
             && style.font_weight == self.font_weight
             && style.font_variant == self.font_variant
-            && style.brush == self.color.to_rgba_u8()
+            && style.brush == self.color
             && style.font_families.as_ref() == self.font_families.as_slice()
             && style.vertical_align == self.vertical_align
     }
@@ -848,7 +848,7 @@ impl TextArea {
                 line_height: self.line_height,
                 font_weight: self.font_weight,
                 font_variant: self.font_variant,
-                brush: self.color.to_rgba_u8(),
+                brush: self.color,
                 font_families: Arc::from(self.font_families.as_slice()),
                 vertical_align: self.vertical_align,
             },
@@ -871,7 +871,7 @@ impl TextArea {
                 } => {
                     let mut style = style.as_deref().unwrap_or(&source.context.style).clone();
                     if self.shown.is_placeholder {
-                        style.brush = self.placeholder_color.to_rgba_u8();
+                        style.brush = self.placeholder_color;
                     }
                     let text = self.shown.text[bytes.clone()].to_string();
                     paragraph.push_text(text, chars.clone(), style, None);

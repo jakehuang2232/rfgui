@@ -186,7 +186,7 @@ fn cache_invalidation_treats_brush_change_as_repaint_only() {
     let InlineIfcItem::TextSpan { style, .. } = &mut children[0] else {
         panic!("expected text span");
     };
-    style.as_mut().unwrap().brush = [200, 10, 10, 255];
+    style.as_mut().unwrap().brush = Color::rgb(200, 10, 10);
 
     assert_eq!(
         cache_invalidation(&previous, &next),
@@ -225,7 +225,7 @@ fn cache_lookup_treats_brush_only_change_as_repaint_only() {
     let InlineIfcItem::TextSpan { style, .. } = &mut children[0] else {
         panic!("expected text span");
     };
-    style.as_mut().unwrap().brush = [200, 10, 10, 255];
+    style.as_mut().unwrap().brush = Color::rgb(200, 10, 10);
     let next_key = next.cache_key();
 
     assert_eq!(previous_key.content, next_key.content);
@@ -294,7 +294,7 @@ fn cache_put_updates_entry_key_for_same_shape() {
     let InlineIfcItem::TextSpan { style, .. } = &mut children[0] else {
         panic!("expected text span");
     };
-    style.as_mut().unwrap().brush = [10, 200, 10, 255];
+    style.as_mut().unwrap().brush = Color::rgb(10, 200, 10);
     let next_key = next.cache_key();
 
     let updated = cache.put(next.clone());
@@ -338,7 +338,7 @@ fn cache_update_repaints_brush_only_change_and_refreshes_entry_key() {
     let InlineIfcItem::TextSpan { style, .. } = &mut children[0] else {
         panic!("expected text span");
     };
-    style.as_mut().unwrap().brush = [240, 20, 20, 255];
+    style.as_mut().unwrap().brush = Color::rgb(240, 20, 20);
     let next_key = next.cache_key();
 
     assert_eq!(previous_key.content, next_key.content);

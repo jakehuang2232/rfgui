@@ -40,7 +40,7 @@ fn text_layout_snapshot_preserves_single_line_nested_span_payload() {
         line.glyphs.iter().any(|glyph| {
             glyph.source == INNER
                 && glyph.cluster_range.contains(&bold_start)
-                && glyph.batch_key.brush == [9, 9, 9, 255]
+                && glyph.batch_key.brush == Color::rgb(9, 9, 9)
                 && glyph.batch_key.font_weight == 700
                 && glyph.font_data_id == glyph.batch_key.font_data_id
                 && glyph.font_index == glyph.batch_key.font_index
@@ -132,7 +132,7 @@ fn text_layout_snapshot_updates_paint_for_brush_only_cache_update() {
     let InlineIfcItem::TextSpan { style, .. } = &mut children[0] else {
         panic!("expected text span");
     };
-    style.as_mut().unwrap().brush = [240, 20, 20, 255];
+    style.as_mut().unwrap().brush = Color::rgb(240, 20, 20);
 
     let next_snapshot = {
         let update = cache.update(next);
@@ -150,7 +150,7 @@ fn text_layout_snapshot_updates_paint_for_brush_only_cache_update() {
             .lines
             .iter()
             .flat_map(|line| line.glyphs.iter())
-            .all(|glyph| glyph.batch_key.brush == [240, 20, 20, 255])
+            .all(|glyph| glyph.batch_key.brush == Color::rgb(240, 20, 20))
     );
     let next_handles = next_snapshot
         .lines

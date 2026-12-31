@@ -68,7 +68,7 @@ fn caret_geometry_for_nested_byte_preserves_source_and_finite_rect() {
     assert!(caret.x.is_finite());
     assert!(caret.y.is_finite());
     assert!(caret.height.is_finite() && caret.height > 0.0);
-    assert_eq!(caret.style.map(|style| style.brush), Some([3, 3, 3, 255]));
+    assert_eq!(caret.style.map(|style| style.brush), Some(Color::rgb(3, 3, 3)));
 }
 
 #[test]

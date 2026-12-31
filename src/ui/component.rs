@@ -190,6 +190,12 @@ impl<'a> IntoOptionalProp<crate::style::StyleColor> for crate::style::HexColor<'
     }
 }
 
+impl IntoOptionalProp<crate::style::StyleColor> for crate::style::OklchColor {
+    fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
+        Some(self.into())
+    }
+}
+
 /// The color it is now: a style holds resolved colors.
 impl IntoOptionalProp<crate::style::StyleColor> for Box<dyn crate::style::ColorLike> {
     fn into_optional_prop(self) -> Option<crate::style::StyleColor> {
@@ -238,6 +244,12 @@ impl IntoOptionalProp<crate::style::Background> for Box<dyn crate::style::ColorL
 impl IntoOptionalProp<crate::style::Background> for crate::style::Color {
     fn into_optional_prop(self) -> Option<crate::style::Background> {
         Some(self.into())
+    }
+}
+
+impl IntoOptionalProp<crate::style::Background> for crate::style::OklchColor {
+    fn into_optional_prop(self) -> Option<crate::style::Background> {
+        Some(crate::style::Background::Color(self.into()))
     }
 }
 

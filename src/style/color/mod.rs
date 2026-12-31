@@ -2,6 +2,8 @@
 
 //! Typed color APIs used throughout parsed style, computed style, and rendering.
 
+use std::num::NonZeroU16;
+
 use once_cell::sync::Lazy;
 
 mod hex_color;
@@ -12,26 +14,102 @@ pub use hex_color::*;
 pub use oklch_color::*;
 pub(crate) use stored_color::StoredColor;
 
-/// A packed sRGBA color value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Color {
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
+/// A color value. The colors that sRGB has are packed sRGBA; those that it does
+/// not have, such as most of the vivid ones of Display P3, keep what they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Color(Channels);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Channels {
+    Srgb([u8; 4]),
+    /// In units of 1 / [`WIDE_ONE`].
+    Wide {
+        /// Encoded as sRGB encodes it, but on below 0 and above 1.
+        rgb: [i16; 3],
+        /// Without any, the packed color does. Never being 0, it also tells
+        /// the two apart, which keeps a color at 8 bytes.
+        alpha: NonZeroU16,
+    },
 }
+
+const WIDE_ONE: i16 = 1 << 13;
 
 impl Color {
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b, a: 255 }
+        Self::rgba(r, g, b, 255)
     }
 
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self { r, g, b, a }
+        Self(Channels::Srgb([r, g, b, a]))
     }
 
+    /// A color of Display P3, with channels from 0 to 1 as design tools and
+    /// `color(display-p3 r g b)` of CSS give them. On a screen that supports HDR,
+    /// a window that shows one sRGB does not have puts out 16-bit color.
+    /// Elsewhere it is shown as the nearest one of sRGB.
+    pub fn display_p3(r: f32, g: f32, b: f32) -> Self {
+        Self::display_p3a(r, g, b, 1.0)
+    }
+
+    /// [`display_p3`](Self::display_p3) with an alpha from 0 to 1.
+    pub fn display_p3a(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let linear = [r, g, b].map(|channel| srgb_to_linear_f32(channel.clamp(0.0, 1.0)));
+        let [r, g, b] = display_p3_to_srgb(linear);
+        Self::from_linear([r, g, b, a])
+    }
+
+    /// From linear sRGB.
+    pub(crate) fn from_linear(rgba: [f32; 4]) -> Self {
+        if !exceeds_srgb(rgba) {
+            return Self(Channels::Srgb(linear_to_rgba_u8(rgba)));
+        }
+        let [r, g, b, a] = rgba;
+        let one = f32::from(WIDE_ONE);
+        let encoded = |channel: f32| (encode_signed(channel) * one).round() as i16;
+        let alpha = (a.clamp(0.0, 1.0) * one).round() as u16;
+        Self(Channels::Wide {
+            rgb: [encoded(r), encoded(g), encoded(b)],
+            alpha: NonZeroU16::new(alpha).unwrap_or(NonZeroU16::MIN),
+        })
+    }
+
+    /// The same color with an alpha from 0 to 255.
+    pub const fn with_alpha(self, alpha: u8) -> Self {
+        let wide_alpha = (alpha as u32 * WIDE_ONE as u32 + 127) / 255;
+        match (self.0, NonZeroU16::new(wide_alpha as u16)) {
+            (Channels::Wide { rgb, .. }, Some(alpha)) => Self(Channels::Wide { rgb, alpha }),
+            _ => {
+                let [r, g, b, _] = self.to_rgba_u8();
+                Self::rgba(r, g, b, alpha)
+            }
+        }
+    }
+
+    /// The color as sRGB has it, or the nearest one that sRGB has.
     pub const fn to_rgba_u8(self) -> [u8; 4] {
-        [self.r, self.g, self.b, self.a]
+        const fn channel(value: i16) -> u8 {
+            let one = WIDE_ONE as i32;
+            let value = (value as i32 * 255 + one / 2) / one;
+            if value < 0 {
+                0
+            } else if value > 255 {
+                255
+            } else {
+                value as u8
+            }
+        }
+        match self.0 {
+            Channels::Srgb(rgba) => rgba,
+            Channels::Wide {
+                rgb: [r, g, b],
+                alpha,
+            } => [
+                channel(r),
+                channel(g),
+                channel(b),
+                channel(alpha.get() as i16),
+            ],
+        }
     }
 
     pub fn hex(raw: &str) -> HexColor<'_> {
@@ -43,6 +121,33 @@ impl Color {
     }
 }
 
+/// Encodes a linear channel, on both sides of 0.
+fn encode_signed(linear: f32) -> f32 {
+    linear_to_srgb_f32(linear.abs()).copysign(linear)
+}
+
+fn linear_to_rgba_u8([r, g, b, a]: [f32; 4]) -> [u8; 4] {
+    let channel = |value: f32| (linear_to_srgb_f32(value.clamp(0.0, 1.0)) * 255.0).round() as u8;
+    let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [channel(r), channel(g), channel(b), alpha]
+}
+
+/// Whether a linear color can be drawn. Below 0 and above 1 are the colors that
+/// sRGB does not have.
+pub(crate) fn is_drawable(&[r, g, b, a]: &[f32; 4]) -> bool {
+    // Looks at every channel, which takes less than stopping at a bad one.
+    r.is_finite() & g.is_finite() & b.is_finite() & (a >= 0.0) & (a <= 1.0)
+}
+
+/// Whether 8-bit sRGB does not have this linear color: the nearest one it has
+/// is more than half a step away. A transparent color shows nothing.
+pub(crate) fn exceeds_srgb([r, g, b, a]: [f32; 4]) -> bool {
+    // Half a step below black, and half a step above white.
+    const RANGE: std::ops::RangeInclusive<f32> = -0.000_152..=1.004_5;
+    let outside = |channel: f32| channel < *RANGE.start() || channel > *RANGE.end();
+    a > 0.0 && [r, g, b].into_iter().any(outside)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StyleColor {
     Srgb(Color),
@@ -51,8 +156,7 @@ pub enum StyleColor {
 
 impl StyleColor {
     pub fn to_color(&self) -> Color {
-        let [r, g, b, a] = self.to_rgba_u8();
-        Color::rgba(r, g, b, a)
+        ColorLike::to_color(self)
     }
 }
 
@@ -71,21 +175,23 @@ pub trait ColorLike {
         None
     }
     fn to_style_color(&self) -> StyleColor {
-        if let Some(oklch) = self.as_oklch() {
-            StyleColor::Oklch(oklch.clone())
-        } else {
-            let [r, g, b, a] = self.to_rgba_u8();
-            StyleColor::Srgb(Color::rgba(r, g, b, a))
+        match self.as_oklch() {
+            Some(oklch) => StyleColor::Oklch(*oklch),
+            None => StyleColor::Srgb(self.to_color()),
         }
     }
+    /// The color as a plain value.
+    fn to_color(&self) -> Color {
+        let linear = self.to_rgba_f32();
+        if exceeds_srgb(linear) {
+            return Color::from_linear(linear);
+        }
+        let [r, g, b, a] = self.to_rgba_u8();
+        Color::rgba(r, g, b, a)
+    }
+    /// The nearest color that 8-bit sRGB has.
     fn to_rgba_u8(&self) -> [u8; 4] {
-        let rgba_f32 = self.to_rgba_f32();
-        [
-            (linear_to_srgb_f32(rgba_f32[0].clamp(0.0, 1.0)) * 255.0).round() as u8,
-            (linear_to_srgb_f32(rgba_f32[1].clamp(0.0, 1.0)) * 255.0).round() as u8,
-            (linear_to_srgb_f32(rgba_f32[2].clamp(0.0, 1.0)) * 255.0).round() as u8,
-            (rgba_f32[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-        ]
+        linear_to_rgba_u8(self.to_rgba_f32())
     }
     fn to_wgpu_color(&self) -> wgpu::Color {
         let rgba = self.to_rgba_f32();
@@ -124,6 +230,10 @@ impl ColorLike for Box<dyn ColorLike> {
         (**self).to_rgba_u8()
     }
 
+    fn to_color(&self) -> Color {
+        (**self).to_color()
+    }
+
     fn as_oklch(&self) -> Option<&OklchColor> {
         (**self).as_oklch()
     }
@@ -138,12 +248,26 @@ impl ColorLike for Color {
     }
 
     fn to_rgba_f32(&self) -> [f32; 4] {
-        [
-            srgb_to_linear(self.r),
-            srgb_to_linear(self.g),
-            srgb_to_linear(self.b),
-            self.a as f32 / 255.0,
-        ]
+        match self.0 {
+            Channels::Srgb([r, g, b, a]) => [
+                srgb_to_linear(r),
+                srgb_to_linear(g),
+                srgb_to_linear(b),
+                a as f32 / 255.0,
+            ],
+            Channels::Wide { rgb, alpha } => {
+                let one = f32::from(WIDE_ONE);
+                let [r, g, b] = rgb.map(|channel| {
+                    let encoded = f32::from(channel) / one;
+                    srgb_to_linear_f32(encoded.abs()).copysign(encoded)
+                });
+                [r, g, b, f32::from(alpha.get()) / one]
+            }
+        }
+    }
+
+    fn to_color(&self) -> Color {
+        *self
     }
 
     /// The channels as they are: the way through linear light and back gives
@@ -228,8 +352,7 @@ where
     T: ColorLike,
 {
     fn into_color(self) -> Color {
-        let [r, g, b, a] = self.to_rgba_u8();
-        Color::rgba(r, g, b, a)
+        self.to_color()
     }
 }
 
@@ -294,3 +417,6 @@ pub fn linear_to_srgb_f32(c: f32) -> f32 {
         1.055 * c.powf(1.0 / 2.4) - 0.055
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -51,7 +51,7 @@ fn text_pass_adapter_preserves_snapshot_glyph_payload() {
     assert_eq!(adapted.x, glyph.x);
     assert_eq!(adapted.y, glyph.y);
     assert_eq!(adapted.advance, glyph.advance);
-    assert_eq!(batch.color(), brush_to_text_color(glyph.batch_key.brush));
+    assert_eq!(batch.color(), glyph.batch_key.brush.to_rgba_f32());
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn text_pass_adapter_batches_by_color_and_font_identity() {
                 .any(|glyph| glyph.batch as usize == index),
             "every batch holds a glyph",
         );
-        assert_eq!(batch.color(), brush_to_text_color(batch.batch_key.brush));
+        assert_eq!(batch.color(), batch.batch_key.brush.to_rgba_f32());
         assert!((batch.font_size() - batch.batch_key.font_size()).abs() < 0.01);
         assert_font_render_handle(
             &batch.font_data,

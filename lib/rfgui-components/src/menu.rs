@@ -13,7 +13,7 @@ use rfgui::view::{self, ElementStylePropSchema, MenuLook};
 pub fn MenuBar(style: &Option<ElementStylePropSchema>) -> RsxNode {
     let theme = use_theme().0;
     let colors = &theme.color;
-    let plain = |color: &dyn ColorLike| color.to_style_color().to_color();
+    let plain = |color: &dyn ColorLike| color.to_color();
     let look = MenuLook {
         text: plain(&*colors.text.primary),
         secondary_text: plain(&*colors.text.secondary),

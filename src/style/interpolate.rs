@@ -2,7 +2,7 @@
 
 use crate::style::{
     Angle, BoxShadow, Color, ColorLike, Length, OklchColor, StyleColor, Transform, TransformEntry,
-    TransformKind, TransformOrigin, linear_to_srgb_f32,
+    TransformKind, TransformOrigin, color::exceeds_srgb,
 };
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
 
@@ -220,7 +220,8 @@ impl Interpolate for StyleColor {
         let t = t.clamp(0.0, 1.0);
         match (from, to) {
             (StyleColor::Oklch(from), StyleColor::Oklch(to)) => {
-                StyleColor::Oklch(interpolate_oklch(from, to, t))
+                let color = interpolate_oklch(from, to, t);
+                StyleColor::Oklch(color.within_srgb(are_within_srgb(from, to)))
             }
             _ => StyleColor::Srgb(interpolate_oklab_colorlike(from, to, t)),
         }
@@ -263,13 +264,16 @@ fn interpolate_oklab_colorlike(from: &dyn ColorLike, to: &dyn ColorLike, t: f32)
     let a = f32::interpolate(&fa, &ta, t);
     let b = f32::interpolate(&fb, &tb, t);
     let alpha = f32::interpolate(&falpha, &talpha, t);
-    let [r, g, b] = oklab_to_linear_rgb(l, a, b);
-    Color::rgba(
-        linear_to_u8(r),
-        linear_to_u8(g),
-        linear_to_u8(b),
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
+    let mut rgb = oklab_to_linear_rgb(l, a, b);
+    if are_within_srgb(from, to) {
+        rgb = rgb.map(|channel| channel.clamp(0.0, 1.0));
+    }
+    Color::from_linear([rgb[0], rgb[1], rgb[2], alpha])
+}
+
+/// Whether sRGB has both colors. What is between them then stays there too.
+fn are_within_srgb(from: &dyn ColorLike, to: &dyn ColorLike) -> bool {
+    !exceeds_srgb(from.to_rgba_f32()) && !exceeds_srgb(to.to_rgba_f32())
 }
 
 fn rgba_to_oklab(rgba: [f32; 4]) -> [f32; 4] {
@@ -297,14 +301,10 @@ fn oklab_to_linear_rgb(l: f32, a: f32, b: f32) -> [f32; 3] {
     let s = s_.powi(3);
 
     [
-        (4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s).clamp(0.0, 1.0),
-        (-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s).clamp(0.0, 1.0),
-        (-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s).clamp(0.0, 1.0),
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
     ]
-}
-
-fn linear_to_u8(value: f32) -> u8 {
-    (linear_to_srgb_f32(value.clamp(0.0, 1.0)) * 255.0).round() as u8
 }
 
 fn requires_matrix_fallback(from: &[TransformEntry], to: &[TransformEntry]) -> bool {

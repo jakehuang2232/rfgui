@@ -257,8 +257,7 @@ fn trigger_click(handler: &ClickHandlerProp, trigger: &ButtonRepeatTrigger) {
 }
 
 fn resolve_color(color: &dyn ColorLike) -> Color {
-    let [r, g, b, a] = color.to_rgba_u8();
-    Color::rgba(r, g, b, a)
+    color.to_color()
 }
 
 #[component]

@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::style::GradientRepeat;
+use crate::style::color::is_drawable;
+use crate::style::{Color, GradientRepeat};
 use crate::view::base_component::Rect;
 use crate::view::compositor::property_tree::PropertyTreeState;
 use crate::view::compositor::property_tree::{
@@ -345,7 +346,7 @@ pub(crate) struct PreparedInlineIfcDecorationDescriptor {
     pub(crate) source: u64,
     pub(crate) line_index: usize,
     pub(crate) range: Range<usize>,
-    pub(crate) style_key: [u8; 4],
+    pub(crate) style_key: Color,
     pub(crate) slice_insets: [f32; 4],
     pub(crate) is_first_for_source: bool,
     pub(crate) is_last_for_source: bool,
@@ -377,7 +378,7 @@ pub(crate) struct PreparedInlineIfcDecorationIdentity {
     source: u64,
     line_index: usize,
     range: Range<usize>,
-    style_key: [u8; 4],
+    style_key: Color,
     slice_insets_bits: [u32; 4],
     is_first_for_source: bool,
     is_last_for_source: bool,
@@ -638,10 +639,7 @@ impl PreparedShadowIdentity {
             || !params.offset_y.is_finite()
             || !params.blur_radius.is_finite()
             || params.blur_radius.to_bits() != params.blur_radius.max(0.0).to_bits()
-            || params
-                .color
-                .iter()
-                .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+            || !is_drawable(&params.color)
             || !params.opacity.is_finite()
             || !(0.0..=1.0).contains(&params.opacity)
             || is_invalid(caster)
@@ -761,12 +759,7 @@ pub(crate) struct PaintTextSelectionSource {
 
 impl PaintTextSelectionSource {
     pub(crate) fn is_canonical(self) -> bool {
-        self.start_char < self.end_char
-            && self
-                .color_rgba_bits
-                .map(f32::from_bits)
-                .into_iter()
-                .all(|channel| channel.is_finite() && (0.0..=1.0).contains(&channel))
+        self.start_char < self.end_char && is_drawable(&self.color_rgba_bits.map(f32::from_bits))
     }
 }
 
@@ -854,12 +847,7 @@ impl TextSelectionPayloadIdentity {
         if self.start_char >= self.end_char {
             return Err(PaintArtifactContractViolation::SelectionRange);
         }
-        if self
-            .color_rgba_bits
-            .map(f32::from_bits)
-            .into_iter()
-            .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(&channel))
-        {
+        if !is_drawable(&self.color_rgba_bits.map(f32::from_bits)) {
             return Err(PaintArtifactContractViolation::SelectionColor);
         }
         if self.rects.is_empty()
@@ -918,15 +906,10 @@ impl PreparedDrawRectIdentity {
     }
 }
 
-/// Looks at every channel, which takes less than stopping at a bad one.
 fn has_valid_colors(params: &RectPassParams) -> bool {
-    let is_valid = |color: &[f32; 4]| {
-        let are_valid = color.map(|channel| (channel >= 0.0) & (channel <= 1.0));
-        are_valid == [true; 4]
-    };
-    is_valid(&params.fill_color)
-        && is_valid(&params.border_color)
-        && params.border_side_colors.iter().all(is_valid)
+    is_drawable(&params.fill_color)
+        && is_drawable(&params.border_color)
+        && params.border_side_colors.iter().all(is_drawable)
 }
 
 impl PreparedDrawRectParamsIdentity {
@@ -988,12 +971,7 @@ impl PreparedGradientIdentity {
             .stops
             .iter()
             .map(|stop| {
-                if stop
-                    .color
-                    .iter()
-                    .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
-                    || stop.pos.iter().any(|value| !value.is_finite())
-                {
+                if !is_drawable(&stop.color) || stop.pos.iter().any(|value| !value.is_finite()) {
                     return None;
                 }
                 Some(PreparedGradientStopIdentity {
@@ -1500,7 +1478,7 @@ impl PreparedTextFragmentIdentity {
                 .overhang
                 .iter()
                 .any(|value| !value.is_finite() || *value < 0.0)
-            || !fragment.color.iter().all(is_unit)
+            || !is_drawable(&fragment.color)
         {
             return None;
         }
@@ -1537,7 +1515,7 @@ fn is_valid_text_paint(
     fragments: &[TextPassPreparedFragment],
 ) -> bool {
     paint.local_pos.iter().all(|value| value.is_finite())
-        && paint.color.iter().all(is_unit)
+        && is_drawable(&paint.color)
         && is_unit(&paint.opacity)
         && fragments
             .get(paint.fragment_index as usize)

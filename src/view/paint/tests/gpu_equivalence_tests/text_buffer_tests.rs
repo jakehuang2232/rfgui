@@ -9,9 +9,9 @@ use crate::view::render_pass::text_pass::{TextPassPreparedFragment, TextPassPrep
 
 fn text_params(dpr: u32, row: u32, shift: u32, doubled: bool) -> TextPassPreparedParams {
     let color = if row == 0 {
-        [255, 0, 0, 255]
+        crate::style::Color::rgb(255, 0, 0)
     } else {
-        [0, 0, 255, 255]
+        crate::style::Color::rgb(0, 0, 255)
     };
     let ifc = InlineFormattingContext::build_with_options(
         InlineIfcInput::new(vec![InlineIfcItem::TextSpan {

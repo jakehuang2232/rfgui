@@ -2949,9 +2949,7 @@ fn prepare_custom_leaf_paint<T: ElementTrait + ?Sized>(
         return None;
     };
     if !same_custom_leaf_rect_bits(*rect, bounds)
-        || rgba
-            .iter()
-            .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+        || !crate::style::color::is_drawable(rgba)
         || !opacity.is_finite()
         || !(0.0..=1.0).contains(opacity)
     {
@@ -3149,10 +3147,7 @@ fn prepare_custom_wrapper_phase(
         .map(|(index, command)| {
             let slot = u16::try_from(index).ok()?;
             if !same_custom_leaf_rect_bits(command.rect, bounds)
-                || command
-                    .rgba
-                    .iter()
-                    .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+                || !crate::style::color::is_drawable(&command.rgba)
                 || !command.opacity.is_finite()
                 || !(0.0..=1.0).contains(&command.opacity)
             {
@@ -4967,7 +4962,6 @@ pub struct Element {
     /// `backface-visibility: hidden` and the resolved transform shows the
     /// element's back: it and its subtree neither paint nor hit-test.
     backface_culled: bool,
-    foreground_color: Color,
     opacity: f32,
     opacity_is_animating: bool,
     scroll_direction: ScrollDirection,
@@ -5996,7 +5990,7 @@ impl Element {
             line_height: self.computed_style.line_height,
             font_weight: self.computed_style.font_weight,
             font_variant: self.computed_style.font_variant,
-            brush: self.computed_style.color.to_rgba_u8(),
+            brush: self.computed_style.color,
             font_families: self.computed_style.font_families.clone().into(),
             vertical_align: self.computed_style.vertical_align,
         }
@@ -6014,7 +6008,7 @@ impl Element {
         );
         let style = InlineIfcElementDecorationDrawRectStyle::new_with_side_colors(
             crate::view::inline_formatting_context::InlineIfcPaintStyleKey {
-                brush: self.computed_style.background_color.to_rgba_u8(),
+                brush: self.computed_style.background_color,
             },
             self.drawn_background_color().to_rgba_f32(),
             [
@@ -6039,15 +6033,14 @@ impl Element {
     }
 
     fn capture_style_snapshot(&self) -> ElementStyleSnapshot {
-        let [bg_r, bg_g, bg_b, bg_a] = self.drawn_background_color().to_rgba_u8();
         let border_colors = self.drawn_border_colors();
         ElementStyleSnapshot {
             opacity: self.opacity,
             border_radii: self.border_radii,
             width: self.core.size.width,
             height: self.core.size.height,
-            background_color: Color::rgba(bg_r, bg_g, bg_b, bg_a),
-            foreground_color: self.foreground_color,
+            background_color: self.drawn_background_color().to_color(),
+            foreground_color: self.drawn_foreground_color(),
             border_top_color: border_colors.top,
             border_right_color: border_colors.right,
             border_bottom_color: border_colors.bottom,
@@ -6602,7 +6595,7 @@ impl ElementTrait for Element {
         let mut hasher = crate::view::compositor::paint_signature_hasher();
         self.placed_paint_inputs().hash(&mut hasher);
         self.hash_paint_fragments(&mut hasher);
-        self.drawn_background_color().to_rgba_u8().hash(&mut hasher);
+        self.drawn_background_color().to_color().hash(&mut hasher);
         let paint_width = self.layout_state.layout_size.width.max(0.0);
         let paint_height = self.layout_state.layout_size.height.max(0.0);
         hash_resolved_gradient_paint(
@@ -6619,12 +6612,12 @@ impl ElementTrait for Element {
             paint_width,
             paint_height,
         );
-        self.foreground_color.to_rgba_u8().hash(&mut hasher);
+        self.drawn_foreground_color().hash(&mut hasher);
         let border_colors = self.drawn_border_colors();
-        border_colors.top.to_rgba_u8().hash(&mut hasher);
-        border_colors.right.to_rgba_u8().hash(&mut hasher);
-        border_colors.bottom.to_rgba_u8().hash(&mut hasher);
-        border_colors.left.to_rgba_u8().hash(&mut hasher);
+        border_colors.top.hash(&mut hasher);
+        border_colors.right.hash(&mut hasher);
+        border_colors.bottom.hash(&mut hasher);
+        border_colors.left.hash(&mut hasher);
         for shadow in &self.features.box_shadows {
             for channel in shadow.color.to_rgba_f32() {
                 hash_f32(&mut hasher, channel);
@@ -6949,7 +6942,7 @@ impl Element {
     pub(crate) fn debug_render_state(&self) -> DebugElementRenderState {
         DebugElementRenderState {
             background_rgba: self.drawn_background_color().to_rgba_u8(),
-            foreground_rgba: self.foreground_color.to_rgba_u8(),
+            foreground_rgba: self.drawn_foreground_color().to_rgba_u8(),
             border_top_rgba: self.drawn_border_colors().top.to_rgba_u8(),
             border_right_rgba: self.drawn_border_colors().right.to_rgba_u8(),
             border_bottom_rgba: self.drawn_border_colors().bottom.to_rgba_u8(),

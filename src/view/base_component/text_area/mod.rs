@@ -139,10 +139,7 @@ impl RetainedTextAreaPaintGrammar {
                 color_rgba_bits,
             } => {
                 start_char < end_char
-                    && color_rgba_bits
-                        .map(f32::from_bits)
-                        .into_iter()
-                        .all(|channel| channel.is_finite() && (0.0..=1.0).contains(&channel))
+                    && crate::style::color::is_drawable(&color_rgba_bits.map(f32::from_bits))
             }
         }
     }
@@ -192,10 +189,7 @@ impl RetainedInteractiveTextAreaPaintGrammar {
                 color_rgba_bits,
             } => {
                 start_char < end_char
-                    && color_rgba_bits
-                        .map(f32::from_bits)
-                        .into_iter()
-                        .all(|channel| channel.is_finite() && (0.0..=1.0).contains(&channel))
+                    && crate::style::color::is_drawable(&color_rgba_bits.map(f32::from_bits))
             }
         }
     }
@@ -630,11 +624,7 @@ impl FocusedAtomicCaretSourceSeal {
             && self.local_scroll_bits == [0.0_f32.to_bits(); 2]
             && self.unified_ifc_source_revision != 0
             && last_apply_is_current
-            && self
-                .foreground_color_bits
-                .map(f32::from_bits)
-                .into_iter()
-                .all(|channel| channel.is_finite() && (0.0..=1.0).contains(&channel))
+            && crate::style::color::is_drawable(&self.foreground_color_bits.map(f32::from_bits))
             && paint_is_canonical
             && self.frozen_source_identity
                 == FocusedAtomicCaretFrozenSourceIdentity {
@@ -696,11 +686,7 @@ impl FocusedAtomicPreeditSourceSeal {
                         && f32::from_bits(y).is_finite()
                         && revision == self.unified_ifc_source_revision
                 })
-            || self
-                .foreground_color_bits
-                .map(f32::from_bits)
-                .into_iter()
-                .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(&channel))
+            || !crate::style::color::is_drawable(&self.foreground_color_bits.map(f32::from_bits))
             || !crate::view::paint::preedit_glyph_identity_is_exact(
                 &self.glyph_identity,
                 self.glyph_bounds_bits,
@@ -1637,11 +1623,9 @@ impl ElementTrait for TextArea {
             .hash(&mut hasher);
         self.content.hash(&mut hasher);
         self.placeholder.hash(&mut hasher);
-        self.color.to_rgba_u8().hash(&mut hasher);
-        self.placeholder_color.to_rgba_u8().hash(&mut hasher);
-        self.selection_background_color
-            .to_rgba_u8()
-            .hash(&mut hasher);
+        self.color.hash(&mut hasher);
+        self.placeholder_color.hash(&mut hasher);
+        self.selection_background_color.hash(&mut hasher);
         self.font_families.hash(&mut hasher);
         self.font_size.to_bits().hash(&mut hasher);
         self.line_height.to_bits().hash(&mut hasher);

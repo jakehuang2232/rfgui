@@ -101,6 +101,8 @@ fn Row(title: &str, selected: bool) -> RsxNode {
 
 **A style value of the wrong type** is reported where it is written, as in ``the trait `IntoOptionalProp<Background>` is not implemented for `Box<Color>` ``. The property takes the type in the angle brackets.
 
+`Color::display_p3(1.0, 0.2, 0.1)` is for colors more vivid than `rgb` has, with the numbers design tools give for Display P3. The window shows them in full where the screen can, by itself, and the nearest `rgb` color elsewhere.
+
 `references/components.md` shows how to use colors of your own.
 
 ## States and transitions

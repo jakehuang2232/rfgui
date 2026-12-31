@@ -136,6 +136,6 @@ fn a_placeholder_does_not_look_like_content() {
         }
     };
     let text_area = TextArea::new();
-    assert_eq!(brush_of(false), text_area.color.to_rgba_u8());
-    assert_eq!(brush_of(true), text_area.placeholder_color.to_rgba_u8());
+    assert_eq!(brush_of(false), text_area.color);
+    assert_eq!(brush_of(true), text_area.placeholder_color);
 }

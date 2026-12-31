@@ -15,7 +15,7 @@ use parley::{
     LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty, TextWrapMode,
 };
 
-use crate::style::{FontVariant, srgb_to_linear};
+use crate::style::{Color, ColorLike, FontVariant};
 use crate::view::base_component::LAYOUT_FIT_TOLERANCE;
 use crate::view::font_system::with_shared_parley_context;
 
@@ -361,7 +361,7 @@ pub(crate) struct InlineIfcStyle {
     pub(crate) line_height: f32,
     pub(crate) font_weight: u16,
     pub(crate) font_variant: FontVariant,
-    pub(crate) brush: [u8; 4],
+    pub(crate) brush: Color,
     pub(crate) font_families: Arc<[String]>,
     pub(crate) vertical_align: crate::style::VerticalAlign,
 }
@@ -391,7 +391,7 @@ impl InlineIfcStyleKey {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InlineIfcPaintStyleKey {
-    pub(crate) brush: [u8; 4],
+    pub(crate) brush: Color,
 }
 
 impl InlineIfcPaintStyleKey {
@@ -778,7 +778,7 @@ impl Default for InlineIfcStyle {
             line_height: 1.2,
             font_weight: 400,
             font_variant: FontVariant::NORMAL,
-            brush: [0, 0, 0, 255],
+            brush: Color::rgb(0, 0, 0),
             font_families: Arc::default(),
             vertical_align: crate::style::VerticalAlign::Baseline,
         }
@@ -905,7 +905,7 @@ pub(crate) struct InlineIfcGlyphGroup {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct InlineIfcTextPaintBatchKey {
-    pub(crate) brush: [u8; 4],
+    pub(crate) brush: Color,
     pub(crate) font_data_id: u64,
     pub(crate) font_index: u32,
     pub(crate) normalized_coords_hash: u64,
@@ -1100,7 +1100,7 @@ impl InlineIfcElementDecorationDrawRectStyle {
     pub(crate) fn from_fill_style(style: &InlineIfcStyle) -> Self {
         Self::new(
             InlineIfcPaintStyleKey::from_style(style),
-            brush_to_text_color(style.brush),
+            style.brush.to_rgba_f32(),
             [0.0; 4],
             [0.0; 4],
         )
@@ -1672,7 +1672,7 @@ pub(crate) struct InlineIfcTextPassBatchInput {
 
 impl InlineIfcTextPassBatchInput {
     pub(crate) fn color(&self) -> [f32; 4] {
-        brush_to_text_color(self.batch_key.brush)
+        self.batch_key.brush.to_rgba_f32()
     }
 
     pub(crate) fn font_size(&self) -> f32 {
@@ -3763,21 +3763,6 @@ fn text_paint_runs_from_glyphs(glyphs: Vec<InlineIfcPaintGlyph>) -> Vec<InlineIf
         });
     }
     runs
-}
-
-fn brush_to_text_color(brush: [u8; 4]) -> [f32; 4] {
-    // IFC brushes are packed sRGBA, while every render pipeline consumes
-    // linear RGB. Platform-specific surface handling belongs to Viewport's
-    // `surface_target_format`: an sRGB view performs linear→sRGB on store
-    // (including WebGPU's sRGB view over non-sRGB canvas storage). Feeding
-    // packed sRGB values directly here double-encodes text only, so its color
-    // no longer matches rect/background passes.
-    [
-        srgb_to_linear(brush[0]),
-        srgb_to_linear(brush[1]),
-        srgb_to_linear(brush[2]),
-        brush[3] as f32 / 255.0,
-    ]
 }
 
 fn inline_vertical_align_offset(

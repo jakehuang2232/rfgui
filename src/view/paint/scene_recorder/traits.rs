@@ -1,12 +1,13 @@
 //! What the frame graph may do with each recorded command.
 
+use crate::style::color;
 use crate::view::base_component::Rect;
 use crate::view::frame_graph::scene::CommandTraits;
 use crate::view::frame_graph::scene::isolate::LoneCommand;
 use crate::view::frame_graph::scene::targets::raster::Raster;
 use crate::view::frame_graph::schedule::command::{EffectSet, Permits};
 use crate::view::paint::PaintOp;
-use crate::view::render_pass::draw_rect_pass::RectRenderMode;
+use crate::view::render_pass::draw_rect_pass::{RectPassParams, RectRenderMode};
 
 /// `bounds` are those of the chunk the command is in.
 pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
@@ -33,8 +34,16 @@ pub(crate) fn command_traits(bounds: Rect, op: &PaintOp) -> CommandTraits {
 /// Whether the command can draw colors that sRGB does not have.
 fn exceeds_srgb(op: &PaintOp) -> bool {
     match op {
+        PaintOp::DrawRect(op) => op.params.exceeds_srgb(),
+        PaintOp::PreparedInlineIfcDecoration(op) => {
+            op.fill.exceeds_srgb() || (op.border.as_ref()).is_some_and(RectPassParams::exceeds_srgb)
+        }
+        PaintOp::PreparedShadow(op) => color::exceeds_srgb(op.params.color),
+        PaintOp::PreparedText(op) => op.params.exceeds_srgb(),
         PaintOp::PreparedImage(op) => op.upload.exceeds_srgb(),
-        _ => false,
+        // An SVG is drawn into 8-bit pixels.
+        PaintOp::PreparedSvg(_) => false,
+        PaintOp::PreparedGpu(op) => op.source.exceeds_srgb(),
     }
 }
 

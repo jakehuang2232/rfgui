@@ -12,6 +12,7 @@ use passes::AnyPasses;
 pub use passes::{GpuPaintGraph, GpuPaintPasses, GpuPaintTexture};
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const EXTENDED_OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Process-unique source namespace, independent of any consumer's node ID.
 /// Copy this identity when multiple paint owners sample the same producer.
@@ -210,8 +211,8 @@ pub struct GpuPaintObservation {
 /// trusts it and never compares payload bytes, so a caller that changes the
 /// payload without bumping the revision keeps seeing the old picture until
 /// the next bump. Equality compares the id, the revision and the fixed-size
-/// facts (extent, scale, program, draw counts, the type of the passes), so a
-/// texture of the wrong size is never reused.
+/// facts (extent, scale, output format, program, draw counts, the type of the
+/// passes), so a texture of the wrong size is never reused.
 ///
 /// Several nodes may hold sources with the same id. In one frame every
 /// consumer of an id shows a single source: the one with the highest
@@ -226,6 +227,7 @@ pub struct GpuPaintSource {
     pub(crate) revision: u64,
     pub(crate) extent: [u32; 2],
     pub(crate) scale_bits: u32,
+    pub(crate) output_format: wgpu::TextureFormat,
     pub(crate) content: Content,
 }
 
@@ -337,8 +339,25 @@ impl GpuPaintSource {
             revision,
             extent,
             scale_bits: scale.to_bits(),
+            output_format: OUTPUT_FORMAT,
             content,
         })
+    }
+    /// Draws the picture with 16 bits a channel, for colors that sRGB does not
+    /// have: channels below 0 or above 1, in linear sRGB. On a screen that
+    /// supports HDR, a window that shows the source then puts out 16-bit color.
+    /// It takes twice the memory.
+    pub fn with_extended_output(mut self) -> Self {
+        self.output_format = EXTENDED_OUTPUT_FORMAT;
+        self
+    }
+    /// The format of the texture that the source is drawn into.
+    pub fn output_format(&self) -> wgpu::TextureFormat {
+        self.output_format
+    }
+    /// Whether the picture can have colors that sRGB does not have.
+    pub(crate) fn exceeds_srgb(&self) -> bool {
+        self.output_format == EXTENDED_OUTPUT_FORMAT
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -372,7 +391,8 @@ impl GpuPaintSource {
             Content::Draw(draw) => draw.uniforms.len() + draw.vertices.len(),
             Content::Passes(_) => 0,
         };
-        u64::from(width) * u64::from(height) * 4 + payload as u64
+        let texel = if self.exceeds_srgb() { 8 } else { 4 };
+        u64::from(width) * u64::from(height) * texel + payload as u64
     }
     pub(crate) fn matches_size(&self, size: [f32; 2]) -> bool {
         size.into_iter()
@@ -394,7 +414,7 @@ impl GpuPaintSource {
         crate::view::frame_graph::texture_resource::TextureDesc::new(
             width,
             height,
-            OUTPUT_FORMAT,
+            self.output_format,
             wgpu::TextureDimension::D2,
         )
         .with_label("GPU Paint Source")

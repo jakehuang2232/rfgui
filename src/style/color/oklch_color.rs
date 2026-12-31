@@ -2,13 +2,13 @@
 
 //! OKLCH-based color values for perceptual color authoring.
 
-use crate::style::color::ColorLike;
+use crate::style::color::{ColorLike, exceeds_srgb};
 
 /// A color stored in the OKLCH color space with alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OklchColor {
     raw: [f32; 4],   // [l, c, h, a]
-    value: [f32; 4], // linear RGBA
+    value: [f32; 4], // linear RGBA, outside of 0..=1 for what sRGB does not have
 }
 
 impl OklchColor {
@@ -43,6 +43,17 @@ impl OklchColor {
         self.raw[3]
     }
 
+    /// The nearest color of sRGB if `kept` is set. What comes from colors of
+    /// sRGB stays there, or a hover would switch the output of the window.
+    pub(crate) fn within_srgb(mut self, kept: bool) -> Self {
+        if kept {
+            for channel in &mut self.value[..3] {
+                *channel = channel.clamp(0.0, 1.0);
+            }
+        }
+        self
+    }
+
     pub fn from_linear_rgba(value: [f32; 4]) -> Self {
         let [l, c, h] = linear_rgba_to_oklch(value[0], value[1], value[2]);
         Self::new(l, c, h, value[3])
@@ -54,6 +65,7 @@ pub fn darken_color(base: &dyn ColorLike, amount: f32) -> OklchColor {
     let rgba = base.to_rgba_f32();
     let o = OklchColor::from_linear_rgba(rgba);
     OklchColor::new((o.l() - amount).clamp(0.0, 1.0), o.c(), o.h(), o.a())
+        .within_srgb(!exceeds_srgb(rgba))
 }
 
 impl ColorLike for OklchColor {
@@ -92,7 +104,7 @@ fn oklch_to_linear_rgba(l: f32, c: f32, h_deg: f32, a: f32) -> [f32; 4] {
     let g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
     let b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
 
-    [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), a]
+    [r, g, b, a]
 }
 
 fn linear_rgba_to_oklch(r: f32, g: f32, b: f32) -> [f32; 3] {

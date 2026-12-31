@@ -101,7 +101,7 @@ fn inline_element_ifc_decoration_package_keeps_multiple_sibling_sources_separate
                 style: Some(InlineIfcStyle {
                     font_size: 16.0,
                     line_height: 1.25,
-                    brush: [11, 22, 33, 255],
+                    brush: Color::rgb(11, 22, 33),
                     ..InlineIfcStyle::default()
                 }),
                 children: vec![InlineIfcItem::TextSpan {
@@ -116,7 +116,7 @@ fn inline_element_ifc_decoration_package_keeps_multiple_sibling_sources_separate
                 style: Some(InlineIfcStyle {
                     font_size: 16.0,
                     line_height: 1.25,
-                    brush: [44, 55, 66, 255],
+                    brush: Color::rgb(44, 55, 66),
                     ..InlineIfcStyle::default()
                 }),
                 children: vec![InlineIfcItem::TextSpan {
@@ -131,12 +131,12 @@ fn inline_element_ifc_decoration_package_keeps_multiple_sibling_sources_separate
     );
     let first_style =
         InlineIfcElementDecorationDrawRectStyle::from_fill_style(&InlineIfcStyle {
-            brush: [11, 22, 33, 255],
+            brush: Color::rgb(11, 22, 33),
             ..InlineIfcStyle::default()
         });
     let second_style =
         InlineIfcElementDecorationDrawRectStyle::from_fill_style(&InlineIfcStyle {
-            brush: [44, 55, 66, 255],
+            brush: Color::rgb(44, 55, 66),
             ..InlineIfcStyle::default()
         });
     let first_package = ifc.element_decoration_draw_rect_package(
@@ -211,7 +211,7 @@ fn inline_element_ifc_demo_coverage_fixes_nested_and_atomic_specs() {
                 style: Some(InlineIfcStyle {
                     font_size: 16.0,
                     line_height: 1.25,
-                    brush: [59, 130, 246, 255],
+                    brush: Color::rgb(59, 130, 246),
                     ..InlineIfcStyle::default()
                 }),
                 children: vec![InlineIfcItem::TextSpan {
@@ -246,7 +246,7 @@ fn inline_element_ifc_demo_coverage_fixes_nested_and_atomic_specs() {
                 style: Some(InlineIfcStyle {
                     font_size: 16.0,
                     line_height: 1.25,
-                    brush: [191, 219, 254, 255],
+                    brush: Color::rgb(191, 219, 254),
                     ..InlineIfcStyle::default()
                 }),
                 children,
@@ -259,7 +259,7 @@ fn inline_element_ifc_demo_coverage_fixes_nested_and_atomic_specs() {
             OUTER_SOURCE,
             InlineIfcDecorationBoxInsets::new(8.0, 8.0, 8.0, 8.0),
             InlineIfcElementDecorationDrawRectStyle::from_fill_style(&InlineIfcStyle {
-                brush: [191, 219, 254, 255],
+                brush: Color::rgb(191, 219, 254),
                 ..InlineIfcStyle::default()
             }),
         );
@@ -267,7 +267,7 @@ fn inline_element_ifc_demo_coverage_fixes_nested_and_atomic_specs() {
             INNER_SOURCE,
             InlineIfcDecorationBoxInsets::new(8.0, 8.0, 8.0, 8.0),
             InlineIfcElementDecorationDrawRectStyle::from_fill_style(&InlineIfcStyle {
-                brush: [59, 130, 246, 255],
+                brush: Color::rgb(59, 130, 246),
                 ..InlineIfcStyle::default()
             }),
         );

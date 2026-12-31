@@ -53,7 +53,7 @@ impl RangeStyles {
         let mut text = Text::from_content_with_id(0, "");
         text.apply_inherited(&inherited);
         let text = Rc::new(InlineIfcStyle {
-            brush: text.drawn_color().to_rgba_u8(),
+            brush: text.drawn_color(),
             ..inline_ifc_style_from_text_metadata(text.inline_ifc_text_style_metadata())
         });
         if self.recent.len() == RECENT {

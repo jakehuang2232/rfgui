@@ -142,7 +142,7 @@ impl Text {
     ) -> bool {
         match (field, value) {
             (StyleField::Color, StyleValue::Color(color)) => {
-                if self.color.to_rgba_u8() != color.to_rgba_u8() {
+                if self.color.to_color() != *color {
                     self.color = StoredColor::Plain(*color);
                     self.mark_drawn_color_dirty();
                 }
@@ -221,9 +221,7 @@ impl Text {
 
     /// The color this Text draws with.
     pub(crate) fn drawn_color(&self) -> Color {
-        self.inherited_color_override.unwrap_or_else(|| {
-            let [r, g, b, a] = self.color.to_rgba_u8();
-            Color::rgba(r, g, b, a)
-        })
+        self.inherited_color_override
+            .unwrap_or_else(|| self.color.to_color())
     }
 }

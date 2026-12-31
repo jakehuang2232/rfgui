@@ -454,11 +454,11 @@ fn nested_span_decoration_keeps_source_style_identity_separate() {
 
     assert_eq!(
         outer.style.as_ref().map(|style| style.brush),
-        Some([2, 2, 2, 255])
+        Some(Color::rgb(2, 2, 2))
     );
     assert_eq!(
         inner.style.as_ref().map(|style| style.brush),
-        Some([3, 3, 3, 255])
+        Some(Color::rgb(3, 3, 3))
     );
     assert_eq!(
         outer.style.as_ref().map(InlineIfcPaintStyleKey::from_style),

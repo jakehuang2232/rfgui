@@ -19,10 +19,10 @@ fn text_paint_payload_preserves_nested_style_and_font_identity() {
         .expect("nested strong text should produce a text paint run");
 
     assert_eq!(outer_run.source, OUTER);
-    assert_eq!(outer_run.style.brush, [2, 2, 2, 255]);
+    assert_eq!(outer_run.style.brush, Color::rgb(2, 2, 2));
     assert_eq!(outer_run.style.font_weight, 400);
     assert_eq!(strong_run.source, INNER);
-    assert_eq!(strong_run.style.brush, [3, 3, 3, 255]);
+    assert_eq!(strong_run.style.brush, Color::rgb(3, 3, 3));
     assert_eq!(strong_run.style.font_weight, 700);
     assert_ne!(outer_run.batch_key, strong_run.batch_key);
     assert!(outer_run.glyphs.iter().all(|glyph| {
@@ -192,9 +192,9 @@ fn text_paint_batch_key_distinguishes_brush_and_font_identity() {
         green_run.batch_key, large_run.batch_key,
         "batch keys must separate different font paint identities"
     );
-    assert_eq!(red_run.batch_key.brush, [220, 0, 0, 255]);
-    assert_eq!(green_run.batch_key.brush, [0, 160, 0, 255]);
-    assert_eq!(large_run.batch_key.brush, [0, 160, 0, 255]);
+    assert_eq!(red_run.batch_key.brush, Color::rgb(220, 0, 0));
+    assert_eq!(green_run.batch_key.brush, Color::rgb(0, 160, 0));
+    assert_eq!(large_run.batch_key.brush, Color::rgb(0, 160, 0));
     assert!((large_run.batch_key.font_size() - 20.0).abs() < 0.01);
     assert_eq!(large_run.batch_key.font_weight, 700);
 }

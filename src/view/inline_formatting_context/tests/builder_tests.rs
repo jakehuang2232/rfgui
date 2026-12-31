@@ -12,7 +12,7 @@ fn ifc_builder_flattens_nested_styled_text_into_one_backing_string() {
     assert_eq!(ifc.source_for_byte(strong + 1), Some(INNER));
     assert_eq!(
         ifc.style_at_byte(strong + 1).map(|style| style.brush),
-        Some([3, 3, 3, 255])
+        Some(Color::rgb(3, 3, 3))
     );
     assert_eq!(
         ifc.style_at_byte(strong + 1).map(|style| style.font_weight),
@@ -22,7 +22,7 @@ fn ifc_builder_flattens_nested_styled_text_into_one_backing_string() {
         ifc.style_ranges()
             .iter()
             .any(|range| range.range.contains(&(strong + 1))
-                && range.style.brush == [3, 3, 3, 255]),
+                && range.style.brush == Color::rgb(3, 3, 3)),
         "style ranges should preserve source-byte style lookup"
     );
 }
@@ -100,6 +100,6 @@ fn ifc_builder_keeps_style_lookup_independent_from_line_boundaries() {
     assert_eq!(
         ifc.style_at_byte(ifc.backing_text().find("outer").unwrap())
             .map(|style| style.brush),
-        Some([2, 2, 2, 255])
+        Some(Color::rgb(2, 2, 2))
     );
 }

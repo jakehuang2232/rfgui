@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::Color;
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcAtomicMeasureConstraints, InlineIfcInput, InlineIfcItem,
     InlineIfcMeasuredAtomicBox, InlineIfcSize, InlineIfcSourceId, InlineIfcStyle,
@@ -15,7 +16,7 @@ fn first_ifc_glyph() -> (InlineIfcTextPassPaintInput, InlineIfcTextPassGlyphInpu
         source: InlineIfcSourceId(7),
         text: "Bridge".to_string(),
         style: Some(InlineIfcStyle {
-            brush: [64, 128, 191, 255],
+            brush: Color::rgb(64, 128, 191),
             font_size: 18.0,
             font_weight: 600,
             font_variant: crate::style::FontVariant::NORMAL,
@@ -43,7 +44,7 @@ fn measured_box(width: f32, height: f32) -> InlineIfcMeasuredAtomicBox {
 
 fn parity_style() -> InlineIfcStyle {
     InlineIfcStyle {
-        brush: [24, 96, 192, 255],
+        brush: Color::rgb(24, 96, 192),
         font_size: 21.0,
         font_weight: 500,
         font_variant: crate::style::FontVariant::NORMAL,
@@ -203,7 +204,7 @@ fn ifc_snapshot_bridge_smoke_rasterizes_first_glyph_without_inline_boxes() {
             source: TEXT_SOURCE,
             text: "A".to_string(),
             style: Some(InlineIfcStyle {
-                brush: [10, 120, 220, 255],
+                brush: Color::rgb(10, 120, 220),
                 font_size: 19.0,
                 font_weight: 500,
                 font_variant: crate::style::FontVariant::NORMAL,
@@ -296,7 +297,7 @@ fn ifc_snapshot_bridge_smoke_rasterizes_first_glyph_without_inline_boxes() {
 #[test]
 fn bridge_package_batches_consecutive_same_style_glyphs_together() {
     let style = InlineIfcStyle {
-        brush: [40, 120, 200, 255],
+        brush: Color::rgb(40, 120, 200),
         ..parity_style()
     };
     let paint_input = paint_input_for_items(vec![InlineIfcItem::TextSpan {
@@ -328,9 +329,9 @@ fn bridge_package_batches_consecutive_same_style_glyphs_together() {
 #[test]
 fn bridge_package_splits_batches_for_different_color() {
     let mut blue = parity_style();
-    blue.brush = [24, 96, 192, 255];
+    blue.brush = Color::rgb(24, 96, 192);
     let mut red = parity_style();
-    red.brush = [220, 60, 40, 255];
+    red.brush = Color::rgb(220, 60, 40);
     let paint_input = paint_input_for_items(vec![
         InlineIfcItem::TextSpan {
             source: InlineIfcSourceId(61),
@@ -468,9 +469,9 @@ fn bridge_package_glyphs_rasterize_through_existing_path_and_share_cache() {
 #[test]
 fn bridge_package_prepare_comparable_preserves_batches_and_glyph_indices() {
     let mut blue = parity_style();
-    blue.brush = [24, 96, 192, 255];
+    blue.brush = Color::rgb(24, 96, 192);
     let mut red = parity_style();
-    red.brush = [220, 60, 40, 255];
+    red.brush = Color::rgb(220, 60, 40);
     let paint_input = paint_input_for_items(vec![
         InlineIfcItem::TextSpan {
             source: InlineIfcSourceId(101),

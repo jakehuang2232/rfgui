@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::Color;
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcInput, InlineIfcItem, InlineIfcLayoutOptions,
     InlineIfcSourceId, InlineIfcStyle,
@@ -54,7 +55,7 @@ fn first_renderable_raster_input() -> TextPassRasterGlyphInput {
                 line_height: 1.2,
                 font_weight: 500,
                 font_variant: crate::style::FontVariant::NORMAL,
-                brush: [0, 0, 0, 255],
+                brush: Color::rgb(0, 0, 0),
                 font_families: vec!["sans-serif".to_string()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
             }),

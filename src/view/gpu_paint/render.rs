@@ -189,7 +189,11 @@ pub(crate) struct SourceResources {
     clear: wgpu::RenderPipeline,
 }
 impl SourceResources {
-    pub(crate) fn new(device: &wgpu::Device, program: &GpuPaintProgram) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        program: &GpuPaintProgram,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU Paint Shader"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&program.shader)),
@@ -229,7 +233,7 @@ impl SourceResources {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    format,
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -267,7 +271,7 @@ impl SourceResources {
                 module: &clear_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],

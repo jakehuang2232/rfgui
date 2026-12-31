@@ -59,7 +59,7 @@ fn live_input_comparison_matches_owned_keys_for_nested_and_normalized_inputs() {
     else {
         unreachable!()
     };
-    style.as_mut().unwrap().brush = [9, 8, 7, 128];
+    style.as_mut().unwrap().brush = Color::rgba(9, 8, 7, 128);
     let InlineIfcItem::TextSpan { text, source, .. } = &mut children[0] else {
         unreachable!()
     };

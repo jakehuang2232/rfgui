@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn text_brush_decodes_srgb_rgb_and_keeps_linear_alpha() {
-    let brush = [40, 44, 52, 128];
-    let color = brush_to_text_color(brush);
+    let brush = Color::rgba(40, 44, 52, 128);
+    let color = brush.to_rgba_f32();
     assert_eq!(
         color,
         [

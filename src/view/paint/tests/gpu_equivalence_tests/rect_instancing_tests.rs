@@ -176,7 +176,7 @@ pub(super) fn text_params(
                 line_height: 1.2,
                 font_weight: 400,
                 font_variant: crate::style::FontVariant::NORMAL,
-                brush: color,
+                brush: crate::style::Color::rgba(color[0], color[1], color[2], color[3]),
                 font_families: vec!["sans-serif".into()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
             }),

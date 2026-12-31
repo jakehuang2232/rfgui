@@ -70,7 +70,7 @@ impl RsxComponent<TextFieldProps> for TextField {
         } else {
             &theme.color.primary.base
         };
-        let ring = FocusRing::new(accent.to_style_color().to_color(), 2);
+        let ring = FocusRing::new(accent.to_color(), 2);
         let border = if error {
             Border::uniform(Length::px(1.0), theme.color.error.base.as_ref())
         } else {

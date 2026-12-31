@@ -639,10 +639,7 @@ impl Element {
                     return None;
                 }
                 let color = shadow.color.to_rgba_f32();
-                if color
-                    .iter()
-                    .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
-                {
+                if !crate::style::color::is_drawable(&color) {
                     return None;
                 }
                 let spread = shadow.spread;
@@ -909,7 +906,6 @@ impl Element {
 
     fn sync_props_from_computed_style(&mut self) {
         self.clear_drawn_overrides();
-        self.foreground_color = self.computed_style.color;
         set_rare!(
             self.features,
             box_shadows,

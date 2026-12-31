@@ -219,8 +219,7 @@ fn interleave_dividers(
     orientation: ToggleOrientation,
     color: &dyn ColorLike,
 ) -> Vec<RsxNode> {
-    let [r, g, b, a] = color.to_rgba_u8();
-    let divider_color = Color::rgba(r, g, b, a);
+    let divider_color = color.to_color();
 
     let mut out: Vec<RsxNode> = Vec::with_capacity(nodes.len() * 2);
     let mut last_was_button = false;

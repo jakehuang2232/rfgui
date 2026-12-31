@@ -105,7 +105,7 @@ fn nested_span_boundary_selection_splits_by_source_and_style() {
 
     assert!(
         rects.iter().any(|rect| rect.source == OUTER
-            && rect.style.as_ref().map(|style| style.brush) == Some([2, 2, 2, 255])),
+            && rect.style.as_ref().map(|style| style.brush) == Some(Color::rgb(2, 2, 2))),
         "selection should keep the outer text source/style: {rects:?}"
     );
     assert!(

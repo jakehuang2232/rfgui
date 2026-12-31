@@ -3311,10 +3311,6 @@ impl Style {
     }
 
     pub fn set_border(&mut self, border: Border) {
-        let [top_r, top_g, top_b, top_a] = border.resolved_top_color().to_rgba_u8();
-        let [right_r, right_g, right_b, right_a] = border.resolved_right_color().to_rgba_u8();
-        let [bottom_r, bottom_g, bottom_b, bottom_a] = border.resolved_bottom_color().to_rgba_u8();
-        let [left_r, left_g, left_b, left_a] = border.resolved_left_color().to_rgba_u8();
         self.insert(
             PropertyId::BorderTopWidth,
             ParsedValue::Length(border.resolved_top_width().into()),
@@ -3333,19 +3329,19 @@ impl Style {
         );
         self.insert(
             PropertyId::BorderTopColor,
-            ParsedValue::Color(Color::rgba(top_r, top_g, top_b, top_a).into()),
+            ParsedValue::Color(border.resolved_top_color().to_color().into()),
         );
         self.insert(
             PropertyId::BorderRightColor,
-            ParsedValue::Color(Color::rgba(right_r, right_g, right_b, right_a).into()),
+            ParsedValue::Color(border.resolved_right_color().to_color().into()),
         );
         self.insert(
             PropertyId::BorderBottomColor,
-            ParsedValue::Color(Color::rgba(bottom_r, bottom_g, bottom_b, bottom_a).into()),
+            ParsedValue::Color(border.resolved_bottom_color().to_color().into()),
         );
         self.insert(
             PropertyId::BorderLeftColor,
-            ParsedValue::Color(Color::rgba(left_r, left_g, left_b, left_a).into()),
+            ParsedValue::Color(border.resolved_left_color().to_color().into()),
         );
     }
 

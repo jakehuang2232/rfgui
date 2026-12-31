@@ -205,8 +205,11 @@ fn severity_on_color(severity: AlertSeverity, theme: &Theme) -> Box<dyn ColorLik
 }
 
 fn tinted_background(severity: AlertSeverity, theme: &Theme) -> Box<dyn ColorLike> {
-    let [r, g, b, _] = severity_base_color(severity, theme).to_rgba_u8();
-    Box::new(Color::rgba(r, g, b, 36))
+    Box::new(
+        severity_base_color(severity, theme)
+            .to_color()
+            .with_alpha(36),
+    )
 }
 
 #[component]

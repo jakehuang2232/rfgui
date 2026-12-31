@@ -49,6 +49,10 @@ impl ColorLike for StoredColor {
         self.get().to_rgba_u8()
     }
 
+    fn to_color(&self) -> Color {
+        self.get().to_color()
+    }
+
     fn as_oklch(&self) -> Option<&OklchColor> {
         self.get().as_oklch()
     }

@@ -102,8 +102,7 @@ impl rfgui::ui::RsxTag for IconButton {
 }
 
 fn resolve(color: &dyn ColorLike) -> Color {
-    let [r, g, b, a] = color.to_rgba_u8();
-    Color::rgba(r, g, b, a)
+    color.to_color()
 }
 
 #[component]

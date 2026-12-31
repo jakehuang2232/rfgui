@@ -2,7 +2,7 @@ use super::{PictureError, Viewport};
 use crate::app::{App, AppContext};
 use crate::platform::{
     AssetLoader, AssetRequest, HeadlessBackend, ImageData, PlatformPointerButton,
-    PlatformPointerEvent, PlatformPointerEventKind as Pointer, Screen,
+    PlatformPointerEvent, PlatformPointerEventKind as Pointer,
 };
 use crate::style::{Color, Layout, Length, Transition, TransitionProperty, Transitions};
 use crate::time::{Duration, Instant};
@@ -21,6 +21,8 @@ use crate::view::{
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+
+mod color_tests;
 
 struct Built<F>(F);
 
@@ -235,147 +237,6 @@ fn pixels_of_display_p3_show_their_colors() {
     };
     is_near(25, RED);
     is_near(75, [205, 0, 0, 255]);
-}
-
-/// The linear colors of the last picture, in 16-bit output.
-fn extended_pixels(view: &Viewport) -> Vec<[f32; 4]> {
-    let texture = view.frame.offscreen_texture.as_ref().unwrap();
-    assert_eq!(texture.format(), wgpu::TextureFormat::Rgba16Float);
-    let (device, queue) = (view.device().unwrap(), view.queue().unwrap());
-    let row = (texture.width() * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: u64::from(row * texture.height()),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: None,
-            },
-        },
-        texture.size(),
-    );
-    queue.submit([encoder.finish()]);
-    buffer.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("the copy finishes");
-    let data = buffer.get_mapped_range(..).unwrap();
-    let width = texture.width() as usize * 8;
-    let rows = data.chunks_exact(row as usize).map(|row| &row[..width]);
-    let part = |bytes: &[u8]| from_half(u16::from_le_bytes([bytes[0], bytes[1]]));
-    rows.flat_map(|row| row.chunks_exact(8))
-        .map(|texel| [0, 2, 4, 6].map(|at| part(&texel[at..])))
-        .collect()
-}
-
-fn from_half(bits: u16) -> f32 {
-    let sign = if bits >> 15 == 1 { -1. } else { 1. };
-    let (exponent, fraction) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023) / 1024.);
-    sign * match exponent {
-        0 => fraction * 2f32.powi(-14),
-        _ => (1. + fraction) * 2f32.powi(exponent - 15),
-    }
-}
-
-/// Next to each other: red of Display P3, and an sRGB color at half opacity
-/// with a border, on a gray background.
-fn wide_and_usual() -> RsxNode {
-    let source = ImageSource::Pixels {
-        width: 1,
-        height: 1,
-        pixels: [255, 0, 0, 255].into(),
-        format: PixelFormat::DisplayP3,
-    };
-    rsx! {
-        <Element style={{
-            layout: Layout::flex().row(),
-            width: Length::px(100.),
-            height: Length::px(50.),
-            background: Color::rgb(90, 90, 90),
-        }}>
-            <Image
-                source={source}
-                fit={ImageFit::Fill}
-                style={{ width: Length::px(50.), height: Length::px(50.) }}
-            />
-            <Element style={{
-                width: Length::px(50.),
-                height: Length::px(50.),
-                background: Color::rgb(20, 200, 120),
-                opacity: 0.5,
-            }}>
-                <Text style={{ color: Color::rgb(255, 255, 255) }}>Text</Text>
-            </Element>
-        </Element>
-    }
-}
-
-/// Once the screen allows it, the output gets the whole color, and everything
-/// else looks as before. Going back draws the first picture again.
-#[test]
-#[ignore = "requires native hardware graphics adapter"]
-fn extended_output_shows_all_colors_and_leaves_the_others_alone() {
-    let mut view = open(wide_and_usual);
-    let usual = view.picture().unwrap();
-    assert_eq!(pixel(&usual, 25, 25), RED);
-
-    view.gpu.output.can_extend = true;
-    let screen = |hdr, white_level| {
-        Some(Screen {
-            hdr,
-            white_level,
-            ..Screen::default()
-        })
-    };
-    view.set_screen(screen(true, 1.));
-    view.draw_picture().unwrap();
-    // Pipelines may still be on their way.
-    while view.extended_format().is_none() {
-        std::thread::sleep(Duration::from_millis(5));
-        view.draw_picture().unwrap();
-    }
-    let extended = extended_pixels(&view);
-    let wide = extended[25 * 100 + 25];
-    let expected = [1.2249, -0.0421, -0.0196, 1.];
-    let mut parts = wide.iter().zip(expected);
-    assert!(parts.all(|(a, b)| (a - b).abs() < 0.002), "{wide:?}");
-    for (index, color) in extended.iter().enumerate() {
-        let (x, y) = (index as u32 % 100, index as u32 / 100);
-        if x > 50 {
-            let [r, g, b, _] = *color;
-            let shown =
-                [r, g, b].map(|part| (crate::style::linear_to_srgb_f32(part) * 255.).round() as u8);
-            let before = pixel(&usual, x, y);
-            let mut parts = shown.iter().zip(before);
-            assert!(
-                parts.all(|(a, b)| a.abs_diff(b) <= 1),
-                "{x} {y}: {shown:?} {before:?}"
-            );
-        }
-    }
-
-    // Where white has another number, so has everything.
-    view.set_screen(screen(true, 2.5));
-    view.draw_picture().unwrap();
-    for (now, before) in extended_pixels(&view).iter().zip(&extended) {
-        let mut parts = now.iter().zip(before).take(3);
-        assert!(
-            parts.all(|(a, b)| (a - b * 2.5).abs() < 0.01),
-            "{now:?} {before:?}"
-        );
-        assert_eq!(now[3], before[3]);
-    }
-
-    view.set_screen(screen(false, 1.));
-    assert!(view.picture().unwrap() == usual);
 }
 
 thread_local! {

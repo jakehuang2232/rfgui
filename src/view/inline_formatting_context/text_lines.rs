@@ -14,7 +14,7 @@ enum RuleKind {
 pub(crate) struct InlineIfcTextRule {
     pub(crate) source: InlineIfcSourceId,
     pub(crate) rect: InlineIfcPaintRect,
-    brush: [u8; 4],
+    brush: Color,
     kind: RuleKind,
     line_index: usize,
     font_size: f32,
@@ -24,7 +24,7 @@ pub(crate) struct InlineIfcTextRule {
 
 impl InlineIfcTextRule {
     pub(crate) fn color(&self) -> [f32; 4] {
-        brush_to_text_color(self.brush)
+        self.brush.to_rgba_f32()
     }
 
     fn new(kind: RuleKind, glyph: &VisitedGlyph<'_>, [offset, height]: [f32; 2]) -> Self {

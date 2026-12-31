@@ -96,6 +96,7 @@ impl Viewport {
     ) -> Arc<SourceResources> {
         let last = self.frame.gpu_paint_sources.get(&source.id.get());
         let resources = last
+            .filter(|last| last.source.output_format == source.output_format)
             .filter(|last| match &last.source.content {
                 Content::Draw(last) => *last.program == *program,
                 Content::Passes(_) => false,
@@ -103,7 +104,7 @@ impl Viewport {
             .and_then(|last| last.resources.clone())
             .unwrap_or_else(|| {
                 let device = self.device().expect("active GPU frame");
-                Arc::new(SourceResources::new(device, program))
+                Arc::new(SourceResources::new(device, program, source.output_format))
             });
         self.begin_gpu_paint_source(source, Some(resources.clone()));
         resources

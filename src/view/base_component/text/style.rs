@@ -148,7 +148,7 @@ impl Text {
         if self.inherited_color_override.take().is_some() {
             self.dirty_flags = self.dirty_flags.union(DirtyFlags::PAINT);
         }
-        if self.color.to_rgba_u8() == color.to_rgba_u8() {
+        if self.color.to_color() == color.to_color() {
             self.explicit_props.insert(TextExplicitProps::COLOR);
             return;
         }
@@ -517,7 +517,7 @@ impl Text {
         }
         if unset(TextExplicitProps::COLOR) {
             let next = inherited.inherited_color().unwrap_or(DEFAULT_COLOR);
-            if self.color.to_rgba_u8() != next.to_rgba_u8() {
+            if self.color.to_color() != next.to_color() {
                 self.color = StoredColor::Plain(next);
                 self.dirty_flags = self.dirty_flags.union(DirtyFlags::PAINT);
                 changed = true;

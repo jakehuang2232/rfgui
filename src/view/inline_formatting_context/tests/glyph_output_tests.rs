@@ -17,10 +17,10 @@ fn glyph_output_groups_nested_span_styles_by_source_byte_ranges() {
         .expect("nested strong text should produce a glyph group");
 
     assert_eq!(outer_group.source, OUTER);
-    assert_eq!(outer_group.style.brush, [2, 2, 2, 255]);
+    assert_eq!(outer_group.style.brush, Color::rgb(2, 2, 2));
     assert_eq!(outer_group.style.font_weight, 400);
     assert_eq!(strong_group.source, INNER);
-    assert_eq!(strong_group.style.brush, [3, 3, 3, 255]);
+    assert_eq!(strong_group.style.brush, Color::rgb(3, 3, 3));
     assert_eq!(strong_group.style.font_weight, 700);
     assert!(
         strong_group
@@ -63,7 +63,7 @@ fn glyph_output_does_not_depend_on_parley_item_boundaries_for_style_lookup() {
     assert!(
         line_zero_groups
             .iter()
-            .any(|group| group.source == ROOT && group.style.brush == [10, 0, 0, 255]),
+            .any(|group| group.source == ROOT && group.style.brush == Color::rgb(10, 0, 0)),
         "first style should be recovered from IFC style ranges: {line_zero_groups:?}"
     );
     assert!(
@@ -75,7 +75,7 @@ fn glyph_output_does_not_depend_on_parley_item_boundaries_for_style_lookup() {
     assert!(
         line_zero_groups
             .iter()
-            .any(|group| group.source == INNER && group.style.brush == [0, 0, 10, 255]),
+            .any(|group| group.source == INNER && group.style.brush == Color::rgb(0, 0, 10)),
         "last style should be recovered from IFC style ranges: {line_zero_groups:?}"
     );
 }

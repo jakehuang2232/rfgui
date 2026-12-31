@@ -48,8 +48,17 @@ pub struct GpuPaintGraph<'a> {
 }
 
 impl GpuPaintGraph<'_> {
-    /// The format of the output, for creating pipelines.
+    /// The format of the output, for creating pipelines. A source
+    /// [with extended output](super::GpuPaintSource::with_extended_output) has
+    /// [`EXTENDED_OUTPUT_FORMAT`](Self::EXTENDED_OUTPUT_FORMAT) instead.
     pub const OUTPUT_FORMAT: wgpu::TextureFormat = super::OUTPUT_FORMAT;
+    /// The format of an extended output.
+    pub const EXTENDED_OUTPUT_FORMAT: wgpu::TextureFormat = super::EXTENDED_OUTPUT_FORMAT;
+
+    /// The format that the output of this source has.
+    pub fn output_format(&self) -> wgpu::TextureFormat {
+        self.output_desc().format()
+    }
 
     /// The picture. It holds premultiplied colors, and is composited like any
     /// other content.

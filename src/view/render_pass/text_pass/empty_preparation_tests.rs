@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::Color;
 use crate::view::inline_formatting_context::{
     InlineFormattingContext, InlineIfcInput, InlineIfcItem, InlineIfcLayoutOptions,
     InlineIfcSourceId, InlineIfcStyle,
@@ -15,7 +16,7 @@ fn empty_text_raster_requires_valid_frozen_font_and_fragment_sources() {
                 line_height: 1.2,
                 font_weight: 400,
                 font_variant: crate::style::FontVariant::NORMAL,
-                brush: [255, 0, 0, 255],
+                brush: Color::rgb(255, 0, 0),
                 font_families: vec!["sans-serif".into()].into(),
                 vertical_align: crate::style::VerticalAlign::Baseline,
             }),

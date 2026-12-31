@@ -77,7 +77,7 @@ fn reflow_requires_unchanged_text_style_and_inline_box_measurement_but_not_paint
             match mutation {
                 0 => text.push('!'),
                 1 => style.as_mut().unwrap().font_size += 2.0,
-                2 => style.as_mut().unwrap().brush = [120, 30, 60, 255],
+                2 => style.as_mut().unwrap().brush = Color::rgb(120, 30, 60),
                 3 => style.as_mut().unwrap().vertical_align = crate::style::VerticalAlign::Top,
                 _ => unreachable!(),
             }

@@ -8,9 +8,13 @@ const INNER: InlineIfcSourceId = InlineIfcSourceId(3);
 const BOX_NODE: InlineIfcSourceId = InlineIfcSourceId(4);
 const SECOND_BOX_NODE: InlineIfcSourceId = InlineIfcSourceId(5);
 
+fn packed([r, g, b, a]: [u8; 4]) -> Color {
+    Color::rgba(r, g, b, a)
+}
+
 fn style(brush: [u8; 4], weight: u16) -> InlineIfcStyle {
     InlineIfcStyle {
-        brush,
+        brush: packed(brush),
         font_weight: weight,
         ..InlineIfcStyle::default()
     }
@@ -18,7 +22,7 @@ fn style(brush: [u8; 4], weight: u16) -> InlineIfcStyle {
 
 fn style_with_size(brush: [u8; 4], weight: u16, font_size: f32) -> InlineIfcStyle {
     InlineIfcStyle {
-        brush,
+        brush: packed(brush),
         font_weight: weight,
         font_size,
         ..InlineIfcStyle::default()
@@ -32,7 +36,7 @@ fn style_with_metrics(
     line_height: f32,
 ) -> InlineIfcStyle {
     InlineIfcStyle {
-        brush,
+        brush: packed(brush),
         font_weight: weight,
         font_size,
         line_height,

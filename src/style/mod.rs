@@ -1,5 +1,5 @@
 mod background;
-mod color;
+pub(crate) mod color;
 mod computed_style;
 mod gradient;
 mod interpolate;

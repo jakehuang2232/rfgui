@@ -44,7 +44,9 @@ fn red(view: &Viewport) -> usize {
     let glyphs = paragraphs.iter().flat_map(|input| {
         (input.glyphs.iter()).map(|glyph| input.batches[glyph.batch as usize].batch_key.brush)
     });
-    glyphs.filter(|&brush| brush == [255, 0, 0, 255]).count()
+    glyphs
+        .filter(|&brush| brush == Color::rgb(255, 0, 0))
+        .count()
 }
 
 #[test]

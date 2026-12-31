@@ -28,6 +28,17 @@ pub(crate) struct TextPassPreparedParams {
     pub(crate) stencil_clip_id: Option<u8>,
 }
 
+impl TextPassPreparedParams {
+    /// Whether it draws a color that sRGB does not have.
+    pub(crate) fn exceeds_srgb(&self) -> bool {
+        let staging = &self.staging_input;
+        let glyphs = staging.glyphs.iter().map(|glyph| glyph.paint.color);
+        let rules = staging.rules.iter().map(|rule| rule.paint.color);
+        let fragments = self.fragments.iter().map(|fragment| fragment.color);
+        (fragments.chain(rules).chain(glyphs)).any(crate::style::color::exceeds_srgb)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TextPassPreparedFragment {
     pub(crate) origin: [f32; 2],

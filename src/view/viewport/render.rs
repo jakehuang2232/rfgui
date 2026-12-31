@@ -935,7 +935,8 @@ impl Viewport {
             .sync_popup_stack(&mut self.scene.popup_stack);
         let paint_select_started = self.debug_options.trace_render_time.then(Instant::now);
         let recorded = self.plan_scene(&root_keys_for_build);
-        self.choose_output(recorded.exceeds_srgb, semantic_now);
+        let clears_wide = crate::style::color::exceeds_srgb(self.clear_color.to_rgba_f32());
+        self.choose_output(recorded.exceeds_srgb || clears_wide, semantic_now);
         graph.set_surface_desc(self.frame_surface_desc());
         phase!(self.frame.phase_observer, "graph");
         if let Some(started) = paint_select_started {

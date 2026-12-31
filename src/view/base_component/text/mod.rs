@@ -197,7 +197,7 @@ pub(crate) struct TextInlineIfcStyleMetadata {
 impl TextInlineIfcStyleMetadata {
     /// What a Text is shaped with, whatever its color: that is given to its
     /// glyphs where they are drawn.
-    pub(crate) const BRUSH: [u8; 4] = [255; 4];
+    pub(crate) const BRUSH: crate::style::Color = crate::style::Color::rgb(255, 255, 255);
 }
 
 pub(crate) use self::profile::{
@@ -1008,7 +1008,7 @@ impl ElementTrait for Text {
         self.layout_state.should_render.hash(&mut hasher);
         self.backface_culled.hash(&mut hasher);
         self.content_hash.hash(&mut hasher);
-        self.drawn_color().to_rgba_u8().hash(&mut hasher);
+        self.drawn_color().hash(&mut hasher);
         self.font_families.hash(&mut hasher);
         self.font_size.to_bits().hash(&mut hasher);
         self.line_height.to_bits().hash(&mut hasher);

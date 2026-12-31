@@ -77,6 +77,19 @@ pub struct RectPassParams {
 }
 
 impl RectPassParams {
+    /// Whether it draws a color that sRGB does not have.
+    pub(crate) fn exceeds_srgb(&self) -> bool {
+        let side_colors =
+            &self.border_side_colors[..if self.use_border_side_colors { 4 } else { 0 }];
+        let gradients = [&self.gradient, &self.border_gradient];
+        let stops = (gradients.into_iter().flatten()).flat_map(|gradient| gradient.stops.iter());
+        [self.fill_color, self.border_color]
+            .into_iter()
+            .chain(side_colors.iter().copied())
+            .chain(stops.map(|stop| stop.color))
+            .any(crate::style::color::exceeds_srgb)
+    }
+
     pub fn set_border_side_colors(
         &mut self,
         left: [f32; 4],

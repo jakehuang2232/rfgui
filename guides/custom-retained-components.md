@@ -216,6 +216,8 @@ Bump the revision whenever any input byte changes. The engine still compares the
 
 Setting `supports_retained_command_replay()` to `true` is safe for a GPU leaf, because the replay identity includes the revision and payload bytes.
 
+The picture has 8 bits a channel and the colors of sRGB. For more, such as highlights brighter than white, call `with_extended_output()` on the source. Its shader then returns linear sRGB with channels below 0 or above 1, in a texture of 16-bit floats. On a screen that supports HDR, the window puts out 16-bit color while it shows such a source; elsewhere the colors end where sRGB does.
+
 ### Where it records
 
 A hidden host (`should_render` false) has no paint work and needs no source. A visible host is recorded only when:
@@ -266,7 +268,7 @@ self.source = GpuPaintSource::from_passes(self.source_id, self.revision, extent,
 - `create_resources` runs once per viewport for all sources of the type, and again after the viewport lost its device. Keep pipelines and samplers there.
 - `build` runs only in frames that draw the source again.
 - Each pass implements `GraphicsPass`. Its `setup` declares what it reads and writes, `prepare` uploads buffers, and `execute` records the draw calls.
-- The output holds premultiplied colors in `GpuPaintGraph::OUTPUT_FORMAT`.
+- The output holds premultiplied colors in `GpuPaintGraph::OUTPUT_FORMAT`, or in `EXTENDED_OUTPUT_FORMAT` for a source `with_extended_output()`.
 - A texture from `declare_texture` lasts for the frame and has exactly the declared size. It can have any format that the device can draw to, including depths, and several samples per pixel. A pass that reads a multisampled texture gets the resolved one.
 
 The frame graph orders the passes by what they read and write, whichever was added first, and leaves out a pass that nothing reads from. It expects that:
