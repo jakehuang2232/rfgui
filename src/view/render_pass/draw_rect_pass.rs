@@ -1644,6 +1644,24 @@ pub(super) fn prepare_format(
 
 type CornerRadii = [[f32; 2]; 4]; // TL, TR, BR, BL
 
+/// The widths of a border, left, right, top and bottom, as a box of `size` has
+/// room for them. Opposite sides that are wider than the box together shrink by
+/// the same factor, until they fill it.
+pub(crate) fn fit_border_widths(widths: [f32; 4], size: [f32; 2]) -> [f32; 4] {
+    let fit = |start: f32, end: f32, room: f32| {
+        let (start, end, room) = (start.max(0.0), end.max(0.0), room.max(0.0));
+        if start + end <= room {
+            return (start, end);
+        }
+        let start = room * (start / (start + end));
+        (start, room - start)
+    };
+    let [left, right, top, bottom] = widths;
+    let (left, right) = fit(left, right, size[0]);
+    let (top, bottom) = fit(top, bottom, size[1]);
+    [left, right, top, bottom]
+}
+
 fn build_rect_instance(
     position: [f32; 2],
     size: [f32; 2],
@@ -1664,16 +1682,13 @@ fn build_rect_instance(
     let outer_min = [position[0], position[1]];
     let outer_max = [position[0] + width, position[1] + height];
 
-    let max_bw = width.min(height) * 0.5;
-    let b_left = border_widths_lr_tb[0].clamp(0.0, max_bw);
-    let b_right = border_widths_lr_tb[1].clamp(0.0, max_bw);
-    let b_top = border_widths_lr_tb[2].clamp(0.0, max_bw);
-    let b_bottom = border_widths_lr_tb[3].clamp(0.0, max_bw);
+    let [b_left, b_right, b_top, b_bottom] =
+        fit_border_widths(border_widths_lr_tb, [width, height]);
 
     normalize_corner_radii_css_xy(&mut outer_radii, width, height);
 
-    let inner_min = [outer_min[0] + b_left, outer_min[1] + b_top];
-    let inner_max = [outer_max[0] - b_right, outer_max[1] - b_bottom];
+    let mut inner_min = [outer_min[0] + b_left, outer_min[1] + b_top];
+    let mut inner_max = [outer_max[0] - b_right, outer_max[1] - b_bottom];
     let inner_w = (inner_max[0] - inner_min[0]).max(0.0);
     let inner_h = (inner_max[1] - inner_min[1]).max(0.0);
 
@@ -1696,11 +1711,17 @@ fn build_rect_instance(
         ],
     ];
 
-    let has_inner = inner_w > 0.0 && inner_h > 0.0;
+    // What is less than this comes from rounding.
+    const MIN_INNER_SIZE: f32 = 1e-3;
+    let has_inner = inner_w > MIN_INNER_SIZE && inner_h > MIN_INNER_SIZE;
     if has_inner {
         normalize_corner_radii_css_xy(&mut inner_radii, inner_w, inner_h);
     } else {
         inner_radii = [[0.0, 0.0]; 4];
+        // An empty rect still covers half of the pixels it goes through, which
+        // would leave a line in the border. Beside the box it covers none.
+        inner_min = [outer_min[0] - 1e3, outer_min[1] - 1e3];
+        inner_max = inner_min;
     }
 
     let opacity = opacity.clamp(0.0, 1.0);

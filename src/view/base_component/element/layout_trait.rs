@@ -730,16 +730,9 @@ impl Layoutable for Element {
         });
         self.update_anchor_snapshot();
         self.resolve_corner_radii_from_self_box(proposal);
-        let max_bw = (self
-            .layout_state
-            .layout_size
-            .width
-            .min(self.layout_state.layout_size.height))
-            * 0.5;
-        let border_left = self.border_widths.left.clamp(0.0, max_bw);
-        let border_right = self.border_widths.right.clamp(0.0, max_bw);
-        let border_top = self.border_widths.top.clamp(0.0, max_bw);
-        let border_bottom = self.border_widths.bottom.clamp(0.0, max_bw);
+        let size = self.layout_state.layout_size;
+        let [border_left, border_right, border_top, border_bottom] =
+            self.border_widths_within([size.width, size.height]);
         let inset_left = border_left + self.padding.left.max(0.0);
         let inset_right = border_right + self.padding.right.max(0.0);
         let inset_top = border_top + self.padding.top.max(0.0);

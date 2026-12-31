@@ -62,13 +62,16 @@ impl Element {
         }
     }
 
+    /// The left, right, top and bottom border of a box of `size`.
+    fn border_widths_within(&self, size: [f32; 2]) -> [f32; 4] {
+        let widths = &self.border_widths;
+        fit_border_widths([widths.left, widths.right, widths.top, widths.bottom], size)
+    }
+
     /// The inner (padding) box in this element's own layout frame.
     fn local_inner_rect_for_frame_size(&self, frame_width: f32, frame_height: f32) -> Rect {
-        let max_bw = (frame_width.min(frame_height)) * 0.5;
-        let border_left = self.border_widths.left.clamp(0.0, max_bw);
-        let border_right = self.border_widths.right.clamp(0.0, max_bw);
-        let border_top = self.border_widths.top.clamp(0.0, max_bw);
-        let border_bottom = self.border_widths.bottom.clamp(0.0, max_bw);
+        let [border_left, border_right, border_top, border_bottom] =
+            self.border_widths_within([frame_width, frame_height]);
         let inset_left = border_left + self.padding.left.max(0.0);
         let inset_right = border_right + self.padding.right.max(0.0);
         let inset_top = border_top + self.padding.top.max(0.0);

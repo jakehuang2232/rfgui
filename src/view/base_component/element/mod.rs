@@ -48,7 +48,7 @@ use crate::view::inline_formatting_context::{
 #[cfg(test)]
 use crate::view::inline_text_pass_adapter::inline_ifc_paint_input_to_text_pass_staging_input;
 use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
-use crate::view::render_pass::draw_rect_pass::RectPassParams;
+use crate::view::render_pass::draw_rect_pass::{RectPassParams, fit_border_widths};
 use crate::view::render_pass::{RectRenderMode, ShadowParams, ShadowShape};
 use crate::view::viewport::ViewportControl;
 use glam::{Mat4, Vec3, Vec4};

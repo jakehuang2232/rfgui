@@ -403,16 +403,8 @@ impl Element {
                 self.layout_state.layout_size.height.max(0.0),
             )
         });
-        let max_bw = (self
-            .layout_state
-            .layout_size
-            .width
-            .min(self.layout_state.layout_size.height))
-            * 0.5;
-        let left = self.border_widths.left.clamp(0.0, max_bw);
-        let right = self.border_widths.right.clamp(0.0, max_bw);
-        let top = self.border_widths.top.clamp(0.0, max_bw);
-        let bottom = self.border_widths.bottom.clamp(0.0, max_bw);
+        let size = self.layout_state.layout_size;
+        let [left, right, top, bottom] = self.border_widths_within([size.width, size.height]);
 
         let outer_radii = normalize_corner_radii(
             self.border_radii,
@@ -554,18 +546,16 @@ impl Element {
     /// and that box's corner radii. The border at the start and the end of a
     /// wrapped inline element is only on its first and its last rect.
     fn inset_shadow_box(&self, rect: Rect, is_first: bool, is_last: bool) -> (Rect, CornerRadii) {
-        let max_width = rect.width.min(rect.height) * 0.5;
-        let border = |width: f32, is_drawn: bool| {
-            if is_drawn {
-                width.clamp(0.0, max_width)
-            } else {
-                0.0
-            }
-        };
-        let left = border(self.border_widths.left, is_first);
-        let right = border(self.border_widths.right, is_last);
-        let top = border(self.border_widths.top, true);
-        let bottom = border(self.border_widths.bottom, true);
+        let widths = &self.border_widths;
+        let [left, right, top, bottom] = fit_border_widths(
+            [
+                if is_first { widths.left } else { 0.0 },
+                if is_last { widths.right } else { 0.0 },
+                widths.top,
+                widths.bottom,
+            ],
+            [rect.width, rect.height],
+        );
         let mut radii = self.border_radii;
         if !is_first {
             (radii.top_left, radii.bottom_left) = (0.0, 0.0);
@@ -577,8 +567,8 @@ impl Element {
         let inner = Rect {
             x: rect.x + left,
             y: rect.y + top,
-            width: rect.width - left - right,
-            height: rect.height - top - bottom,
+            width: (rect.width - left - right).max(0.0),
+            height: (rect.height - top - bottom).max(0.0),
         };
         // Under a border with sides that differ, the wider one decides: the
         // border covers what the shadow has too much there.
@@ -790,19 +780,14 @@ impl Element {
             border_colors.top.to_rgba_f32(),
             border_colors.bottom.to_rgba_f32(),
         ];
-        let max_bw = metadata.size[0].min(metadata.size[1]) * 0.5;
-        let left = if fragment.is_first_for_source {
-            metadata.border_widths[0].clamp(0.0, max_bw)
-        } else {
-            0.0
-        };
-        let right = if fragment.is_last_for_source {
-            metadata.border_widths[1].clamp(0.0, max_bw)
-        } else {
-            0.0
-        };
-        let top = metadata.border_widths[2].clamp(0.0, max_bw);
-        let bottom = metadata.border_widths[3].clamp(0.0, max_bw);
+        let mut widths = metadata.border_widths;
+        if !fragment.is_first_for_source {
+            widths[0] = 0.0;
+        }
+        if !fragment.is_last_for_source {
+            widths[1] = 0.0;
+        }
+        let [left, right, top, bottom] = fit_border_widths(widths, metadata.size);
         let mut fragment_radii = self.border_radii;
         if !fragment.is_first_for_source {
             fragment_radii.top_left = 0.0;

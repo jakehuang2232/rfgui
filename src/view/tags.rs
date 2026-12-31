@@ -378,8 +378,9 @@ pub struct ElementStylePropSchema {
     ///
     /// A border takes room: it adds to an auto size and shrinks the content
     /// box. A percent width resolves against the parent's content box: left
-    /// and right against its width, top and bottom against its height. Each
-    /// side is limited to half the element's shorter side.
+    /// and right against its width, top and bottom against its height.
+    /// Where the left and right sides are wider than the element together, or
+    /// the top and bottom sides higher, those two shrink in proportion to fit.
     /// [`border_image`](Self::border_image), when set, replaces the colors.
     ///
     /// `TransitionProperty::BorderColor` animates the colors and
