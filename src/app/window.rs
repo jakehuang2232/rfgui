@@ -1,5 +1,5 @@
 //! What an app says about a window before it opens.
-use super::{WheelConfig, WindowMode};
+use super::{ColorConfig, WheelConfig, WindowMode};
 use crate::platform::FileHandle;
 use crate::style::Color;
 use std::ffi::OsString;
@@ -46,6 +46,8 @@ pub struct AppConfig {
     pub transparent: bool,
     /// Initial viewport clear color. `None` keeps the viewport's default.
     pub clear_color: Option<Color>,
+    /// How colors reach the screen.
+    pub colors: ColorConfig,
     /// Mouse wheel and trackpad normalization.
     pub wheel: WheelConfig,
 }
@@ -67,6 +69,7 @@ impl Default for AppConfig {
             scale_factor: None,
             transparent: false,
             clear_color: None,
+            colors: ColorConfig::default(),
             wheel: WheelConfig::default(),
         }
     }

@@ -58,6 +58,17 @@ impl ResourceRedraw {
         }
     }
 
+    /// Has the next frame drawn, from any thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn notifier(&self) -> impl FnOnce() + Send + 'static {
+        let signal = Arc::downgrade(&self.0);
+        move || {
+            if let Some(signal) = signal.upgrade() {
+                signal.notify();
+            }
+        }
+    }
+
     pub(super) fn requested(&self) -> bool {
         self.0.pending.load(Ordering::Acquire) & REQUEST != 0
     }

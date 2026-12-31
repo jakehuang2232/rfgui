@@ -123,6 +123,7 @@ pub(super) fn open(
     let assets = ASSETS.with_borrow(Clone::clone);
     let mut viewport = Viewport::with_platform(PlatformMacOS::new(window.clone(), assets));
     viewport.set_wheel_config(config.wheel);
+    viewport.set_color_config(config.colors);
     viewport.set_transparent(config.transparent);
     viewport.set_gpu_memory(GPU_MEMORY.get());
     viewport.set_app(app);

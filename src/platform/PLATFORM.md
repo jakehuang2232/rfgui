@@ -137,7 +137,7 @@ A platform tells the engine about two kinds of state. Components can only read t
 | Linux, BSD | Yes | No, same as the whole screen | When the window gets focus, moves or changes scale. winit does not report screen changes |
 | Browsers | Empty | | |
 
-Each screen also tells about its colors. The engine draws in sRGB and does not use this yet. Apps that show photos can.
+Each screen also tells about its colors. The engine goes by `hdr` and `white_level`: on a screen with `hdr`, a window that shows colors outside of sRGB gets 16-bit output. An app has nothing to do for that, and can change it with `AppConfig::colors`.
 
 | System | `color_profile` | `color_managed` | `hdr` | `white_level` | When it updates |
 | --- | --- | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ Each screen also tells about its colors. The engine draws in sRGB and does not u
 | Windows with HDR or automatic color management on | `None`. Windows uses one of its own | Yes | Whether HDR is on | With HDR, what the user set as the brightness of SDR content, in units of 80 nits | When Windows reports a change of the screens, or the window gets focus |
 | Linux, BSD | `None`. winit does not tell | `false`, although some Wayland desktops do it | `false` | 1 | |
 
-`ScreenChanged` tells which of the screens has most of the window, and is sent again when something about that screen changes. Before the first frame, `Viewport::set_screen` tells it. On Wayland, it comes with the first focus or change of scale.
+`ScreenChanged` tells which of the screens has most of the window, and is sent again when something about that screen changes. Before the first frame, `Viewport::set_screen` tells it. A host has to send both, or the output of its windows stays 8-bit sRGB. On Wayland, it comes with the first focus or change of scale.
 
 Languages are listed in the user's order of preference, in a form like `zh-TW`. Anything that cannot be read keeps its default value, which is `None` for the accent color.
 

@@ -61,6 +61,7 @@ mod lifecycle;
 mod menu;
 #[cfg(test)]
 mod modal_tests;
+mod output;
 mod rect_instances;
 pub(crate) use rect_instances::RectTargetId;
 mod render;
@@ -261,6 +262,11 @@ impl<'a> ViewportControl<'a> {
 
     pub fn set_debug_options(&mut self, options: ViewportDebugOptions) {
         self.viewport.set_debug_options(options);
+    }
+
+    /// See [`Viewport::set_color_config`].
+    pub fn set_color_config(&mut self, config: crate::app::ColorConfig) {
+        self.viewport.set_color_config(config);
     }
 
     pub fn set_msaa_sample_count(&mut self, sample_count: u32) {
@@ -680,6 +686,7 @@ struct GpuContext {
     /// sRGB view variant (e.g. `Bgra8UnormSrgb`) listed in `view_formats`,
     /// giving the GPU linear→sRGB encoding on store.
     surface_target_format: wgpu::TextureFormat,
+    output: output::Output,
     device: Option<wgpu::Device>,
     errors: gpu_errors::GpuErrors,
     instance: Option<Instance>,
@@ -868,6 +875,7 @@ impl Viewport {
                 // than composited, as straight alpha.
                 surface_alpha: SurfaceAlpha::Straight,
                 surface_target_format: wgpu::TextureFormat::Bgra8Unorm,
+                output: output::Output::new(wgpu::TextureFormat::Bgra8Unorm),
                 device: None,
                 errors: Default::default(),
                 instance: None,
@@ -1078,16 +1086,19 @@ impl Viewport {
     /// Format pipelines writing to the surface compile against. Equals the
     /// sRGB variant when the compositor wants linear→sRGB encoding, even if
     /// the underlying canvas storage (`surface_config.format`) is non-sRGB.
+    /// It changes while the window shows more colors than sRGB has, see
+    /// [`ColorConfig`](crate::app::ColorConfig).
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.gpu.surface_target_format
     }
 
-    /// Format for intermediate/offscreen render targets. Matches the surface
-    /// (sRGB-suffixed when the surface is sRGB) so 8-bit storage keeps dark
-    /// precision. HW auto-decodes sampled values to linear and auto-encodes
-    /// stored values, so blending math still runs in linear space.
+    /// Format for intermediate/offscreen render targets that hold sRGB.
+    /// Matches the 8-bit output of the surface (sRGB-suffixed when the surface
+    /// is sRGB) so 8-bit storage keeps dark precision. HW auto-decodes sampled
+    /// values to linear and auto-encodes stored values, so blending math still
+    /// runs in linear space.
     pub fn offscreen_format(&self) -> wgpu::TextureFormat {
-        self.gpu.surface_target_format
+        self.gpu.output.usual_format
     }
 
     pub fn surface_size(&self) -> (u32, u32) {

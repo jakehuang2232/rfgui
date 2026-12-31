@@ -18,7 +18,7 @@
 
 use super::state::RuntimeId;
 use super::{DefaultShortcut, Menu};
-use crate::app::WindowMode;
+use crate::app::{ColorConfig, WindowMode};
 use crate::platform::{Screen, WindowCommand};
 use crate::style::{Color, Cursor};
 
@@ -39,6 +39,7 @@ pub enum ViewportAction {
     SetDebugRetainedAutoShowReraster(bool),
     SetDebugRetainedAutoShowTransient(bool),
     SetClearColor(Color),
+    SetColorConfig(ColorConfig),
     SetCursor(Option<Cursor>),
     RequestRedraw,
 }
@@ -166,6 +167,11 @@ impl ViewportHandle {
 
     pub fn set_clear_color(&self, color: Color) {
         self.owner.push(ViewportAction::SetClearColor(color));
+    }
+
+    /// Change how the window puts out colors, from the next frame on.
+    pub fn set_color_config(&self, config: ColorConfig) {
+        self.owner.push(ViewportAction::SetColorConfig(config));
     }
 
     pub fn set_cursor(&self, cursor: Option<Cursor>) {

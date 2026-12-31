@@ -223,13 +223,17 @@ pub(crate) struct DrawTarget {
     pub(crate) depth_stencil: bool,
 }
 
+/// Tells pipelines apart that `key` names, but that draw into targets of
+/// another format.
+pub(crate) fn pipeline_key(key: u64, format: wgpu::TextureFormat, sample_count: u32) -> u64 {
+    let mut hasher = FxHasher::default();
+    (key, format, sample_count).hash(&mut hasher);
+    hasher.finish()
+}
+
 impl DrawTarget {
-    /// Tells pipelines apart that `key` names, but that draw into targets of
-    /// another format.
     pub(crate) fn pipeline_key(&self, key: u64) -> u64 {
-        let mut hasher = FxHasher::default();
-        (key, self.format, self.sample_count).hash(&mut hasher);
-        hasher.finish()
+        pipeline_key(key, self.format, self.sample_count)
     }
 
     /// Resolves the output of a pass; without a handle that is the surface.

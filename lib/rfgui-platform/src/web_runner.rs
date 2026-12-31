@@ -112,6 +112,7 @@ impl Runner {
         let canvas = self.config.canvas.clone();
         let clear_color = self.config.app.clear_color;
         let wheel = self.config.app.wheel;
+        let colors = self.config.app.colors;
         sync_canvas_size(&canvas, &window);
         spawn_local(async move {
             let loaded_from_manifest = load_declared_font_urls().await;
@@ -123,6 +124,7 @@ impl Runner {
 
             let mut viewport = Viewport::with_platform(PlatformWeb::new(window.clone()));
             viewport.set_wheel_config(wheel);
+            viewport.set_color_config(colors);
             viewport.set_focus_boundary(rfgui::view::FocusBoundary::Release);
             viewport.set_app(app);
             viewport.set_msaa_sample_count(1);

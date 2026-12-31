@@ -7,6 +7,7 @@ var src_sampler: sampler;
 struct PresentSurfaceUniform {
     uv_offset: vec2<f32>,
     uv_scale: vec2<f32>,
+    white: f32,
 }
 
 @group(0) @binding(2)
@@ -32,11 +33,12 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
 }
 
 fn source_texel(in: VsOut) -> vec4<f32> {
-    return textureSample(src_tex, src_sampler, params.uv_offset + in.uv * params.uv_scale);
+    let c = textureSample(src_tex, src_sampler, params.uv_offset + in.uv * params.uv_scale);
+    return vec4<f32>(c.rgb * params.white, c.a);
 }
 
 // The source holds premultiplied color. A surface composited as
-// premultiplied takes it unchanged.
+// premultiplied takes it as it is.
 @fragment
 fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
     return source_texel(in);

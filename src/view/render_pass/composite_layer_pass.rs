@@ -2,8 +2,9 @@ use crate::view::frame_graph::PrepareContext;
 use crate::view::frame_graph::slot::InSlot;
 use crate::view::frame_graph::texture_resource::TextureResource;
 use crate::view::render_pass::GraphicsCtx;
+use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::render_target::{
-    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_origin,
+    DrawTarget, GraphicsPassContext as RenderPassContext, pipeline_key, render_target_origin,
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
 };
 use rustc_hash::FxHashSet;
@@ -60,8 +61,8 @@ pub(crate) struct CompositeVertex {
 }
 
 struct CompositeLayerResources {
-    pipeline_no_stencil: wgpu::RenderPipeline,
-    pipeline_stencil_test: wgpu::RenderPipeline,
+    pipeline_no_stencil: BackgroundPipeline,
+    pipeline_stencil_test: BackgroundPipeline,
     debug_pipeline_no_stencil: wgpu::RenderPipeline,
     debug_pipeline_stencil_test: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -211,6 +212,9 @@ pub(crate) fn draw_composite_layer(
         } else {
             &resources.pipeline_no_stencil
         };
+        let Some(pipeline) = pipeline.try_get() else {
+            return false;
+        };
         if let Some([x, y, width, height]) = scissor_rect_physical {
             ctx.set_scissor_rect(x, y, width, height);
         } else {
@@ -321,22 +325,21 @@ fn create_resources(
         immediate_size: 0,
     });
 
-    let pipeline_no_stencil = create_composite_pipeline(
-        device,
-        &pipeline_layout,
-        &shader,
-        format,
-        sample_count,
-        CompositeLayerStencilMode::Disabled,
-    );
-    let pipeline_stencil_test = create_composite_pipeline(
-        device,
-        &pipeline_layout,
-        &shader,
-        format,
-        sample_count,
-        CompositeLayerStencilMode::Test,
-    );
+    let request = |stencil_mode| {
+        let (pipeline_layout, shader) = (pipeline_layout.clone(), shader.clone());
+        BackgroundPipeline::request(device, move |device| {
+            create_composite_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                format,
+                sample_count,
+                stencil_mode,
+            )
+        })
+    };
+    let pipeline_no_stencil = request(CompositeLayerStencilMode::Disabled);
+    let pipeline_stencil_test = request(CompositeLayerStencilMode::Test);
 
     let debug_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Composite Debug Shader"),
@@ -542,6 +545,25 @@ fn composite_layer_depth_stencil_state(mode: CompositeLayerStencilMode) -> wgpu:
 
 crate::view::frame_graph::static_resource_cache! {
     fn with_composite_layer_resources_cache -> ResourceCache<CompositeLayerResources>
+}
+
+/// Requests the pipelines that draw to `format`, and adds them to `requested`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn prepare_format(
+    scope: u64,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    requested: &mut Vec<BackgroundPipeline>,
+) {
+    with_composite_layer_resources_cache(|cache| {
+        let key = pipeline_key(COMPOSITE_LAYER_RESOURCES, format, 1);
+        let resources =
+            cache.get_or_insert_scoped_with(scope, key, || create_resources(device, format, 1));
+        requested.extend([
+            resources.pipeline_no_stencil.clone(),
+            resources.pipeline_stencil_test.clone(),
+        ]);
+    });
 }
 
 pub(super) fn release_scope(scope: u64) {

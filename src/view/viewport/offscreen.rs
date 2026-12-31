@@ -116,8 +116,10 @@ impl Viewport {
         let graphics =
             Graphics::start_offscreen(self.gpu.settings).map_err(PictureError::NoGraphics)?;
         // What `ImageData` holds.
-        self.gpu.surface_config.format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        self.gpu.surface_target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        self.gpu.surface_config.format = format;
+        self.gpu.surface_target_format = format;
+        self.gpu.output.reset(format, false);
         self.gpu.surface_alpha = SurfaceAlpha::Straight;
         self.take_pending_size();
         self.use_graphics(graphics);

@@ -10,7 +10,7 @@ use crate::view::frame_graph::{
 };
 use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::render_target::{
-    DrawTarget, GraphicsPassContext as RenderPassContext,
+    DrawTarget, GraphicsPassContext as RenderPassContext, pipeline_key,
     resolve_graphics_pass_scissor_to_target_physical,
 };
 #[cfg(test)]
@@ -847,15 +847,16 @@ impl RunRect {
             .iter()
             .position(|prepared| prepared.layout_key == layout_key);
         known.unwrap_or_else(|| {
-            let (pipeline, bind_group_layout) = self.draw_rect_resources(
-                ctx,
-                target,
-                device,
+            let desc = RectPipelineDesc {
+                layout_key,
                 variant,
                 stencil_class,
+                color_write_enabled: self.color_write_enabled,
+                render_mode: self.render_mode,
                 shape,
-                layout_key,
-            );
+            };
+            let (pipeline, bind_group_layout) =
+                Self::draw_rect_resources(ctx, target, device, desc);
             pipelines.push(PreparedRectPipeline {
                 pipeline,
                 bind_group_layout,
@@ -868,34 +869,17 @@ impl RunRect {
 
     /// The cached pipeline and bind group layout for `layout_key` on
     /// `target`, created when missing.
-    #[allow(clippy::too_many_arguments)]
     fn draw_rect_resources(
-        &self,
         ctx: &mut PrepareContext<'_, '_>,
         target: &DrawTarget,
         device: &wgpu::Device,
-        variant: RectShaderVariant,
-        stencil_class: RectStencilClass,
-        shape: RectShaderShape,
-        layout_key: u64,
+        desc: RectPipelineDesc,
     ) -> (BackgroundPipeline, wgpu::BindGroupLayout) {
-        let (format, sample_count) = (target.format, target.sample_count);
         with_draw_rect_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport.render_resource_scope_id(),
-                target.pipeline_key(layout_key),
-                || {
-                    create_draw_rect_resources(
-                        device,
-                        format,
-                        sample_count,
-                        variant,
-                        stencil_class,
-                        self.color_write_enabled,
-                        self.render_mode,
-                        shape,
-                    )
-                },
+                target.pipeline_key(desc.layout_key),
+                || create_draw_rect_resources(device, target.format, target.sample_count, desc),
             );
             (
                 resources.pipeline.clone(),
@@ -1218,7 +1202,19 @@ pub(crate) struct RectInstance {
     border_gradient_axis: [f32; 4],
 }
 
+/// Everything about a pipeline but the target it draws into.
+#[derive(Clone, Copy)]
+struct RectPipelineDesc {
+    layout_key: u64,
+    variant: RectShaderVariant,
+    stencil_class: RectStencilClass,
+    color_write_enabled: bool,
+    render_mode: RectRenderMode,
+    shape: RectShaderShape,
+}
+
 pub(crate) struct DrawRectResources {
+    desc: RectPipelineDesc,
     pipeline: BackgroundPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
 }
@@ -1227,12 +1223,16 @@ fn create_draw_rect_resources(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     sample_count: u32,
-    variant: RectShaderVariant,
-    stencil_class: RectStencilClass,
-    color_write_enabled: bool,
-    render_mode: RectRenderMode,
-    shape: RectShaderShape,
+    desc: RectPipelineDesc,
 ) -> DrawRectResources {
+    let RectPipelineDesc {
+        variant,
+        stencil_class,
+        color_write_enabled,
+        render_mode,
+        shape,
+        ..
+    } = desc;
     // Binding 0 is the frame's instance array, indexed by `instance_index`.
     // A solid shader never reads gradient stops, so it omits binding 1 rather
     // than binding an unused dummy. The shape is also part of the
@@ -1287,6 +1287,7 @@ fn create_draw_rect_resources(
     });
 
     DrawRectResources {
+        desc,
         pipeline,
         bind_group_layout,
     }
@@ -1601,6 +1602,29 @@ pub fn begin_draw_rect_resources_frame() {
 
 pub(super) fn release_scope(scope: u64) {
     with_draw_rect_resources_cache(|cache| cache.clear_scope(scope));
+}
+
+/// Requests every pipeline there is for any target also for one of `format`,
+/// and adds those to `requested`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn prepare_format(
+    scope: u64,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    requested: &mut Vec<BackgroundPipeline>,
+) {
+    with_draw_rect_resources_cache(|cache| {
+        let used = cache
+            .scope_values_mut(scope)
+            .map(|resources| resources.desc);
+        for desc in used.collect::<Vec<_>>() {
+            let key = pipeline_key(desc.layout_key, format, 1);
+            let resources = cache.get_or_insert_scoped_with(scope, key, || {
+                create_draw_rect_resources(device, format, 1, desc)
+            });
+            requested.push(resources.pipeline.clone());
+        }
+    });
 }
 
 type CornerRadii = [[f32; 2]; 4]; // TL, TR, BR, BL

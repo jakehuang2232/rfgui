@@ -1,6 +1,7 @@
 use super::graphics::{EarlyGraphics, GpuMemory, Graphics};
 use super::visuals::{CompositionVisuals, HeldSurfaces};
 use super::*;
+use crate::platform::Screen;
 use crate::ui::DragPayload;
 use crate::view::render_pass::render_target::MEMORYLESS_USAGES;
 
@@ -191,9 +192,23 @@ impl Viewport {
 
     /// Tell which screen the window is on, before the first frame. Later
     /// changes are an [`AppEvent::ScreenChanged`](crate::app::AppEvent::ScreenChanged).
-    pub fn set_screen(&mut self, screen: Option<crate::platform::Screen>) {
+    pub fn set_screen(&mut self, screen: Option<Screen>) {
         let _batch = self.runtime.begin_batch();
-        self.runtime.host_state().screen.set(screen);
+        self.update_screen(screen);
+    }
+
+    /// Whether this is another screen, or the same one with other settings.
+    pub(super) fn update_screen(&mut self, screen: Option<Screen>) -> bool {
+        let output = |screen: &Option<Screen>| {
+            let screen = screen.as_ref();
+            screen.map(|screen| (screen.hdr, screen.white_level))
+        };
+        let known = &self.runtime.host_state().screen;
+        if output(&known.get()) != output(&screen) {
+            self.frame.render_required = true;
+            self.redraw_requested = true;
+        }
+        known.set(screen)
     }
 
     pub fn scale_factor(&self) -> f32 {
@@ -317,6 +332,9 @@ impl Viewport {
         self.gpu.surface_target_format = target_format;
         self.gpu.surface_config.alpha_mode = Self::alpha_mode_from_capabilities(&caps.alpha_modes);
         self.gpu.surface_alpha = SurfaceAlpha::of_surface(self.gpu.surface_config.alpha_mode);
+        self.gpu.surface_config.color_space = wgpu::SurfaceColorSpace::Auto;
+        let can_extend = output::can_extend(&caps);
+        self.gpu.output.reset(target_format, can_extend);
         self.gpu.surface_config.view_formats = if storage_format == target_format {
             vec![storage_format]
         } else {

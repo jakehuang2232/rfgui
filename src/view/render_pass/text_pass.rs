@@ -1883,6 +1883,23 @@ pub(crate) fn prewarm_text_pipeline_for_scope(
     });
 }
 
+/// Requests the pipelines that draw to `format`, and adds them to `requested`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn prepare_format(
+    scope: u64,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    requested: &mut Vec<BackgroundPipeline>,
+) {
+    with_text_resources(scope, |resources| {
+        let pipelines = &mut resources.pipelines;
+        pipelines.prewarm(device, format, 1);
+        let built = pipelines.built.iter();
+        let built = built.filter(|((key, _), _)| key.format == format);
+        requested.extend(built.map(|(_, pipeline)| pipeline.clone()));
+    });
+}
+
 #[cfg(any(test, feature = "renderer-test-support"))]
 pub fn clear_text_resources_cache() {
     TEXT_RESOURCES.with(|slot| {

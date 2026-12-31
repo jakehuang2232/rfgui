@@ -10,6 +10,7 @@ use crate::view::frame_graph::{
 use crate::view::render_pass::GraphicsCtx;
 #[cfg(test)]
 use crate::view::render_pass::GraphicsPass;
+use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::draw_rect_pass::RenderTargetOut;
 use crate::view::render_pass::render_target::{
     DrawTarget, GraphicsPassContext as RenderPassContext, ResolvedTextureRef,
@@ -265,9 +266,9 @@ const QUAD_INDICES: [u16; 6] = [0, 1, 2, 0, 2, 3];
 
 struct TextureCompositeResources {
     resource_scope_id: u64,
-    pipeline_no_depth: wgpu::RenderPipeline,
-    pipeline_depth_no_stencil: wgpu::RenderPipeline,
-    pipeline_stencil_test: wgpu::RenderPipeline,
+    pipeline_no_depth: BackgroundPipeline,
+    pipeline_depth_no_stencil: BackgroundPipeline,
+    pipeline_stencil_test: BackgroundPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
@@ -450,7 +451,7 @@ enum CompositePipeline {
 }
 
 impl CompositePipeline {
-    fn select(resources: &TextureCompositeResources, pipeline: Self) -> &wgpu::RenderPipeline {
+    fn select(resources: &TextureCompositeResources, pipeline: Self) -> &BackgroundPipeline {
         match pipeline {
             Self::NoDepth => &resources.pipeline_no_depth,
             Self::DepthNoStencil => &resources.pipeline_depth_no_stencil,
@@ -751,7 +752,11 @@ pub(crate) fn draw_prepared_composites(
                 _ => false,
             };
             if pipeline != Some(prepared.pipeline) {
-                ctx.set_pipeline(CompositePipeline::select(resources, prepared.pipeline));
+                let selected = CompositePipeline::select(resources, prepared.pipeline);
+                let Some(selected) = selected.try_get() else {
+                    return false;
+                };
+                ctx.set_pipeline(selected);
                 pipeline = Some(prepared.pipeline);
             }
             if scissor != Some(prepared.scissor) {
@@ -1070,30 +1075,22 @@ fn create_resources(
         immediate_size: 0,
     });
 
-    let pipeline_no_depth = create_pipeline(
-        device,
-        &pipeline_layout,
-        &shader,
-        format,
-        sample_count,
-        TextureCompositeDepthMode::None,
-    );
-    let pipeline_depth_no_stencil = create_pipeline(
-        device,
-        &pipeline_layout,
-        &shader,
-        format,
-        sample_count,
-        TextureCompositeDepthMode::DepthNoStencil,
-    );
-    let pipeline_stencil_test = create_pipeline(
-        device,
-        &pipeline_layout,
-        &shader,
-        format,
-        sample_count,
-        TextureCompositeDepthMode::DepthStencilTest,
-    );
+    let request = |depth_mode| {
+        let (pipeline_layout, shader) = (pipeline_layout.clone(), shader.clone());
+        BackgroundPipeline::request(device, move |device| {
+            create_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                format,
+                sample_count,
+                depth_mode,
+            )
+        })
+    };
+    let pipeline_no_depth = request(TextureCompositeDepthMode::None);
+    let pipeline_depth_no_stencil = request(TextureCompositeDepthMode::DepthNoStencil);
+    let pipeline_stencil_test = request(TextureCompositeDepthMode::DepthStencilTest);
 
     let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("TextureComposite Quad Index Buffer"),
@@ -1510,6 +1507,26 @@ fn texture_composite_resource_descriptor_matches(
 pub(crate) fn clear_texture_composite_resources_cache(resource_scope_id: u64) {
     with_texture_composite_resources_cache(|cache| {
         cache.retain(|_, resources| resources.resource_scope_id != resource_scope_id);
+    });
+}
+
+/// Requests the pipelines that draw to `format`, and adds them to `requested`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn prepare_format(
+    scope: u64,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    requested: &mut Vec<BackgroundPipeline>,
+) {
+    with_texture_composite_resources_cache(|cache| {
+        let key = texture_composite_resources_key(scope, format, 1);
+        let resources =
+            cache.get_or_insert_with(key, || create_resources(device, scope, format, 1));
+        requested.extend([
+            resources.pipeline_no_depth.clone(),
+            resources.pipeline_depth_no_stencil.clone(),
+            resources.pipeline_stencil_test.clone(),
+        ]);
     });
 }
 

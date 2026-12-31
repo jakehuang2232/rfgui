@@ -19,8 +19,10 @@ use crate::platform::{
 use crate::ui::{Menu, RsxNode};
 use crate::view::viewport::ViewportControl;
 
+mod colors;
 mod window;
 mod window_ref;
+pub use colors::{ColorConfig, ColorOutput};
 pub use window::{AppConfig, Launch, WindowIcon, WindowRelation};
 pub use window_ref::WindowRef;
 

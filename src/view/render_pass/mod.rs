@@ -33,6 +33,22 @@ pub use text_pass::clear_text_resources_cache;
 #[cfg(test)]
 pub(crate) use texture_composite_pass::{TextureCompositeInput, TextureCompositePass};
 
+/// The pipelines for targets of `format`, of everything that draws into the
+/// targets of a scene. Requests those that are not there yet.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prepare_format(
+    scope: u64,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> Vec<background_pipeline::BackgroundPipeline> {
+    let mut requested = Vec::new();
+    draw_rect_pass::prepare_format(scope, device, format, &mut requested);
+    text_pass::prepare_format(scope, device, format, &mut requested);
+    texture_composite_pass::prepare_format(scope, device, format, &mut requested);
+    composite_layer_pass::prepare_format(scope, device, format, &mut requested);
+    requested
+}
+
 pub(crate) fn release_scoped_resources(scope: u64) {
     draw_rect_pass::release_scope(scope);
     shadow_module::release_scope(scope);

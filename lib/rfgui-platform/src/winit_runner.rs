@@ -108,6 +108,7 @@ impl Runner {
         window.set_visible(true);
         let mut viewport = Viewport::with_platform(platform);
         viewport.set_wheel_config(config.wheel);
+        viewport.set_color_config(config.colors);
         viewport.set_gpu_memory(native.shared.gpu_memory);
         viewport.set_app(app);
         if let Some(color) = config.clear_color {

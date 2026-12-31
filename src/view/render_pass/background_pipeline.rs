@@ -16,7 +16,8 @@ pub(crate) struct BackgroundPipeline(Arc<Slot>);
 
 struct Slot {
     pipeline: OnceLock<Result<wgpu::RenderPipeline, String>>,
-    lock: Mutex<()>,
+    /// To call once the pipeline is there.
+    waiting: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     ready: Condvar,
 }
 
@@ -24,15 +25,20 @@ impl Slot {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             pipeline: OnceLock::new(),
-            lock: Mutex::new(()),
+            waiting: Mutex::default(),
             ready: Condvar::new(),
         })
     }
 
     fn fulfill(&self, result: Result<wgpu::RenderPipeline, String>) {
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = self.pipeline.set(result);
         self.ready.notify_all();
+        let done = std::mem::take(&mut *waiting);
+        drop(waiting);
+        for done in done {
+            done();
+        }
     }
 }
 
@@ -83,12 +89,31 @@ impl BackgroundPipeline {
         self.wait().as_ref().ok()
     }
 
+    /// Whether the build is over, also if it failed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.0.pipeline.get().is_some()
+    }
+
+    /// Calls `done` once the build is over, on the thread that finishes it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn when_ready(&self, done: impl FnOnce() + Send + 'static) {
+        let slot = &*self.0;
+        let mut waiting = slot.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_ready() {
+            drop(waiting);
+            done();
+        } else {
+            waiting.push(Box::new(done));
+        }
+    }
+
     fn wait(&self) -> &Result<wgpu::RenderPipeline, String> {
         let slot = &*self.0;
         match slot.pipeline.get() {
             Some(result) => result,
             None => {
-                let mut guard = slot.lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut guard = slot.waiting.lock().unwrap_or_else(PoisonError::into_inner);
                 while slot.pipeline.get().is_none() {
                     guard = slot
                         .ready

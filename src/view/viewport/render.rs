@@ -929,13 +929,14 @@ impl Viewport {
         let mut graph = FrameGraph::new();
         graph.set_max_texture_dimension_2d(self.max_texture_dimension_2d());
         graph.set_resident_shadow_templates(self.resident_shadow_templates());
-        graph.set_surface_desc(self.frame_surface_desc());
         let root_keys_for_build = self.scene.ui_root_keys.clone();
         self.scene
             .node_arena
             .sync_popup_stack(&mut self.scene.popup_stack);
         let paint_select_started = self.debug_options.trace_render_time.then(Instant::now);
         let recorded = self.plan_scene(&root_keys_for_build);
+        self.choose_output(recorded.exceeds_srgb, semantic_now);
+        graph.set_surface_desc(self.frame_surface_desc());
         phase!(self.frame.phase_observer, "graph");
         if let Some(started) = paint_select_started {
             timings.paint_select_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -963,6 +964,7 @@ impl Viewport {
                 crate::view::render_pass::present_surface_pass::PresentSurfacePass::new(
                     crate::view::render_pass::present_surface_pass::PresentSurfaceParams {
                         conversion: self.gpu.surface_alpha.present_conversion(),
+                        white: self.output_white(),
                     },
                     crate::view::render_pass::present_surface_pass::PresentSurfaceInput {
                         source:
@@ -1073,6 +1075,7 @@ impl Viewport {
         // The submission needed what it owns.
         drop(compiled);
         self.frame.drawn_lists.keep(graph.take_command_lists());
+        self.gpu.output.has_shown |= disposition == FrameDisposition::SubmitAndPresent;
         self.frame.shown_background = match disposition {
             FrameDisposition::SubmitAndPresent => (!has_overlay).then_some(clear_rgba),
             FrameDisposition::Unchanged => self.frame.shown_background,
@@ -1186,7 +1189,8 @@ impl Viewport {
         let request =
             animation_frame_request(&self.scene.node_arena, &self.scene.ui_root_keys, now)
                 .merge(self.gesture_frame_request())
-                .merge(self.autoscroll_frame_request());
+                .merge(self.autoscroll_frame_request())
+                .merge(self.output_frame_request());
         self.scheduled_animation_request = request;
         // A new frame supersedes any outstanding animation wake-up.
         self.animation_redraw_pending.set(false);
@@ -1795,6 +1799,9 @@ impl Viewport {
                 crate::ui::ViewportAction::SetClearColor(color) => {
                     self.set_clear_color(Box::new(color));
                 }
+                crate::ui::ViewportAction::SetColorConfig(config) => {
+                    self.set_color_config(config);
+                }
                 crate::ui::ViewportAction::SetCursor(cursor) => {
                     self.set_cursor(cursor);
                 }
@@ -1924,6 +1931,9 @@ impl Viewport {
         self.gpu.surface_config.usage =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         self.gpu.surface_config.view_formats.clear();
+        if self.gpu.output.usual_format != format {
+            self.gpu.output.reset(format, false);
+        }
         self.gpu.surface_target_format = format;
         self.gpu.msaa_sample_count = 1;
         // A surface-sized depth/stencil attachment, as a window frame has.

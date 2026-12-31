@@ -258,8 +258,7 @@ impl Viewport {
             let mut news = true;
             match *event {
                 AppEvent::ScreenChanged(ref screen) => {
-                    let screen = Some(screen.clone());
-                    news = self.runtime.host_state().screen.set(screen);
+                    news = self.update_screen(Some(screen.clone()));
                 }
                 AppEvent::HostFocus(active) => self.set_host_focus(active),
                 AppEvent::WindowModeChanged(mode) => {

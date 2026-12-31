@@ -22,7 +22,9 @@ use objc2_app_kit::{
     NSPasteboardTypeURL, NSTextInputClient, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{NSData, NSObject, NSPoint, NSRange, NSSize, NSString};
-use rfgui::app::{App, AppConfig, AppContext, AppEvent, WindowMode, WindowRelation, WindowTheme};
+use rfgui::app::{
+    App, AppConfig, AppContext, AppEvent, ColorOutput, WindowMode, WindowRelation, WindowTheme,
+};
 use rfgui::host::{EarlyGraphics, WindowInput};
 use rfgui::platform::{
     AssetLoader, FileDialog, FileHandle, ImageData, ImeCommand, Key, Modifiers, Platform,
@@ -185,6 +187,7 @@ pub(crate) fn run() {
         ("assets_of_every_window", assets_of_every_window),
         ("windows_of_a_window", windows_of_a_window),
         ("early_graphics", early_graphics),
+        ("color_output", color_output),
         ("gpu_memory", gpu_memory),
         #[cfg(feature = "accessibility")]
         ("assistive_app_reads_the_view", assistive_app_reads_the_view),
@@ -1146,6 +1149,29 @@ fn early_graphics() {
         window.host().render();
         window.host().shutdown();
     }
+}
+
+/// A surface of the system takes 16-bit output, and goes back to 8 bits.
+fn color_output() {
+    let mtm = MainThreadMarker::new().expect("runs on the main thread");
+    let mut config = WindowConfigMacOS::default();
+    config.app.colors.output = ColorOutput::Extended;
+    let window = host::open(mtm, Box::new(Form::default()), &config, None);
+    let format = |hdr| {
+        let mut screen = Screen::default();
+        screen.hdr = hdr;
+        window
+            .host()
+            .with_viewport(|viewport: &mut Viewport| viewport.set_screen(Some(screen)));
+        window.host().render();
+        let format = |viewport: &mut Viewport| format!("{:?}", viewport.surface_format());
+        window.host().with_viewport(format).expect("a viewport")
+    };
+    let usual = format(false);
+    assert_ne!(usual, "Rgba16Float");
+    assert_eq!(format(true), "Rgba16Float");
+    assert_eq!(format(false), usual);
+    window.host().shutdown();
 }
 
 /// What the app says about memory is for all of its windows.

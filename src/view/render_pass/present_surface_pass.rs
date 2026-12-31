@@ -20,6 +20,8 @@ pub struct PresentSurfaceParams {
     /// What the surface receives for each root texel, which holds
     /// premultiplied color.
     pub conversion: CopyConversion,
+    /// What the surface takes for plain white. Colors are multiplied by it.
+    pub white: f32,
 }
 
 #[derive(Default)]
@@ -35,6 +37,8 @@ pub struct PresentSurfaceOutput;
 struct PresentSurfaceUniform {
     uv_offset: [f32; 2],
     uv_scale: [f32; 2],
+    white: f32,
+    _pad: [f32; 3],
 }
 
 impl PresentSurfacePass {
@@ -59,7 +63,11 @@ impl GraphicsPass for PresentSurfacePass {
         if let Some(handle) = self.input.source.handle() {
             let source: OutSlot<TextureResource, RenderTargetTag> = OutSlot::with_handle(handle);
             builder.read_texture(&mut self.input.source, &source);
-            builder.declare_full_target_copy(handle, self.params.conversion);
+            // The scene can not go to the surface directly if anything else
+            // has to happen to its colors.
+            if self.params.white == 1. {
+                builder.declare_full_target_copy(handle, self.params.conversion);
+            }
         }
         builder.write_surface_color(GraphicsColorAttachmentOps::clear([0.0, 0.0, 0.0, 0.0]));
     }
@@ -74,6 +82,8 @@ impl GraphicsPass for PresentSurfacePass {
         self.uniform = PresentSurfaceUniform {
             uv_offset: [texture_ref.uv_offset_x(), texture_ref.uv_offset_y()],
             uv_scale: [texture_ref.uv_scale_x(), texture_ref.uv_scale_y()],
+            white: self.params.white,
+            _pad: [0.; 3],
         };
     }
 
@@ -122,7 +132,7 @@ struct PresentSurfaceResources {
 
 struct PresentSurfaceBinding {
     source: wgpu::TextureView,
-    uniform_bits: [u32; 4],
+    uniform_bits: [u32; 5],
     group: wgpu::BindGroup,
 }
 
@@ -138,6 +148,7 @@ impl PresentSurfaceResources {
             uniform.uv_offset[1],
             uniform.uv_scale[0],
             uniform.uv_scale[1],
+            uniform.white,
         ]
         .map(f32::to_bits);
         if let Some(index) = self

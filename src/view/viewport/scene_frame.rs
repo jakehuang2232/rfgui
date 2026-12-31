@@ -33,6 +33,8 @@ const KEPT_TARGET_BYTES: u64 = 128 * 1024 * 1024;
 pub(super) struct SceneFrames {
     pub recorder: SceneRecorder,
     planner: ScenePlanner,
+    /// Of the planned frame.
+    wide: WideTargets,
     /// Of the property trees, when the last frame was planned.
     properties: Option<PropertyStoreStamp>,
 }
@@ -42,6 +44,8 @@ pub(super) struct SceneFrames {
 pub(super) struct RecordedPaint {
     pub chunks: usize,
     pub ops: usize,
+    /// Whether it shows a color that sRGB does not have.
+    pub exceeds_srgb: bool,
 }
 
 impl Viewport {
@@ -81,6 +85,7 @@ impl Viewport {
             recorder,
             planner,
             properties,
+            wide,
         } = &mut self.compositor.scene_frames;
         let deltas = recorder.take_deltas();
         let last = properties.replace(nodes.property_store_stamp());
@@ -91,9 +96,11 @@ impl Viewport {
         };
         let scene = recorder.scene();
         planner.plan(scene, &deltas, properties, &view, fades_exactly);
+        *wide = WideTargets::of(scene, planner.targets());
         let recorded = RecordedPaint {
             chunks: recorder.chunk_count(),
             ops: scene.command_count(),
+            exceeds_srgb: wide.root,
         };
         let excluded = planner.isolation().excluded.iter();
         let excluded: Vec<_> = excluded.map(|it| format!("{it:?}")).collect();
@@ -113,10 +120,13 @@ impl Viewport {
     ) -> Option<TextureHandle> {
         let view = self.scene_view();
         let [width, height] = view.target_size;
-        let targets = self.compositor.scene_frames.planner.targets();
-        let wide = WideTargets::of(self.compositor.scene_frames.recorder.scene(), targets);
-        let formats =
-            TargetFormats::new(self.surface_format(), self.offscreen_format(), None, wide);
+        let wide = std::mem::take(&mut self.compositor.scene_frames.wide);
+        let formats = TargetFormats::new(
+            self.surface_format(),
+            self.offscreen_format(),
+            self.extended_format(),
+            wide,
+        );
         // The viewport's own scale is not declared: a target that does can
         // not be the surface.
         let desc = TextureDesc::new(width, height, formats.root, wgpu::TextureDimension::D2);
