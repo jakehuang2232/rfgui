@@ -107,7 +107,8 @@ impl Control {
         });
     }
 
-    fn highlight(&self, level: usize, entry: Option<usize>) {
+    /// Closes the submenus of this level.
+    pub fn highlight(&self, level: usize, entry: Option<usize>) {
         self.waiting.set(None);
         self.opened.update(move |opened| {
             if let Some(opened) = opened.as_mut().filter(|opened| level < opened.path.len()) {

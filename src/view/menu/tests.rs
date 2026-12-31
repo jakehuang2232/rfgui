@@ -292,6 +292,30 @@ fn a_context_menu_stays_in_the_window_and_waits_before_it_leaves_a_submenu() {
 }
 
 #[test]
+fn assistive_technology_opens_and_closes_submenus() {
+    use SemanticAction::{Collapse, Expand};
+    let mut page = page();
+    let mut ask = |label: &str, action| {
+        let tree = page.view.semantic_tree();
+        let mut nodes = tree.nodes().iter();
+        let node = nodes.find(|node| node.properties.label.as_deref() == Some(label));
+        let done = page
+            .view
+            .dispatch_semantic_action(&node.unwrap().id, action);
+        (done, page.menus())
+    };
+    assert_eq!(ask("File", Expand), (true, format!("*{FILE}")));
+    let open = "File | Open (Save) *Recent | One Two Close Window Edit";
+    assert_eq!(ask("Recent", Expand), (true, open.into()));
+    assert_eq!(ask("Recent", Expand), (false, open.into()));
+    assert_eq!(
+        ask("Recent", Collapse),
+        (true, FILE.replace("Recent", "*Recent"))
+    );
+    assert_eq!(ask("File", Collapse), (true, "File Edit".into()));
+}
+
+#[test]
 fn menus_close_when_the_window_loses_the_focus() {
     let mut page = page();
     page.click(RIGHT, (100., 200.));

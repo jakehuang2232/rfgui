@@ -139,6 +139,8 @@ impl Projection {
             Action::Click => SemanticAction::Activate,
             Action::Increment => SemanticAction::Increment,
             Action::Decrement => SemanticAction::Decrement,
+            Action::Expand => SemanticAction::Expand,
+            Action::Collapse => SemanticAction::Collapse,
             Action::SetTextSelection => {
                 let Some(accesskit::ActionData::SetTextSelection(selection)) = request.data else {
                     return None;
@@ -345,6 +347,8 @@ impl Projection {
                 SemanticAction::Activate => Action::Click,
                 SemanticAction::Increment => Action::Increment,
                 SemanticAction::Decrement => Action::Decrement,
+                SemanticAction::Expand => Action::Expand,
+                SemanticAction::Collapse => Action::Collapse,
                 _ => continue,
             });
         }

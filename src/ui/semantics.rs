@@ -78,6 +78,9 @@ impl Semantics {
         self
     }
 
+    /// Whether what the element opens and closes is open. Assistive technology
+    /// can then ask for either, which clicks the element unless it is in that
+    /// state already. So a click has to change the state.
     pub fn expanded(mut self, expanded: bool) -> Self {
         self.expanded = Some(expanded);
         self

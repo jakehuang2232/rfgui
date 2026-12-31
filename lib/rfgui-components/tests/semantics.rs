@@ -1,4 +1,5 @@
 //! Public accessibility API exercised against rendered components.
+use rfgui::platform::{Key, Modifiers, PlatformKeyEvent};
 use rfgui::ui::{AriaRole, Binding, ClickEvent, EventSource, RsxNode, render_root, rsx};
 use rfgui::view::{Element, SemanticAction, SemanticNode, SemanticTree, Viewport};
 use rfgui_components::{
@@ -182,4 +183,54 @@ fn range_actions_use_the_control_grid_limits_and_editable_value() {
         Some("10")
     );
     assert_eq!(view.focused_node_id(), None);
+}
+
+#[test]
+fn disclosures_expand_and_collapse_without_picking_anything() {
+    use SemanticAction::{Collapse, Expand};
+    let value = Binding::new("Draft".to_owned());
+    let form = || {
+        rsx! {
+            <Element>
+                <Accordion title="Settings"><Button>"Hidden"</Button></Accordion>
+                <TreeView::<String> nodes={vec![
+                    BranchNode::new("folder","Folder").with_children(vec![
+                        TreeNode::leaf("child","Child")
+                    ]).into()
+                ]}/>
+                <Select::<String,String> value={value.clone()} accessible_name="Mode"
+                    data={vec!["Draft".into(),"Final".into()]} to_label={option_label as fn(&String,usize)->String}/>
+            </Element>
+        }
+    };
+    let mut view = Viewport::new();
+    let mut tree = draw(&mut view, form);
+    for label in ["Settings", "Folder", "Mode"] {
+        for (action, expanded) in [(Expand, true), (Collapse, false)] {
+            let id = &named(&tree, label).id;
+            assert!(view.dispatch_semantic_action(id, action), "{label}");
+            tree = draw(&mut view, form);
+            let node = named(&tree, label);
+            assert_eq!(node.properties.expanded, Some(expanded), "{label}");
+            assert!(!view.dispatch_semantic_action(&node.id, action), "{label}");
+            if label == "Mode" && expanded {
+                // Highlights the other option.
+                assert!(view.dispatch_semantic_action(&node.id, SemanticAction::Focus));
+                view.dispatch_app_key(
+                    &PlatformKeyEvent {
+                        key: Key::ArrowDown,
+                        characters: None,
+                        modifiers: Modifiers::empty(),
+                        repeat: false,
+                        is_composing: false,
+                        timestamp: rfgui::time::Instant::now(),
+                        pressed: true,
+                    },
+                    None,
+                );
+                tree = draw(&mut view, form);
+            }
+        }
+    }
+    assert_eq!(value.get_committed(), "Draft");
 }

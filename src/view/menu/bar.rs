@@ -71,6 +71,7 @@ pub fn MenuBar(look: &Option<MenuLook>, style: &Option<ElementStylePropSchema>) 
                         MenuEntry::Item(item) => {
                             control.pick(&mut event.meta.viewport(), item_at, item);
                         }
+                        _ if event.is_activation() && was_open => control.close(),
                         _ if event.is_activation() => {
                             control.open(&event.meta, vec![Some(i), None]);
                         }

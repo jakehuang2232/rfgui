@@ -151,9 +151,18 @@ impl Viewport {
         let Some(system) = self.platform.accessibility() else {
             return;
         };
+        // What is open is known again only after the frame. Until then a second
+        // request to open the same would close it.
+        let mut toggled = Vec::new();
         for request in system.take_requests() {
             match request {
                 AccessibilityRequest::Action { target, action } => {
+                    if matches!(action, SemanticAction::Expand | SemanticAction::Collapse) {
+                        if toggled.contains(&target) {
+                            continue;
+                        }
+                        toggled.push(target.clone());
+                    }
                     self.dispatch_semantic_action(&target, action);
                 }
                 AccessibilityRequest::Select {

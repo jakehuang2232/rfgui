@@ -214,7 +214,8 @@ fn SelectView(
             } else {
                 was_open.get_committed()
             };
-            if activation && close {
+            // Assistive technology picks at the options.
+            if event.activation_key().is_some() && close {
                 if let Some(index) = items.active(active.get_committed()) {
                     (items.select)(index);
                 }

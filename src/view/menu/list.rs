@@ -99,6 +99,7 @@ pub(super) fn MenuList(
             semantics.checked = checked;
             semantics.expanded = submenu.map(|_| open.is_some());
             let color = if enabled { look.text } else { look.disabled_text };
+            let is_open = open.is_some();
             let click = on_click({
                 let (control, entry) = (control.clone(), entry.clone());
                 move |event| {
@@ -107,6 +108,9 @@ pub(super) fn MenuList(
                         _ if !enabled => {}
                         MenuEntry::Item(item) => {
                             control.pick(&mut event.meta.viewport(), item_at, item);
+                        }
+                        _ if is_open && event.is_activation() => {
+                            control.highlight(level, Some(i));
                         }
                         _ => control.open_submenu(level, i),
                     }

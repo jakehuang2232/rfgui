@@ -37,6 +37,10 @@ pub enum SemanticAction {
     Activate,
     Increment,
     Decrement,
+    /// Opens what is closed. Clicks the element, as [`Self::Activate`] does.
+    Expand,
+    /// Closes what is open. Clicks the element, as [`Self::Activate`] does.
+    Collapse,
 }
 
 /// Selection endpoints are directional Unicode scalar indices into the value.
@@ -192,6 +196,12 @@ impl Viewport {
                     ))
             {
                 actions.push(SemanticAction::Activate);
+                // Only the one that changes something: a click would undo the other.
+                let expanded = (node.interaction.semantics.as_ref()).and_then(|own| own.expanded);
+                actions.extend(expanded.map(|expanded| match expanded {
+                    true => SemanticAction::Collapse,
+                    false => SemanticAction::Expand,
+                }));
             }
             if node.interaction.on_adjust.is_some()
                 && matches!(role, AriaRole::Slider | AriaRole::SpinButton)
@@ -415,7 +425,7 @@ impl Viewport {
                 self.request_redraw();
                 ok
             }
-            SemanticAction::Activate => {
+            SemanticAction::Activate | SemanticAction::Expand | SemanticAction::Collapse => {
                 let mut meta = EventMeta::new(id.key);
                 meta.set_source(EventSource::Accessibility);
                 self.dispatch_activation_click(

@@ -49,6 +49,7 @@ The platform puts an action listed in the snapshot into an `AccessibilityRequest
 | --- | --- |
 | Focus | Uses the F8 focus transaction. Focus notifications carry `EventSource::Accessibility`. |
 | Activate | Bubbles like a Click, with Accessibility as the event source. There is no physical key, pointer button or click count. |
+| Expand, Collapse | Clicks an element that sets `expanded`, as Activate does. Only the one that changes the state is available, so a click has to change `expanded`. |
 | Increment, Decrement | Calls the control's `on_adjust`. Slider uses its keyboard step, and NumberField uses its existing step and range. |
 
 The value of a TextArea is its committed text. Selection endpoints are counted in Unicode scalars and keep the direction of anchor and focus. Call `set_semantic_selection(&node, anchor, focus)` on the active editor to set the range. The call is rejected during composition, while the keyboard is captured, if the content has changed or if an index is out of bounds. The platform does not get the layout nodes inside the text editor.

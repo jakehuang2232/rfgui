@@ -230,3 +230,31 @@ fn collection_metadata_uses_logical_indices_in_accesskit() {
     assert_eq!(node(Role::TreeItem).size_of_set(), None);
     let _tree = Tree::new(update, true);
 }
+
+#[test]
+fn expand_and_collapse_only_change_the_other_state() {
+    let open = rfgui::ui::Binding::new(false);
+    let mut view = Viewport::new();
+    let mut adapter = Projection::default();
+    let mut ask = |action| {
+        let toggled = open.clone();
+        view.render_rsx(&rsx! {
+            <Element focusable keyboard_activation={KeyboardActivation::Button}
+                semantics={Semantics::new(AriaRole::Button).expanded(open.get_committed())}
+                on_click={move |_: &mut ClickEvent| toggled.update(|open| *open = !*open)}/>
+        })
+        .unwrap();
+        // The whole tree each time, to read the node.
+        adapter.reset();
+        let update = adapter.update(view.semantic_tree());
+        let (id, node) = &update.nodes[1];
+        assert_eq!(node.is_expanded(), Some(open.get_committed()));
+        let offered = node.supports_action(action);
+        assert_eq!(dispatch(&adapter, &mut view, request(*id, action)), offered);
+        (offered, open.get_committed())
+    };
+    assert_eq!(ask(Action::Collapse), (false, false));
+    assert_eq!(ask(Action::Expand), (true, true));
+    assert_eq!(ask(Action::Expand), (false, true));
+    assert_eq!(ask(Action::Collapse), (true, false));
+}

@@ -338,6 +338,28 @@ fn assistive_technology_gets_the_tree_and_acts_through_the_platform() {
 }
 
 #[test]
+fn two_requests_to_open_the_same_leave_it_open() {
+    let open = crate::ui::Binding::new(false);
+    let shown = open.clone();
+    let (mut view, _) = page(move || {
+        let toggled = open.clone();
+        rsx! { <Host focusable semantics={Semantics::new(AriaRole::Button).expanded(open.get_committed())}
+            on_click={move |_: &mut ClickEvent| toggled.update(|open| *open = !*open)}/> }
+    });
+    let mut ask = |action| {
+        let target = view.semantic_tree().nodes()[0].id.clone();
+        let request = AccessibilityRequest::Action { target, action };
+        platform(&mut view).accessibility_requests = vec![request.clone(), request];
+        view.render_frame();
+        shown.get_committed()
+    };
+    assert!(ask(SemanticAction::Expand));
+    assert!(ask(SemanticAction::Expand));
+    assert!(!ask(SemanticAction::Collapse));
+    assert!(!ask(SemanticAction::Collapse));
+}
+
+#[test]
 fn a_new_last_line_scrolls_into_view() {
     use crate::style::{Layout, ScrollDirection, flex};
     // The text area scrolls itself, or what is around it does.
