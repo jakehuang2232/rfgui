@@ -1642,12 +1642,19 @@ impl Element {
             return;
         }
         self.push_children_scroll_scope();
-        let is_absolute = self.compute_children_absolute_mask(arena);
-        for absolute in [false, true] {
-            for (index, &child) in self.children.iter().enumerate() {
-                if is_absolute.get(index).copied().unwrap_or(false) == absolute && has_anchor(child)
-                {
-                    register_anchors_below(child, arena);
+        if self.has_children_in_lines() {
+            for &child in self.children.iter().filter(|&&child| has_anchor(child)) {
+                register_anchors_below(child, arena);
+            }
+        } else {
+            let is_absolute = self.compute_children_absolute_mask(arena);
+            for absolute in [false, true] {
+                for (index, &child) in self.children.iter().enumerate() {
+                    if is_absolute.get(index).copied().unwrap_or(false) == absolute
+                        && has_anchor(child)
+                    {
+                        register_anchors_below(child, arena);
+                    }
                 }
             }
         }
@@ -2197,11 +2204,11 @@ impl Element {
         self.push_children_scroll_scope();
         // Inline is NOT an axis layout here: its children are placed by the
         // inline IFC install (`run_inline_ifc_root_after_place`), not the
-        // flex/flow solver, and the positioned ones after them
-        // (`place_positioned_children_of_lines`). Routing inline through
-        // `place_flex_children` would place every inline child twice (old
-        // solver + IFC) — the S1 regression. This must mirror the measure
-        // side, which already excludes Inline.
+        // flex/flow solver, and the positioned ones between them
+        // (`LineOrder`). Routing inline through `place_flex_children` would
+        // place every inline child twice (old solver + IFC) — the S1
+        // regression. This must mirror the measure side, which already
+        // excludes Inline.
         let is_axis_layout = matches!(
             self.computed_style.layout,
             Layout::Flex { .. } | Layout::Flow { .. }
@@ -2261,67 +2268,57 @@ impl Element {
 
     /// Keeps what hit tests and scrolling need to know about the children,
     /// once all of them are placed.
-    fn note_placed_children(&mut self, arena: &NodeArena) {
+    pub(super) fn note_placed_children(&mut self, arena: &NodeArena) {
         profile_layout_place_time(LayoutPlaceTiming::RecomputeHitTest, || {
             self.recompute_absolute_descendant_for_hit_test(arena);
         });
         self.note_child_order(arena);
     }
 
-    /// Whether the children in the flow go into lines, after
+    /// Whether the children go into lines and between them, after
     /// [`Self::place_children`].
     pub(super) fn has_children_in_lines(&self) -> bool {
         self.computed_style.layout == Layout::Inline && self.features.custom_layout.is_none()
     }
 
-    /// Places the positioned children of an element whose other children are
-    /// in lines, once those are placed: they may be the anchors.
-    pub(super) fn place_positioned_children_of_lines(
-        &mut self,
+    /// How the positioned children of an element with lines are placed.
+    pub(super) fn positioned_placement_of_lines(
+        &self,
         available: Size,
         percent_base: [Option<f32>; 2],
         viewport: [f32; 2],
+    ) -> LayoutPlacement {
+        let origin = self.layout_state.layout_flow_inner_position;
+        let position = self.layout_state.layout_position;
+        let flow = self.layout_state.layout_flow_position;
+        LayoutPlacement {
+            parent_x: origin.x,
+            parent_y: origin.y,
+            visual_offset_x: position.x - flow.x,
+            visual_offset_y: position.y - flow.y,
+            available_width: available.width,
+            available_height: available.height,
+            viewport_width: viewport[0],
+            viewport_height: viewport[1],
+            percent_base_width: percent_base[0],
+            percent_base_height: percent_base[1],
+        }
+    }
+
+    /// Places the positioned children of an element with lines, without what
+    /// is in the lines.
+    pub(super) fn place_positioned_children_of_lines(
+        &mut self,
+        placement: LayoutPlacement,
         arena: &mut NodeArena,
     ) {
-        let absolute_mask = self.compute_children_absolute_mask(arena);
-        if absolute_mask.contains(&true) {
-            self.push_hit_test_clip_scope(self.current_child_clip());
-            self.push_child_clip_scope(self.child_paint_cull_rect());
-            self.push_children_scroll_scope();
-            let origin = self.layout_state.layout_flow_inner_position;
-            let (position, flow) = (
-                self.layout_state.layout_position,
-                self.layout_state.layout_flow_position,
-            );
-            let placement = LayoutPlacement {
-                parent_x: origin.x,
-                parent_y: origin.y,
-                visual_offset_x: position.x - flow.x,
-                visual_offset_y: position.y - flow.y,
-                available_width: available.width,
-                available_height: available.height,
-                viewport_width: viewport[0],
-                viewport_height: viewport[1],
-                percent_base_width: percent_base[0],
-                percent_base_height: percent_base[1],
-            };
-            profile_layout_place_time(LayoutPlaceTiming::AbsoluteChildPlace, || {
-                for (index, is_absolute) in absolute_mask.into_iter().enumerate() {
-                    if !is_absolute {
-                        continue;
-                    }
-                    with_layout_place_profile(|profile| {
-                        profile.child_place_calls += 1;
-                        profile.absolute_child_place_calls += 1;
-                    });
-                    place_child(arena, self.children[index], placement);
-                }
-            });
-            self.pop_children_scroll_scope();
-            self.pop_child_clip_scope();
-            self.pop_hit_test_clip_scope();
-        }
-        self.note_placed_children(arena);
+        self.push_hit_test_clip_scope(self.current_child_clip());
+        self.push_child_clip_scope(self.child_paint_cull_rect());
+        self.push_children_scroll_scope();
+        LineOrder::new(self, placement, Some(placement), true, arena).finish(arena);
+        self.pop_children_scroll_scope();
+        self.pop_child_clip_scope();
+        self.pop_hit_test_clip_scope();
     }
 
     fn place_flex_children(

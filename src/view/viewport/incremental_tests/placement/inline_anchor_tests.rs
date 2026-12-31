@@ -182,3 +182,71 @@ fn a_popup_that_comes_later_in_a_layer_hangs_from_the_button_of_the_line() {
         }
     }
 }
+
+/// A trigger out of the flow, ahead of a box in the line that holds its popup.
+fn positioned_trigger(in_span: bool, x: f32, y: f32) -> RsxNode {
+    let line = vec![
+        rsx! {
+            <HostElement anchor="trigger" style={{
+                position: Position::absolute().left(Length::px(x)).top(Length::px(7.0)),
+                width: Length::px(20.0),
+                height: Length::px(10.0),
+            }} />
+        },
+        rsx! {
+            <HostElement style={{ width: Length::px(60.0), height: Length::px(40.0) }}>
+                <HostElement style={{
+                    position: Position::absolute()
+                        .anchor("trigger")
+                        .left(Length::px(3.0))
+                        .top(Length::px(y))
+                        .clip(ClipMode::Viewport),
+                    width: Length::px(5.0),
+                    height: Length::px(5.0),
+                }} />
+            </HostElement>
+        },
+    ];
+    let line = if in_span {
+        vec![
+            rsx! { <HostElement style={{ width: Length::px(30.0), height: Length::px(10.0) }} /> },
+            rsx! { <HostElement>{line}</HostElement> },
+        ]
+    } else {
+        line
+    };
+    rsx! { <HostElement style={{ width: Length::px(300.0), height: Length::px(150.0) }}>{line}</HostElement> }
+}
+
+#[test]
+fn a_popup_in_a_line_hangs_from_a_positioned_anchor_before_it() {
+    let mut failures = Vec::new();
+    for in_span in [false, true] {
+        let mut viewport = Viewport::without_frames_for_test();
+        // The last ones change only the popup and only the trigger.
+        for (x, y) in [(80.0, 4.0), (80.0, 9.0), (110.0, 9.0)] {
+            viewport
+                .render_rsx(&positioned_trigger(in_span, x, y))
+                .expect("frame");
+            run_layout_for_test(&mut viewport, 400.0, 200.0);
+            let arena = &viewport.scene.node_arena;
+            let mut line = viewport.scene.ui_root_keys[0];
+            if in_span {
+                line = arena.children_of(line)[1];
+            }
+            let line = arena.children_of(line);
+            let at = |key| {
+                let bounds = arena.get(key).unwrap().element.box_model_snapshot();
+                [bounds.x, bounds.y]
+            };
+            let (trigger, popup) = (at(line[0]), at(arena.children_of(line[1])[0]));
+            let expected = [trigger[0] + 3.0, trigger[1] + y];
+            if popup != expected {
+                failures.push(format!(
+                    "{in_span} {x} {y}: {popup:?} instead of {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

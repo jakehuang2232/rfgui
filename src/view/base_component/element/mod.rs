@@ -68,6 +68,8 @@ mod drawn_values;
 use drawn_values::{BoxLengths, BoxLengthsRef, DrawnOverrides};
 mod joined_install;
 pub(crate) use joined_install::InstallPart;
+mod line_order;
+use line_order::LineOrder;
 mod moved_cull;
 mod overflow;
 pub(crate) use moved_cull::{current_child_cull_rect, transformed_bounds};
@@ -3878,91 +3880,6 @@ fn inline_atomic_spatial_offset(
         .unwrap_or(offset)
 }
 
-/// Starts placing what is in a span: makes it known as an anchor and as the
-/// closest ancestor, as `Element::place` does for an element. The root of its
-/// formatting context calls this, as a span has no `place` of its own.
-fn enter_inline_ifc_span(arena: &mut NodeArena, span: NodeKey) {
-    arena.with_element_taken_classified(span, |node, _| {
-        if let Some(span) = node.as_any_mut().downcast_mut::<Element>() {
-            if let Some(clip) = span.current_parent_child_clip() {
-                span.anchor_parent_clip_rect = Some(clip.rect);
-            }
-            span.update_anchor_snapshot();
-            span.push_ancestor_anchor_scope();
-        }
-        ((), None)
-    });
-}
-
-/// Ends those of the entered `spans`, outermost first, that are not around a
-/// child of `parent`. Each places its positioned children then, so they find
-/// the anchors in its lines.
-fn leave_inline_ifc_spans(
-    arena: &mut NodeArena,
-    spans: &mut Vec<NodeKey>,
-    parent: Option<NodeKey>,
-    placement: LayoutPlacement,
-    has_positioned: bool,
-) {
-    while let Some(span) = spans.pop_if(|span| Some(*span) != parent) {
-        if has_positioned {
-            place_inline_ifc_span_absolute_children(arena, span, placement);
-        }
-        PLACEMENT_RUNTIME.with(|runtime| runtime.borrow_mut().ancestor_stack.pop());
-    }
-}
-
-/// Place an installed span's positioned children against the box its
-/// fragments span, as `Element::place` places an element's positioned
-/// children against its inner box. The span is placed by its formatting
-/// context's root, never by its own `place`, so nothing else positions them.
-fn place_inline_ifc_span_absolute_children(
-    arena: &mut NodeArena,
-    span: NodeKey,
-    placement: LayoutPlacement,
-) {
-    let Some((children, origin, size)) = arena.get(span).and_then(|node| {
-        let element = node.element.as_any().downcast_ref::<Element>()?;
-        let mask = element.compute_children_absolute_mask(arena);
-        let children = element
-            .children
-            .iter()
-            .zip(mask)
-            .filter_map(|(&child, absolute)| absolute.then_some(child))
-            .collect::<Vec<_>>();
-        Some((
-            children,
-            element.layout_state.layout_inner_position,
-            element.layout_state.layout_inner_size,
-        ))
-    }) else {
-        return;
-    };
-    if children.is_empty() {
-        return;
-    }
-    moved_cull::in_scope_of_span(arena, Some(span), |arena| {
-        for child in children {
-            place_child(
-                arena,
-                child,
-                LayoutPlacement {
-                    parent_x: origin.x,
-                    parent_y: origin.y,
-                    visual_offset_x: 0.0,
-                    visual_offset_y: 0.0,
-                    available_width: size.width,
-                    available_height: size.height,
-                    viewport_width: placement.viewport_width,
-                    viewport_height: placement.viewport_height,
-                    percent_base_width: Some(size.width),
-                    percent_base_height: Some(size.height),
-                },
-            );
-        }
-    });
-}
-
 /// Places `key`, recording a mutation only when the place changed more than
 /// where the node sits, so later passes keep their observations of a node
 /// that did not change or only moved.
@@ -5278,14 +5195,15 @@ impl Element {
         arena: &mut NodeArena,
         placement: LayoutPlacement,
         inner_width: f32,
-    ) {
+        positioned: Option<LayoutPlacement>,
+    ) -> bool {
         if !self.is_owning_inline_ifc_root_role() {
             self.clear_inline_ifc_root_installs(arena);
-            return;
+            return false;
         }
         if arena.find_by_stable_id(self.stable_id()).is_none() {
             self.clear_inline_ifc_root_installs(arena);
-            return;
+            return false;
         }
         with_layout_place_profile(|profile| {
             profile.inline_ifc_root_install_calls += 1;
@@ -5346,8 +5264,8 @@ impl Element {
                 with_layout_place_profile(|profile| {
                     profile.inline_ifc_root_install_reuse_calls += 1;
                 });
-                self.reapply_inline_ifc_install(arena, install, placement);
-                return;
+                self.reapply_inline_ifc_install(arena, install, placement, positioned);
+                return true;
             }
             // A paint-only wake-up must rebuild packages against the
             // exact width that produced the live shaping/cache key.
@@ -5385,7 +5303,7 @@ impl Element {
                 ),
                 None => {
                     self.dirty_flags = self.dirty_flags.union(DirtyPassMask::PAINT);
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -5399,7 +5317,7 @@ impl Element {
                 Some((cache_key, children, content_size, stays, plan)) => {
                     (cache_key, children, content_size, inner_width, stays, plan)
                 }
-                None => return,
+                None => return false,
             }
         };
 
@@ -5408,7 +5326,8 @@ impl Element {
             .map(|install| install.installed_nodes)
             .unwrap_or_default();
 
-        let installed_nodes = self.apply_inline_ifc_install_plan(arena, &plan, placement);
+        let installed_nodes =
+            self.apply_inline_ifc_install_plan(arena, &plan, placement, positioned);
 
         for stale_key in previously_installed {
             if installed_nodes.contains(&stale_key) {
@@ -5435,6 +5354,7 @@ impl Element {
         // place_children is stale.
         let absolute_mask = self.compute_children_absolute_mask(arena);
         self.update_content_size_from_children(arena, &absolute_mask);
+        true
     }
 
     /// Applies a reusable install at this root's current origins. Same plan,
@@ -5448,14 +5368,15 @@ impl Element {
         arena: &mut NodeArena,
         mut install: Box<ElementInlineIfcRootInstall>,
         placement: LayoutPlacement,
+        positioned: Option<LayoutPlacement>,
     ) {
         let origins = self.inline_ifc_apply_origins();
         let has_atomic = install
             .plan
             .iter()
             .any(|op| matches!(op, InlineIfcNodeInstallOp::Atomic { .. }));
-        // Spans' positioned children read the scroll and clips above, which
-        // change without this root moving. Spans that are anchors have to be
+        // Positioned children read the scroll and clips above, which change
+        // without this root moving. Spans that are anchors have to be
         // known again in each pass.
         let has_positioned = self.children.iter().any(|&child| {
             let metadata = arena.cached_placement_eligibility_metadata(child);
@@ -5467,6 +5388,7 @@ impl Element {
                 &install.plan,
                 origins.0 != install.applied_origins.0 || origins.1 != install.applied_origins.1,
                 placement,
+                positioned,
                 has_atomic,
                 has_positioned,
             );
@@ -5509,7 +5431,8 @@ impl Element {
             profile.inline_ifc_root_install_calls += 1;
             profile.inline_ifc_root_install_reuse_calls += 1;
         });
-        self.reapply_inline_ifc_install(arena, install, placement);
+        // Positioned children keep their root from being moved like this.
+        self.reapply_inline_ifc_install(arena, install, placement, None);
     }
 
     /// Shape the IFC and build an origin-independent install plan from
@@ -5616,6 +5539,7 @@ impl Element {
         plan: &[InlineIfcNodeInstallOp],
         moved: bool,
         placement: LayoutPlacement,
+        positioned: Option<LayoutPlacement>,
         has_atomic: bool,
         has_positioned: bool,
     ) {
@@ -5627,7 +5551,7 @@ impl Element {
             self.layout_state.layout_position.x - self.layout_state.layout_flow_position.x;
         let visual_offset_y =
             self.layout_state.layout_position.y - self.layout_state.layout_flow_position.y;
-        // Children placed here, atomic boxes and spans' positioned children,
+        // Children placed here, atomic boxes and positioned children,
         // must see the clip scopes place_children gives in-flow children.
         let places_children = has_atomic || has_positioned || moved;
         if places_children {
@@ -5636,18 +5560,15 @@ impl Element {
             self.push_child_clip_scope(self.child_paint_cull_rect());
             self.push_children_scroll_scope();
         }
-        let has_positioned = moved || has_positioned;
-        let mut spans = Vec::new();
+        let mut order = LineOrder::new(self, placement, positioned, moved || has_positioned, arena);
         for op in plan {
-            let parent = arena.parent_of(op.node_key());
-            leave_inline_ifc_spans(arena, &mut spans, parent, placement, has_positioned);
+            order.advance_to(op.node_key(), arena);
             if moved {
                 op.install(arena, [origin_x, origin_y], NodeChange::Translation);
             }
             match op {
                 InlineIfcNodeInstallOp::Span { node_key, .. } => {
-                    enter_inline_ifc_span(arena, *node_key);
-                    spans.push(*node_key);
+                    order.enter(*node_key, arena);
                 }
                 InlineIfcNodeInstallOp::Text { .. } => {}
                 InlineIfcNodeInstallOp::Atomic { atomic } => {
@@ -5665,6 +5586,7 @@ impl Element {
                         offset,
                         [origin_x, origin_y],
                     );
+                    let parent = arena.parent_of(atomic.node_key);
                     moved_cull::in_scope_of_span(arena, parent, |arena| {
                         arena.with_element_taken(atomic.node_key, |child, arena| {
                             child.set_layout_offset(0.0, 0.0);
@@ -5675,7 +5597,7 @@ impl Element {
                 }
             }
         }
-        leave_inline_ifc_spans(arena, &mut spans, None, placement, has_positioned);
+        order.finish(arena);
         if places_children {
             self.pop_children_scroll_scope();
             self.pop_child_clip_scope();
@@ -5697,6 +5619,7 @@ impl Element {
         arena: &mut NodeArena,
         plan: &[InlineIfcNodeInstallOp],
         placement: LayoutPlacement,
+        positioned: Option<LayoutPlacement>,
     ) -> Vec<NodeKey> {
         let origin_x = self.layout_state.layout_inner_position.x;
         let origin_y = self.layout_state.layout_inner_position.y;
@@ -5716,16 +5639,14 @@ impl Element {
         self.push_children_scroll_scope();
 
         let mut installed_nodes = Vec::with_capacity(plan.len());
-        let mut spans = Vec::new();
+        let mut order = LineOrder::new(self, placement, positioned, true, arena);
         for op in plan {
-            let parent = arena.parent_of(op.node_key());
-            leave_inline_ifc_spans(arena, &mut spans, parent, placement, true);
+            order.advance_to(op.node_key(), arena);
             installed_nodes.push(op.node_key());
             op.install(arena, [origin_x, origin_y], NodeChange::Mutation);
             match op {
                 InlineIfcNodeInstallOp::Span { node_key, .. } => {
-                    enter_inline_ifc_span(arena, *node_key);
-                    spans.push(*node_key);
+                    order.enter(*node_key, arena);
                 }
                 InlineIfcNodeInstallOp::Text { .. } => {}
                 InlineIfcNodeInstallOp::Atomic { atomic } => {
@@ -5743,6 +5664,7 @@ impl Element {
                         offset,
                         [origin_x, origin_y],
                     );
+                    let parent = arena.parent_of(atomic.node_key);
                     moved_cull::in_scope_of_span(arena, parent, |arena| {
                         arena.with_element_taken(atomic.node_key, |child, arena| {
                             // Bake the line placement into the parent origin:
@@ -5756,7 +5678,7 @@ impl Element {
             }
         }
 
-        leave_inline_ifc_spans(arena, &mut spans, None, placement, true);
+        order.finish(arena);
         self.pop_children_scroll_scope();
         self.pop_child_clip_scope();
         self.pop_hit_test_clip_scope();

@@ -756,7 +756,7 @@ impl Layoutable for Element {
         if self.has_no_children_to_place() {
             self.finish_place_without_children(arena);
             // Clears what a root that had children installed.
-            self.run_inline_ifc_root_after_place(arena, placement, 0.0);
+            self.run_inline_ifc_root_after_place(arena, placement, 0.0, None);
             self.sync_moved_descendants(arena);
         } else {
             let sizes = self.resolve_layout_sizes(proposal);
@@ -799,27 +799,34 @@ impl Layoutable for Element {
             profile_layout_place_time(LayoutPlaceTiming::PlaceChildren, || {
                 place_children(self, arena);
             });
-            profile_layout_place_time(LayoutPlaceTiming::InlineIfcRootInstall, || {
-                self.run_inline_ifc_root_after_place(
-                    arena,
-                    placement,
-                    child_layout_inner_size.width,
-                );
+            let positioned = self.has_children_in_lines().then(|| {
+                self.positioned_placement_of_lines(
+                    Size {
+                        width: child_available_width,
+                        height: child_available_height,
+                    },
+                    [child_percent_base_width, child_percent_base_height],
+                    [proposal.viewport_width, proposal.viewport_height],
+                )
             });
-            let place_positioned = |element: &mut Self, arena: &mut NodeArena| {
-                if element.has_children_in_lines() {
-                    element.place_positioned_children_of_lines(
-                        Size {
-                            width: child_available_width,
-                            height: child_available_height,
-                        },
-                        [child_percent_base_width, child_percent_base_height],
-                        [proposal.viewport_width, proposal.viewport_height],
+            let has_placed_positioned =
+                profile_layout_place_time(LayoutPlaceTiming::InlineIfcRootInstall, || {
+                    self.run_inline_ifc_root_after_place(
                         arena,
-                    );
+                        placement,
+                        child_layout_inner_size.width,
+                        positioned,
+                    )
+                });
+            let place_positioned = |element: &mut Self, arena: &mut NodeArena, is_placed: bool| {
+                if let Some(positioned) = positioned {
+                    if !is_placed {
+                        element.place_positioned_children_of_lines(positioned, arena);
+                    }
+                    element.note_placed_children(arena);
                 }
             };
-            place_positioned(self, arena);
+            place_positioned(self, arena, has_placed_positioned);
             self.sync_moved_descendants(arena);
             if self.has_moved_descendant
                 && !rect_approx_eq(moved_cull, self.current_child_moved_cull())
@@ -827,7 +834,7 @@ impl Layoutable for Element {
                 // The extent of the content, and with it whether this element
                 // scrolls, is certain only now. The rest is clean.
                 place_children(self, arena);
-                place_positioned(self, arena);
+                place_positioned(self, arena, false);
                 self.sync_moved_descendants(arena);
             }
             self.sync_overflow(arena);
