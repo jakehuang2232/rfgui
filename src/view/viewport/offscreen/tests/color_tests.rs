@@ -417,3 +417,84 @@ fn what_is_brighter_than_white_is_fitted_to_the_screen() {
     }));
     shows(&mut view, [3., 0.25]);
 }
+
+/// A screen whose colors are those of Display P3, for which the system does
+/// nothing.
+#[cfg(feature = "screen-correction")]
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn colors_are_turned_into_those_of_the_screen() {
+    use moxcms::{ColorProfile, Layout};
+    let content = || {
+        let gradient = |from: Color, to: Color| {
+            Gradient::linear(SideOrCorner::Right)
+                .stop(from, None)
+                .stop(to, None)
+                .build()
+        };
+        rsx! {
+            <Element>
+                <Element style={{
+                    width: Length::px(100.),
+                    height: Length::px(25.),
+                    background_image: gradient(Color::rgb(255, 0, 0), Color::rgb(0, 255, 255)),
+                }} />
+                <Element style={{
+                    width: Length::px(100.),
+                    height: Length::px(25.),
+                    background_image: gradient(Color::rgb(20, 60, 200), Color::rgba(250, 200, 0, 0)),
+                }} />
+            </Element>
+        }
+    };
+    let mut view = open(content);
+    view.set_clear_color(Box::new(Color::rgba(0, 0, 0, 0)));
+    let usual = view.picture().unwrap();
+    let profile = ColorProfile::new_display_p3();
+    let own = Screen {
+        color_profile: crate::platform::ColorProfile::new(profile.encode().unwrap()),
+        ..Screen::default()
+    };
+    // A picture is no window.
+    view.set_screen(Some(own.clone()));
+    assert!(view.picture().unwrap() == usual);
+
+    view.gpu.output.can_correct = true;
+    view.set_color_config(Default::default());
+    view.set_screen(Some(Screen {
+        name: "another".into(),
+        ..own.clone()
+    }));
+    let shown = view.picture().unwrap();
+    let mut expected = vec![0; usual.pixels().len()];
+    ColorProfile::new_srgb()
+        .create_transform_8bit(Layout::Rgba, &profile, Layout::Rgba, Default::default())
+        .unwrap()
+        .transform(usual.pixels(), &mut expected)
+        .unwrap();
+    assert!(expected != usual.pixels());
+    let pairs = shown.pixels().chunks(4).zip(expected.chunks(4));
+    for (index, (shown, expected)) in pairs.enumerate() {
+        // The transparent ones have hardly any color to compare.
+        let mut parts = shown.iter().zip(expected);
+        let is_right = parts.all(|(a, b)| a.abs_diff(*b) <= 2);
+        assert!(
+            shown[3] == expected[3] && (is_right || shown[3] < 128),
+            "{index}: {shown:?} {expected:?}"
+        );
+    }
+
+    // Not if the system does it, nor if the app says no.
+    view.set_screen(Some(Screen {
+        color_managed: true,
+        ..own.clone()
+    }));
+    assert!(view.picture().unwrap() == usual);
+    view.set_screen(Some(own));
+    assert!(view.picture().unwrap() == shown);
+    view.set_color_config(crate::app::ColorConfig {
+        screen_correction: false,
+        ..Default::default()
+    });
+    assert!(view.picture().unwrap() == usual);
+}

@@ -28,6 +28,7 @@ default = [
     "background-workers",
     "extended-image-formats",
     "svg-text",
+    "screen-correction",
     "dx12",
     "vulkan",
     "gles",
@@ -37,6 +38,8 @@ default = [
 # Reads PNG and JPEG, and writes PNG.
 image-codecs = ["dep:image", "dep:moxcms"]
 extended-image-formats = ["image-codecs", "image/default-formats"]
+# Turns the output into the colors of the screen where the system does not.
+screen-correction = ["dep:moxcms"]
 # Hosts with bundled fonts and assets can opt out of discovery and file I/O.
 system-fonts = ["parley/system"]
 svg = ["dep:resvg"]

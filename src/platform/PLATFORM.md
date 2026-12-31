@@ -140,8 +140,9 @@ A platform tells the engine about two kinds of state. Components can only read t
 Each screen also tells about its colors. The engine goes by them, and an app has nothing to do for that:
 
 - On a screen with `hdr`, a window that shows colors outside of sRGB gets 16-bit output. `white_level` is what white is in it, and pictures get no brighter than `max_brightness`.
+- On a screen that is not `color_managed` but has a `color_profile`, 8-bit output is turned into the colors of the screen. That needs the `screen-correction` feature.
 
-An app can change it with `AppConfig::colors`.
+An app can change both with `AppConfig::colors`.
 
 | System | `color_profile` | `color_managed` | `hdr` | `white_level` | `max_brightness` | When it updates |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -588,6 +589,7 @@ rfgui-components = { path = "../rfgui/lib/rfgui-components", default-features = 
 | `background-workers` | The core loads files and does its SVG and rect pipeline work synchronously. The host can still fetch large assets asynchronously. This feature does not stop the GPU driver or other packages from starting threads. |
 | `image-codecs` | The `image` crate is left out. `ImageSource::Path` reports an error, and `ImageData` has no `decode` and `to_png`. `ImageSource::Rgba` still works. |
 | `extended-image-formats` | Only PNG and JPEG images are decoded, which leaves out the AVIF encoder and Rayon. SVG is handled separately by resvg. |
+| `screen-correction` | Output is not turned into the colors of the screen where the system does not do that, which is on Windows without HDR. |
 | `svg` | resvg and its own image decoders are left out. Every `<Svg>` reports an error. |
 | `svg-text` | SVGs show without their text. |
 | `dx12`, `vulkan`, `gles`, `metal`, `webgpu` | wgpu cannot use this graphics API. Without any for the system, opening a window panics. |

@@ -30,6 +30,7 @@ mod renderer_adapter;
 #[cfg(test)]
 mod renderer_adapter_tests;
 pub(crate) mod sampled_texture;
+mod screen_table;
 pub(crate) mod svg_resource;
 mod tags;
 /// The retained viewport runtime and platform-facing integration surface.

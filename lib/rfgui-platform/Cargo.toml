@@ -9,12 +9,13 @@ keywords = ["gui", "window", "appkit", "win32", "wasm"]
 categories = ["gui"]
 
 [features]
-default = ["system-fonts", "image-codecs", "desktop-clipboard", "file-dialogs"]
+default = ["system-fonts", "image-codecs", "screen-correction", "desktop-clipboard", "file-dialogs"]
 system-fonts = ["rfgui/system-fonts", "dep:fontique"]
 # Pictures on the clipboard and in drags to and from other apps.
 image-codecs = ["rfgui/image-codecs", "arboard?/image-data"]
 # The features of `rfgui` with the same names.
 svg = ["rfgui/svg"]
+screen-correction = ["rfgui/screen-correction"]
 dx12 = ["rfgui/dx12"]
 vulkan = ["rfgui/vulkan"]
 gles = ["rfgui/gles"]

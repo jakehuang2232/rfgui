@@ -138,6 +138,7 @@ fn add_present(graph: &mut FrameGraph, target: &RenderTargetOut) -> Result<(), S
         PresentSurfaceParams {
             conversion: crate::view::frame_graph::CopyConversion::Unpremultiply,
             white: 1.,
+            table: None,
         },
         PresentSurfaceInput {
             source: RenderTargetIn::with_handle(handle),

@@ -10,7 +10,7 @@ use crate::view::frame_graph::{
 };
 use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::render_target::{
-    DrawTarget, GraphicsPassContext as RenderPassContext, pipeline_key,
+    DrawTarget, GraphicsPassContext as RenderPassContext,
     resolve_graphics_pass_scissor_to_target_physical,
 };
 #[cfg(test)]
@@ -1227,6 +1227,8 @@ struct RectPipelineDesc {
 }
 
 pub(crate) struct DrawRectResources {
+    /// Browsers build pipelines in place, and none ahead of time.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     desc: RectPipelineDesc,
     pipeline: BackgroundPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -1631,7 +1633,7 @@ pub(super) fn prepare_format(
             .scope_values_mut(scope)
             .map(|resources| resources.desc);
         for desc in used.collect::<Vec<_>>() {
-            let key = pipeline_key(desc.layout_key, format, 1);
+            let key = super::render_target::pipeline_key(desc.layout_key, format, 1);
             let resources = cache.get_or_insert_scoped_with(scope, key, || {
                 create_draw_rect_resources(device, format, 1, desc)
             });

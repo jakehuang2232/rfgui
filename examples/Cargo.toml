@@ -12,6 +12,7 @@ default = [
     "rfgui/background-workers",
     "rfgui/extended-image-formats",
     "rfgui/svg-text",
+    "rfgui/screen-correction",
     "rfgui/dx12",
     "rfgui/vulkan",
     "rfgui/gles",

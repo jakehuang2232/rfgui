@@ -7,8 +7,11 @@
 
 use super::Viewport;
 use crate::app::{ColorConfig, ColorOutput};
+use crate::platform::ColorProfile;
 use crate::time::{Duration, Instant};
 use crate::view::base_component::AnimationFrameRequest;
+use crate::view::screen_table::ScreenTable;
+use std::sync::Arc;
 
 /// Holds linear sRGB, in which other colors are below 0 or above 1.
 const EXTENDED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -21,6 +24,8 @@ pub(super) struct Output {
     config: ColorConfig,
     /// Whether the surface takes 16-bit output.
     pub can_extend: bool,
+    /// Whether it goes to a screen. A picture in a file stays in sRGB.
+    pub can_correct: bool,
     is_extended: bool,
     /// The configured format and view formats of 8-bit output, while the
     /// output is 16-bit.
@@ -31,6 +36,10 @@ pub(super) struct Output {
     white: f32,
     /// How many times as bright as white anything can get.
     limit: f32,
+    /// What the output has to be corrected for, and how. No table if it is fine
+    /// as it is.
+    corrected_for: Option<ColorProfile>,
+    table: Option<Arc<ScreenTable>>,
     /// The first of the last frames that did not ask for 16-bit output.
     quiet_since: Option<Instant>,
     /// Something was drawn on this device. Until then there is nothing to show
@@ -43,11 +52,14 @@ impl Output {
         Self {
             config: ColorConfig::default(),
             can_extend: false,
+            can_correct: false,
             is_extended: false,
             usual_config: (usual_format, Vec::new()),
             usual_format,
             white: 1.,
             limit: 1.,
+            corrected_for: None,
+            table: None,
             quiet_since: None,
             has_shown: false,
         }
@@ -101,6 +113,11 @@ impl Viewport {
         self.gpu.output.white
     }
 
+    /// How to turn the colors of a finished frame into those of the screen.
+    pub(super) fn screen_table(&self) -> Option<Arc<ScreenTable>> {
+        self.gpu.output.table.clone()
+    }
+
     /// How many times as bright as white the output shows anything.
     pub(crate) fn output_limit(&self) -> f32 {
         self.gpu.output.limit
@@ -126,7 +143,7 @@ impl Viewport {
             self.set_extended(extend);
         }
         let output = &mut self.gpu.output;
-        let (white, limit) = match screen {
+        let (white, limit) = match &screen {
             Some(screen) if output.is_extended => {
                 let limit = output.config.max_brightness.unwrap_or(f32::INFINITY);
                 (screen.white_level, limit.min(screen.max_brightness).max(1.))
@@ -138,6 +155,20 @@ impl Viewport {
         if changed != (false, false) {
             self.frame.shown_background = None;
         }
+        let profile = screen.and_then(|screen| {
+            let corrects = output.can_correct
+                && output.usual_format.has_srgb_suffix()
+                && output.config.screen_correction
+                && !output.is_extended
+                && !screen.color_managed;
+            screen.color_profile.filter(|_| corrects)
+        });
+        if output.corrected_for != profile {
+            output.table = profile.as_ref().and_then(ScreenTable::new).map(Arc::new);
+            self.frame.shown_background = None;
+        }
+        // Also if they are equal: two that share their bytes compare faster.
+        output.corrected_for = profile;
         // With another format, a target is drawn again anyway.
         if changed.1 && output.is_extended && was_extended {
             let targets: Vec<_> = self.frame.scene_targets.held().collect();

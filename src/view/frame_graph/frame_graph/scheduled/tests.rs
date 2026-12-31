@@ -243,6 +243,7 @@ fn a_root_drawn_into_the_surface_is_bound_and_not_allocated() {
         PresentSurfaceParams {
             conversion: CopyConversion::Unpremultiply,
             white: 1.,
+            table: None,
         },
         PresentSurfaceInput {
             source: RenderTargetIn::with_handle(color),

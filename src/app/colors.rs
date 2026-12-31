@@ -4,7 +4,7 @@
 /// Give it to a new window with [`AppConfig::colors`](super::AppConfig::colors),
 /// and change it later with
 /// [`ViewportHandle::set_color_config`](crate::ui::ViewportHandle::set_color_config).
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorConfig {
     pub output: ColorOutput,
     /// How many times as bright as white a picture may get, for an app in which
@@ -17,6 +17,23 @@ pub struct ColorConfig {
     /// [`GpuPaintSource`](crate::view::gpu_paint::GpuPaintSource) with extended
     /// output.
     pub max_brightness: Option<f32>,
+    /// Turns the colors of the window into those of the screen where the system
+    /// does not: with a [`Screen`](crate::platform::Screen) that has a
+    /// `color_profile` and is not `color_managed`, as on Windows without HDR.
+    /// Else a screen with stronger colors than sRGB shows all of them too
+    /// strong. It takes some time of the graphics card for each frame. On by
+    /// default, and needs the `screen-correction` feature.
+    pub screen_correction: bool,
+}
+
+impl Default for ColorConfig {
+    fn default() -> Self {
+        Self {
+            output: ColorOutput::default(),
+            max_brightness: None,
+            screen_correction: true,
+        }
+    }
 }
 
 /// How many colors the output of a window has room for.

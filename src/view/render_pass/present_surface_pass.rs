@@ -6,9 +6,10 @@ use crate::view::frame_graph::{
 use crate::view::render_pass::draw_rect_pass::{RenderTargetIn, RenderTargetTag};
 use crate::view::render_pass::render_target::{render_target_ref, render_target_view};
 use crate::view::render_pass::{GraphicsCtx, GraphicsPass};
+use crate::view::screen_table::ScreenTable;
+use std::hash::BuildHasher;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
-
-const PRESENT_SURFACE_RESOURCES: u64 = 401;
 
 pub struct PresentSurfacePass {
     params: PresentSurfaceParams,
@@ -22,6 +23,8 @@ pub struct PresentSurfaceParams {
     pub conversion: CopyConversion,
     /// What the surface takes for plain white. Colors are multiplied by it.
     pub white: f32,
+    /// Turns the colors into those of the screen.
+    pub(crate) table: Option<Arc<ScreenTable>>,
 }
 
 #[derive(Default)]
@@ -65,7 +68,7 @@ impl GraphicsPass for PresentSurfacePass {
             builder.read_texture(&mut self.input.source, &source);
             // The scene can not go to the surface directly if anything else
             // has to happen to its colors.
-            if self.params.white == 1. {
+            if self.params.white == 1. && self.params.table.is_none() {
                 builder.declare_full_target_copy(handle, self.params.conversion);
             }
         }
@@ -94,21 +97,27 @@ impl GraphicsPass for PresentSurfacePass {
         let Some(src_view) = render_target_view(ctx.frame_resources(), input_handle) else {
             return;
         };
-        let Some(device) = ctx.viewport().device().cloned() else {
+        let (Some(device), Some(queue)) = (
+            ctx.viewport().device().cloned(),
+            ctx.viewport().queue().cloned(),
+        ) else {
             return;
         };
-        let format = ctx.viewport().surface_format();
-        let conversion = self.params.conversion;
+        let kind = PresentKind {
+            format: ctx.viewport().surface_format(),
+            conversion: self.params.conversion,
+            has_table: self.params.table.is_some(),
+        };
         #[cfg(feature = "frame-profiling")]
         ctx.viewport().profile_frame_phase("surface_draw");
         with_present_surface_resources_cache(|cache| {
             let resources = cache.get_or_insert_scoped_with(
                 ctx.viewport().render_resource_scope_id(),
-                PRESENT_SURFACE_RESOURCES,
-                || PresentSurfaceResources::new(&device, format, conversion),
+                rustc_hash::FxBuildHasher.hash_one(kind),
+                || PresentSurfaceResources::new(&device, kind),
             );
-            if resources.pipeline_format != format || resources.pipeline_conversion != conversion {
-                *resources = PresentSurfaceResources::new(&device, format, conversion);
+            if let Some(table) = &self.params.table {
+                resources.use_table(&device, &queue, table);
             }
 
             let bind_group = resources.binding(&device, &src_view, self.uniform);
@@ -121,12 +130,19 @@ impl GraphicsPass for PresentSurfacePass {
     }
 }
 
+/// What a pipeline is for. The output changes between them, and back again.
+#[derive(Clone, Copy, Hash)]
+struct PresentKind {
+    format: wgpu::TextureFormat,
+    conversion: CopyConversion,
+    has_table: bool,
+}
+
 struct PresentSurfaceResources {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    pipeline_format: wgpu::TextureFormat,
-    pipeline_conversion: CopyConversion,
+    table: Option<(Arc<ScreenTable>, wgpu::TextureView)>,
     bindings: Vec<PresentSurfaceBinding>,
 }
 
@@ -137,6 +153,15 @@ struct PresentSurfaceBinding {
 }
 
 impl PresentSurfaceResources {
+    fn use_table(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, table: &Arc<ScreenTable>) {
+        if (self.table.as_ref()).is_none_or(|(known, _)| !Arc::ptr_eq(known, table)) {
+            let texture = table.texture(device, queue);
+            let view = texture.create_view(&Default::default());
+            self.table = Some((table.clone(), view));
+            self.bindings.clear();
+        }
+    }
+
     fn binding(
         &mut self,
         device: &wgpu::Device,
@@ -168,23 +193,29 @@ impl PresentSurfaceResources {
             contents: bytemuck::bytes_of(&uniform),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+        let table = self.table.as_ref().map(|(_, view)| wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buffer.as_entire_binding(),
+            },
+        ];
+        entries.extend(table);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Present Surface Bind Group"),
             layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: buffer.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         });
         crate::ui::work_profile::count(|p| p.present_bind_group_creations += 1);
         // A small bounded LRU covers rotating frame targets without retaining
@@ -200,47 +231,60 @@ impl PresentSurfaceResources {
         group
     }
 
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, conversion: CopyConversion) -> Self {
+    fn new(device: &wgpu::Device, kind: PresentKind) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Present Surface Shader"),
             source: wgpu::ShaderSource::Wgsl(present_surface_shader_source().into()),
         });
 
+        let mut entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: Some(
+                        std::num::NonZeroU64::new(
+                            std::mem::size_of::<PresentSurfaceUniform>() as u64
+                        )
+                        .unwrap(),
+                    ),
+                },
+                count: None,
+            },
+        ];
+        if kind.has_table {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Present Surface BGL"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: Some(
-                            std::num::NonZeroU64::new(
-                                std::mem::size_of::<PresentSurfaceUniform>() as u64
-                            )
-                            .unwrap(),
-                        ),
-                    },
-                    count: None,
-                },
-            ],
+            entries: &entries,
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Present Surface Pipeline Layout"),
@@ -258,12 +302,14 @@ impl PresentSurfaceResources {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(match conversion {
-                    CopyConversion::Identity => "fs_copy",
-                    CopyConversion::Unpremultiply => "fs_unpremultiply",
+                entry_point: Some(match (kind.conversion, kind.has_table) {
+                    (CopyConversion::Identity, false) => "fs_copy",
+                    (CopyConversion::Identity, true) => "fs_correct",
+                    (CopyConversion::Unpremultiply, false) => "fs_unpremultiply",
+                    (CopyConversion::Unpremultiply, true) => "fs_correct_unpremultiply",
                 }),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: kind.format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -296,8 +342,7 @@ impl PresentSurfaceResources {
             pipeline,
             bind_group_layout,
             sampler,
-            pipeline_format: format,
-            pipeline_conversion: conversion,
+            table: None,
             bindings: Vec::new(),
         }
     }

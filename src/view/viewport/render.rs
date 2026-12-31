@@ -966,6 +966,7 @@ impl Viewport {
                     crate::view::render_pass::present_surface_pass::PresentSurfaceParams {
                         conversion: self.gpu.surface_alpha.present_conversion(),
                         white: self.output_white(),
+                        table: self.screen_table(),
                     },
                     crate::view::render_pass::present_surface_pass::PresentSurfaceInput {
                         source:

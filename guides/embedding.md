@@ -66,6 +66,7 @@ All of these are on by default except `renderer-test-support`. Depend on `rfgui`
 | `background-workers` | File loading, SVG work and pipeline compilation run on worker threads | The same work runs synchronously |
 | `image-codecs` | `ImageSource::Path` reads PNG and JPEG, and `ImageData` has `decode` and `to_png` | `ImageSource::Path` shows its `error`; `ImageSource::Rgba` and `ImageSource::Pixels` still work, for apps that decode images themselves |
 | `extended-image-formats` | Every format the `image` crate decodes by default. Includes `image-codecs` | PNG and JPEG only |
+| `screen-correction` | On a `Screen` with a `color_profile` that is not `color_managed`, windows show the right colors | They show the colors as if the screen had those of sRGB |
 | `svg` | `<Svg>` draws SVGs | `<Svg>` shows its `error` |
 | `svg-text` | Text in SVGs is drawn with the fonts that `Text` uses. Includes `svg` | SVGs show without their text, and the program is about 1 MB smaller |
 | `dx12`, `vulkan`, `gles`, `metal`, `webgpu` | wgpu can use this graphics API, on the systems that have it | It cannot. A program without any for its system panics when it opens a window |

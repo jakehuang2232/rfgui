@@ -335,6 +335,7 @@ impl Viewport {
         self.gpu.surface_config.color_space = wgpu::SurfaceColorSpace::Auto;
         let can_extend = output::can_extend(&caps);
         self.gpu.output.reset(target_format, can_extend);
+        self.gpu.output.can_correct = true;
         self.gpu.surface_config.view_formats = if storage_format == target_format {
             vec![storage_format]
         } else {

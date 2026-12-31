@@ -4,7 +4,7 @@ use crate::view::frame_graph::texture_resource::TextureResource;
 use crate::view::render_pass::GraphicsCtx;
 use crate::view::render_pass::background_pipeline::BackgroundPipeline;
 use crate::view::render_pass::render_target::{
-    DrawTarget, GraphicsPassContext as RenderPassContext, pipeline_key, render_target_origin,
+    DrawTarget, GraphicsPassContext as RenderPassContext, render_target_origin,
     resolve_graphics_pass_scissor_to_target_physical, resolve_texture_ref,
 };
 use rustc_hash::FxHashSet;
@@ -556,7 +556,7 @@ pub(super) fn prepare_format(
     requested: &mut Vec<BackgroundPipeline>,
 ) {
     with_composite_layer_resources_cache(|cache| {
-        let key = pipeline_key(COMPOSITE_LAYER_RESOURCES, format, 1);
+        let key = super::render_target::pipeline_key(COMPOSITE_LAYER_RESOURCES, format, 1);
         let resources =
             cache.get_or_insert_scoped_with(scope, key, || create_resources(device, format, 1));
         requested.extend([
