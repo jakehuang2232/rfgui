@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn transition_override_keeps_inner_render_area_available() {
+fn transition_override_sizes_the_inner_clip() {
     let mut el = Element::new(0.0, 0.0, 20.0, 20.0);
     el.layout_state.layout_position = LayoutPosition { x: 0.0, y: 0.0 };
     el.layout_state.layout_size.width = 0.0;
@@ -12,10 +12,6 @@ fn transition_override_keeps_inner_render_area_available() {
     el.layout_transition.make_mut().override_width = Some(40.0);
     el.layout_transition.make_mut().override_height = Some(30.0);
 
-    assert!(el.has_inner_render_area());
-    let transition_inner = el.transition_inner_rect();
-    assert_eq!(transition_inner.width, 40.0);
-    assert_eq!(transition_inner.height, 30.0);
     let inner = el.inner_clip_rect();
     assert_eq!(inner.width, 40.0);
     assert_eq!(inner.height, 30.0);
@@ -70,7 +66,7 @@ fn zero_height_layout_transition_still_clips_children() {
     );
 
     let parent = crate::view::test_support::get_element::<Element>(&arena, parent_key);
-    assert!(!parent.has_inner_render_area());
+    assert_eq!(parent.inner_clip_rect().height, 0.0);
     let inner_radii = parent.inner_clip_radii(normalize_corner_radii(
         parent.border_radii,
         parent.box_model_snapshot().width.max(0.0),

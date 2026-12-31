@@ -84,16 +84,6 @@ impl Element {
         }
     }
 
-    fn transition_inner_rect(&self) -> Rect {
-        let (frame_width, frame_height) = self.current_layout_frame_size();
-        self.inner_rect_for_frame_size(frame_width, frame_height)
-    }
-
-    fn has_inner_render_area(&self) -> bool {
-        let inner = self.transition_inner_rect();
-        inner.width > 0.0 && inner.height > 0.0
-    }
-
     pub(crate) fn absolute_clip_scissor_rect(&self) -> Option<[u32; 4]> {
         if self.computed_style.position.mode() != PositionMode::Absolute {
             return None;
@@ -380,9 +370,6 @@ impl Element {
         }
         if self.children.is_empty() {
             return Some(false);
-        }
-        if !self.has_inner_render_area() {
-            return Some(self.has_active_layout_transition());
         }
         // Covers glyph/AA bleed past rounded inner rrect.
         if inner_radii.has_any_rounding() {

@@ -190,8 +190,8 @@ pub(crate) struct RetainedChildMaskPlan {
 
 impl RetainedChildMaskPlan {
     /// `are_outside` says of each child whether it is outside. What
-    /// `previous` lists is shared when it is the same. `None` when the bounds
-    /// are not those of a rectangle.
+    /// `previous` lists is shared when it is the same. Bounds without an area
+    /// hide everything inside. `None` when they are not those of a rectangle.
     pub(crate) fn new(
         bounds: Rect,
         radii: [f32; 4],
@@ -208,7 +208,7 @@ impl RetainedChildMaskPlan {
         let is_finite = [x, y, x + width, y + height]
             .iter()
             .all(|at| at.is_finite());
-        if !is_finite || width <= 0.0 || height <= 0.0 {
+        if !is_finite || width < 0.0 || height < 0.0 {
             return None;
         }
         // Every one of them is looked at, which takes less time than to stop
