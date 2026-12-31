@@ -107,11 +107,13 @@ pub fn DragDropPage() -> RsxNode {
                     " has returned. Take what you need there, not later."
                 </Paragraph>
             </Note>
-            <Note title="Leaving is only told to the innermost element">
+            <Note title="A drop is not leaving">
                 <Paragraph>
-                    "A quick pointer can leave a column from one of its cards. The card hears of it, with "
+                    "An element hears of "
                     <Code text="on_drag_leave" />
-                    ", and the column does not. Clear what you highlight in "
+                    " when the drag is over neither it nor its children any more. After a drop it does not. Clear what you highlight in "
+                    <Code text="on_drop" />
+                    " or "
                     <Code text="on_drag_end" />
                     " as well."
                 </Paragraph>

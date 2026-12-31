@@ -1146,8 +1146,8 @@ impl Viewport {
 
     /// Handle a pointer_move while a drag gesture is active. Replaces
     /// the regular hover + move dispatch: hit-tests for a drop target,
-    /// fires `DragLeave` on the previous target if it changed, then
-    /// `DragOver` on the new one. Caches the handler's `drop_effect`
+    /// fires `DragLeave` on what the drag left, then `DragOver` on the
+    /// target. Caches the handler's `drop_effect`
     /// back into the [`DragState`] so the eventual `Drop` knows which
     /// effect to carry.
     fn handle_drag_move(&mut self, x: f32, y: f32) -> bool {
@@ -1155,16 +1155,12 @@ impl Viewport {
             return false;
         }
         self.offer_drag((x, y));
-        let target = self.drag_target_at(x, y);
-        let prev_target = self
-            .input_state
-            .drag_state
-            .as_ref()
-            .and_then(|s| s.last_over_target);
-        let data = self.input_state.drag_state.as_ref().map(|s| s.data.clone());
-        let Some(data) = data else {
+        let over = self.drag_path_at(x, y);
+        let Some(state) = self.input_state.drag_state.as_mut() else {
             return false;
         };
+        let previous = std::mem::replace(&mut state.over, over.clone());
+        let data = state.data.clone();
         let pointer = pointer_data_for_sample(
             self.input_state.pointer,
             (x, y),
@@ -1172,9 +1168,8 @@ impl Viewport {
             self.current_ui_pointer_buttons(),
         );
 
-        let drop_effect = self.drag_over(prev_target, target, pointer, data);
+        let drop_effect = self.drag_over(&previous, &over, pointer, data);
         if let Some(state) = self.input_state.drag_state.as_mut() {
-            state.last_over_target = target;
             state.last_drop_effect = drop_effect;
         }
         self.request_redraw();
@@ -1192,19 +1187,32 @@ impl Viewport {
         .map(|(_, target)| target)
     }
 
-    /// Fires `DragLeave` on the previous target if it changed, then
-    /// `DragOver` on the new one, and returns the effect that chose.
+    /// See [`DragState::over`](super::DragState::over).
+    pub(super) fn drag_path_at(&self, x: f32, y: f32) -> Vec<NodeId> {
+        let parent = |&node: &NodeId| self.scene.node_arena.parent_of(node);
+        std::iter::successors(self.drag_target_at(x, y), parent).collect()
+    }
+
+    /// Fires `DragLeave` on every node that the drag is no longer over, from
+    /// the inside out.
+    pub(super) fn drag_leave(&mut self, previous: &[NodeId], over: &[NodeId]) {
+        for &node in previous.iter().filter(|node| !over.contains(node)) {
+            self.dispatch_drag_leave_event(node);
+            self.request_redraw();
+        }
+    }
+
+    /// Fires `DragLeave` on what the drag left, then `DragOver` on the
+    /// target, and returns the effect that chose.
     pub(super) fn drag_over(
         &mut self,
-        previous: Option<NodeId>,
-        target: Option<NodeId>,
+        previous: &[NodeId],
+        over: &[NodeId],
         pointer: PointerEventData,
         data: crate::ui::DataTransfer,
     ) -> Option<crate::ui::DragEffect> {
-        if let Some(previous) = previous.filter(|_| previous != target) {
-            self.dispatch_drag_leave_event(previous);
-        }
-        self.dispatch_drag_over_event(target?, pointer, data)
+        self.drag_leave(previous, over);
+        self.dispatch_drag_over_event(*over.first()?, pointer, data)
     }
 
     /// Something from another app is over the window at this point, or let go
@@ -1221,15 +1229,15 @@ impl Viewport {
             self.current_key_modifiers(),
             UiPointerButtons::default(),
         );
-        let target = self.drag_target_at(x, y);
+        let over = self.drag_path_at(x, y);
         let previous = (self.input_state.incoming_drag)
-            .replace((data.clone(), target))
-            .and_then(|(_, target)| target);
+            .replace((data.clone(), over.clone()))
+            .map_or_else(Vec::new, |(_, over)| over);
         let effect = self
-            .drag_over(previous, target, pointer, data.clone())
+            .drag_over(&previous, &over, pointer, data.clone())
             .and_then(|effect| allowed_effect(effect, data.effect_allowed()));
         if drop {
-            if let (Some(target), Some(effect)) = (target, effect) {
+            if let (Some(&target), Some(effect)) = (over.first(), effect) {
                 self.input_state.incoming_drag = None;
                 self.dispatch_drop_event(target, pointer, data.clone(), effect);
                 data.withdraw_offer();
@@ -1242,14 +1250,11 @@ impl Viewport {
     }
 
     pub(super) fn leave_incoming_drag(&mut self) {
-        let Some((data, target)) = self.input_state.incoming_drag.take() else {
+        let Some((data, left)) = self.input_state.incoming_drag.take() else {
             return;
         };
         data.withdraw_offer();
-        if let Some(target) = target {
-            self.dispatch_drag_leave_event(target);
-            self.request_redraw();
-        }
+        self.drag_leave(&left, &[]);
     }
 
     /// Handle pointer_up while a drag gesture is active. Fires `Drop`
@@ -1269,7 +1274,7 @@ impl Viewport {
             self.current_ui_pointer_buttons(),
         );
         let current_target = self.drag_target_at(x, y);
-        let drop_target = current_target.or(state.last_over_target);
+        let drop_target = current_target.or(state.over.first().copied());
         let effect = if let Some(target) = current_target {
             self.dispatch_drag_over_event(target, pointer, state.data.clone())
         } else {
@@ -1560,7 +1565,7 @@ impl Viewport {
                         source_id,
                         data: data.clone(),
                         carrier: Default::default(),
-                        last_over_target: None,
+                        over: Vec::new(),
                         last_drop_effect: None,
                     });
                     // Fire DragStart synchronously so the handler can
@@ -1625,11 +1630,9 @@ impl Viewport {
             self.current_key_modifiers(),
             UiPointerButtons::default(),
         );
-        if let Some(target) = drag.last_over_target
-            && self.scene.node_arena.interactive(target)
-        {
-            self.dispatch_drag_leave_event(target);
-        }
+        let mut left = drag.over;
+        left.retain(|&node| self.scene.node_arena.interactive(node));
+        self.drag_leave(&left, &[]);
         if self.scene.node_arena.interactive(drag.source_id) {
             self.dispatch_drag_end_event(drag.source_id, pointer, None);
         }

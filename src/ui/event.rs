@@ -1630,8 +1630,9 @@ impl DragOverEvent<'_> {
     }
 }
 
-/// Fired when the drag pointer leaves a node that previously saw
-/// `dragover`. Non-bubbling.
+/// Fired on every node that the drag leaves, or that it was over when it is
+/// canceled. Moving on to a child is not leaving. Does not bubble, and does not
+/// come after a drop that was accepted.
 #[derive(Debug, Clone)]
 pub struct DragLeaveEvent<'d> {
     pub meta: EventMeta<'d>,

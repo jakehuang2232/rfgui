@@ -139,3 +139,49 @@ fn a_drag_that_the_system_does_not_take_stays() {
         assert_eq!(*log.borrow(), ["end None"]);
     }
 }
+
+#[test]
+fn everything_that_a_drag_leaves_hears_of_it() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let page = |inner: usize| {
+        let side = || Length::px(50.);
+        let left = |name: &'static str| {
+            let log = log.clone();
+            move |_: &mut DragLeaveEvent| log.borrow_mut().push(name)
+        };
+        let (outer, first, second) = (left("outer"), left("first"), left("second"));
+        rsx! {
+            <Host>
+                <Host
+                    style={{ layout: Layout::flow().row(), width: Length::px(100.), height: side() }}
+                    on_drag_over={|event: &mut DragOverEvent| event.accept(DragEffect::Copy)}
+                    on_drag_leave={outer}
+                >
+                    <Host key={inner} style={{ width: side(), height: side() }} on_drag_leave={first} />
+                    <Host style={{ width: side(), height: side() }} on_drag_leave={second} />
+                </Host>
+            </Host>
+        }
+    };
+    let mut view = Viewport::with_platform(RecordingPlatform::default());
+    view.set_size(200, 50);
+    view.render_rsx(&page(0)).unwrap();
+    view.run_layout_pass();
+    let over = |view: &mut Viewport, x| {
+        let mut data = crate::ui::DataTransfer::with_items(TEXT());
+        data.set_effect_allowed(DragEffect::All);
+        view.incoming_drag((x, 10.), data, false)
+    };
+    assert_eq!(over(&mut view, 10.), Some(DragEffect::Copy));
+    over(&mut view, 60.);
+    assert_eq!(log.take(), ["first"]);
+    over(&mut view, 150.);
+    assert_eq!(log.take(), ["second", "outer"]);
+
+    // What the drag is over may be replaced meanwhile.
+    over(&mut view, 10.);
+    view.render_rsx(&page(1)).unwrap();
+    view.run_layout_pass();
+    view.leave_incoming_drag();
+    assert_eq!(log.take(), ["outer"]);
+}

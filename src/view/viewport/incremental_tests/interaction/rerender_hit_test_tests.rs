@@ -24,7 +24,7 @@ fn drag_drop_retargets_after_drag_over_rerender() {
         source_id: old_target,
         data: crate::ui::DataTransfer::default(),
         carrier: Default::default(),
-        last_over_target: Some(old_target),
+        over: vec![old_target],
         last_drop_effect: Some(DragEffect::Move),
     });
     viewport.set_pointer_position_viewport(20.0, 45.0);

@@ -69,13 +69,10 @@ impl Viewport {
     }
 
     fn leave_drag_target(&mut self) {
-        let drag = self.input_state.drag_state.as_mut();
-        if let Some(target) = drag.and_then(|drag| {
+        if let Some(drag) = self.input_state.drag_state.as_mut() {
             drag.last_drop_effect = None;
-            drag.last_over_target.take()
-        }) {
-            self.dispatch_drag_leave_event(target);
-            self.request_redraw();
+            let left = std::mem::take(&mut drag.over);
+            self.drag_leave(&left, &[]);
         }
     }
 
@@ -93,8 +90,9 @@ impl Viewport {
                 let effect = self.system_drag_over(position);
                 let drag = self.input_state.drag_state.as_mut()?;
                 if let Some(effect) = effect
-                    && let Some(target) = drag.last_over_target.take()
+                    && let Some(&target) = drag.over.first()
                 {
+                    drag.over.clear();
                     let data = drag.data.clone();
                     let pointer = self.drag_pointer(position);
                     self.dispatch_drop_event(target, pointer, data, effect);
@@ -124,13 +122,13 @@ impl Viewport {
     }
 
     fn system_drag_over(&mut self, position: (f32, f32)) -> Option<DragEffect> {
-        let target = self.drag_target_at(position.0, position.1);
+        let over = self.drag_path_at(position.0, position.1);
         let drag = self.input_state.drag_state.as_mut()?;
-        let previous = std::mem::replace(&mut drag.last_over_target, target);
+        let previous = std::mem::replace(&mut drag.over, over.clone());
         let data = drag.data.clone();
         let pointer = self.drag_pointer(position);
         let effect = self
-            .drag_over(previous, target, pointer, data)
+            .drag_over(&previous, &over, pointer, data)
             .filter(|effect| *effect != DragEffect::None);
         self.request_redraw();
         effect

@@ -88,8 +88,9 @@ pub(super) struct InputState {
     /// pointer_up dispatch paths check this and route to drag events
     /// instead.
     pub drag_state: Option<DragState>,
-    /// Dragged in from another app, and the node under it.
-    pub incoming_drag: Option<(crate::ui::DataTransfer, Option<NodeId>)>,
+    /// Dragged in from another app, and the nodes under it as in
+    /// [`DragState::over`].
+    pub incoming_drag: Option<(crate::ui::DataTransfer, Vec<NodeId>)>,
     /// Elements whose hover change moved a field their descendants inherit;
     /// [`Viewport::recascade_hover_text`](super::Viewport) recascades their
     /// text.
@@ -166,9 +167,9 @@ pub struct DragState {
     pub source_id: crate::view::node_arena::NodeKey,
     pub data: crate::ui::DataTransfer,
     pub carrier: DragCarrier,
-    /// Node most recently entered by `DragOver`. Used to fire a
-    /// `DragLeave` on target transitions.
-    pub last_over_target: Option<crate::view::node_arena::NodeKey>,
+    /// The node under the drag and its ancestors, from the inside out. Kept
+    /// whole, as the innermost may be gone by the time the drag leaves.
+    pub over: Vec<crate::view::node_arena::NodeKey>,
     /// Drop effect chosen by the last handler (or `None` if no target
     /// accepted). Fed into `DropEvent` / `DragEndEvent.effect`.
     pub last_drop_effect: Option<crate::ui::DragEffect>,
