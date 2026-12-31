@@ -940,9 +940,12 @@ impl From<String> for AnchorName {
 /// and border), moved by the parent's scroll offset.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Anchor {
-    /// The element whose `anchor` prop has this name and that is placed
-    /// earlier in the same layout pass. A name not found falls back to the
-    /// default anchor.
+    /// The element whose `anchor` prop has this name. It has to come before
+    /// this one in the tree; of several, the last one before it counts. A
+    /// name not found falls back to the default anchor.
+    ///
+    /// A custom layout places its children in the order it likes, and the
+    /// positioned ones last.
     Name(AnchorName),
     /// The parent's border box.
     Parent,

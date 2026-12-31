@@ -1,15 +1,15 @@
 //! Axis-layout place pipeline.
 //!
 //! Phase F4 of the layout functional refactor. Extracts the body of
-//! `Element::place_flex_children` into `place_axis_children` (in-flow
-//! flex/inline placement) and `place_absolute_children` (absolute-position
-//! children). Caller composes both around its own profile timing scopes.
+//! `Element::place_flex_children` into `place_axis_children`, which places
+//! the absolute children too, between those in the flow. A custom layout
+//! leaves its absolute ones to `PositionedChildren`.
 
 use crate::style::{Align, CrossSize, JustifyContent, Layout};
 use crate::view::base_component::{
     DirtyPassMask, Element, ElementTrait, LayoutPlaceTiming, LayoutPlacement,
     PlacementSkipFailureReason, Rect, Text, cross_item_offset, cross_start_offset,
-    main_axis_start_and_gap, profile_layout_place_time, take_place_change,
+    main_axis_start_and_gap, place_child, profile_layout_place_time, take_place_change,
     with_layout_place_profile,
 };
 use crate::view::layout::types::FlexLayoutInfo;
@@ -23,6 +23,7 @@ use crate::view::node_arena::{NodeArena, NodeChange, NodeKey};
 pub(crate) struct PlaceAxisChildrenInputs<'a> {
     pub layout: Layout,
     pub children: &'a [NodeKey],
+    pub absolute_mask: &'a [bool],
     pub flex_info: &'a FlexLayoutInfo,
     pub is_row: bool,
     pub gap: f32,
@@ -45,31 +46,63 @@ pub(crate) struct PlaceAxisChildrenInputs<'a> {
     pub cross_size: CrossSize,
 }
 
-/// Inputs to `place_absolute_children`.
-pub(crate) struct PlaceAbsoluteChildrenInputs<'a> {
-    pub children: &'a [NodeKey],
-    pub absolute_mask: &'a [bool],
-    pub origin_x: f32,
-    pub origin_y: f32,
-    pub visual_offset_x: f32,
-    pub visual_offset_y: f32,
-    pub child_available_width: f32,
-    pub child_available_height: f32,
-    pub viewport_width: f32,
-    pub viewport_height: f32,
-    pub child_percent_base_width: Option<f32>,
-    pub child_percent_base_height: Option<f32>,
+/// The absolute children of a container, to place between those in its flow.
+/// In the order of the tree each finds the anchors that stand before it.
+pub(crate) struct PositionedChildren<'a> {
+    children: &'a [NodeKey],
+    absolute_mask: &'a [bool],
+    placement: LayoutPlacement,
+    next: usize,
 }
 
-/// Place in-flow children of an axis-layout container.
+impl<'a> PositionedChildren<'a> {
+    pub(crate) fn new(
+        children: &'a [NodeKey],
+        absolute_mask: &'a [bool],
+        placement: LayoutPlacement,
+    ) -> Self {
+        Self {
+            children,
+            absolute_mask,
+            placement,
+            next: 0,
+        }
+    }
+
+    /// Places those that come before the child at `index` and are not placed.
+    fn place_before(&mut self, index: usize, arena: &mut NodeArena) {
+        while self.next < index {
+            let current = self.next;
+            self.next += 1;
+            if !self.absolute_mask.get(current).copied().unwrap_or(false) {
+                continue;
+            }
+            with_layout_place_profile(|profile| {
+                profile.child_place_calls += 1;
+                profile.absolute_child_place_calls += 1;
+            });
+            profile_layout_place_time(LayoutPlaceTiming::AbsoluteChildPlace, || {
+                place_child(arena, self.children[current], self.placement);
+            });
+        }
+    }
+
+    pub(crate) fn place_rest(mut self, arena: &mut NodeArena) {
+        self.place_before(self.children.len(), arena);
+    }
+}
+
+/// Place the children of an axis-layout container.
 ///
 /// For `Layout::Inline` / `Layout::Flex` / `Layout::Flow`: sizes children via
 /// `set_layout_width/height`, runs cross-axis stretch + alignment, then
-/// dispatches `place` with `LayoutPlacement`.
+/// dispatches `place` with `LayoutPlacement`. Absolute children get the same
+/// placement, in the order of the tree.
 pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &mut NodeArena) {
     let PlaceAxisChildrenInputs {
         layout,
         children,
+        absolute_mask,
         flex_info: info,
         is_row,
         gap,
@@ -92,6 +125,19 @@ pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &m
         cross_size,
     } = inputs;
 
+    let placement = LayoutPlacement {
+        parent_x: origin_x,
+        parent_y: origin_y,
+        visual_offset_x,
+        visual_offset_y,
+        available_width: child_available_width,
+        available_height: child_available_height,
+        viewport_width,
+        viewport_height,
+        percent_base_width: child_percent_base_width,
+        percent_base_height: child_percent_base_height,
+    };
+    let mut positioned = PositionedChildren::new(children, absolute_mask, placement);
     let total_cross = info.total_cross;
     let mut cross_cursor = cross_start_offset(cross_limit, total_cross, align);
     profile_layout_place_time(LayoutPlaceTiming::ChildPlace, || {
@@ -122,19 +168,8 @@ pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &m
                 let child_idx = item.child_index;
                 let item_main = item.main;
                 let child_key = children[child_idx];
+                positioned.place_before(child_idx, arena);
                 record_axis_placement_eligibility(layout, child_key, arena);
-                let placement = LayoutPlacement {
-                    parent_x: origin_x,
-                    parent_y: origin_y,
-                    visual_offset_x,
-                    visual_offset_y,
-                    available_width: child_available_width,
-                    available_height: child_available_height,
-                    viewport_width,
-                    viewport_height,
-                    percent_base_width: child_percent_base_width,
-                    percent_base_height: child_percent_base_height,
-                };
                 let replay = flex_axis_child_replay(
                     layout,
                     child_key,
@@ -264,6 +299,7 @@ pub(crate) fn place_axis_children(inputs: PlaceAxisChildrenInputs<'_>, arena: &m
 
             cross_cursor += line_cross + gap;
         }
+        positioned.place_rest(arena);
     });
 }
 
@@ -560,61 +596,5 @@ fn translate_subtree_walk(
 ) {
     arena.with_element_translated(key, |node, arena| {
         translate_node_and_descendants(node.as_mut(), key, dx, dy, arena, count);
-    });
-}
-
-/// Place absolute-positioned children of an axis-layout container.
-///
-/// Iterates `children` in order, picks the ones masked as absolute, and
-/// dispatches `place` for each.
-pub(crate) fn place_absolute_children(
-    inputs: PlaceAbsoluteChildrenInputs<'_>,
-    arena: &mut NodeArena,
-) {
-    let PlaceAbsoluteChildrenInputs {
-        children,
-        absolute_mask,
-        origin_x,
-        origin_y,
-        visual_offset_x,
-        visual_offset_y,
-        child_available_width,
-        child_available_height,
-        viewport_width,
-        viewport_height,
-        child_percent_base_width,
-        child_percent_base_height,
-    } = inputs;
-
-    profile_layout_place_time(LayoutPlaceTiming::AbsoluteChildPlace, || {
-        for (idx, child_key) in children.iter().copied().enumerate() {
-            if !absolute_mask.get(idx).copied().unwrap_or(false) {
-                continue;
-            }
-            with_layout_place_profile(|profile| {
-                profile.child_place_calls += 1;
-                profile.absolute_child_place_calls += 1;
-            });
-            // Each child reports what its own place changed: a sibling that
-            // did not move is not a mutation.
-            arena.with_element_taken_classified(child_key, |child, arena| {
-                child.place(
-                    LayoutPlacement {
-                        parent_x: origin_x,
-                        parent_y: origin_y,
-                        visual_offset_x,
-                        visual_offset_y,
-                        available_width: child_available_width,
-                        available_height: child_available_height,
-                        viewport_width,
-                        viewport_height,
-                        percent_base_width: child_percent_base_width,
-                        percent_base_height: child_percent_base_height,
-                    },
-                    arena,
-                );
-                ((), take_place_change(child))
-            });
-        }
     });
 }

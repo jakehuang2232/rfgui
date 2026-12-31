@@ -102,3 +102,86 @@ fn a_popup_stays_at_its_anchor_when_only_one_of_them_changes() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Rows of the same names: a positioned trigger, a box in the flow that holds
+/// what hangs from it, and what hangs from that box.
+fn rows(layout: Layout, triggers: [f32; 2], top: f32) -> RsxNode {
+    let hung = |name: &'static str| {
+        rsx! {
+            <HostElement style={{
+                position: Position::absolute()
+                    .anchor(name)
+                    .left(Length::px(3.0))
+                    .top(Length::px(top))
+                    .clip(ClipMode::Viewport),
+                width: Length::px(5.0),
+                height: Length::px(5.0),
+            }} />
+        }
+    };
+    let rows = triggers.map(|x| {
+        rsx! {
+            <HostElement style={{ width: Length::px(300.0), height: Length::px(100.0), layout: layout }}>
+                <HostElement anchor="trigger" style={{
+                    position: Position::absolute().left(Length::px(x)).top(Length::px(7.0)),
+                    width: Length::px(20.0),
+                    height: Length::px(10.0),
+                }} />
+                <HostElement anchor="box" style={{ width: Length::px(60.0), height: Length::px(40.0) }}>
+                    {hung("trigger")}
+                </HostElement>
+                {hung("box")}
+                <HostElement anchor="box" style={{ width: Length::px(60.0), height: Length::px(40.0) }} />
+            </HostElement>
+        }
+    });
+    rsx! {
+        <HostElement style={{ width: Length::px(400.0), height: Length::px(400.0), layout: Layout::flow().column().no_wrap() }}>
+            {rows.to_vec()}
+        </HostElement>
+    }
+}
+
+#[test]
+fn a_popup_hangs_from_the_last_anchor_of_that_name_before_it() {
+    let mut failures = Vec::new();
+    let layouts: [Layout; 4] = [
+        Layout::flex().row().into(),
+        Layout::flex().column().into(),
+        Layout::flow().row().no_wrap().into(),
+        Layout::flow().column().no_wrap().into(),
+    ];
+    for layout in layouts {
+        let mut viewport = Viewport::without_frames_for_test();
+        // Each but the first changes only the popups or only one trigger.
+        for (triggers, top) in [
+            ([80.0, 90.0], 4.0),
+            ([80.0, 90.0], 9.0),
+            ([110.0, 90.0], 9.0),
+            ([110.0, 70.0], 9.0),
+        ] {
+            viewport
+                .render_rsx(&rows(layout, triggers, top))
+                .expect("frame");
+            run_layout_for_test(&mut viewport, 400.0, 400.0);
+            let arena = &viewport.scene.node_arena;
+            let at = |key| {
+                let bounds = arena.get(key).unwrap().element.box_model_snapshot();
+                [bounds.x, bounds.y]
+            };
+            for row in arena.children_of(viewport.scene.ui_root_keys[0]) {
+                let row = arena.children_of(row);
+                let hung = [(arena.children_of(row[1])[0], row[0]), (row[2], row[1])];
+                for (popup, anchor) in hung.map(|(popup, anchor)| (at(popup), at(anchor))) {
+                    let expected = [anchor[0] + 3.0, anchor[1] + top];
+                    if popup != expected {
+                        failures.push(format!(
+                            "{layout:?} {triggers:?} {top}: {popup:?} instead of {expected:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

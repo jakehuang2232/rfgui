@@ -1642,19 +1642,16 @@ impl Element {
             return;
         }
         self.push_children_scroll_scope();
-        if self.has_children_in_lines() {
-            for &child in self.children.iter().filter(|&&child| has_anchor(child)) {
-                register_anchors_below(child, arena);
-            }
-        } else {
-            let is_absolute = self.compute_children_absolute_mask(arena);
-            for absolute in [false, true] {
-                for (index, &child) in self.children.iter().enumerate() {
-                    if is_absolute.get(index).copied().unwrap_or(false) == absolute
-                        && has_anchor(child)
-                    {
-                        register_anchors_below(child, arena);
-                    }
+        // Only a custom layout places the positioned children last.
+        let positioned = (self.features.custom_layout.is_some())
+            .then(|| self.compute_children_absolute_mask(arena));
+        let is_last = |index: usize| {
+            (positioned.as_ref()).is_some_and(|mask| mask.get(index).copied().unwrap_or(false))
+        };
+        for last in [false, true] {
+            for (index, &child) in self.children.iter().enumerate() {
+                if is_last(index) == last && has_anchor(child) {
+                    register_anchors_below(child, arena);
                 }
             }
         }
@@ -2403,6 +2400,7 @@ impl Element {
             crate::view::layout::place::PlaceAxisChildrenInputs {
                 layout: self.computed_style.layout,
                 children: &self.children,
+                absolute_mask,
                 flex_info: info,
                 is_row,
                 gap,
@@ -2426,28 +2424,10 @@ impl Element {
             },
             arena,
         );
-
-        crate::view::layout::place::place_absolute_children(
-            crate::view::layout::place::PlaceAbsoluteChildrenInputs {
-                children: &self.children,
-                absolute_mask,
-                origin_x,
-                origin_y,
-                visual_offset_x,
-                visual_offset_y,
-                child_available_width,
-                child_available_height,
-                viewport_width,
-                viewport_height,
-                child_percent_base_width,
-                child_percent_base_height,
-            },
-            arena,
-        );
     }
 
-    /// Places the in-flow children through the custom layout policy, then
-    /// the absolutely positioned ones as the axis layouts do.
+    /// Places the in-flow children through the custom layout policy, in any
+    /// order it likes, then the absolutely positioned ones.
     fn place_custom_children(
         &mut self,
         child_inner_width: f32,
@@ -2486,6 +2466,18 @@ impl Element {
             child_percent_base_width,
             child_percent_base_height,
         );
+        let placement = LayoutPlacement {
+            parent_x: origin_x,
+            parent_y: origin_y,
+            visual_offset_x,
+            visual_offset_y,
+            available_width: child_available_width,
+            available_height: child_available_height,
+            viewport_width,
+            viewport_height,
+            percent_base_width: child_percent_base_width,
+            percent_base_height: child_percent_base_height,
+        };
         let mut cache = self.features.make_mut().custom_layout_cache.take();
         crate::view::layout::policy::place_children(
             &layout,
@@ -2494,38 +2486,16 @@ impl Element {
             &in_flow,
             space,
             crate::view::layout::Size::new(child_inner_width, child_inner_height),
-            LayoutPlacement {
-                parent_x: origin_x,
-                parent_y: origin_y,
-                visual_offset_x,
-                visual_offset_y,
-                available_width: child_available_width,
-                available_height: child_available_height,
-                viewport_width,
-                viewport_height,
-                percent_base_width: child_percent_base_width,
-                percent_base_height: child_percent_base_height,
-            },
+            placement,
         );
         self.features.make_mut().custom_layout_cache = cache;
 
-        crate::view::layout::place::place_absolute_children(
-            crate::view::layout::place::PlaceAbsoluteChildrenInputs {
-                children: &self.children,
-                absolute_mask,
-                origin_x,
-                origin_y,
-                visual_offset_x,
-                visual_offset_y,
-                child_available_width,
-                child_available_height,
-                viewport_width,
-                viewport_height,
-                child_percent_base_width,
-                child_percent_base_height,
-            },
-            arena,
-        );
+        crate::view::layout::place::PositionedChildren::new(
+            &self.children,
+            absolute_mask,
+            placement,
+        )
+        .place_rest(arena);
     }
 
     /// The children a custom layout policy sees: all but the absolutely
