@@ -120,8 +120,9 @@ fn hidden_backface_is_dropped_for_every_host() -> Result<(), String> {
     for host in [Host::Element, Host::Text, Host::Image, Host::Svg] {
         let mut viewport = Viewport::new();
         let mut pixels = Vec::new();
-        // Image and SVG sources may arrive a frame or two late.
-        for frame in 0..4 {
+        // Images and SVGs are read on another thread, and show once they are.
+        let mut frame = 0;
+        while frame < 4 || (count(&pixels, 1) <= 100 && start.elapsed() < Duration::from_secs(10)) {
             let rendered = viewport.render_rsx_offscreen_for_test(
                 &faces(host),
                 gpu.device.clone(),
@@ -136,6 +137,7 @@ fn hidden_backface_is_dropped_for_every_host() -> Result<(), String> {
                 0,
                 "{host:?}: the hidden back face painted"
             );
+            frame += 1;
         }
         assert!(
             count(&pixels, 1) > 100,
