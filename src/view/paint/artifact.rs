@@ -5,7 +5,6 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::style::GradientRepeat;
-use crate::view::ImageSampling;
 use crate::view::base_component::Rect;
 use crate::view::compositor::property_tree::PropertyTreeState;
 use crate::view::compositor::property_tree::{
@@ -26,6 +25,7 @@ use crate::view::render_pass::texture_composite_pass::TextureCompositeParams;
 use crate::view::sampled_texture::{
     SampledTextureAlphaMode, SampledTextureId, SampledTextureUpload, SvgRasterAssetId,
 };
+use crate::view::{ImageColors, ImageSampling, PixelFormat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaintDeferredViewportSelfClipWitness {
@@ -1637,9 +1637,10 @@ pub(crate) struct PreparedImageIdentity {
     pub(crate) generation: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) format: PixelFormat,
     pub(crate) alpha_mode: SampledTextureAlphaMode,
     pub(crate) sampling: ImageSampling,
+    pub(crate) colors: ImageColors,
     pub(crate) pixel_len: usize,
     /// Identity of the immutable, frame-frozen pixel allocation. Together
     /// with generation, dimensions, and length this detects upload Arc
@@ -1661,6 +1662,7 @@ impl PreparedImageIdentity {
             format: op.upload.format,
             alpha_mode: op.upload.alpha_mode,
             sampling: op.upload.sampling,
+            colors: op.upload.colors,
             pixel_len: op.upload.pixels.len(),
             pixel_ptr: op.upload.pixels.as_ptr() as usize,
             bounds_bits: op.params.bounds.map(f32::to_bits),
@@ -1677,7 +1679,7 @@ pub(crate) struct PreparedSvgIdentity {
     pub(crate) generation: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) format: PixelFormat,
     pub(crate) alpha_mode: SampledTextureAlphaMode,
     pub(crate) sampling: ImageSampling,
     pub(crate) pixel_len: usize,

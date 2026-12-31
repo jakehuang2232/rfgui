@@ -693,6 +693,7 @@ pub fn snapshot_svg_raster(key: u64) -> Option<ImageSnapshot> {
             width: *width,
             height: *height,
             pixels: pixels.clone(),
+            format: Default::default(),
             generation: *generation,
         })),
         SvgRasterState::Error { message } => Some(ImageSnapshot::Error(message.clone())),

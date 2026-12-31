@@ -3066,6 +3066,7 @@ dependencies = [
  "foldhash",
  "glam",
  "image",
+ "moxcms",
  "naga",
  "once_cell",
  "parley",

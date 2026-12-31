@@ -4,7 +4,7 @@ use crate::view::image_resource::{
 };
 use crate::view::render_pass::texture_composite_pass::TextureCompositeParams;
 use crate::view::sampled_texture::{SampledTextureAlphaMode, SampledTextureUpload};
-use crate::view::{ImageFit, ImageSampling, ImageSource};
+use crate::view::{ImageColors, ImageFit, ImageSampling, ImageSource};
 
 #[cfg(test)]
 use super::round_layout_value;
@@ -77,6 +77,7 @@ pub struct Image {
     element: Element,
     fit: ImageFit,
     sampling: ImageSampling,
+    colors: ImageColors,
     source_handle: ImageHandle,
     /// Pending loading-slot wrapper keys (detached from `Element.children`
     /// until `sync_active_slot` activates them). Live in the same arena as
@@ -133,6 +134,7 @@ impl Image {
             source_handle,
             fit: ImageFit::Contain,
             sampling: ImageSampling::Linear,
+            colors: ImageColors::Full,
             loading_slot: Vec::new(),
             error_slot: Vec::new(),
             active_slot: ActiveSlot::None,
@@ -155,6 +157,14 @@ impl Image {
             return;
         }
         self.sampling = sampling;
+        self.element.mark_paint_dirty();
+    }
+
+    pub fn set_colors(&mut self, colors: ImageColors) {
+        if self.colors == colors {
+            return;
+        }
+        self.colors = colors;
         self.element.mark_paint_dirty();
     }
 
@@ -322,12 +332,13 @@ impl Image {
             generation: image.generation,
             width: image.width,
             height: image.height,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: image.format,
             alpha_mode: SampledTextureAlphaMode::Straight,
             pixels: image.pixels.clone(),
             sampling: self.sampling,
+            colors: self.colors,
         };
-        upload.validate_rgba8()?;
+        upload.validate()?;
         Some(upload)
     }
 
@@ -703,6 +714,7 @@ impl ElementTrait for Image {
             ImageSampling::Nearest => 1_u8,
         }
         .hash(&mut hasher);
+        self.colors.hash(&mut hasher);
         match self.active_slot {
             ActiveSlot::None => 0_u8,
             ActiveSlot::Loading => 1_u8,
@@ -752,6 +764,7 @@ impl ElementTrait for Image {
                 resource_slot::RESOURCE_SLOTS_PROP => {}
                 "fit" => self.set_fit(ImageFit::from_prop_value(value.clone())?),
                 "sampling" => self.set_sampling(ImageSampling::from_prop_value(value.clone())?),
+                "colors" => self.set_colors(ImageColors::from_prop_value(value.clone())?),
                 _ => return Err(format!("unknown prop `{}` on <Image>", key)),
             }
         }
@@ -836,6 +849,13 @@ impl ElementTrait for Image {
                 self.set_sampling(sampling);
                 PropApplyOutcome::Applied
             }
+            "colors" => {
+                let Ok(colors) = ImageColors::from_prop_value(value) else {
+                    return PropApplyOutcome::DecodeFailed(name);
+                };
+                self.set_colors(colors);
+                PropApplyOutcome::Applied
+            }
             _ => PropApplyOutcome::UnknownProp,
         }
     }
@@ -855,6 +875,10 @@ impl ElementTrait for Image {
             }
             "sampling" => {
                 self.set_sampling(ImageSampling::Linear);
+                PropApplyOutcome::Applied
+            }
+            "colors" => {
+                self.set_colors(ImageColors::Full);
                 PropApplyOutcome::Applied
             }
             "loading" | "error" => {

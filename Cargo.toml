@@ -35,7 +35,7 @@ default = [
     "webgpu",
 ]
 # Reads PNG and JPEG, and writes PNG.
-image-codecs = ["dep:image"]
+image-codecs = ["dep:image", "dep:moxcms"]
 extended-image-formats = ["image-codecs", "image/default-formats"]
 # Hosts with bundled fonts and assets can opt out of discovery and file I/O.
 system-fonts = ["parley/system"]
@@ -63,6 +63,8 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"
 bytemuck = { version = "1.14", features = ["derive"] }
 once_cell = "1.21.3"
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg"] }
+# Color profiles. `image` needs it anyway.
+moxcms = { version = "0.8", optional = true }
 resvg = { version = "0.51", optional = true, default-features = false, features = ["raster-images"] }
 rfgui-rsx = { version = "0.2.0-beta.1", path = "rsx-macro" }
 rfgui-segmenter = { version = "0.2.0-beta.1", path = "lib/rfgui-segmenter" }

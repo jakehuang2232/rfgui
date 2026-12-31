@@ -278,7 +278,7 @@ fn content_and_path_ready_record_matching_typed_owning_artifacts() {
         &path_pixels,
         &prepared.upload.pixels
     ));
-    assert!(prepared.upload.validate_rgba8().is_some());
+    assert!(prepared.upload.validate().is_some());
 }
 
 #[test]

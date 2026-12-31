@@ -126,6 +126,6 @@ fn path_ready_leaf_records_one_canonical_frozen_upload_after_handle_drop() {
 
     drop(arena);
     crate::view::image_resource::remove_image_entry_for_test(asset_id);
-    assert!(prepared.upload.validate_rgba8().is_some());
+    assert!(prepared.upload.validate().is_some());
     assert_eq!(prepared.upload.pixels.as_ref(), &[17_u8; 24]);
 }

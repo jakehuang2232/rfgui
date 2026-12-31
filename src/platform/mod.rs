@@ -22,6 +22,8 @@ mod color_profile;
 mod dialog;
 mod file;
 mod image;
+#[cfg(feature = "image-codecs")]
+pub(crate) mod image_decode;
 pub use assets::{AssetLoader, AssetRequest};
 pub use color_profile::ColorProfile;
 pub use dialog::{

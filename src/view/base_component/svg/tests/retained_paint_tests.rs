@@ -96,6 +96,7 @@ fn retained_paint_signature_covers_source_fit_sampling_and_raster_generation() {
         height: 2,
         pixels: pixels.clone(),
         generation: 20,
+        format: Default::default(),
     });
     let second = ImageSnapshot::Ready(ReadyImage {
         sampled_texture_id: SampledTextureId::SvgRaster(SvgRasterAssetId::for_test(1)),
@@ -103,6 +104,7 @@ fn retained_paint_signature_covers_source_fit_sampling_and_raster_generation() {
         height: 2,
         pixels,
         generation: 21,
+        format: Default::default(),
     });
     let mut first_hasher = std::collections::hash_map::DefaultHasher::new();
     super::super::hash_svg_raster_state(Some(7), Some((2, 2)), Some(&first), &mut first_hasher);

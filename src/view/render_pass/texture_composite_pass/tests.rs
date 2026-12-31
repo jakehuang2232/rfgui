@@ -19,10 +19,11 @@ fn sampled_pass(pixels: Arc<[u8]>) -> TextureCompositePass {
                 generation: 7,
                 width: 1,
                 height: 1,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                format: crate::view::PixelFormat::Srgb,
                 alpha_mode: SampledTextureAlphaMode::Straight,
                 pixels,
                 sampling: ImageSampling::Linear,
+                colors: Default::default(),
             },
             Default::default(),
             RenderPassContext::default(),
@@ -63,7 +64,7 @@ fn strict_snapshot_compares_actual_pixels_and_every_sampled_render_field() {
     assert_ne!(base, changed.test_snapshot());
 
     let mut changed = sampled_pass(Arc::from([1_u8, 2, 3, 4]));
-    changed.input.sampled_source.as_mut().unwrap().format = wgpu::TextureFormat::Rgba8Unorm;
+    changed.input.sampled_source.as_mut().unwrap().format = crate::view::PixelFormat::DisplayP3;
     assert_ne!(base, changed.test_snapshot());
 
     let mut changed = sampled_pass(Arc::from([1_u8, 2, 3, 4]));

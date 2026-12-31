@@ -23,10 +23,11 @@ fn run_pressure() -> Result<(), String> {
             generation: 1,
             width: SIDE,
             height: SIDE,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: crate::view::PixelFormat::Srgb,
             alpha_mode: SampledTextureAlphaMode::Straight,
             pixels: pixels.clone(),
             sampling: ImageSampling::Nearest,
+            colors: Default::default(),
         })
         .collect();
     for dpr in [1, 2] {
@@ -136,10 +137,11 @@ fn native_single_viewport_sampled_idle_eviction() -> Result<(), String> {
         generation: 1,
         width: 1,
         height: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: crate::view::PixelFormat::Srgb,
         alpha_mode: SampledTextureAlphaMode::Straight,
         pixels: Arc::from([0; 4]),
         sampling: ImageSampling::Nearest,
+        colors: Default::default(),
     };
     for dpr in [1, 2] {
         let mut viewport = Viewport::new();

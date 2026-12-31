@@ -1,4 +1,4 @@
-use crate::view::ImageSampling;
+use crate::view::{ImageColors, ImageSampling, PixelFormat};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -68,10 +68,11 @@ pub(crate) struct SampledTextureUpload {
     pub(crate) generation: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) format: PixelFormat,
     pub(crate) alpha_mode: SampledTextureAlphaMode,
     pub(crate) pixels: Arc<[u8]>,
     pub(crate) sampling: ImageSampling,
+    pub(crate) colors: ImageColors,
 }
 
 impl SampledTextureUpload {
@@ -79,17 +80,13 @@ impl SampledTextureUpload {
         (self.width, self.height)
     }
 
-    pub(crate) fn validate_rgba8(&self) -> Option<ValidatedRgba8Upload> {
-        if self.generation == 0
-            || self.width == 0
-            || self.height == 0
-            || self.format != wgpu::TextureFormat::Rgba8UnormSrgb
-        {
+    pub(crate) fn validate(&self) -> Option<ValidatedUpload> {
+        if self.generation == 0 || self.width == 0 || self.height == 0 {
             return None;
         }
-        let bytes_per_row = self.width.checked_mul(4)?;
+        let bytes_per_row = self.width.checked_mul(self.format.bytes_per_pixel())?;
         let expected_len = (bytes_per_row as usize).checked_mul(self.height as usize)?;
-        (self.pixels.len() == expected_len).then_some(ValidatedRgba8Upload {
+        (self.pixels.len() == expected_len).then_some(ValidatedUpload {
             width: self.width,
             height: self.height,
             bytes_per_row,
@@ -97,7 +94,7 @@ impl SampledTextureUpload {
     }
 }
 
-pub(crate) struct ValidatedRgba8Upload {
+pub(crate) struct ValidatedUpload {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) bytes_per_row: u32,

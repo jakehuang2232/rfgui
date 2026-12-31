@@ -68,12 +68,14 @@ fn image_cache_evicts_unreferenced_entries_but_keeps_live_entries() {
                     width: 1,
                     height: 1,
                     pixels: pixels.clone(),
+                    format: Default::default(),
                 },
                 state: ImageState::Ready {
                     width: 1,
                     height: 1,
                     pixels,
                     generation: key + 1,
+                    format: Default::default(),
                 },
                 ref_count: usize::from(key == 0),
                 last_access_tick: key,
@@ -102,6 +104,7 @@ fn image_cache_evicts_unreferenced_entries_but_keeps_live_entries() {
             width: 1,
             height: 1,
             pixels: reacquire_pixels,
+            format: Default::default(),
         },
         || ImageState::Loading,
         5000,
@@ -139,6 +142,7 @@ fn forced_hash_collision_never_aliases_distinct_exact_sources() {
             width: 1,
             height: 1,
             pixels: left_pixels,
+            format: Default::default(),
         },
         || ImageState::Loading,
         3,
@@ -150,6 +154,7 @@ fn forced_hash_collision_never_aliases_distinct_exact_sources() {
             width: 1,
             height: 1,
             pixels: right_pixels,
+            format: Default::default(),
         },
         || ImageState::Loading,
         4,
@@ -166,6 +171,7 @@ fn same_rgba_arc_reuses_id_and_refcounts_while_distinct_arc_does_not() {
         width: 1,
         height: 1,
         pixels: pixels.clone(),
+        format: Default::default(),
     };
     let (first, inserted) =
         acquire_source_entry(&mut registry, 9, identity(), || ImageState::Loading, 1);
@@ -188,6 +194,7 @@ fn same_rgba_arc_reuses_id_and_refcounts_while_distinct_arc_does_not() {
             width: 1,
             height: 1,
             pixels: distinct,
+            format: Default::default(),
         },
         || ImageState::Loading,
         5,
@@ -203,6 +210,7 @@ fn entry_removal_cleans_bucket_and_reacquire_allocates_fresh_id() {
         width: 1,
         height: 1,
         pixels: pixels.clone(),
+        format: Default::default(),
     };
     let (first, _) = acquire_source_entry(&mut registry, 33, identity(), || ImageState::Loading, 1);
     remove_registry_entry(&mut registry, first).expect("entry removed");

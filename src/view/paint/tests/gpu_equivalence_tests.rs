@@ -392,10 +392,11 @@ fn solid_upload(
         generation,
         width: 2,
         height: 2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: crate::view::PixelFormat::Srgb,
         alpha_mode: crate::view::sampled_texture::SampledTextureAlphaMode::Straight,
         pixels: Arc::from(pixels),
         sampling: crate::view::ImageSampling::Nearest,
+        colors: Default::default(),
     }
 }
 

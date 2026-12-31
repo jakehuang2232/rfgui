@@ -557,14 +557,15 @@ impl Svg {
             generation: image.generation,
             width: image.width,
             height: image.height,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: image.format,
             // rasterize_svg normalized tiny-skia's encoded-premultiplied
             // Pixmap bytes into straight sRGB before publishing the snapshot.
             alpha_mode: SampledTextureAlphaMode::Straight,
             pixels: image.pixels.clone(),
             sampling: self.sampling,
+            colors: Default::default(),
         };
-        upload.validate_rgba8()?;
+        upload.validate()?;
         Some(upload)
     }
 
@@ -961,6 +962,7 @@ pub(crate) fn prepare_svg_fixture_for_test(
         height: plan.request.physical_height,
         pixels,
         generation: 1,
+        format: Default::default(),
     };
     let upload = svg
         .upload_for_image(&image)

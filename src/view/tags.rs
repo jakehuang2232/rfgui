@@ -56,15 +56,61 @@ pub enum ImageSampling {
     Nearest,
 }
 
+/// Which colors an image shows of those it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ImageColors {
+    /// All that the screen can show.
+    #[default]
+    Full,
+    /// Only those of sRGB. A list of thumbnails has no need for more.
+    Srgb,
+}
+
+/// What the bytes of [`ImageSource::Pixels`] stand for. A pixel has red, green,
+/// blue and alpha, in this order, and the alpha is not multiplied into the
+/// colors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PixelFormat {
+    /// sRGB, with a byte for each.
+    #[default]
+    Srgb,
+    /// Display P3, with a byte for each.
+    DisplayP3,
+}
+
+impl PixelFormat {
+    pub(crate) fn bytes_per_pixel(self) -> u32 {
+        match self {
+            Self::Srgb | Self::DisplayP3 => 4,
+        }
+    }
+
+    pub(crate) fn texture_format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Srgb | Self::DisplayP3 => wgpu::TextureFormat::Rgba8UnormSrgb,
+        }
+    }
+}
+
 /// Declares the source backing an [`Image`] host tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ImageSource {
     Path(PathBuf),
+    /// Rows from the top, in [`PixelFormat::Srgb`].
     Rgba {
         width: u32,
         height: u32,
         pixels: Arc<[u8]>,
+    },
+    /// Rows from the top, for a picture that the app has read itself.
+    Pixels {
+        width: u32,
+        height: u32,
+        pixels: Arc<[u8]>,
+        format: PixelFormat,
     },
 }
 
@@ -799,6 +845,8 @@ pub struct ImagePropSchema {
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
+    /// Which of its colors the image shows. All, unless this says otherwise.
+    pub colors: Option<ImageColors>,
     /// Shown until the image is ready. A component in here exists only while
     /// this shows, so its state starts anew each time.
     pub loading: Option<RsxNode>,
@@ -1168,6 +1216,9 @@ impl Image {
                 crate::ui::IntoPropValue::into_prop_value(sampling),
             );
         }
+        if let Some(colors) = props.colors {
+            node = node.with_prop("colors", crate::ui::IntoPropValue::into_prop_value(colors));
+        }
         if let Some(loading) = props.loading {
             node = node.with_prop(
                 "loading",
@@ -1353,6 +1404,7 @@ pub struct __ImagePropsInit {
     pub style: Option<ElementStylePropSchema>,
     pub fit: Option<ImageFit>,
     pub sampling: Option<ImageSampling>,
+    pub colors: Option<ImageColors>,
     pub loading: Option<RsxNode>,
     pub error: Option<RsxNode>,
 }
@@ -1373,6 +1425,7 @@ impl Default for __ImagePropsInit {
             style: None,
             fit: None,
             sampling: None,
+            colors: None,
             loading: None,
             error: None,
         }
@@ -1395,6 +1448,7 @@ impl From<__ImagePropsInit> for ImagePropSchema {
             style: i.style,
             fit: i.fit,
             sampling: i.sampling,
+            colors: i.colors,
             loading: i.loading,
             error: i.error,
         }
@@ -1957,6 +2011,25 @@ impl crate::ui::FromPropValue for ImageSampling {
                 .map(|value| *value)
                 .map_err(|_| "expected ImageSampling value".to_string()),
             _ => Err("expected ImageSampling value".to_string()),
+        }
+    }
+}
+
+impl crate::ui::IntoPropValue for ImageColors {
+    fn into_prop_value(self) -> crate::ui::PropValue {
+        crate::ui::PropValue::Shared(crate::ui::SharedPropValue::new(Rc::new(self)))
+    }
+}
+
+impl crate::ui::FromPropValue for ImageColors {
+    fn from_prop_value(value: crate::ui::PropValue) -> Result<Self, String> {
+        match value {
+            crate::ui::PropValue::Shared(shared) => shared
+                .value()
+                .downcast::<ImageColors>()
+                .map(|value| *value)
+                .map_err(|_| "expected ImageColors value".to_string()),
+            _ => Err("expected ImageColors value".to_string()),
         }
     }
 }

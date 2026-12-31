@@ -86,8 +86,12 @@ fn retained_paint_signature_covers_source_fit_sampling_and_resource_generation()
     let sampling = image.retained_paint_signature();
     assert_ne!(sampling, fit);
 
+    image.set_colors(crate::view::ImageColors::Srgb);
+    let colors = image.retained_paint_signature();
+    assert_ne!(colors, sampling);
+
     image.set_source(rgba_source(9, 4));
-    assert_ne!(image.retained_paint_signature(), sampling);
+    assert_ne!(image.retained_paint_signature(), colors);
 
     let pixels = std::sync::Arc::<[u8]>::from(vec![255; 16]);
     let first = ImageSnapshot::Ready(ReadyImage {
@@ -96,6 +100,7 @@ fn retained_paint_signature_covers_source_fit_sampling_and_resource_generation()
         height: 2,
         pixels: pixels.clone(),
         generation: 10,
+        format: Default::default(),
     });
     let second = ImageSnapshot::Ready(ReadyImage {
         sampled_texture_id: SampledTextureId::Image(ImageAssetId::for_test(1)),
@@ -103,6 +108,7 @@ fn retained_paint_signature_covers_source_fit_sampling_and_resource_generation()
         height: 2,
         pixels,
         generation: 11,
+        format: Default::default(),
     });
     let mut first_hasher = std::collections::hash_map::DefaultHasher::new();
     super::super::hash_image_snapshot(Some(&first), &mut first_hasher);

@@ -1,4 +1,3 @@
-use crate::view::ImageSampling;
 use crate::view::frame_graph::PrepareContext;
 use crate::view::frame_graph::slot::InSlot;
 #[cfg(test)]
@@ -19,6 +18,7 @@ use crate::view::render_pass::render_target::{
     resolve_texture_ref_with_view,
 };
 use crate::view::sampled_texture::SampledTextureUpload;
+use crate::view::{ImageColors, ImageSampling, PixelFormat};
 use std::borrow::Borrow;
 use std::hash::{Hash, Hasher};
 use wgpu::util::DeviceExt;
@@ -183,6 +183,9 @@ pub(crate) struct TextureCompositeUniform {
     /// bottom. Empty without a clip.
     nine_patch_box_rect: [f32; 4],
     nine_patch_box_radii: [f32; 4],
+    /// Whether the source is in Display P3, and whether to keep the colors in
+    /// sRGB. The rest is unused.
+    colors: [f32; 4],
 }
 
 /// One composite's uniform in the frame's uniform stream, padded to 256
@@ -191,7 +194,7 @@ pub(crate) struct TextureCompositeUniform {
 #[repr(C)]
 pub(crate) struct TextureCompositeDrawUniform {
     params: TextureCompositeUniform,
-    _pad: [f32; 40],
+    _pad: [f32; 36],
 }
 
 const _: () = assert!(std::mem::size_of::<TextureCompositeDrawUniform>() == 256);
@@ -201,7 +204,11 @@ pub(crate) const TEXTURE_COMPOSITE_UNIFORM_BINDING_SIZE: u64 =
     std::mem::size_of::<TextureCompositeUniform>() as u64;
 
 impl TextureCompositeUniform {
-    fn new(params: &TextureCompositeParams, layer_origin: [f32; 2]) -> Self {
+    fn new(
+        params: &TextureCompositeParams,
+        source: Option<&SampledTextureUpload>,
+        layer_origin: [f32; 2],
+    ) -> Self {
         let flag = |value: bool| if value { 1.0 } else { 0.0 };
         let nine_patch = params.nine_patch.unwrap_or_default();
         let split = nine_patch.split.map(|v| v as f32);
@@ -209,6 +216,11 @@ impl TextureCompositeUniform {
         let offset = nine_patch.offset.map(|v| v as f32);
         let clip = nine_patch.clip.unwrap_or_default();
         let [x, y, width, height] = clip.rect;
+        let colors = source.map_or([0.; 4], |source| {
+            let is_p3 = source.format == PixelFormat::DisplayP3;
+            let stays_in_srgb = source.colors == ImageColors::Srgb;
+            [flag(is_p3), flag(stays_in_srgb), 0., 0.]
+        });
         Self {
             use_mask: flag(params.use_mask),
             source_is_premultiplied: flag(params.source_is_premultiplied),
@@ -219,13 +231,14 @@ impl TextureCompositeUniform {
             tint: nine_patch.tint,
             nine_patch_box_rect: [x, y, x + width, y + height],
             nine_patch_box_radii: clip.radii,
+            colors,
         }
     }
 
     fn padded(self) -> TextureCompositeDrawUniform {
         TextureCompositeDrawUniform {
             params: self,
-            _pad: [0.0; 40],
+            _pad: [0.0; 36],
         }
     }
 }
@@ -511,7 +524,7 @@ pub(crate) struct SampledTextureUploadTestSnapshot {
     pub(crate) generation: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) format: PixelFormat,
     pub(crate) alpha_mode: crate::view::sampled_texture::SampledTextureAlphaMode,
     pub(crate) pixels: std::sync::Arc<[u8]>,
     pub(crate) sampling: ImageSampling,
@@ -819,7 +832,11 @@ impl TextureCompositePass {
             mask_meta,
             mask_scale,
         );
-        let uniform = TextureCompositeUniform::new(&self.params, resolved.layer_origin);
+        let uniform = TextureCompositeUniform::new(
+            &self.params,
+            self.input.sampled_source.as_ref(),
+            resolved.layer_origin,
+        );
         let draw = ctx
             .viewport
             .push_texture_composite_draw(&resolved.vertices, uniform.padded())?;

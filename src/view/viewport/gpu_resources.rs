@@ -83,7 +83,7 @@ impl Viewport {
         &mut self,
         upload: &crate::view::sampled_texture::SampledTextureUpload,
     ) -> bool {
-        let Some(validated) = upload.validate_rgba8() else {
+        let Some(validated) = upload.validate() else {
             return false;
         };
         let Some(device) = self.gpu.device.as_ref() else {
@@ -121,7 +121,7 @@ impl Viewport {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: upload.format,
+                format: upload.format.texture_format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -137,7 +137,7 @@ impl Viewport {
                     format: upload.format,
                     alpha_mode: upload.alpha_mode,
                     generation: upload.generation,
-                    byte_size: width as u64 * height as u64 * 4,
+                    byte_size: u64::from(validated.bytes_per_row) * u64::from(height),
                     last_used_frame: frame_number,
                 },
             );
@@ -182,7 +182,7 @@ impl Viewport {
         &mut self,
         upload: &crate::view::sampled_texture::SampledTextureUpload,
     ) -> Option<wgpu::TextureView> {
-        let validated = upload.validate_rgba8()?;
+        let validated = upload.validate()?;
         let frame_number = self.frame.frame_number;
         let replaces_one_in_use = self
             .frame

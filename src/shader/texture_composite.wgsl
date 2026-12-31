@@ -20,7 +20,16 @@ struct CompositeParams {
     nine_patch_box_rect: vec4<f32>,
     // box top-left, top-right, bottom-right, bottom-left radii
     nine_patch_box_radii: vec4<f32>,
+    // whether the source is in Display P3, whether to keep the colors in sRGB
+    colors: vec4<f32>,
 }
+
+// `display_p3_to_srgb` has the same numbers.
+const P3_TO_SRGB = mat3x3<f32>(
+    1.2249402, -0.04205695, -0.01963755,
+    -0.2249402, 1.042057, -0.07863604,
+    0.0, 0.0, 1.0982736,
+);
 
 @group(0) @binding(3)
 var<uniform> composite: CompositeParams;
@@ -121,7 +130,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if composite.data.w > 0.5 {
         return nine_patch_fragment(in.position.xy);
     }
-    let color = textureSample(source_tex, tex_sampler, in.source_uv);
+    var color = textureSample(source_tex, tex_sampler, in.source_uv);
+    if composite.colors.x > 0.5 {
+        color = vec4<f32>(P3_TO_SRGB * color.rgb, color.a);
+    }
+    if composite.colors.y > 0.5 {
+        color = vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
+    }
     var factor = 1.0;
     if composite.data.x > 0.5 {
         factor = factor * textureSample(mask_tex, tex_sampler, in.mask_uv).a;

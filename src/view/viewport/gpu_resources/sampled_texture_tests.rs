@@ -96,10 +96,11 @@ fn upload(id: SampledTextureId, generation: u64) -> SampledTextureUpload {
         generation,
         width: 2,
         height: 2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: crate::view::PixelFormat::Srgb,
         alpha_mode: SampledTextureAlphaMode::Straight,
         pixels: Arc::from([255_u8; 16]),
         sampling: ImageSampling::Linear,
+        colors: Default::default(),
     }
 }
 

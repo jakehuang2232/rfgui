@@ -16,8 +16,8 @@ use crate::view::base_component::{
 };
 use crate::view::viewport::SemanticNode;
 use crate::view::{
-    BuildCtx, Element, ElementDescriptor, HostBuilder, Image, ImageSource, NodeArena, Text,
-    host_builder_node,
+    BuildCtx, Element, ElementDescriptor, HostBuilder, Image, ImageFit, ImageSampling, ImageSource,
+    NodeArena, PixelFormat, Text, host_builder_node,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -201,6 +201,40 @@ fn a_picture_waits_for_images() {
     });
     assert_eq!(pixel(&view.picture().unwrap(), 50, 25), RED);
     answer.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn pixels_of_display_p3_show_their_colors() {
+    // What P3 calls sRGB's own red, then half of the light of P3's own red.
+    let pixels: [[u8; 4]; 2] = [[234, 51, 35, 255], [188, 0, 0, 255]];
+    let source = ImageSource::Pixels {
+        width: 2,
+        height: 1,
+        pixels: pixels.as_flattened().into(),
+        format: PixelFormat::DisplayP3,
+    };
+    let mut view = open(move || {
+        rsx! {
+            <Image
+                source={source.clone()}
+                fit={ImageFit::Fill}
+                sampling={ImageSampling::Nearest}
+                style={{ width: Length::px(100.), height: Length::px(50.) }}
+            />
+        }
+    });
+    let picture = view.picture().unwrap();
+    let is_near = |x, color: [u8; 4]| {
+        let drawn = pixel(&picture, x, 25);
+        let mut parts = drawn.iter().zip(color);
+        assert!(
+            parts.all(|(a, b)| a.abs_diff(b) <= 1),
+            "{drawn:?} {color:?}"
+        );
+    };
+    is_near(25, RED);
+    is_near(75, [205, 0, 0, 255]);
 }
 
 thread_local! {

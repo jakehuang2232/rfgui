@@ -781,7 +781,7 @@ pub(super) struct SampledTextureEntry {
     pub(super) view: wgpu::TextureView,
     pub(super) width: u32,
     pub(super) height: u32,
-    pub(super) format: wgpu::TextureFormat,
+    pub(super) format: crate::view::PixelFormat,
     pub(super) alpha_mode: crate::view::sampled_texture::SampledTextureAlphaMode,
     pub(super) generation: u64,
     pub(super) byte_size: u64,

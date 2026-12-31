@@ -1,3 +1,5 @@
+#[cfg(feature = "image-codecs")]
+use crate::platform::image_decode::{KeptColors, decode};
 use crate::view::ImageSource;
 #[cfg(feature = "image-codecs")]
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
@@ -28,12 +30,12 @@ impl ImageData {
     }
 
     /// Reads a PNG, a JPEG or any other format that the `image` crate was
-    /// built with. Needs the `image-codecs` feature.
+    /// built with, and converts its colors to sRGB if it has a profile. Needs
+    /// the `image-codecs` feature.
     #[cfg(feature = "image-codecs")]
     pub fn decode(file: &[u8]) -> Option<Self> {
-        let image = image::load_from_memory(file).ok()?.into_rgba8();
-        let (width, height) = image.dimensions();
-        Self::new(width, height, image.into_raw())
+        let image = decode(file, None, KeptColors::Srgb).ok()?;
+        Self::new(image.width, image.height, image.pixels)
     }
 
     /// Needs the `image-codecs` feature.

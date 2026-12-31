@@ -1,6 +1,6 @@
 use crate::platform::assets::AssetPath;
-use crate::view::ImageSource;
 use crate::view::sampled_texture::{ImageAssetId, SampledTextureId};
+use crate::view::{ImageSource, PixelFormat};
 use rustc_hash::FxHashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +17,7 @@ pub struct ReadyImage {
     pub width: u32,
     pub height: u32,
     pub pixels: Arc<[u8]>,
+    pub format: PixelFormat,
     pub generation: u64,
 }
 
@@ -34,6 +35,7 @@ enum ImageState {
         width: u32,
         height: u32,
         pixels: Arc<[u8]>,
+        format: PixelFormat,
         generation: u64,
     },
     Error {
@@ -61,6 +63,7 @@ enum ImageSourceIdentity {
         width: u32,
         height: u32,
         pixels: Arc<[u8]>,
+        format: PixelFormat,
     },
 }
 
@@ -73,15 +76,18 @@ impl ImageSourceIdentity {
                     width: left_width,
                     height: left_height,
                     pixels: left_pixels,
+                    format: left_format,
                 },
                 Self::InlineRgba {
                     width: right_width,
                     height: right_height,
                     pixels: right_pixels,
+                    format: right_format,
                 },
             ) => {
                 left_width == right_width
                     && left_height == right_height
+                    && left_format == right_format
                     && Arc::ptr_eq(left_pixels, right_pixels)
             }
             _ => false,
@@ -291,20 +297,27 @@ fn acquire_source_entry(
     }
 }
 
+struct Pixels {
+    width: u32,
+    height: u32,
+    pixels: Arc<[u8]>,
+    format: PixelFormat,
+}
+
 #[cfg(feature = "image-codecs")]
-fn decode(source: &AssetPath, bytes: Vec<u8>) -> image::ImageResult<(u32, u32, Vec<u8>)> {
-    // Some formats (notably TGA) need an extension. Prefer a recognized
-    // byte signature for URLs and files with no reliable extension.
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    if let Ok(format) = image::ImageFormat::from_path(source.path()) {
-        reader.set_format(format);
-    }
-    let rgba = reader.with_guessed_format()?.decode()?.into_rgba8();
-    Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+fn decode(source: &AssetPath, bytes: Vec<u8>) -> image::ImageResult<Pixels> {
+    use crate::platform::image_decode::{KeptColors, decode};
+    let image = decode(&bytes, Some(source.path()), KeptColors::All)?;
+    Ok(Pixels {
+        width: image.width,
+        height: image.height,
+        pixels: image.pixels.into(),
+        format: image.format,
+    })
 }
 
 #[cfg(not(feature = "image-codecs"))]
-fn decode(_: &AssetPath, _: Vec<u8>) -> Result<(u32, u32, Vec<u8>), &'static str> {
+fn decode(_: &AssetPath, _: Vec<u8>) -> Result<Pixels, &'static str> {
     Err("rfgui was built without its `image-codecs` feature")
 }
 
@@ -317,10 +330,11 @@ fn finish_image(asset_id: ImageAssetId, source: &AssetPath, bytes: Result<Vec<u8
             ))
         })
     }) {
-        Ok((width, height, pixels)) => ImageState::Ready {
-            width,
-            height,
-            pixels: pixels.into(),
+        Ok(image) => ImageState::Ready {
+            width: image.width,
+            height: image.height,
+            pixels: image.pixels,
+            format: image.format,
             generation: next_generation(),
         },
         Err(message) => ImageState::Error { message },
@@ -365,34 +379,44 @@ pub fn acquire_image_resource(source: &ImageSource) -> ImageHandle {
             width,
             height,
             pixels,
-        } => {
-            let source_hash = rgba_key(*width, *height, pixels);
-            let source_identity = ImageSourceIdentity::InlineRgba {
-                width: *width,
-                height: *height,
-                pixels: pixels.clone(),
-            };
-            let tick = next_access_tick();
-            let mut registry = image_registry().lock().unwrap();
-            let (asset_id, _) = acquire_source_entry(
-                &mut registry,
-                source_hash,
-                source_identity,
-                || ImageState::Ready {
-                    // Preserve the public dimensions exactly. Zero extent
-                    // is malformed input and must fail PreparedImage upload
-                    // validation rather than becoming a synthetic 1x1.
-                    width: *width,
-                    height: *height,
-                    pixels: pixels.clone(),
-                    generation: next_generation(),
-                },
-                tick,
-            );
-            evict_image_entries_under_pressure(&mut registry);
-            ImageHandle { asset_id }
-        }
+        } => acquire_pixels(*width, *height, pixels, PixelFormat::Srgb),
+        ImageSource::Pixels {
+            width,
+            height,
+            pixels,
+            format,
+        } => acquire_pixels(*width, *height, pixels, *format),
     }
+}
+
+fn acquire_pixels(width: u32, height: u32, pixels: &Arc<[u8]>, format: PixelFormat) -> ImageHandle {
+    let source_hash = rgba_key(width, height, pixels);
+    let source_identity = ImageSourceIdentity::InlineRgba {
+        width,
+        height,
+        pixels: pixels.clone(),
+        format,
+    };
+    let tick = next_access_tick();
+    let mut registry = image_registry().lock().unwrap();
+    let (asset_id, _) = acquire_source_entry(
+        &mut registry,
+        source_hash,
+        source_identity,
+        || ImageState::Ready {
+            // Preserve the public dimensions exactly. Zero extent
+            // is malformed input and must fail PreparedImage upload
+            // validation rather than becoming a synthetic 1x1.
+            width,
+            height,
+            pixels: pixels.clone(),
+            format,
+            generation: next_generation(),
+        },
+        tick,
+    );
+    evict_image_entries_under_pressure(&mut registry);
+    ImageHandle { asset_id }
 }
 
 fn release_image_entry(asset_id: ImageAssetId) {
@@ -425,6 +449,7 @@ pub fn snapshot_image(asset_id: ImageAssetId) -> Option<ImageSnapshot> {
             width,
             height,
             pixels,
+            format,
             generation,
             ..
         } => Some(ImageSnapshot::Ready(ReadyImage {
@@ -432,6 +457,7 @@ pub fn snapshot_image(asset_id: ImageAssetId) -> Option<ImageSnapshot> {
             width: *width,
             height: *height,
             pixels: pixels.clone(),
+            format: *format,
             generation: *generation,
         })),
         ImageState::Error { message } => Some(ImageSnapshot::Error(message.clone())),
@@ -455,6 +481,7 @@ pub(crate) fn replace_ready_image_for_test(
         width,
         height,
         pixels,
+        format: PixelFormat::Srgb,
         generation,
     };
     entry.test_state_overridden = true;

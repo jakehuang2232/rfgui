@@ -264,6 +264,17 @@ static SRGB8_TO_LINEAR: Lazy<[f32; 256]> = Lazy::new(|| {
     t
 });
 
+/// From linear Display P3 to linear sRGB. What sRGB does not have gets parts
+/// below 0 or above 1.
+pub(crate) fn display_p3_to_srgb([r, g, b]: [f32; 3]) -> [f32; 3] {
+    // `texture_composite.wgsl` has the same numbers.
+    [
+        1.224_940_2 * r - 0.224_940_2 * g,
+        -0.042_056_95 * r + 1.042_057 * g,
+        -0.019_637_55 * r - 0.078_636_04 * g + 1.098_273_6 * b,
+    ]
+}
+
 pub fn srgb_to_linear(c: u8) -> f32 {
     SRGB8_TO_LINEAR[c as usize]
 }
