@@ -21,13 +21,19 @@ mod menu;
 mod native;
 mod open;
 mod platform;
+mod screen_request;
 mod screens;
 mod view;
 mod window;
 
+pub(crate) use clipboard::general as clipboard;
 pub use config::{TrafficLights, Vibrancy, WindowConfigMacOS};
 pub use host::{run, run_windows, run_with};
+pub(crate) use open::open;
 pub use platform::PlatformMacOS;
+pub(crate) use screen_request::ScreenRequest;
+pub(crate) use screens::under_pointer as screen_under_pointer;
+pub(crate) use view::{info, languages};
 
 #[cfg(test)]
 pub(crate) mod main_thread_tests;

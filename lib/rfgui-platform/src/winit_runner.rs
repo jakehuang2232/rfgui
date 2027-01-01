@@ -25,12 +25,18 @@ mod native;
 mod open;
 mod platform;
 mod pointer;
+mod screen_request;
 mod screens;
 mod settings;
 mod windows;
+pub(crate) use crate::system_clipboard::open as clipboard;
 pub use config::{WindowConfigUnix, X11WindowType};
 use native::{NativeWindow, Shared};
+pub(crate) use open::open;
 pub use platform::WinitPlatform;
+pub(crate) use screen_request::ScreenRequest;
+pub(crate) use screens::under_pointer as screen_under_pointer;
+pub(crate) use settings::{info, languages};
 pub use windows::WindowGroup;
 
 /// Run an `App` until the user closes the window.

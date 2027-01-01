@@ -35,6 +35,8 @@ mod system_clipboard;
 #[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
 pub mod winit_runner;
 
+mod system;
+
 #[cfg(target_arch = "wasm32")]
 pub mod web_backend;
 #[cfg(target_arch = "wasm32")]
@@ -83,6 +85,9 @@ mod winit_window;
 #[cfg(not(target_arch = "wasm32"))]
 pub use config::{DockWindow, RunConfig};
 pub use rfgui::app::AppConfig;
+pub use system::{
+    KeepScreenOn, clipboard, info, keep_screen_on, languages, open, screen_under_pointer,
+};
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::WindowConfigMacOS as NativeConfig;

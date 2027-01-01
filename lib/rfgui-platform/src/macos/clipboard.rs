@@ -175,6 +175,10 @@ impl PayloadOffer for Dragged {
     }
 }
 
+pub(crate) fn general() -> Box<dyn Clipboard> {
+    Box::new(PasteboardClipboard::general())
+}
+
 pub(super) struct PasteboardClipboard(Retained<NSPasteboard>);
 
 impl PasteboardClipboard {

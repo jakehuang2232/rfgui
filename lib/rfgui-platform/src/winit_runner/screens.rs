@@ -39,6 +39,11 @@ pub(super) fn plane_of(event_loop: &ActiveEventLoop) -> Plane {
     plane(&main_first(main, event_loop.available_monitors()))
 }
 
+/// winit needs a window to tell.
+pub(crate) fn under_pointer() -> Option<Screen> {
+    None
+}
+
 /// The last is the place in the list of the one that has the window.
 pub(super) fn read(window: &Window) -> (Plane, Vec<Screen>, Option<usize>) {
     let monitors = main_first(window.primary_monitor(), window.available_monitors());

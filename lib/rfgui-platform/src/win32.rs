@@ -22,6 +22,7 @@ mod open;
 mod platform;
 mod pointer;
 mod screen_colors;
+mod screen_request;
 mod screens;
 mod settings;
 #[cfg(test)]
@@ -29,6 +30,11 @@ mod tests;
 mod visuals;
 mod window;
 
+pub(crate) use crate::system_clipboard::open as clipboard;
 pub use config::{Backdrop, Corners, WindowConfigWindows};
 pub use host::{run, run_windows, run_with};
+pub(crate) use open::open;
 pub use platform::PlatformWindows;
+pub(crate) use screen_request::ScreenRequest;
+pub(crate) use screens::under_pointer as screen_under_pointer;
+pub(crate) use settings::{info, languages};

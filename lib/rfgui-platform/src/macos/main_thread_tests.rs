@@ -675,6 +675,9 @@ fn system_theme() {
         window.host().render();
     }
     app.setAppearance(None);
+    assert_eq!(window.view().info(), super::info());
+    let screen = super::screen_under_pointer().expect("a screen");
+    assert!(info.screens.contains(&screen));
 }
 
 /// The real path from a native event to the app. Each window keeps to itself.

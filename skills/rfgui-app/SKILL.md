@@ -135,7 +135,7 @@ Keep `build` this small and put hooks into components.
 | Something later, or again and again | `use_timeout(enabled, delay, \|\| ...)` fires once, `use_interval` repeats |
 | Set up and clean up | `use_mount(\|\| { ...; move \|\| cleanup })` |
 | Focus, scroll or select from a handler | `use_node_ref()`, see Events |
-| Light or dark, reduced motion | `use_platform()` |
+| Light or dark, reduced motion, the languages of the user | `use_platform()` |
 | Size of the window, for a narrow layout | `let (width, height) = use_viewport().size()` |
 | The screen the window is on, with its color profile | `use_viewport().screen()`, `None` if unknown |
 

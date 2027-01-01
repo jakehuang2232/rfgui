@@ -22,6 +22,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSLocale, NSNotFound, NSObject,
     NSObjectProtocol, NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
+    NSUserDefaults, ns_string,
 };
 use rfgui::app::{AppEvent, WindowTheme};
 use rfgui::host::{WindowHost, WindowInput};
@@ -578,18 +579,31 @@ define_class!(
 );
 
 /// The application follows the system, while a window may look different.
-fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
+fn is_dark(mtm: MainThreadMarker) -> bool {
     let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
-    let is_dark = NSApplication::sharedApplication(mtm)
+    NSApplication::sharedApplication(mtm)
         .effectiveAppearance()
         .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]))
-        .is_some_and(|name| &*name == dark);
+        .is_some_and(|name| &*name == dark)
+}
+
+/// Without a window. Like all that this calls, it must not touch
+/// `NSApplication`, as that turns a command line program into an app.
+pub(crate) fn info() -> PlatformInfo {
+    let style = ns_string!("AppleInterfaceStyle");
+    let style = NSUserDefaults::standardUserDefaults().stringForKey(style);
+    let is_dark = style.is_some_and(|style| &*style == ns_string!("Dark"));
+    system_info(MainThreadMarker::new(), is_dark)
+}
+
+/// AppKit tells of the screens on the main thread only.
+fn system_info(mtm: Option<MainThreadMarker>, is_dark: bool) -> PlatformInfo {
     let mut info = PlatformInfo::default();
     if is_dark {
         info.theme = WindowTheme::Dark;
     }
     info.opens_windows = true;
-    info.screens = screens::all(mtm).into();
+    info.screens = mtm.map(screens::all).unwrap_or_default().into();
     info.shows_menu_bar = true;
     let workspace = NSWorkspace::sharedWorkspace();
     info.reduce_motion = workspace.accessibilityDisplayShouldReduceMotion();
@@ -605,12 +619,13 @@ fn system_info(mtm: MainThreadMarker) -> PlatformInfo {
         .map(|part| (part * 255.).round() as u8);
         Color::rgb(red, green, blue)
     });
-    let languages = NSLocale::preferredLanguages();
-    info.languages = languages
-        .iter()
-        .map(|language| language.to_string())
-        .collect();
+    info.languages = languages().into();
     info
+}
+
+pub(crate) fn languages() -> Vec<String> {
+    let languages = NSLocale::preferredLanguages();
+    languages.iter().map(|tag| tag.to_string()).collect()
 }
 
 impl RfguiView {
@@ -627,7 +642,7 @@ impl RfguiView {
             keys_down: RefCell::default(),
             size: Cell::new((0, 0)),
             scale: Cell::new(1.),
-            info: RefCell::new(system_info(mtm)),
+            info: RefCell::new(system_info(Some(mtm), is_dark(mtm))),
             ime_allowed: Cell::new(false),
             ime_active: Cell::new(false),
             marked: RefCell::default(),
@@ -700,7 +715,8 @@ impl RfguiView {
 
     /// Ask the system again. The next frame passes on what changed.
     pub(super) fn update_info(&self) {
-        let info = system_info(self.mtm());
+        let mtm = self.mtm();
+        let info = system_info(Some(mtm), is_dark(mtm));
         if self.info() != info {
             self.ivars().info.replace(info);
             self.ivars().host.request_redraw();

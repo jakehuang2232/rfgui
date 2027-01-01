@@ -4,25 +4,25 @@ use objc2_foundation::{NSArray, NSString, NSURL};
 use rfgui::platform::OpenTarget;
 use std::path::Path;
 
-/// Hand something to the app the user chose for it.
-pub(super) fn open(target: &OpenTarget) {
+/// Hand something to the app the user chose for it. `false` if that failed.
+pub(crate) fn open(target: &OpenTarget) -> bool {
     let workspace = NSWorkspace::sharedWorkspace();
-    let opened = match target {
+    match target {
         OpenTarget::Url(url) => {
             let url = NSURL::URLWithString(&NSString::from_str(url));
             url.is_some_and(|url| workspace.openURL(&url))
         }
         OpenTarget::File(path) => workspace.openURL(&file_url(path)),
-        // This tells nothing about success.
         OpenTarget::Reveal(path) => {
+            if !path.exists() {
+                return false;
+            }
+            // This tells nothing about success.
             workspace
                 .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[file_url(path)]));
             true
         }
         _ => false,
-    };
-    if !opened {
-        eprintln!("[warn] macOS could not open {target:?}");
     }
 }
 

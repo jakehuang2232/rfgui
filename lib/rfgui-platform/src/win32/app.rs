@@ -384,12 +384,18 @@ fn create_receiver() -> windows_core::Result<HWND> {
     }
 }
 
+/// Have Windows tell the real size and scale of each screen. The manifest of
+/// the app may have chosen already.
+pub(super) fn know_scales() {
+    // SAFETY: it only has to come before the first window.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
 /// Run until every window has closed.
 pub(super) fn run(starts: Starts, exit: Exit) {
-    // SAFETY: neither needs more than to come before the first window. The
-    // manifest of the app may have chosen how to scale already.
+    know_scales();
+    // SAFETY: it only has to come before the first window.
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if let Err(error) = OleInitialize(None) {
             eprintln!("[warn] drag and drop needs a thread with single-threaded COM: {error}");
         }

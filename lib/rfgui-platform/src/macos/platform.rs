@@ -138,6 +138,8 @@ impl Platform for PlatformMacOS {
     }
 
     fn open(&mut self, target: OpenTarget) {
-        super::open::open(&target);
+        if !super::open::open(&target) {
+            eprintln!("[warn] macOS could not open {target:?}");
+        }
     }
 }

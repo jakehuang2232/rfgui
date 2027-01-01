@@ -1,7 +1,7 @@
 //! The screens, measured from the top as the engine does.
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSScreen, NSWindow};
+use objc2_app_kit::{NSEvent, NSScreen, NSWindow};
 use objc2_foundation::{NSIntersectionRect, NSRect, NSSize};
 use rfgui::platform::{ColorProfile, Screen};
 use rfgui::ui::Rect;
@@ -26,6 +26,16 @@ pub(super) fn index_of_window(window: &NSWindow, mtm: MainThreadMarker) -> Optio
     let shared = screens.iter().map(shared).enumerate();
     let most = shared.max_by(|(_, a), (_, b)| a.total_cmp(b));
     most.filter(|(_, area)| *area > 0.).map(|(index, _)| index)
+}
+
+/// Without a window, so this must not touch `NSApplication`.
+pub(crate) fn under_pointer() -> Option<Screen> {
+    let mtm = MainThreadMarker::new()?;
+    let pointer = NSEvent::mouseLocation();
+    let (x, y) = (pointer.x, primary_height(mtm)? - pointer.y);
+    let mut screens = all(mtm);
+    let under = (screens.iter()).position(|screen| screen.frame.contains(x as f32, y as f32));
+    (!screens.is_empty()).then(|| screens.swap_remove(under.unwrap_or(0)))
 }
 
 pub(super) fn all(mtm: MainThreadMarker) -> Vec<Screen> {

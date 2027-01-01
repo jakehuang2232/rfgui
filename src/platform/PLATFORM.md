@@ -155,6 +155,21 @@ An app can change both with `AppConfig::colors`.
 
 Languages are listed in the user's order of preference, in a form like `zh-TW`. Anything that cannot be read keeps its default value, which is `None` for the accent color.
 
+### Without a window
+
+`rfgui-platform` has functions for what needs no window. A program can call them before `run`, or without ever opening one.
+
+| Function | What it gives | Limits |
+| --- | --- | --- |
+| `languages()` | What `PlatformInfo::languages` has | |
+| `info()` | `PlatformInfo` as it is now | No screens on Linux and BSD, nor on macOS outside of the main thread. Linux and BSD wait for the settings portal, a second at most |
+| `screen_under_pointer()` | The one of `info().screens` that the pointer is on, or else the main one | `None` where `info()` has no screens |
+| `keep_screen_on()` | A `KeepScreenOn`. Until it is dropped, the screen stays on and the screen saver away | Browsers allow it only while the page shows. Linux and BSD need `gnome-session-inhibit` or `systemd-inhibit`, and a desktop that listens to it |
+| `clipboard()` | The `Clipboard` of the system | On Linux and BSD, what was written can be gone once the program ends |
+| `open(target)` | Whether the system took the `OpenTarget` | Refuses the same URLs as `ViewportControl::open`. Returns once the system has taken over |
+
+The implementation on macOS must not touch `NSApplication`, as that turns a command line program into an app.
+
 ### When requests run
 
 - `dispatch_app_*`, `dispatch_platform_contact`, `pointer_left_viewport`, `render_frame` and `app_on_shutdown` carry out the requests made during the call before they return.

@@ -120,6 +120,8 @@ impl Platform for PlatformWindows {
     }
 
     fn open(&mut self, target: OpenTarget) {
-        super::open::open(&target);
+        if !super::open::open(&target) {
+            eprintln!("[warn] Windows could not open {target:?}");
+        }
     }
 }

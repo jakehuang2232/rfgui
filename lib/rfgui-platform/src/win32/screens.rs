@@ -2,13 +2,14 @@
 use super::screen_colors;
 use crate::screen_plane::{Area, Plane};
 use rfgui::platform::Screen;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRIMARY};
 use windows_core::BOOL;
 
 /// What Windows calls a scale of 1.
@@ -79,6 +80,24 @@ fn all() -> Vec<HMONITOR> {
     let _ =
         unsafe { EnumDisplayMonitors(None, None, Some(collect), LPARAM((&raw mut list) as isize)) };
     list
+}
+
+/// Without a window.
+pub(crate) fn under_pointer() -> Option<Screen> {
+    super::app::know_scales();
+    let mut pointer = POINT::default();
+    // SAFETY: the pointer is valid for the first call. The second accepts any
+    // place, and falls back to the main screen.
+    let monitor = unsafe {
+        let _ = GetCursorPos(&mut pointer);
+        MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY)
+    };
+    let own = info(monitor).map(|info| name(&info));
+    let mut screens = read().1;
+    let under = screens
+        .iter()
+        .position(|screen| Some(&screen.name) == own.as_ref());
+    (!screens.is_empty()).then(|| screens.swap_remove(under.unwrap_or(0)))
 }
 
 pub(super) fn read() -> (Plane, Vec<Screen>) {

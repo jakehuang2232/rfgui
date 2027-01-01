@@ -3,7 +3,6 @@ use rfgui::app::WindowTheme;
 use rfgui::platform::PlatformInfo;
 use rfgui::style::Color;
 use std::ptr::null_mut;
-use std::sync::Arc;
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -23,7 +22,15 @@ pub(super) fn read() -> PlatformInfo {
         info.theme = WindowTheme::Dark;
     }
     info.accent_color = accent_color();
-    info.languages = languages();
+    info.languages = languages().into();
+    info
+}
+
+/// Without a window.
+pub(crate) fn info() -> PlatformInfo {
+    super::app::know_scales();
+    let mut info = read();
+    info.screens = super::screens::read().1.into();
     info
 }
 
@@ -77,7 +84,7 @@ fn accent_color() -> Option<Color> {
     Some(Color::rgb(red, green, blue))
 }
 
-fn languages() -> Arc<[String]> {
+pub(crate) fn languages() -> Vec<String> {
     let (mut count, mut length) = (0, 0);
     // SAFETY: the first call asks for the length of the buffer.
     let list = unsafe {

@@ -105,7 +105,15 @@ impl Platform for WinitPlatform {
     }
 
     fn open(&mut self, target: OpenTarget) {
-        super::open::open(&target);
+        // The commands may take a while, and someone has to wait for them.
+        let worker = std::thread::Builder::new().spawn(move || {
+            if !super::open::open(&target) {
+                eprintln!("[warn] could not open {target:?}");
+            }
+        });
+        if let Err(error) = worker {
+            eprintln!("[warn] could not start a thread: {error}");
+        }
     }
 
     fn show_file_dialog(&mut self, dialog: FileDialog, reply: FileDialogReply) {

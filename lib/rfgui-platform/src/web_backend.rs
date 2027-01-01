@@ -4,6 +4,7 @@ pub(crate) mod clipboard;
 pub(crate) mod drop;
 pub(crate) mod files;
 mod resources;
+mod screen_request;
 mod semantics;
 mod settings;
 pub(crate) mod text_field;
@@ -13,10 +14,12 @@ pub use resources::{browser_asset_loader, load_browser_fonts, load_web_font_from
 use rfgui::app::{App, AppConfig};
 use rfgui::platform::{
     Accessibility, AssetLoader, Clipboard, FileDialog, FileDialogReply, ImeCommand, OpenTarget,
-    Platform, PlatformInfo, WindowCommand,
+    Platform, PlatformInfo, Screen, WindowCommand,
 };
 use rfgui::style::Cursor;
 use rfgui::ui::{DefaultShortcut, DragPayload};
+pub(crate) use screen_request::ScreenRequest;
+pub(crate) use settings::{info, languages};
 use std::rc::Rc;
 use std::sync::Arc;
 use web_sys::HtmlCanvasElement;
@@ -64,6 +67,32 @@ pub fn cursor_to_css_name(cursor: Cursor) -> &'static str {
         Cursor::AllResize => "move",
         _ => "default",
     }
+}
+
+/// Browsers do not tell.
+pub(crate) fn screen_under_pointer() -> Option<Screen> {
+    None
+}
+
+pub(crate) fn clipboard() -> Box<dyn Clipboard> {
+    Box::new(clipboard::WebClipboard::default())
+}
+
+/// A page only opens URLs. Browsers do not tell whether they allowed it.
+pub(crate) fn open(target: &OpenTarget) -> bool {
+    let OpenTarget::Url(url) = target else {
+        return false;
+    };
+    let scheme = url.split(':').next().unwrap_or_default();
+    let is_page = ["http", "https"]
+        .iter()
+        .any(|page| scheme.eq_ignore_ascii_case(page));
+    // Anything else, such as mail, starts another app and leaves the page.
+    let place = if is_page { "_blank" } else { "_self" };
+    web_sys::window().is_some_and(|window| {
+        let opened = window.open_with_url_and_target_and_features(url, place, "noopener");
+        opened.is_ok()
+    })
 }
 
 /// What a canvas does for its viewport.
@@ -226,18 +255,8 @@ impl Platform for PlatformWeb {
     }
 
     fn open(&mut self, target: OpenTarget) {
-        let OpenTarget::Url(url) = &target else {
+        if !open(&target) {
             web_sys::console::warn_1(&format!("a page cannot open {target:?}").into());
-            return;
-        };
-        let scheme = url.split(':').next().unwrap_or_default();
-        let is_page = ["http", "https"]
-            .iter()
-            .any(|page| scheme.eq_ignore_ascii_case(page));
-        // Anything else, such as mail, starts another app and leaves the page.
-        let place = if is_page { "_blank" } else { "_self" };
-        if let Some(window) = web_sys::window() {
-            let _ = window.open_with_url_and_target_and_features(url, place, "noopener");
         }
     }
 

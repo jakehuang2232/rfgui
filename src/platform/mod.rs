@@ -372,7 +372,9 @@ pub enum OpenTarget {
 }
 
 impl OpenTarget {
-    pub(crate) fn is_allowed(&self) -> bool {
+    /// `false` for a URL that may do harm, see [`Self::Url`]. A viewport has
+    /// checked this before its platform gets the target.
+    pub fn is_allowed(&self) -> bool {
         let Self::Url(url) = self else { return true };
         let Some((scheme, _)) = url.split_once(':') else {
             return false;

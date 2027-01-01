@@ -1,31 +1,19 @@
 //! Hands something to the app the user chose for it.
 use rfgui::platform::OpenTarget;
+use std::path::Path;
 
-pub(super) fn open(target: &OpenTarget) {
-    let target = target.clone();
-    // The commands may take a while, and someone has to wait for them.
-    let worker = std::thread::Builder::new().spawn(move || {
-        let opened = match &target {
-            OpenTarget::Url(url) => xdg_open(url.as_ref()),
-            OpenTarget::File(path) => {
-                let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-                xdg_open(path.as_ref())
-            }
-            OpenTarget::Reveal(path) => {
-                let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-                show_in_file_manager(&path)
-                    || path
-                        .parent()
-                        .is_some_and(|parent| xdg_open(parent.as_ref()))
-            }
-            _ => false,
-        };
-        if !opened {
-            eprintln!("[warn] could not open {target:?}");
+/// Waits for the commands that do it. `false` if that failed.
+pub(crate) fn open(target: &OpenTarget) -> bool {
+    let full = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    match target {
+        OpenTarget::Url(url) => xdg_open(url.as_ref()),
+        OpenTarget::File(path) => xdg_open(full(path).as_ref()),
+        OpenTarget::Reveal(path) => {
+            let path = full(path);
+            show_in_file_manager(&path)
+                || (path.parent()).is_some_and(|parent| xdg_open(parent.as_ref()))
         }
-    });
-    if let Err(error) = worker {
-        eprintln!("[warn] could not start a thread: {error}");
+        _ => false,
     }
 }
 
@@ -43,7 +31,7 @@ fn xdg_open(what: &std::ffi::OsStr) -> bool {
 }
 
 /// The interface that file managers share. Not every desktop has it.
-fn show_in_file_manager(path: &std::path::Path) -> bool {
+fn show_in_file_manager(path: &Path) -> bool {
     use std::fmt::Write;
     use std::os::unix::ffi::OsStrExt;
     let mut item = String::from("array:string:file://");

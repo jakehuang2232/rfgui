@@ -7,6 +7,7 @@ use super::drop::DropTarget;
 use super::ime::Ime;
 use super::keyboard::Keyboard;
 use super::pointer::Pointer;
+use super::screen_request;
 use super::screens::{self, BASE_DPI, area};
 use super::settings;
 use super::visuals::Visuals;
@@ -1082,7 +1083,8 @@ impl NativeWindow {
             WM_NCLBUTTONDOWN => return Some(self.frame_pressed(wparam, lparam)),
             // The low bits are for Windows itself.
             WM_SYSCOMMAND => match wparam.0 as u32 & 0xfff0 {
-                SC_SCREENSAVE | SC_MONITORPOWER if self.is_fullscreen() => {}
+                SC_SCREENSAVE | SC_MONITORPOWER
+                    if self.is_fullscreen() || screen_request::is_active() => {}
                 _ => {
                     app::enter_modal();
                     return None;
