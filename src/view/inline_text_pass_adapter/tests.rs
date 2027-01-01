@@ -9,7 +9,6 @@ use crate::view::render_pass::text_pass::{
     text_raster_key_for_raster_input,
 };
 use rustc_hash::FxHashMap;
-use swash::scale::ScaleContext as SwashScaleContext;
 
 fn first_ifc_glyph() -> (InlineIfcTextPassPaintInput, InlineIfcTextPassGlyphInput) {
     let input = InlineIfcInput::new(vec![InlineIfcItem::TextSpan {
@@ -140,11 +139,11 @@ fn bridge_payload_converts_all_ifc_glyphs() {
 fn bridged_raster_input_uses_existing_text_pass_raster_helper() {
     let (paint_input, glyph) = first_ifc_glyph();
     let raster = inline_ifc_glyph_to_text_pass_raster_input(&paint_input, &glyph);
-    let mut scale_context = SwashScaleContext::new();
+    let mut glyph_imager = GlyphImager::default();
     let mut raster_cache = FxHashMap::<TextRasterKey, CachedRasterImage>::default();
 
     let image =
-        rasterize_text_pass_glyph_input(&mut scale_context, &mut raster_cache, 101, &raster, 1.0)
+        rasterize_text_pass_glyph_input(&mut glyph_imager, &mut raster_cache, 101, &raster, 1.0)
             .expect("bridged IFC glyph should rasterize through the existing TextPass helper");
 
     assert!(!image.data.is_empty());
@@ -277,13 +276,13 @@ fn ifc_snapshot_bridge_smoke_rasterizes_first_glyph_without_inline_boxes() {
     assert_eq!(first_bridged.paint.opacity, 0.75);
     assert_eq!(first_bridged.paint.fragment_index, 9);
 
-    let mut scale_context = SwashScaleContext::new();
+    let mut glyph_imager = GlyphImager::default();
     let mut raster_cache = FxHashMap::<TextRasterKey, CachedRasterImage>::default();
     let (rasterized, raster_data_len) = rasterize_first_bridged_glyph_for_test(
         &paint_input,
         0.75,
         9,
-        &mut scale_context,
+        &mut glyph_imager,
         &mut raster_cache,
     )
     .expect("bridged IFC glyph should rasterize through TextPass helper");
@@ -440,7 +439,7 @@ fn bridge_package_glyphs_rasterize_through_existing_path_and_share_cache() {
         style: Some(parity_style()),
     }]);
     let package = build_inline_text_pass_bridge_package_for_test(&paint_input, 1.0, 8);
-    let mut scale_context = SwashScaleContext::new();
+    let mut glyph_imager = GlyphImager::default();
     let mut raster_cache = FxHashMap::<TextRasterKey, CachedRasterImage>::default();
     let scale_factor = 1.0;
     let mut expected_keys = Vec::new();
@@ -450,7 +449,7 @@ fn bridge_package_glyphs_rasterize_through_existing_path_and_share_cache() {
             .expect("packaged glyph should produce a raster key");
         expected_keys.push(key);
         let image = rasterize_text_pass_glyph_input(
-            &mut scale_context,
+            &mut glyph_imager,
             &mut raster_cache,
             301,
             &glyph.raster,

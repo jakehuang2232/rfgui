@@ -9,11 +9,11 @@ use crate::view::render_pass::text_pass::{
 use crate::view::render_pass::text_pass::{TextRasterKey, text_raster_key_for_raster_input};
 
 #[cfg(test)]
-use crate::view::render_pass::text_pass::{CachedRasterImage, rasterize_text_pass_glyph_input};
+use crate::view::render_pass::text_pass::{
+    CachedRasterImage, GlyphImager, rasterize_text_pass_glyph_input,
+};
 #[cfg(test)]
 use rustc_hash::FxHashMap;
-#[cfg(test)]
-use swash::scale::ScaleContext as SwashScaleContext;
 
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
@@ -290,7 +290,7 @@ pub(crate) fn rasterize_first_bridged_glyph_for_test(
     input: &InlineIfcTextPassPaintInput,
     opacity: f32,
     fragment_index: u32,
-    scale_context: &mut SwashScaleContext,
+    glyph_imager: &mut GlyphImager,
     raster_cache: &mut FxHashMap<TextRasterKey, CachedRasterImage>,
 ) -> Option<(InlineTextPassBridgeGlyph, usize)> {
     let bridge = InlineTextPassBridgeInput::from_ifc_paint_input(input, opacity, fragment_index);
@@ -298,8 +298,7 @@ pub(crate) fn rasterize_first_bridged_glyph_for_test(
         .glyphs
         .into_iter()
         .find(|glyph| glyph.raster.font_data.is_some())?;
-    let image =
-        rasterize_text_pass_glyph_input(scale_context, raster_cache, 1, &glyph.raster, 1.0)?;
+    let image = rasterize_text_pass_glyph_input(glyph_imager, raster_cache, 1, &glyph.raster, 1.0)?;
     Some((glyph, image.data.len()))
 }
 

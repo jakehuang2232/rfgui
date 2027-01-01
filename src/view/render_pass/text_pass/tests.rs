@@ -104,11 +104,11 @@ fn raster_input_uses_existing_rasterize_path() {
     let scale_factor = 1.0;
     let key = text_raster_key_for_raster_input(&input, scale_factor)
         .expect("neutral input should produce a raster key");
-    let mut scale_context = SwashScaleContext::new();
+    let mut glyph_imager = GlyphImager::default();
     let mut raster_cache = FxHashMap::default();
 
     let image = rasterize_text_pass_glyph_input(
-        &mut scale_context,
+        &mut glyph_imager,
         &mut raster_cache,
         42,
         &input,
@@ -280,4 +280,11 @@ fn prepared_input_cache_releases_dead_and_idle_weak_identities() {
     drop(params);
     resources.begin_frame();
     assert!(resources.input_cache.is_empty());
+}
+
+#[test]
+fn edges_are_corrected_only_where_pixels_are_large() {
+    let corrects = |scale| TextDrawUniform::new([100.0, 100.0], 0, scale).corrects_edges;
+    assert_eq!([1.0, 1.5, 2.0, 3.0].map(corrects), [1, 1, 0, 0]);
+    assert!(!hints_glyphs(2.0));
 }

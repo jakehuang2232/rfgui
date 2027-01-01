@@ -82,6 +82,7 @@ slotmap = "1.0"
 smallvec = "1.15"
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
 swash = "0.2.7"
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 pollster = "1"

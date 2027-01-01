@@ -8,15 +8,12 @@ use crate::view::viewport::Viewport;
 use parley::FontData as ParleyFontData;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use swash::FontRef as SwashFontRef;
 use swash::scale::image::{Content as SwashRasterContent, Image as SwashRasterImage};
-use swash::scale::{
-    Render as SwashRender, ScaleContext as SwashScaleContext, Source, StrikeWith as SwashStrikeWith,
-};
-use swash::zeno::{
-    Angle as SwashAngle, Format as SwashFormat, Transform as SwashTransform, Vector as SwashVector,
-};
 use wgpu::util::DeviceExt;
+
+mod glyph_image;
+pub(crate) use glyph_image::GlyphImager;
+use glyph_image::GlyphOutline;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextPassPreparedParams {
@@ -362,17 +359,34 @@ pub(crate) struct TextDrawUniform {
     /// The fragment, in the frame's fragment storage, that the glyphs number
     /// theirs from.
     fragment_base: u32,
-    _pad: [u32; 61],
+    /// 1 to correct how dark the edges of glyphs are, 0 to leave them.
+    corrects_edges: u32,
+    _pad: [u32; 60],
 }
 
 impl TextDrawUniform {
-    pub(crate) fn new(screen_size: [f32; 2], fragment_base: u32) -> Self {
+    pub(crate) fn new(screen_size: [f32; 2], fragment_base: u32, scale_factor: f32) -> Self {
         Self {
             screen_size,
             fragment_base,
-            _pad: [0; 61],
+            corrects_edges: u32::from(has_large_pixels(scale_factor)),
+            _pad: [0; 60],
         }
     }
+}
+
+/// Whether the pixels of a screen are large enough to see how the edge of a
+/// glyph falls on them. With twice the pixels, text is sharp as it is.
+fn has_large_pixels(scale_factor: f32) -> bool {
+    scale_factor < 2.0
+}
+
+/// Whether glyphs are fitted to the pixel grid, so that a horizontal stroke
+/// fills rows of pixels instead of parts of them. It moves outlines up and
+/// down only, and advances stay as they are. Apple's systems do not do it on
+/// any screen.
+fn hints_glyphs(scale_factor: f32) -> bool {
+    !cfg!(target_vendor = "apple") && has_large_pixels(scale_factor)
 }
 
 /// Bytes of [`TextDrawUniform`] the shader reads.
@@ -592,7 +606,7 @@ struct TextResources {
     /// allocation cannot be edited or reused while its weak identity survives.
     input_cache: FxHashMap<usize, CachedTextInput>,
     frame_epoch: u64,
-    scale_context: SwashScaleContext,
+    glyph_imager: GlyphImager,
 }
 
 struct CachedTextGlyphs {
@@ -722,7 +736,7 @@ impl PreparedTexts {
                 }
                 PreparedGlyphs::Own(glyphs) => (first_fragment, DrawnGlyphs::Own(glyphs)),
             };
-            let uniform = TextDrawUniform::new(self.screen_size, fragment_base);
+            let uniform = TextDrawUniform::new(self.screen_size, fragment_base, scale_factor);
             let Some(uniform_offset) = viewport.push_text_draw(uniform) else {
                 return false;
             };
@@ -938,7 +952,7 @@ impl PendingGlyphInstance {
 }
 
 fn collect_prepared_staging_glyphs(
-    scale_context: &mut SwashScaleContext,
+    glyph_imager: &mut GlyphImager,
     raster_cache: &mut FxHashMap<TextRasterKey, CachedRasterImage>,
     frame_epoch: u64,
     input: &TextPassPreparedStagingInput,
@@ -952,7 +966,7 @@ fn collect_prepared_staging_glyphs(
     }
     for glyph in input.glyphs.iter() {
         let Some(image) = rasterize_text_pass_glyph_input(
-            scale_context,
+            glyph_imager,
             raster_cache,
             frame_epoch,
             &glyph.raster,
@@ -1000,7 +1014,7 @@ pub(crate) fn build_text_pass_prepared_staging_probe(
     let glyphs = with_text_resources(0, |resources| {
         let frame_epoch = resources.frame_epoch;
         let TextResources {
-            scale_context,
+            glyph_imager,
             raster_cache,
             ..
         } = &mut *resources;
@@ -1010,7 +1024,7 @@ pub(crate) fn build_text_pass_prepared_staging_probe(
             .enumerate()
             .filter_map(|(glyph_index, glyph)| {
                 let image = rasterize_text_pass_glyph_input(
-                    scale_context,
+                    glyph_imager,
                     raster_cache,
                     frame_epoch,
                     &glyph.raster,
@@ -1073,7 +1087,7 @@ fn text_render_snap(value: f32) -> f32 {
 }
 
 pub(crate) fn rasterize_text_pass_glyph_input(
-    scale_context: &mut SwashScaleContext,
+    glyph_imager: &mut GlyphImager,
     raster_cache: &mut FxHashMap<TextRasterKey, CachedRasterImage>,
     frame_epoch: u64,
     glyph: &TextPassRasterGlyphInput,
@@ -1086,38 +1100,15 @@ pub(crate) fn rasterize_text_pass_glyph_input(
         return Some(entry.image.clone());
     }
 
-    let font_ref = swash_font_ref(font_data)?;
-    let mut scaler = scale_context
-        .builder(font_ref)
-        .size((glyph.font_size * scale_factor).max(1.0))
-        .hint(false)
-        .normalized_coords(
-            glyph
-                .normalized_coords
-                .iter()
-                .flat_map(|coords| coords.iter()),
-        )
-        .build();
-    let sources = [
-        Source::ColorBitmap(SwashStrikeWith::BestFit),
-        Source::ColorOutline(0),
-        Source::Bitmap(SwashStrikeWith::BestFit),
-        Source::Outline,
-    ];
-    let mut image = SwashRasterImage::new();
-    let rendered = SwashRender::new(&sources)
-        .format(SwashFormat::Alpha)
-        .offset(SwashVector::new(0.0, 0.0))
-        .transform((glyph.skew != 0).then(|| {
-            SwashTransform::skew(
-                SwashAngle::from_degrees(f32::from(glyph.skew)),
-                SwashAngle::ZERO,
-            )
-        }))
-        .render_into(&mut scaler, glyph.glyph_id as u16, &mut image);
-    if !rendered {
-        return None;
-    }
+    let coords = glyph.normalized_coords.as_ref();
+    let image = glyph_imager.draw(&GlyphOutline {
+        font: font_data,
+        glyph_id: glyph.glyph_id,
+        size: (glyph.font_size * scale_factor).max(1.0),
+        coords: coords.map_or(&[], |coords| coords.as_slice()),
+        skew: glyph.skew,
+        hints: hints_glyphs(scale_factor),
+    })?;
     let image = std::sync::Arc::new(image);
     raster_cache.insert(
         key,
@@ -1168,8 +1159,8 @@ fn text_raster_key_from_parts(
     }
 }
 
-fn swash_font_ref(font_data: &ParleyFontData) -> Option<SwashFontRef<'_>> {
-    SwashFontRef::from_index(font_data.data.data(), font_data.index as usize)
+fn swash_font_ref(font_data: &ParleyFontData) -> Option<swash::FontRef<'_>> {
+    swash::FontRef::from_index(font_data.data.data(), font_data.index as usize)
 }
 
 fn build_prepared_glyphs(
@@ -1473,7 +1464,7 @@ impl TextResources {
             return Some(entry.glyphs.clone());
         }
         let pending = collect_prepared_staging_glyphs(
-            &mut self.scale_context,
+            &mut self.glyph_imager,
             &mut self.raster_cache,
             self.frame_epoch,
             &params.staging_input,
@@ -1625,7 +1616,7 @@ impl TextResources {
         for (_, atlas) in self.persistent_atlases.drain() {
             atlas.texture.destroy();
         }
-        self.scale_context = SwashScaleContext::new();
+        self.glyph_imager = GlyphImager::default();
     }
 }
 

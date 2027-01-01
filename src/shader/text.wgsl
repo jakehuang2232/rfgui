@@ -3,6 +3,7 @@
 struct DrawUniform {
     screen_size: vec2<f32>,
     fragment_base: u32,
+    corrects_edges: u32,
 }
 
 struct FragmentUniform {
@@ -18,6 +19,11 @@ struct FragmentUniform {
 // out a few ulps below it. Snapping that far below a boundary up to it keeps
 // such glyphs on one pixel. Wide enough for f32 noise up to about 2^16 px.
 const TEXT_SNAP_TOLERANCE: f32 = 1.0 / 64.0;
+
+// Light mixes evenly where a glyph covers part of a pixel, which the eye sees
+// as too light: dark text looks thin and gray, and light text bold. This much
+// more or less coverage makes up for it, for black on white and white on black.
+const EDGE_CORRECTION: f32 = 1.14;
 
 @group(0) @binding(0)
 var<uniform> draw: DrawUniform;
@@ -49,6 +55,14 @@ struct VsOut {
     @location(3) pixel: vec2<f32>,
     @location(4) clip_min: vec2<f32>,
     @location(5) clip_max: vec2<f32>,
+    @location(6) @interpolate(flat) edge_correction: f32,
+}
+
+// What is behind a text is not known here. It is taken to be as light as the
+// text is dark, so a medium gray stays as it is.
+fn edge_correction(color: vec3<f32>) -> f32 {
+    let light = clamp(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    return EDGE_CORRECTION * (1.0 - 2.0 * pow(light, 1.0 / 2.2));
 }
 
 @vertex
@@ -80,6 +94,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, glyph: GlyphInstance) -> Vs
     out.pixel = pixel;
     out.clip_min = fragment.clip_min;
     out.clip_max = fragment.clip_max;
+    out.edge_correction = select(0.0, edge_correction(out.color.rgb), draw.corrects_edges != 0u);
     return out;
 }
 
@@ -89,7 +104,8 @@ fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
        in.pixel.x > in.clip_max.x || in.pixel.y > in.clip_max.y {
         discard;
     }
-    let coverage = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    let drawn = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    let coverage = clamp(drawn + in.edge_correction * drawn * (1.0 - drawn), 0.0, 1.0);
     let out_alpha = coverage * in.opacity * in.color.a;
     return vec4<f32>(in.color.rgb * out_alpha, out_alpha);
 }
