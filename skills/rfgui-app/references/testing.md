@@ -185,6 +185,7 @@ fn main() {
 - A press on a control that is disabled is refused, and `act` fails.
 - `bounds` are in logical pixels from the top left of the window. `press` reaches a button wherever it is. `click` also notices if something covers it.
 - Results of `ui_channel` arrive with a later `render_frame`. Render in a loop with a short sleep and a deadline until the text is there.
+- To pick an item of the menu bar, pass its place in `view.menu_bar().items()` to `view.dispatch_app_menu`. `menu_item_enabled` tells whether it is gray. `MenuBar` shows from the second `render_frame` on.
 - `Viewport::new()` has no file dialogs. Test the function that does the work by itself. To test the way there as well, write a `Platform` whose `show_file_dialog` keeps the reply, and pass it to `Viewport::with_platform`; `src/platform/PLATFORM.md` has a minimal one. `RecordingPlatform` and the feature `renderer-test-support` are for the tests of RFGUI itself.
 
 ## Time

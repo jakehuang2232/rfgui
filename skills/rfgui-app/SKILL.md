@@ -26,7 +26,8 @@ cargo metadata --format-version 1 | grep -oE '"manifest_path":"[^"]*rfgui[^"]*"'
 | Events and their methods | `src/ui/event.rs` |
 | Props, children, keys, skipping renders | `guides/components.md` |
 | Focus, shortcuts, gestures, accessibility, undo | `src/view/viewport/*.md` |
-| Windows, menus, dialogs, clipboard, drag and drop, Cargo features | `src/platform/PLATFORM.md`, `guides/embedding.md` |
+| Menus, file dialogs, the clipboard, drag and drop, links, more windows, and what each system can do | `skills/rfgui-app/references/platform.md` |
+| The details of each system, a smaller build, RFGUI in a window of your own | `src/platform/PLATFORM.md`, `guides/embedding.md` |
 | A layout or a drawing that the built-in elements cannot do | `guides/custom-layouts.md`, `guides/custom-retained-components.md` |
 | What a new version breaks | `changelogs/` |
 

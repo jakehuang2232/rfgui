@@ -18,6 +18,8 @@ mod agent_guide {
     mod skill {}
     #[doc = include_str!("../../skills/rfgui-app/references/components.md")]
     mod components {}
+    #[doc = include_str!("../../skills/rfgui-app/references/platform.md")]
+    mod platform {}
     #[doc = include_str!("../../skills/rfgui-app/references/style.md")]
     mod style {}
     #[doc = include_str!("../../skills/rfgui-app/references/testing.md")]
