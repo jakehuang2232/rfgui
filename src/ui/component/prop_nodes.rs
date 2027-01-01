@@ -5,17 +5,18 @@
 //! `<Svg>` hold is there only while that slot shows, so an `error` component
 //! does not run for a picture that loads.
 use super::unwrap_components;
+use crate::ui::place::Place;
 use crate::ui::state::{render_prop, render_prop_host};
 use crate::ui::{PropValue, RsxElementNode, RsxNode, SharedPropValue, use_state};
 use crate::view::base_component::{RESOURCE_SLOTS_PROP, ResourceSlots, SlotSource};
 use std::rc::Rc;
 
-pub(super) fn unwrap(element: &mut RsxElementNode) {
+pub(super) fn unwrap(element: &mut RsxElementNode, place: Place) {
     let deferred = |value: &PropValue| matches!(value, PropValue::Node(node) if node.is_deferred());
     if !element.props.iter().any(|(_, value)| deferred(value)) {
         return;
     }
-    render_prop_host(|| {
+    render_prop_host(place, || {
         let slots = SlotSource::of(element).map(|source| {
             let slots = use_state(|| Rc::new(ResourceSlots::new(source.clone()))).get();
             slots.follow(source);

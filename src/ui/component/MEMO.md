@@ -8,7 +8,7 @@ Regular `#[component]` components now use the memo cache from C through `unwrap_
 - Generic fields follow the bounds declared on the function. `T: PartialEq` can be compared. With only `T: Clone`, the component renders again to be safe. There is no extra specialization, even if the concrete type of one call has `PartialEq`.
 - `impl RsxTag` form: the whole `StrictProps` is compared. Only a type with `PartialEq` can hit the cache. Otherwise the component renders again to be safe.
 - The existing callback identity comparison of `Handler` detects a replaced handler. An `Rc<dyn Fn...>` that does not implement equality is never mistaken for the same callback.
-- Children are a separate input. They allow reuse only if their number is the same and each child either shares its original node or is an equal text node. A newly built tree of children is not compared recursively for the sake of the memo.
+- Children are a separate input. They allow reuse only if their number is the same and each child either shares its original node, is a copy of it that `rsx!` made to note where it has it, or is an equal text node. A newly built tree of children is not compared recursively for the sake of the memo.
 - Equality of Binding and State props still compares the identity of the target and of the snapshot. Even if an old handle is passed in, C still tracks the target that the render reads.
 
 A parent creates new closures each time it renders, and a `Binding` or `State` carries a new snapshot, so passing one to a child renders the child again. The app decides whether to keep it stable: outside loops, keep the same one with `use_callback(deps, …)` or `use_memo(deps, …)`, and let the child pass its own id back.

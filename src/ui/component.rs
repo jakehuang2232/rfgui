@@ -5,6 +5,7 @@
 use std::any::TypeId;
 use std::ptr::NonNull;
 
+use crate::ui::place::{Place, Siblings};
 use crate::ui::{
     GlobalKey, RsxErrorBoundaryNode, RsxKey, RsxNode, RsxNodeIdentity, RsxTagDescriptor,
     build_scope, register_global_key, with_component_key,
@@ -552,11 +553,14 @@ impl IntoRsxChildren for Option<RsxNode> {
     }
 }
 
-pub fn append_rsx_child_node<T>(children: &mut Vec<RsxNode>, value: T)
+/// Appends what an expression in `rsx!` has for the child number `index`.
+#[doc(hidden)]
+pub fn append_rsx_child_node<T>(children: &mut Vec<RsxNode>, index: usize, value: T)
 where
     T: IntoRsxChildren,
 {
-    children.extend(value.into_rsx_children());
+    let nodes = value.into_rsx_children().into_iter();
+    children.extend(nodes.map(|node| node.__at(index)));
 }
 
 // ---------- Type-erased component dispatch ----------
@@ -567,8 +571,8 @@ where
 // safe entries: nothing outside this module ever handles an erased pointer.
 //
 // Erasure happens in `create_element`, the only place a node is built. It
-// boxes the props together with their typed table in a `PropsCell<P>` and
-// pairs the box with `ErasedOps::of::<P>()`, the casts monomorphized for the
+// puts the props together with their typed table in an `Rc<PropsCell<P>>` and
+// pairs it with `ErasedOps::of::<P>()`, the casts monomorphized for the
 // same `P`. The node's fields that carry this pairing are private, so the
 // casts below can rely on it.
 
@@ -595,12 +599,14 @@ struct PropsCell<P: 'static> {
 /// Casts from a node's erased pointer back to its `PropsCell<P>`.
 ///
 /// Each entry requires that every pointer passed to it came from
-/// `Box::into_raw(Box<PropsCell<P>>)` for the `P` the table was built for,
+/// `Rc::into_raw(Rc<PropsCell<P>>)` for the `P` the table was built for,
 /// and that the cell is still alive. Only `create_element` builds a node, and
-/// it pairs the cell with `ErasedOps::of::<P>()` for the same `P`.
+/// it pairs the cell with `ErasedOps::of::<P>()` for the same `P`. A clone of
+/// a node shares its cell and has a count of its own.
 struct ErasedOps {
     render: unsafe fn(NonNull<()>, Vec<RsxNode>) -> RsxNode,
     props_eq: unsafe fn(NonNull<()>, NonNull<()>) -> bool,
+    retain: unsafe fn(NonNull<()>),
     drop: unsafe fn(NonNull<()>),
 }
 
@@ -610,6 +616,7 @@ impl<P: 'static> ErasedOpsFor<P> {
     const OPS: &'static ErasedOps = &ErasedOps {
         render: erased_render::<P>,
         props_eq: erased_props_eq::<P>,
+        retain: erased_retain::<P>,
         drop: erased_drop::<P>,
     };
 }
@@ -636,18 +643,24 @@ unsafe fn erased_props_eq<P: 'static>(a: NonNull<()>, b: NonNull<()>) -> bool {
 }
 
 /// # Safety
-/// See [`ErasedOps`]; the cell must not be used afterwards.
-unsafe fn erased_drop<P: 'static>(cell: NonNull<()>) {
-    drop(unsafe { Box::from_raw(cell.cast::<PropsCell<P>>().as_ptr()) });
+/// See [`ErasedOps`]; an `erased_drop` has to follow for it.
+unsafe fn erased_retain<P: 'static>(cell: NonNull<()>) {
+    unsafe { std::rc::Rc::increment_strong_count(cell.cast::<PropsCell<P>>().as_ptr()) };
 }
 
-/// Deferred component description. Carries type-erased boxed props; the
+/// # Safety
+/// See [`ErasedOps`]; the caller's count of the cell ends here.
+unsafe fn erased_drop<P: 'static>(cell: NonNull<()>) {
+    drop(unsafe { std::rc::Rc::from_raw(cell.cast::<PropsCell<P>>().as_ptr()) });
+}
+
+/// Deferred component description. Carries type-erased props; the
 /// concrete props type is recovered only inside this module. `children` is
 /// always `Vec<RsxNode>` — typed children is not supported (see design memo).
 ///
 /// Wrapped in `Rc<ComponentNodeInner>` as the `RsxNode::Component` variant.
-/// Built only by [`create_element`]; owns the boxed props and drops them on
-/// `Drop`.
+/// Built only by [`create_element`]; clones share the props, which drop with
+/// the last of them.
 pub struct ComponentNodeInner {
     pub identity: RsxNodeIdentity,
     pub children: Vec<RsxNode>,
@@ -658,7 +671,7 @@ pub struct ComponentNodeInner {
     type_id: TypeId,
     type_name: &'static str,
     memoized: bool,
-    /// `Box<PropsCell<T::StrictProps>>` from `create_element`.
+    /// `Rc<PropsCell<T::StrictProps>>` from `create_element`.
     props: NonNull<()>,
     /// `ErasedOps::of::<T::StrictProps>()` for the same `T`.
     ops: &'static ErasedOps,
@@ -687,9 +700,14 @@ impl ComponentNodeInner {
             return false;
         }
         // Safety: both nodes were built by `create_element` for the same tag,
-        // so both pointers are live `PropsCell<T::StrictProps>` boxes for the
+        // so both pointers are live `PropsCell<T::StrictProps>` cells for the
         // `T` whose ops `self.ops` holds.
         unsafe { (self.ops.props_eq)(self.props, other.props) }
+    }
+
+    /// Whether one of these nodes is a copy of the other, as for the props.
+    pub(crate) fn shares_props(&self, other: &Self) -> bool {
+        self.type_id == other.type_id && self.props == other.props
     }
 
     /// Run the component's render. Borrows the props; `self` keeps them alive,
@@ -700,10 +718,28 @@ impl ComponentNodeInner {
     }
 }
 
+impl Clone for ComponentNodeInner {
+    fn clone(&self) -> Self {
+        // Safety: `props` and `ops` were paired by `create_element`, and the
+        // clone's `Drop` ends the count taken here.
+        unsafe { (self.ops.retain)(self.props) };
+        Self {
+            identity: self.identity,
+            children: self.children.clone(),
+            key: self.key,
+            type_id: self.type_id,
+            type_name: self.type_name,
+            memoized: self.memoized,
+            props: self.props,
+            ops: self.ops,
+        }
+    }
+}
+
 impl Drop for ComponentNodeInner {
     fn drop(&mut self) {
         // Safety: `props` and `ops` were paired by `create_element`, and
-        // nothing uses `props` after the node drops.
+        // this node does not use `props` again.
         unsafe { (self.ops.drop)(self.props) };
     }
 }
@@ -756,6 +792,12 @@ pub fn render_root(build: impl FnOnce() -> RsxNode) -> RsxNode {
 /// walk must happen inside a [`build_scope`] (normally [`render_root`])
 /// that owns `live_keys` and pruning.
 pub fn unwrap_components(node: RsxNode) -> RsxNode {
+    let place = crate::ui::state::next_call_place().only_child(&node);
+    unwrap_at(node, place)
+}
+
+/// [`unwrap_components`] for the node at `place`.
+fn unwrap_at(node: RsxNode, place: Place) -> RsxNode {
     let _profile = crate::ui::work_profile::scope(crate::ui::work_profile::Phase::Unwrap);
     crate::ui::work_profile::count(|p| p.unwrap_nodes += 1);
     match node {
@@ -767,15 +809,15 @@ pub fn unwrap_components(node: RsxNode) -> RsxNode {
             // recursive call owns its Component Rcs uniquely and can move
             // their children out instead of cloning them.
             let inner = std::rc::Rc::make_mut(&mut element_rc);
-            prop_nodes::unwrap(inner);
+            prop_nodes::unwrap(inner, place);
             let old_children = std::mem::take(&mut inner.children);
-            inner.children = old_children.into_iter().map(unwrap_components).collect();
+            inner.children = unwrap_children(old_children, place);
             RsxNode::Element(element_rc)
         }
         RsxNode::Fragment(mut fragment_rc) => {
             let inner = std::rc::Rc::make_mut(&mut fragment_rc);
             let old_children = std::mem::take(&mut inner.children);
-            inner.children = old_children.into_iter().map(unwrap_components).collect();
+            inner.children = unwrap_children(old_children, place);
             RsxNode::Fragment(fragment_rc)
         }
         RsxNode::Provider(provider_rc) => {
@@ -786,20 +828,21 @@ pub fn unwrap_components(node: RsxNode) -> RsxNode {
                 Ok(inner) => inner,
                 Err(rc) => (*rc).clone(),
             };
+            let child_place = place.only_child(&provider.child);
             // A scope is for the elements, not for the components.
             if let Some(eq) = provider.scope_eq {
-                let mut walked_child = unwrap_components(provider.child);
+                let mut walked_child = unwrap_at(provider.child, child_place);
                 let (type_id, value) = (provider.type_id, provider.value);
                 crate::ui::scope::mark(&mut walked_child, type_id, &value, eq);
                 return walked_child;
             }
             let walked_child =
                 crate::ui::with_pushed_context_raw(provider.type_id, provider.value, || {
-                    unwrap_components(provider.child)
+                    unwrap_at(provider.child, child_place)
                 });
             walked_child
         }
-        RsxNode::Component(inner) => memo::render_deferred(inner),
+        RsxNode::Component(inner) => memo::render_deferred(inner, place),
         RsxNode::ErrorBoundary(boundary_rc) => {
             let boundary = match std::rc::Rc::try_unwrap(boundary_rc) {
                 Ok(inner) => inner,
@@ -808,10 +851,26 @@ pub fn unwrap_components(node: RsxNode) -> RsxNode {
             let RsxErrorBoundaryNode {
                 child, on_error, ..
             } = boundary;
-            crate::ui::state::catch_render(on_error.clone(), || unwrap_components(child))
-                .unwrap_or_else(|error| unwrap_components(on_error(&error)))
+            let child_place = place.only_child(&child);
+            crate::ui::state::catch_render(on_error.clone(), || unwrap_at(child, child_place))
+                .unwrap_or_else(|error| {
+                    let shown = on_error(&error);
+                    let shown_place = place.fallback().only_child(&shown);
+                    unwrap_at(shown, shown_place)
+                })
         }
     }
+}
+
+fn unwrap_children(children: Vec<RsxNode>, parent: Place) -> Vec<RsxNode> {
+    let mut siblings = Siblings::new(parent);
+    children
+        .into_iter()
+        .map(|child| {
+            let place = siblings.place(&child);
+            unwrap_at(child, place)
+        })
+        .collect()
 }
 
 impl std::fmt::Debug for ComponentNodeInner {
@@ -971,10 +1030,11 @@ pub fn create_element<T: RsxTag>(
             name = std::any::type_name::<T>()
         )
     });
-    let cell = Box::new(PropsCell {
+    let cell = std::rc::Rc::new(PropsCell {
         vtable,
         props: T::into_strict(init),
     });
+    let cell = std::rc::Rc::into_raw(cell).cast_mut();
     let identity = RsxNodeIdentity::new(std::any::type_name::<T>(), key);
     RsxNode::Component(std::rc::Rc::new(ComponentNodeInner {
         identity,
@@ -983,7 +1043,7 @@ pub fn create_element<T: RsxTag>(
         type_id: std::any::TypeId::of::<T>(),
         type_name: vtable.type_name,
         memoized: vtable.props_eq.is_some(),
-        props: NonNull::from(Box::leak(cell)).cast(),
+        props: NonNull::new(cell).expect("from an Rc").cast(),
         ops: ErasedOps::of::<T::StrictProps>(),
     }))
 }

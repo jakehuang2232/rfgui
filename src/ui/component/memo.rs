@@ -35,21 +35,56 @@ impl PartialEq for MemoInput {
         }
         // Children are independent inputs. Do not recursively compare a new
         // lazy tree: unchanged shared children or equal text are sufficient.
-        if !a.children.iter().zip(&b.children).all(|(a, b)| {
-            RsxNode::ptr_eq(a, b)
-                || matches!((a, b), (RsxNode::Text(a), RsxNode::Text(b)) if a == b)
-        }) {
+        if !a.children.iter().zip(&b.children).all(same_child) {
             return false;
         }
         a.props_eq(b)
     }
 }
 
-pub(super) fn render_deferred(inner: Rc<ComponentNodeInner>) -> RsxNode {
+/// Whether two children are one node, or copies of one. `rsx!` copies a node
+/// that is in use elsewhere to note where it has it, so what such a node holds
+/// is compared too, one level down.
+fn same_child((a, b): (&RsxNode, &RsxNode)) -> bool {
+    if RsxNode::ptr_eq(a, b) {
+        return true;
+    }
+    if a.identity() != b.identity() || a.identity().source_place() != b.identity().source_place() {
+        return false;
+    }
+    let same_nodes = |a: &[RsxNode], b: &[RsxNode]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| RsxNode::ptr_eq(a, b))
+    };
+    match (a, b) {
+        (RsxNode::Text(a), RsxNode::Text(b)) => a == b,
+        (RsxNode::Element(a), RsxNode::Element(b)) => {
+            same_nodes(&a.children, &b.children)
+                && a.tag == b.tag
+                && a.tag_descriptor == b.tag_descriptor
+                && a.props == b.props
+        }
+        (RsxNode::Fragment(a), RsxNode::Fragment(b)) => same_nodes(&a.children, &b.children),
+        (RsxNode::Component(a), RsxNode::Component(b)) => {
+            same_nodes(&a.children, &b.children) && a.shares_props(b)
+        }
+        (RsxNode::Provider(a), RsxNode::Provider(b)) => {
+            a.type_id == b.type_id
+                && Rc::ptr_eq(&a.value, &b.value)
+                && RsxNode::ptr_eq(&a.child, &b.child)
+        }
+        (RsxNode::ErrorBoundary(a), RsxNode::ErrorBoundary(b)) => {
+            Rc::ptr_eq(&a.on_error, &b.on_error) && RsxNode::ptr_eq(&a.child, &b.child)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn render_deferred(inner: Rc<ComponentNodeInner>, place: Place) -> RsxNode {
     with_component_key(inner.key, || {
         if inner.is_memoized() {
             crate::ui::state::render_memoized_component_by_type_id(
                 inner.tag_type_id(),
+                place,
                 MemoInput(inner),
                 |input| render_resolved(input.0.clone()),
             )
@@ -57,7 +92,9 @@ pub(super) fn render_deferred(inner: Rc<ComponentNodeInner>) -> RsxNode {
             // An explicitly volatile descendant must not be hidden by an
             // otherwise reusable ancestor's resolved output cache.
             crate::ui::state::record_volatile_render();
-            crate::ui::render_component_by_type_id(inner.tag_type_id(), || render_resolved(inner))
+            crate::ui::state::render_component_by_type_id(inner.tag_type_id(), place, || {
+                render_resolved(inner)
+            })
         }
     })
 }

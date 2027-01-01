@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::time::{Duration, Instant};
+use crate::ui::place::Place;
 use crate::ui::{
     EventMetaSnapshot, FromPropValue, GlobalKey, IntoPropValue, PointerButtons, PropValue, RsxKey,
     SharedPropValue, ViewportPointerDownEvent, ViewportPointerMoveEvent, ViewportPointerState,
@@ -336,12 +337,12 @@ impl<T: 'static> PartialEq for State<T> {
 #[derive(Clone, Eq)]
 struct ComponentKey {
     type_id: TypeId,
-    path: Rc<[usize]>,
+    path: Rc<[u64]>,
     hash: u64,
 }
 
 impl ComponentKey {
-    fn new(type_id: TypeId, path: Rc<[usize]>) -> Self {
+    fn new(type_id: TypeId, path: Rc<[u64]>) -> Self {
         let mut hasher = rustc_hash::FxHasher::default();
         type_id.hash(&mut hasher);
         path.hash(&mut hasher);
@@ -369,10 +370,8 @@ impl Hash for ComponentKey {
 
 struct Frame {
     key: ComponentKey,
-    child_cursor: usize,
-    /// Counts the elements whose props hold components. Apart from
-    /// `child_cursor`, so that these never shift the components around them.
-    prop_host_cursor: usize,
+    /// Counts the trees and components rendered by hand in this one.
+    call_cursor: usize,
     /// Monotonic index for keyed hooks (timers, mounts) whose identity is
     /// derived from `(component, hook_index)`. Does NOT track `use_state`
     /// slots — those use `state_cursor` instead so inserting a timer or
@@ -387,8 +386,7 @@ impl Frame {
     fn new(key: ComponentKey) -> Self {
         Self {
             key,
-            child_cursor: 0,
-            prop_host_cursor: 0,
+            call_cursor: 0,
             hook_cursor: 0,
             state_cursor: 0,
         }
@@ -398,8 +396,8 @@ impl Frame {
 #[derive(Default)]
 struct RenderContext {
     frames: Vec<Frame>,
-    /// [`Frame::prop_host_cursor`] outside of any component.
-    root_prop_host_cursor: usize,
+    /// [`Frame::call_cursor`] outside of any component.
+    root_call_cursor: usize,
 }
 
 #[derive(Default)]
@@ -407,7 +405,6 @@ struct StateStore {
     slots: FxHashMap<ComponentKey, Vec<Box<dyn Any>>>,
     lifetimes: FxHashMap<ComponentKey, Rc<Cell<bool>>>,
     build_depth: usize,
-    root_cursor: usize,
     live_keys: FxHashSet<ComponentKey>,
     live_global_keys: FxHashSet<GlobalKey>,
     global_component_keys: FxHashMap<GlobalKey, ComponentKey>,
@@ -758,12 +755,11 @@ pub fn build_scope<R>(f: impl FnOnce() -> R) -> R {
         let mut store = store.borrow_mut();
         if store.build_depth == 0 {
             PENDING_REBUILD.set(false);
-            store.root_cursor = 0;
             store.live_keys.clear();
             store.live_global_keys.clear();
             store.active_build_global_keys.clear();
             store.components_rendered_in_build = false;
-            CONTEXT.with(|context| context.borrow_mut().root_prop_host_cursor = 0);
+            CONTEXT.with(|context| context.borrow_mut().root_call_cursor = 0);
             LIVE_TIMER_HOOKS.with(|hooks| hooks.borrow_mut().clear());
             LIVE_MOUNT_HOOKS.with(|hooks| hooks.borrow_mut().clear());
             LIVE_VIEWPORT_POINTER_HOOKS.with(|hooks| hooks.borrow_mut().clear());
@@ -1217,81 +1213,76 @@ fn current_rsx_key() -> Option<RsxKey> {
     COMPONENT_KEY_STACK.with(|stack| stack.borrow().last().cloned().flatten())
 }
 
-/// Compute a component key from the current parent/root cursor exactly once
-/// per invocation, for both the typed API and the type-erased walker.
-fn next_component_key_by_type_id(type_id: TypeId) -> ComponentKey {
-    const KEYED_PATH_MARKER: usize = usize::MAX;
-    const GLOBAL_KEYED_PATH_MARKER: usize = usize::MAX - 1;
-    let path = CONTEXT.with(|context| {
+const GLOBAL_KEY_PATH_MARKER: u64 = u64::MAX;
+const PROP_HOST_PATH_MARKER: u64 = u64::MAX - 1;
+
+/// The place of the next tree that is rendered by hand in the current
+/// component, or outside of any.
+pub(crate) fn next_call_place() -> Place {
+    CONTEXT.with(|context| {
         let mut context = context.borrow_mut();
-        let component_key = current_rsx_key();
-        if let Some(parent) = context.frames.last_mut() {
-            let child_index = parent.child_cursor;
-            parent.child_cursor += 1;
-            if let Some(RsxKey::Global(global_key)) = component_key {
-                Rc::<[usize]>::from([GLOBAL_KEYED_PATH_MARKER, global_key.id() as usize])
-            } else {
-                // One exact-size allocation for the parent path plus the step.
-                let parent_path = parent.key.path.iter().copied();
-                if let Some(RsxKey::Local(key)) = component_key {
-                    parent_path
-                        .chain([KEYED_PATH_MARKER, key as usize])
-                        .collect()
-                } else {
-                    parent_path.chain([child_index]).collect()
-                }
-            }
-        } else {
-            STORE.with(|store| {
-                let mut store = store.borrow_mut();
-                let root_index = store.root_cursor;
-                store.root_cursor += 1;
-                if let Some(RsxKey::Global(global_key)) = component_key {
-                    Rc::<[usize]>::from([GLOBAL_KEYED_PATH_MARKER, global_key.id() as usize])
-                } else if let Some(RsxKey::Local(key)) = component_key {
-                    Rc::<[usize]>::from([KEYED_PATH_MARKER, key as usize])
-                } else {
-                    Rc::<[usize]>::from([root_index])
-                }
-            })
-        }
-    });
+        let context = &mut *context;
+        let cursor = match context.frames.last_mut() {
+            Some(frame) => &mut frame.call_cursor,
+            None => &mut context.root_call_cursor,
+        };
+        let nth = *cursor;
+        *cursor += 1;
+        Place::of_call(nth)
+    })
+}
+
+/// The path of the current component, followed by `steps`.
+fn path_below_current(steps: impl ExactSizeIterator<Item = u64>) -> Rc<[u64]> {
+    CONTEXT.with(|context| {
+        let context = context.borrow();
+        let parent: &[u64] = match context.frames.last() {
+            Some(frame) => &frame.key.path,
+            None => &[],
+        };
+        // One exact-size allocation for both.
+        parent.iter().copied().chain(steps).collect()
+    })
+}
+
+/// The key of the component at `place` in the current one.
+fn component_key_at(type_id: TypeId, place: Place) -> ComponentKey {
+    let path = match current_rsx_key() {
+        Some(RsxKey::Global(global_key)) => Rc::from([GLOBAL_KEY_PATH_MARKER, global_key.id()]),
+        _ => path_below_current([place.0].into_iter()),
+    };
     ComponentKey::new(type_id, path)
 }
 
+/// The place of a component that is rendered by hand.
+fn call_place() -> Place {
+    match current_rsx_key() {
+        Some(RsxKey::Local(key)) => Place::keyed(key),
+        _ => next_call_place(),
+    }
+}
+
+/// Renders a component by hand, without a node for it. In a tree, `rsx!` and
+/// [`render_root`](crate::ui::render_root) do this.
 pub fn render_component<T: 'static, R>(f: impl FnOnce() -> R) -> R {
-    render_component_by_type_id(TypeId::of::<T>(), f)
+    render_component_by_type_id(TypeId::of::<T>(), call_place(), f)
 }
 
-/// Type-id-driven variant of [`render_component`] for the React parity
-/// walker (P2). The `unwrap_components` walker holds a type-erased
-/// `ComponentNodeInner` — the concrete `T` is lost, so the frame / live
-/// keys / context push machinery is parameterized by `TypeId`.
-pub fn render_component_by_type_id<R>(type_id: TypeId, f: impl FnOnce() -> R) -> R {
-    render_component_at(next_component_key_by_type_id(type_id), f)
+/// [`render_component`] for the walker, which has the type only as an id and
+/// knows the place.
+pub(crate) fn render_component_by_type_id<R>(
+    type_id: TypeId,
+    place: Place,
+    f: impl FnOnce() -> R,
+) -> R {
+    render_component_at(component_key_at(type_id, place), f)
 }
 
-const PROP_HOST_PATH_MARKER: usize = usize::MAX - 2;
-
-/// Renders what the props of one element hold, in a frame of its own that may
-/// keep state. Its place counts only such elements, so that a prop that comes
-/// or goes leaves the state of the components around the element alone.
-pub(crate) fn render_prop_host<R>(f: impl FnOnce() -> R) -> R {
+/// Renders what the props of the element at `place` hold, in a frame of its
+/// own that may keep state.
+pub(crate) fn render_prop_host<R>(place: Place, f: impl FnOnce() -> R) -> R {
     struct PropHost;
-    let path = CONTEXT.with(|context| {
-        let mut context = context.borrow_mut();
-        let (parent, cursor): (&[usize], _) = match context.frames.last_mut() {
-            Some(frame) => (&frame.key.path, &mut frame.prop_host_cursor),
-            None => (&[], &mut context.root_prop_host_cursor),
-        };
-        let index = *cursor;
-        *cursor += 1;
-        parent
-            .iter()
-            .copied()
-            .chain([PROP_HOST_PATH_MARKER, index])
-            .collect()
-    });
+    let path = path_below_current([PROP_HOST_PATH_MARKER, place.0].into_iter());
     let key = ComponentKey::new(TypeId::of::<PropHost>(), path);
     // The key of the component around it is not this one's.
     with_component_key(None, || render_component_at(key, f))
@@ -1307,7 +1298,7 @@ pub(crate) fn render_prop<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
             .last()
             .expect("render_prop() must be called inside render_prop_host()")
             .key;
-        let step = component_key_token(name) as usize;
+        let step = component_key_token(name);
         let path = host.path.iter().copied().chain([step]).collect();
         let frame = Frame::new(ComponentKey::new(host.type_id, path));
         context.frames.push(frame);
@@ -1373,7 +1364,7 @@ where
     T: 'static,
     P: PartialEq + Clone + 'static,
 {
-    render_memoized_component_by_type_id(TypeId::of::<T>(), props, |props| {
+    render_memoized_component_by_type_id(TypeId::of::<T>(), call_place(), props, |props| {
         crate::ui::unwrap_components(render(props))
     })
 }
@@ -1381,10 +1372,11 @@ where
 /// The walker supplies fully resolved output, including component identity.
 pub(crate) fn render_memoized_component_by_type_id<P: PartialEq + 'static>(
     type_id: TypeId,
+    place: Place,
     props: P,
     render: impl FnOnce(&P) -> crate::ui::RsxNode,
 ) -> crate::ui::RsxNode {
-    let key = next_component_key_by_type_id(type_id);
+    let key = component_key_at(type_id, place);
     let current_key = current_rsx_key();
 
     // Register this component as live regardless of memo hit / miss — it

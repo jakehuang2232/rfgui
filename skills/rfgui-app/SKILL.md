@@ -111,7 +111,8 @@ Keep `build` this small and put hooks into components.
 - An optional prop takes the value itself or an `Option`.
 - Children are text, `{expression}` or tags. An expression may be a string, an `RsxNode`, a `Vec<RsxNode>` or an `Option<RsxNode>`. Put text that has punctuation into quotes: `<Text>"It's done."</Text>`.
 - Leave something out with an `Option`: `{open.then(|| rsx! { <Text>Open</Text> })}`.
-- Give every item of a list a `key` that belongs to the record, such as its id. The index makes state stick to the wrong item after sorting or deleting.
+- Give every item of a list a `key` that belongs to the record, such as its id. The index makes state stick to the wrong item after sorting or deleting. The key goes on the outermost tag of the item, also when that is an `Element` around a component.
+- A component keeps its state as long as it stays in the same place in `rsx!`. What a condition shows or hides before it does not matter.
 - A generic component names its type: `<Select::<String, String> ... />`, closed with `</Select>`.
 
 ## Components
@@ -429,7 +430,7 @@ It needs a GPU or a software one. Where there is none, say that nobody has looke
 | A `backdrop` shows nothing | The background is opaque, or an ancestor has a `transform` or an `opacity`. Put those on the element itself |
 | A hover color does not show | A gradient covers it, or the element is a `TextArea` |
 | A child is cut off, for example one with a transform | An element around it clips it. Give that `overflow: Overflow::Visible`, or leave room in it |
-| State disappears | The `key` changed, or the component left the tree. Rows of a `VirtualList` lose theirs when they scroll out of view |
+| State disappears | The `key` changed, the component left the tree, or it is in another element now. To take the state along, give it a `GlobalKey`, as in `key={GlobalKey::from("player")}`. Rows of a `VirtualList` lose theirs when they scroll out of view |
 | State moves to another row | The `key` is the index |
 | A panic about a missing global state or context | Nothing above has set it |
 | An image is empty | The path is relative to the working directory. Set `RunConfig::assets`. RFGUI does not download images |

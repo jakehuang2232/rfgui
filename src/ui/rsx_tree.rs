@@ -50,10 +50,28 @@ pub enum RsxKey {
     Global(GlobalKey),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What the reconciler matches a node by. Where `rsx!` had the node is for the
+/// state of components only, so it has no part in comparisons.
+#[derive(Clone, Copy, Debug)]
 pub struct RsxNodeIdentity {
     pub invocation_type: &'static str,
     pub key: Option<RsxKey>,
+    source_place: u64,
+}
+
+impl PartialEq for RsxNodeIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.invocation_type == other.invocation_type && self.key == other.key
+    }
+}
+
+impl Eq for RsxNodeIdentity {}
+
+impl Hash for RsxNodeIdentity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.invocation_type.hash(state);
+        self.key.hash(state);
+    }
 }
 
 impl RsxNodeIdentity {
@@ -61,7 +79,12 @@ impl RsxNodeIdentity {
         Self {
             invocation_type,
             key,
+            source_place: 0,
         }
+    }
+
+    pub(crate) fn source_place(&self) -> u64 {
+        self.source_place
     }
 }
 
@@ -450,14 +473,7 @@ impl RsxNode {
             Self::Element(node) => Rc::make_mut(node).identity = identity,
             Self::Text(node) => Rc::make_mut(node).identity = identity,
             Self::Fragment(node) => Rc::make_mut(node).identity = identity,
-            // P1: ComponentNodeInner is not Clone (owns boxed props).
-            // Callers reach this only with Rc::strong_count == 1 because
-            // the only P1 producers (none) create the Rc locally.
-            Self::Component(node) => {
-                Rc::get_mut(node)
-                    .expect("Component node identity update requires unique Rc")
-                    .identity = identity;
-            }
+            Self::Component(node) => Rc::make_mut(node).identity = identity,
             Self::Provider(node) => Rc::make_mut(node).identity = identity,
             Self::ErrorBoundary(node) => Rc::make_mut(node).identity = identity,
         }
@@ -465,6 +481,18 @@ impl RsxNode {
 
     pub fn with_identity(mut self, identity: RsxNodeIdentity) -> Self {
         self.set_identity(identity);
+        self
+    }
+
+    /// Notes that `rsx!` has this node as the child number `index`.
+    #[doc(hidden)]
+    pub fn __at(mut self, index: usize) -> Self {
+        // No component is in a text.
+        if !matches!(self, Self::Text(_)) {
+            let mut identity = *self.identity();
+            identity.source_place = super::place::source_place(index, identity.source_place);
+            self.set_identity(identity);
+        }
         self
     }
 
@@ -532,11 +560,7 @@ impl RsxNode {
         match self {
             Self::Element(node) => Some(&mut Rc::make_mut(node).children),
             Self::Fragment(node) => Some(&mut Rc::make_mut(node).children),
-            Self::Component(node) => Some(
-                &mut Rc::get_mut(node)
-                    .expect("Component node children_mut requires unique Rc")
-                    .children,
-            ),
+            Self::Component(node) => Some(&mut Rc::make_mut(node).children),
             Self::Text(_) | Self::Provider(_) | Self::ErrorBoundary(_) => None,
         }
     }

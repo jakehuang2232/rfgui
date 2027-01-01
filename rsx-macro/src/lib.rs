@@ -22,9 +22,10 @@ pub fn rsx(input: TokenStream) -> TokenStream {
         expand_node(&nodes[0])
     } else {
         let children = nodes.iter().map(expand_node);
+        let places = 0..nodes.len();
         quote! {
             #rfgui::ui::RsxNode::fragment(vec![
-                #(#children),*
+                #(#children.__at(#places)),*
             ])
         }
     };
@@ -1320,16 +1321,17 @@ fn expand_node(child: &Child) -> proc_macro2::TokenStream {
     }
 }
 
-fn expand_child_append(child: &Child) -> proc_macro2::TokenStream {
+/// `index` counts what is written between the tags, so a child keeps its
+/// number whatever the expressions before it come to.
+fn expand_child_append((index, child): (usize, &Child)) -> proc_macro2::TokenStream {
     let rfgui = rfgui_path();
+    let node = expand_node(child);
     match child {
         Child::Expr(expr) => quote! {
-            #rfgui::ui::append_rsx_child_node(&mut __rsx_children, #expr);
+            #rfgui::ui::append_rsx_child_node(&mut __rsx_children, #index, #expr);
         },
-        _ => {
-            let node = expand_node(child);
-            quote! { __rsx_children.push(#node); }
-        }
+        Child::Element(_) => quote! { __rsx_children.push(#node.__at(#index)); },
+        Child::TextLiteral(_) | Child::TextRaw(_) => quote! { __rsx_children.push(#node); },
     }
 }
 
@@ -1337,7 +1339,7 @@ fn expand_element(element: &ElementNode) -> proc_macro2::TokenStream {
     let rfgui = rfgui_path();
     let tag = &element.tag;
     let has_children = !element.children.is_empty();
-    let child_appends = element.children.iter().map(expand_child_append);
+    let child_appends = element.children.iter().enumerate().map(expand_child_append);
 
     let parent_path = quote!(__init);
     let prop_assignments = element
