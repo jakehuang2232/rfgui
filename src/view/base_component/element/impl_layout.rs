@@ -318,13 +318,6 @@ impl Element {
         arena: &crate::view::node_arena::NodeArena,
         absolute_mask: &[bool],
     ) {
-        if self.children.is_empty() {
-            self.layout_state.content_size = Size {
-                width: 0.0,
-                height: 0.0,
-            };
-            return;
-        }
         let mut max_x = 0.0_f32;
         let mut max_y = 0.0_f32;
         for (idx, child_key) in self.children.iter().copied().enumerate() {
@@ -351,9 +344,11 @@ impl Element {
             max_x = max_x.max(rel_x + snapshot.width.max(0.0));
             max_y = max_y.max(rel_y + snapshot.height.max(0.0));
         }
+        // That of a windowed list includes the rows it did not mount.
+        let extent = self.scroll.window.as_ref().and_then(|w| w.extent());
         self.layout_state.content_size = Size {
             width: max_x.max(0.0),
-            height: max_y.max(0.0),
+            height: extent.unwrap_or(max_y.max(0.0)),
         };
     }
 
@@ -2136,6 +2131,10 @@ impl Element {
             child_inner_height,
             arena,
         );
+        // Those in lines are not placed yet, and their extent is the last one.
+        if self.has_children_in_lines() {
+            return;
+        }
         profile_layout_place_time(LayoutPlaceTiming::ClampScroll, || {
             self.clamp_scroll_offset(arena.device_scale());
         });
@@ -2251,9 +2250,6 @@ impl Element {
         }
         profile_layout_place_time(LayoutPlaceTiming::UpdateContentSize, || {
             self.update_content_size_from_children(arena, &absolute_mask);
-            if let Some(extent) = self.scroll.window.as_ref().and_then(|w| w.extent()) {
-                self.layout_state.content_size.height = extent;
-            }
         });
         if !self.has_children_in_lines() {
             self.note_placed_children(arena);

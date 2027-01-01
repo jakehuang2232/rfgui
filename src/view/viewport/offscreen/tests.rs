@@ -4,10 +4,12 @@ use crate::platform::{
     AssetLoader, AssetRequest, HeadlessBackend, ImageData, PlatformPointerButton,
     PlatformPointerEvent, PlatformPointerEventKind as Pointer,
 };
-use crate::style::{Color, Layout, Length, Transition, TransitionProperty, Transitions};
+use crate::style::{
+    Color, Layout, Length, ScrollDirection, Transition, TransitionProperty, Transitions,
+};
 use crate::time::{Duration, Instant};
 use crate::ui::{
-    AriaRole, RsxElementNode, RsxNode, Semantics, component, rsx, use_interval, use_state,
+    AriaRole, Binding, RsxElementNode, RsxNode, Semantics, component, rsx, use_interval, use_state,
     use_timeout,
 };
 use crate::view::base_component::{
@@ -178,6 +180,38 @@ fn a_picture_shows_what_the_app_does_now() {
 
     view.set_size(1_000_000, 10);
     assert!(matches!(view.picture(), Err(PictureError::TooLarge(_))));
+}
+
+/// Scrolled to the end of contents that then get shorter.
+#[test]
+#[ignore = "requires native hardware graphics adapter"]
+fn contents_that_get_shorter_still_show() {
+    let height = Binding::new(300.);
+    let bound = height.clone();
+    let mut view = open(move || {
+        let height = bound.snapshot().get();
+        rsx! {
+            <Element style={{
+                width: Length::px(100.),
+                height: Length::px(50.),
+                scroll_direction: ScrollDirection::Vertical,
+            }}>
+                <Element style={{
+                    width: Length::px(100.),
+                    height: Length::px(height),
+                    background: Color::hex("#ff0000"),
+                }} />
+            </Element>
+        }
+    });
+    let root = view.scene.ui_root_keys[0];
+    let id = view.scene.node_arena.get(root).unwrap().element.stable_id();
+    let arena = &view.scene.node_arena;
+    crate::view::viewport::dispatch::set_scroll_offset_by_id(arena, root, id, (0., 250.));
+    view.picture().unwrap();
+    height.set(70.);
+    let picture = view.picture().unwrap();
+    assert_eq!(pixel(&picture, 20, 25), [255, 0, 0, 255]);
 }
 
 #[test]

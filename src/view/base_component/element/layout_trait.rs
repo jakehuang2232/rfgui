@@ -827,6 +827,21 @@ impl Layoutable for Element {
                 }
             };
             place_positioned(self, arena, has_placed_positioned);
+            if self.has_children_in_lines() {
+                let placed_offset = self.scroll.offset;
+                profile_layout_place_time(LayoutPlaceTiming::ClampScroll, || {
+                    self.clamp_scroll_offset(arena.device_scale());
+                });
+                if placed_offset.x != self.scroll.offset.x
+                    || placed_offset.y != self.scroll.offset.y
+                {
+                    // As in `place_children`: the interest moved with the
+                    // offset, and the children were culled against the last.
+                    place_children(self, arena);
+                    let is_placed = self.replace_inline_ifc_install(arena, placement, positioned);
+                    place_positioned(self, arena, is_placed);
+                }
+            }
             self.sync_moved_descendants(arena);
             if self.has_moved_descendant
                 && !rect_approx_eq(moved_cull, self.current_child_moved_cull())

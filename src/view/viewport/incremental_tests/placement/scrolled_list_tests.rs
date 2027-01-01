@@ -215,3 +215,78 @@ fn a_scroll_does_not_hide_a_change_out_of_view() {
     let last_row = 1 + (ROWS - 1) * 3;
     assert!(hits.iter().all(|hit| *hit >= last_row), "{hits:?}");
 }
+
+/// Boxes in the lines of a scroller, with one out of the flow after every
+/// tenth, all of them children of it. The first is as high as `first`.
+fn lines((rows, first): (usize, f32)) -> RsxNode {
+    let children = (0..rows)
+        .flat_map(|index| {
+            let height = Length::px(if index == 0 { first } else { 40.0 });
+            let row = rsx! {
+                <HostElement key={index} style={{ width: Length::px(VIEW), height: height }} />
+            };
+            let top = Length::px(index as f32 * 40.0);
+            let positioned = (index % 10 == 9).then(|| {
+                rsx! {
+                    <HostElement key={ROWS + index} style={{
+                        position: Position::absolute().left(Length::px(5.0)).top(top),
+                        width: Length::px(10.0),
+                        height: Length::px(10.0),
+                    }} />
+                }
+            });
+            [Some(row), positioned]
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    rsx! {
+        <HostElement style={{
+            width: Length::px(VIEW),
+            height: Length::px(VIEW),
+            scroll_direction: ScrollDirection::Vertical,
+        }}>
+            {children}
+        </HostElement>
+    }
+}
+
+/// Contents that change their length keep the scroll inside of them in the
+/// same layout, and show what is there.
+#[test]
+fn a_scroller_of_lines_stays_within_contents_that_change() {
+    for (before, after, offset) in [
+        ((50, 2000.0), (50, 40.0), 3000.0),
+        ((50, 2000.0), (50, 40.0), 1000.0),
+        ((2, 2000.0), (2, 40.0), 1500.0),
+        ((100, 40.0), (50, 40.0), 3000.0),
+        ((10, 40.0), (100, 40.0), 1e6),
+    ] {
+        let mut some = viewport(&lines(before));
+        if offset < 1e6 {
+            scroll_to(&mut some, true, offset);
+            run_layout_for_test(&mut some, VIEW, VIEW);
+        }
+        some.render_rsx(&lines(after)).expect("render");
+        if offset == 1e6 {
+            scroll_to(&mut some, true, offset);
+        }
+        run_layout_for_test(&mut some, VIEW, VIEW);
+
+        let root = some.scene.ui_root_keys[0];
+        let node = some.scene.node_arena.get(root).unwrap();
+        let scroller = node.element.as_any().downcast_ref::<Element>().unwrap();
+        let end = (scroller.layout_state.content_size.height - VIEW).max(0.0);
+        let scrolled = scroller.children_space_offset().1;
+        assert_eq!(scrolled, offset.min(end), "{before:?} to {after:?}");
+        drop(node);
+
+        let mut whole = viewport(&lines(after));
+        scroll_to(&mut whole, true, offset);
+        place_whole(&mut whole);
+        assert_eq!(
+            observe(&some, true),
+            observe(&whole, true),
+            "{before:?} to {after:?}"
+        );
+    }
+}

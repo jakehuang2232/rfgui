@@ -5397,6 +5397,21 @@ impl Element {
         self.inline_ifc_site_mut().current = Some(install);
     }
 
+    /// Places what this root has just installed again, against a scroll offset
+    /// that changed since. Returns whether there was an install.
+    fn replace_inline_ifc_install(
+        &mut self,
+        arena: &mut NodeArena,
+        placement: LayoutPlacement,
+        positioned: Option<LayoutPlacement>,
+    ) -> bool {
+        let Some(install) = self.take_inline_ifc_install() else {
+            return false;
+        };
+        self.reapply_inline_ifc_install(arena, install, placement, positioned);
+        true
+    }
+
     /// Whether a pure move can reuse this root's install, by the reuse
     /// conditions `place` applies. A translation keeps the children, the
     /// viewport and the inner width; only pending reshapes and paint damage
